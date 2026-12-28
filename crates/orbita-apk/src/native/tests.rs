@@ -465,3 +465,74 @@ fn inherited_application_links_both_native_images_before_activity_creation() {
         (27, 34)
     );
 }
+
+#[test]
+fn atomic_fields_and_calls_are_verified_service_sites_on_both_targets() {
+    use crate::dex::{Call, GroupKind, GroupOp, ScalarKind};
+    let src = include_bytes!("../../tests/atomic/Tickets.apk");
+    let package = crate::Package::inspect(src.to_vec()).unwrap();
+    assert_eq!(package.installable(), Ok(()));
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let mut counts = [[0; 2]; 2];
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        for (i, op) in method.ops.iter().enumerate() {
+            let (kind, action) = match op {
+                Op::NewGroup(_, GroupKind::Scalar(kind)) => (kind, 0),
+                Op::Invoke {
+                    target: Call::Group(GroupOp::Scalar(kind, _)),
+                    ..
+                } => (kind, 1),
+                _ => continue,
+            };
+            counts[usize::from(*kind == ScalarKind::Flag)][action] += 1;
+            assert!(sites[id][i]);
+        }
+    }
+    // One allocation per field. Both constructors and the event calls
+    // become services in the verified native instruction stream.
+    assert_eq!(counts, [[1, 5], [1, 4]]);
+
+    let screen = &program.screens[&program.entry];
+    assert_eq!(
+        straight_event_counts(program, &sites, screen.init, 1),
+        (8, 9)
+    );
+    assert_eq!(
+        straight_event_counts(program, &sites, screen.create, 1),
+        (34, 35)
+    );
+    // Follow every D8 branch taken by the ticket controls. A new callback
+    // layout must update both native targets and the guest's trace check.
+    let click = screen.click.unwrap();
+    let ops = &program.methods[click].as_ref().unwrap().ops;
+    for (choices, observed) in [
+        (&[true, false, true][..], (12, 16)),         // advance
+        (&[false, false][..], (8, 14)),               // pause
+        (&[true, true][..], (5, 7)),                  // paused advance
+        (&[false, true][..], (10, 15)),               // resume
+        (&[true, false, false, false][..], (18, 24)), // 199 -> 100
+    ] {
+        let mut turns = choices.iter().copied();
+        let (mut pc, mut calls, mut steps) = (0, 0, 0);
+        loop {
+            assert!(steps < ops.len());
+            steps += 1;
+            calls += usize::from(sites[click][pc]);
+            pc = match ops[pc] {
+                Op::Goto(dest) => usize::from(dest),
+                Op::If { target, .. } if turns.next().unwrap() => usize::from(target),
+                Op::Case { .. }
+                | Op::Invoke {
+                    target: Call::Local(_),
+                    ..
+                } => panic!(),
+                Op::Return(None) => break,
+                _ => pc + 1,
+            };
+        }
+        assert_eq!(turns.next(), None);
+        assert_eq!((calls, steps), observed);
+    }
+}

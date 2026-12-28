@@ -1,15 +1,24 @@
 //! Activity-owned values. Handles cannot store file, camera, UI or network
 //! grants. Lists are flat, references are scoped to this Activity, and the
-//! interpreter serializes events. No threads or host pointers are exposed.
+//! Activity serializes events. No threads or host pointers are exposed.
 use super::*;
-use crate::dex::{CatalogOp, GroupKind as Kind, GroupOp as Op};
+use crate::dex::{CatalogOp, GroupKind as Kind, GroupOp as Op, ScalarKind, ScalarOp};
 
 pub(super) const SLOTS: usize = 12;
 const ITEMS: usize = 64;
 
+// Keep primitive counters inline. Event snapshots copy their bits with the
+// Activity, with no shared pointer or additional allocation per cell.
+#[derive(Clone)]
+enum Cell {
+    Vacant,
+    References(Vec<Value>),
+    Scalar(ScalarKind, i32),
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Groups {
-    cells: Vec<Option<Vec<Value>>>,
+    cells: Vec<Cell>,
 }
 
 impl Groups {
@@ -18,8 +27,8 @@ impl Groups {
     pub(super) fn mark(&self, fields: &[Value]) -> Result<[bool; SLOTS]> {
         let mut live = [false; SLOTS];
         for &v in fields {
-            if let Value::Group(_, slot) = v {
-                self.items(slot)?;
+            if let Value::Group(kind, slot) = v {
+                self.ready(kind, slot)?;
                 *live.get_mut(usize::from(slot)).ok_or(Bad)? = true;
             }
         }
@@ -34,7 +43,10 @@ impl Groups {
                 let live = fields
                     .iter()
                     .any(|v| matches!(v, Value::Group(_, i) if usize::from(*i) == id));
-                if live { slot.as_ref() } else { None }
+                match slot {
+                    Cell::References(values) if live => Some(values),
+                    _ => None,
+                }
             })
             .flatten()
             .copied()
@@ -44,34 +56,115 @@ impl Groups {
         let i = budget.groups.iter().position(|v| !v).ok_or(Error::Budget)?;
         budget.groups[i] = true;
         if i == self.cells.len() {
-            self.cells.push(None);
+            self.cells.push(Cell::Vacant);
         } else {
-            *self.cells.get_mut(i).ok_or(Bad)? = None;
+            *self.cells.get_mut(i).ok_or(Bad)? = Cell::Vacant;
         }
         Ok(Value::Group(kind, i as u8))
     }
 
-    pub(super) fn items(&self, id: u8) -> Result<&[Value]> {
-        self.cells
-            .get(usize::from(id))
-            .and_then(Option::as_deref)
-            .ok_or(Bad)
+    pub(super) fn ready(&self, kind: Kind, id: u8) -> Result<()> {
+        match (kind, self.cells.get(usize::from(id))) {
+            (Kind::Scalar(expected), Some(Cell::Scalar(actual, _))) if expected == *actual => {
+                Ok(())
+            }
+            (Kind::List | Kind::Atomic, Some(Cell::References(_))) => Ok(()),
+            _ => Err(Bad),
+        }
+    }
+
+    fn items(&self, id: u8) -> Result<&[Value]> {
+        match self.cells.get(usize::from(id)) {
+            Some(Cell::References(items)) => Ok(items),
+            _ => Err(Bad),
+        }
     }
 
     fn edit(&mut self, id: u8) -> Result<&mut Vec<Value>> {
-        self.cells
-            .get_mut(usize::from(id))
-            .and_then(Option::as_mut)
-            .ok_or(Bad)
+        match self.cells.get_mut(usize::from(id)) {
+            Some(Cell::References(items)) => Ok(items),
+            _ => Err(Bad),
+        }
     }
 
     fn init(&mut self, id: u8, items: Vec<Value>) -> Result<()> {
         let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
-        if cell.is_some() {
+        if !matches!(cell, Cell::Vacant) {
             return Err(Bad);
         }
-        *cell = Some(items);
+        *cell = Cell::References(items);
         Ok(())
+    }
+
+    // Each scalar access runs entirely in one Orbita call. Activity events
+    // are serialized and cells never cross Activity boundaries. This permits
+    // a strong compare for weakCompareAndSet and an immediate lazySet.
+    fn scalar(
+        &mut self,
+        id: u8,
+        kind: ScalarKind,
+        op: ScalarOp,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        use ScalarOp::*;
+        let checked = |v: Value| {
+            let n = v.int()?;
+            if kind == ScalarKind::Flag && !matches!(n, 0 | 1) {
+                return Err(Bad);
+            }
+            Ok(n)
+        };
+        let cell = self.cells.get_mut(usize::from(id)).ok_or(Bad)?;
+        if op == Init && matches!(cell, Cell::Vacant) {
+            let value = match args {
+                [] => 0,
+                &[v] => checked(v)?,
+                _ => return Err(Bad),
+            };
+            *cell = Cell::Scalar(kind, value);
+            return Ok(None);
+        }
+        let Cell::Scalar(owner, value) = cell else {
+            return Err(Bad);
+        };
+        if *owner != kind {
+            return Err(Bad);
+        }
+        let old = *value;
+        let result = match (op, args) {
+            (Get, []) => old,
+            (Set | GetSet, &[v]) => {
+                *value = checked(v)?;
+                if op == Set {
+                    return Ok(None);
+                }
+                old
+            }
+            (CompareSet, &[expected, next]) => {
+                let matches = old == checked(expected)?;
+                let next = checked(next)?;
+                if matches {
+                    *value = next;
+                }
+                i32::from(matches)
+            }
+            _ if kind == ScalarKind::Number => {
+                let delta = match (op, args) {
+                    (GetIncrement | IncrementGet, []) => 1,
+                    (GetDecrement | DecrementGet, []) => -1,
+                    (GetAdd | AddGet, &[v]) => v.int()?,
+                    _ => return Err(Bad),
+                };
+                *value = old.wrapping_add(delta);
+                if matches!(op, GetIncrement | GetDecrement | GetAdd) {
+                    old
+                } else {
+                    *value
+                }
+            }
+            _ => return Err(Bad),
+        };
+        Ok(Some(Value::Int(result)))
     }
 }
 
@@ -132,8 +225,13 @@ impl State {
         if b.groups.get(usize::from(id)) != Some(&true) {
             return Err(Bad);
         }
-        if kind == Kind::Atomic {
-            return self.atomic(id, op, tail);
+        match (kind, op) {
+            (Kind::Scalar(actual), Scalar(expected, call)) if actual == expected => {
+                return self.groups.scalar(id, actual, call, tail);
+            }
+            (Kind::Scalar(_), _) | (_, Scalar(..)) => return Err(Bad),
+            (Kind::Atomic, _) => return self.atomic(id, op, tail),
+            (Kind::List, _) => {}
         }
         match (op, tail) {
             (New, []) => self.groups.init(id, Vec::new())?,
@@ -289,6 +387,121 @@ impl State {
 mod tests {
     use super::*;
     use Value::{Int, Platform};
+
+    #[test]
+    fn signed_ticket_counter_keeps_both_fields_across_pause_resume_and_wrap() {
+        let apk =
+            crate::Package::inspect(include_bytes!("../../tests/atomic/Tickets.apk").to_vec())
+                .unwrap();
+        assert_eq!(apk.installable(), Ok(()));
+        let mut app = apk.launch().unwrap();
+        assert_eq!(app.views()[0].text, "100");
+        for i in 1..=205 {
+            app.click(2).unwrap();
+            assert_eq!(app.views()[2].text, "Resume");
+            app.click(1).unwrap();
+            assert_eq!(app.views()[0].text, (100 + (i - 1) % 100).to_string());
+            app.click(2).unwrap();
+            assert_eq!(app.views()[2].text, "Pause");
+            app.click(1).unwrap();
+            assert_eq!(app.views()[0].text, (100 + i % 100).to_string());
+        }
+        assert_eq!(app.state.groups.cells.len(), 2);
+    }
+
+    #[test]
+    fn integer_aliases_observe_original_or_updated_values_and_wrapping_arithmetic() {
+        use ScalarKind::Number;
+        use ScalarOp::*;
+        let mut app = launch();
+        let p = &app.program;
+        let s = &mut app.state;
+        let mut b = Budget::new(s).unwrap();
+        let counter = s.groups.allocate(Kind::Scalar(Number), &mut b).unwrap();
+        let mut call = |op, args: &[Value]| s.group_call(p, Op::Scalar(Number, op), args, &mut b);
+        let max = Int(i32::MAX);
+        let min = Int(i32::MIN);
+        assert!(call(Get, &[counter]).is_err());
+        assert_eq!(call(Init, &[counter, max]), Ok(None));
+        assert!(call(Init, &[counter]).is_err());
+        assert_eq!(call(GetIncrement, &[counter]), Ok(Some(max)));
+        assert_eq!(call(Get, &[counter]), Ok(Some(min)));
+        assert_eq!(call(GetDecrement, &[counter]), Ok(Some(min)));
+        assert_eq!(call(IncrementGet, &[counter]), Ok(Some(min)));
+        assert_eq!(call(DecrementGet, &[counter]), Ok(Some(max)));
+        assert_eq!(
+            call(AddGet, &[counter, Int(2)]),
+            Ok(Some(Int(i32::MIN + 1)))
+        );
+        assert_eq!(
+            call(GetAdd, &[counter, Int(-2)]),
+            Ok(Some(Int(i32::MIN + 1)))
+        );
+        assert_eq!(call(CompareSet, &[counter, min, Int(7)]), Ok(Some(Int(0))));
+        assert_eq!(call(CompareSet, &[counter, max, Int(7)]), Ok(Some(Int(1))));
+        assert_eq!(call(GetSet, &[counter, Int(9)]), Ok(Some(Int(7))));
+        assert_eq!(call(Set, &[counter, Int(54)]), Ok(None));
+        assert_eq!(call(Get, &[counter]), Ok(Some(Int(54))));
+        s.fields.extend([counter, counter]);
+        let mut shadow = s.clone();
+        let mut copy = Budget::new(&shadow).unwrap();
+        assert_eq!(
+            shadow.group_call(p, Op::Scalar(Number, IncrementGet), &[counter], &mut copy),
+            Ok(Some(Int(55)))
+        );
+        let mut budget = Budget::new(s).unwrap();
+        assert_eq!(
+            s.group_call(p, Op::Scalar(Number, Get), &[counter], &mut budget),
+            Ok(Some(Int(54)))
+        );
+    }
+
+    #[test]
+    fn flags_reject_type_confusion_uninitialized_roots_and_out_of_range_writes() {
+        use ScalarKind::{Flag, Number};
+        use ScalarOp::*;
+        let mut app = launch();
+        let p = &app.program;
+        let s = &mut app.state;
+        let mut b = Budget::new(s).unwrap();
+        let flag = s.groups.allocate(Kind::Scalar(Flag), &mut b).unwrap();
+        let reference = s.groups.allocate(Kind::Atomic, &mut b).unwrap();
+        assert!(s.groups.mark(&[flag]).is_err());
+        let mut call = |op, args: &[Value]| s.group_call(p, op, args, &mut b);
+        assert!(call(Op::Scalar(Flag, Init), &[flag, Int(2)]).is_err());
+        assert!(call(Op::Scalar(Number, Init), &[flag]).is_err());
+        assert!(call(Op::Scalar(Flag, Init), &[reference]).is_err());
+        assert_eq!(call(Op::Scalar(Flag, Init), &[flag]), Ok(None));
+        assert!(call(Op::Scalar(Flag, IncrementGet), &[flag]).is_err());
+        assert!(call(Op::Read, &[flag]).is_err());
+        assert!(call(Op::Size, &[flag]).is_err());
+        for bad in [
+            Int(-1),
+            Int(2),
+            Platform("true"),
+            Value::Clipboard,
+            Value::Bytes(0),
+            flag,
+            reference,
+        ] {
+            assert!(call(Op::Scalar(Flag, Set), &[flag, bad]).is_err());
+            assert!(call(Op::Scalar(Flag, CompareSet), &[flag, Int(1), bad]).is_err());
+            assert!(call(Op::Scalar(Flag, CompareSet), &[flag, bad, Int(1)]).is_err());
+        }
+        assert_eq!(
+            call(Op::Scalar(Flag, GetSet), &[flag, Int(1)]),
+            Ok(Some(Int(0)))
+        );
+        assert_eq!(call(Op::Scalar(Flag, Get), &[flag]), Ok(Some(Int(1))));
+        assert!(!flag.matches(Field::Group(Kind::Scalar(Number))));
+        assert!(!flag.matches(Field::Group(Kind::Atomic)));
+        assert!(s.groups.mark(&[flag]).is_ok());
+        let next = &mut Budget::new(s).unwrap();
+        assert!(
+            s.group_call(p, Op::Scalar(Flag, Get), &[flag], next)
+                .is_err()
+        );
+    }
 
     fn launch() -> Activity {
         crate::Package::inspect(include_bytes!("../../tests/queue/Queue.apk").to_vec())

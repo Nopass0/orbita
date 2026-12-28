@@ -1407,10 +1407,10 @@ impl State {
                         if !value.matches(p.fields[index]) {
                             return Err(Bad);
                         }
-                        if let Value::Group(_, id) = value {
+                        if let Value::Group(kind, id) = value {
                             // An uninitialized receiver must not become a root
                             // for a later event or another Activity.
-                            self.groups.items(id)?;
+                            self.groups.ready(kind, id)?;
                         }
                         self.fields[index] = value;
                     } else {

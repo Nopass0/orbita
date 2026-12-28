@@ -1,7 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
 mod collections;
-pub(crate) use collections::{GroupKind, GroupOp};
+pub(crate) use collections::{GroupKind, GroupOp, ScalarKind, ScalarOp};
 mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
 mod catalog;

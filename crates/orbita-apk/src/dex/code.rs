@@ -141,6 +141,8 @@ impl Compiler<'_> {
                         Op::NewGroup(a()?, GroupKind::List)
                     } else if ty == collections::ATOMIC {
                         Op::NewGroup(a()?, GroupKind::Atomic)
+                    } else if let Some(kind) = ScalarKind::of(ty) {
+                        Op::NewGroup(a()?, GroupKind::Scalar(kind))
                     } else if ty == STRING {
                         Op::NewString(a()?)
                     } else if ty == files::FILE {
@@ -426,8 +428,7 @@ impl Compiler<'_> {
                     {
                         return Err(Error::Framework);
                     }
-                    if matches!(info.call, Call::Group(op) if op.constructor() != matches!(code, 0x70 | 0x76))
-                    {
+                    if matches!(info.call, Call::Group(op) if !op.accepts_invoke(code)) {
                         return Err(Bad);
                     }
                     if info.call == Call::Initializer
