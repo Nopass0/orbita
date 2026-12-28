@@ -23,7 +23,7 @@ pub(super) type Values = BTreeMap<String, Option<Scalar>>;
 
 #[derive(Clone)]
 pub(super) struct Intent {
-    target: usize,
+    pub(super) target: usize,
     pub(super) incoming_text: bool,
     pub(super) main: bool,
     link: Option<Arc<str>>,
@@ -642,7 +642,7 @@ impl State {
                 self.keep_text(&value, &mut b.live)?
             }
             (Init, Value::Intent(i)) if matches!(arg(1)?, Value::This | Value::Application) => {
-                let Value::Class(target) = arg(2)? else {
+                let Value::Class(ClassId::Activity(target)) = arg(2)? else {
                     return Err(Bad);
                 };
                 let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
@@ -986,7 +986,7 @@ mod tests {
                 params,
                 ops: vec![
                     Op::NewIntent(0),
-                    Op::Class(1, child),
+                    Op::Class(1, ClassId::Activity(child)),
                     Op::Invoke {
                         target: Call::Navigate(Navigation::Init),
                         argc: 3,
@@ -1089,12 +1089,21 @@ mod tests {
         let mut s = app.state.clone();
         let mut budget = Budget::new(&s).unwrap();
         let i = budget.allocate_intent().unwrap();
-        let args = [i, Value::This, Value::Class(usize::MAX)];
-        assert_eq!(
-            s.navigate(&app.program, Navigation::Init, &args, &mut budget)
-                .err(),
-            Some(Bad)
-        );
+        for target in [
+            ClassId::Activity(usize::MAX),
+            ClassId::Application,
+            ClassId::FrameworkApplication,
+            ClassId::Class,
+            ClassId::String,
+            ClassId::Integer,
+        ] {
+            let args = [i, Value::This, Value::Class(target)];
+            assert_eq!(
+                s.navigate(&app.program, Navigation::Init, &args, &mut budget)
+                    .err(),
+                Some(Bad)
+            );
+        }
         assert_eq!(
             s.navigate(
                 &app.program,
@@ -1131,7 +1140,7 @@ mod tests {
             .navigate(
                 &app.program,
                 Navigation::Init,
-                &[i, Value::This, Value::Class(entry)],
+                &[i, Value::This, Value::Class(ClassId::Activity(entry))],
                 &mut budget,
             )
             .unwrap();

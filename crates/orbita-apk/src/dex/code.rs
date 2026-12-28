@@ -7,6 +7,7 @@ mod switch;
 
 pub(super) struct Compiler<'a> {
     pub owner: usize,
+    pub application: Option<&'a str>,
     pub listeners: &'a alloc::collections::BTreeMap<usize, listeners::Definition>,
     pub method: usize,
     pub client: Option<usize>,
@@ -68,6 +69,16 @@ impl Compiler<'_> {
                 0x01 | 0x07 => Op::Move(x()?, y()?),
                 0x02 | 0x08 => Op::Move(a()?, self.reg(take()?)?),
                 0x03 | 0x09 if high == 0 => Op::Move(self.reg(take()?)?, self.reg(take()?)?),
+                0x0a if matches!(
+                    ops.last(),
+                    Some(Op::Invoke {
+                        target: Call::GetClass | Call::ClassName,
+                        ..
+                    })
+                ) =>
+                {
+                    return Err(Bad);
+                }
                 0x0a | 0x0c if previous => Op::Result(a()?),
                 0x0d if guard.is_some_and(|g| g.handler == base) => Op::DiscardException(a()?),
                 0x0e if high == 0 && !self.returns => Op::Return(None),
@@ -93,8 +104,17 @@ impl Compiler<'_> {
                     } else if self.types.get(target).copied() == Some(download::MANAGER) {
                         Op::DownloadClass(a()?)
                     } else {
-                        let screen = self.screens.get(&target).ok_or(Error::Framework)?;
-                        Op::Class(a()?, *screen)
+                        let class = match *self.types.get(target).ok_or(Bad)? {
+                            STRING => ClassId::String,
+                            "Ljava/lang/Class;" => ClassId::Class,
+                            "Ljava/lang/Integer;" => ClassId::Integer,
+                            APPLICATION => ClassId::FrameworkApplication,
+                            name if Some(name) == self.application => ClassId::Application,
+                            _ => ClassId::Activity(
+                                *self.screens.get(&target).ok_or(Error::Framework)?,
+                            ),
+                        };
+                        Op::Class(a()?, class)
                     }
                 }
                 0x1f => {
@@ -445,7 +465,10 @@ impl Compiler<'_> {
                         return Err(Bad);
                     }
                     if info.call == Call::Initializer
-                        || (info.call == Call::GetApplication && !matches!(code, 0x6e | 0x74))
+                        || (matches!(
+                            info.call,
+                            Call::GetApplication | Call::GetClass | Call::ClassName
+                        ) && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
                             && !matches!(code, 0x6f | 0x75))
@@ -585,6 +608,7 @@ mod tests {
             launcher: 0,
             file_callback: false,
             screens: &Default::default(),
+            application: None,
             methods,
             field_owners: owners,
             inherited: None,
@@ -599,6 +623,67 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn class_queries_require_exact_owners_and_virtual_reference_results() {
+        for (owner, name, signature, call) in [
+            (
+                "Ljava/lang/Object;",
+                "getClass",
+                "()Ljava/lang/Class;",
+                Call::GetClass,
+            ),
+            (
+                "Ljava/lang/Class;",
+                "getName",
+                "()Ljava/lang/String;",
+                Call::ClassName,
+            ),
+        ] {
+            let proto = Proto {
+                descriptor: signature.into(),
+                count: 0,
+            };
+            let target = Target::framework(owner, false, name, &proto).unwrap();
+            assert_eq!(target.call, call);
+            assert!(target.returns && !target.is_static && target.argc == 1);
+            for wrong in ["Lfoo/Object;", "Landroid/content/Context;"] {
+                assert!(Target::framework(wrong, false, name, &proto).is_err());
+            }
+            let integer = Proto {
+                descriptor: "()I".into(),
+                count: 0,
+            };
+            assert!(Target::framework(owner, false, name, &integer).is_err());
+            let compile = |words: &[u16]| {
+                decode(
+                    words,
+                    &[],
+                    &[Ref {
+                        class: 1,
+                        name: 0,
+                        signature: 0,
+                    }],
+                    &[target],
+                )
+            };
+            for opcode in [0x106e, 0x0174] {
+                assert!(matches!(&compile(&[opcode, 0, 2, 0x0e]).unwrap()[..],
+                    [Op::Invoke { target, argc: 1, .. }, Op::Return(None)] if *target == call));
+                assert!(matches!(
+                    &compile(&[opcode, 0, 2, 0x10c, 0x0e]).unwrap()[..],
+                    [Op::Invoke { .. }, Op::Result(1), Op::Return(None)]
+                ));
+                assert!(compile(&[opcode, 0, 2, 0x10a, 0x0e]).is_err());
+                assert!(compile(&[opcode, 0, 4, 0x0e]).is_err());
+            }
+            for wrong in [
+                0x106f, 0x1070, 0x1071, 0x1072, 0x0175, 0x0176, 0x0177, 0x0178, 0x206e,
+            ] {
+                assert!(compile(&[wrong, 0, 0, 0x0e]).is_err());
+            }
+        }
     }
 
     #[test]

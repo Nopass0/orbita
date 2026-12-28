@@ -83,6 +83,10 @@ impl<'a> Chain<'a> {
         Err(Error::Framework)
     }
 
+    pub fn descriptor(&self) -> Option<&'a str> {
+        self.0.first().map(|level| level.name)
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.0.iter().any(|l| l.name == name)
     }
@@ -431,6 +435,20 @@ impl Scope {
 // two forward skips to the final return. No instruction can clobber
 // the parameter, skip a lifecycle call or extend the phase step bound.
 fn guarded_context_store(registers: usize, body: &[Op]) -> bool {
+    let end = body.len();
+    // Optional discarded null check on the incoming Context. Keep the
+    // original branch destinations, which include this first instruction.
+    let body = match body {
+        [
+            Op::Invoke {
+                target: Call::GetClass,
+                argc: 1,
+                args,
+            },
+            tail @ ..,
+        ] if usize::from(args[0]) + 1 == registers => tail,
+        _ => body,
+    };
     let [
         Op::StaticContext {
             store: false,
@@ -464,7 +482,7 @@ fn guarded_context_store(registers: usize, body: &[Op]) -> bool {
         && *register == *input
         && source == destination
         && first == second
-        && usize::from(*first) == body.len()
+        && usize::from(*first) == end
 }
 
 fn no_helpers(_: usize) -> Result<()> {
@@ -486,7 +504,7 @@ fn body_ops(
     let first = registers.checked_sub(params).ok_or(Bad)?;
     context.get_mut(first..registers).ok_or(Bad)?.fill(true);
     let mut result = false;
-    for &op in body {
+    for (index, &op) in body.iter().enumerate() {
         let previous = core::mem::take(&mut result);
         match op {
             Op::Const(dst, _)
@@ -514,6 +532,15 @@ fn body_ops(
                 target: Preferences(_),
                 ..
             } => {}
+            // R8 uses Object.getClass() with a discarded result to
+            // check the receiver for null. It cannot yield a Context.
+            Op::Invoke {
+                target: GetClass,
+                args,
+                argc: 1,
+            } if kind == AppCreate
+                && context[usize::from(args[0])]
+                && !matches!(body.get(index + 1), Some(Op::Result(_))) => {}
             Op::Invoke {
                 target: ApplicationContext,
                 args,
@@ -1124,6 +1151,30 @@ mod tests {
     }
 
     #[test]
+    fn application_class_check_must_use_a_proven_context_and_discard_the_result() {
+        let check = |kind, body: &[Op]| body_ops(kind, 2, 1, body, no_helpers);
+        let query = call(Call::GetClass, 1);
+        assert!(check(Call::AppCreate, &[query]).is_ok());
+        assert!(
+            check(
+                Call::AppCreate,
+                &[
+                    call(Call::ApplicationContext, 1),
+                    Op::Result(0),
+                    call(Call::GetClass, 0)
+                ]
+            )
+            .is_ok()
+        );
+        for kind in [Call::AppAttach, Call::AppInit] {
+            assert!(check(kind, &[query]).is_err());
+        }
+        assert!(check(Call::AppCreate, &[call(Call::GetClass, 0)]).is_err());
+        assert!(check(Call::AppCreate, &[Op::Const(1, 0), query]).is_err());
+        assert!(check(Call::AppCreate, &[query, Op::Result(1)]).is_err());
+    }
+
+    #[test]
     fn context_null_checks_must_skip_exactly_the_store_and_reach_the_final_return() {
         let read = Op::StaticContext {
             store: false,
@@ -1144,6 +1195,19 @@ mod tests {
         let good = [read, branch(1, 0, 4), branch(0, 1, 4), write];
         assert!(guarded_context_store(2, &good));
         assert!(!guarded_context_store(3, &good));
+        let mut checked = [
+            call(Call::GetClass, 1),
+            read,
+            branch(1, 0, 5),
+            branch(0, 1, 5),
+            write,
+        ];
+        assert!(guarded_context_store(2, &checked));
+        checked[0] = call(Call::GetClass, 0);
+        assert!(!guarded_context_store(2, &checked));
+        checked[0] = call(Call::GetClass, 1);
+        checked[2] = branch(1, 0, 4);
+        assert!(!guarded_context_store(2, &checked));
         for (index, wrong) in [
             (
                 0,

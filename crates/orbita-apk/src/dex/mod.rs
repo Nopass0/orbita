@@ -218,6 +218,8 @@ pub(super) enum Call {
     Strings(StringOp),
     Construct(Node),
     ObjectInit,
+    GetClass,
+    ClassName,
     AppInit,
     AppAttach,
     AppCreate,
@@ -315,6 +317,18 @@ pub(super) enum Unary {
     IntToShort,
 }
 
+/// Only identities that the verified package or the framework owns.
+/// The Activity index is global to the package, including secondary DEX files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClassId {
+    Activity(usize),
+    Application,
+    FrameworkApplication,
+    Class,
+    String,
+    Integer,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Nop,
@@ -341,7 +355,7 @@ pub(super) enum Op {
         init: usize,
     },
     NewBuilder(u8),
-    Class(u8, usize),
+    Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
     StaticContext {
@@ -516,6 +530,8 @@ pub(super) struct Program {
     pub xml_clicks:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<String, usize>>,
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
+    // At most eight names. Only a Class.getName import needs the table.
+    pub screen_names: Option<alloc::collections::BTreeMap<usize, String>>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
     pub requires_internet: bool,
@@ -685,6 +701,8 @@ impl Target {
             (APPLICATION, "onCreate", "()V") => (AppCreate, false),
             (ACTIVITY | LIST_ACTIVITY, "<init>", "()V") => (BaseInit, false),
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
+            ("Ljava/lang/Object;", "getClass", "()Ljava/lang/Class;") => (GetClass, false),
+            ("Ljava/lang/Class;", "getName", "()Ljava/lang/String;") => (ClassName, false),
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
             (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
                 if context_owner(owner, own) =>
@@ -907,6 +925,8 @@ impl Target {
             returns: matches!(
                 call,
                 ToString
+                    | GetClass
+                    | ClassName
                     | Integer
                     | Format
                     | GetApplication

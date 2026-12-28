@@ -182,3 +182,23 @@ fn static_application_context_follows_navigation_without_escaping_the_launch() {
         assert!(!primary.needs_save());
     }
 }
+
+#[test]
+fn runtime_class_names_bind_the_actual_activity_and_secondary_application() {
+    let bytes = include_bytes!("../../tests/typenames/TypeNames.apk");
+    let package = Package::inspect(bytes.to_vec()).unwrap();
+    assert!(matches!(package.signature(), Signature::V2(_)));
+    assert_eq!(package.info().dex_files, 2);
+    package.installable().unwrap();
+    let mut activity = package.launch().unwrap();
+    let activity_name = "dev.orbita.typenames.NameActivity";
+    assert_eq!(activity.views()[0].text, activity_name);
+    for (index, name) in [
+        (1, "dev.orbita.typenames.NameApplication"),
+        (3, "java.lang.String"),
+        (2, activity_name),
+    ] {
+        activity.click(index).unwrap();
+        assert_eq!(activity.views()[0].text, name);
+    }
+}

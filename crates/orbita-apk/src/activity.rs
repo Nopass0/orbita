@@ -2,7 +2,7 @@
 //! References are small indices into this Activity's own stores.
 use crate::{
     Error, Result,
-    dex::{Call, Field, MAX_REGISTERS, Node, Op, Program},
+    dex::{Call, ClassId, Field, MAX_REGISTERS, Node, Op, Program},
 };
 use Error::State as Bad;
 use alloc::{
@@ -35,6 +35,7 @@ pub use drops::MAX_DROP_BYTES;
 pub(crate) mod files;
 mod input;
 mod intents;
+mod java;
 pub use intents::{BrowserReply, BrowserRoute, ShareText};
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
@@ -373,7 +374,8 @@ enum Value {
     InstalledPackages,
     PackageInfo(u8),
     ApplicationInfo(u8),
-    Class(usize),
+    Class(ClassId),
+    ClassName(ClassId),
     Intent(u8),
     Bundle(u8),
     Styled(u8),
@@ -455,6 +457,7 @@ impl Value {
                 | (Self::Store(_), Field::Preferences)
                 | (
                     Self::PackageName
+                        | Self::ClassName(_)
                         | Self::Platform(_)
                         | Self::Number(_)
                         | Self::String(_)
@@ -1728,6 +1731,8 @@ impl State {
                             None
                         }
                         Call::FilledArray
+                        | Call::GetClass
+                        | Call::ClassName
                         | Call::Format
                         | Call::GetApplication
                         | Call::ApplicationContext

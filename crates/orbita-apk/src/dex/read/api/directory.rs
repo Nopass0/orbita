@@ -515,3 +515,85 @@ fn telegram_x_static_context_fields_match_the_original_dex_without_execution() {
         );
     }
 }
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_class_queries_match_the_original_invokes_without_execution() {
+    extern crate std;
+    for (source, named) in [
+        ("ORBITA_TELEGRAM_X_APK", false),
+        ("ORBITA_TELEGRAM_X_1752_APK", true),
+    ] {
+        let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+        let index = DexIndex::inspect(&bytes).unwrap();
+        let d = File(&index.parts[0]);
+        let mut work = TEXT;
+        let mut symbols = Symbols::checked(&d, &mut work).unwrap();
+        let mut check = |owner, name, signature, offset: usize, receiver| {
+            let class = index.class(owner).unwrap().unwrap();
+            assert_eq!(class.file, 1);
+            let method = class.method(name, signature).unwrap();
+            let code = method.code_offset.unwrap();
+            let registers = d.u16(code).unwrap();
+            let mut at = code + 16 + offset * 2;
+            let mut input = receiver;
+            for (i, expected) in [Call::GetClass, Call::ClassName].into_iter().enumerate() {
+                assert!(offset + 4 * i + 3 < method.code_units);
+                assert_eq!(d.u16(at).unwrap(), 0x106e);
+                assert_eq!(d.u16(at + 4).unwrap(), input);
+                assert!(input < registers);
+                let row = symbols.methods.at(d.u16(at + 2).unwrap()).unwrap();
+                let class = symbols.ty(d.u16(row).unwrap()).unwrap();
+                let (method, proto) = symbols.signature(row).unwrap();
+                let target = Target::framework(&class, false, &method, &proto).unwrap();
+                assert_eq!(target.call, expected);
+                assert!(target.returns && !target.is_static && target.argc == 1);
+                std::println!(
+                    "{source} {owner}->{name} +{} {class}->{method}{}",
+                    offset + 4 * i,
+                    proto.descriptor
+                );
+                let next = d.u16(at + 6).unwrap();
+                if !named {
+                    assert!(!matches!(next & 255, 0x0a..=0x0c));
+                    break;
+                }
+                assert_eq!(next & 255, 0x0c);
+                input = next >> 8;
+                assert!(input < registers);
+                at += 8;
+            }
+        };
+        if named {
+            check(
+                "LD2/B;",
+                "b",
+                "(Landroid/content/Context;Ljava/lang/String;Landroidx/work/WorkerParameters;)Landroidx/work/c;",
+                114,
+                9,
+            );
+            check("LA0/e;", "o", "()V", 68, 0);
+        } else {
+            check(
+                "Lorg/thunderdog/challegram/BaseApplication;",
+                "onCreate",
+                "()V",
+                40,
+                3,
+            );
+            for offset in [0, 36] {
+                check("Lia0;", "b", "(Landroid/content/Context;)V", offset, 2);
+            }
+            for (offset, register) in [(45, 0), (1701, 1)] {
+                check(
+                    "Ljo;",
+                    "onCreate",
+                    "(Landroid/os/Bundle;)V",
+                    offset,
+                    register,
+                );
+            }
+        }
+    }
+}

@@ -330,6 +330,7 @@ mod tests {
                 launcher: 0,
                 file_callback: false,
                 screens: &Default::default(),
+                application: None,
                 methods: &[],
                 field_owners: &[0, 1],
                 inherited: Some(catalog.access(&fields, caller)),

@@ -361,6 +361,44 @@ cargo test --locked -p orbita-apk --features storage --lib application
 и новый путь в `--out`. Оба DEX создаются из исходных классов.
 Тестовый ключ для подписи создаётся заново.
 
+### Имена классов Activity и Application
+
+[TypeNames](../crates/orbita-apk/tests/typenames) содержит Activity
+в первом DEX и собственный класс Application во втором. При запуске
+`NameApplication.onCreate` вызывает `getApplicationContext().getClass()`
+и отбрасывает результат. Сам вызов проверяет ссылку. Затем экран
+сравнивает результат `getClass()` с литералом класса, полученным через
+`const-class`, и показывает имя через `Class.getName()`.
+
+| Действие | Ожидаемая строка |
+| --- | --- |
+| Первый экран и кнопка Activity | `dev.orbita.typenames.NameActivity` |
+| Кнопка Application | `dev.orbita.typenames.NameApplication` |
+| Кнопка String | `java.lang.String` |
+
+[Обработчик](../crates/orbita-apk/src/activity/java.rs) различает
+активную Activity, собственную или стандартную Application, строку,
+упакованное целое и объект Class. Для Activity используется индекс
+объявленного экрана из этого пакета. Только такой тип принимается
+конструктором явного Intent. Имена экранов сохраняются при импорте
+`Class.getName`. Все ссылки проверяются внутри Orbita.
+
+Разрешены `invoke-virtual` и `invoke-virtual/range` с одним получателем.
+Если результат нужен, его забирает следующая команда
+`move-result-object`. В фазе `Application.onCreate` допустима проверка
+доказанного контекста с отброшенным результатом, в том числе перед
+условной записью в статическое поле. Нулевой получатель завершает
+событие с ошибкой. Перехват `NullPointerException`, загрузка классов
+по имени и произвольная рефлексия остаются за пределами профиля.
+
+```sh
+python3 scripts/build-android-example.py --tools "$SDK" --type-names \
+  --out target/TypeNames.apk
+python3 scripts/build-android-example.py --tools "$SDK" --type-names \
+  --verify-only --out crates/orbita-apk/tests/typenames/TypeNames.apk
+cargo test --locked -p orbita-apk --lib runtime_class_names
+```
+
 ### Статический Context между экранами
 
 В [SessionOwner](../crates/orbita-apk/tests/sessionowner/SessionApplication.java)

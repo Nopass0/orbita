@@ -236,6 +236,7 @@ impl Program {
             entry: usize::MAX,
             application: None,
             screens: BTreeMap::new(),
+            screen_names: None,
             xml_clicks: BTreeMap::new(),
             persistent: false,
             requires_internet: false,
@@ -268,14 +269,20 @@ impl Program {
         // handler cannot lend its configChanges declaration to this screen.
         for (&descriptor, &id) in &links.screens {
             let screen = out.screens.get_mut(&id).ok_or(Bad)?;
+            if screen.configuration.is_none() && out.screen_names.is_none() {
+                continue;
+            }
+            let name = descriptor
+                .strip_prefix('L')
+                .and_then(|s| s.strip_suffix(';'))
+                .ok_or(Bad)?
+                .replace('/', ".");
             if screen.configuration.is_some() {
-                let name = descriptor
-                    .strip_prefix('L')
-                    .and_then(|s| s.strip_suffix(';'))
-                    .ok_or(Bad)?
-                    .replace('/', ".");
                 let slot = activities.iter().position(|a| a == &name).ok_or(Bad)?;
                 screen.changes = changes.get(slot).copied().unwrap_or(0);
+            }
+            if let Some(names) = &mut out.screen_names {
+                names.insert(id, name);
             }
         }
         drop(links);
@@ -521,12 +528,16 @@ impl<'a> Tables<'a> {
                     });
                     continue;
                 }
-                targets.push(Target::framework(
+                let target = Target::framework(
                     class(m.class)?,
                     screens.contains_key(&m.class) || lineage.is_base(m.class),
                     name,
                     proto,
-                )?);
+                )?;
+                if target.call == Call::ClassName {
+                    out.screen_names.get_or_insert_with(BTreeMap::new);
+                }
+                targets.push(target);
                 continue;
             };
             if let Some(listener) = handlers.get_mut(&m.class) {
@@ -784,6 +795,7 @@ impl<'a> Tables<'a> {
                     (body.access & 8 == 0).then_some(class(methods[i].class)?),
                 )),
                 screens: &screen_ids,
+                application: app.descriptor(),
                 words: code,
                 registers: registers as u8,
                 outs: outs as u8,

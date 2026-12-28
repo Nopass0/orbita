@@ -200,6 +200,7 @@ mod tests {
                 launcher: 0,
                 file_callback,
                 screens: &Default::default(),
+                application: None,
                 methods: &[Ref {
                     class: 1,
                     name: 0,

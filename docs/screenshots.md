@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec28-type-names"></a>
+## 28 декабря · Имена классов Android
+
+![Проверка Activity, Application и String в Orbita на ARM64](media/orbita-dec28-type-names.webp)
+
+После запуска TypeNames показывает имя Activity. Нажатия Application и String
+меняют строку над кнопками. Два повторных перехода проверяют, что старое
+значение не осталось на экране. На ARM64 и x86-64 совпали пять состояний,
+включая текст, число пикселей и семь событий. Размер сгенерированного кода
+составил 1 872 и 1 364 байта соответственно.
+
+[Сценарий для QEMU](../scripts/qemu-apk-typenames.py) проверяет подписанный
+[APK из двух DEX](../crates/orbita-apk/tests/typenames/) без Android VM.
+[Отдельная проверка Telegram X](telegram-android.md#проверки-класса-в-telegram-x)
+касается только байткода.
+
 <a id="dec28-hls-range"></a>
 ## Перемотка HLS в пределах одного файла
 

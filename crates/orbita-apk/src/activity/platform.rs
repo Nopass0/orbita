@@ -146,6 +146,12 @@ impl State {
                 array
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
+            (GetClass, [receiver]) => Value::Class(self.class_of(p, *receiver)?),
+            (ClassName, [Value::Class(class)]) => {
+                let name = class.name(p)?;
+                b.charge(name.len())?;
+                Value::ClassName(*class)
+            }
             (GetApplication, [This]) if !self.attached => Value::Int(0),
             (GetApplication | ApplicationContext, [This]) if self.attached => Value::Application,
             (ApplicationContext, [Value::Application]) => Value::Application,

@@ -341,6 +341,10 @@ Win64. Linux-программа устанавливается в формате
 На обеих архитектурах [ShareOut передаёт строку в CopyText](docs/apk-share.md#из-shareout-в-copytext)
 после выбора адресата. [Снимки отправки, копирования и сохранения](docs/screenshots.md#dec28-share)
 сделаны после загрузки без сети.
+[TypeNames](docs/screenshots.md#dec28-type-names) получает имена Activity,
+Application и строки через `getClass().getName()`. В сборках Orbita для
+ARM64 и x86-64 один подписанный APK прошёл пять одинаковых проверок.
+
 В [SessionOwner](docs/screenshots.md#dec28-session-owner) две Activity
 разделяют состояние приложения. На ARM64 и x86-64 проверены переходы
 между экранами, закрытие сеанса и повторное открытие.

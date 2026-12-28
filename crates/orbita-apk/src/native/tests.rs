@@ -633,17 +633,14 @@ fn static_context_services_and_forward_guards_match_on_both_native_targets() {
     assert_eq!(fields, [2, 2]);
 }
 
-#[test]
-fn session_owner_click_paths_match_the_guest_trace_on_both_targets() {
+fn event_counter<'a>(
+    program: &'a crate::dex::Program,
+    sites: &'a [Vec<bool>],
+) -> impl Fn(usize, &[bool]) -> (usize, usize) + 'a {
     use crate::dex::Call;
-    let bytes = include_bytes!("../../tests/sessionowner/SessionOwner.apk");
-    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
-    package.installable().unwrap();
-    let program = package.program.as_ref().unwrap();
-    let sites = inherited_services(program);
     // Sum gate sites on the specified D8 paths. A local call and its
     // callee's return both belong to the event that invoked the helper.
-    let count = |entry: usize, branches: &[bool]| {
+    move |entry: usize, branches: &[bool]| {
         let mut turns = branches.iter().copied();
         let mut pending = vec![(entry, 0)];
         let (mut calls, mut steps) = (0, 0);
@@ -671,7 +668,17 @@ fn session_owner_click_paths_match_the_guest_trace_on_both_targets() {
         }
         assert_eq!(turns.next(), None);
         (calls, steps)
-    };
+    }
+}
+
+#[test]
+fn session_owner_click_paths_match_the_guest_trace_on_both_targets() {
+    let bytes = include_bytes!("../../tests/sessionowner/SessionOwner.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let count = event_counter(program, &sites);
     let app = program.application.as_ref().unwrap();
     assert!(app.attach.is_none());
     let constructor = count(app.init, &[]);
@@ -701,4 +708,66 @@ fn session_owner_click_paths_match_the_guest_trace_on_both_targets() {
     assert_eq!(count(primary["refresh"], &[false]), (8, 10));
     assert_eq!(count(primary["open"], &[false, false, true]), (17, 20));
     assert_eq!(count(primary["open"], &[true, true]), (16, 18));
+}
+
+#[test]
+fn class_queries_and_literals_have_identical_native_service_sites() {
+    use crate::dex::Call;
+    let bytes = include_bytes!("../../tests/typenames/TypeNames.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let mut counts = [0; 3];
+    for (i, method) in p.methods.iter().enumerate() {
+        let Some(m) = method else { continue };
+        for (j, op) in m.ops.iter().enumerate() {
+            let slot = match op {
+                Op::Invoke {
+                    target: Call::GetClass,
+                    ..
+                } => 0,
+                Op::Invoke {
+                    target: Call::ClassName,
+                    ..
+                } => 1,
+                Op::Class(..) => 2,
+                _ => continue,
+            };
+            assert!(sites[i][j]);
+            counts[slot] += 1;
+        }
+    }
+    // One discarded result in the Application and three comparisons.
+    assert_eq!(counts, [4, 3, 3]);
+    let app = p.application.as_ref().unwrap();
+    assert_eq!(app.steps, 7);
+    assert!(sites[app.create.unwrap()].iter().all(|&gate| gate));
+}
+
+#[test]
+fn type_names_class_comparisons_take_the_expected_metered_paths() {
+    let bytes = include_bytes!("../../tests/typenames/TypeNames.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let count = event_counter(program, &sites);
+    let app = program.application.as_ref().unwrap();
+    assert!(app.attach.is_none());
+    let init = count(app.init, &[]);
+    let create = count(app.create.unwrap(), &[]);
+    assert_eq!((init.0 + create.0, init.1 + create.1), (7, 7));
+
+    let activity = &program.screens[&program.entry];
+    let clicks = &program.xml_clicks[&activity.init];
+    assert_eq!(count(activity.init, &[]), (2, 2));
+    assert_eq!(count(activity.create, &[false]), (16, 21));
+    assert_eq!(count(clicks["showActivity"], &[false]), (8, 10));
+    assert_eq!(count(clicks["showActivity"], &[true]), (7, 8));
+    for callback in ["showApplication", "showString"] {
+        // The error branch loads a literal instead of querying getName.
+        assert_eq!(count(clicks[callback], &[false]), (10, 12));
+        assert_eq!(count(clicks[callback], &[true]), (9, 10));
+    }
 }
