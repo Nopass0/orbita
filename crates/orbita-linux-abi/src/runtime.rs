@@ -649,8 +649,8 @@ impl<'a> Machine<'a> {
             27 => self.vm.mincore(a, b, c),
             35 => self.nanosleep(a, false, false),
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
-            // Namespace creation is restricted to a private, fork-like
-            // CLONE_NEWUSER child. Never pass a namespace bit to thread().
+            // Namespace creation is restricted to a private fork.
+            // spawn_process checks ownership for a nested PID namespace.
             56 if a & userns::NAMESPACES != 0 && !process::pids::namespace_clone(a) => Err(22),
             // Linux clone(2) shares parent_tid with the process descriptor.
             // Thread pidfds and passing both outputs aren't supported here.

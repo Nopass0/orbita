@@ -1,7 +1,7 @@
 //! Unprivileged user namespaces below an invocation's initial credentials.
 //! The kernel identity of every participant remains 1000:1000. A mapping
 //! changes its representation in a particular namespace, never ownership,
-//! permission checks, capabilities or the rights of another process family.
+//! permission checks or the rights of another process family.
 use super::{Machine, Result, process::Family};
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
@@ -106,6 +106,12 @@ impl Namespace {
 
     pub(super) fn target(&self) -> String {
         format!("user:[{}]", self.inode())
+    }
+
+    // Only the original owner of a direct child user namespace can
+    // create the private authority domain below its own PID namespace.
+    pub(super) fn direct_owner(&self, pid: u64) -> bool {
+        self.0.as_ref().is_some_and(|m| m.owner == pid && m.parent.depth == 1)
     }
 
     pub(super) fn initial(&self) -> bool {

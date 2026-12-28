@@ -436,3 +436,5 @@ fn a_faulted_inner_init_does_not_end_the_invocation() {
     assert_eq!(m.vm.word(p), Ok(11));
     assert_eq!(m.wait4([u64::MAX, p, 1, 0, 0, 0]), Err(10));
 }
+
+mod private;

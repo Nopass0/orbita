@@ -215,7 +215,7 @@ impl Family {
         let count = if self.scope() == Scope::ROOT {
             self.queue.len()
         } else {
-            self.queue.iter().filter(|b| b.identity.scope == self.scope()).count()
+            self.queue.iter().filter(|b| self.scope().sees(b.identity.scope)).count()
         };
         (count + 1).min(u16::MAX as usize) as u16
     }
@@ -226,6 +226,15 @@ impl Family {
 
     pub(super) fn userns(&self) -> &Namespace {
         &self.active.userns
+    }
+
+    pub(super) fn exclusive_pid_owner(&self) -> bool {
+        self.scope().first_level()
+            && self.scope().init() == self.pid()
+            && self.active.fs_group.is_none()
+            && self.active.fd_root.is_none()
+            && Rc::strong_count(&self.active.space) == 1
+            && !self.queue.iter().any(|b| self.scope().sees(b.identity.scope))
     }
 
     pub(super) fn can_map(&self, owner: u64) -> bool {
@@ -442,11 +451,25 @@ impl Machine<'_> {
         }
         // A vfork peer shares this address space even if the calling
         // process has no sibling threads. Never detach either side.
-        let active = &mut self.family.active;
-        if self.tasks.has_siblings() || Rc::strong_count(&active.space) != 1 {
+        if self.tasks.has_siblings() || Rc::strong_count(&self.family.active.space) != 1 {
             return Err(22);
         }
-        active.userns = active.userns.parent()?.child(active.pid);
+        // Only the exclusive owner creating a new user namespace below
+        // its own private PID namespace may administer a further PID level.
+        // NoNewPrivs constrains execve and survives namespace changes.
+        // unshare does not execute another image. This credential only
+        // creates a more restricted descendant of the caller's own PID
+        // namespace and is discarded on every successful exec.
+        let owns_private = self.family.exclusive_pid_owner()
+            && self.family.userns().direct_owner(self.family.pid());
+        let active = &mut self.family.active;
+        let detached = active.userns.parent()?.child(active.pid);
+        self.local.private = if owns_private {
+            super::capabilities::Private::new(&detached, active.scope)
+        } else {
+            Default::default()
+        };
+        active.userns = detached;
         // NEWUSER implies a private filesystem context. Detach only
         // after every fallible check so failure cannot split a group.
         active.fs_group = None;
@@ -465,17 +488,27 @@ impl Machine<'_> {
         if self.script.is_some() {
             return Err(1);
         }
-        // A private PID view requires a fresh unprivileged user namespace.
-        // Do not accept joins, shared images or a third PID level.
+        // A standalone NEWPID is meaningful only inside the owning
+        // private domain. Validate before allocating an ID or address space.
         let new_pid = flags & NEWPID != 0;
         let new_user = if flags & (NEWUSER | NEWPID) != 0 {
             if !pids::namespace_clone(flags) || clear_handlers {
                 return Err(22);
             }
-            if new_pid && self.family.scope() != Scope::ROOT {
-                return Err(22);
+            if flags & NEWUSER == 0 {
+                if self.family.scope() == Scope::ROOT {
+                    return Err(22);
+                }
+                if !self.local.private.can_create_pid(&self.family) {
+                    return Err(1);
+                }
+                None
+            } else {
+                if new_pid && self.family.scope() != Scope::ROOT {
+                    return Err(22);
+                }
+                Some(self.family.userns().parent()?)
             }
-            Some(self.family.userns().parent()?)
         } else {
             None
         };
@@ -546,7 +579,7 @@ impl Machine<'_> {
         };
         let id = self.family.id()?;
         let pid = u64::from(id);
-        let scope = if new_pid { Scope::child(id) } else { self.family.scope() };
+        let scope = if new_pid { self.family.scope().child(id) } else { self.family.scope() };
         let visible = self.family.scope().local(pid);
         let mut child = *regs;
         child.rax = 0;
@@ -559,6 +592,11 @@ impl Machine<'_> {
         let mut proc = ProcFiles::default();
         proc.save(&self.fs);
         let mut local = self.local.forked();
+        if new_user.is_some() || new_pid || flags & VM != 0 {
+            // Credentials never cross a namespace boundary or enter
+            // a shared-image process lending its parent's memory.
+            local.private = Default::default();
+        }
         if flags & VM == 0 {
             local.rseq = self.local.rseq;
         }
@@ -815,10 +853,13 @@ impl Machine<'_> {
             // descriptors. Revoke map initialization during dispatch, then
             // restore the previous image's status if this exec rolls back.
             let initializing = mem::take(&mut self.family.active.initializing_maps);
+            let credential = mem::take(&mut self.local.private);
             let launch = self.native(name, &args, &env, 0);
+            self.local.private = credential;
             self.family.active.initializing_maps = initializing;
             match launch? {
                 super::files::native::Launch::Exit(code) => {
+                    self.local.private = Default::default();
                     self.family.active.execed = true;
                     self.family.active.initializing_maps = false;
                     self.exit = Some(code);
@@ -852,7 +893,8 @@ impl Machine<'_> {
         let mut old = Memory::empty_slot(slot)?;
         self.vm.exchange(&mut old)?;
         let saved = (self.brk_min, self.brk_max, self.brk);
-        let local = self.local.child();
+        let mut local = self.local.child();
+        local.private = Default::default();
         let previous = mem::replace(&mut self.local, local);
         match self.load_path(&path, &args, &env, Some(&old)) {
             Ok(next) => {

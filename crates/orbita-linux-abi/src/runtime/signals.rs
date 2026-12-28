@@ -80,8 +80,9 @@ pub(super) struct Local {
     // A stable Linux CPU number, independent of the executing APIC ID.
     #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
     pub(super) cpu: u32,
-    // Both exec paths already keep the fixed unprivileged IDs and empty
-    // capability sets for every image. Preserve the irrevocable promise
+    pub(super) private: super::capabilities::Private,
+    // Both exec paths discard namespace credentials and keep the fixed
+    // kernel IDs. Preserve the irrevocable promise
     // across exec and copy it by value on thread creation and fork.
     pub(super) no_new_privs: bool,
     #[cfg(not(feature = "tools"))]
@@ -133,6 +134,7 @@ impl Local {
     pub(super) fn child(&self) -> Self {
         Self {
             name: self.name,
+            private: self.private.inherited(),
             no_new_privs: self.no_new_privs,
             #[cfg(not(feature = "tools"))]
             filters: self.filters.clone(),

@@ -1,10 +1,13 @@
-//! Linux capability requests for a process that has no capabilities.
-//! An application may discard its existing sets. A request for any bit
-//! always fails, including for a UID mapped to zero in a child namespace.
+//! Linux capability requests never grant host rights. A private task
+//! may retain a pre-existing namespace credential or irreversibly drop
+//! it. Mapping a UID to zero does not confer any capability.
 use super::{Machine, Result};
 
+mod private;
 mod sets;
-pub(super) use sets::{EMPTY, prctl};
+pub(super) use private::Private;
+pub(super) use sets::prctl;
+use sets::EMPTY;
 
 const V1: u32 = 0x1998_0330;
 const V2: u32 = 0x2007_1026;
@@ -57,16 +60,16 @@ impl Machine<'_> {
             .copy_out(header.checked_add(4).ok_or(14)?, &mut id)?;
         let tid = u32::from_le_bytes(id);
         let current = tid == 0 || u64::from(tid) == self.tid;
-        let mut words = EMPTY.record();
-        let sets = &mut words[..len];
         if set {
             if !current {
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 self.family.probe_capset(Rejected::OtherTask);
                 return Err(1);
             }
+            let mut words = [0; 24];
+            let sets = &mut words[..len];
             self.vm.copy_out(data, sets)?;
-            if sets.iter().any(|&b| b != 0) {
+            if !self.local.private.restrict(&self.family, sets) {
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 self.family.probe_capset(Rejected::classify(sets));
                 return Err(1);
@@ -75,11 +78,14 @@ impl Machine<'_> {
             if (tid as i32) < 0 {
                 return Err(22);
             }
-            if !current && !self.tasks.exists(u64::from(tid)) {
-                return Err(3);
-            }
+            let task = if current {
+                &self.local
+            } else {
+                self.tasks.inactive_local(u64::from(tid)).ok_or(3)?
+            };
             if data != 0 {
-                self.vm.write(data, sets)?;
+                let words = task.private.grants(&self.family).record();
+                self.vm.write(data, &words[..len])?;
             }
         }
         Ok(0)

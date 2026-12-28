@@ -55,6 +55,8 @@ CASES.update({
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "pid-private": ("orb-npid", "", 0,
+                    b"private PID scope, no_new_privs inherited, clone and clone3, irreversible drop\n", 0),
     "caps": ("orb-caps", "", 0,
              b"capget, proc and prctl agree, no elevated rights after UID mapping\n", 0),
     "fd-list": ("orb-list", "", 0,

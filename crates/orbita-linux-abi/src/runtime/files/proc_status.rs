@@ -79,7 +79,7 @@ impl Machine<'_> {
         let parent = self.family.local_parent();
         let threads = self.tasks.siblings().len() + 1;
         let nnp = u8::from(local.no_new_privs);
-        let caps = crate::runtime::capabilities::EMPTY;
+        let caps = local.private.grants(&self.family);
         #[cfg(not(feature = "tools"))]
         let filters = local.filters.count();
         #[cfg(feature = "tools")]

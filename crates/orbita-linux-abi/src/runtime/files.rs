@@ -752,6 +752,7 @@ impl Machine<'_> {
                 }
                 let start = pos.unwrap_or(f.offset.get());
                 control.write(&self.family, start, data)?;
+                self.local.private.after_mapping(&self.family, self.tasks.has_siblings());
                 if pos.is_none() {
                     f.offset.set(data.len());
                 }

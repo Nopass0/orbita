@@ -1,5 +1,5 @@
-//! All tasks start and remain without Linux capabilities. capget, prctl
-//! and proc status must agree, including after a user namespace change.
+//! Unprivileged defaults. Neither ambient nor file-derived capabilities
+//! exist, even when a task holds a private PID-namespace credential.
 use super::Result;
 
 const LAST_CAP: u64 = 40; // CAP_CHECKPOINT_RESTORE
@@ -59,7 +59,7 @@ pub(in crate::runtime) fn prctl(
         AMBIENT if arg4 == 0 && arg5 == 0 => match action {
             CLEAR_ALL if bit == 0 => Ok(0),
             IS_SET if bit <= LAST_CAP => Ok((EMPTY.ambient >> bit) & 1),
-            // Neither the permitted nor inheritable set can grant a bit.
+            // No task has any inheritable capability.
             RAISE if bit <= LAST_CAP => Err(1),
             // Removing a bit from an empty set is idempotent.
             LOWER if bit <= LAST_CAP => Ok(0),

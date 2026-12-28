@@ -1,4 +1,5 @@
-//! A single child PID namespace below the invocation. The allocator is
+//! A private PID namespace and at most one additional child level.
+//! The allocator is
 //! monotonic across the invocation. A local ID is therefore a stable offset,
 //! possibly with gaps. An offset alone never establishes visibility.
 //!
@@ -14,11 +15,13 @@ pub(super) const NEWPID: u64 = 0x2000_0000;
 
 pub(in crate::runtime) fn namespace_clone(flags: u64) -> bool {
     flags == NEWUSER | SIGCHLD || flags == NEWUSER | NEWPID | SIGCHLD
+        || flags == NEWPID | SIGCHLD
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime) struct Scope {
     init: u32,
+    parent: u32,
 }
 
 // Keep the sender's namespace even if a queued datagram or a listening
@@ -42,10 +45,14 @@ impl Actor {
 }
 
 impl Scope {
-    pub(in crate::runtime) const ROOT: Self = Self { init: 1 };
+    pub(in crate::runtime) const ROOT: Self = Self { init: 1, parent: 0 };
 
-    pub(super) fn child(init: u32) -> Self {
-        Self { init }
+    pub(super) fn child(self, init: u32) -> Self {
+        Self { init, parent: self.init }
+    }
+
+    pub(in crate::runtime) fn first_level(self) -> bool {
+        self.parent == Self::ROOT.init
     }
 
     pub(super) fn actor(self, id: u64) -> Actor {
@@ -65,7 +72,7 @@ impl Scope {
     }
 
     pub(super) fn sees(self, other: Self) -> bool {
-        self == Self::ROOT || self == other
+        self == Self::ROOT || self == other || self.init == other.parent
     }
 
     pub(in crate::runtime) fn visible(self, actor: Actor) -> u64 {
@@ -107,7 +114,7 @@ impl Family {
 
     pub(in crate::runtime) fn lock_owner(&self, raw: u64) -> u64 {
         if self.scope() == Scope::ROOT || self.queue.iter().any(|b| {
-            b.identity.pid == raw && b.identity.scope == self.scope()
+            b.identity.pid == raw && self.scope().sees(b.identity.scope)
         }) {
             self.scope().local(raw)
         } else {
@@ -125,7 +132,7 @@ impl Family {
         }
         self.zombies.retain(|pid, (parent, _, _)| {
             if *parent == scope.init() || self.queue.iter().any(|b| {
-                b.identity.pid == *parent && b.identity.scope == scope
+                b.identity.pid == *parent && scope.sees(b.identity.scope)
             }) {
                 if let Some(handle) = self.pidfds.remove(pid) {
                     handle.reaped();
@@ -135,7 +142,7 @@ impl Family {
             true
         });
         self.queue.retain(|b| {
-            if b.identity.scope != scope {
+            if !scope.sees(b.identity.scope) {
                 return true;
             }
             let id = b.identity.pid;
