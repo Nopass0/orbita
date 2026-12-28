@@ -61,6 +61,7 @@ orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
 orbita-compat = { path = "../orbita-compat", features = ["storage"] }
 orbita-mobile = { path = "../orbita-mobile" }
 spin.workspace = true
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
 orbita-abi = { path = "../orbita-abi" }
 orbita-core = { path = "../orbita-core" }
 orbita-desktop = { path = "../orbita-desktop" }

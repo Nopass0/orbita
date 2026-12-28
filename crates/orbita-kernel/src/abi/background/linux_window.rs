@@ -5,10 +5,7 @@ mod check;
 #[cfg(feature = "test-kit")]
 mod launch;
 mod delivery;
-#[cfg(any(feature = "live-usb", feature = "installed"))]
 pub(crate) use delivery::register;
-#[cfg(not(any(feature = "live-usb", feature = "installed")))]
-pub(crate) use delivery::register_disk;
 pub(super) mod network;
 
 use super::{

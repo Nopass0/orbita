@@ -17,7 +17,7 @@ pub(crate) fn register(heap_bytes: usize, enabled: bool) {
     }
     match source::open() {
         Ok(disk) => {
-            crate::abi::linux_window::register(disk, "/TELEGRAM.ORB", source::busy);
+            crate::abi::linux_window::register(crate::boot::packages::Packages::new(disk), "/TELEGRAM.ORB", source::busy);
             println!("usb: Telegram boot partition registered for on-demand reads");
         }
         Err(reason) => println!("usb: Telegram unavailable ({reason})"),

@@ -2390,6 +2390,7 @@ dependencies = [
  "rand_chacha",
  "rand_core",
  "rdrand",
+ "sha2",
  "spin",
  "uefi",
  "zeroize",

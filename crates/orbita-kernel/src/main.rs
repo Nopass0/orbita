@@ -767,18 +767,17 @@ fn kernel_main(
     // Standard VM images use the second AHCI disk as the ESP transport.
     // Setup payloads use read-only bytes compiled into each EFI application.
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
-    let mut esp_disk = driver_manager
+    let package_device = driver_manager
         .by_name_any("ahci-storage")
         .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
-        .and_then(|driver| driver.take_esp_disk());
-    #[cfg(not(any(feature = "live-usb", feature = "installed")))]
-    let package_device = esp_disk.as_mut().map(|disk| disk as &mut dyn orbita_fs::diskfs::SectorDevice);
+        .and_then(|driver| driver.take_esp_disk())
+        .map(boot::packages::Packages::from_boot);
     #[cfg(any(feature = "live-usb", feature = "installed"))]
-    let mut embedded = live::EmbeddedPackages::new();
-    #[cfg(any(feature = "live-usb", feature = "installed"))]
-    let package_device = Some(&mut embedded as &mut dyn orbita_fs::diskfs::SectorDevice);
-    let mut desktop_package = false;
-    if let Some(esp) = package_device {
+    let package_device = Some(boot::packages::Packages::new(live::EmbeddedPackages::new()));
+    if let Some(source_disk) = package_device {
+        let mut desktop_package = false;
+        let mut esp = source_disk.clone();
+        let esp = &mut esp as &mut dyn orbita_fs::diskfs::SectorDevice;
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
                 if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 55); }
@@ -808,6 +807,15 @@ fn kernel_main(
                             }
                             continue;
                         }
+                        // A command in the catalog needs an inode, not its payload.
+                        // A first open shares the original version with the process.
+                        if entry.name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("orbimg")) {
+                            match source_disk.attach(&mut shell_fs, &target, entry) {
+                                Ok(()) => staged += 1,
+                                Err(e) => println!("Orbita OS: package attach failed {target}: {e:?}"),
+                            }
+                            continue;
+                        }
                         let bytes = match fat.read_file(&target) {
                             Ok(bytes) => bytes,
                             Err(e) => {
@@ -829,7 +837,9 @@ fn kernel_main(
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
                     #[cfg(feature = "v8-runtime")]
-                    if !headless && (!LIVE_USB || shell_fs.file_version("/pkg/v8-engine.orbimg").is_ok()) {
+                    if !headless {
+                        // Only the trusted engine is pinned before mutable autorun.
+                        // A second probe of the same version could reread it.
                         abi::script::pin(&shell_fs);
                     }
                     println!("Orbita OS: pkg delivery staged {staged} bundle(s) from {source}");
@@ -963,16 +973,11 @@ fn kernel_main(
                 }
             }
         }
-    }
-    if desktop_package {
-        // The FatVolume borrow is over. Keep the very same device, so
-        // subsequent storage enumeration cannot redirect a launch.
-        #[cfg(not(any(feature = "live-usb", feature = "installed")))]
-        if let Some(disk) = esp_disk {
-            abi::linux_window::register_disk(disk);
+        if desktop_package {
+            // Share the original device. Subsequent storage enumeration
+            // cannot redirect a launch to a different medium.
+            abi::linux_window::register(source_disk, orbita_linux_abi::profile::PACKAGE, || false);
         }
-        #[cfg(any(feature = "live-usb", feature = "installed"))]
-        abi::linux_window::register(embedded, orbita_linux_abi::profile::PACKAGE, || false);
     }
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
@@ -1155,10 +1160,10 @@ fn kernel_main(
         if let Ok(apps) = shell_fs.list_path("/apps") {
             for entry in apps.entries {
                 let path = alloc::format!("/apps/{}", entry.name);
-                let Ok(bytes) = shell_fs.read_file_path(&path) else {
+                let Ok(bytes) = shell_fs.file_version(&path) else {
                     continue;
                 };
-                let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
+                let Ok(binary) = orbita_process::OrbExec::parse_version(&bytes) else {
                     continue;
                 };
                 if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {

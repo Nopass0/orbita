@@ -9,6 +9,7 @@ use uefi::boot;
 use uefi::mem::memory_map::MemoryType as UefiMemoryType;
 use uefi::prelude::*;
 mod graphics;
+pub(crate) mod packages;
 pub(crate) use graphics::{open_graphics_output, FirmwareOutputs};
 
 /// Total installed system RAM, if the firmware provides a complete

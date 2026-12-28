@@ -2,44 +2,14 @@
 //! the original read-only transport is kept before the first launch.
 use super::{ART, MemoryVolume, PACKAGE, Session, Source, Telegram, WindowIcon, check,
             log_line, log_line_fmt, monotonic_ms, port, preparing};
-use alloc::{boxed::Box, sync::Arc};
+use crate::boot::packages::Packages;
 use orbita_fs::{FsError, diskfs::SectorDevice, fat::FatVolume};
 use orbita_linux_abi::profile::TelegramReader;
 use spin::Mutex;
 
-type Disk = Arc<Mutex<Box<dyn Transport>>>;
-
-// Keep the streamed path private to the dedicated AHCI boot volume.
-// USB and installed media retain their existing sector and lifetime rules.
-trait Transport: Send {
-    fn device(&mut self) -> &mut dyn SectorDevice;
-
-    fn next(
-        &mut self, lba: u32, reader: &mut TelegramReader,
-    ) -> Result<Option<Telegram>, &'static str> {
-        read_sectors(self.device(), lba, reader)
-    }
-}
-
-fn read_sectors(
-    disk: &mut dyn SectorDevice, lba: u32, reader: &mut TelegramReader,
-) -> Result<Option<Telegram>, &'static str> {
-    reader.push(|chunk| {
-        disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
-    })
-}
-
-struct Ordinary<D>(D);
-
-impl<D: SectorDevice + Send> Transport for Ordinary<D> {
-    fn device(&mut self) -> &mut dyn SectorDevice {
-        &mut self.0
-    }
-}
-
 #[derive(Clone)]
 struct Medium {
-    disk: Disk,
+    disk: Packages,
     path: &'static str,
     busy: fn() -> bool,
     block_reads: bool,
@@ -55,64 +25,12 @@ static DELIVERY: Mutex<Option<Delivery>> = Mutex::new(None);
 
 /// Bind the boot medium, not a path in the writable namespace. The actual
 /// FAT lookup, all reservations and every payload read happen on request.
-pub(crate) fn register<D: SectorDevice + Send + 'static>(
-    disk: D, path: &'static str, busy: fn() -> bool,
-) {
-    bind(Ordinary(disk), path, busy, false);
-}
-
-/// Only the dedicated AHCI boot disk opts in to larger body reads. Other
-/// users of the same controller retain their normal request size.
-#[cfg(not(any(feature = "live-usb", feature = "installed")))]
-pub(crate) fn register_disk(disk: crate::disk::SystemDisk) {
-    struct BootDisk(orbita_hw::AhciDisk);
-
-    impl Transport for BootDisk {
-        fn device(&mut self) -> &mut dyn SectorDevice {
-            self
-        }
-
-        fn next(
-            &mut self, lba: u32, reader: &mut TelegramReader,
-        ) -> Result<Option<Telegram>, &'static str> {
-            if reader.bytes_read() == 0 {
-                // Authenticate the table and reserve the complete destination
-                // before accepting any streamed body sectors.
-                return read_sectors(self, lba, reader);
-            }
-            reader.push_stream(|bytes, work, receive| {
-                self.0.stream_batch(lba, bytes, work, receive)
-            })
-        }
-    }
-
-    impl SectorDevice for BootDisk {
-        fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
-            self.0.read_sectors(u64::from(lba), 1, out)
-        }
-
-        fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-            self.0.read_batch(lba, out)
-        }
-
-        fn write_sector(&mut self, _: u32, _: &[u8; 512]) -> bool {
-            false
-        }
-    }
-
-    match disk {
-        crate::disk::SystemDisk::Ahci(port) => bind(BootDisk(port), PACKAGE, || false, true),
-        other => register(other, PACKAGE, || false),
-    }
-}
-
-fn bind<D: Transport + 'static>(
-    disk: D, path: &'static str, busy: fn() -> bool, block_reads: bool,
-) {
+pub(crate) fn register(disk: Packages, path: &'static str, busy: fn() -> bool) {
+    let block_reads = disk.can_stream();
     let mut slot = DELIVERY.lock();
     if slot.is_none() {
         *slot = Some(Delivery::Disk(Medium {
-            disk: Arc::new(Mutex::new(Box::new(disk))), path, busy, block_reads,
+            disk, path, busy, block_reads,
         }));
         log_line("linux: Telegram launch source registered");
     }
@@ -174,8 +92,7 @@ impl Reading {
         log_line_fmt(format_args!(
             "linux: Telegram package read path={} bytes={}", self.medium.path, self.len
         ));
-        let mut disk = self.medium.disk.lock();
-        let mut volume = FatVolume::mount(disk.device()).map_err(|_| "cannot mount boot medium")?;
+        let mut volume = FatVolume::mount(&mut self.medium.disk).map_err(|_| "cannot mount boot medium")?;
         let (first, _) = volume.contiguous_extent(self.medium.path, self.len)
             .map_err(|_| "invalid or fragmented desktop package")?;
         self.first = Some(first);
@@ -188,7 +105,17 @@ impl Reading {
         let lba = u32::try_from(first + self.reader.bytes_read() / 512)
             .map_err(|_| "invalid boot file offset")?;
         let initial = self.reader.bytes_read() == 0;
-        let result = self.medium.disk.lock().next(lba, &mut self.reader)?;
+        // Authenticate the table and reserve the complete destination
+        // before accepting any streamed body sectors.
+        let result = if initial || !self.medium.block_reads {
+            self.reader.push(|chunk| {
+                self.medium.disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
+            })?
+        } else {
+            self.reader.push_stream(|bytes, work, receive| {
+                self.medium.disk.stream(lba, bytes, work, receive)
+            })?
+        };
         #[cfg(feature = "test-kit")]
         if initial {
             log_line_fmt(format_args!(
