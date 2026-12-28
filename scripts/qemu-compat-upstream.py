@@ -27,13 +27,23 @@ XXD_TEXT = "Orbita · Windows\n".encode("utf-8")
 CONFIG = "1abbdda5bf7b31762677e8131721d6bb9474b1b18a26d266a4d1ab0b304d2a01"
 PROJECT = (b"Name: OrbitaMath\nDescription: Local project\nVersion: 3.7.2\n"
            b"Libs: -lorbitmath -lm\nCflags: -DORBITA=1\n")
+FILT = "9bb8da93ba72bb3d919aba7b41c1a8e78b7e0464cdce2a0d3cc6211781c341e5"
+SYMBOLS = b"?add@Math@@YAHHH@Z\n?ping@@YAXXZ\n"
+FILT_HELP = (b"usage: vc++filt [-_ahnp] [symbols...] <input\n  -_     32-bit mode\n"
+             b"  -a     print access specifiers\n  -h     print usage message\n"
+             b"  -n     64-bit mode\n  -p     do not print parameters\n")
 WINDOWS = {
+    "filt": ("vc++filt.exe", 20624, FILT),
     "w64": ("make2compdb.exe", 44184, PE),
     "xxd": ("xxd.exe", 44688, XXD),
     "config": ("pkg-config.exe", 46232, CONFIG),
     "project": ("pkg-config.exe", 46232, CONFIG),
 }
 CASES = {
+    "filt": (("names", "compat run --stdin symbols.txt vc++filt.exe -p", 0),
+             ("full", "compat run --stdin symbols.txt vc++filt.exe", 0),
+             ("usage", "compat run vc++filt.exe -h", 0),
+             ("invalid", "compat run vc++filt.exe -z", 1)),
     "gunzip": (("version", "compat run gunzip.orbimg -V", 0),
                ("text", "compat run --stdin sample.gz gunzip.orbimg -c", 0)),
     "w64": (("version", "compat run make2compdb.exe --version", 0),
@@ -51,6 +61,7 @@ CASES = {
                ("missing", "compat run pkg-config.exe --modversion sample", 1)),
 }
 RESULTS = {
+    "filt": ("filt", "W64DEVKIT_FILT_PASS"),
     "gunzip": ("debian", "DEBIAN_GUNZIP_PASS"),
     "w64": ("windows", "W64DEVKIT_MAKE2COMPDB_PASS"),
     "xxd": ("xxd", "W64DEVKIT_XXD_PASS"),
@@ -95,7 +106,9 @@ def prepare_windows(source, work, profile):
     if len(data) != size or sha256(data).hexdigest() != digest:
         raise ValueError(f"unrecognized {name}")
     (work / name).write_bytes(data)
-    if profile == "xxd":
+    if profile == "filt":
+        (work / "symbols.txt").write_bytes(SYMBOLS)
+    elif profile == "xxd":
         (work / "sample.bin").write_bytes(XXD_BINARY)
         (work / "source.hex").write_bytes(XXD_TEXT.hex().encode("ascii") + b"\n")
     elif profile == "project":
@@ -107,6 +120,13 @@ def prepare_windows(source, work, profile):
 
 
 def verify(data, label, profile, compressed=False):
+    if profile == "filt":
+        return data == {
+            "names": b"Math::add\nping\n",
+            "full": b"int __cdecl Math::add(int,int)\nvoid __cdecl ping(void)\n",
+            "usage": FILT_HELP,
+            "invalid": FILT_HELP,
+        }.get(label)
     if profile == "project":
         return data == {
             "version": b"3.7.2\n",
@@ -235,6 +255,7 @@ if __name__ == "__main__":
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--deb", type=Path, help="klibc-utils_2.0.14-1_amd64.deb")
     target.add_argument("--exe", type=Path, help="make2compdb.exe from W64DevKit x64 2.12.1")
+    target.add_argument("--filt", type=Path, help="vc++filt.exe from W64DevKit x64 2.12.1")
     target.add_argument("--xxd", type=Path, help="xxd.exe from W64DevKit x64 2.12.1")
     target.add_argument("--pkg-config", type=Path, help="pkg-config.exe from W64DevKit x64 2.12.1")
     target.add_argument("--project", type=Path, help="pkg-config.exe with one explicitly selected .pc file")
@@ -252,7 +273,7 @@ if __name__ == "__main__":
             profile = "gunzip"
         else:
             candidates = {"w64": args.exe, "xxd": args.xxd, "config": args.pkg_config,
-                          "project": args.project}
+                          "project": args.project, "filt": args.filt}
             profile, source = next((p, path) for p, path in candidates.items() if path)
             prepare_windows(source, work, profile)
         mode = "import" if args.import_files else "seed"

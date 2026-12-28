@@ -5,9 +5,7 @@ use Error::{Format as Bad, Layout as Invalid};
 use alloc::vec::Vec;
 use object::{
     LittleEndian as LE, pe,
-    read::{
-        pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile, PeFile32, PeFile64},
-    },
+    read::pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile, PeFile32, PeFile64},
 };
 
 pub(super) struct Segment<'a> {
@@ -74,27 +72,35 @@ impl<'a> Plan<'a> {
     }
 
     pub fn info(&self, size: usize) -> Info {
-        let crt = self
-            .imports
-            .iter()
-            .any(|(_, a)| matches!(a, Api::Runtime(_)));
-        let shell = self.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW));
-        let kernel = self
-            .imports
-            .iter()
-            .any(|(_, a)| !matches!(a, Api::Runtime(_) | Api::ArgvW));
+        let (mut crt, mut kernel, mut shell, mut debug) = (false, false, false, false);
+        for (_, api) in &self.imports {
+            match api {
+                Api::Runtime(_) => crt = true,
+                Api::ArgvW => shell = true,
+                Api::UnDecorateSymbolName => debug = true,
+                _ => kernel = true,
+            }
+        }
         Info {
             orbimg: false,
-            interface: match (crt, kernel, shell) {
+            interface: match (crt, kernel, shell, debug) {
                 _ if self.dialog() => "KERNEL32 · USER32",
-                (false, false, false) => "Linux",
-                (true, false, false) => "MSVCRT",
-                (false, true, false) => "KERNEL32",
-                (true, true, false) => "KERNEL32 · MSVCRT",
-                (false, false, true) => "SHELL32",
-                (false, true, true) => "KERNEL32 · SHELL32",
-                (true, false, true) => "MSVCRT · SHELL32",
-                (true, true, true) => "KERNEL32 · MSVCRT · SHELL32",
+                (false, false, false, false) => "Linux",
+                (true, false, false, false) => "MSVCRT",
+                (false, true, false, false) => "KERNEL32",
+                (true, true, false, false) => "KERNEL32 · MSVCRT",
+                (false, false, true, false) => "SHELL32",
+                (false, true, true, false) => "KERNEL32 · SHELL32",
+                (true, false, true, false) => "MSVCRT · SHELL32",
+                (true, true, true, false) => "KERNEL32 · MSVCRT · SHELL32",
+                (false, false, false, true) => "DBGHELP",
+                (true, false, false, true) => "MSVCRT · DBGHELP",
+                (false, true, false, true) => "KERNEL32 · DBGHELP",
+                (true, true, false, true) => "KERNEL32 · MSVCRT · DBGHELP",
+                (false, false, true, true) => "SHELL32 · DBGHELP",
+                (false, true, true, true) => "KERNEL32 · SHELL32 · DBGHELP",
+                (true, false, true, true) => "MSVCRT · SHELL32 · DBGHELP",
+                (true, true, true, true) => "KERNEL32 · MSVCRT · SHELL32 · DBGHELP",
             },
             platform: self.platform,
             bits: (self.word * 8) as u8,
@@ -336,7 +342,8 @@ impl<'a> Plan<'a> {
                 && !dll.eq_ignore_ascii_case(b"comctl32.dll")
                 && (gui
                     || !(dll.eq_ignore_ascii_case(b"shell32.dll")
-                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")))
+                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")
+                        || dll.eq_ignore_ascii_case(b"dbghelp.dll")))
             {
                 return Err(Error::Import);
             }
@@ -406,10 +413,12 @@ impl<'a> Plan<'a> {
                 .imports
                 .iter()
                 .any(|(_, api)| matches!(api, Api::ExitProcess))
-                || plan
-                    .imports
-                    .iter()
-                    .any(|(_, api)| matches!(api, Api::ArgvW | Api::Runtime(_))))
+                || plan.imports.iter().any(|(_, api)| {
+                    matches!(
+                        api,
+                        Api::ArgvW | Api::Runtime(_) | Api::UnDecorateSymbolName
+                    )
+                }))
         {
             return Err(Error::Subsystem);
         }
@@ -417,5 +426,39 @@ impl<'a> Plan<'a> {
             return Err(Error::Import);
         }
         Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::{WinCall, image};
+
+    #[test]
+    fn dbghelp_is_console_only_and_survives_orbimg_conversion() {
+        // Reuse the two descriptors of our window fixture. Its .rdata starts
+        // at RVA 0x2000 and contains a spare text area before the import table.
+        // Replace the second module and its sole name. Never execute this data.
+        let mut bytes = include_bytes!("../tests/examples/window.exe").to_vec();
+        let data = &mut bytes[0x600..];
+        assert_eq!(&data[0x17d..0x188], b"USER32.dll\0");
+        assert_eq!(&data[0x164..0x170], b"MessageBoxW\0");
+        let symbol = b"\0\0UnDecorateSymbolName\0";
+        data[..12].copy_from_slice(b"DBGHELP.dll\0");
+        data[16..16 + symbol.len()].copy_from_slice(symbol);
+        data[0xbc..0xc0].copy_from_slice(&0x2000u32.to_le_bytes());
+        for at in [0xf8, 0x128] {
+            data[at..at + 8].copy_from_slice(&0x2010u64.to_le_bytes());
+        }
+        assert!(matches!(Plan::read(&bytes), Err(Error::Import)));
+        let nt = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+        bytes[nt + 24 + 68..nt + 24 + 70].copy_from_slice(&3u16.to_le_bytes());
+        let plan = Plan::read(&bytes).unwrap();
+        assert_eq!(plan.info(bytes.len()).interface, "KERNEL32 · DBGHELP");
+        let imported = image::import(&bytes).unwrap();
+        let program = image::read(&imported).unwrap();
+        assert_eq!(program.imports().last(), Some(&WinCall::Undecorate));
+        bytes[0x600 + 18] = b'u';
+        assert!(matches!(image::import(&bytes), Err(Error::Import)));
     }
 }

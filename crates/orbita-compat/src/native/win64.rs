@@ -102,6 +102,7 @@ table! {
     CrtCompareN => Runtime(RuntimeCall::CompareN),
     CrtPrintList => Runtime(RuntimeCall::PrintList),
     Size => GetFileSizeEx,
+    Undecorate => UnDecorateSymbolName,
 }
 
 impl WinCall {

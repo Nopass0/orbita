@@ -5,6 +5,7 @@ pub(super) use crt::Call as RuntimeCall;
 mod document;
 mod process;
 pub(super) use process::Call as ProcessCall;
+mod symbols;
 mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
@@ -15,6 +16,7 @@ const INPUT_HANDLE: u64 = 0x100;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
     MessageBoxW,
+    UnDecorateSymbolName,
     Window(crate::wizard::Call),
     GetFileType,
     GetFileSizeEx,
@@ -70,7 +72,7 @@ impl Api {
             | Self::DirectoryW
             | Self::ConsoleMode => 2,
             Self::GetModuleFileNameW | Self::GetEnvironmentVariableW => 3,
-            Self::MessageBoxW | Self::VirtualAlloc => 4,
+            Self::MessageBoxW | Self::VirtualAlloc | Self::UnDecorateSymbolName => 4,
             Self::ReadFile
             | Self::WriteFile
             | Self::WriteConsoleA
@@ -158,6 +160,12 @@ impl Api {
         if module.eq_ignore_ascii_case(b"msvcrt.dll") {
             return Ok(Self::Runtime(crt::Call::parse(name)?));
         }
+        if module.eq_ignore_ascii_case(b"dbghelp.dll") {
+            return match name {
+                b"UnDecorateSymbolName" => Ok(Self::UnDecorateSymbolName),
+                _ => Err(Error::Import),
+            };
+        }
         if !module.eq_ignore_ascii_case(b"kernel32.dll") {
             return Err(Error::Import);
         }
@@ -193,6 +201,7 @@ impl Api {
     pub fn name(self) -> &'static str {
         match self {
             Self::MessageBoxW => "MessageBoxW",
+            Self::UnDecorateSymbolName => "UnDecorateSymbolName",
             Self::Window(call) => call.name(),
             Self::GetFileType => "GetFileType",
             Self::GetFileSizeEx => "GetFileSizeEx",
@@ -246,6 +255,7 @@ pub(super) struct Console {
     environment: process::Environment,
     last_error: u32,
     converted_input: usize,
+    symbol_bytes: usize,
     module: Vec<u8>,
     pub narrow: u64,
     pub unicode: u64,
@@ -373,6 +383,7 @@ impl Console {
             }
             Api::Runtime(call) => self.runtime(mem, call, args, sp),
             Api::Process(call) => self.process(mem, call, args),
+            Api::UnDecorateSymbolName => self.undecorate(mem, args),
             Api::GetStdHandle => match a as i32 {
                 -10 => Ok(Reply::Value(INPUT_HANDLE)),
                 -11 => Ok(Reply::Value(1)),

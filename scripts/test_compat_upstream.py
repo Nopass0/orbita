@@ -23,6 +23,20 @@ class UpstreamFixture(unittest.TestCase):
                         upstream["prepare_windows"](source, root, profile)
                     self.assertEqual(list(root.iterdir()), [source])
 
+    def test_symbols_require_real_decoding_and_distinct_status_on_bad_options(self):
+        verify = upstream["verify"]
+        expected = {"names": b"Math::add\nping\n",
+                    "full": b"int __cdecl Math::add(int,int)\nvoid __cdecl ping(void)\n",
+                    "usage": upstream["FILT_HELP"], "invalid": upstream["FILT_HELP"]}
+        self.assertEqual(len(expected["usage"]), 182)
+        self.assertEqual([(label, code) for label, _, code in upstream["CASES"]["filt"]],
+                         [("names", 0), ("full", 0), ("usage", 0), ("invalid", 1)])
+        for label, data in expected.items():
+            self.assertTrue(verify(data, label, "filt"))
+            for bad in (upstream["SYMBOLS"], data[:-1], data + b"\0", data.replace(b"\n", b"\r\n")):
+                self.assertFalse(verify(bad, label, "filt"))
+        self.assertFalse(verify(expected["names"], "full", "filt"))
+
     def test_hex_columns_decode_and_denial_each_require_exact_output(self):
         expected = {
             "columns": b"0007FF804F726269\n746120C2B7205769\n6E646F777320F09F\nAA900A\n",

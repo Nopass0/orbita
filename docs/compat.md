@@ -1178,6 +1178,7 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" --compressed \
 | `w64devkit-x64-2.12.1.7z.exe` | 69 548 888 | `4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a` |
 | `w64devkit/w64devkit.exe` | 39 056 | `056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2` |
 | `w64devkit/bin/pkg-config.exe` | 46 232 | `1abbdda5bf7b31762677e8131721d6bb9474b1b18a26d266a4d1ab0b304d2a01` |
+| `w64devkit/bin/vc++filt.exe` | 20 624 | `9bb8da93ba72bb3d919aba7b41c1a8e78b7e0464cdce2a0d3cc6211781c341e5` |
 | `w64devkit/bin/xxd.exe` | 44 688 | `dc9742c877d76aae7bc20f1970de152e0f2132d68624e7931acd49e80b8fdfc2` |
 | `w64devkit/bin/make2compdb.exe` | 44 184 | `757e1f716ee4852020df07dd728e0f96e408a40d671d5c1accdc5f3875d47e9a` |
 
@@ -1188,7 +1189,24 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
   --exe target/make2compdb.data --out target/compat-win
 ```
 
-Программа получает строку `gcc -o main main.c` с LF как обычные данные.
+Для отдельной проверки имён функций MSVC можно использовать ещё один PE
+из этого же архива.
+
+```sh
+7zz x -so w64devkit-x64-2.12.1.7z.exe 'w64devkit/bin/vc++filt.exe' > target/filt.data
+python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
+  --filt target/filt.data --out target/compat-filt
+```
+
+Консольная реализация `DBGHELP!UnDecorateSymbolName` разбирает полные
+сигнатуры свободных функций со скалярными типами, в том числе в нескольких
+пространствах имён. Например, `?add@Math@@YAHHH@Z` даёт
+`int __cdecl Math::add(int,int)` или `Math::add` при `-p`. Методы,
+шаблоны, ссылки, указатели и неизвестные флаги завершаются ошибкой.
+Проверяются границы строк, буфер результата и перекрытие диапазонов.
+Системная DLL с диска при этом не загружается.
+
+В тесте make2compdb программа получает строку `gcc -o main main.c` с LF как обычные данные.
 Компилятор не запускается. Сценарий ожидает номер версии `2026-09-15`,
 одну запись JSON с виртуальным каталогом, исходником `main.c`,
 результатом `main` и четырьмя аргументами команды. Для успешного результата

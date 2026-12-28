@@ -149,6 +149,8 @@ fn main() {
             || action.starts_with("seed-gunzip=")
             || action.starts_with("import-gunzip=")
             || action.starts_with("import-xxd=")
+            || action.starts_with("import-filt=")
+            || action.starts_with("seed-filt=")
             || action.starts_with("import-w64=")
             || action.starts_with("import-project=")
             || action.starts_with("import-config=")
@@ -179,6 +181,8 @@ fn main() {
                 &[("pkg-config.exe", b"MZ"), ("app.pc", b"Name: "), ("lib.pc", b"Name: ")]
             } else if kind == "seed-config" {
                 &[("pkg-config.exe", b"MZ")]
+            } else if kind == "seed-filt" {
+                &[("vc++filt.exe", b"MZ"), ("symbols.txt", b"?add@Math@@")]
             } else if kind == "seed-xxd" {
                 &[
                     ("xxd.exe", b"MZ"),

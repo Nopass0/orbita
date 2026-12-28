@@ -74,6 +74,33 @@ fn native_c_strings_stop_at_a_terminator_or_a_bound_before_the_guard_page() {
 }
 
 #[test]
+fn both_windows_abis_decode_a_symbol_ending_at_the_last_mapped_byte() {
+    for word in [4, 8] {
+        let mut host = User::new();
+        let imports = [WinCall::Undecorate];
+        let stack = Stack::windows(b"symbols.exe\0", &imports).unwrap();
+        let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+        let symbol = b"?answer@api@@YAHXZ\0";
+        let src = LOW + 4 * PAGE - symbol.len() as u64;
+        let dst = LOW + PAGE;
+        let sp = LOW + 2 * PAGE;
+        assert!(host.write(src, symbol));
+        let args = [src, dst, 65536, 0x80];
+        let action = if word == 4 {
+            for (i, arg) in args.into_iter().enumerate() {
+                assert!(host.write(sp + 4 * (i as u64 + 1), &(arg as u32).to_le_bytes()));
+            }
+            engine.call32(&mut host, imports[0], sp)
+        } else {
+            engine.call(&mut host, imports[0], args, sp)
+        };
+        let expected = b"int __cdecl api::answer(void)\0";
+        assert_eq!(action, Action::Resume(expected.len() as u64 - 1));
+        assert_eq!(host.read(dst, expected.len()), Some(expected.as_slice()));
+    }
+}
+
+#[test]
 fn win32_seek_consumes_five_words_and_returns_a_full_large_integer() {
     let task = Task::new(
         "reader32.exe",
