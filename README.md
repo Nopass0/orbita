@@ -482,6 +482,9 @@ HTTP-сервис по команде с COM1. [Как запустить три
 
 <img src="docs/media/orbita-dec28-heads-map.webp" width="640" alt="Второй монитор слева от основного перед сменой их ролей">
 
+Если драйвер отклонил откат пробной схемы, [повторить возврат](docs/screenshots.md#dec28-display-cancel)
+можно кнопкой «Вернуть», клавишей Escape или командой `display cancel`.
+
 [Кадры Vulkan/Venus](docs/screenshots.md#dec24-vulkan) ·
 [Запуск в Orbita VM](docs/vm.md#ускорение-рабочего-стола) ·
 [Устройство рендера](docs/drivers/virtio-gpu-backends.md)

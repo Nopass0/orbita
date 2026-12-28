@@ -10,8 +10,18 @@ const PATH: &str = "/home/user/.orbita-displays";
 const SECONDS: f64 = 15.;
 
 struct Trial {
+    // Retain the last accepted layout until the driver actually restores
+    // it. A hotplug can arrive before the queued rollback is consumed.
     original: Layout,
-    deadline: f64,
+    phase: TrialPhase,
+}
+
+#[derive(Clone, Copy)]
+enum TrialPhase {
+    Preview { deadline: f64 },
+    Restoring { retry: bool },
+    // Keep and Revert still work, but never spin on a failing driver.
+    RestoreFailed,
 }
 
 #[derive(Default)]
@@ -25,12 +35,25 @@ pub(crate) struct Displays {
     trial: Option<Trial>,
     request: Option<Layout>,
     sensor_rotation: Option<u16>,
-    reverting: bool,
 }
 
 impl Displays {
     pub(super) fn previewing(&self) -> bool {
-        self.reverting || self.request.is_some() || self.trial.is_some()
+        self.request.is_some() || self.trial.is_some()
+    }
+
+    fn restoring(&self) -> bool {
+        matches!(
+            self.trial.as_ref().map(|t| t.phase),
+            Some(TrialPhase::Restoring { .. })
+        )
+    }
+
+    fn prompt(&self) -> Option<TrialPhase> {
+        self.trial
+            .as_ref()
+            .map(|t| t.phase)
+            .filter(|phase| !matches!(phase, TrialPhase::Restoring { .. }))
     }
 }
 
@@ -92,7 +115,7 @@ impl Ui {
         }
         let d = &mut self.displays;
         next.validate(&d.sinks)?;
-        if d.reverting || d.request.is_some() {
+        if d.restoring() || d.request.is_some() {
             return Err(Invalid::Placement);
         }
         if next != d.active {
@@ -135,7 +158,6 @@ impl Desktop {
         state.sensor_rotation = None;
         state.trial = None;
         state.request = None;
-        state.reverting = false;
         self.activate_displays(layout);
     }
 
@@ -209,9 +231,8 @@ impl Desktop {
             self.activate_displays(layout);
             return;
         }
-        if state.reverting || state.trial.as_ref().is_some_and(|t| t.original == layout) {
+        if state.trial.as_ref().is_some_and(|t| t.original == layout) {
             state.trial = None;
-            state.reverting = false;
         } else {
             let original = state
                 .trial
@@ -219,7 +240,9 @@ impl Desktop {
                 .map_or_else(|| state.active.clone(), |t| t.original);
             state.trial = Some(Trial {
                 original,
-                deadline: time + SECONDS,
+                phase: TrialPhase::Preview {
+                    deadline: time + SECONDS,
+                },
             });
         }
         self.activate_displays(layout);
@@ -233,9 +256,19 @@ impl Desktop {
             self.rotation_failed(rotation);
             return;
         }
-        if state.reverting {
-            state.trial = None;
-            state.reverting = false;
+        if let Some(t) = &mut state.trial
+            && let TrialPhase::Restoring { retry } = t.phase
+        {
+            if retry {
+                // Try once at the next safe frame boundary. A second
+                // refusal needs a fresh user action, even past the deadline.
+                t.phase = TrialPhase::Restoring { retry: false };
+                state.request = Some(t.original.clone());
+            } else {
+                t.phase = TrialPhase::RestoreFailed;
+            }
+            self.ui.anims.mark_active();
+            return;
         }
         let l = self.settings.language;
         self.notify(Notice::new(
@@ -264,16 +297,17 @@ impl Desktop {
 
     fn confirm_displays(&mut self, keep: bool) {
         let d = &mut self.ui.displays;
-        if d.reverting || d.request.is_some() {
+        if d.restoring() || d.request.is_some() {
             return;
         }
-        let Some(trial) = d.trial.take() else { return };
+        let Some(trial) = &mut d.trial else { return };
         if !keep {
-            d.reverting = true;
-            d.request = Some(trial.original);
+            trial.phase = TrialPhase::Restoring { retry: true };
+            d.request = Some(trial.original.clone());
             self.ui.anims.mark_active();
             return;
         }
+        d.trial = None;
         // Re-read at confirmation. An I/O error, symlink or oversized file
         // must never be mistaken for an absent profile to overwrite.
         let saved = match self.sys.read_optional(PATH, PROFILE_LIMIT) {
@@ -338,8 +372,10 @@ impl Desktop {
                     (ny - w.rect.h * 0.5).clamp(work.y, (work.bottom() - w.rect.h).max(work.y));
             }
         }
-        if let Some(t) = &d.trial {
-            let cancel = self.ui.now >= t.deadline || self.ui.input.pressed(Key::Escape);
+        if let Some(phase) = d.prompt() {
+            let expired =
+                matches!(phase, TrialPhase::Preview { deadline } if self.ui.now >= deadline);
+            let cancel = expired || self.ui.input.pressed(Key::Escape);
             let keep = self
                 .ui
                 .input
@@ -360,7 +396,7 @@ impl Desktop {
 impl Desktop {
     pub(super) fn confirmation_rect(&self) -> Option<Rect> {
         let area = self.ui.primary_screen();
-        if self.ui.displays.trial.is_some() {
+        if self.ui.displays.prompt().is_some() {
             let w = (area.w - 24.).min(556.);
             return Some(Rect::new(
                 area.center().x - w / 2.,
@@ -391,10 +427,9 @@ impl Desktop {
                 );
             }
         }
-        let Some(trial) = &self.ui.displays.trial else {
+        let Some(phase) = self.ui.displays.prompt() else {
             return;
         };
-        let seconds = libm::ceil((trial.deadline - now).max(0.)) as u32;
         let r = self.confirmation_rect().unwrap();
         let compact = r.w < 490.;
         let lang = self.settings.language;
@@ -406,7 +441,15 @@ impl Desktop {
             1.,
             t.accent_line,
         );
-        let question = lang.text("Оставить режим?", "Keep this layout?");
+        let question = match phase {
+            TrialPhase::Preview { deadline } => {
+                let seconds = libm::ceil((deadline - now).max(0.)) as u32;
+                let label = lang.text("Оставить режим?", "Keep this layout?");
+                format!("{label}  ·  {seconds}")
+            }
+            TrialPhase::RestoreFailed => lang.text("Сбой возврата", "Restore failed").into(),
+            TrialPhase::Restoring { .. } => return,
+        };
         let line = Rect::new(
             r.x + 16.,
             r.y + 4.,
@@ -416,7 +459,7 @@ impl Desktop {
         self.ui.p.text_in(
             line,
             &text::TITLE_SM,
-            &format!("{question}  ·  {seconds}"),
+            &question,
             t.ink,
             if compact { 0.5 } else { 0. },
         );
@@ -610,7 +653,7 @@ impl Desktop {
                 Vec::new()
             }
             ["keep" | "cancel"] => {
-                if self.ui.displays.trial.is_none() {
+                if self.ui.displays.prompt().is_none() || self.ui.displays.request.is_some() {
                     ok = false;
                     alloc::vec!["No display preview".into()]
                 } else {
@@ -703,6 +746,163 @@ mod tests {
         assert_ne!(next, d.ui.displays.active);
         d.display_applied(next, time);
         frame(d, time + 0.1, None);
+    }
+
+    #[test]
+    fn cancelled_primary_rotation_and_scale_cannot_leak_across_a_hotplug() {
+        for key in [Some(Key::Escape), None] {
+            let mut d = desktop();
+            frame(&mut d, 0., None);
+            let original = d.ui.displays.active.clone();
+            apply(&mut d, "2 main", 1.);
+            apply(&mut d, "2 scale 125", 2.);
+            apply(&mut d, "2 rotate 90", 3.);
+            frame(&mut d, if key.is_some() { 4. } else { 18. }, key);
+            // The driver checks for hotplug before taking a queued rollback.
+            let mut live = pair();
+            live[1] = Sink::virtio(1, 1600, 900, None).unwrap();
+            let expected = original.reconnect(&pair(), &live).unwrap();
+            let next = d.preferred_displays(&live).unwrap();
+            assert_eq!(next, expected);
+            d.attach_displays(live, next);
+            assert!(d.take_display_request().is_none());
+            assert!(!d.ui.displays.previewing());
+        }
+    }
+
+    #[test]
+    fn rollback_retries_once_then_waits_for_an_explicit_cancel() {
+        let mut d = desktop();
+        frame(&mut d, 0., None);
+        let original = d.ui.displays.active.clone();
+        apply(&mut d, "2 left", 1.);
+        apply(&mut d, "2 main", 2.);
+        let shown = d.ui.displays.active.clone();
+        d.display_command(None, "cancel");
+        for _ in 0..2 {
+            assert!(d.confirmation_rect().is_none());
+            assert_eq!(d.take_display_request().as_ref(), Some(&original));
+            assert!(d.take_display_request().is_none());
+            assert_eq!(d.preferred_displays(&pair()).as_ref(), Some(&original));
+            d.display_command(None, "keep");
+            d.display_failed();
+            assert_eq!(d.ui.displays.active, shown);
+        }
+        let prompt = d
+            .confirmation_rect()
+            .expect("manual recovery remains available");
+        frame(&mut d, 600., None);
+        assert_eq!(d.confirmation_rect(), Some(prompt));
+        assert!(d.take_display_request().is_none());
+        assert_eq!(d.preferred_displays(&pair()).as_ref(), Some(&original));
+        d.display_command(None, "cancel");
+        let retry = d.take_display_request().unwrap();
+        assert_eq!(retry, original);
+        d.display_applied(retry, 602.);
+        assert_eq!(d.ui.displays.active, original);
+        assert!(!d.ui.displays.previewing());
+        assert!(d.take_display_request().is_none());
+    }
+
+    #[test]
+    fn rejected_rollback_keeps_its_anchor_for_new_edits_and_escape() {
+        let mut d = desktop();
+        frame(&mut d, 0., None);
+        let original = d.ui.displays.active.clone();
+        apply(&mut d, "2 main", 1.);
+        frame(&mut d, 16., None);
+        for _ in 0..2 {
+            assert_eq!(d.take_display_request().as_ref(), Some(&original));
+            d.display_failed();
+        }
+        apply(&mut d, "2 fps 24", 17.);
+        frame(&mut d, 18., Some(Key::Escape));
+        assert_eq!(d.take_display_request(), Some(original));
+    }
+
+    #[test]
+    fn transient_rejection_does_not_auto_save_a_preview_or_repeat_after_success() {
+        let mut d = desktop();
+        frame(&mut d, 0., None);
+        let original = d.ui.displays.active.clone();
+        apply(&mut d, "2 main", 1.);
+        apply(&mut d, "1 rotate 90", 2.);
+        frame(&mut d, 3., Some(Key::Escape));
+        assert_eq!(d.take_display_request().as_ref(), Some(&original));
+        d.display_failed();
+        let retry = d.take_display_request().expect("second attempt");
+        assert_eq!(retry, original);
+        d.display_applied(retry, 4.);
+        frame(&mut d, 40., None);
+        assert!(!d.ui.displays.previewing());
+        assert!(d.take_display_request().is_none());
+        assert_eq!(d.ui.displays.active, original);
+    }
+
+    #[test]
+    fn failed_restore_can_be_retried_from_the_banner_on_both_widths() {
+        for width in [480, 1024] {
+            let mut live = pair();
+            live[1] = Sink::virtio(1, width, 800, None).unwrap();
+            let original = Layout::initial(&live).unwrap();
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.attach_displays(live, original.clone());
+            frame(&mut d, 0., None);
+            apply(&mut d, "2 main", 1.);
+            frame(&mut d, 16., None);
+            for _ in 0..2 {
+                assert_eq!(d.take_display_request().as_ref(), Some(&original));
+                d.display_failed();
+            }
+            let r = d.confirmation_rect().unwrap();
+            let x = if r.w < 490. {
+                r.center().x - 122.
+            } else {
+                r.right() - 258.
+            };
+            let (width, height) = d.ui.displays.active.size();
+            for (time, down) in [(17., false), (17.1, true), (17.2, false)] {
+                d.frame(&FrameInput {
+                    time,
+                    width,
+                    height,
+                    scale: 1.,
+                    mouse: Some(Vec2::new(x + 57., r.bottom() - 34.)),
+                    buttons: crate::input::MouseButtons(u8::from(down)),
+                    ..Default::default()
+                });
+            }
+            assert!(d.confirmation_rect().is_none());
+            assert_eq!(d.take_display_request(), Some(original));
+        }
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn failing_restore_preserves_the_disk_profile_until_a_deliberate_keep() {
+        let mut d = Desktop::new(Box::new(crate::system::ShellPort::demo("QEMU", "VirtIO")));
+        let sinks = pair();
+        let initial = d.preferred_displays(&sinks).unwrap();
+        d.attach_displays(sinks.clone(), initial);
+        frame(&mut d, 0., None);
+        apply(&mut d, "2 fps 24", 1.);
+        d.display_command(None, "keep");
+        let bytes = d.sys.read_file(PATH).unwrap();
+        let original = d.ui.displays.active.clone();
+        apply(&mut d, "2 main", 2.);
+        d.display_command(None, "cancel");
+        for _ in 0..2 {
+            assert_eq!(d.take_display_request().as_ref(), Some(&original));
+            d.display_command(None, "keep");
+            d.display_failed();
+        }
+        frame(&mut d, 500., None);
+        assert_eq!(d.sys.read_file(PATH).unwrap(), bytes);
+        assert!(d.take_display_request().is_none());
+        frame(&mut d, 501., Some(Key::Enter));
+        let saved = Profile::decode(&d.sys.read_file(PATH).unwrap()).unwrap();
+        assert_eq!(saved.restore(&sinks), Some(d.ui.displays.active.clone()));
+        assert!(!d.ui.displays.previewing());
     }
 
     #[test]
