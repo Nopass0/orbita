@@ -193,6 +193,210 @@ function html(n) {
 function field(el) {
     if(nodeDocument(el)===doc) fields.set(el._key,[el._key,el.value,el.checked]);
 }
+// The native DOM stores plain name/value pairs. Keep that fast path for
+// normal reads and writes. Only materialize attribute identities on demand.
+// Namespaced entries must never become native HTML handlers or resource URLs.
+const attrLists=new WeakMap(), attrNodes=new WeakMap(), attrMaps=new WeakMap(), attrToken={};
+const namespacedElements=new WeakSet(), liveAttributes=new WeakMap();
+function attributeList(el) {
+    let entries=attrLists.get(el);
+    if(!entries) {
+        entries=Array.from(el._attrs,([name,value])=>attributeEntry(name,value,el));
+        attrLists.set(el,entries);
+    }
+    return entries;
+}
+function attributeEntry(name,value,ownerElement=null,namespaceURI=null,prefix=null,localName=name) {
+    return {name,value,ownerElement,namespaceURI,prefix,localName,node:null};
+}
+function htmlAttributeName(key) {
+    return /[^\x00-\x7f]/.test(key)?key.replace(/[A-Z]/g,s=>s.toLowerCase()):key.toLowerCase();
+}
+function attributeKey(el,key) {
+    return el.namespaceURI==="http://www.w3.org/1999/xhtml" && nodeDocument(el) instanceof HTMLDocument?
+        htmlAttributeName(key):key;
+}
+function readAttribute(el,key) {
+    // A namespace collision needs the first matching qualified name.
+    if(namespacedElements.has(el)) return attrLists.get(el).find(a=>a.name===key)?.value??null;
+    return el._attrs.get(key)??null;
+}
+function attrNamespace(ns) { return ns==null?null:`${ns}`||null; }
+function qualifiedAttribute(ns,name,value) {
+    const parts=name.split(":",3);
+    if(parts.length>2 || !parts.every(p=>namePart.test(p)))
+        throw new DOMException("Invalid attribute name","InvalidCharacterError");
+    const prefix=parts.length===2?parts[0]:null;
+    if((prefix && !ns) || (prefix==="xml" && ns!=="http://www.w3.org/XML/1998/namespace") ||
+       ((name==="xmlns" || prefix==="xmlns") !== (ns==="http://www.w3.org/2000/xmlns/")))
+        throw new DOMException("Invalid attribute namespace","NamespaceError");
+    return attributeEntry(name,value,null,ns,prefix,parts.at(-1));
+}
+function byNamespace(entries,namespaceURI,localName) {
+    return entries.find(a=>a.namespaceURI===namespaceURI && a.localName===localName);
+}
+function attributeData(node) {
+    const entry=attrNodes.get(node);
+    if(!entry) throw TypeError("Expected an attribute");
+    return entry;
+}
+function attributeNode(entry,owner) {
+    if(!entry) return null;
+    if(!entry.node) entry.node=owned(new Attr(attrToken,entry),owner??nodeDocument(entry.ownerElement));
+    return entry.node;
+}
+class Attr extends Node {
+    constructor(token,entry) {
+        if(token!==attrToken) throw TypeError("Illegal constructor");
+        super(entry.name,2);
+        attrNodes.set(this,entry);
+    }
+    get namespaceURI(){return attributeData(this).namespaceURI;}
+    get prefix(){return attributeData(this).prefix;}
+    get localName(){return attributeData(this).localName;}
+    get name(){return attributeData(this).name;}
+    get ownerElement(){return attributeData(this).ownerElement;}
+    get specified(){attributeData(this);return true;}
+    get value(){return attributeData(this).value;}
+    set value(v){
+        const entry=attributeData(this), value=`${v}`;
+        if(entry.ownerElement) changeAttribute(entry.ownerElement,entry.name,value,entry);
+        else entry.value=value;
+    }
+}
+exposeInterface(Attr);
+function attributeChanged(el,key,old,value,entry) {
+    const ns=entry?.namespaceURI??null, local=entry?.localName??key;
+    if(ns!==null) namespacedElements.add(el);
+    else {
+        resetFormHandler(el,key);
+        if(old!==value) {
+            if(value===null) el._attrs.delete(key);
+            else el._attrs.set(key,value);
+            if(key==="id" && nodeDocument(el)===doc) {
+                documentIds.delete(old);
+                documentIds.delete(value);
+            }
+            if(key==="class") classVersion++;
+            mark(el,key);
+            if(hasShadow && (key==="slot" || key==="name")) invalidateSlots(el,key);
+        }
+    }
+    mutation("attributes",el,local,old,null,null,null,null,ns);
+    if(definitions.size) attributeReaction(el,local,old,value,ns);
+}
+function changeAttribute(el,key,value,entry) {
+    const old=entry?entry.value:el._attrs.get(key);
+    if(entry) entry.value=value;
+    else attrLists.get(el)?.push(attributeEntry(key,value,el));
+    attributeChanged(el,key,old,value,entry);
+}
+function setAttributeNode(el,node) {
+    const entry=attributeData(node);
+    if(!(el instanceof Element)) throw TypeError("Illegal invocation");
+    if(entry.ownerElement===el) return node;
+    if(entry.ownerElement) throw new DOMException("Attribute already attached","InUseAttributeError");
+    const entries=attributeList(el), old=byNamespace(entries,entry.namespaceURI,entry.localName);
+    const replaced=attributeNode(old);
+    if(old) {
+        old.ownerElement=null;
+        entries[entries.indexOf(old)]=entry;
+    } else entries.push(entry);
+    entry.ownerElement=el;
+    owned(node,nodeDocument(el));
+    attributeChanged(el,entry.name,old?.value,entry.value,entry);
+    return replaced;
+}
+function removeAttributeEntry(el,entry) {
+    if(!entry || entry.ownerElement!==el)
+        throw new DOMException("Attribute not found","NotFoundError");
+    const entries=attrLists.get(el);
+    entries.splice(entries.indexOf(entry),1);
+    entry.ownerElement=null;
+    attributeChanged(el,entry.name,entry.value,null,entry);
+    return entry.node;
+}
+function attributeMapOwner(map) {
+    const el=attrMaps.get(map);
+    if(!el) throw TypeError("Illegal invocation");
+    return el;
+}
+function attributeIndex(key) {
+    return typeof key==="string" && /^(0|[1-9][0-9]*)$/.test(key) && +key<4294967295;
+}
+function mapEntry(target,key) {
+    if(typeof key!=="string" || key in target) return;
+    const el=attributeMapOwner(target), entries=attrLists.get(el);
+    if(attributeIndex(key)) return entries[key];
+    if(attributeKey(el,key)===key) return entries.find(a=>a.name===key);
+}
+const attributeProperties={
+    get(target,key,receiver) {
+        const entry=mapEntry(target,key);
+        return entry?attributeNode(entry):Reflect.get(target,key,receiver);
+    },
+    has(target,key){return key in target || !!mapEntry(target,key);},
+    ownKeys(target) {
+        const el=attributeMapOwner(target), entries=attrLists.get(el);
+        const keys=new Set(entries.map((_,i)=>String(i)));
+        for(const {name} of entries)
+            if(!(name in target) && !attributeIndex(name) && attributeKey(el,name)===name) keys.add(name);
+        return [...keys,...Reflect.ownKeys(target)];
+    },
+    getOwnPropertyDescriptor(target,key) {
+        const entry=mapEntry(target,key);
+        return entry?{value:attributeNode(entry),enumerable:attributeIndex(key),configurable:true,writable:false}:
+            Reflect.getOwnPropertyDescriptor(target,key);
+    },
+    defineProperty(target,key,desc) {
+        return !attributeIndex(key) && !mapEntry(target,key) && Reflect.defineProperty(target,key,desc);
+    },
+    deleteProperty(target,key){return !mapEntry(target,key) && Reflect.deleteProperty(target,key);},
+    preventExtensions(){return false;}
+};
+class NamedNodeMap {
+    constructor(token,el) {
+        if(token!==attrToken) throw TypeError("Illegal constructor");
+        const proxy=new Proxy(this,attributeProperties);
+        attrMaps.set(this,el);
+        attrMaps.set(proxy,el);
+        return proxy;
+    }
+    get length(){return attrLists.get(attributeMapOwner(this)).length;}
+    item(index){
+        const el=attributeMapOwner(this);
+        if(!arguments.length) throw TypeError("Expected index");
+        return attributeNode(attrLists.get(el)[+index>>>0]);
+    }
+    getNamedItem(name){
+        if(!arguments.length) throw TypeError("Expected attribute name");
+        const el=attributeMapOwner(this), key=attributeKey(el,`${name}`);
+        return attributeNode(attrLists.get(el).find(a=>a.name===key));
+    }
+    getNamedItemNS(ns,local){
+        if(arguments.length<2) throw TypeError("Expected namespace and attribute name");
+        const el=attributeMapOwner(this);
+        return attributeNode(byNamespace(attrLists.get(el),attrNamespace(ns),`${local}`));
+    }
+    setNamedItem(node){return setAttributeNode(attributeMapOwner(this),node);}
+    setNamedItemNS(node){return setAttributeNode(attributeMapOwner(this),node);}
+    removeNamedItem(name){
+        if(!arguments.length) throw TypeError("Expected attribute name");
+        const el=attributeMapOwner(this), key=attributeKey(el,`${name}`);
+        const entry=attrLists.get(el).find(a=>a.name===key);
+        attributeNode(entry);
+        return removeAttributeEntry(el,entry);
+    }
+    removeNamedItemNS(ns,local){
+        if(arguments.length<2) throw TypeError("Expected namespace and attribute name");
+        const el=attributeMapOwner(this);
+        const entry=byNamespace(attrLists.get(el),attrNamespace(ns),`${local}`);
+        attributeNode(entry);
+        return removeAttributeEntry(el,entry);
+    }
+    [Symbol.iterator](){attributeMapOwner(this);return Array.prototype.values.call(this);}
+}
+exposeInterface(NamedNodeMap);
 class Element extends Node {
     constructor(tag,key) {
         const def=byConstructor.size?byConstructor.get(new.target):null;
@@ -216,45 +420,67 @@ class Element extends Node {
     get dataset() { return this._data ||= dataset(this); }
     get style() { return this._style ||= new Proxy(new CSSStyleDeclaration(this),styleProxy); }
     set style(value) { this.style.cssText=value; }
-    get attributes() { return list(Array.from(this._attrs,([name,value])=>({name,value,nodeName:name,nodeValue:value}))); }
-    getAttributeNames() { return Array.from(this._attrs.keys()); }
-    hasAttributes() { return this._attrs.size!==0; }
-    hasAttribute(k) { return this._attrs.has(string(k).toLowerCase()); }
-    getAttribute(k) { return this._attrs.get(string(k).toLowerCase()) ?? null; }
+    get attributes() {
+        if(!liveAttributes.has(this)) {
+            attributeList(this);
+            liveAttributes.set(this,new NamedNodeMap(attrToken,this));
+        }
+        return liveAttributes.get(this);
+    }
+    getAttributeNames() { return attrLists.get(this)?.map(a=>a.name)??Array.from(this._attrs.keys()); }
+    hasAttributes() { return (attrLists.get(this)?.length??this._attrs.size)!==0; }
+    getAttributeNode(k) {
+        if(!arguments.length) throw TypeError("Expected attribute name");
+        const key=attributeKey(this,`${k}`);
+        return attributeNode(attributeList(this).find(a=>a.name===key));
+    }
+    getAttributeNodeNS(ns,k) {
+        if(arguments.length<2) throw TypeError("Expected namespace and attribute name");
+        ns=attrNamespace(ns); k=`${k}`;
+        return attributeNode(byNamespace(attributeList(this),ns,k));
+    }
+    setAttributeNode(node) { return setAttributeNode(this,node); }
+    setAttributeNodeNS(node) { return setAttributeNode(this,node); }
+    removeAttributeNode(node) { return removeAttributeEntry(this,attributeData(node)); }
+    hasAttribute(k) { return readAttribute(this,attributeKey(this,`${k}`))!==null; }
+    getAttribute(k) { return readAttribute(this,attributeKey(this,`${k}`)); }
     setAttribute(k,v) {
-        k=string(k).toLowerCase(); v=string(v);
-        const old=this._attrs.get(k);
-        resetFormHandler(this,k);
-        if (old!==v) {
-            this._attrs.set(k,v);
-            if(k==="id" && nodeDocument(this)===doc) {
-                documentIds.delete(old);
-                documentIds.delete(v);
-            }
-            if(k==="class") classVersion++;
-            mark(this,k);
-            if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
-        }
-        mutation("attributes",this,k,old);
-        if(definitions.size) attributeReaction(this,k,old,v);
+        k=`${k}`; v=`${v}`;
+        const key=attributeKey(this,k);
+        changeAttribute(this,key,v,attrLists.get(this)?.find(a=>a.name===key));
     }
-    getAttributeNS(ns,k) { return this.getAttribute(k); }
-    hasAttributeNS(ns,k) { return this.hasAttribute(k); }
-    setAttributeNS(ns,k,v) { this.setAttribute(k,v); }
+    getAttributeNS(ns,k) {
+        ns=attrNamespace(ns); k=`${k}`;
+        if(ns===null) return this._attrs.get(k)??null;
+        const entries=attrLists.get(this);
+        return entries?byNamespace(entries,ns,k)?.value??null:null;
+    }
+    hasAttributeNS(ns,k) { return this.getAttributeNS(ns,k)!==null; }
+    setAttributeNS(ns,k,v) {
+        const entry=qualifiedAttribute(attrNamespace(ns),`${k}`,`${v}`);
+        const entries=attributeList(this), old=byNamespace(entries,entry.namespaceURI,entry.localName);
+        if(old) changeAttribute(this,old.name,entry.value,old);
+        else {
+            entries.push(entry);
+            entry.ownerElement=this;
+            attributeChanged(this,entry.name,undefined,entry.value,entry);
+        }
+    }
     removeAttribute(k) {
-        k=string(k).toLowerCase();
-        const old=this._attrs.get(k);
-        if (this._attrs.delete(k)) {
-            resetFormHandler(this,k);
-            if(k==="id" && nodeDocument(this)===doc) documentIds.delete(old);
-            if(k==="class") classVersion++;
-            mark(this,k);
-            if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
-            mutation("attributes",this,k,old);
-            if(definitions.size) attributeReaction(this,k,old,null);
-        }
+        const key=attributeKey(this,`${k}`), entries=attrLists.get(this);
+        if(entries) {
+            const entry=entries.find(a=>a.name===key);
+            if(entry) removeAttributeEntry(this,entry);
+        } else if(this._attrs.has(key)) attributeChanged(this,key,this._attrs.get(key),null);
     }
-    removeAttributeNS(ns,k) { this.removeAttribute(k); }
+    removeAttributeNS(ns,k) {
+        ns=attrNamespace(ns); k=`${k}`;
+        const entries=attrLists.get(this);
+        if(entries) {
+            const entry=byNamespace(entries,ns,k);
+            if(entry) removeAttributeEntry(this,entry);
+        } else if(ns===null && this._attrs.has(k)) attributeChanged(this,k,this._attrs.get(k),null);
+    }
     toggleAttribute(k,force) {
         const active=force === undefined ? !this.hasAttribute(k) : !!force;
         if (active) this.setAttribute(k,""); else this.removeAttribute(k);
@@ -275,7 +501,9 @@ class Element extends Node {
     }
     get outerHTML() {
         let s="<"+this.localName;
-        for (const [k,v] of this._attrs) s+=" "+k+'="'+escape(v)+'"';
+        const entries=attrLists.get(this);
+        if(entries) for(const {name,value} of entries) s+=" "+name+'="'+escape(value)+'"';
+        else for(const [k,v] of this._attrs) s+=" "+k+'="'+escape(v)+'"';
         s+=">";
         return empty.has(this.localName) ? s : s+this.innerHTML+"</"+this.localName+">";
     }
@@ -914,6 +1142,7 @@ class DocumentType extends Node {
 const xmlNameStart="A-Z_a-z\\xC0-\\xD6\\xD8-\\xF6\\xF8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF"+
     "\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}";
 const namePart=new RegExp("^["+xmlNameStart+"][-.0-9\\xB7\\u0300-\\u036F\\u203F\\u2040"+xmlNameStart+"]*$","u");
+const attributeName=new RegExp("^[:"+xmlNameStart+"][-.:0-9\\xB7\\u0300-\\u036F\\u203F\\u2040"+xmlNameStart+"]*$","u");
 class DOMImplementation {
     #owner;
     constructor(token,owner) {
@@ -1021,6 +1250,17 @@ class Document extends Node {
         tag=string(tag).toLowerCase();
         return this===doc?scriptElement(tag):owned(plainElement(tag),this);
     }
+    createAttribute(name) {
+        if(!documents.has(this) || !arguments.length) throw TypeError("Expected document and attribute name");
+        name=`${name}`;
+        if(!attributeName.test(name)) throw new DOMException("Invalid attribute name","InvalidCharacterError");
+        if(this instanceof HTMLDocument) name=htmlAttributeName(name);
+        return attributeNode(attributeEntry(name,""),this);
+    }
+    createAttributeNS(ns,name) {
+        if(!documents.has(this) || arguments.length<2) throw TypeError("Expected namespace and attribute name");
+        return attributeNode(qualifiedAttribute(attrNamespace(ns),`${name}`,""),this);
+    }
     createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
     importNode(node,deep=false) {
         if(!(node instanceof Node)) throw TypeError("Expected a node");
@@ -1029,7 +1269,10 @@ class Document extends Node {
     }
     adoptNode(node) {
         if(!(node instanceof Node) || node.nodeType===9 || roots.has(node)) throw new DOMException("Cannot adopt node","NotSupportedError");
-        node.remove();
+        if(node.nodeType===2) {
+            const entry=attributeData(node);
+            if(entry.ownerElement) removeAttributeEntry(entry.ownerElement,entry);
+        } else node.remove();
         return owned(node,this);
     }
     createElementNS(ns,tag) {

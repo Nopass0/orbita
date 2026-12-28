@@ -31,6 +31,8 @@ function owned(node,owner) {
             if(fields.size) fields.delete(n._key);
             if(canvasChanges.size) canvasChanges.delete(n);
         }
+        const entries=attrLists.get(n);
+        if(entries) for(const entry of entries) if(entry.node) owned(entry.node,owner);
         if(n instanceof HTMLTemplateElement && n._content) owned(n._content,owner);
     }
     return node;
@@ -502,7 +504,7 @@ function selectorPlan(source) {
 function matches(el,selector) { return !!selectorPlan(selector)(el); }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
 function requireParent(node) {
-    if(node instanceof CharacterData || node.nodeType===10)
+    if(node instanceof CharacterData || node.nodeType===2 || node.nodeType===10)
         throw new DOMException("Node cannot have children","HierarchyRequestError");
 }
 function converted(values,parent) {
@@ -516,7 +518,7 @@ function converted(values,parent) {
 function detached(target,node,before=null,replaced=null) {
     if (!(node instanceof Node) || (hasShadow?roots.has(node)||inclusiveContains(node,target):node.contains(target)))
         throw new DOMException("Invalid insertion","HierarchyRequestError");
-    if(node.nodeType===9 || node.nodeType===10 && target.nodeType!==9)
+    if(node.nodeType===2 || node.nodeType===9 || node.nodeType===10 && target.nodeType!==9)
         throw new DOMException("Invalid parent","HierarchyRequestError");
     if(target.nodeType===9) {
         // Validate before removing a doctype or element from another document.
@@ -724,11 +726,13 @@ class Node extends EventTarget {
         return owned(clone(this,deep,owner!==doc),owner);
     }
     get textContent() {
+        if(this.nodeType===2) return attributeData(this).value;
         if(this.nodeType===9 || this.nodeType===10) return null;
         if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
         return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
     }
     set textContent(value) {
+        if(this.nodeType===2) { this.value=value??""; return; }
         if(this.nodeType===9 || this.nodeType===10) return;
         const s=`${value ?? ""}`;
         if (this.nodeType===3 || this.nodeType===8) {
@@ -736,7 +740,10 @@ class Node extends EventTarget {
         } else if (s) this.replaceChildren(new Text(s));
         else this.replaceChildren();
     }
-    get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? this._raw : null; }
+    get nodeValue() {
+        if(this.nodeType===2) return attributeData(this).value;
+        return this.nodeType===3 || this.nodeType===8 ? this._raw : null;
+    }
     set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }
     querySelector(selector) {
         if (typeof selector==="string" && /^#[\w-]+$/.test(selector))
@@ -775,6 +782,8 @@ class Node extends EventTarget {
     }
 }
 Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11});
+for(const target of [Node,Node.prototype])
+    Object.defineProperty(target,"ATTRIBUTE_NODE",{value:2,enumerable:true});
 Object.defineProperty(Node.prototype,"DOCUMENT_TYPE_NODE",{value:10,enumerable:true});
 // Initial snapshots and fragment clones also use these prototypes. Keep
 // the same backing string and mutation path for all character data.

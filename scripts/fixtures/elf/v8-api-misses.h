@@ -295,6 +295,8 @@ private:
             if (end == View::npos) return {};
             if (end != i) { i = end; continue; }
             const char c = s[i];
+            // A spread argument invalidates all subsequent slot numbers.
+            if (depth == 1 && c == '.' && slice(s, i, 3) == "...") return {};
             if (depth == 1 && (c == ',' || c == ')')) {
                 if (--slot == 0) return trim(slice(s, start, i - start));
                 start = i + 1;
@@ -310,40 +312,61 @@ private:
     }
 
 public:
-    // Only an interface ID or an argument index and its type may survive a
-    // frame. An index says nothing about the eventual argument's value.
+    // Only fixed interface IDs, argument indices and the key flag can
+    // cross a frame. Never retain a string or a reference to page data.
     struct Alias {
         unsigned id = 0, slot = 0;
         bool key = false;
+        // A local object parameter is not necessarily the global object.
+        // Require an exact Window argument in the calling frame.
+        unsigned host_slot = 0, member = 0;
     };
 
 private:
+    static bool global_name(View name) {
+        return name == "window" || name == "self" || name == "globalThis";
+    }
+    // A wrapper can receive both the lookup object and a key. Accept only
+    // the first statement of a simple parameter list; a prior write, use
+    // or nested block makes that relation uncertain.
+    static Alias parameters(View before, View base, View name) {
+        if (!identifier(base) || !identifier(name) || base == name) return {};
+        before = trim(before);
+        if (!before.ends_with('{')) return {};
+        before.remove_suffix(1);
+        const auto host = parameter(before, base), key = parameter(before, name);
+        if (!host || !key || host == key) return {};
+        return {0, key, true, host};
+    }
     static Alias resolve(View before, View value, bool key) {
         unsigned member_id = 0;
         for (unsigned hop = 0; hop < 4; ++hop) {
             value = trim(value);
             if (member_id) {
                 // A minified base like w.Interface counts only after we
-                // have also established the local declaration of w.
-                if (value == "window" || value == "self" || value == "globalThis")
-                    return {member_id};
+                // have established the declaration or argument for w.
+                if (global_name(value)) return {member_id};
             } else if (key) {
                 if (const auto id = literal(value)) return {id};
             } else {
                 size_t end = 0;
                 while (end < value.size() && part(value[end])) ++end;
                 const auto base = slice(value, 0, end);
-                const bool global = base == "window" || base == "self" || base == "globalThis";
+                const bool global = global_name(base);
                 const auto property = trim(slice(value, end));
                 if (property.starts_with('.')) {
                     member_id = api_id(trim(slice(property, 1)));
                     if (!member_id || member_id > interfaces) return {};
                     if (global) return {member_id};
                     value = base;
-                } else if (global && property.starts_with('[') && property.ends_with(']')) {
+                } else if (property.starts_with('[') && property.ends_with(']')) {
                     value = trim(slice(property, 1, property.size() - 2));
-                    if (const auto id = literal(value)) return {id};
-                    key = true;
+                    if (const auto id = literal(value)) {
+                        if (global) return {id};
+                        member_id = id;
+                        value = base;
+                    } else if (global) key = true;
+                    else return parameters(before, base, value);
                 }
             }
             if (!identifier(value) || value.size() > 63) return {};
@@ -375,8 +398,11 @@ private:
             const auto [open, found] = scopes[depth];
             if (found == before.size()) return {};
             if (found == View::npos) {
-                if (member_id || !depth) return {};
-                return {0, parameter(slice(before, 0, open), value), key};
+                if (!depth) return {};
+                const auto slot = parameter(slice(before, 0, open), value);
+                if (!slot) return {};
+                if (member_id) return {0, slot, false, slot, member_id};
+                return {0, slot, key};
             }
             auto prefix = trim(slice(before, 0, found));
             const auto kind = pop_word(prefix);
@@ -414,8 +440,14 @@ public:
             i += n;
         }
         View prefix(ascii, left);
-        if (incoming.slot)
-            return resolve(prefix, argument(View(ascii + left, right), incoming.slot), incoming.key);
+        if (incoming.slot) {
+            const View call(ascii + left, right);
+            if (incoming.host_slot) {
+                if (!global_name(argument(call, incoming.host_slot))) return {};
+                if (incoming.member) return {incoming.member};
+            }
+            return resolve(prefix, argument(call, incoming.slot), incoming.key);
+        }
         // ApiReceiver has already checked the exact .prototype or subscript.
         prefix = trim(prefix);
         if (prefix.ends_with('.') || prefix.ends_with('[')) prefix.remove_suffix(1);

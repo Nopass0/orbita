@@ -190,6 +190,24 @@ static void test_aliases() {
     assert(alias.slot == 2 && alias.key);
     assert(follow(u"#f(0, 'XPathResult')", alias).id == 320);
     assert(!follow(u"#f(0, 'XPathResult'+s)", alias).id);
+    const auto pair = follow(u"function f(host,key){const C=host[key];" + gap + u"C.#prototype");
+    assert(pair.slot == 2 && pair.host_slot == 1 && pair.key && !pair.member);
+    assert(follow(u"#f(globalThis, 'XPathResult')", pair).id == 320);
+    assert(follow(u"const k='XPathResult';#f(self,k)", pair).id == 320);
+    assert(!follow(u"#f({}, 'XPathResult')", pair).id);
+    const auto triple = follow(u"function f(a,w,k){const C=w[k];" + gap + u"C.#prototype");
+    assert(!follow(u"#f(...a,window,'XPathResult')", triple).id);
+    assert(!follow(u"#f(window.fake, 'XPathResult')", pair).id);
+    assert(!follow(u"#f(window, 'XPathResult' + user)", pair).id);
+    assert(!follow(u"#f(window, 'private')", pair).id);
+    assert(!follow(u"function f(h,k){h={};const C=h[k];" + gap + u"C.#prototype").slot);
+    assert(!follow(u"function f(h,k){const C=other[k];" + gap + u"C.#prototype").slot);
+    assert(!follow(u"function f(h,k){const C=h[k+''];" + gap + u"C.#prototype").slot);
+    const auto prop = follow(u"function f(w){const C=w['XPathResult'];" + gap + u"C.#prototype");
+    assert(prop.slot == 1 && prop.host_slot == 1 && prop.member == 320);
+    assert(follow(u"#f(window)", prop).id == 320 && !follow(u"#f({})", prop).id);
+    assert(follow(u"const w=self;const C=w['XPathResult'];" + gap + u"C.#prototype").id == 320);
+    assert(!follow(u"const w={};const C=w['XPathResult'];" + gap + u"C.#prototype").id);
     assert(!follow(u"#f(" + std::u16string(99, u'(') + u"x)", alias).id);
     assert(!follow(u"const a=window.XPathResult;" + std::u16string(4096, u' ') + u"a.#prototype").id);
     for (Source bad : {

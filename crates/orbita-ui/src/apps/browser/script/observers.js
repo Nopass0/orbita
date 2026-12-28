@@ -16,7 +16,7 @@ function deliverMutations() {
     }
 }
 class MutationRecord {
-    constructor(type,target,attr,old,added,removed,prev,next) {
+    constructor(type,target,attr,old,added,removed,prev,next,namespace=null) {
         this.type=type;
         this.target=target;
         this.addedNodes=list(added?added.slice():[]);
@@ -24,11 +24,11 @@ class MutationRecord {
         this.previousSibling=prev??null;
         this.nextSibling=next??null;
         this.attributeName=attr??null;
-        this.attributeNamespace=null;
+        this.attributeNamespace=namespace;
         this.oldValue=old??null;
     }
 }
-function mutation(type,target,attr,old,added,removed,prev,next) {
+function mutation(type,target,attr,old,added,removed,prev,next,namespace=null) {
     if (!mutationJobs.size) return;
     let interested;
     for (let node=target;node;node=node.parentNode) {
@@ -36,7 +36,7 @@ function mutation(type,target,attr,old,added,removed,prev,next) {
         if (!watches) continue;
         for (const [owner,options] of watches) {
             if (!options[type] || (node!==target && !options.subtree)) continue;
-            if (type==="attributes" && options.filter && !options.filter.has(attr)) continue;
+            if (type==="attributes" && options.filter && (namespace!==null || !options.filter.has(attr))) continue;
             const capture=type==="attributes"?options.attrOld:type==="characterData" && options.textOld;
             interested ||= new Map();
             interested.set(owner,capture || interested.get(owner));
@@ -47,7 +47,7 @@ function mutation(type,target,attr,old,added,removed,prev,next) {
     for (const [owner,capture] of interested) {
         const state=mutationOwners.get(owner);
         if (state.records.length>=256) continue;
-        state.records.push(new MutationRecord(type,target,attr,capture?old:null,added,removed,prev,next));
+        state.records.push(new MutationRecord(type,target,attr,capture?old:null,added,removed,prev,next,namespace));
         pendingMutations.add(owner);
     }
     if (start && pendingMutations.size) enqueueMicrotask(deliverMutations);

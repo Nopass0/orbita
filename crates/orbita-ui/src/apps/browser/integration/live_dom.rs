@@ -114,6 +114,15 @@ fn html_document_factory_isolates_nodes_and_resources() {
 }
 
 #[test]
+fn attributes_keep_live_nodes_across_mutation_and_adoption() {
+    let body = r#"<p data-test="start" class="stored">Probe</p>"#;
+    let program = include_str!("../script/tests/attribute_nodes.js");
+    check_body(body, program);
+    check_body(&alloc::format!("{body}{}", "<br>".repeat(128)), program);
+    check(include_str!("../script/tests/attribute_namespaces.js"));
+}
+
+#[test]
 fn character_data_uses_utf16_and_notifies_observers() {
     check(include_str!("../script/tests/character_data.js"));
 }

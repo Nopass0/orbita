@@ -144,7 +144,14 @@ function cloneChildren(old,copy,inert) {
         appendNewNode(copy,clone(node,true,inert),inert);
     return copy;
 }
+function cloneAttributes(node,copy) {
+    const entries=attrLists.get(node);
+    if(!namespacedElements.has(node)) return;
+    namespacedElements.add(copy);
+    attrLists.set(copy,entries.map(a=>({...a,node:null,ownerElement:copy})));
+}
 function clone(node,deep,inert) {
+    if(node.nodeType===2) return attributeNode({...attributeData(node),node:null,ownerElement:null},doc);
     if(node.nodeType===3) return fragmentText(node._raw);
     if(node.nodeType===8) return fragmentText(node._raw,true);
     if(node.nodeType===10) return new DocumentType(documentToken,doc,node.name,node.publicId,node.systemId);
@@ -156,6 +163,7 @@ function clone(node,deep,inert) {
     if(node instanceof HTMLTemplateElement) {
         const copy=new HTMLTemplateElement();
         copy._attrs=new Map(node._attrs);
+        cloneAttributes(node,copy);
         if(deep) {
             if(node._content) copy._content=cloneChildren(node._content,new DocumentFragment(),true);
             else copy._source=node._source;
@@ -173,6 +181,7 @@ function clone(node,deep,inert) {
         copy=plainElement(tag);
         if(node._attrs.size) copy._attrs=new Map(node._attrs);
     }else copy=fragmentElement(tag,ns,node._attrs);
+    cloneAttributes(node,copy);
     if(!inert && definitions.size) upgrade(copy);
     if(deep) {
         copy._raw=node._raw;
@@ -187,10 +196,10 @@ const reserved=new Set("annotation-xml color-profile font-face font-face-src fon
 function validName(name) {
     return /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/.test(name) && !reserved.has(name);
 }
-function attributeReaction(node,name,old,value) {
+function attributeReaction(node,name,old,value,namespace=null) {
     const def=definitionsFor.get(node);
     if(def?.observed.has(name))
-        safe(()=>def.changed.call(node,name,old??null,value,null));
+        safe(()=>def.changed.call(node,name,old??null,value,namespace));
 }
 function upgrade(node) {
     if(node.nodeType!==1 || node.namespaceURI!=="http://www.w3.org/1999/xhtml" ||
@@ -201,7 +210,8 @@ function upgrade(node) {
     // super() inside the class returns that object once, preserving listeners
     // and parent links without reconstructing the surrounding document.
     definitionsFor.set(node,null);
-    const attrs=def.observed.size?Array.from(node._attrs):[];
+    const attrs=def.observed.size?
+        attrLists.get(node)?.map(a=>[a.localName,a.value,a.namespaceURI])??Array.from(node._attrs):[];
     construction.push({def,node,claimed:false});
     let ready=false;
     try {
@@ -212,7 +222,7 @@ function upgrade(node) {
     finally { construction.pop(); }
     if(!ready) return false;
     definitionsFor.set(node,def);
-    for(const [name,value] of attrs) attributeReaction(node,name,null,value);
+    for(const [name,value,ns] of attrs) attributeReaction(node,name,null,value,ns);
     if(node.isConnected && def.connect) safe(()=>def.connect.call(node));
     return true;
 }
