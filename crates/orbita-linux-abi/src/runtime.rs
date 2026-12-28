@@ -1024,7 +1024,7 @@ impl<'a> Machine<'a> {
                     // still stop the invocation, with the usual diagnostics.
                     _ => {
                         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-                        return Err(self.tail.failure());
+                        return Err(self.resume_failure(matches!(reason, Some(Stop::UserFault))));
                         #[cfg(any(not(feature = "syscall-tail"), feature = "tools"))]
                         return Err(format!(
                             "cannot resume ip={:#x} sp={:#x} fs={:#x}",

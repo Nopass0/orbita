@@ -147,6 +147,20 @@ def diagnostic(log, data, details=None):
         ("sandbox_setup", rb"\b(?:sandbox_linux|sandbox_seccomp_bpf_linux|sandbox_bpf)\.cc\b"),
         ("child_launch", rb"\b(?:child_process_launcher_helper_linux|launch_posix)\.cc\b"),
         ("graphics_start", rb"\b(?:gpu_init|gpu_process_host|gpu_data_manager_impl_private)\.cc\b"),
+        ("thread_start", rb"\bpthread_create(?:\(\))? failed|failed to create (?:a )?thread"),
+        ("shared_memory", rb"\b(?:platform_shared_memory_region_posix|shared_memory_posix|"
+                          rb"shared_memory_tracker|discardable_shared_memory_manager)\.cc\b"),
+        ("dbus", rb"\b(?:bus|object_proxy)\.cc\b.{0,100}\b(?:dbus|bus|org\.freedesktop)\b"),
+        ("wayland_display", rb"\bwayland_(?:connection|display|window|surface|buffer_manager_"
+                            rb"(?:host|gpu)|event_source|output|seat|pointer)\.cc\b"),
+        ("graphics_compositor", rb"\b(?:viz_main_impl|display_compositor|skia_output_surface_impl|"
+                                rb"context_provider_command_buffer|command_buffer_proxy_impl)\.cc\b"),
+        ("renderer_host", rb"\brender_(?:process|frame|widget)_host_impl\.cc\b"),
+        ("ipc_channel", rb"\b(?:channel_posix|ipc_channel_mojo|node_controller|connector|"
+                        rb"broker_posix|node_channel)\.cc\b"),
+        ("posix_files", rb"\b(?:file_posix|file_util_posix|safe_fd_posix|file_enumerator_posix)\.cc\b"),
+        ("profile_lock", rb"\bprocess_singleton_posix\.cc\b"),
+        ("v8_fatal", rb"\bfatal error in (?:v8\b|V8::)|\bfatal javascript invalid size error\b"),
     )
     # Chromium can report an absent render node before an independent
     # FATAL. Do not let either an earlier or a later warning hide a fatal
@@ -202,7 +216,7 @@ def scanout(terminal, opened):
 
 def call_tokens(text, *, errors, primary=False):
     """Only bounded syscall numbers, errno labels and repeat counts."""
-    role = "[MW]" if primary else "[CT]"
+    role = "[MWCT]" if primary is None else "[MW]" if primary else "[CT]"
     call = (role + r"(\?|0|[1-9][0-9]{0,2})(?:/(\?|[1-9][0-9]{0,2}))?"
             r"(?:\((WritableCode|NoExec|SharedCeiling|ReadOnly|Filter)\))?"
             r"(?:x([1-9][0-9]{0,2}))?")
@@ -217,6 +231,46 @@ def call_tokens(text, *, errors, primary=False):
                 or count and not 2 <= int(count) <= 255):
             return None
     return tokens
+
+
+def resume_activity(body):
+    """Process-family tail recorded by syscall-tail, not a thread attribution."""
+    prefix = "linux: Wayland stopped: cannot resume calls"
+    # Do not accept legacy address-based diagnostics, incomplete writes,
+    # successful return values or arbitrary text from the application.
+    stop = [m for m in STATS.finditer(body) if m[1] == "stop"]
+    if len(stop) != 1:
+        return None
+    text = body[stop[0].end():]
+    match = re.search("^" + re.escape(prefix) + r"([^\r\n]{0,3072})\r?\n", text, re.M)
+    if not match:
+        return None
+    sample = {}
+    family, separator, scope = match[1].partition(" primary_fault=")
+    if separator:
+        killed = "Orbita OS: user-mode fault - killing process, kernel continues"
+        primary = re.fullmatch(r"(Main|Worker) lookups=(.{1,384}) group=(.{1,512})", scope)
+        if not primary or killed not in body[:stop[0].start()]:
+            return None
+        role, lookups, status = primary.groups()
+        classes = child_activity(lookups)
+        group = task_group(status, True)
+        if (classes is None or "domain" in classes or group is None or not group["ready"]
+                or role == "Main" and group["main"] != "Ready"
+                or role == "Worker" and group["main"] == "Ready" and group["ready"] < 2):
+            return None
+        sample["primary_fault"] = dict(role=role, group=group, **classes)
+    entries = family.split(" errors")
+    if len(entries) != 2:
+        return None
+    for raw, field, limit in zip(entries, ("calls", "errors"), (32, 16)):
+        if raw and not raw.startswith(" "):
+            return None
+        tokens = call_tokens(raw, errors=field == "errors", primary=None)
+        if tokens is None or len(tokens) > limit:
+            return None
+        sample[field] = tokens
+    return sample
 
 
 def task_group(raw, primary):
@@ -373,6 +427,9 @@ def faults(log, mapped, job):
     # Boot includes an intentional ring-3 fault. Do not count that self-test.
     killed = "Orbita OS: user-mode fault - killing process, kernel continues"
     result = {"user_faults": body.count(killed)}
+    if (job and job[2] == "139" and log.count("linux: Wayland stopped:") == 1
+            and (activity := resume_activity(body))):
+        result["resume_activity"] = activity
     if tasks := task_activity(body, log.count("linux: Wayland tasks ")):
         result["task_activity"] = tasks
     if activity := policy_activity(body, log.count("linux: Wayland policy ")):
@@ -658,6 +715,64 @@ def persisted_result(serial, root, previous, name, timeout):
         time.sleep(min(.25, remaining))
 
 
+def active_window(log):
+    return (log.count(OPEN) == 1 and EXIT not in log and "linux: Wayland stop " not in log
+            and "linux: Wayland stopped:" not in log and not any(tag in log for tag in FATAL))
+
+
+def observe_document(qmp, serial, proof, terminal, capture):
+    """Observe short-lived KVM frames without mistaking them for a stable page."""
+    fast = proof.get("accelerator") == "kvm"
+
+    def live():
+        return active_window(serial.read_text(errors="replace"))
+
+    def samples(name):
+        start = time.monotonic()
+        # The normal capture waits for two desktop statistics reports.
+        # Poll the first 1.2 seconds directly, then resume the usual pacing.
+        for attempt in range(62 if fast else 50):
+            elapsed = time.monotonic() - start
+            if elapsed >= 120:
+                return
+            quick = fast and attempt < 12 and elapsed < 1.2
+            if quick and attempt:
+                time.sleep(.04)
+            if not live():
+                return
+            yield capture(name, settle=not quick), quick
+
+    opened = terminal
+    for opened, quick in samples("window"):
+        initial = document.coverage(opened, document.INITIAL)
+        page = proof["document"] = dict(initial=initial)
+        if quick and initial < .95:
+            continue
+        scan = proof["scanout"] = scanout(terminal, opened)
+        scan["visible"] = initial >= .95 and scan["toolbar_cells"] >= 10 and scan["changed_fraction"] > .08
+        if not scan["visible"]:
+            continue
+        if not live():
+            break
+        start = time.monotonic()
+        touch(qmp, 960, 590, quick=fast)
+        page["clicked"] = True
+        for updated, quick in samples("clicked"):
+            transition = document.coverage(updated, document.CLICKED)
+            page["transition"] = transition
+            if transition < .95 or not live():
+                continue
+            page["response_ms"] = round((time.monotonic() - start) * 1000)
+            # Never race a pending crash with Alt+F4. A fast colour change
+            # still needs a settled frame after two normal GUI reports.
+            opened = capture("settled") if quick else updated
+            if live():
+                page["after"] = document.coverage(opened, document.CLICKED)
+            break
+        break
+    return opened
+
+
 def exercise(qmp, out, root, verifier, *, proof, sizes):
     serial = root / "serial.log"
     browser = proof["browser"]
@@ -756,39 +871,21 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     type_line("sh launch")
     log = wait(OPEN, 800 if proof.get("accelerator") == "tcg" else 300)
     if OPEN in log and not JOB.search(log):
-        deadline = time.monotonic() + 120
-        for _ in range(50 if renderer else 3):
-            opened = capture("window")
+        if renderer:
+            opened = observe_document(qmp, serial, proof, terminal, capture)
             log = serial.read_text(errors="replace")
-            if JOB.search(log):
-                break
-            proof["scanout"] = scanout(terminal, opened)
-            if renderer:
-                initial = document.coverage(opened, document.INITIAL)
-                page = proof["document"] = dict(initial=initial)
-                scan = proof["scanout"]
-                scan["visible"] = (initial >= .95 and scan["toolbar_cells"] >= 10
-                                   and scan["changed_fraction"] > .08)
-                if scan["visible"]:
-                    start = time.monotonic()
-                    touch(qmp, 960, 590)
-                    page["clicked"] = True
-                    while time.monotonic() - start < 120:
-                        updated = capture("clicked")
-                        log = serial.read_text(errors="replace")
-                        if JOB.search(log):
-                            break
-                        page["after"] = document.coverage(updated, document.CLICKED)
-                        if page["after"] >= .95:
-                            page["response_ms"] = round((time.monotonic() - start) * 1000)
-                            opened = updated
-                            break
+            if not active_window(log) and not JOB.search(log):
+                log = wait(EXIT, 90)
+        else:
+            for _ in range(3):
+                opened = capture("window")
+                log = serial.read_text(errors="replace")
+                if JOB.search(log):
                     break
-                if time.monotonic() >= deadline:
+                proof["scanout"] = scanout(terminal, opened)
+                if proof["scanout"]["visible"]:
                     break
-            if proof["scanout"]["visible"]:
-                break
-        if not JOB.search(log):
+        if not JOB.search(log) and (not renderer or active_window(log)):
             key("alt", "f4")
             proof["close_sent"] = True
             log = wait(EXIT, 90)

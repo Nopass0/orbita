@@ -1,0 +1,85 @@
+"""Fixed-label stop diagnostics for the offline Chromium and Yandex probes."""
+import unittest
+
+from test_chromium_window import BOOT, START, FIRST, STOP, PROOF, check, probe
+
+
+def failure(tail):
+    before, job = STOP.split("desktop job ")
+    return (BOOT + START + FIRST + before + "linux: Wayland stopped: cannot resume " + tail
+            + "\r\ndesktop job " + job.replace("exit=0", "exit=139"))
+
+
+class Resume(unittest.TestCase):
+    def test_family_tail_is_not_a_primary_thread_claim_or_success_signal(self):
+        result = check(failure("calls M257/2 C10/13(WritableCode) T?/?x255 W1 errors M257/2 T?/?x255"), PROOF)
+        self.assertEqual(result["resume_activity"], {
+            "calls": ["M257/2", "C10/13(WritableCode)", "T?/?x255", "W1"],
+            "errors": ["M257/2", "T?/?x255"],
+        })
+        self.assertEqual(result["runtime_category"], "context_resume")
+        self.assertFalse(result["passed"])
+        self.assertEqual(check(failure("calls errors"), PROOF)["resume_activity"], {"calls": [], "errors": []})
+
+    def test_reject_unknown_oversized_or_unscoped_records(self):
+        for tail in ("ip=0x1234 sp=0xabcd", "callsM1 errors", "calls M1 errorsW1/2",
+                     "calls M1 errors errors", "calls M1 /home/private errors",
+                     "calls \tM1 errors", "calls W1 errors secret", "calls W512 errors",
+                     "calls M1/134 errors", "calls W1 errors W1", "calls M1/13(Filter) errors",
+                     "calls W1 errors " + "W3/2 " * 16 + "W3/2", "calls" + " M1"*33 + " errors"):
+            with self.subTest(tail=tail):
+                result = check(failure(tail), PROOF)
+                self.assertNotIn("resume_activity", result)
+                self.assertNotIn("private", str(result))
+                self.assertFalse(result["passed"])
+        log = failure("calls M1 errors")
+        line = "linux: Wayland stopped: cannot resume calls M1 errors\r\n"
+        for malformed in (line + log, log + line, log.replace(line, "") + line,
+                          log.replace("exit=139", "exit=130"), log.replace("pid=7 ap", "pid=6 ap"),
+                          log.replace("Wayland stop elapsed", "Wayland stale elapsed")):
+            self.assertNotIn("resume_activity", check(malformed, PROOF))
+
+    def test_static_stderr_subsystems_only(self):
+        for source, category in (
+            ("wayland_buffer_manager_host.cc", "wayland_display"),
+            ("wayland_window.cc", "wayland_display"),
+            ("node_controller.cc", "ipc_channel"),
+            ("platform_shared_memory_region_posix.cc", "shared_memory"),
+            ("render_process_host_impl.cc", "renderer_host"),
+            ("context_provider_command_buffer.cc", "graphics_compositor"),
+            ("process_singleton_posix.cc", "profile_lock"),
+            ("file_posix.cc", "posix_files"),
+            ("bus.cc:408] Failed to connect to the bus", "dbus"),
+            ("base.cc:12] pthread_create failed", "thread_start"),
+            ("base.cc:12] Fatal error in v8::Value", "v8_fatal"),
+            ("out_of_scope_wayland_window.cc", "unclassified"),
+            ("bus.cc", "unclassified"),
+        ):
+            details = {}
+            footer = failure("calls M1 errors").partition("desktop job ")[2].strip()
+            data = (f"stderr  [1:2:123.456:ERROR:{source}:5] /home/private\n{footer}").encode()
+            self.assertEqual(probe["diagnostic"](failure("calls M1 errors"), data, details), category)
+            self.assertNotIn("private", str(details))
+            self.assertEqual(details["stderr_diagnostics"][0]["severity"], "error")
+
+    def test_primary_role_is_separate_from_leaf_group_call_history(self):
+        killed = "Orbita OS: user-mode fault - killing process, kernel continues\r\n"
+        tail = ("calls M21/2 C3 errors M21/2 primary_fault=Worker lookups=Access/Other"
+                " unix_control=Rights,None group=Primary calls=1 main_calls=1 recent M21/2"
+                " errors M21/2 main=Ready deadline=0 ready=2 futex=0 poll=0 epoll=0"
+                " read=0 write=0 child=0 signal=0 sleep=0 other=0 timed=0")
+        log = failure(tail).replace("linux: Wayland stop ", killed + "linux: Wayland stop ")
+        row = check(log, PROOF)
+        sample = row["resume_activity"]
+        self.assertEqual(sample["calls"][-1], "C3")
+        self.assertEqual(sample["primary_fault"]["role"], "Worker")
+        self.assertEqual(sample["primary_fault"]["lookups"], ["Access/Other"])
+        self.assertEqual(sample["primary_fault"]["unix_control"], ["Rights", "None"])
+        self.assertEqual(sample["primary_fault"]["group"]["recent"], ["M21/2"])
+        self.assertFalse(row["passed"])
+        for malformed in (log.replace(killed, ""), log.replace("Worker", "pid=22"),
+                          log.replace("group=Primary", "group=PrivateInit"),
+                          log.replace("Access/Other", "Open/local-file"),
+                          log.replace("ready=2", "ready=1"), log.replace("ready=2", "ready=0"),
+                          log.replace("recent M21", "recent C21"), log.replace("timed=0", "timed=0 /private")):
+            self.assertNotIn("resume_activity", check(malformed, PROOF))

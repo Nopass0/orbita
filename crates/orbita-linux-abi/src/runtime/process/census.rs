@@ -9,6 +9,24 @@ use core::fmt::Write;
 const SAMPLES: usize = 24;
 
 impl Machine<'_> {
+    // A group tail may end on a sibling or a child. Record the role
+    // of the actual stopped primary task separately, before any teardown.
+    // Keep the selected task in the pre-fault runnable count, without
+    // inspecting its registers or resolving any further guest data.
+    pub(in crate::runtime) fn resume_failure(&self, fault: bool) -> String {
+        let mut text = self.tail.failure();
+        if !fault || self.family.pid() != 1 || self.scheduler_parked || text.try_reserve(896).is_err() {
+            return text;
+        }
+        let leader = self.family.local_pid();
+        let role = if self.tid == leader { "Main" } else { "Worker" };
+        let active = &self.family.active;
+        let _ = write!(text, " primary_fault={role} lookups={}", active.diagnostics);
+        active.activity.progress(&mut text, self.family.scope(), true, leader == 1);
+        self.tasks.append_waits(&mut text, leader, Some(self.tid));
+        text
+    }
+
     pub(in crate::runtime) fn task_activity(&self) -> Option<String> {
         let mut text = String::new();
         let count = self.family.queue.len() + 1;
@@ -38,6 +56,35 @@ impl Machine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_fault_observes_selected_task_without_guessing_from_the_latest_call() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/home/secret-name\0").unwrap();
+        assert_eq!(m.files(21, [p, 0, 0, 0, 0, 0]), Err(2));
+        m.local.set_name(b"private-leader");
+        m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+        m.record_call(21, Some(2));
+        let initial = m.task_activity().unwrap();
+        assert_eq!(m.resume_failure(false), m.tail.failure());
+        assert!(m.resume_failure(true).contains(" primary_fault=Main lookups=Access/Other group=Primary "));
+        // An ordinary syscall return does not preempt a runnable leader.
+        // Request the same handoff as sched_yield before sampling its peer.
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.tid, m.family.local_pid());
+        m.yield_thread();
+        m.rotate(&mut r, false).unwrap();
+        assert_ne!(m.tid, m.family.local_pid());
+        let text = m.resume_failure(true);
+        assert!(text.contains(" primary_fault=Worker lookups=Access/Other group=Primary "));
+        assert!(text.contains(" recent M21/2 errors M21/2 main=Ready deadline=0 ready=2 "));
+        assert!(!text.contains("secret-name") && !text.contains("private-leader"));
+        assert_eq!(m.task_activity(), Some(initial));
+        assert_eq!(m.resume_failure(true), text);
+    }
 
     #[test]
     fn parked_epoll_does_not_invent_a_leader_or_consume_an_edge() {
@@ -102,6 +149,8 @@ mod tests {
         assert!(before.contains(" group=PrivateInit calls=0 main_calls=0 recent errors main=Ready"));
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.family.local_pid(), 1);
+        // A private PID-namespace init is never the primary application.
+        assert_eq!(m.resume_failure(true), m.tail.failure());
         assert_eq!(m.task_activity(), Some(before));
         m.record_call(u64::MAX, Some(i32::MAX));
         let after = m.task_activity().unwrap();

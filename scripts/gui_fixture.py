@@ -24,20 +24,20 @@ def changed(a, b, area):
     return count / total
 
 
-def move_pointer(qmp, x, y):
+def move_pointer(qmp, x, y, *, delay=0.15):
     qmp.call("input-send-event", events=[
         dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
         for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
     ])
-    time.sleep(0.15)
+    time.sleep(delay)
 
 
-def touch(qmp, x, y, *, twice=False):
-    move_pointer(qmp, x, y)
+def touch(qmp, x, y, *, twice=False, quick=False):
+    move_pointer(qmp, x, y, delay=0.04 if quick else 0.15)
     for down in [True, False] * (2 if twice else 1):
         qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
-        if not twice:
-            time.sleep(0.18)
+        if not twice and (down or not quick):
+            time.sleep(0.065 if quick else 0.18)
 
 
 def enable_developer(qmp, serial):
@@ -64,8 +64,9 @@ def actions(qmp, out, root, verifier, prefix):
         time.sleep(0.3)
         key("ret")
 
-    def capture(name):
-        gui["wait_for_gui_cycles"](serial, 2)
+    def capture(name, *, settle=True):
+        if settle:
+            gui["wait_for_gui_cycles"](serial, 2)
         path = out / f"{prefix}-{name}.ppm"
         qmp.call("screendump", filename=str(path))
         shot = gui["read_ppm"](path)

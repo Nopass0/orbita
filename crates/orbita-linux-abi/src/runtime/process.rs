@@ -212,32 +212,26 @@ impl Default for Family {
 }
 
 impl Family {
+    // Each identity, including the primary, owns a bounded history. Fork
+    // starts a fresh one. Recording the primary cannot replace child data.
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_file(&mut self, op: super::tail::Operation, path: &str) {
-        if self.pid() != 1 {
-            self.active.diagnostics.observe(op, path);
-        }
+        self.active.diagnostics.observe(op, path);
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_capset(&mut self, denial: super::capabilities::Rejected) {
-        if self.pid() != 1 {
-            self.active.diagnostics.capset = Some(denial);
-        }
+        self.active.diagnostics.capset = Some(denial);
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_pressure(&mut self, reason: super::tail::Pressure) {
-        if self.pid() != 1 {
-            self.active.diagnostics.pressure = Some(reason);
-        }
+        self.active.diagnostics.pressure = Some(reason);
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_received(&mut self, rights: bool, credentials: bool, truncated: bool, closed: bool) {
-        if self.pid() != 1 {
-            self.active.diagnostics.received(rights, credentials, truncated, closed);
-        }
+        self.active.diagnostics.received(rights, credentials, truncated, closed);
     }
 
     // A vfork peer may share the active space without a parked root.

@@ -138,9 +138,10 @@ class YandexRenderer(unittest.TestCase):
                     steps.append("close")
                     serial.write_text(serial.read_text() + window.STOP)
 
-            def capture(name):
+            def capture(name, *, settle=True):
+                self.assertEqual(settle, name not in ("window", "clicked"))
                 steps.append(name)
-                color = {"window": document.INITIAL, "clicked": document.CLICKED}.get(name, (0, 0, 0))
+                color = {"window": document.INITIAL, "clicked": document.CLICKED, "settled": document.CLICKED}.get(name, (0, 0, 0))
                 rgb = bytearray(bytes(color) * (1920 * 1080))
                 if name == "window":
                     for x in range(520, 1260, 55):
@@ -159,7 +160,7 @@ class YandexRenderer(unittest.TestCase):
             commands = dict(probe["commands"], inspect=lambda *args: {"yandex_browser": 381020499})
             fake = dict(gui=gui, run=fixture, redirect=guest, commands=commands,
                         actions=lambda *args: (key, None, capture, None),
-                        touch=lambda _, x, y: steps.append((x, y)))
+                        touch=lambda _, x, y, quick: steps.append((x, y, quick)))
             with patch.dict(main.__globals__, fake), patch("shutil.which", return_value="mtools"), \
                     patch("web_recording.recording", return_value=contextlib.nullcontext(None)) as record, \
                     contextlib.redirect_stdout(StringIO()):
@@ -172,7 +173,7 @@ class YandexRenderer(unittest.TestCase):
             self.assertIs(report.get("yandex_no_first_run", False), no_first_run)
             self.assertTrue(document.prove(report["document"]))
             self.assertEqual(steps, ["echo " + launch + " > launch", "terminal", "sh launch", "window",
-                                     (960, 590), "clicked", "close", "closed", "yandex_browser --version > version"])
+                                     (960, 590, True), "clicked", "settled", "close", "closed", "yandex_browser --version > version"])
 
 
 if __name__ == "__main__":
