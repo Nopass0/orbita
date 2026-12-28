@@ -130,10 +130,7 @@ impl Lineage {
             }
             // The first instruction cannot be reached again through an
             // otherwise valid backwards branch in either method.
-            if tail
-                .iter()
-                .any(|op| matches!(op, Op::Goto(0) | Op::If { target: 0, .. }))
-            {
+            if tail.iter().any(|op| op.branch_target() == Some(0)) {
                 return Err(Error::Framework);
             }
             rest = tail;
@@ -313,6 +310,12 @@ mod tests {
             target: 0,
         };
         assert!(check(i, code, &[call, again]).is_err());
+        let case = Op::Case {
+            register: 1,
+            key: -1,
+            target: 0,
+        };
+        assert!(check(i, code, &[call, case]).is_err());
         assert!(check(other, code, &[call]).is_err());
         assert!(check(i, &code[..2], &[call]).is_err());
         let bad = Op::Invoke {

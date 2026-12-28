@@ -371,6 +371,11 @@ pub(super) enum Op {
         args: [u8; 5],
     },
     Goto(u16),
+    Case {
+        register: u8,
+        key: i32,
+        target: u16,
+    },
     If {
         condition: u8,
         left: u8,
@@ -389,6 +394,17 @@ pub(super) enum Op {
         left: u8,
         right: i32,
     },
+}
+
+impl Op {
+    fn branch_target(self) -> Option<u16> {
+        match self {
+            Self::Goto(target) | Self::If { target, .. } | Self::Case { target, .. } => {
+                Some(target)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A terminal typed handler can decline a stream operation or a dispatch.

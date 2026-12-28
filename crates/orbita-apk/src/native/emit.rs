@@ -204,6 +204,17 @@ impl Assembler<'_> {
                 self.put(&[0xe9]);
                 self.branch(index);
             }
+            Op::Case {
+                register,
+                key,
+                target,
+            } => {
+                self.load(register, false, true)?;
+                self.put(&[0x3d]); // cmp eax, imm32
+                self.put(&key.to_le_bytes());
+                self.put(&[0x0f, 0x84]); // je
+                self.branch(target);
+            }
             Op::If {
                 condition,
                 left,

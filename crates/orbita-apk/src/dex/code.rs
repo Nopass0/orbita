@@ -3,6 +3,7 @@
 use super::*;
 use Error::Dex as Bad;
 use alloc::vec;
+mod switch;
 
 pub(super) struct Compiler<'a> {
     pub owner: usize,
@@ -38,7 +39,8 @@ impl Compiler<'_> {
         let mut ops = Vec::new();
         let mut p = 0;
         let mut has_result = false;
-        while p < count {
+        let mut tables = switch::Tables::default();
+        while p < tables.code_end(count) {
             let base = p;
             starts[p] = ops.len() as u16;
             let mut take = || -> Result<u16> {
@@ -234,6 +236,17 @@ impl Compiler<'_> {
                 0x29 if high == 0 => Op::Goto(dest(i32::from(take()? as i16))?),
                 0x2a if high == 0 => {
                     Op::Goto(dest(i32::from(take()?) | (i32::from(take()?) << 16))?)
+                }
+                0x2b | 0x2c => {
+                    let delta = i32::from(take()?) | (i32::from(take()?) << 16);
+                    let offset = usize::from(dest(delta)?);
+                    // This profile accepts D8's aligned tail tables. A
+                    // real instruction must follow the switch (default).
+                    if offset <= base + 3 {
+                        return Err(Bad);
+                    }
+                    tables.lower(self.words, offset, code == 0x2b, a()?, dest, &mut ops)?;
+                    continue;
                 }
                 0x32..=0x37 => Op::If {
                     condition: code - 0x32,
@@ -444,12 +457,21 @@ impl Compiler<'_> {
             };
             ops.push(op);
         }
-        for op in &mut ops {
-            if let Op::Goto(to) | Op::If { target: to, .. } = op {
-                *to = starts[usize::from(*to)];
-                if *to == u16::MAX {
-                    return Err(Bad);
+        tables.finish(p, &mut starts, &mut ops)?;
+        for i in 0..ops.len() {
+            let Some(word) = ops[i].branch_target() else {
+                continue;
+            };
+            let index = starts[usize::from(word)];
+            // move-result always consumes the immediately preceding call.
+            if index == u16::MAX || matches!(ops[usize::from(index)], Op::Result(_)) {
+                return Err(Bad);
+            }
+            match &mut ops[i] {
+                Op::Goto(to) | Op::If { target: to, .. } | Op::Case { target: to, .. } => {
+                    *to = index
                 }
+                _ => return Err(Bad),
             }
         }
         let guard = guard.map(|g| g.resolve(&starts, &ops)).transpose()?;
@@ -483,7 +505,7 @@ mod tests {
             words: &bytes,
             registers: 4,
             outs: 2,
-            types: &[],
+            types: &["[Ljava/lang/Object;"],
             targets: &[],
             fields,
             strings: &[],
@@ -526,6 +548,134 @@ mod tests {
         ] {
             assert!(read(opcode, field).is_err());
         }
+    }
+
+    #[test]
+    fn switch_targets_are_relative_to_the_opcode_including_back_edges_and_default() {
+        let packed = [
+            0x1012, 0x022b, 5, 0, 0x0e, 0, // default, then alignment
+            0x0100, 2, 0xffff, 0xffff, 0xffff, 0xffff, 3, 0,
+        ];
+        assert!(matches!(
+            read(&packed).unwrap().as_slice(),
+            [
+                Op::Const(0, 1),
+                Op::Case {
+                    register: 2,
+                    key: -1,
+                    target: 0
+                },
+                Op::Case {
+                    register: 2,
+                    key: 0,
+                    target: 3
+                },
+                Op::Return(None),
+            ]
+        ));
+        let sparse = [
+            0x012c, 6, 0, 0x0228, 0x0e, 0x0e, 0x0200, 2, 0, 0x8000, 0xffff, 0x7fff, 4, 0, 5, 0,
+        ];
+        assert!(matches!(
+            read(&sparse).unwrap().as_slice(),
+            [
+                Op::Case {
+                    register: 1,
+                    key: i32::MIN,
+                    target: 3
+                },
+                Op::Case {
+                    register: 1,
+                    key: i32::MAX,
+                    target: 4
+                },
+                Op::Goto(4),
+                Op::Return(None),
+                Op::Return(None),
+            ]
+        ));
+    }
+
+    #[test]
+    fn switch_rejects_bad_keys_offsets_alignment_fallthrough_and_truncation() {
+        let packed = [
+            0x012b, 6, 0, 0x0128, 0x0e, 0, 0x0100, 2, 0xfffe, 0x7fff, 3, 0, 4, 0,
+        ];
+        assert!(read(&packed).is_ok());
+        for end in 1..packed.len() {
+            assert!(read(&packed[..end]).is_err(), "prefix {end}");
+        }
+        for (offset, bad) in [
+            (0, 0x042b), // register outside this frame
+            (1, 0),
+            (1, 3),
+            (2, 0x8000), // invalid payload pointer
+            (3, 0x0228),
+            (3, 0x0328), // goto padding or data
+            (4, 0x0012), // default falls through to data
+            (6, 0x0200),
+            (7, 0),
+            (7, u16::MAX),
+            (8, 0xffff), // packed range overflows i32
+            (10, 1),
+            (10, 2), // switch operands
+            (10, 5),
+            (10, 6),
+            (10, 13), // padding and data
+            (10, 14),
+            (11, 0x8000),
+            (11, 0x7fff),
+        ] {
+            let mut input = packed;
+            input[offset] = bad;
+            assert!(read(&input).is_err(), "{offset} {bad}");
+        }
+        let mut odd = packed.to_vec();
+        odd.remove(5);
+        odd[1] = 5;
+        assert!(read(&odd).is_err());
+        let mut sparse = [0x2c, 4, 0, 0x0e, 0x0200, 2, 1, 0, 2, 0, 3, 0, 3, 0];
+        assert!(read(&sparse).is_ok());
+        for key in [0, 1] {
+            sparse[8] = key;
+            assert!(read(&sparse).is_err());
+        }
+    }
+
+    #[test]
+    fn switch_cannot_enter_move_result_without_its_producer() {
+        let mut input = [0x2b, 8, 0, 0x24, 0, 0, 0x010c, 0x0e, 0x0100, 1, 0, 0, 3, 0];
+        assert!(read(&input).is_ok());
+        input[12] = 6;
+        assert_eq!(read(&input).err(), Some(Bad));
+    }
+
+    #[test]
+    fn switch_payloads_are_disjoint_and_cover_the_exact_tail_in_any_order() {
+        let code = [
+            0x2b, 14, 0, 0x2c, 5, 0, 0x0e, 0, 0x0200, 1, 3, 0, 3, 0, 0x0100, 1, 4, 0, 3, 0,
+        ];
+        assert!(read(&code).is_ok());
+        let mut alias = code.to_vec();
+        alias[0] = 0x2c;
+        alias[1] = 8;
+        alias.truncate(14);
+        assert!(read(&alias).is_err());
+        let mut overlap = code.to_vec();
+        overlap[1] = 10;
+        overlap[10] = 0x0100;
+        overlap[11] = 1;
+        overlap[14] = 3;
+        overlap[15] = 0;
+        overlap.truncate(16);
+        assert!(read(&overlap).is_err());
+        let mut gap = code.to_vec();
+        gap.splice(14..14, [0, 0]);
+        gap[1] = 16;
+        assert!(read(&gap).is_err());
+        let mut trailing = code.to_vec();
+        trailing.push(0x0e);
+        assert!(read(&trailing).is_err());
     }
 
     #[test]

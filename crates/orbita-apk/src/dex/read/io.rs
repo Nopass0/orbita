@@ -146,9 +146,7 @@ impl Pending {
                     ..
                 }])
             ) || !matches!(ops.get(id), Some(Op::Return(Some(_))))
-                || ops.iter().any(
-                    |op| matches!(op, Op::Goto(to) | Op::If { target: to, .. } if *to == handler),
-                )
+                || ops.iter().any(|op| op.branch_target() == Some(handler))
             {
                 return Err(Error::Version);
             }
@@ -177,8 +175,8 @@ impl Pending {
             _ => return Err(Error::Version),
         };
         for op in ops {
-            if let Op::Goto(to) | Op::If { target: to, .. } = op
-                && (id..id + width).contains(&usize::from(*to))
+            if let Some(to) = op.branch_target()
+                && (id..id + width).contains(&usize::from(to))
             {
                 return Err(Bad);
             }
@@ -313,6 +311,21 @@ mod tests {
         void_callback[3] = Op::Return(None);
         assert!(pending.resolve(&starts, &void_callback).is_ok());
         let guard = pending.resolve(&starts, &valid).unwrap();
+        let branch = |target| {
+            let mut code = valid.to_vec();
+            code.insert(
+                1,
+                Op::Case {
+                    register: 0,
+                    key: 7,
+                    target,
+                },
+            );
+            pending.resolve(&[0, 1, 3, 4], &code)
+        };
+        assert!(branch(2).is_ok());
+        assert!(branch(3).is_err());
+        assert!(branch(4).is_err());
         assert!(guard.catches(0, Fault::Io));
         assert!(guard.catches(0, Fault::Missing));
         assert!(!guard.catches(1, Fault::Io));
@@ -405,6 +418,13 @@ mod tests {
         let starts = [0, 1, 2];
         let guard = pending.resolve(&starts, &code).unwrap();
         assert!(guard.catches(0, Fault::NoActivity));
+        let mut branch = code.to_vec();
+        branch.push(Op::Case {
+            register: 0,
+            key: -1,
+            target: 2,
+        });
+        assert!(pending.resolve(&[0, 1, 2, 3], &branch).is_err());
         assert!(!guard.catches(0, Fault::Io));
         assert!(!guard.catches(1, Fault::NoActivity));
         assert!(

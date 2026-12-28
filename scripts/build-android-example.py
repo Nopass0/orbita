@@ -20,6 +20,7 @@ def run(*args):
 
 EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
+    "choices": ("Choices", "ChoiceActivity"),
     "inherited": ("Steps", "StepActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
@@ -186,6 +187,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--choices", action="store_const", dest="example", const="choices",
+                         help="compile Choices with dense and sparse integer switches")
     samples.add_argument("--inherited", action="store_const", dest="example", const="inherited",
                          help="compile Steps with a private Activity superclass")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",

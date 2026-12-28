@@ -297,5 +297,52 @@ fn comparison_cases() -> Vec<Case> {
             });
         }
     }
+    // Both switch encodings lower to this same sequence. Count each
+    // comparison, reject tagged references even for a matching low word.
+    for (value, result, request, cost) in [
+        (bits(i32::MIN), 11, 5, 3),
+        (bits(i32::MAX), 22, 7, 4),
+        (bits(-1), 33, 9, 5),
+        (bits(0), 33, 9, 5),
+        (0x1_8000_0000, 0, 0, 1),
+        (u64::MAX, 0, 0, 1),
+    ] {
+        tests.push(Case {
+            ops: vec![
+                Op::Case {
+                    register: 1,
+                    key: i32::MIN,
+                    target: 3,
+                },
+                Op::Case {
+                    register: 1,
+                    key: i32::MAX,
+                    target: 5,
+                },
+                Op::Goto(7),
+                Op::Const(0, 11),
+                Op::Return(Some(0)),
+                Op::Const(0, 22),
+                Op::Return(Some(0)),
+                Op::Const(0, 33),
+                Op::Return(Some(0)),
+            ],
+            initial: [0, value],
+            result,
+            request,
+            cost,
+        });
+    }
+    tests.push(Case {
+        ops: vec![Op::Case {
+            register: 0,
+            key: -7,
+            target: 0,
+        }],
+        initial: [bits(-7), 0],
+        result: 0,
+        request: u32::MAX,
+        cost: 129,
+    });
     tests
 }

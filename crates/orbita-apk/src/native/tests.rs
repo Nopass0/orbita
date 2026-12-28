@@ -24,6 +24,16 @@ fn rejects_registers_conditions_and_targets_outside_the_method() {
         },
         Op::Goto(1),
         Op::Goto(u16::MAX),
+        Op::Case {
+            register: 0,
+            key: 0,
+            target: 1,
+        },
+        Op::Case {
+            register: 48,
+            key: 0,
+            target: 0,
+        },
         Op::Literal {
             operation: 100,
             dst: 2,
@@ -142,6 +152,43 @@ fn real_apk_methods_compile_only_after_verification() {
     let image = apk.image.unwrap();
     assert!(image.methods.iter().flatten().any(|s| s.resume > 0));
     assert!(image.methods.iter().flatten().any(|s| s.resume == 0));
+}
+
+#[test]
+fn choices_d8_switches_compile_without_services_and_both_defaults_run() {
+    let source = include_bytes!("../../tests/choices/Choices.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    assert_eq!(package.installable(), Ok(()));
+    let program = package.program.as_ref().unwrap();
+    let image = program.image.as_ref().unwrap();
+    let mut keys = Vec::new();
+    let mut arm = Vec::new();
+    aarch64::gate(&mut arm, 0);
+    aarch64::gate(&mut arm, u32::MAX);
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        let sites = aarch64::method(&mut arm, method).unwrap();
+        for (i, op) in method.ops.iter().enumerate() {
+            if let Op::Case { key, .. } = op {
+                keys.push(*key);
+                assert_eq!(image.methods[id][i].resume, 0);
+                assert_eq!(sites[i].resume, 0);
+            }
+        }
+    }
+    assert_eq!(keys, [0, 1, 2, 3, 200, 301, 404, 503]);
+    let mut activity = package.launch().unwrap();
+    assert_eq!(activity.views()[0].text, "200 OK");
+    for label in [
+        "301 Moved Permanently",
+        "404 Not Found",
+        "503 Service Unavailable",
+        "Unknown status",
+        "200 OK",
+    ] {
+        activity.click(0).unwrap();
+        assert_eq!(activity.views()[0].text, label);
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -221,6 +221,17 @@ impl Assembler<'_> {
                 self.store(dst)?;
             }
             Op::Goto(index) => self.branch(index),
+            Op::Case {
+                register,
+                key,
+                target,
+            } => {
+                self.load(register, 1, true)?;
+                constant(self.text, 2, key as u32);
+                self.put(0x6b02_003f); // cmp w1, w2
+                self.skip_if(1); // ne
+                self.branch(target);
+            }
             Op::If {
                 condition,
                 left,
@@ -312,6 +323,16 @@ mod tests {
             Op::Const(3, -1),
             Op::Goto(1),
             Op::Goto(u16::MAX),
+            Op::Case {
+                register: 0,
+                key: 0,
+                target: 1,
+            },
+            Op::Case {
+                register: 3,
+                key: 0,
+                target: 0,
+            },
             Op::If {
                 condition: 6,
                 left: 0,
@@ -344,6 +365,31 @@ mod tests {
             65535
         ];
         assert_eq!(emit(oversized).err(), Some(Error::Limit));
+    }
+
+    #[test]
+    fn switch_compares_the_full_signed_key_and_jumps_to_the_budget_check() {
+        let (code, sites) = emit(vec![
+            Op::Case {
+                register: 2,
+                key: 0x8000_ffffu32 as i32,
+                target: 0,
+            },
+            Op::Return(None),
+        ])
+        .unwrap();
+        let pos = sites[0].start as usize;
+        assert_eq!(sites[0].resume, 0);
+        assert_eq!(at(&code, pos + 12), 0xf940_0801); // ldr x1,[x0,#16]
+        assert_eq!(at(&code, pos + 16), 0xeb09_003f); // cmp x1,x9
+        assert_eq!(at(&code, pos + 20), 0x5400_0049); // b.ls .+8
+        assert_eq!(at(&code, pos + 24), jump(pos + 24, INVALID));
+        assert_eq!(at(&code, pos + 28), 0x529f_ffe2); // movz w2,#0xffff
+        assert_eq!(at(&code, pos + 32), 0x72b0_0002); // movk w2,#0x8000,lsl #16
+        assert_eq!(at(&code, pos + 36), 0x6b02_003f); // cmp w1,w2
+        assert_eq!(at(&code, pos + 40), 0x5400_0041); // b.ne .+8
+        assert_eq!(at(&code, pos + 44), jump(pos + 44, sites[0].start));
+        assert_eq!(sites[1].start as usize, pos + 48);
     }
 
     #[test]

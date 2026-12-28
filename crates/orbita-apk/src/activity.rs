@@ -1176,6 +1176,7 @@ impl State {
                 | Op::Neg(..)
                 | Op::Goto(..)
                 | Op::If { .. }
+                | Op::Case { .. }
                 | Op::Math { .. }
                 | Op::Literal { .. } => return Err(Bad),
                 #[cfg(not(any(
@@ -1419,6 +1420,19 @@ impl State {
                     all(target_os = "none", target_arch = "aarch64")
                 )))]
                 Op::Goto(to) => frame.ip = usize::from(to),
+                #[cfg(not(any(
+                    target_os = "uefi",
+                    all(target_os = "none", target_arch = "aarch64")
+                )))]
+                Op::Case {
+                    register,
+                    key,
+                    target,
+                } => {
+                    if frame.get(register)?.int()? == key {
+                        frame.ip = usize::from(target);
+                    }
+                }
                 #[cfg(not(any(
                     target_os = "uefi",
                     all(target_os = "none", target_arch = "aarch64")
