@@ -86,6 +86,20 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(wrong, proof, sizes)
 
+    def test_wx_policy_requires_verified_transitions_and_denials(self):
+        output = b"NONE RW RX RW, RX write EFAULT, WX RWX EACCES, memfd seal and noexec verified\n"
+        record = self.log.partition("native: ORBIMG command pid=9")[0]
+        record = record.replace("stdout=14", f"stdout={len(output)}")
+        proof = [("wx-policy", output)]
+        sizes = {"orb-wx": 12345}
+        self.assertEqual(check(record, proof, sizes)[0]["case"], "wx-policy")
+        for term in (b"RW RX RW", b"EFAULT", b"WX RWX EACCES", b"seal", b"noexec"):
+            with self.assertRaises(ValueError):
+                check(record, [("wx-policy", output.replace(term, b"?" * len(term)))], sizes)
+        for field in ("exit=0", "enosys=0", "stderr=0"):
+            with self.assertRaises(ValueError):
+                check(record.replace(field, field[:-1] + "1"), proof, sizes)
+
     def test_ipc_poll_requires_both_control_messages_and_reap(self):
         output = b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n"
         record = self.log.partition("native: ORBIMG command pid=9")[0]

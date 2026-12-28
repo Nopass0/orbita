@@ -279,6 +279,8 @@ fn denial_precedes_clock_write_retry_queue_and_missing_call_accounting() {
     let fd = m.vm.word(p + 200).unwrap() & 0xffff_ffff;
     assert_eq!(call(&mut m, 0, [fd, p, 8, 0, 0, 0]), Err(11));
     assert_eq!(call(&mut m, 444, [0; 6]), Err(38));
+    #[cfg(feature = "syscall-tail")]
+    assert!(m.tail.policy.report().is_none());
     assert_eq!(call(&mut m, 317, [1, 0, u64::MAX, 0, 0, 0]), Err(5));
     let stats = m.metrics.as_ref().unwrap();
     assert_eq!((stats.deferred, stats.unsupported), (0, 0));

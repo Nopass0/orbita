@@ -440,6 +440,11 @@ impl Session {
         {
             report.line(format_args!("linux: {label} sparse tlb {phase} {tlb}"));
         }
+        if cfg!(feature = "test-kit") && !self.telegram()
+            && let Some(activity) = app.policy_activity()
+        {
+            report.line(format_args!("linux: {label} policy {phase} {activity}"));
+        }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));
             if phase == "stop" && let Some(lookups) = app.child_lookups() {

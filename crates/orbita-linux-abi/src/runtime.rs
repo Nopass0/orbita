@@ -838,7 +838,16 @@ impl<'a> Machine<'a> {
             self.finish_system(system_start, false);
             return Some(Err(errno));
         }
+        // Observe only calls admitted by seccomp. Permissions must be
+        // sampled before a successful transition replaces the old ones.
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        let prior = (n == 10 && matches!(args[2], 3 | 5 | 6 | 7))
+            .then(|| self.vm.policy_range(args[0], args[1]));
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if matches!(n, 9 | 10 | 157 | 444..=446) {
+            self.record_policy(n, args, prior, result);
+        }
         #[cfg(not(feature = "tools"))]
         self.finish_system(system_start, false);
         #[cfg(all(feature = "launch-profile", not(feature = "tools")))]

@@ -266,6 +266,51 @@ class ChromiumChecks(unittest.TestCase):
             self.assertNotIn("child_capset_denied", row)
             self.assertNotIn("private", json.dumps(row))
 
+    def test_memory_and_landlock_activity_is_bounded_and_bound_to_this_window(self):
+        def sample(phase):
+            return (f"linux: Wayland policy {phase} rw_rx=3 rx_rw=1 map_wx=0 map_rwx=0 protect_wx=0 "
+                    "protect_rwx=1 first_wx=Protect/Rwx/NestedInit/Anonymous/None memfd_exec=0 "
+                    "anon_name=5 landlock_version=1 errata=0 create=0 other=0 add=0 restrict=0\r\n")
+        def result(payload):
+            return check(LOG.replace("desktop job", payload + "desktop job"), PROOF)
+        stop = sample("stop")
+        self.assertNotIn("policy", check(LOG, PROOF))
+        row = result(stop)
+        self.assertEqual(row["policy"]["landlock_version"], 1)
+        self.assertEqual(row["policy"]["first_wx"], "Protect/Rwx/NestedInit/Anonymous/None")
+        self.assertEqual(row["policy"]["rw_rx"], 3)
+        self.assertEqual(row["policy"]["create"], 0)
+        self.assertTrue(row["passed"])
+        for original, changed in [
+            ("NestedInit", "private"), ("protect_rwx=1", "protect_rwx=0"),
+            ("Protect/Rwx/NestedInit/Anonymous/None", "none"),
+            ("Anonymous/None", "Unmapped/Rw"), ("Anonymous", "/private/file"),
+            ("add=0", "add=4294967296"), ("add=0", "create=0"), ("add=0", "add=+1"),
+            ("add=0", "add=00"), ("errata=0", "errata=0 extra=1"), ("stop", "first"),
+            ("rw_rx=3", "rw_rx=private"),
+        ]:
+            bad = result(stop.replace(original, changed))
+            self.assertNotIn("policy", bad, msg=(original, changed))
+            self.assertNotIn("private/file", json.dumps(bad))
+            self.assertTrue(bad["passed"])
+        memfd = stop.replace("memfd_exec=0", "memfd_exec=2 memfd_overlap=1")
+        self.assertEqual(result(memfd)["policy"]["memfd_overlap"], 1)
+        self.assertNotIn("policy", result(memfd.replace("memfd_exec=2", "memfd_exec=0")))
+        self.assertNotIn("policy", result(stop + stop))
+        self.assertNotIn("policy", check(LOG + stop, PROOF))
+        initial = sample("first")
+        def series(first):
+            log = LOG.replace("desktop: native", first + "desktop: native")
+            return check(log.replace("desktop job", stop + "desktop job"), PROOF)
+        self.assertNotIn("policy", series(initial.replace("rw_rx=3", "rw_rx=4")))
+        self.assertNotIn("policy", series(initial.replace("NestedInit", "Outer")))
+        early = initial.replace("protect_rwx=1", "protect_rwx=0").replace(
+            "Protect/Rwx/NestedInit/Anonymous/None", "none")
+        self.assertEqual(series(early)["policy"], row["policy"])
+        mapped = stop.replace("Protect/Rwx/NestedInit/Anonymous/None", "Map/Wx/Private")
+        mapped = mapped.replace("map_wx=0", "map_wx=1")
+        self.assertEqual(result(mapped)["policy"]["first_wx"], "Map/Wx/Private")
+
     def test_only_bounded_kernel_child_activity_is_exported(self):
         def result(payload, count=2):
             child = (f"linux: Wayland child faults stop groups={count}\r\n"

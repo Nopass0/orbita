@@ -95,6 +95,12 @@ impl Registry {
         (key, lease)
     }
 
+    // Diagnostics must never allocate an inode or affect its lifetime.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn known_inode(&self, path: &str) -> Option<u64> {
+        self.inodes.get(path).copied()
+    }
+
     pub(super) fn inode(&mut self, path: &str) -> u64 {
         if let Some(&inode) = self.inodes.get(path) {
             return inode;

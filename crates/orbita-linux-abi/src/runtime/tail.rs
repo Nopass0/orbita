@@ -7,6 +7,7 @@ use core::fmt::Write;
 mod activity;
 pub(super) use activity::Activity;
 mod files;
+mod policy;
 pub(super) use files::{History, Operation, Pressure};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,6 +85,7 @@ pub(super) struct Tail {
     pub(super) child: Option<History>,
     snapshots: [Option<activity::Snapshot>; 2],
     pub(super) protection: Option<ProtectionDenial>,
+    pub(super) policy: policy::Policy,
 }
 
 impl Tail {

@@ -394,6 +394,15 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Confirmed permission transitions, denials and unsupported Landlock
+    /// operations. No user text, pointers, object names or process IDs.
+    pub fn policy_activity(&self) -> Option<impl core::fmt::Display + '_> {
+        #[cfg(feature = "syscall-tail")]
+        return self.machine.tail.policy.report();
+        #[cfg(not(feature = "syscall-tail"))]
+        None::<&str>
+    }
+
     /// Enable aggregate syscall-number counts on scheduler stops. No
     /// timestamps, arguments, memory addresses or input values are recorded.
     pub fn count_scheduled_calls(&mut self) {

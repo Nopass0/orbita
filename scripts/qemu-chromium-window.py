@@ -243,6 +243,58 @@ def child_activity(raw):
     return item
 
 
+def policy_activity(body, expected):
+    """Return the latest complete monotone sample, without any guest values."""
+    prefix = "linux: Wayland policy "
+    if not expected:
+        return None
+    keys = ("rw_rx", "rx_rw", "map_wx", "map_rwx", "protect_wx", "protect_rwx",
+            "first_wx", "memfd_exec", "anon_name", "landlock_version",
+            "errata", "create", "other", "add", "restrict")
+    domain = r"(?:Outer|PrivateInit|Private|NestedInit|Nested)"
+    region = r"(?:Unmapped/Unknown|(?:Anonymous|Private|Shared|NoExec|Mixed)/(?:None|R|W|Rw|X|Rx|Mixed))"
+    first = rf"(?:none|Map/(?:Wx|Rwx)/{domain}|Protect/(?:Wx|Rwx)/{domain}/{region})"
+    previous, phase, seen = {}, None, 0
+    for line in body.splitlines():
+        if status := STATS.fullmatch(line):
+            phase = status[1]
+        if not line.startswith(prefix):
+            continue
+        items = line[len(prefix):].split(" ")
+        fields = keys
+        if len(items) == len(keys) + 2:
+            fields = keys[:8] + ("memfd_overlap",) + keys[8:]
+        if items[0] != phase or len(items) != len(fields) + 1:
+            return None
+        values = {}
+        for name, item in zip(fields, items[1:]):
+            key, _, value = item.partition("=")
+            if key != name:
+                return None
+            if key == "first_wx":
+                if not re.fullmatch(first, value) or previous.get(key, "none") not in ("none", value):
+                    return None
+                values[key] = value
+            elif (not re.fullmatch("0|[1-9][0-9]{0,9}", value)
+                  or not previous.get(key, 0) <= int(value) <= 0xffffffff):
+                return None
+            else:
+                values[key] = int(value)
+        if values.get("memfd_overlap", 0) > values["memfd_exec"] or previous and values.keys() != previous.keys():
+            return None
+        site = values["first_wx"]
+        if site == "none":
+            if any(values[k] for k in keys[2:6]):
+                return None
+        else:
+            op, request, *_ = site.lower().split("/")
+            if not values[op + "_" + request]:
+                return None
+        previous, phase = values, None
+        seen += 1
+    return previous if seen == expected else None
+
+
 def faults(log, mapped, job):
     """Attribute only counters and fixed CPU categories to this mapped window."""
     begin, end = mapped.end(), job.start() if job else len(log)
@@ -250,6 +302,8 @@ def faults(log, mapped, job):
     # Boot includes an intentional ring-3 fault. Do not count that self-test.
     killed = "Orbita OS: user-mode fault - killing process, kernel continues"
     result = {"user_faults": body.count(killed)}
+    if activity := policy_activity(body, log.count("linux: Wayland policy ")):
+        result["policy"] = activity
     if result["user_faults"]:
         result["last_fault"] = "unclassified"
         lines = body[:body.rfind(killed)].splitlines()

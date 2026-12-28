@@ -79,6 +79,8 @@ CASES.update({
                   b"PID namespace init 1, parent 0, inner wait, outer SCM_CREDENTIALS after reap\n", 0),
     "process-family": ("orb-many", "", 0,
                        b"10 live forks, 10 PID scopes, isolated pages, NPROC limit and slot reuse verified\n", 0),
+    "wx-policy": ("orb-wx", "", 0,
+                  b"NONE RW RX RW, RX write EFAULT, WX RWX EACCES, memfd seal and noexec verified\n", 0),
     "ipc-poll": ("orb-ipc", "", 0,
                  b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n", 0),
     "child-fault": ("orb-child", "", 0,

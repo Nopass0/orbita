@@ -20,13 +20,25 @@ impl Activity {
     }
 }
 
-#[derive(Debug)]
-enum Domain {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Domain {
     Outer,
     PrivateInit,
     Private,
     NestedInit,
     Nested,
+}
+
+impl Domain {
+    pub(super) fn new(scope: Scope, init: bool) -> Self {
+        match (scope == Scope::ROOT, scope.first_level(), init) {
+            (true, _, _) => Self::Outer,
+            (false, true, true) => Self::PrivateInit,
+            (false, true, false) => Self::Private,
+            (false, false, true) => Self::NestedInit,
+            (false, false, false) => Self::Nested,
+        }
+    }
 }
 
 pub(super) struct Snapshot {
@@ -49,13 +61,7 @@ impl Tail {
             return;
         };
         self.child.get_or_insert(files);
-        let domain = match (scope == Scope::ROOT, scope.first_level(), init) {
-            (true, _, _) => Domain::Outer,
-            (false, true, true) => Domain::PrivateInit,
-            (false, true, false) => Domain::Private,
-            (false, false, true) => Domain::NestedInit,
-            (false, false, false) => Domain::Nested,
-        };
+        let domain = Domain::new(scope, init);
         *slot = Some(Snapshot {
             files,
             activity: *activity,

@@ -93,6 +93,21 @@ impl Memory {
         })
     }
 
+    // Unlike the conservative seal check, this answers whether the
+    // requested file pages currently overlap a writable shared mapping.
+    // No mapping is created and neither mapping contents nor IDs are logged.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(crate) fn shared_writer_overlap(&self, inode: u64, start: u64, end: u64) -> bool {
+        self.areas.iter().any(|a| {
+            let Some(s) = a.shared else { return false };
+            if inode == 0 || s.inode != inode || !s.writable || !a.backed || a.prot & 2 == 0 {
+                return false;
+            }
+            let off = a.lo.wrapping_add(s.bias);
+            off < end && off.checked_add(a.hi - a.lo).is_some_and(|hi| hi > start)
+        })
+    }
+
     /// Validate a page range before visiting its writable shared file spans.
     /// Holes are valid for munmap and MAP_FIXED replacement only.
     pub(crate) fn writebacks(

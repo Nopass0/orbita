@@ -37,6 +37,8 @@ pub(super) enum ProtectionDenial {
 
 #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
 mod initialized;
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+pub(super) mod policy;
 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
 mod primary;
 #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
