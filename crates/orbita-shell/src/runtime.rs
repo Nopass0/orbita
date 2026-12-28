@@ -685,14 +685,15 @@ impl ShellRuntime {
             "source" | "." | "sh" | "bash" => command_source(self, env, fs, host, &args),
             other => {
                 if let Some(path) = script_by_path(env, fs, other) {
-                    if let Some(result) = transport::path(env, fs, host, &path, &args, false, stdin) {
+                    if let Ok(data) = fs.file_version(&path)
+                        && let Some(result) = transport::path(env, host, &path, data, &args, false, stdin)
+                    {
                         result
                     } else {
                         command_source(self, env, fs, host, &[path])
                     }
-                } else if let Some(path) = transport::delivered(fs, other) {
-                    transport::path(env, fs, host, &path, &args, false, stdin)
-                        .unwrap_or_else(|| CommandResult::err("invalid delivery command", None))
+                } else if let Some(result) = transport::run_delivered(env, fs, host, other, &args, false, stdin) {
+                    result
                 } else {
                     CommandResult::err(
                         &format!("unknown command: {other}"),
@@ -1683,15 +1684,14 @@ fn command_run(
         }
     }
     let desktop = transport::profile(name);
-    if name.contains('/') || name.ends_with(".orbimg")
-        || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
-        || (!desktop && fs.file_version(&direct).is_ok_and(|bytes| {
-            bytes.starts_with(b"ORBIMG") || bytes.starts_with(b"\x7fELF")
-        }))
+    let explicit = name.contains('/') || name.ends_with(".orbimg")
+        || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"));
+    if (explicit || !desktop)
+        && let Ok(data) = fs.file_version(&direct)
+        && (explicit || data.starts_with(b"ORBIMG") || data.starts_with(b"\x7fELF"))
+        && let Some(result) = transport::path(env, host, &direct, data, &args[1..], background, stdin.clone())
     {
-        if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background, stdin.clone()) {
-            return result;
-        }
+        return result;
     }
     // Keep explicit file paths and manually installed packages literal. Old
     // desktop shortcuts launch a full workspace, even on upgraded volumes
@@ -1725,9 +1725,7 @@ fn command_run(
     if desktop {
         return transport::launch(env, fs, host, name, &args[1..], background);
     }
-    if let Some(path) = transport::delivered(fs, name)
-        && let Some(result) = transport::path(env, fs, host, &path, &args[1..], background, stdin)
-    {
+    if let Some(result) = transport::run_delivered(env, fs, host, name, &args[1..], background, stdin) {
         return result;
     }
     CommandResult::err(
@@ -2341,6 +2339,7 @@ mod file_command_tests {
         fail: bool,
         background: bool,
         console: bool,
+        launched: Option<Arc<Vec<u8>>>,
     }
 
     impl ShellHost for ManualTestHost {
@@ -2375,9 +2374,9 @@ mod file_command_tests {
             if !self.console { return None; }
             let program = image.program();
             let version = image.version();
-            let admitted = orbita_compat::native::image::read(&version).unwrap();
-            assert_eq!(admitted.entry(), program.entry());
+            assert_eq!(orbita_compat::native::image::read(&version).unwrap().entry(), program.entry());
             assert!(!self.background);
+            self.launched = Some(version);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
@@ -2408,6 +2407,7 @@ mod file_command_tests {
             assert!(self.console && !self.background);
             let dir = orbita_abi::image::command::Directory::read(&version).unwrap();
             assert_eq!(dir.program.name, "sample");
+            self.launched = Some(version);
             if self.fail { return Err("denied command".into()); }
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
             Ok(ConsoleOutput { status: 27, stdout, stderr: b"warning only\n".to_vec() })
@@ -2650,6 +2650,67 @@ mod file_command_tests {
     }
 
     #[test]
+    fn short_commands_use_one_cold_read_and_launch_the_checked_version() {
+        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        struct Source {
+            bytes: Vec<u8>,
+            reads: AtomicUsize,
+        }
+        impl orbita_fs::FileSource for Source {
+            fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+                self.reads.fetch_add(1, Relaxed);
+                Ok(Arc::new(self.bytes.clone()))
+            }
+        }
+
+        for (bytes, status) in [
+            (sample_directory(), 27),
+            (include_bytes!("../../../assets/test-kit/hello.orbimg").to_vec(), 23),
+        ] {
+            let mut fs = volume();
+            let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+            let source = Arc::new(Source { bytes, reads: AtomicUsize::new(0) });
+            let pkg = "/pkg/sample.orbimg";
+            fs.create_dir_all("/pkg").unwrap();
+            for path in [pkg, "/work/local"] {
+                fs.install_source(path, source.bytes.len(), source.clone()).unwrap();
+            }
+            fs.create_symlink_path("/pkg/alias.orbimg", pkg).unwrap();
+            for call in ["alias", "run alias", "which alias"] {
+                assert_eq!(run_with_host(&mut fs, &mut host, call).0, 1, "{call}");
+            }
+            assert_eq!(source.reads.load(Relaxed), 0);
+            assert_eq!(run_with_host(&mut fs, &mut host, "which sample"), (0, String::from(pkg)));
+            assert_eq!(source.reads.swap(0, Relaxed), 1);
+            assert_eq!(run_with_host(&mut fs, &mut host, "bg sample").0, 1);
+            assert_eq!(source.reads.swap(0, Relaxed), 1);
+            assert!(host.launched.is_none() && !host.background);
+
+            let input = b"\0a\xffb\n";
+            fs.create_file_path("/work/binary", input).unwrap();
+            for (call, path) in [("sample", pkg), ("run sample", pkg), ("run local", "/work/local")] {
+                let line = format!("{call} < binary > out");
+                assert_eq!(run_with_host(&mut fs, &mut host, &line).0, status, "{line}");
+                assert_eq!(fs.read_file_path("/work/out").unwrap(), input);
+                let launched = host.launched.take().unwrap();
+                assert!(Arc::ptr_eq(&launched, &fs.file_version(path).unwrap()), "{line}");
+                assert_eq!(source.reads.swap(0, Relaxed), 1, "{line}");
+                let weak = Arc::downgrade(&launched);
+                drop(launched);
+                assert!(weak.upgrade().is_none(), "{line}");
+            }
+            // The next command must inspect its own version, even if the
+            // replacement has the right magic and the same delivery name.
+            fs.replace_file_path(pkg, &source.bytes[..source.bytes.len() - 1]).unwrap();
+            for call in ["sample", "run sample", "type sample"] {
+                assert_eq!(run_with_host(&mut fs, &mut host, call).0, 1, "{call}");
+                assert!(host.launched.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn window_only_accepts_named_or_explicit_v5_files_without_inheriting_grants() {
         let bytes = sample_directory();
         let mut fs = volume();
@@ -2693,7 +2754,10 @@ mod file_command_tests {
         fs.create_file_path("/pkg/other.orbimg", &bytes).unwrap();
         let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
         assert_eq!(run(&mut fs, "which sample").1, "/pkg/sample.orbimg");
-        assert_ne!(run(&mut fs, "type other").0, 0);
+        for call in ["type other", "other", "run other"] {
+            assert_eq!(run_with_host(&mut fs, &mut host, call).0, 1, "{call}");
+            assert!(host.launched.is_none());
+        }
         for call in ["sample 'arg one' two", "run sample 'arg one' two"] {
             let (code, text) = run_with_host(&mut fs, &mut host, call);
             assert_eq!(code, 27, "{text}");
@@ -2875,11 +2939,12 @@ mod file_command_tests {
         host.images.insert("named".into(), b"manual".to_vec());
         assert_eq!(run_with_host(&mut fs, &mut host, "run named").1, "manual\nnamed exited with code 0");
         assert_eq!(run_with_host(&mut fs, &mut host, "run cat").1, "/pkg/cat.orbimg|");
+        host.launched = None;
         for bad in ["which elf", "elf x", "V8-engine", "alias", "source-file", "text", "which source-file",
                     "bg cat", "bg telegram --tcp"] {
             let (code, text) = run_with_host(&mut fs, &mut host, bad);
-            assert_ne!(code, 0, "{bad}: {text}");
-            assert!(!text.contains("injected") && !host.background);
+            assert_eq!(code, 1, "{bad}: {text}");
+            assert!(!text.contains("injected") && !host.background && host.launched.is_none());
         }
     }
 

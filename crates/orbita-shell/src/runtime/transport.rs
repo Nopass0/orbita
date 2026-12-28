@@ -4,16 +4,25 @@ use super::{
     Arc, CommandResult, ConsoleOutput, MemoryVolume, ShellEnvironment, ShellHost, String, Vec,
     format, run_result,
 };
+use orbita_abi::image::command;
+use orbita_compat::native::image;
 
 pub(super) fn profile(name: &str) -> bool {
     name == "telegram"
 }
 
-/// Short names resolve to regular delivery files only. A matching source
-/// file, script, alias or differently named command must never trigger an
-/// implicit import or shell evaluation. The launch still checks all pages.
-pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
-    use orbita_abi::image::command;
+enum Delivery<'a> {
+    Bundle(Arc<Vec<u8>>),
+    Console(image::ConsoleImage<'a>),
+}
+
+/// Keep the checked version alive through the callback. A console plan
+/// borrows that version, and a bundle passes the same buffer to the host.
+fn with_delivery<T>(
+    fs: &MemoryVolume,
+    name: &str,
+    use_image: impl FnOnce(String, Delivery<'_>) -> T,
+) -> Option<T> {
     if profile(name) || !command::delivery_name(name) {
         return None;
     }
@@ -24,10 +33,40 @@ pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
         if command::Directory::read(&data).ok()?.program.name != name {
             return None;
         }
-    } else {
-        orbita_compat::native::image::read(&data).ok()?;
+        return Some(use_image(path, Delivery::Bundle(data)));
     }
-    Some(path)
+    // prepare also accepts PE sources on explicit paths. A short name
+    // must never trigger an implicit import.
+    if !data.starts_with(&image::MAGIC) {
+        return None;
+    }
+    image::prepare(&data, |plan| use_image(path, Delivery::Console(plan))).ok()
+}
+
+pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
+    with_delivery(fs, name, |path, _| path)
+}
+
+pub(super) fn run_delivered(
+    env: &ShellEnvironment,
+    fs: &MemoryVolume,
+    host: &mut dyn ShellHost,
+    name: &str,
+    args: &[String],
+    background: bool,
+    stdin: Option<Arc<Vec<u8>>>,
+) -> Option<CommandResult> {
+    with_delivery(fs, name, |path, delivery| match delivery {
+        Delivery::Bundle(data) => bundle(env, host, &path, data, args, background, stdin),
+        Delivery::Console(plan) => {
+            if !background && let Some(execution) = host.exec_console(env, &path, plan, args, stdin)
+            {
+                streams(&path, execution)
+            } else {
+                CommandResult::err(CONSOLE_UNAVAILABLE, None)
+            }
+        }
+    })
 }
 
 /// A short name must match the embedded program. Explicit paths can use
@@ -38,7 +77,6 @@ pub(super) fn window(
     host: &mut dyn ShellHost,
     args: &[String],
 ) -> CommandResult {
-    use orbita_abi::image::command;
     let Some((name, args)) = args.split_first() else {
         return CommandResult::err("bg --window NAME [ARGS]", None);
     };
@@ -66,33 +104,41 @@ pub(super) fn window(
     result(true, name, host.start_window(env, data, args))
 }
 
-pub(super) fn path(
+const CONSOLE_UNAVAILABLE: &str =
+    "run: invalid ORBIMG console file or direct foreground launch unavailable";
+
+fn bundle(
     env: &ShellEnvironment,
-    fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     path: &str,
+    data: Arc<Vec<u8>>,
+    args: &[String],
+    background: bool,
+    stdin: Option<Arc<Vec<u8>>>,
+) -> CommandResult {
+    if background {
+        return CommandResult::err("run: ORBIMG commands require the foreground", None);
+    }
+    streams(path, host.exec_bundle(env, path, data, args, stdin))
+}
+
+pub(super) fn path(
+    env: &ShellEnvironment,
+    host: &mut dyn ShellHost,
+    path: &str,
+    data: Arc<Vec<u8>>,
     args: &[String],
     background: bool,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Option<CommandResult> {
-    let data = fs.file_version(path).ok()?;
-    if data.starts_with(&orbita_abi::image::command::MAGIC) {
-        if background {
-            return Some(CommandResult::err(
-                "run: ORBIMG commands require the foreground",
-                None,
-            ));
-        }
-        if orbita_abi::image::command::Directory::read(&data).is_err() {
+    if data.starts_with(&command::MAGIC) {
+        if !background && command::Directory::read(&data).is_err() {
             return Some(CommandResult::err(
                 "run: invalid ORBIMG command directory",
                 None,
             ));
         }
-        return Some(streams(
-            path,
-            host.exec_bundle(env, path, data, args, stdin),
-        ));
+        return Some(bundle(env, host, path, data, args, background, stdin));
     }
     // A legacy source must not fall through to a generic package handler
     // under any basename. Only the build host parses its file headers.
@@ -107,17 +153,14 @@ pub(super) fn path(
         return None;
     }
     if !background
-        && let Ok(Some(execution)) = orbita_compat::native::image::prepare(&data, |image| {
+        && let Ok(Some(execution)) = image::prepare(&data, |image| {
             host.exec_console(env, path, image, args, stdin)
         })
     {
         return Some(streams(path, execution));
     }
     if imported {
-        return Some(CommandResult::err(
-            "run: invalid ORBIMG console file or direct foreground launch unavailable",
-            None,
-        ));
+        return Some(CommandResult::err(CONSOLE_UNAVAILABLE, None));
     }
     Some(CommandResult::err(
         "run: expected a supported foreground Windows x64 console program (see compat inspect)",
