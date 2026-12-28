@@ -454,7 +454,7 @@ impl<'a> Machine<'a> {
             && matches!(prot, 1 | 5)
             && let Some(data) = file
         {
-            self.vm.remember_file(at, len, &data, offset);
+            self.vm.remember_file(at, size, &data, offset);
         }
         Ok(at)
     }

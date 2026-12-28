@@ -52,6 +52,7 @@ impl Memory {
         let last = self.split(end);
         for area in &mut self.areas[first..last] {
             area.immutable = true;
+            area.file = super::FileSnapshot::None;
         }
         self.merge(first, last);
     }
@@ -259,7 +260,7 @@ mod tests {
     #[test]
     fn exec_reuses_matching_pages_at_a_different_base_and_excludes_the_tail() {
         let file = program(2 * PAGE + 10);
-        let (parent, base) = load(&file);
+        let (mut parent, base) = load(&file);
         let parked = parent.fork(1).unwrap();
         let mut child = Memory::default();
         child.allocate(4 * PAGE, PAGE, 3).unwrap();
@@ -377,7 +378,7 @@ mod tests {
     #[test]
     fn failed_import_discards_every_partial_mapping_before_retry() {
         let file = program(MAP_CHUNK + PAGE);
-        let (active, base) = load(&file);
+        let (mut active, base) = load(&file);
         let parked = active.fork(1).unwrap();
         let mut guest = Memory::default();
         guest.budget = Some((MAP_CHUNK / PAGE) as usize);
@@ -403,7 +404,7 @@ mod tests {
     #[test]
     fn direct_import_records_only_the_successful_prefix_on_table_shortage() {
         let file = program(2 * PAGE);
-        let (parent, base) = load(&file);
+        let (mut parent, base) = load(&file);
         let parked = parent.fork(1).unwrap();
         let mut guest = Memory::default();
         let dst = MAP_BASE + MAP_CHUNK - PAGE;

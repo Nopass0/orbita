@@ -3,6 +3,7 @@ use super::{Machine, PAGE, Store};
 use crate::context::{COMMIT, MAP_CHUNK, PROTECT, RELEASE};
 use crate::prelude::*;
 use core::cell::RefCell;
+use orbita_abi::context::{ALIAS, COPY_RANGE};
 
 const PRIVATE: u64 = 2;
 const FIXED: u64 = 0x10;
@@ -249,6 +250,111 @@ fn fork_and_temporary_write_access_cannot_reuse_modified_pages() {
     assert_eq!(fixed(&mut m, at, PAGE, 5, fd, PAGE)[0].0, RELEASE);
     assert_eq!(m.vm.read(at, 1).unwrap(), [2]);
     assert_eq!(parked.read(at, 1).unwrap(), [2]);
+}
+
+#[test]
+fn private_fork_copies_only_the_tail_of_a_clean_file_across_tables() {
+    let at = crate::context::MAP_BASE + 2 * MAP_CHUNK - PAGE;
+    let len = MAP_CHUNK + 2 * PAGE;
+    for rights in [1, 5] {
+        let mut root = Store::new();
+        let (mut m, _, fd) = setup(&mut root, len - PAGE + 3);
+        assert_eq!(m.mmap([at, len, rights, FIXED | PRIVATE, fd, 0]), Ok(at));
+        let operations = |m: &mut Machine<'_>| {
+            m.vm.page_probe = Some(record);
+            let child = m.vm.fork(1).unwrap();
+            m.vm.page_probe = None;
+            assert_eq!(
+                child.read(at + len - PAGE, 4),
+                m.vm.read(at + len - PAGE, 4)
+            );
+            CHANGES
+                .take()
+                .into_iter()
+                .filter(|&(_, addr, _, _)| (at..at + len).contains(&addr))
+                .collect::<Vec<_>>()
+        };
+        let prot = rights as u32;
+        // A single page before a PT boundary, then a full table. Only
+        // the partial file page takes the private allocation/copy path.
+        assert_eq!(
+            operations(&mut m),
+            [
+                (ALIAS, at, PAGE, prot),
+                (ALIAS, at + PAGE, MAP_CHUNK, prot),
+                (COPY_RANGE, at + PAGE + MAP_CHUNK, PAGE, prot),
+            ]
+        );
+        // The very same 514 pages must all be copied after even temporary
+        // write permission. Restoring R/RX cannot prove file provenance.
+        m.vm.protect(at, len, 3).unwrap();
+        m.vm.protect(at, len, prot).unwrap();
+        assert_eq!(
+            operations(&mut m),
+            [
+                (COPY_RANGE, at, MAP_CHUNK, prot),
+                (COPY_RANGE, at + MAP_CHUNK, 2 * PAGE, prot),
+            ]
+        );
+    }
+}
+
+#[test]
+fn fixed_replacement_and_partial_unmap_keep_private_fork_snapshots_isolated() {
+    let mut root = Store::new();
+    let (mut m, _, fd) = setup(&mut root, 5 * PAGE);
+    let base = m.mmap([0, 3 * PAGE, 1, PRIVATE, fd, 0]).unwrap();
+    let mut peer = m.vm.fork(1).unwrap();
+    // The parent's exact-offset hint is still valid. Reusing the
+    // mapping for a writable segment must detach before the first store.
+    assert_eq!(
+        fixed(&mut m, base, PAGE, 3, fd, 0),
+        [(PROTECT, base, PAGE, 3)]
+    );
+    m.vm.write(base, b"a").unwrap();
+    assert_eq!(peer.read(base, 1).unwrap(), [1]);
+    // Replace a different offset and unmap the last shared leaf.
+    assert_eq!(
+        fixed(&mut m, base + PAGE, PAGE, 5, fd, 3 * PAGE)[0].0,
+        RELEASE
+    );
+    m.vm.release(base + 2 * PAGE, PAGE).unwrap();
+    assert_eq!(m.vm.read(base + 2 * PAGE, 1), Err(14));
+    m.vm.exchange(&mut peer).unwrap();
+    for i in 0..3 {
+        let p = base + i * PAGE;
+        assert_eq!(m.vm.read(p, 1).unwrap(), [1 + i as u8]);
+        m.vm.protect(p, PAGE, 3).unwrap();
+        m.vm.write(p, b"z").unwrap();
+    }
+    m.vm.exchange(&mut peer).unwrap();
+    assert_eq!(m.vm.read(base, 1).unwrap(), b"a");
+    assert_eq!(m.vm.read(base + PAGE, 1).unwrap(), [4]);
+    assert_eq!(m.vm.read(base + 2 * PAGE, 1), Err(14));
+    assert!(m.vm.executable_at(base + PAGE));
+}
+
+#[test]
+fn fork_keeps_shared_and_private_views_of_one_file_independent() {
+    let mut root = Store::new();
+    let (mut m, name, fd) = setup(&mut root, PAGE);
+    let rw = m.files(2, [name, 2, 0, 0, 0, 0]).unwrap();
+    let private = m.mmap([0, PAGE, 1, PRIVATE, fd, 0]).unwrap();
+    let shared = m.mmap([0, PAGE, 1, 1, rw, 0]).unwrap();
+    let mut peer = m.vm.fork(1).unwrap();
+    m.vm.protect(shared, PAGE, 3).unwrap();
+    m.vm.write(shared, b"s").unwrap();
+    assert_eq!(peer.read(shared, 1).unwrap(), b"s");
+    for view in [&m.vm, &peer] {
+        assert_eq!(view.read(private, 1).unwrap(), [1]);
+    }
+    m.vm.exchange(&mut peer).unwrap();
+    assert_eq!(m.vm.write(shared, b"x"), Err(14));
+    m.vm.protect(private, PAGE, 3).unwrap();
+    m.vm.write(private, b"p").unwrap();
+    assert_eq!(peer.read(private, 1).unwrap(), [1]);
+    assert_eq!(m.vm.read(shared, 1).unwrap(), b"s");
+    assert_eq!(peer.read(shared, 1).unwrap(), b"s");
 }
 
 #[test]

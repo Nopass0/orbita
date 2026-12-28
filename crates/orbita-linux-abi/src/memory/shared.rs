@@ -126,7 +126,12 @@ impl Memory {
         let mut ceiling = 7;
         for a in &self.areas[first..last] {
             requested |= a.prot;
-            if a.shared.is_some() || a.anonymous || a.immutable || !a.backed {
+            if a.shared.is_some()
+                || a.anonymous
+                || a.immutable
+                || a.file != super::FileSnapshot::None
+                || !a.backed
+            {
                 return Err(EINVAL);
             }
             if !writable && a.prot & 2 != 0 {

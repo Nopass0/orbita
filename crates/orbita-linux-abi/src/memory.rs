@@ -35,6 +35,16 @@ mod shared;
 #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
 type HostPage = alloc::rc::Rc<core::cell::RefCell<Box<[u8; 4096]>>>;
 
+// Private file mappings have no authority to supply an executable to
+// execve. Only the loader sets Area::immutable for that purpose. A clean
+// mmap becomes a possible alias only after a successful private fork.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FileSnapshot {
+    None,
+    Clean,
+    Inherited,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Area {
     lo: u64,
@@ -44,6 +54,7 @@ struct Area {
     anonymous: bool,
     noexec: bool,
     immutable: bool,
+    file: FileSnapshot,
     shared: Option<shared::Shared>,
 }
 
@@ -54,6 +65,13 @@ impl Area {
             && !self.noexec
             && !self.anonymous
             && self.shared.is_none()
+    }
+
+    fn direct_fork(&self) -> bool {
+        cfg!(not(any(feature = "tools", target_os = "orbita")))
+            && self.lo >= MAP_BASE
+            && (self.immutable || self.file != FileSnapshot::None)
+            && self.program_pages()
     }
 
     // Nonzero x86 user mappings are readable. Writes (including a
@@ -69,6 +87,7 @@ impl Area {
             && self.anonymous == next.anonymous
             && self.noexec == next.noexec
             && self.immutable == next.immutable
+            && self.file == next.file
             && self.shared == next.shared
     }
 }
@@ -122,60 +141,114 @@ impl Memory {
         Ok(space)
     }
 
-    pub(super) fn fork(&self, slot: u32) -> Result<Self> {
+    pub(super) fn fork(&mut self, slot: u32) -> Result<Self> {
         if self.parked != 0 {
             return Err(95);
         }
         let mut child = Self::empty_slot(slot)?;
-        child.areas = self.areas.clone();
+        child
+            .areas
+            .try_reserve_exact(self.areas.len())
+            .map_err(|_| ENOMEM)?;
+        child.areas.extend_from_slice(&self.areas);
         child.program = self.program.clone();
         child.prefix_end = self.prefix_end;
-        #[cfg(any(target_os = "orbita", target_os = "uefi"))]
         for area in self.areas.iter().filter(|a| a.backed) {
             let mut at = area.lo;
-            #[cfg(all(target_os = "uefi", not(feature = "tools")))]
-            if area.immutable && area.program_pages() {
-                // Both images retain the immutable marker, so either side
-                // must detach before a write. Drop discards the whole child
-                // slot if a later extent or a private copy fails.
-                while at < area.hi {
-                    let len = (area.hi - at).min(MAP_CHUNK - at % MAP_CHUNK);
-                    let mapping = crate::kernel::ProgramMapping::Fork { slot, at };
-                    if !context::map_program(mapping, len, area.prot) {
-                        return Err(ENOMEM);
-                    }
-                    at += len;
-                }
-                continue;
-            }
+            let direct = area.direct_fork();
+            // Both roots are stopped. Drop discards the whole child slot
+            // if a later extent or a private copy fails.
             while at < area.hi {
-                let len = (area.hi - at).min(MAP_CHUNK);
-                if !context::copy_range(slot, at, len) {
-                    return Err(ENOMEM);
-                }
-                // SAFETY: this runtime holds the stopped active space and
-                // the fresh child slot, with no Rust borrows in either.
-                if (area.shared.is_some() || area.immutable)
-                    && !unsafe { context::alias_range(slot, at, at, len) }
-                {
-                    return Err(ENOMEM);
-                }
+                let limit = if direct {
+                    MAP_CHUNK - at % MAP_CHUNK
+                } else {
+                    MAP_CHUNK
+                };
+                let len = (area.hi - at).min(limit);
+                self.fork_chunk(&mut child, area, at, len, direct)?;
                 at += len;
             }
         }
-        #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
-        {
-            for (&at, bytes) in &self.pages {
-                let area = self.areas[self.first(at)];
-                let page = if area.shared.is_some() || area.immutable {
-                    bytes.clone()
-                } else {
-                    alloc::rc::Rc::new(core::cell::RefCell::new(bytes.borrow().clone()))
-                };
-                child.pages.insert(at, page);
+        // All mappings succeeded. From here on either process must detach
+        // the inherited private file pages before PROT_NONE or a write.
+        // Do not change the parent's metadata on a partial fork.
+        let mut changed = false;
+        for (parent, copy) in self.areas.iter_mut().zip(&mut child.areas) {
+            if parent.file == FileSnapshot::Clean && parent.direct_fork() {
+                parent.file = FileSnapshot::Inherited;
+                copy.file = FileSnapshot::Inherited;
+                changed = true;
             }
         }
+        if changed {
+            self.merge(0, self.areas.len());
+            child.merge(0, child.areas.len());
+        }
         Ok(child)
+    }
+
+    #[cfg(any(target_os = "orbita", target_os = "uefi"))]
+    fn fork_chunk(
+        &self,
+        child: &mut Self,
+        area: &Area,
+        at: u64,
+        len: u64,
+        direct: bool,
+    ) -> Result<()> {
+        let slot = child.parked;
+        if direct {
+            #[cfg(all(target_os = "uefi", not(feature = "tools")))]
+            {
+                let mapping = crate::kernel::ProgramMapping::Fork { slot, at };
+                return context::map_program(mapping, len, area.prot)
+                    .then_some(())
+                    .ok_or(ENOMEM);
+            }
+            #[cfg(any(target_os = "orbita", feature = "tools"))]
+            return Err(ENOMEM);
+        }
+        if !context::copy_range(slot, at, len) {
+            return Err(ENOMEM);
+        }
+        // SAFETY: this runtime holds the stopped active space and
+        // the fresh child slot, with no Rust borrows in either.
+        if (area.shared.is_some() || area.immutable)
+            && !unsafe { context::alias_range(slot, at, at, len) }
+        {
+            return Err(ENOMEM);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
+    fn fork_chunk(
+        &self,
+        child: &mut Self,
+        area: &Area,
+        at: u64,
+        len: u64,
+        direct: bool,
+    ) -> Result<()> {
+        // Classify the first operation on the vacant child range. A shared
+        // mapping going through COPY_RANGE still incurs its temporary copy.
+        #[cfg(all(test, not(feature = "tools")))]
+        if let Some(probe) = self.page_probe {
+            use orbita_abi::context::{ALIAS, COPY_RANGE};
+            if !probe(if direct { ALIAS } else { COPY_RANGE }, at, len, area.prot) {
+                return Err(ENOMEM);
+            }
+        }
+        for addr in (at..at + len).step_by(PAGE as usize) {
+            let bytes = self.pages.get(&addr).ok_or(ENOMEM)?;
+            let page = if direct || area.shared.is_some() || area.immutable {
+                bytes.clone()
+            } else {
+                alloc::rc::Rc::new(core::cell::RefCell::new(bytes.borrow().clone()))
+            };
+            child.pages.insert(addr, page);
+        }
+        Ok(())
     }
 
     /// Swap the active space and a parked one, including their mapping metadata.
@@ -295,6 +368,20 @@ impl Memory {
         }
         i
     }
+
+    // Reserve both cuts before changing either boundary. A complete VMA
+    // can still be released with a full metadata vector and no spare RAM.
+    fn split_range(&mut self, lo: u64, hi: u64) -> Result<(usize, usize)> {
+        if self.areas.capacity() - self.areas.len() < 2 {
+            let cuts = [lo, hi]
+                .into_iter()
+                .filter(|&p| self.areas.get(self.first(p)).is_some_and(|a| a.lo < p))
+                .count();
+            self.areas.try_reserve(cuts).map_err(|_| ENOMEM)?;
+        }
+        Ok((self.split(lo), self.split(hi)))
+    }
+
     // Only the modified interval and its two boundaries can have become
     // mergeable. A JIT changes one page at a time in a large address space.
     fn merge(&mut self, first: usize, last: usize) {
@@ -412,6 +499,7 @@ impl Memory {
         if self.areas.get(index).is_some_and(|a| a.lo < end) {
             return Err(17);
         }
+        self.areas.try_reserve(1).map_err(|_| ENOMEM)?;
         if prot != 0 {
             self.change(COMMIT, at, end, prot)?
         }
@@ -425,6 +513,7 @@ impl Memory {
                 anonymous: false,
                 noexec: false,
                 immutable: false,
+                file: FileSnapshot::None,
                 shared: None,
             },
         );
@@ -478,8 +567,7 @@ impl Memory {
     /// Release the backed pages and reservations in an address range.
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
         let end = extent(at, len)?;
-        let first = self.split(at);
-        let last = self.split(end);
+        let (first, last) = self.split_range(at, end)?;
         for i in first..last {
             let a = self.areas[i];
             if a.backed {
@@ -586,14 +674,15 @@ impl Memory {
         {
             return Err(13);
         }
-        let first = self.split(at);
-        let last = self.split(end);
+        let (first, last) = self.split_range(at, end)?;
         // Detach the entire range before allowing a single write. Also
         // detach before PROT_NONE: the kernel only copies readable pages.
         if prot == 0 || prot & 2 != 0 {
             for i in first..last {
                 let a = self.areas[i];
-                if a.immutable && let Err(e) = self.private_program(a.lo, a.hi) {
+                if (a.immutable || a.file == FileSnapshot::Inherited)
+                    && let Err(e) = self.private_program(a.lo, a.hi)
+                {
                     self.merge(first, last);
                     return Err(e);
                 }
@@ -629,6 +718,9 @@ impl Memory {
             a.prot = prot;
             a.backed |= prot != 0;
             a.immutable &= prot != 0 && prot & 2 == 0;
+            if prot == 0 || prot & 2 != 0 {
+                a.file = FileSnapshot::None;
+            }
         }
         self.merge(first, last);
         Ok(())
