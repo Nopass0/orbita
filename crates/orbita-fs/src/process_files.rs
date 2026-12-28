@@ -30,6 +30,8 @@ struct Description {
     offset: Arc<AtomicU64>,
     access: Access,
     refs: u16,
+    // Only deferred reads need a pin. Duplicates share its lifetime.
+    pin: Option<Arc<Vec<u8>>>,
 }
 
 /// A descriptor-scoped token that names one shared description.
@@ -98,16 +100,17 @@ impl WorkerFiles {
         self.count = 0;
     }
 
-    /// Pin only versions already opened by the kernel on this job's behalf.
+    /// Pin resident versions of files already opened on this job's behalf.
+    /// A cold source falls through to the ordinary dispatcher on first read.
     pub fn refresh(&mut self, files: &ProcessFiles, volume: &MemoryVolume) {
         self.clear();
         for entry in files.entries.iter().flatten() {
             let Some(d) = &files.descriptions[entry.description] else { continue };
-            let Ok(version) = volume.version(d.inode) else { continue };
+            let Some(version) = volume.cached_version(d.inode) else { continue };
             self.grants[self.count] = Some(Grant {
                 token: entry.token,
                 position: d.offset.clone(),
-                version: version.clone(),
+                version,
                 access: d.access,
             });
             self.count += 1;
@@ -180,7 +183,7 @@ impl ProcessFiles {
         let desc = self.descriptions[index].as_ref()?;
         if desc.access == Access::Read || !Arc::ptr_eq(&desc.offset, &write.position)
             || desc.offset.load(Ordering::Acquire) != write.offset
-            || !Arc::ptr_eq(volume.version(desc.inode).ok()?, &write.old) {
+            || !Arc::ptr_eq(&volume.cached_version(desc.inode)?, &write.old) {
             return None;
         }
         let next = write.new.len() as u64;
@@ -264,8 +267,8 @@ impl ProcessFiles {
     ) -> Result<u64, ReadDescriptorError> {
         let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
         let (slot, description) = self.free_slots()?;
-        let offset = volume.regular_file_range(inode, 0, usize::MAX)
-            .map_err(ReadDescriptorError::Filesystem)?.len() as u64;
+        let offset = volume.stat_inode(inode)
+            .map_err(ReadDescriptorError::Filesystem)?.size_bytes;
         Ok(self.install_at(slot, description, inode, Access::Append, offset))
     }
 
@@ -366,7 +369,9 @@ impl ProcessFiles {
     ) -> u64 {
         let token = self.next;
         self.next += 1;
-        self.descriptions[description] = Some(Description { inode, offset: Arc::new(AtomicU64::new(offset)), access, refs: 1 });
+        self.descriptions[description] = Some(Description {
+            inode, offset: Arc::new(AtomicU64::new(offset)), access, refs: 1, pin: None,
+        });
         self.entries[slot] = Some(Entry { token, description, cloexec: false });
         token
     }
@@ -386,8 +391,8 @@ impl ProcessFiles {
             return Err(ReadDescriptorError::BadDescriptor);
         }
         let offset = if access == Access::Append {
-            volume.regular_file_range(inode, 0, usize::MAX)
-                .map_err(ReadDescriptorError::Filesystem)?.len() as u64
+            volume.stat_inode(inode)
+                .map_err(ReadDescriptorError::Filesystem)?.size_bytes
         } else {
             saved_offset
         };
@@ -405,21 +410,24 @@ impl ProcessFiles {
     /// EOF is an empty slice, a failure leaves the offset unchanged, and
     /// each positive read advances exactly by the returned byte count. As
     /// the volume does not retain unlinked objects, unlink invalidates reads.
+    /// A deferred version stays pinned by its open description until
+    /// close or replacement. Each read still checks the current inode.
     pub fn read<'a>(
-        &mut self, volume: &'a MemoryVolume, token: u64, capacity: usize,
+        &'a mut self, volume: &'a MemoryVolume, token: u64, capacity: usize,
     ) -> Result<&'a [u8], ReadDescriptorError> {
         let (_, description) = self.locate(token)?;
-        let (inode, offset, access) = self.description(description)
+        let desc = self.descriptions[description].as_mut()
             .ok_or(ReadDescriptorError::BadDescriptor)?;
-        if !matches!(access, Access::Read | Access::ReadWrite) {
+        if !matches!(desc.access, Access::Read | Access::ReadWrite) {
             return Err(ReadDescriptorError::BadDescriptor);
         }
-        let bytes = volume.regular_file_range(inode, offset, capacity)
+        let offset = desc.offset.load(Ordering::Relaxed);
+        let bytes = volume.read_range(desc.inode, offset, capacity, Some(&mut desc.pin))
             .map_err(ReadDescriptorError::Filesystem)?;
         // A positive read is bounded by the length of the backing byte slice.
         let next = offset.checked_add(bytes.len() as u64)
             .ok_or(ReadDescriptorError::Filesystem(FsError::Unsupported))?;
-        self.set_offset(description, next);
+        desc.offset.store(next, Ordering::Relaxed);
         Ok(bytes)
     }
 
@@ -436,8 +444,8 @@ impl ProcessFiles {
         let base = match origin {
             0 => 0,
             1 => offset,
-            2 => volume.regular_file_range(inode, 0, usize::MAX)
-                .map_err(ReadDescriptorError::Filesystem)?.len() as u64,
+            2 => volume.stat_inode(inode)
+                .map_err(ReadDescriptorError::Filesystem)?.size_bytes,
             _ => return Err(invalid),
         };
         let next = base.checked_add_signed(delta).filter(|v| *v <= i64::MAX as u64).ok_or(invalid)?;

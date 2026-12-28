@@ -2496,13 +2496,14 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             if req.a3 > op::FS_FD_READ_MAX || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
                 return count_error(AbiStatus::InvalidArgument);
             }
-            let bytes = match READ_DESCRIPTORS.lock().read(volume, req.a1, req.a3 as usize) {
+            let mut descriptors = READ_DESCRIPTORS.lock();
+            let bytes = match descriptors.read(volume, req.a1, req.a3 as usize) {
                 Ok(bytes) => bytes,
                 Err(error) => return count_error(read_descriptor_status(error)),
             };
             if !bytes.is_empty() {
                 // SAFETY: the entire nonempty destination was range checked above.
-                // Bytes are owned by the kernel volume; the guest is stopped and
+                // The descriptor or volume pins the bytes. The guest is stopped and
                 // the destination cannot overlap the kernel-owned source.
                 unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
             }

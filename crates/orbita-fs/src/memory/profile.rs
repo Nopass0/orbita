@@ -82,15 +82,16 @@ impl Writer {
         }
         self.out.extend(b)
     }
-    fn file(&mut self, bytes: &Arc<Vec<u8>>) -> Result<()> {
+    fn file(&mut self, bytes: &FileData) -> Result<()> {
         self.num(u32::try_from(bytes.len()).map_err(|_| "USB profile full")?)?;
         if bytes.len() > self.limit - self.out.len() {
             return Err("USB profile full");
         }
+        let bytes = bytes.load().map_err(|_| "cannot read Live file")?;
         if bytes.len() < 4096 {
-            return self.add(bytes);
+            return self.add(&bytes);
         }
-        self.out.share(bytes)
+        self.out.share(&bytes)
     }
     fn num(&mut self, n: u32) -> Result<()> {
         self.add(&n.to_le_bytes())
@@ -118,7 +119,7 @@ impl Writer {
 /// media use a path reference instead of a second copy on the USB stick.
 #[derive(Default)]
 pub struct Profile {
-    stock: BTreeMap<String, Arc<Vec<u8>>>,
+    stock: BTreeMap<String, FileData>,
 }
 
 impl Profile {
@@ -127,7 +128,7 @@ impl Profile {
         let mut stock = BTreeMap::new();
         for (&id, n) in &fs.nodes {
             if let MemoryNodeData::File(b) = &n.data
-                && b.len() >= 4096
+                && (b.len() >= 4096 || matches!(b, FileData::Deferred { .. }))
                 && let Ok(p) = fs.path_for_inode(id)
             {
                 stock.insert(p, b.clone());
@@ -189,7 +190,7 @@ impl Profile {
                             w.num(previous)?;
                             continue;
                         }
-                        if self.stock.get(&full).is_some_and(|v| Arc::ptr_eq(v, b)) {
+                        if self.stock.get(&full).is_some_and(|v| v.same_version(b)) {
                             w.num(5)?;
                         } else {
                             w.num(2)?;
@@ -260,6 +261,22 @@ impl Profile {
             }
             nodes.insert(id, node.clone());
         }
+        // Rebuild link ownership from surviving directory entries. A
+        // pre-restore alias outside the reserved tree may have disappeared.
+        let mut aliases = BTreeMap::<InodeId, Vec<InodeId>>::new();
+        if !fs.aliases.is_empty() {
+            for (&parent, node) in &nodes {
+                if let MemoryNodeData::Directory(children) = &node.data {
+                    for &id in children.values().filter(|id| fs.aliases.contains_key(id)) {
+                        aliases.entry(id).or_default().push(parent);
+                    }
+                }
+            }
+            aliases.retain(|id, parents| {
+                nodes.get_mut(id).unwrap().parent = parents.pop();
+                !parents.is_empty()
+            });
+        }
         let mut next = fs.next_inode;
         let mut index = vec![(root, String::new())];
         let mut names = 0usize;
@@ -290,6 +307,7 @@ impl Profile {
                 if !matches!(nodes[&old].data, MemoryNodeData::File(_)) {
                     return Err("not a file");
                 }
+                aliases.entry(old).or_default().push(parent_id);
                 old
             } else {
                 let id = InodeId(next);
@@ -306,7 +324,7 @@ impl Profile {
                                 .clone()
                         } else {
                             let length = r.num()? as usize;
-                            r.0.read_file(length)?
+                            FileData::Resident(r.0.read_file(length)?)
                         };
                         let mut n =
                             MemoryNode::file(id, parent_id, InodePermissions(0), FileMode(0));
@@ -358,6 +376,8 @@ impl Profile {
             return Err("invalid Live tree size");
         }
         fs.nodes = nodes;
+        fs.aliases = aliases;
+        fs.borrowed.get_mut().clear();
         fs.handles.clear();
         fs.next_inode = next;
         fs.revision = fs.revision.wrapping_add(index.len() as u64);

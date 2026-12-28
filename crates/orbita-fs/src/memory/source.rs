@@ -1,0 +1,278 @@
+//! Immutable file bodies. Namespace entries and Live profile references own
+//! the loader. Only readers and snapshots of the bytes need to own a buffer.
+
+use super::{FsError, InodeId, MemoryNodeData, MemoryVolume};
+use alloc::{
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use spin::{Mutex, Once};
+
+/// Repeatable source of one immutable regular-file version.
+///
+/// A source may be called again after the last reader drops the buffer. It
+/// must identify the same content for its entire lifetime, including after
+/// the original name has been replaced or removed from the volume.
+pub trait FileSource: Send + Sync {
+    /// Read the complete version, propagating any error from the medium.
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError>;
+}
+
+/// Both a pinned source handle and the inode use this same length check
+/// and cache. Failed reads leave the source available for a later retry.
+pub(super) struct CheckedSource {
+    size: usize,
+    source: Arc<dyn FileSource>,
+    cache: Mutex<Weak<Vec<u8>>>,
+}
+
+impl FileSource for CheckedSource {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        if let Some(data) = self.cache.lock().upgrade() {
+            return Ok(data);
+        }
+        // Never hold the cache lock over device I/O. If another reader
+        // published first, share its version even on concurrent cold reads.
+        let data = self.source.load()?;
+        if data.len() != self.size {
+            return Err(FsError::Corrupted);
+        }
+        let mut cache = self.cache.lock();
+        if let Some(existing) = cache.upgrade() {
+            return Ok(existing);
+        }
+        *cache = Arc::downgrade(&data);
+        Ok(data)
+    }
+}
+
+pub(super) enum FileData {
+    Resident(Arc<Vec<u8>>),
+    Deferred {
+        source: Arc<CheckedSource>,
+        // Only regular_file_range lends a slice tied to the volume itself.
+        // Cloning a node for a profile must never extend such a borrow.
+        borrowed: Once<Arc<Vec<u8>>>,
+    },
+}
+
+impl Clone for FileData {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Resident(bytes) => Self::Resident(bytes.clone()),
+            Self::Deferred { source, .. } => Self::Deferred {
+                source: source.clone(),
+                borrowed: Once::new(),
+            },
+        }
+    }
+}
+
+impl FileData {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Resident(data) => data.len(),
+            Self::Deferred { source, .. } => source.size,
+        }
+    }
+
+    pub(super) fn same_version(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Resident(a), Self::Resident(b)) => Arc::ptr_eq(a, b),
+            (Self::Deferred { source: a, .. }, Self::Deferred { source: b, .. }) => {
+                Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        match self {
+            Self::Resident(data) => Ok(data.clone()),
+            Self::Deferred { source, .. } => source.load(),
+        }
+    }
+
+    // Reserve before committing a change. A cold read typically has a
+    // single owner, so even a large partial write can reuse its allocation.
+    pub(super) fn editable(&mut self, size: usize, preserve: bool) -> Result<&mut [u8], FsError> {
+        let unique = match self {
+            Self::Resident(data) => Arc::get_mut(data).is_some(),
+            Self::Deferred { .. } => false,
+        };
+        if !unique {
+            let bytes = if preserve {
+                owned_bytes(self.load()?, size)?
+            } else {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(size)
+                    .map_err(|_| FsError::NoSpace)?;
+                bytes
+            };
+            *self = Self::Resident(Arc::new(bytes));
+        }
+        let Self::Resident(data) = self else {
+            unreachable!()
+        };
+        let data = Arc::get_mut(data).unwrap();
+        data.try_reserve(size.saturating_sub(data.len()))
+            .map_err(|_| FsError::NoSpace)?;
+        data.resize(size, 0);
+        Ok(data)
+    }
+}
+
+// Reuse a uniquely held loader result. Otherwise copy only the prefix
+// that survives a truncation and reserve the complete destination up front.
+pub(super) fn owned_bytes(data: Arc<Vec<u8>>, size: usize) -> Result<Vec<u8>, FsError> {
+    match Arc::try_unwrap(data) {
+        Ok(mut bytes) => {
+            bytes
+                .try_reserve(size.saturating_sub(bytes.len()))
+                .map_err(|_| FsError::NoSpace)?;
+            Ok(bytes)
+        }
+        Err(shared) => {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(size)
+                .map_err(|_| FsError::NoSpace)?;
+            bytes.extend_from_slice(&shared[..size.min(shared.len())]);
+            Ok(bytes)
+        }
+    }
+}
+
+impl MemoryVolume {
+    /// Install a regular file without reading its contents. The declared
+    /// size counts against the same quota as a resident file. Every cold
+    /// load must return exactly this many bytes or fail with
+    /// [`FsError::Corrupted`]. A replacement preserves the inode and links.
+    pub fn install_source(
+        &mut self,
+        path: &str,
+        size: usize,
+        source: Arc<dyn FileSource>,
+    ) -> Result<(), FsError> {
+        self.replace_version(path, size, || {
+            Ok(FileData::Deferred {
+                source: Arc::new(CheckedSource {
+                    size,
+                    source,
+                    cache: Mutex::new(Weak::new()),
+                }),
+                borrowed: Once::new(),
+            })
+        })
+        .map(|_| ())
+    }
+
+    /// Retain the checked source without loading or pinning its contents.
+    /// Reads through this handle and [`Self::file_version`] share live
+    /// buffers. The handle still refers to the original source after a
+    /// replacement or unlink. Resident files return [`FsError::Unsupported`].
+    pub fn file_source(&self, path: &str) -> Result<Arc<dyn FileSource>, FsError> {
+        match self.file_data(self.resolve_regular_file(path)?)? {
+            FileData::Deferred { source, .. } => Ok(source.clone()),
+            FileData::Resident(_) => Err(FsError::Unsupported),
+        }
+    }
+
+    fn file_data(&self, inode: InodeId) -> Result<&FileData, FsError> {
+        match &self.node(inode)?.data {
+            MemoryNodeData::File(data) => Ok(data),
+            _ => Err(FsError::IsDirectory),
+        }
+    }
+
+    /// Pin a file version for package parsing without copying its contents.
+    /// Replacements or unlinking do not change or invalidate this snapshot.
+    /// For deferred files the last reader releases the payload buffer.
+    pub fn file_version(&self, path: &str) -> Result<Arc<Vec<u8>>, FsError> {
+        self.file_data(self.resolve_regular_file(path)?)?.load()
+    }
+
+    // A worker refresh or a stale write check must never trigger I/O.
+    // Uncached reads fall through to the ordinary descriptor dispatcher.
+    pub(crate) fn cached_version(&self, inode: InodeId) -> Option<Arc<Vec<u8>>> {
+        match self.file_data(inode).ok()? {
+            FileData::Resident(data) => Some(data.clone()),
+            FileData::Deferred { source, .. } => source.cache.lock().upgrade(),
+        }
+    }
+
+    /// Borrow at most `limit` bytes of a regular file at `offset`.
+    ///
+    /// An empty request or an offset at or beyond EOF needs no I/O. An
+    /// unlinked inode returns [`FsError::NotFound`]. Resident files are
+    /// borrowed directly. For a deferred file the slice pins its buffer
+    /// until the next mutation of the volume. Use [`Self::file_version`]
+    /// to control the lifetime of a large buffer explicitly.
+    pub fn regular_file_range(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        limit: usize,
+    ) -> Result<&[u8], FsError> {
+        self.read_range(inode, offset, limit, None)
+    }
+
+    // A descriptor or a single read_file call can own the pin instead of
+    // the whole volume. Always look up the current inode and source first.
+    pub(crate) fn read_range<'a>(
+        &'a self,
+        inode: InodeId,
+        offset: u64,
+        limit: usize,
+        mut pin: Option<&'a mut Option<Arc<Vec<u8>>>>,
+    ) -> Result<&'a [u8], FsError> {
+        let file = self.file_data(inode);
+        if let Some(slot) = pin.as_deref_mut()
+            && slot.is_some()
+        {
+            // Upgrade before dropping the old pin. This preserves a live
+            // version across reads and releases a stale one before loading
+            // a replacement, even after unlink or at the new EOF.
+            *slot = match &file {
+                Ok(FileData::Deferred { source, .. }) => source.cache.lock().upgrade(),
+                _ => None,
+            };
+        }
+        let file = file?;
+        if limit == 0 || offset >= file.len() as u64 {
+            return Ok(&[]);
+        }
+        let bytes: &Arc<Vec<u8>> = match file {
+            FileData::Resident(data) => data,
+            FileData::Deferred { source, borrowed } => match pin {
+                Some(Some(data)) => data,
+                Some(slot) => slot.insert(source.load()?),
+                None => borrowed.try_call_once(|| {
+                    let data = source.load()?;
+                    let mut pins = self.borrowed.lock();
+                    pins.try_reserve(1).map_err(|_| FsError::NoSpace)?;
+                    pins.push(inode);
+                    Ok::<_, FsError>(data)
+                })?,
+            },
+        };
+        let start = offset as usize;
+        Ok(&bytes[start..start + limit.min(bytes.len() - start)])
+    }
+
+    // An exclusive volume borrow proves that all slices returned directly
+    // by regular_file_range have expired. Touch only the inodes it pinned.
+    pub(super) fn release_borrows(&mut self) {
+        for inode in self.borrowed.get_mut().drain(..) {
+            if let Some(node) = self.nodes.get_mut(&inode)
+                && let MemoryNodeData::File(FileData::Deferred { borrowed, .. }) = &mut node.data
+            {
+                *borrowed = Once::new();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

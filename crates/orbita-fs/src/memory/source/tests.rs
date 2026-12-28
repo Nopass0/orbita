@@ -1,0 +1,417 @@
+use crate::{
+    BlockDeviceError, BlockSize, FileOpenOptions, FileSource, FilesystemVolume, FsCapabilities,
+    FsError, InodePermissions, MemoryVolume, ProcessFiles, Profile, ReadDescriptorError, VolumeId,
+    VolumeInspector, WorkerFiles,
+};
+use alloc::{sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+struct Source {
+    calls: AtomicUsize,
+    failures: usize,
+    bytes: &'static [u8],
+}
+
+impl Source {
+    fn new(bytes: &'static [u8]) -> Arc<Self> {
+        Self::with_failures(bytes, 0)
+    }
+
+    fn with_failures(bytes: &'static [u8], failures: usize) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            failures,
+            bytes,
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
+}
+
+const IO: FsError = FsError::Device(BlockDeviceError::IoError);
+
+impl FileSource for Source {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        if self.calls.fetch_add(1, Ordering::Relaxed) < self.failures {
+            return Err(IO);
+        }
+        Ok(Arc::new(self.bytes.to_vec()))
+    }
+}
+
+fn volume() -> MemoryVolume {
+    let block_size = BlockSize(512);
+    MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        64,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    )
+}
+
+#[test]
+fn metadata_links_and_source_handles_are_lazy_and_share_only_live_versions() {
+    let mut fs = volume();
+    let raw = Source::new(&[5; 513]);
+    let free = fs.space_stats().free_blocks;
+    fs.install_source("/data", 513, raw.clone()).unwrap();
+    let meta = fs.metadata_literal_file("/data").unwrap();
+    assert_eq!((meta.size_bytes, meta.blocks), (513, 2));
+    assert_eq!(fs.list_path("/").unwrap().entries[0].metadata, meta);
+    let source = fs.file_source("/data").unwrap();
+    fs.create_hard_link_path("/data", "/link").unwrap();
+    fs.create_symlink_path("/sym", "/link").unwrap();
+    fs.rename_path("/data", "/other").unwrap();
+    assert_eq!(fs.stat_path("/sym").unwrap().inode, meta.inode);
+    assert_eq!(fs.space_stats().free_blocks, free - 2);
+    assert!(Arc::ptr_eq(&source, &fs.file_source("/sym").unwrap()));
+    assert_eq!(raw.calls(), 0);
+
+    let rev = fs.revision();
+    let version = source.load().unwrap();
+    let weak = Arc::downgrade(&version);
+    assert!(Arc::ptr_eq(&version, &fs.file_version("/other").unwrap()));
+    assert!(Arc::ptr_eq(&version, &fs.file_version("/link").unwrap()));
+    assert_eq!(raw.calls(), 1);
+    assert_eq!(fs.revision(), rev);
+    drop(version);
+    assert!(weak.upgrade().is_none());
+
+    fs.remove_path("/other").unwrap();
+    assert_eq!(fs.space_stats().free_blocks, free - 2);
+    fs.remove_path("/link").unwrap();
+    assert_eq!(fs.space_stats().free_blocks, free);
+    assert_eq!(raw.calls(), 1);
+    assert_eq!(source.load().unwrap().len(), 513);
+    assert_eq!(raw.calls(), 2);
+}
+
+#[test]
+fn handles_borrowed_ranges_and_path_reads_bound_offsets_and_release_buffers() {
+    let mut fs = volume();
+    let raw = Source::new(b"abcde");
+    fs.install_source("/data", 5, raw.clone()).unwrap();
+    let root = fs.root_directory().unwrap().handle;
+    let f = fs
+        .open_file(root, "data", FileOpenOptions::read_only())
+        .unwrap();
+    let rev = fs.revision();
+    let mut dst = [0; 4];
+    assert!(fs.read_file(f.handle, 5, &mut dst).unwrap().end_of_file);
+    assert!(!fs.read_file(f.handle, 0, &mut []).unwrap().end_of_file);
+    assert_eq!(fs.regular_file_range(f.inode, 0, 0).unwrap(), b"");
+    assert_eq!(fs.regular_file_range(f.inode, u64::MAX, 1).unwrap(), b"");
+    assert_eq!(raw.calls(), 0);
+    let result = fs.read_file(f.handle, 3, &mut dst).unwrap();
+    assert_eq!((result.bytes_read, result.end_of_file), (2, true));
+    assert_eq!(&dst, b"de\0\0");
+    assert!(fs.cached_version(f.inode).is_none());
+    assert_eq!(fs.read_file_path("/data").unwrap(), b"abcde");
+    assert!(fs.cached_version(f.inode).is_none());
+    let first = fs.regular_file_range(f.inode, 1, 2).unwrap();
+    let tail = fs.regular_file_range(f.inode, 4, usize::MAX).unwrap();
+    assert_eq!((first, tail), (&b"bc"[..], &b"e"[..]));
+    assert_eq!(raw.calls(), 3);
+    let weak = Arc::downgrade(&fs.file_version("/data").unwrap());
+    assert!(weak.upgrade().is_some());
+    fs.sync_volume().unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(fs.revision(), rev);
+}
+
+#[test]
+fn neither_descriptors_nor_worker_refresh_fault_in_unread_data() {
+    let mut fs = volume();
+    let raw = Source::new(b"abcd");
+    fs.install_source("/data", 4, raw.clone()).unwrap();
+    let mut files = ProcessFiles::new();
+    let fd = files.open(&fs, "/data").unwrap();
+    let dup = files.dup(fd, 0).unwrap();
+    let append = files.open_append(&fs, "/data").unwrap();
+    assert_eq!(files.write_position(append), Ok(4));
+    assert_eq!(files.seek(&fs, fd, 0, 2), Ok(4));
+    assert_eq!(files.read(&fs, fd, 2).unwrap(), b"");
+    assert_eq!(files.seek(&fs, fd, 0, 0), Ok(0));
+    let mut worker = WorkerFiles::default();
+    worker.refresh(&files, &fs);
+    assert_eq!(worker.read(fd, 1), None);
+    assert_eq!(raw.calls(), 0);
+
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"a");
+    let weak = Arc::downgrade(&fs.file_version("/data").unwrap());
+    files.close(fd).unwrap();
+    assert!(weak.upgrade().is_some());
+    worker.refresh(&files, &fs);
+    assert_eq!(worker.read(dup, 1), Some(&b"b"[..]));
+    assert_eq!(files.read(&fs, dup, 1).unwrap(), b"c");
+    files.close(dup).unwrap();
+    assert!(weak.upgrade().is_some());
+    worker.clear();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(raw.calls(), 1);
+}
+
+#[test]
+fn a_new_source_supersedes_a_descriptor_pin_and_invalidates_worker_writes() {
+    let mut fs = volume();
+    let first = Source::new(b"abcd");
+    let next = Source::new(b"0123");
+    fs.install_source("/data", 4, first.clone()).unwrap();
+    let mut files = ProcessFiles::new();
+    let fd = files.open_readwrite(&fs, "/data").unwrap();
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"a");
+    let weak = Arc::downgrade(&fs.file_version("/data").unwrap());
+    let mut worker = WorkerFiles::default();
+    worker.refresh(&files, &fs);
+    let proposal = worker.prepare(fd, b"patch").unwrap();
+    worker.clear();
+    fs.install_source("/data", 4, next.clone()).unwrap();
+    assert_eq!(files.commit(&mut fs, proposal), None);
+    assert_eq!(next.calls(), 0);
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"1");
+    assert!(weak.upgrade().is_none());
+    assert_eq!(files.write(&mut fs, fd, b"x"), Ok(1));
+    assert_eq!(files.seek(&fs, fd, 0, 0), Ok(0));
+    assert_eq!(files.read(&fs, fd, 4).unwrap(), b"01x3");
+    assert_eq!((first.calls(), next.calls()), (1, 1));
+    fs.remove_path("/data").unwrap();
+    assert_eq!(
+        files.read(&fs, fd, 1),
+        Err(ReadDescriptorError::Filesystem(FsError::NotFound))
+    );
+}
+
+#[test]
+fn short_long_and_failed_reads_do_not_poison_a_source_or_mutate_the_file() {
+    let mut fs = volume();
+    for bytes in [&b"ab"[..], &b"abcd"[..]] {
+        let raw = Source::new(bytes);
+        fs.install_source("/data", 3, raw.clone()).unwrap();
+        let meta = fs.stat_path("/data").unwrap();
+        let source = fs.file_source("/data").unwrap();
+        assert_eq!(source.load(), Err(FsError::Corrupted));
+        assert_eq!(fs.file_version("/data"), Err(FsError::Corrupted));
+        assert_eq!(fs.read_file_path("/data"), Err(FsError::Corrupted));
+        assert_eq!(
+            fs.write_file_at(meta.inode, 1, b"!"),
+            Err(FsError::Corrupted)
+        );
+        assert_eq!(fs.truncate_path("/data", 1), Err(FsError::Corrupted));
+        assert_eq!(fs.stat_path("/data").unwrap(), meta);
+        assert!(Arc::ptr_eq(&source, &fs.file_source("/data").unwrap()));
+        assert_eq!(raw.calls(), 5);
+    }
+    let raw = Source::with_failures(b"abc", 3);
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    let meta = fs.stat_path("/data").unwrap();
+    let mut files = ProcessFiles::new();
+    let fd = files.open(&fs, "/data").unwrap();
+    assert_eq!(
+        files.read(&fs, fd, 1),
+        Err(ReadDescriptorError::Filesystem(IO))
+    );
+    assert_eq!(fs.append_file_path("/data", b"!", false), Err(IO));
+    assert_eq!(fs.regular_file_range(meta.inode, 0, 1), Err(IO));
+    assert_eq!(fs.stat_inode(meta.inode).unwrap(), meta);
+    assert_eq!(files.read(&fs, fd, 2).unwrap(), b"ab");
+    assert_eq!(fs.regular_file_range(meta.inode, 1, 2).unwrap(), b"bc");
+    assert_eq!(raw.calls(), 4);
+}
+
+#[test]
+fn quota_denials_complete_replacements_and_unlinks_need_no_source() {
+    let mut fs = volume();
+    let raw = Source::with_failures(b"old", usize::MAX);
+    let free = fs.space_stats().free_bytes() as usize;
+    assert_eq!(
+        fs.install_source("/missing", free + 1, raw.clone()),
+        Err(FsError::NoSpace)
+    );
+    assert_eq!(fs.stat_path("/missing"), Err(FsError::NotFound));
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    let meta = fs.stat_path("/data").unwrap();
+    assert_eq!(
+        fs.install_source("/data", free + 1, raw.clone()),
+        Err(FsError::NoSpace)
+    );
+    assert_eq!(
+        fs.resize_file_at(meta.inode, free as u64 + 1),
+        Err(FsError::NoSpace)
+    );
+    assert_eq!(
+        fs.write_file_at(meta.inode, free as u64, b"a"),
+        Err(FsError::NoSpace)
+    );
+    assert_eq!(fs.stat_inode(meta.inode).unwrap(), meta);
+
+    fs.write_file_at(meta.inode, 0, b"new").unwrap();
+    assert_eq!(fs.read_file_path("/data").unwrap(), b"new");
+    assert!(matches!(fs.file_source("/data"), Err(FsError::Unsupported)));
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    fs.replace_file_path("/data", b"short").unwrap();
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    fs.truncate_path("/data", 0).unwrap();
+    assert_eq!(fs.file_version("/data").unwrap().len(), 0);
+
+    let root = fs.root_directory().unwrap().handle;
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    let handle = fs
+        .open_file(root, "data", FileOpenOptions::read_write())
+        .unwrap()
+        .handle;
+    assert!(fs.write_file(handle, 0, b"longer").unwrap().grew);
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    fs.open_file(
+        root,
+        "data",
+        FileOpenOptions {
+            truncate: true,
+            ..FileOpenOptions::read_write()
+        },
+    )
+    .unwrap();
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    let mut files = ProcessFiles::new();
+    let fd = files.open_write(&fs, "/data").unwrap();
+    assert_eq!(files.write(&mut fs, fd, b"new"), Ok(3));
+    fs.install_source("/data", 3, raw.clone()).unwrap();
+    fs.remove_path("/data").unwrap();
+    assert_eq!(raw.calls(), 0);
+}
+
+#[test]
+fn edits_keep_suffixes_zero_holes_and_detach_only_the_mutated_inode() {
+    let mut fs = volume();
+    let raw = Source::new(b"abcde");
+    fs.install_source("/data", 5, raw.clone()).unwrap();
+    fs.create_hard_link_path("/data", "/link").unwrap();
+    let id = fs.resolve_regular_file("/link").unwrap();
+    let old = fs.file_version("/data").unwrap();
+    fs.write_file_at(id, 1, b"XY").unwrap();
+    fs.append_file_path("/data", b"!", false).unwrap();
+    assert_eq!(fs.read_file_path("/link").unwrap(), b"aXYde!");
+    assert_eq!(old.as_slice(), b"abcde");
+    assert_eq!(raw.calls(), 1);
+    for (size, expected) in [(2, &b"ab"[..]), (7, &b"abcde\0\0"[..])] {
+        fs.install_source("/link", 5, raw.clone()).unwrap();
+        fs.resize_file_at(id, size).unwrap();
+        assert_eq!(fs.read_file_path("/data").unwrap(), expected);
+        assert!(matches!(fs.file_source("/link"), Err(FsError::Unsupported)));
+    }
+    fs.install_source("/data", 5, raw.clone()).unwrap();
+    fs.write_file_at(id, 7, b"!").unwrap();
+    assert_eq!(fs.read_file_path("/link").unwrap(), b"abcde\0\0!");
+    assert_eq!(raw.calls(), 4);
+}
+
+#[test]
+fn profile_round_trip_preserves_lazy_stock_and_hard_link_identity() {
+    let mut fs = volume();
+    let raw = Source::new(&[7; 4096]);
+    fs.create_dir_all("/home").unwrap();
+    fs.create_dir_all("/system").unwrap();
+    fs.install_source("/system/tool", 4096, raw.clone())
+        .unwrap();
+    fs.install_source("/home/data", 4096, raw.clone()).unwrap();
+    let profile = Profile::capture(&fs);
+    fs.create_hard_link_path("/home/data", "/home/twin")
+        .unwrap();
+    fs.set_permissions_path("/home/data", InodePermissions(0o600))
+        .unwrap();
+    let bytes = profile.encode(&fs, b"", 512).unwrap();
+    profile.restore(&mut fs, &bytes, |_| Some(())).unwrap();
+    assert_eq!(raw.calls(), 0);
+    assert!(fs.file_source("/system/tool").is_ok());
+    assert!(fs.file_source("/home/data").is_ok());
+    assert_eq!(
+        fs.metadata_single_file("/home/data"),
+        Err(FsError::PermissionDenied)
+    );
+    fs.remove_path("/home/data").unwrap();
+    let meta = fs.metadata_single_file("/home/twin").unwrap();
+    assert_eq!(meta.permissions, InodePermissions(0o600));
+    assert_eq!(raw.calls(), 0);
+
+    // A moved file cannot use the old path reference. Serialize its bytes
+    // once and keep that snapshot independent of the next replacement.
+    assert_eq!(profile.encode(&fs, b"", 512), Err("USB profile full"));
+    assert_eq!(raw.calls(), 0);
+    let bytes = profile.encode(&fs, b"", 8192).unwrap();
+    fs.replace_file_path("/home/twin", b"edited").unwrap();
+    profile.restore(&mut fs, &bytes, |_| Some(())).unwrap();
+    assert_eq!(fs.read_file_path("/home/twin").unwrap(), &[7; 4096]);
+    assert_eq!(raw.calls(), 1);
+}
+
+#[test]
+fn inaccessible_system_data_cannot_be_loaded_by_a_denied_read_or_partial_write() {
+    let mut fs = volume();
+    let raw = Source::new(b"abc");
+    fs.create_dir_all("/system").unwrap();
+    fs.create_dir_all("/root").unwrap();
+    fs.create_dir_all("/home/user").unwrap();
+    fs.install_source("/root/private", 3, raw.clone()).unwrap();
+    fs.install_source("/system/file", 3, raw.clone()).unwrap();
+    fs.create_hard_link_path("/system/file", "/home/user/link")
+        .unwrap();
+    let mut files = ProcessFiles::new();
+    let fd = files.open(&fs, "/root/private").unwrap();
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert!(matches!(
+        fs.file_source("/root/private"),
+        Err(FsError::PermissionDenied)
+    ));
+    assert_eq!(
+        files.read(&fs, fd, 1),
+        Err(ReadDescriptorError::Filesystem(FsError::PermissionDenied))
+    );
+    let id = fs.resolve_regular_file("/home/user/link").unwrap();
+    assert_eq!(
+        fs.write_file_at(id, 1, b"x"),
+        Err(FsError::PermissionDenied)
+    );
+    assert_eq!(fs.resize_file_at(id, 1), Err(FsError::PermissionDenied));
+    assert_eq!(
+        fs.install_source("/home/user/link", 3, raw.clone()),
+        Err(FsError::PermissionDenied)
+    );
+    assert_eq!(raw.calls(), 0);
+}
+
+#[test]
+fn stale_descriptor_pins_drop_even_if_the_new_read_fails_or_is_at_eof() {
+    let mut fs = volume();
+    let mut files = ProcessFiles::new();
+    fs.install_source("/data", 3, Source::new(b"abc")).unwrap();
+    let fd = files.open(&fs, "/data").unwrap();
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"a");
+    let old = Arc::downgrade(&fs.file_version("/data").unwrap());
+    fs.install_source("/data", 3, Source::with_failures(b"def", 1))
+        .unwrap();
+    assert_eq!(
+        files.read(&fs, fd, 1),
+        Err(ReadDescriptorError::Filesystem(IO))
+    );
+    assert!(old.upgrade().is_none());
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"e");
+    let second = Arc::downgrade(&fs.file_version("/data").unwrap());
+    let last = Source::new(b"?");
+    fs.install_source("/data", 1, last.clone()).unwrap();
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"");
+    assert_eq!(last.calls(), 0);
+    assert!(second.upgrade().is_none());
+    files.seek(&fs, fd, 0, 0).unwrap();
+    assert_eq!(files.read(&fs, fd, 1).unwrap(), b"?");
+    let removed = Arc::downgrade(&fs.file_version("/data").unwrap());
+    fs.remove_path("/data").unwrap();
+    assert_eq!(
+        files.read(&fs, fd, 1),
+        Err(ReadDescriptorError::Filesystem(FsError::NotFound))
+    );
+    assert!(removed.upgrade().is_none());
+}

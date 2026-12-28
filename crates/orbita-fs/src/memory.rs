@@ -1,4 +1,7 @@
 mod session;
+mod source;
+pub use source::FileSource;
+use source::FileData;
 
 use alloc::collections::BTreeMap;
 pub(crate) mod profile;
@@ -16,14 +19,14 @@ use crate::{
     VolumeStatistics, WriteResult,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum MemoryNodeData {
-    File(Arc<Vec<u8>>),
+    File(FileData),
     Directory(BTreeMap<String, InodeId>),
     Symlink(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct MemoryNode {
     metadata: InodeMetadata,
     parent: Option<InodeId>,
@@ -51,7 +54,7 @@ impl MemoryNode {
                 generation: 0,
             },
             parent: Some(parent),
-            data: MemoryNodeData::File(Arc::new(Vec::new())),
+            data: MemoryNodeData::File(FileData::Resident(Arc::new(Vec::new()))),
             acl: None,
             default_acl: None,
             capabilities: 0,
@@ -170,6 +173,8 @@ pub struct MemoryVolume {
     // hard links. Keep repeated values when names share a directory.
     aliases: BTreeMap<InodeId, Vec<InodeId>>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
+    // Only the borrowed-slice API needs a volume-owned read pin.
+    borrowed: spin::Mutex<Vec<InodeId>>,
 }
 
 impl MemoryVolume {
@@ -239,6 +244,7 @@ impl MemoryVolume {
             nodes,
             aliases: BTreeMap::new(),
             handles: BTreeMap::new(),
+            borrowed: spin::Mutex::new(Vec::new()),
         }
     }
 
@@ -275,28 +281,7 @@ impl MemoryVolume {
     }
 
     pub fn create_file_path(&mut self, path: &str, contents: &[u8]) -> Result<(), FsError> {
-        let (parent, name) = self.resolve_parent_path(path)?;
-        let parent_handle = DirectoryHandle(self.handle_for_inode(parent));
-        let file = match self.open_file(
-            parent_handle,
-            name,
-            FileOpenOptions {
-                read: true,
-                write: true,
-                create: true,
-                truncate: true,
-                ..FileOpenOptions::default()
-            },
-        ) {
-            Ok(file) => file,
-            Err(FsError::NotFound) => {
-                let parent_handle = DirectoryHandle(self.handle_for_inode(parent));
-                self.create_file(parent_handle, name, FileCreateOptions::default())?
-            }
-            Err(err) => return Err(err),
-        };
-        self.write_file(file.handle, 0, contents)?;
-        Ok(())
+        self.replace_file_path(path, contents)
     }
 
     /// Writes the complete `contents` to `path` without unlinking an existing
@@ -318,7 +303,7 @@ impl MemoryVolume {
             let mut data = Vec::new();
             data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
             data.extend_from_slice(contents);
-            Ok(Arc::new(data))
+            Ok(FileData::Resident(Arc::new(data)))
         })
     }
 
@@ -340,7 +325,7 @@ impl MemoryVolume {
         let contents = Arc::new(bytes);
         let inode = self.create_regular_exclusive(path)?;
         let node = self.node_mut(inode)?;
-        node.data = MemoryNodeData::File(contents);
+        node.data = MemoryNodeData::File(FileData::Resident(contents));
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -348,17 +333,11 @@ impl MemoryVolume {
     /// Share a complete immutable version between regular files. Paths have
     /// independent metadata and quotas. A later write detaches only its file.
     pub fn install_version(&mut self, path: &str, data: Arc<Vec<u8>>) -> Result<(), FsError> {
-        self.replace_version(path, data.len(), || Ok(data)).map(|_| ())
-    }
-
-    /// Pin a file version for package parsing without copying its contents.
-    /// Replacements or unlinking do not change or invalidate this snapshot.
-    pub fn file_version(&self, path: &str) -> Result<Arc<Vec<u8>>, FsError> {
-        self.version(self.resolve_regular_file(path)?).cloned()
+        self.replace_version(path, data.len(), || Ok(FileData::Resident(data))).map(|_| ())
     }
 
     fn replace_version(
-        &mut self, path: &str, length: usize, build: impl FnOnce() -> Result<Arc<Vec<u8>>, FsError>,
+        &mut self, path: &str, length: usize, build: impl FnOnce() -> Result<FileData, FsError>,
     ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child_following(parent, name, 0)?;
@@ -430,7 +409,7 @@ impl MemoryVolume {
     pub(crate) fn write_regular_file(
         &mut self, inode: InodeId, offset: u64, bytes: &[u8],
     ) -> Result<(), FsError> {
-        self.write_range(inode, offset, bytes, false)
+        self.write_range(inode, offset, bytes, false).map(|_| ())
     }
 
     /// Write to a checked inode at an arbitrary byte offset. A gap to a
@@ -439,42 +418,54 @@ impl MemoryVolume {
     pub fn write_file_at(
         &mut self, inode: InodeId, offset: u64, bytes: &[u8],
     ) -> Result<(), FsError> {
-        self.write_range(inode, offset, bytes, true)
+        self.write_range(inode, offset, bytes, true).map(|_| ())
     }
 
     fn write_range(
         &mut self, inode: InodeId, offset: u64, bytes: &[u8], allow_gap: bool,
-    ) -> Result<(), FsError> {
+    ) -> Result<bool, FsError> {
         let offset = usize::try_from(offset).map_err(|_| FsError::InvalidPath)?;
         let end = offset.checked_add(bytes.len()).ok_or(FsError::InvalidPath)?;
-        let node = self.node(inode)?;
-        let MemoryNodeData::File(data) = &node.data else {
+        let MemoryNodeData::File(file) = &self.node(inode)?.data else {
             return Err(FsError::IsDirectory);
         };
-        if !allow_gap && offset > data.len() {
+        let old = file.len();
+        if !allow_gap && offset > old {
             return Err(FsError::InvalidPath);
         }
         if bytes.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        let grow = end.saturating_sub(data.len());
+        // A write covering all old bytes must also work if the medium
+        // has disappeared. Only an untouched prefix or suffix needs a read.
+        let preserve = old != 0 && (offset != 0 || end < old);
+        self.edit_file(inode, old.max(end), preserve, |data| {
+            data[offset..end].copy_from_slice(bytes);
+        })?;
+        Ok(end > old)
+    }
+
+    // Validate permissions and quota before loading. A failed load or
+    // allocation must leave even the inode generation unchanged.
+    fn edit_file(
+        &mut self, inode: InodeId, size: usize, preserve: bool, edit: impl FnOnce(&mut [u8]),
+    ) -> Result<(), FsError> {
+        self.session_access(inode, true)?;
         let block_size = self.geometry.block_size;
-        if grow != 0 {
-            let blocks = (end as u64).div_ceil(u64::from(block_size.0));
-            if blocks.saturating_sub(node.metadata.blocks) > self.build_space_stats().free_blocks {
-                return Err(FsError::NoSpace);
-            }
+        let old = self.nodes.get(&inode).ok_or(FsError::NotFound)?.metadata.blocks;
+        let blocks = (size as u64).div_ceil(block_size.as_u64());
+        if blocks > old && blocks - old > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
         }
-        let node = self.node_mut(inode)?;
-        let MemoryNodeData::File(data) = &mut node.data else {
+        let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        let MemoryNodeData::File(file) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        let data = Self::editable(data, grow)?;
-        if grow != 0 {
-            data.resize(end, 0);
-        }
-        data[offset..end].copy_from_slice(bytes);
+        edit(file.editable(size, preserve)?);
+        self.revision = self.revision.wrapping_add(1);
+        node.metadata.generation = self.revision;
         Self::update_file_blocks(node, block_size);
+        self.release_borrows();
         Ok(())
     }
 
@@ -492,42 +483,7 @@ impl MemoryVolume {
         if !metadata.is_file() {
             return Err(FsError::IsDirectory);
         }
-        let block_size = self.geometry.block_size;
-        let size = metadata.size_bytes.checked_add(contents.len() as u64).ok_or(FsError::NoSpace)?;
-        let blocks = size.div_ceil(u64::from(block_size.0));
-        if blocks.saturating_sub(metadata.blocks) > self.build_space_stats().free_blocks {
-            return Err(FsError::NoSpace);
-        }
-        let node = self.node_mut(inode)?;
-        let MemoryNodeData::File(data) = &mut node.data else {
-            return Err(FsError::IsDirectory);
-        };
-        let data = Self::editable(data, contents.len())?;
-        data.extend_from_slice(contents);
-        Self::update_file_blocks(node, block_size);
-        Ok(())
-    }
-
-    // A worker may own an immutable version for one quantum. Copy only
-    // on conflict, using fallible allocation so the old version survives.
-    fn editable(data: &mut Arc<Vec<u8>>, grow: usize) -> Result<&mut Vec<u8>, FsError> {
-        if Arc::get_mut(data).is_none() {
-            let mut copy = Vec::new();
-            copy.try_reserve_exact(data.len().checked_add(grow).ok_or(FsError::NoSpace)?)
-                .map_err(|_| FsError::NoSpace)?;
-            copy.extend_from_slice(data);
-            *data = Arc::new(copy);
-        }
-        let data = Arc::get_mut(data).unwrap();
-        data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
-        Ok(data)
-    }
-
-    pub(crate) fn version(&self, inode: InodeId) -> Result<&Arc<Vec<u8>>, FsError> {
-        match &self.node(inode)?.data {
-            MemoryNodeData::File(data) => Ok(data),
-            _ => Err(FsError::IsDirectory),
-        }
+        self.write_regular_file(inode, metadata.size_bytes, contents)
     }
 
     pub(crate) fn publish(&mut self, inode: InodeId, bytes: Arc<Vec<u8>>) -> Result<(), FsError> {
@@ -538,7 +494,7 @@ impl MemoryVolume {
             return Err(FsError::NoSpace);
         }
         let node = self.node_mut(inode)?;
-        node.data = MemoryNodeData::File(bytes);
+        node.data = MemoryNodeData::File(FileData::Resident(bytes));
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -556,34 +512,11 @@ impl MemoryVolume {
         Ok(inode)
     }
 
-    /// Borrow at most `limit` bytes from a regular file at byte `offset`.
-    ///
-    /// Returns an empty slice at or beyond EOF, including offsets that do not
-    /// fit the host's pointer width. A deleted inode returns
-    /// [`FsError::NotFound`]. The borrow allocates nothing and callers can
-    /// copy only the returned bytes into their destination.
-    pub fn regular_file_range(
-        &self,
-        inode: InodeId,
-        offset: u64,
-        limit: usize,
-    ) -> Result<&[u8], FsError> {
-        let MemoryNodeData::File(data) = &self.node(inode)?.data else {
-            return Err(FsError::IsDirectory);
-        };
-        let offset = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
-        let available = &data[offset..];
-        Ok(&available[..limit.min(available.len())])
-    }
-
     pub fn read_file_path(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
-        let inode = self.resolve_path(path)?;
-        let metadata = self.node(inode)?.metadata;
-        if !metadata.is_file() {
-            return Err(FsError::IsDirectory);
-        }
-        // Path reads require neither a persistent handle nor a preliminary zero fill.
-        Ok(self.regular_file_range(inode, 0, usize::MAX)?.to_vec())
+        let version = self.file_version(path)?;
+        self.release_borrows();
+        let size = version.len();
+        source::owned_bytes(version, size)
     }
 
     /// List a directory by inode. Path-based callers must not pass the inode
@@ -736,24 +669,15 @@ impl MemoryVolume {
     /// Resize a file without allocating a descriptor. Reject growth beyond
     /// the remaining volume quota. On error no bytes or metadata change.
     pub fn resize_file_at(&mut self, inode: InodeId, size: u64) -> Result<(), FsError> {
-        let block_size = self.geometry.block_size;
         let meta = self.stat_inode(inode)?;
         if !meta.is_file() {
             return Err(FsError::IsDirectory);
         }
-        let blocks = size.div_ceil(u64::from(block_size.0));
-        if blocks.saturating_sub(meta.blocks) > self.build_space_stats().free_blocks {
-            return Err(FsError::NoSpace);
-        }
         let size = usize::try_from(size).map_err(|_| FsError::NoSpace)?;
-        let node = self.node_mut(inode)?;
-        let MemoryNodeData::File(data) = &mut node.data else {
-            return Err(FsError::IsDirectory);
-        };
-        let grow = size.saturating_sub(data.len());
-        Self::editable(data, grow)?.resize(size, 0);
-        Self::update_file_blocks(node, block_size);
-        Ok(())
+        if size != 0 && meta.size_bytes == size as u64 {
+            return self.session_access(inode, true);
+        }
+        self.edit_file(inode, size, size != 0 && meta.size_bytes != 0, |_| {})
     }
 
     /// Flush a regular file selected by inode.
@@ -1308,6 +1232,7 @@ impl MemoryVolume {
     }
 
     fn node_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
+        self.release_borrows();
         self.session_access(inode, true)?;
         let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
         self.revision = self.revision.wrapping_add(1);
@@ -1321,6 +1246,7 @@ impl MemoryVolume {
     }
 
     fn handle_for_inode(&mut self, inode: InodeId) -> FsObjectHandle {
+        self.release_borrows();
         if let Some((handle, _)) = self.handles.iter().find(|(_, mapped)| **mapped == inode) {
             return *handle;
         }
@@ -1584,12 +1510,7 @@ impl FilesystemVolume for MemoryVolume {
             return Err(FsError::IsDirectory);
         }
         if options.truncate {
-            let block_size = self.geometry.block_size;
-            let node = self.node_mut(inode)?;
-            if let MemoryNodeData::File(data) = &mut node.data {
-                *data = Arc::new(Vec::new());
-                Self::update_file_blocks(node, block_size);
-            }
+            self.resize_file_at(inode, 0)?;
         }
 
         Ok(OpenFileHandle {
@@ -1650,23 +1571,14 @@ impl FilesystemVolume for MemoryVolume {
         dst: &mut [u8],
     ) -> Result<ReadResult, FsError> {
         let inode = self.inode_for_handle(file.0)?;
-        let node = self.node(inode)?;
-        let MemoryNodeData::File(data) = &node.data else {
-            return Err(FsError::IsDirectory);
-        };
-
-        let offset = offset as usize;
-        if offset >= data.len() {
-            return Ok(ReadResult {
-                bytes_read: 0,
-                end_of_file: true,
-            });
-        }
-        let count = core::cmp::min(dst.len(), data.len() - offset);
-        dst[..count].copy_from_slice(&data[offset..offset + count]);
+        let mut pin = None;
+        let src = self.read_range(inode, offset, dst.len(), Some(&mut pin))?;
+        let count = src.len();
+        dst[..count].copy_from_slice(src);
+        self.release_borrows();
         Ok(ReadResult {
             bytes_read: count,
-            end_of_file: offset + count >= data.len(),
+            end_of_file: offset.saturating_add(count as u64) >= self.stat_inode(inode)?.size_bytes,
         })
     }
 
@@ -1677,42 +1589,13 @@ impl FilesystemVolume for MemoryVolume {
         src: &[u8],
     ) -> Result<WriteResult, FsError> {
         let inode = self.inode_for_handle(file.0)?;
-        let block_size = self.geometry.block_size;
-        let node = self.node_mut(inode)?;
-        let MemoryNodeData::File(data) = &mut node.data else {
-            return Err(FsError::IsDirectory);
-        };
-
-        let offset = offset as usize;
-        let grow = offset.saturating_add(src.len()).saturating_sub(data.len());
-        let data = Self::editable(data, grow)?;
-        if data.len() < offset {
-            data.resize(offset, 0);
-        }
-        let end = offset.saturating_add(src.len());
-        let grew = end > data.len();
-        if grew {
-            data.resize(end, 0);
-        }
-        data[offset..offset + src.len()].copy_from_slice(src);
-        Self::update_file_blocks(node, block_size);
-        Ok(WriteResult {
-            bytes_written: src.len(),
-            grew,
-        })
+        let grew = self.write_range(inode, offset, src, true)?;
+        Ok(WriteResult { bytes_written: src.len(), grew })
     }
 
     fn truncate_file(&mut self, file: FileHandle, size: u64) -> Result<(), FsError> {
         let inode = self.inode_for_handle(file.0)?;
-        let block_size = self.geometry.block_size;
-        let node = self.node_mut(inode)?;
-        let MemoryNodeData::File(data) = &mut node.data else {
-            return Err(FsError::IsDirectory);
-        };
-        let grow = (size as usize).saturating_sub(data.len());
-        Self::editable(data, grow)?.resize(size as usize, 0);
-        Self::update_file_blocks(node, block_size);
-        Ok(())
+        self.resize_file_at(inode, size)
     }
 
     fn remove_entry(&mut self, parent: DirectoryHandle, name: &str) -> Result<(), FsError> {
@@ -1811,10 +1694,12 @@ impl FilesystemVolume for MemoryVolume {
     }
 
     fn flush_file(&mut self, _file: FileHandle) -> Result<(), FsError> {
+        self.release_borrows();
         Ok(())
     }
 
     fn sync_volume(&mut self) -> Result<SyncReport, FsError> {
+        self.release_borrows();
         Ok(SyncReport {
             flushed_metadata: true,
             flushed_data: true,
