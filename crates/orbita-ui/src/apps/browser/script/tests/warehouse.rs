@@ -431,3 +431,77 @@ fn query_construction_never_enters_an_uninitialized_subclass() {
         "1|q=slow+query&lang=en&key=a%3Db&source=local"
     );
 }
+
+#[test]
+fn native_selection_bypasses_an_author_installed_value_tracker() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const select=document.querySelector("select");
+        select.options.add(new Option("B","b"));
+        const value=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");
+        let writes=0, observed="";
+        Object.defineProperty(select,"value",{
+            get:value.get,
+            set(v) { writes++; value.set.call(this,v); }
+        });
+        select.value="a";
+        select.addEventListener("input",event=>{
+            observed=[event.isTrusted,select.value,select.selectedIndex,writes].join("/");
+        });"#,
+    );
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert_eq!(change.values, [(6, String::from("a"), false)]);
+    eval(
+        Mode::Message,
+        r#"[3,1,null,null,["input",6,"b",null],null]"#,
+    );
+    assert_eq!(eval(Mode::Value, "observed"), "true/b/1/1");
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(change.values.is_empty());
+}
+
+#[test]
+fn form_handlers_reflect_listener_values_and_keep_inline_code_in_the_active_document() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const field=document.createElement("input"), other=document.implementation.createHTMLDocument();
+        document.body.append(field);
+        for(const target of [field,document,other,window]) {
+            if(!("oninput" in target) || target.oninput!==null || target.onchange!==null)
+                throw Error("event handler missing");
+        }
+        const log=[];
+        window.oninput=function(e){log.push(this===window && e.currentTarget===window?"window":"bad")};
+        document.oninput=e=>log.push(e.target===field?"document":"bad");
+        field.oninput=e=>{log.push(e.type);return false;};
+        const accepted=field.dispatchEvent(new Event("input",{bubbles:true,cancelable:true}));
+        const code="this.setAttribute('stamp',event.type)";
+        field.setAttribute("onchange",code);
+        const fn=field.onchange;
+        if(typeof fn!=="function" || fn!==field.onchange) throw Error("unstable handler");
+        field.onchange=null;
+        field.dispatchEvent(new Event("change"));
+        if(field.hasAttribute("stamp")) throw Error("cleared handler");
+        field.setAttribute("onchange",code);
+        if(!field.onchange) throw Error("handler not restored");
+        other.adoptNode(field);
+        field.dispatchEvent(new Event("change"));
+        if(field.onchange!==null || field.hasAttribute("stamp")) throw Error("inert handler");
+        document.adoptNode(field);
+        field.dispatchEvent(new Event("change"));
+        field.removeAttribute("onchange");
+        field.oninput=42;
+        "#,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[accepted,...log,field.getAttribute('stamp'),field.onchange===null,field.oninput===null].join('/')"
+        ),
+        "false/input/document/window/change/true/true"
+    );
+}

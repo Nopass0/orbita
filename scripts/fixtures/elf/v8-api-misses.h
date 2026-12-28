@@ -33,6 +33,104 @@ class ApiMisses {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                (c >= '0' && c <= '9') || c == '$' || c == '_';
     }
+    // The freestanding worker has no C++ exception runtime. Keep clipped
+    // source windows empty on a missing offset, even on partial tokens.
+    static View slice(View s, size_t pos, size_t count = View::npos) noexcept {
+        if (pos >= s.size()) return {};
+        return View(s.data() + pos, std::min(count, s.size() - pos));
+    }
+    static View trim(View s) {
+        while (!s.empty() && space(s.front())) s.remove_prefix(1);
+        while (!s.empty() && space(s.back())) s.remove_suffix(1);
+        return s;
+    }
+    static bool identifier(View s) {
+        return !s.empty() && !(s.front() >= '0' && s.front() <= '9') &&
+               std::all_of(s.begin(), s.end(), part);
+    }
+    static bool mentioned(View s, View name) {
+        for (size_t i = 0; i < s.size();) {
+            if (!part(s[i])) { ++i; continue; }
+            const auto start = i;
+            while (i < s.size() && part(s[i])) ++i;
+            if (slice(s, start, i - start) == name) return true;
+        }
+        return false;
+    }
+    static View pop_word(View &s) {
+        s = trim(s);
+        if (s.empty()) return {};
+        auto end = s.size();
+        while (!s.empty() && part(s.back())) s.remove_suffix(1);
+        return View(s.data() + s.size(), end - s.size());
+    }
+    static unsigned literal(View s) {
+        s = trim(s);
+        if (s.size() < 3 || (s.front() != '"' && s.front() != '\'') ||
+            s.front() != s.back()) return 0;
+        const auto id = api_id(slice(s, 1, s.size() - 2));
+        return id <= interfaces ? id : 0;
+    }
+    // A global subscript may be the first use of a simple parameter.
+    // Keep only the one-based slot for the next frame, never a key or value.
+    static unsigned parameter(View head, View key) {
+        head = trim(head);
+        const bool arrow = head.ends_with("=>");
+        if (arrow) head = trim(slice(head, 0, head.size() - 2));
+        if (arrow && !head.ends_with(')')) return pop_word(head) == key ? 1 : 0;
+        const auto open = head.rfind('(');
+        if (!head.ends_with(')') || open == View::npos) return 0;
+        auto params = slice(head, open + 1, head.size() - open - 2);
+        if (!arrow) {
+            head = slice(head, 0, open);
+            const auto word = pop_word(head);
+            if (word != "function" && (!identifier(word) || pop_word(head) != "function")) return 0;
+        }
+        unsigned slot = 0;
+        for (unsigned n = 1; ; ++n) {
+            const auto comma = params.find(',');
+            auto name = trim(slice(params, 0, comma));
+            if (!identifier(name)) return 0;
+            if (name == key) slot = n;
+            if (comma == View::npos) return slot;
+            params.remove_prefix(comma + 1);
+        }
+    }
+    // Only a direct window[name], self[name] or globalThis[name]. Do not
+    // infer a key from an arbitrary string in the same source window.
+    static View subscript(View s, size_t open) {
+        auto prefix = slice(s, 0, open);
+        const auto base = pop_word(prefix);
+        if (base != "window" && base != "self" && base != "globalThis") return {};
+        if (!prefix.empty() && !space(prefix.back()) &&
+            View("([{=,;:!?&|").find(prefix.back()) == View::npos) return {};
+        if (trim(prefix).ends_with('.')) return {};
+        const auto end = s.find(']', open + 1);
+        if (end == View::npos) return {};
+        const auto name = trim(slice(s, open + 1, end - open - 1));
+        return identifier(name) ? name : View{};
+    }
+    // Match a literal declaration in this scope, invalidated on the first
+    // intervening use of its binding. Ignore concatenation and escapes.
+    struct Binding {
+        View name;
+        unsigned id = 0;
+        size_t since = 0;
+        void declaration(View s, size_t start, size_t end) {
+            if (end >= s.size()) return;
+            const auto value = literal(slice(s, start, end - start + 1));
+            if (!value) return;
+            const auto rest = trim(slice(s, end + 1));
+            if (!rest.starts_with(';') && !rest.starts_with(',')) return;
+            auto prefix = trim(slice(s, 0, start));
+            if (!prefix.ends_with('=')) return;
+            prefix.remove_suffix(1);
+            const auto key = pop_word(prefix);
+            const auto kind = pop_word(prefix);
+            if (identifier(key) && (kind == "var" || kind == "let" || kind == "const"))
+                *this = {key, value, end + 1};
+        }
+    };
     static unsigned member(View s, size_t i, bool complete) {
         const bool bracket = s[i] == '[';
         if (!bracket && s[i] != '.') return 0;
@@ -65,12 +163,13 @@ public:
     // In a caller, prefer argument expressions to preceding assignments.
     // Never copy a full source line, even when minification removed newlines.
     template<typename Copy, typename Visit>
-    static void scan(int length, int position, bool caller, Copy copy, Visit visit) {
-        if (position < 0 || position >= length) return;
+    static unsigned scan(int length, int position, bool caller, Copy copy, Visit visit,
+                         unsigned literal_slot = 0) {
+        if (position < 0 || position >= length) return 0;
         constexpr int before = 256, after = 192;
         const int left = std::min(position, before);
         const int right = caller ? std::min(length - position, after) : 0;
-        if (left + right == 0) return;
+        if (left + right == 0) return 0;
         std::uint16_t units[before + after];
         copy(position - left, left + right, units);
         char ascii[before + after];
@@ -80,12 +179,23 @@ public:
         // through a string in the left window must not hide call arguments.
         std::uint16_t preceding[before];
         unsigned used = 0;
+        unsigned next_slot = 0;
+        // Retain the declaration only inside this frame. The key may be
+        // used in a call argument, e.g. const k="Window"; use(self[k]).
+        Binding local;
+        View head, frame(ascii, left + right);
+        size_t scope = 0;
         auto inspect = [&](View s, bool arguments) {
+            size_t start = 0, depth = 0;
+            unsigned slot = 1;
+            char closers[after];
             for (size_t i = 0; i < s.size(); ++i) {
                 const auto c = s[i];
                 if (c == '\'' || c == '"' || c == '`') {
+                    const auto begin = i;
                     while (++i < s.size() && s[i] != c)
                         if (s[i] == '\\') ++i;
+                    if (!arguments) local.declaration(s, begin, i);
                     continue;
                 }
                 if (c == '/') {
@@ -100,17 +210,48 @@ public:
                     } else break;
                     continue;
                 }
-                if (arguments && (c == ';' || c == '}' || c == ')')) break;
-                if (!arguments && (c == '{' || c == '}')) used = 0;
-                if (const auto id = member(s, i, arguments && right == length - position)) {
-                    if (arguments) visit(id);
-                    else preceding[used++] = std::uint16_t(id);
+                if (arguments) {
+                    // A nested call, array or object may precede the key.
+                    // Stop at the outer call, even when another follows.
+                    if (c == ';') break;
+                    if (c == '(' || c == '[' || c == '{') {
+                        if (!depth && c == '(') start = i + 1;
+                        closers[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
+                    } else {
+                        if (depth == 1 && closers[0] == ')' && (c == ',' || c == ')')) {
+                            if (slot++ == literal_slot) {
+                                if (auto id = literal(slice(s, start, i - start))) visit(id);
+                            }
+                            start = i + 1;
+                        }
+                        if (c == ')' || c == ']' || c == '}') {
+                            if (!depth || closers[--depth] != c || (!depth && c == ')')) break;
+                        }
+                    }
+                } else if (c == '{' || c == '}') {
+                    used = next_slot = 0;
+                    local = {};
+                    head = c == '{' ? slice(s, 0, i) : View{};
+                    scope = i + 1;
                 }
+                auto id = member(s, i, arguments && right == length - position);
+                if (!id && c == '[' && (!arguments || (depth && closers[0] == ')'))) {
+                    const auto key = subscript(s, i);
+                    const auto at = i + (arguments ? left : 0);
+                    if (key.empty()) continue;
+                    if (key == local.name && !mentioned(slice(frame, local.since, at - local.since), key))
+                        id = local.id;
+                    else if (!head.empty() && !mentioned(slice(frame, scope, at - scope), key))
+                        next_slot = parameter(head, key);
+                }
+                if (id && arguments) visit(id);
+                else if (id) preceding[used++] = std::uint16_t(id);
             }
         };
-        if (right) inspect(View(ascii + left, right), true);
         inspect(View(ascii, left), false);
+        if (right) inspect(View(ascii + left, right), true);
         while (used) visit(preceding[--used]);
+        return next_slot;
     }
 
 #ifdef ORBITA_V8_STATIC
@@ -154,15 +295,16 @@ public:
         auto message = caught.Message();
         Text source;
         if (message.IsEmpty() || !message->GetSource(ctx).ToLocal(&source)) return;
+        unsigned slot = 0;
         auto window = [&](Text text, int pos, bool caller) {
-            if (text.IsEmpty()) return;
-            scan(text->Length(), pos, caller, [&](int offset, int size, std::uint16_t *out) {
+            if (text.IsEmpty()) { slot = 0; return; }
+            slot = scan(text->Length(), pos, caller, [&](int offset, int size, std::uint16_t *out) {
                 text->Write(vm, offset, size, out);
             }, [&](unsigned id) {
                 if (count == std::size(codes) || !absent[id - 1]) return;
                 absent[id - 1] = false; // visit each code at most once
                 if (missing(vm, ctx, id)) codes[count++] = std::uint16_t(id);
-            });
+            }, slot);
         };
         window(source, message->GetStartPosition(), false);
         const auto stack = message->GetStackTrace();

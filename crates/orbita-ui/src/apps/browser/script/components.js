@@ -136,7 +136,7 @@ function plainElement(tag) {
         case "link":return new HTMLLinkElement();
         case "template":return new HTMLTemplateElement();
         case "iframe":return new HTMLIFrameElement();
-        default:return new Element(tag);
+        default:return controlElement(new Element(tag),tag);
     }
 }
 function cloneChildren(old,copy,inert) {
@@ -165,7 +165,11 @@ function clone(node,deep,inert) {
     const ns=node.namespaceURI===svgNS?1:node.namespaceURI===mathNS?2:0;
     const tag=node.localName;
     let copy;
-    if(ns===0 && (tag==="script" || tag==="audio" || tag==="video" || definitions.size)) {
+    if(ns===0 && controlTypes[tag] && node.namespaceURI!=="http://www.w3.org/1999/xhtml") {
+        copy=new Element(tag);
+        copy.namespaceURI=node.namespaceURI;
+        copy._attrs=new Map(node._attrs);
+    }else if(ns===0 && (tag==="script" || tag==="audio" || tag==="video" || definitions.size)) {
         copy=plainElement(tag);
         if(node._attrs.size) copy._attrs=new Map(node._attrs);
     }else copy=fragmentElement(tag,ns,node._attrs);

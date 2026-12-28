@@ -71,7 +71,10 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
         }else if(tag==="iframe"){
             Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
             el.namespaceURI="http://www.w3.org/1999/xhtml";
-        }else el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else {
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+            controlElement(el,tag);
+        }
         el._attrs=new Map(attrs);
     }
     return el;

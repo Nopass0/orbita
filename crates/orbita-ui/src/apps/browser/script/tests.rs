@@ -138,7 +138,7 @@ fn vue_creates_a_button_and_updates_reactive_state_after_real_event_dispatch() {
             }
         }).mount('#mount');
     "#,
-        false,
+        Interaction::Click,
     );
 }
 
@@ -155,7 +155,7 @@ fn react_dom_client_delegates_click_and_updates_use_state() {
         const root=client.createRoot(document.getElementById("mount"));
         ReactDOM.flushSync(()=>root.render(React.createElement(Counter)));
         "#,
-        false,
+        Interaction::Click,
     );
 }
 
@@ -173,11 +173,41 @@ fn react_posts_concurrent_mount_and_transition_without_forced_flush_or_timer() {
         const root=client.createRoot(document.getElementById("mount"));
         root.render(React.createElement(Counter));
         "#,
-        true,
+        Interaction::PostedClick,
     );
 }
 
-fn framework(source: &str, main: &str, posted: bool) {
+#[test]
+fn react_tracks_real_input_and_ignores_identical_followup_events() {
+    framework(
+        include_str!("../../../../../../scripts/fixtures/web/vendor/react-19.3.1/react.client.mjs"),
+        r#"
+        import {React, ReactDOM, client} from './ui.mjs';
+        globalThis.changed=[];
+        function Editor() {
+            const [value,setValue]=React.useState("41");
+            const onChange=e=>{
+                changed.push(e.target.value);
+                ReactDOM.flushSync(()=>setValue(e.target.value));
+            };
+            return React.createElement("form",null,React.createElement("input",{value,onChange}),
+                React.createElement("span",null,"Count "+value));
+        }
+        const root=client.createRoot(document.getElementById("mount"));
+        ReactDOM.flushSync(()=>root.render(React.createElement(Editor)));
+        "#,
+        Interaction::Input,
+    );
+}
+
+enum Interaction {
+    Click,
+    PostedClick,
+    Input,
+}
+
+fn framework(source: &str, main: &str, action: Interaction) {
+    let posted = matches!(action, Interaction::PostedClick);
     let mut realm = Realm::new([43; 64]).unwrap();
     let mut slices = 0;
     let mut evaluate = |mode: Mode, input: &str| -> String {
@@ -214,13 +244,22 @@ fn framework(source: &str, main: &str, posted: bool) {
     assert!(first.contains("Count 41"), "{first}");
     let snapshot: serde_json::Value = serde_json::from_str(&first).unwrap();
     let rows = snapshot[0].as_array().unwrap();
-    let key = rows.iter().find(|e| e[2] == "button").unwrap()[0]
+    let input = matches!(action, Interaction::Input);
+    let control = if input { "input" } else { "button" };
+    let key = rows.iter().find(|e| e[2] == control).unwrap()[0]
         .as_u64()
         .unwrap();
-    evaluate(
-        Mode::Message,
-        &alloc::format!(r#"[3,17020,null,null,["click",{key},null,null,2,3],null]"#),
-    );
+    if input {
+        let message = alloc::format!(r#"[3,17020,null,null,["input",{key},"42",null],null]"#);
+        evaluate(Mode::Message, &message);
+        evaluate(Mode::Message, &message);
+        assert_eq!(evaluate(Mode::Value, "changed.join()"), "42");
+    } else {
+        evaluate(
+            Mode::Message,
+            &alloc::format!(r#"[3,17020,null,null,["click",{key},null,null,2,3],null]"#),
+        );
+    }
     if posted {
         let pending: serde_json::Value =
             serde_json::from_str(&evaluate(Mode::Value, "__orbita.flush()")).unwrap();

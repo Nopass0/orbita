@@ -443,6 +443,14 @@ class FormData extends URLSearchParams {
         }
     }
 }
+function exposeInterface(type,members) {
+    if(members) Object.defineProperties(type.prototype,Object.getOwnPropertyDescriptors(members));
+    Object.defineProperty(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});
+    Object.defineProperty(win,type.name,{value:type,writable:true,configurable:true});
+}
+function checkReceiver(receiver,expected) {
+    if(receiver!==expected) throw TypeError("Illegal invocation");
+}
 // The document has no ancestor windows or inline PDF viewer. Its empty
 // collections still have indexed property rules and Web IDL conversions.
 function installEmptyCollections(navigator,location) {
@@ -450,14 +458,6 @@ function installEmptyCollections(navigator,location) {
     class PluginArray { constructor(){throw TypeError("Illegal constructor");} }
     class MimeTypeArray { constructor(){throw TypeError("Illegal constructor");} }
     class DOMStringList { constructor(){throw TypeError("Illegal constructor");} }
-    function expose(type,members) {
-        Object.defineProperties(type.prototype,Object.getOwnPropertyDescriptors(members));
-        Object.defineProperty(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});
-        Object.defineProperty(win,type.name,{value:type,writable:true,configurable:true});
-    }
-    function check(receiver,expected) {
-        if(receiver!==expected) throw TypeError("Illegal invocation");
-    }
     const indexed={
         preventExtensions(){return false;},
         defineProperty(target,key,descriptor) {
@@ -469,9 +469,9 @@ function installEmptyCollections(navigator,location) {
     function collection(type) {
         const list=new Proxy(Object.create(type.prototype),indexed);
         const members={
-            get length(){check(this,list);return 0;},
+            get length(){checkReceiver(this,list);return 0;},
             item(index) {
-                check(this,list);
+                checkReceiver(this,list);
                 if(!arguments.length) throw TypeError("Missing index");
                 void (index>>>0);
                 return null;
@@ -479,7 +479,7 @@ function installEmptyCollections(navigator,location) {
         };
         if(type===DOMStringList) Object.assign(members,{
             contains(value) {
-                check(this,list);
+                checkReceiver(this,list);
                 if(!arguments.length) throw TypeError("Missing string");
                 void `${value}`;
                 return false;
@@ -487,14 +487,14 @@ function installEmptyCollections(navigator,location) {
         });
         else Object.assign(members,{
             namedItem(name) {
-                check(this,list);
+                checkReceiver(this,list);
                 if(!arguments.length) throw TypeError("Missing name");
                 void `${name}`;
                 return null;
             }
         });
-        if(type===PluginArray) Object.assign(members,{refresh(){check(this,list);}});
-        expose(type,members);
+        if(type===PluginArray) Object.assign(members,{refresh(){checkReceiver(this,list);}});
+        exposeInterface(type,members);
         Object.defineProperty(type.prototype,Symbol.iterator,{
             value:Array.prototype.values,writable:true,configurable:true
         });
@@ -502,13 +502,13 @@ function installEmptyCollections(navigator,location) {
     }
     const ancestors=collection(DOMStringList);
     Object.defineProperty(location,"ancestorOrigins",{
-        get(){check(this,location);return ancestors;},enumerable:true
+        get(){checkReceiver(this,location);return ancestors;},enumerable:true
     });
     const plugins=collection(PluginArray),mimeTypes=collection(MimeTypeArray);
-    expose(Navigator,{
-        get plugins(){check(this,navigator);return plugins;},
-        get mimeTypes(){check(this,navigator);return mimeTypes;},
-        get pdfViewerEnabled(){check(this,navigator);return false;}
+    exposeInterface(Navigator,{
+        get plugins(){checkReceiver(this,navigator);return plugins;},
+        get mimeTypes(){checkReceiver(this,navigator);return mimeTypes;},
+        get pdfViewerEnabled(){checkReceiver(this,navigator);return false;}
     });
     Object.setPrototypeOf(navigator,Navigator.prototype);
 }
@@ -578,9 +578,6 @@ function resize(view, rects) {
     }
     win.innerWidth=view[0]; win.innerHeight=view[1];
     win.outerWidth=view[0]; win.outerHeight=view[1];
-    if (!win.screen || change) {
-        win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
-    }
     setClient(view);
     scheduleLayout(!rects && scrolled);
     if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));

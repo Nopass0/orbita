@@ -3,10 +3,14 @@
 use super::*;
 
 fn check(program: &str) {
+    check_body("<p>Probe</p>", program);
+}
+
+fn check_body(body: &str, program: &str) {
     let _slot = JS_SLOT.lock().unwrap();
     let mut system = Broker::default();
     let mut ui = Ui::new();
-    let html = alloc::format!("<body><p>Probe</p><script>document.title={program};</script></body>");
+    let html = alloc::format!("<body>{body}<script>document.title={program};</script></body>");
     let mut tab = start(&html);
     frame(&mut tab, &mut system, &mut ui, 960, None, false);
     drain(&mut tab, &mut system);
@@ -127,4 +131,61 @@ fn retained_canvas_paths_copy_transform_and_fill() {
 #[test]
 fn retained_path_limits_are_atomic() {
     check(include_str!("../script/tests/path2d_quota.js"));
+}
+
+#[test]
+fn window_interfaces_enforce_identity_and_document_url_authority() {
+    check(include_str!("../script/tests/window_interfaces.js"));
+}
+
+#[test]
+fn window_interfaces_survive_tab_traversal_and_resize() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut system = Broker::default();
+    let mut ui = Ui::new();
+    let mut tab = start(
+        r##"<body><script>
+        const display=screen, initial=display.width, address=location, entries=history, visited=[];
+        let resized=false;
+        function report() {
+            if(display!==screen || address!==location || entries!==history ||
+                display.width!==innerWidth || display.height!==innerHeight) throw Error("identity");
+            document.title=visited.join("/")+ (resized?" resized":"");
+        }
+        Window.prototype.addEventListener.call(window,"resize",()=>{
+            if(display.width<initial) resized=true;
+            report();
+        });
+        addEventListener("popstate",event=>{
+            if(event.state!==entries.state || address.hash!==(event.state.page===1?"":"#detail"))
+                throw Error("state");
+            visited.push(event.state.page);
+            report();
+            if(visited.length===1) History.prototype.forward.call(entries);
+        });
+        History.prototype.replaceState.call(entries,{page:1},"","/cards/one");
+        History.prototype.pushState.call(entries,{page:2},"","two#detail");
+        History.prototype.back.call(entries);
+        </script></body>"##,
+    );
+    for (width, title) in [(960, "1/2"), (390, "1/2 resized")] {
+        for _ in 0..2 {
+            frame(&mut tab, &mut system, &mut ui, width, None, false);
+            drain(&mut tab, &mut system);
+        }
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, title);
+        assert_eq!(tab.url(), "https://example.test/cards/two#detail");
+        assert_eq!(tab.history.len(), 2);
+        assert!(system.requests.is_empty());
+    }
+}
+
+#[test]
+fn form_controls_share_prototypes_across_parsing_cloning_and_creation() {
+    check_body(
+        "<input><textarea></textarea><button></button><select><option>A</option></select><details></details>",
+        include_str!("../script/tests/form_prototypes.js"),
+    );
 }

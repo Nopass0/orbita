@@ -224,6 +224,7 @@ class Element extends Node {
     setAttribute(k,v) {
         k=string(k).toLowerCase(); v=string(v);
         const old=this._attrs.get(k);
+        resetFormHandler(this,k);
         if (old!==v) {
             this._attrs.set(k,v);
             if(k==="id" && nodeDocument(this)===doc) {
@@ -244,6 +245,7 @@ class Element extends Node {
         k=string(k).toLowerCase();
         const old=this._attrs.get(k);
         if (this._attrs.delete(k)) {
+            resetFormHandler(this,k);
             if(k==="id" && nodeDocument(this)===doc) documentIds.delete(old);
             if(k==="class") classVersion++;
             mark(this,k);
@@ -541,24 +543,104 @@ for(const type of [HTMLAnchorElement,HTMLAreaElement]) {
     }
     type.prototype.toString=function(){return this.href;};
 }
+// Direct construction, inert fragments and lazily wrapped HTML tokens
+// must use the same prototypes. Frameworks read the original accessors
+// from the interface before installing per-node value tracking.
+const controlTypes=Object.create(null), controlBrands=new WeakMap();
+function controlElement(el,tag) {
+    const type=controlTypes[tag];
+    if(type) {
+        controlBrands.set(el,type);
+        Object.setPrototypeOf(el,type.prototype);
+    }
+    return el;
+}
+function controlInterface(tag,type,keys) {
+    controlTypes[tag]=type;
+    exposeInterface(type);
+    const proto=type.prototype;
+    function check(el) {
+        if(controlBrands.get(el)!==type) throw TypeError("Illegal invocation");
+    }
+    for(const key of keys) {
+        const {get,set}=Object.getOwnPropertyDescriptor(proto,key) ||
+            Object.getOwnPropertyDescriptor(Element.prototype,key);
+        Object.defineProperty(proto,key,{
+            enumerable:true,configurable:true,
+            get(){check(this);return get.call(this);},
+            set:set?function(value){check(this);set.call(this,value);}:undefined
+        });
+    }
+}
+const inputTypes=new Set(("button checkbox color date datetime-local email file hidden image month number "+
+    "password radio range reset search submit tel text time url week").split(" "));
+class HTMLInputElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get type() {
+        const type=(this.getAttribute("type")||"").toLowerCase();
+        return inputTypes.has(type)?type:"text";
+    }
+    set type(value) {this.setAttribute("type",value);}
+    get defaultChecked() {return this.hasAttribute("checked");}
+    set defaultChecked(v) {this.toggleAttribute("checked",!!v);}
+    get defaultValue() {return this.getAttribute("value")??"";}
+    set defaultValue(v) {this.setAttribute("value",v);}
+    get value() {
+        const type=this.type;
+        if(type==="radio" || type==="checkbox") return this.getAttribute("value")??"on";
+        return this._value??this.defaultValue;
+    }
+    set value(v) {
+        const type=this.type;
+        if(type==="radio" || type==="checkbox") {
+            this.setAttribute("value",v??"");
+            field(this);
+        } else super.value=v;
+    }
+}
+class HTMLTextAreaElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get type() {return "textarea";}
+    get textLength() {return this.value.length;}
+}
+class HTMLButtonElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get type() {
+        const type=(this.getAttribute("type")||"").toLowerCase();
+        return type==="button" || type==="reset"?type:"submit";
+    }
+    set type(v) {this.setAttribute("type",v);}
+    get value() {return this.getAttribute("value")??"";}
+    set value(v) {this.setAttribute("value",v);}
+}
 class HTMLDetailsElement extends Element {
     constructor(){throw TypeError("Illegal constructor");}
-    static [Symbol.hasInstance](n){return htmlTag(n,"details");}
 }
 class HTMLSelectElement extends Element {
     constructor(){throw TypeError("Illegal constructor");}
-    static [Symbol.hasInstance](n){return htmlTag(n,"select");}
+    get type(){return this.multiple?"select-multiple":"select-one";}
 }
 class HTMLOptionElement extends Element {
     constructor(text="",value,defaultSelected=false,selected=false) {
         super("option");
+        controlBrands.set(this,HTMLOptionElement);
         this.text=text;
         if(arguments.length>=2) this.value=value;
         if(defaultSelected) this.defaultSelected=true;
         this._selected=!!selected;
     }
-    static [Symbol.hasInstance](n){return htmlTag(n,"option");}
 }
+const controlFields=["disabled","form","name","type","value"];
+controlInterface("input",HTMLInputElement,[...controlFields,"defaultValue","checked","defaultChecked",
+    "required","readOnly","multiple","placeholder"]);
+controlInterface("textarea",HTMLTextAreaElement,[...controlFields,"defaultValue","textLength",
+    "required","readOnly","placeholder"]);
+controlInterface("button",HTMLButtonElement,controlFields);
+controlInterface("select",HTMLSelectElement,[...controlFields,"selectedIndex","options","selectedOptions",
+    "multiple","required"]);
+controlInterface("option",HTMLOptionElement,["disabled","form","value","selected","defaultSelected",
+    "index","label","text"]);
+controlInterface("details",HTMLDetailsElement,["open","name"]);
 function selectOwner(item) {
     const group=item.parentElement;
     const owner=group?.localName==="optgroup"?group.parentElement:group;
@@ -894,7 +976,10 @@ class Document extends Node {
     createElementNS(ns,tag) {
         if(ns===svgNS) return owned(new SVGElement(tag),this);
         if(ns===mathNS) return owned(new MathMLElement(tag),this);
-        const n=this.createElement(tag); n.namespaceURI=ns; return n;
+        // A non-HTML namesake never acquires an HTML form interface.
+        const n=ns!=="http://www.w3.org/1999/xhtml" && controlTypes[string(tag).toLowerCase()]?
+            owned(new Element(tag),this):this.createElement(tag);
+        n.namespaceURI=ns; return n;
     }
     createTextNode(value) { return owned(new Text(value),this); }
     createComment(value) { return owned(new Comment(value),this); }
@@ -949,6 +1034,42 @@ class HTMLDocument extends Document {
     }
     get [Symbol.toStringTag]() { return "HTMLDocument"; }
 }
+// Detection and delivery use the same handler property. An explicit
+// assignment (including null) masks an inline attribute until its next
+// mutation. Never compile or reuse an inline handler in an inert document.
+const formEvents={oninput:new WeakMap(),onchange:new WeakMap()};
+function resetFormHandler(node,key) {
+    if(key==="oninput" || key==="onchange") formEvents[key].delete(node);
+}
+function installFormHandlers(target,accept) {
+    function receiver(node) {
+        if(target===win && node==null) node=win;
+        if(!accept(node)) throw TypeError("Illegal invocation");
+        return node;
+    }
+    for(const [key,slots] of Object.entries(formEvents)) {
+        Object.defineProperty(target,key,{
+            enumerable:true,configurable:true,
+            get(){
+                const node=receiver(this), slot=slots.get(node);
+                if(slot && !slot.inline) return slot.fn;
+                if(!(node instanceof Element) || nodeDocument(node)!==doc) return null;
+                if(slot) return slot.fn;
+                const source=node._attrs.get(key);
+                if(source===undefined) return null;
+                const fn=safe(()=>Function("event",source))??null;
+                slots.set(node,{inline:true,fn});
+                return fn;
+            },
+            set(value){
+                slots.set(receiver(this),{inline:false,fn:typeof value==="function"?value:null});
+            }
+        });
+    }
+}
+installFormHandlers(win,node=>node===win);
+installFormHandlers(Document.prototype,node=>documents.has(node));
+installFormHandlers(Element.prototype,node=>node instanceof Element && node._attrs instanceof Map);
 // Navigation supplies no referring URL. Never derive one from the current
 // address, history or another tab.
 Object.defineProperty(Document.prototype,"referrer",{
@@ -961,8 +1082,7 @@ Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     HTMLFormElement, SVGAElement, SVGAnimatedString,
-    HTMLAnchorElement, HTMLAreaElement, HTMLDetailsElement, HTMLSelectElement, HTMLCollection,
-    HTMLOptionsCollection, HTMLOptionElement, Option:HTMLOptionElement,
+    HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
     Text, Comment, Document, HTMLDocument, DocumentType, DOMImplementation, DocumentFragment,
     Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)

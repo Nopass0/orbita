@@ -224,40 +224,53 @@ class MouseEvent extends UIEvent {
         this.buttons = init.buttons || 0;
     }
 }
+// The inherited Window methods also support calls through a bare global
+// identifier. Keep window listeners private and shared by all call paths.
+function eventReceiver(receiver) {
+    if(receiver==null || receiver===win) return win;
+    if(!(receiver instanceof EventTarget) || receiver===Window.prototype || receiver instanceof Window)
+        throw TypeError("Illegal invocation");
+    return receiver;
+}
 class EventTarget {
     constructor() { this._listeners = new Map(); }
-    addEventListener(name, listener, options) {
+    addEventListener(name, listener, options=undefined) {
+        const receiver=eventReceiver(this);
+        const owner=receiver===win?windowEvents:receiver;
         if (!listener || options?.signal?.aborted) return;
         if (options?.signal) options.signal.addEventListener("abort",
-            ()=>this.removeEventListener(name,listener,options),{once:true});
+            ()=>owner.removeEventListener(name,listener,options),{once:true});
         const capture = options === true || !!options?.capture;
-        const target=this._listeners??=new Map();
+        const target=owner._listeners??=new Map();
         const group=target.get(name);
         if(group && group.some(e=>e.fn===listener && e.capture===capture)) return;
         const entry={fn:listener,capture,once:!!options?.once};
         if(group) group.push(entry); else target.set(name,[entry]);
     }
-    removeEventListener(name, listener, options) {
+    removeEventListener(name, listener, options=undefined) {
+        const receiver=eventReceiver(this);
+        const listeners=(receiver===win?windowEvents:receiver)._listeners;
         const capture = options === true || !!options?.capture;
-        if (!this._listeners) return;
-        const a = this._listeners.get(name) || [];
-        this._listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
+        if (!listeners) return;
+        const a = listeners.get(name) || [];
+        listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
     }
     dispatchEvent(ev) {
+        const receiver=eventReceiver(this);
         if (eventRoutes.has(ev) || uninitializedEvents.has(ev))
             throw new DOMException("Event in progress or not initialized", "InvalidStateError");
-        if(hasShadow && this instanceof Node) return dispatchComposed(this,ev);
-        ev.target = this;
-        const path = [this];
-        for (let node = this.parentNode; node; node = node.parentNode) path.push(node);
+        if(hasShadow && receiver instanceof Node) return dispatchComposed(receiver,ev);
+        ev.target = receiver;
+        const path = [receiver];
+        for (let node = receiver.parentNode; node; node = node.parentNode) path.push(node);
         if (path.at(-1) === doc) path.push(win);
         eventRoutes.set(ev,path);
         try {
             for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
                 notify(path[i], ev, true, 1);
             if (!ev.cancelBubble) {
-                notify(this, ev, true, 2);
-                if (!ev.immediate) notify(this, ev, false, 2);
+                notify(receiver, ev, true, 2);
+                if (!ev.immediate) notify(receiver, ev, false, 2);
             }
             if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
                 notify(path[i], ev, false, 3);
@@ -291,9 +304,14 @@ function notify(node, ev, capture, phase) {
     }
 }
 const windowEvents = new EventTarget();
-win.addEventListener = windowEvents.addEventListener.bind(windowEvents);
-win.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
-win.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(win);
+class Window extends EventTarget {
+    constructor(){throw TypeError("Illegal constructor");}
+}
+exposeInterface(Window);
+Object.setPrototypeOf(win,Window.prototype);
+// A host's configurable "global" tag would otherwise mask Window's.
+if(Object.getOwnPropertyDescriptor(win,Symbol.toStringTag)?.configurable)
+    delete win[Symbol.toStringTag];
 
 function* descendants(root) {
     const stack = root.childNodes.slice().reverse();

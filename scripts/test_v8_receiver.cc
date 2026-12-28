@@ -35,13 +35,14 @@ static unsigned at(std::u16string source, View key = "length") {
 }
 
 using Ids = std::vector<unsigned>;
-static Ids nearby(std::u16string source, bool caller = false) {
+static Ids nearby(std::u16string source, bool caller = false, unsigned slot = 0,
+                  unsigned next_slot = 0) {
     const auto pos = source.find(u'#');
     assert(pos != Source::npos);
     source.erase(pos, 1);
     Ids ids;
     int calls = 0;
-    orbita::ApiMisses::scan(int(source.size()), int(pos), caller,
+    const auto next = orbita::ApiMisses::scan(int(source.size()), int(pos), caller,
         [&](int start, int size, std::uint16_t *out) {
             assert(++calls == 1 && start >= 0 && size > 0);
             assert(start + size <= int(source.size()));
@@ -51,7 +52,8 @@ static Ids nearby(std::u16string source, bool caller = false) {
         }, [&](unsigned id) {
             assert(id >= 1 && id <= 320);
             ids.push_back(id);
-        });
+        }, slot);
+    assert(next == next_slot);
     return ids;
 }
 
@@ -64,7 +66,53 @@ static void test_nearby() {
         const Ids expected = code <= 320 ? Ids{code} : Ids{};
         assert(nearby(u"x=w." + token + u";x.#prototype") == expected);
         assert(nearby(u"#f(g[ '" + token + u"' ])", true) == expected);
+        assert(nearby(u"const k='" + token + u"';x=self[k];x.#prototype") == expected);
+        assert(nearby(u"#f(1,'" + token + u"')", true, 2) == expected);
     }
+    // Recover interfaces passed after nested calls without crossing the
+    // outer closing parenthesis, even across comments and string literals.
+    assert(nearby(u"#f(g(1,2), {}, window.XPathResult), w.AudioData", true) == Ids{320});
+    assert(nearby(u"#f(')', [1,2], /* ) */ h(w.AudioContext), w.XPathResult)", true) ==
+           Ids({11, 320}));
+    assert(nearby(u"#f([]), w.AudioData", true).empty());
+    assert(nearby(u"#f([1), w.AudioData", true).empty());
+    assert(nearby(u"#" + std::u16string(256, u'('), true).empty());
+    // A simple declaration is used as a subscript on a global, without
+    // another use of that local. A coincidental string never suffices.
+    assert(nearby(u"const k='XPathResult', a=window[k]; a.#prototype") == Ids{320});
+    assert(nearby(u"var a = \"XPathResult\"; var x = self [ a ]; x.#prototype") == Ids{320});
+    assert(nearby(u"let w='AudioContext'; let x=window[w]; x.#prototype") == Ids{11});
+    assert(nearby(u"let k='XPathResult'; k='other'; let x=window[k]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'+s; let x=window[k]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; let x=window[k+1]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; let x=obj.window[k]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; let x=other[k]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; { let x=window[k]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; let x=window[other]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; let x=window[k\u00e9]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResultX'; let x=window[k]; x.#prototype").empty());
+    assert(nearby(u"const k='prototype'; let x=window[k]; x.#prototype").empty());
+    // No argument spelling is carried from the callee. Only inspect a
+    // whole literal at that parameter's position in the next call.
+    assert(nearby(u"function f(a){var x=globalThis[a]; x.#prototype", false, 0, 1).empty());
+    assert(nearby(u"function f(v, k){let x=self[k]; x.#prototype", false, 0, 2).empty());
+    assert(nearby(u"const f=(i,w)=>{let x=window[w]; x.#prototype", false, 0, 2).empty());
+    assert(nearby(u"const f=k=>{let x=window[k]; x.#prototype", false, 0, 1).empty());
+    assert(nearby(u"function f(k){k='other';let x=self[k]; x.#prototype").empty());
+    assert(nearby(u"if (k){let x=self[k]; x.#prototype").empty());
+    assert(nearby(u"function f(k){let x=other[k]; x.#prototype").empty());
+    assert(nearby(u"function f(k){let x=window[k+s]; x.#prototype").empty());
+    assert(nearby(u"const k='XPathResult'; #f(window[k])", true) == Ids{320});
+    assert(nearby(u"function g(k){#f(globalThis[k])", true, 0, 1).empty());
+    assert(nearby(u"function g(k){#f(k++,globalThis[k])", true).empty());
+    assert(nearby(u"#f('XPathResult', 'AudioData')", true, 1) == Ids{320});
+    assert(nearby(u"#f(g(',',[1,2]), 'XPathResult')", true, 2) == Ids{320});
+    assert(nearby(u"#f('XPathResult', 'private')", true, 2).empty());
+    assert(nearby(u"#f('XPathResult')", true).empty());
+    assert(nearby(u"#f('XPathResult'+suffix)", true, 1).empty());
+    assert(nearby(u"#f('XPathResult\\x00')", true, 1).empty());
+    assert(nearby(u"#f('XPathResult", true, 1).empty());
+    assert(nearby(u"#f('XPathResult'); f('AudioData')", true, 2).empty());
     assert(nearby(u"let x; x.#prototype;w.XPathResult").empty());
     assert(nearby(u"let a=w.AudioContext,b=w.XPathResult;a.#prototype") == Ids({320, 11}));
     assert(nearby(u"let a=w.XPathResult; #f(w.AudioContext,a); w.AudioData", true)

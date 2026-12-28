@@ -170,7 +170,8 @@ fn window_origin_is_independent_of_location_history_and_author_prototypes() {
         r#"
         const origins=[], fake="https://other.invalid";
         history.pushState({origin:fake},"","/new");
-        Object.defineProperty(location,"origin",{value:fake});
+        if(Reflect.defineProperty(location,"origin",{value:fake}) || location.origin===fake)
+            throw Error("location origin changed");
         window.origin=fake;
         URL.parse=()=>({origin:fake});
         Object.defineProperty(URL.prototype,"origin",{get(){return fake}});
