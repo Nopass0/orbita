@@ -17,6 +17,7 @@ pub(super) enum Api {
     MessageBoxW,
     Window(crate::wizard::Call),
     GetFileType,
+    GetFileSizeEx,
     CreateFileW,
     SetFilePointerEx,
     GetLastError,
@@ -64,6 +65,7 @@ impl Api {
             | Self::ExitProcess => 1,
             Self::FindFirstFileW
             | Self::FindNextFileW
+            | Self::GetFileSizeEx
             | Self::ArgvW
             | Self::DirectoryW
             | Self::ConsoleMode => 2,
@@ -127,6 +129,11 @@ impl Api {
         for (i, v) in words.iter_mut().enumerate().take(n as usize) {
             *v = mem.stack_arg(sp, i as u64)?;
         }
+        if self == Self::SetFilePointerEx {
+            // LARGE_INTEGER is passed by value in two adjacent stdcall slots.
+            let [handle, low, high, result] = words;
+            return Ok([handle, low | (high << 32), result, mem.stack_arg(sp, 4)?]);
+        }
         Ok(words)
     }
 
@@ -156,6 +163,7 @@ impl Api {
         }
         Ok(match name {
             b"GetFileType" => Self::GetFileType,
+            b"GetFileSizeEx" => Self::GetFileSizeEx,
             b"CreateFileW" => Self::CreateFileW,
             b"SetFilePointerEx" => Self::SetFilePointerEx,
             b"GetLastError" => Self::GetLastError,
@@ -187,6 +195,7 @@ impl Api {
             Self::MessageBoxW => "MessageBoxW",
             Self::Window(call) => call.name(),
             Self::GetFileType => "GetFileType",
+            Self::GetFileSizeEx => "GetFileSizeEx",
             Self::CreateFileW => "CreateFileW",
             Self::SetFilePointerEx => "SetFilePointerEx",
             Self::GetLastError => "GetLastError",
@@ -413,13 +422,15 @@ impl Console {
             {
                 self.failure(if self.document.live(a) { 5 } else { 6 })
             }
-            Api::SetFilePointerEx => {
-                self.failure(if self.pipe(a).is_some() || self.document.live(a) {
+            Api::SetFilePointerEx | Api::GetFileSizeEx if !self.document.live(a) => {
+                self.failure(if self.pipe(a).is_some() {
                     1 // ERROR_INVALID_FUNCTION
                 } else {
                     6 // ERROR_INVALID_HANDLE
                 })
             }
+            Api::SetFilePointerEx => self.seek_document(mem, b as i64, c, d as u32),
+            Api::GetFileSizeEx => self.document_size(mem, b),
             Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
             Api::VirtualAlloc if a == 0 && c == 0x3000 && d == 4 => {
                 mem.virtual_alloc(b).map(Reply::Value)
@@ -519,18 +530,21 @@ mod tests {
                 c.windows(&mut mem, Api::GetFileType, args, p),
                 Ok(Reply::Value(3))
             );
-            assert_eq!(
-                c.windows(&mut mem, Api::SetFilePointerEx, args, p),
-                Ok(Reply::Value(0))
-            );
-            assert_eq!(
-                c.windows(&mut mem, Api::GetLastError, [0; 4], p),
-                Ok(Reply::Value(1))
-            );
+            for api in [Api::SetFilePointerEx, Api::GetFileSizeEx] {
+                assert_eq!(
+                    c.windows(&mut mem, api, [handle, p, p, 0], p),
+                    Ok(Reply::Value(0))
+                );
+                assert_eq!(
+                    c.windows(&mut mem, Api::GetLastError, [0; 4], p),
+                    Ok(Reply::Value(1))
+                );
+            }
         }
         for name in [
             b"CreateFileW".as_slice(),
             b"SetFilePointerEx",
+            b"GetFileSizeEx",
             b"GetFileType",
             b"GetLastError",
             b"SetLastError",
@@ -551,7 +565,7 @@ mod tests {
             c.windows(&mut mem, Api::GetLastError, [0; 4], p),
             Ok(Reply::Value(5))
         );
-        for api in [Api::GetFileType, Api::SetFilePointerEx] {
+        for api in [Api::GetFileType, Api::SetFilePointerEx, Api::GetFileSizeEx] {
             assert_eq!(
                 c.windows(&mut mem, api, [80, 0, p, 0], p),
                 Ok(Reply::Value(0))

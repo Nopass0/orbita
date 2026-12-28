@@ -20,7 +20,7 @@ pub(super) struct Document {
     handle: Option<u64>,
     opens: u64,
     checked: usize,
-    position: usize,
+    position: u64,
     consumed: usize,
 }
 
@@ -30,6 +30,10 @@ impl Document {
     }
     pub(super) fn token(handle: u64) -> bool {
         (BASE..BASE + MAX_OPENS).contains(&handle)
+    }
+
+    fn length(&self) -> Result<u64> {
+        Ok(self.source.as_ref().ok_or(Error::Service)?.data.len() as u64)
     }
 
     // Check one UTF-16 unit at a time, stopping at the first difference.
@@ -115,6 +119,42 @@ impl Console {
         Ok(Reply::Value(1))
     }
 
+    pub(super) fn document_size(&mut self, mem: &mut Memory, out: u64) -> Result<Reply> {
+        if out == 0 {
+            return self.failure(87); // ERROR_INVALID_PARAMETER
+        }
+        mem.store(out, 8, self.document.length()?)?;
+        Ok(Reply::Value(1))
+    }
+
+    pub(super) fn seek_document(
+        &mut self,
+        mem: &mut Memory,
+        distance: i64,
+        out: u64,
+        origin: u32,
+    ) -> Result<Reply> {
+        let base = match origin {
+            0 => 0,                       // FILE_BEGIN
+            1 => self.document.position,  // FILE_CURRENT
+            2 => self.document.length()?, // FILE_END
+            _ => return self.failure(87),
+        };
+        let Some(position) = base.checked_add_signed(distance) else {
+            return self.failure(131); // ERROR_NEGATIVE_SEEK
+        };
+        if position > i64::MAX as u64 {
+            return self.failure(87);
+        }
+        // A bad result pointer must leave the cursor unchanged. Seeking
+        // beyond EOF neither resizes the snapshot nor resets its read quota.
+        if out != 0 {
+            mem.store(out, 8, position)?;
+        }
+        self.document.position = position;
+        Ok(Reply::Value(1))
+    }
+
     pub(super) fn read_document(
         &mut self,
         mem: &mut Memory,
@@ -128,10 +168,10 @@ impl Console {
             return self.failure(87);
         }
         let selected = self.document.source.as_ref().ok_or(Error::Service)?;
-        let rest = selected
-            .data
-            .get(self.document.position..)
-            .ok_or(Error::Address)?;
+        // Clamp the slice index only. FILE_CURRENT still reports the full
+        // 64-bit position after a zero-byte read at or beyond EOF.
+        let start = self.document.position.min(selected.data.len() as u64) as usize;
+        let rest = &selected.data[start..];
         let count = rest.len().min(len as u32 as usize);
         if self.document.consumed + count > 4 * MAX_INPUT {
             return Err(Error::Limit);
@@ -140,7 +180,7 @@ impl Console {
             mem.write(output, &rest[..count])?;
         }
         mem.store(read, 4, count as u64)?;
-        self.document.position += count;
+        self.document.position += count as u64;
         self.document.consumed += count;
         Ok(Reply::Value(1))
     }
@@ -215,7 +255,13 @@ mod tests {
         );
         let fresh = open(&mut c, &mut m, "C:/Отчёт.pc");
         assert_ne!(h, fresh);
-        for api in [Api::ReadFile, Api::CloseHandle, Api::GetFileType] {
+        for api in [
+            Api::ReadFile,
+            Api::CloseHandle,
+            Api::GetFileType,
+            Api::GetFileSizeEx,
+            Api::SetFilePointerEx,
+        ] {
             assert_eq!(c.windows(&mut m, api, args, SP), Ok(Reply::Value(0)));
             assert_eq!(c.last_error, BAD_HANDLE);
         }
@@ -229,6 +275,113 @@ mod tests {
             Ok(Reply::Value(1))
         );
         assert_eq!(m.read(DATA, 1).unwrap(), b"a");
+    }
+
+    #[test]
+    fn document_positions_survive_eof_and_size_queries_do_not_move_them() {
+        let (mut c, mut m) = setup();
+        let h = open(&mut c, &mut m, "Отчёт.pc");
+        let far = (1i64 << 32) + 1;
+        for (origin, distance, position, bytes) in [
+            (0, 2, 2, b"cd".as_slice()),
+            (1, -3, 1, b"bc"),
+            (2, -1, 4, b"e"),
+            (1, 0, 5, b""),
+            (0, far, far as u64, b""),
+            (1, 0, far as u64, b""),
+            (1, -far, 0, b"ab"),
+        ] {
+            m.write(COUNT, &[0xff; 17]).unwrap();
+            let args = [h, distance as u64, COUNT, origin];
+            assert_eq!(
+                c.windows(&mut m, Api::SetFilePointerEx, args, SP),
+                Ok(Reply::Value(1))
+            );
+            assert_eq!(m.number(COUNT, 8), Ok(position));
+            let args = [h, COUNT + 8, 0, 0];
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileSizeEx, args, SP),
+                Ok(Reply::Value(1))
+            );
+            assert_eq!(m.number(COUNT + 8, 8), Ok(5));
+            assert_eq!(m.number(COUNT + 16, 1), Ok(0xff));
+            m.write(DATA, b"---").unwrap();
+            let args = [h, DATA, 2, COUNT];
+            assert_eq!(
+                c.windows(&mut m, Api::ReadFile, args, SP),
+                Ok(Reply::Value(1))
+            );
+            assert_eq!(m.number(COUNT, 4), Ok(bytes.len() as u64));
+            assert_eq!(m.read(DATA, bytes.len()).unwrap(), bytes);
+            assert_eq!(m.number(DATA + bytes.len() as u64, 1), Ok(b'-' as u64));
+        }
+    }
+
+    #[test]
+    fn rejected_seeks_preserve_the_old_cursor_and_result() {
+        let (mut c, mut m) = setup();
+        let h = open(&mut c, &mut m, "Отчёт.pc");
+        let seek = Api::SetFilePointerEx;
+        assert_eq!(
+            c.windows(&mut m, seek, [h, 2, 0, 0], SP),
+            Ok(Reply::Value(1))
+        );
+        m.store(COUNT, 8, 42).unwrap();
+        for (origin, distance, error) in [
+            (3, 0, 87),
+            (0, -1, 131),
+            (1, -3, 131),
+            (2, -6, 131),
+            (1, i64::MIN, 131),
+            (1, i64::MAX, 87),
+        ] {
+            let args = [h, distance as u64, COUNT, origin];
+            assert_eq!(c.windows(&mut m, seek, args, SP), Ok(Reply::Value(0)));
+            assert_eq!(c.last_error, error);
+            assert_eq!(m.number(COUNT, 8), Ok(42));
+            assert_eq!(c.document.position, 2);
+        }
+        assert_eq!(
+            c.windows(&mut m, seek, [h, 1, u64::MAX, 0], SP),
+            Err(Error::Address)
+        );
+        assert_eq!(c.document.position, 2);
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileSizeEx, [h, 0, 0, 0], SP),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(c.last_error, 87);
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileSizeEx, [h, u64::MAX, 0, 0], SP),
+            Err(Error::Address)
+        );
+    }
+
+    #[test]
+    fn rewinding_does_not_restore_the_document_read_budget() {
+        let (mut c, mut m) = setup();
+        c.attach(Some(Arc::new(Selected {
+            name: "sample.bin".into(),
+            data: alloc::vec![0x80; MAX_INPUT],
+        })));
+        let h = open(&mut c, &mut m, "sample.bin");
+        let read = [h, DATA, MAX_INPUT as u64, COUNT];
+        for _ in 0..4 {
+            assert_eq!(
+                c.windows(&mut m, Api::ReadFile, read, SP),
+                Ok(Reply::Value(1))
+            );
+            assert_eq!(m.number(COUNT, 4), Ok(MAX_INPUT as u64));
+            assert_eq!(
+                c.windows(&mut m, Api::SetFilePointerEx, [h, 0, 0, 0], SP),
+                Ok(Reply::Value(1))
+            );
+        }
+        assert_eq!(
+            c.windows(&mut m, Api::ReadFile, read, SP),
+            Err(Error::Limit)
+        );
+        assert_eq!(c.document.position, 0);
     }
 
     #[test]

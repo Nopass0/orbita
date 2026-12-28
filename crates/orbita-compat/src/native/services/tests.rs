@@ -74,6 +74,59 @@ fn native_c_strings_stop_at_a_terminator_or_a_bound_before_the_guard_page() {
 }
 
 #[test]
+fn win32_seek_consumes_five_words_and_returns_a_full_large_integer() {
+    let task = Task::new(
+        "reader32.exe",
+        include_bytes!("../../../tests/examples/reader32.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_input("note.txt", b"sample".to_vec())
+    .unwrap();
+    let imports = [WinCall::Open, WinCall::Seek, WinCall::Size, WinCall::Read];
+    let stack = Stack::windows(b"reader32.exe\0", &imports).unwrap();
+    let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+    let mut host = User::new();
+    let sp = LOW + PAGE;
+    let path = LOW as u32;
+    let result = path + 64;
+    let data = path + 128;
+    assert!(host.write(LOW, b"n\0o\0t\0e\0.\0t\0x\0t\0\0\0"));
+    let mut call = |host: &mut User, api: WinCall, words: &[u32]| {
+        assert_eq!(api.api().x86_cleanup(), words.len() as u64 * 4);
+        for (i, word) in words.iter().enumerate() {
+            assert!(host.write(sp + 4 * (i as u64 + 1), &word.to_le_bytes()));
+        }
+        engine.call32(host, api, sp)
+    };
+    let open = [path, 0x8000_0000, 7, 0, 3, 0x80, 0];
+    let Action::Resume(handle) = call(&mut host, WinCall::Open, &open) else {
+        panic!()
+    };
+    let h = u32::try_from(handle).unwrap();
+    let success = Action::Resume(1);
+    assert_eq!(
+        call(&mut host, WinCall::Seek, &[h, 2, 1, result, 0]),
+        success
+    );
+    assert_eq!(
+        host.read(result as u64, 8).unwrap(),
+        0x1_0000_0002u64.to_le_bytes()
+    );
+    assert_eq!(call(&mut host, WinCall::Size, &[h, result]), success);
+    assert_eq!(host.read(result as u64, 8).unwrap(), 6u64.to_le_bytes());
+    let from_end = [h, (-2i32) as u32, u32::MAX, result, 2];
+    assert_eq!(call(&mut host, WinCall::Seek, &from_end), success);
+    assert_eq!(host.read(result as u64, 8).unwrap(), 4u64.to_le_bytes());
+    assert_eq!(
+        call(&mut host, WinCall::Read, &[h, data, 6, result, 0]),
+        success
+    );
+    assert_eq!(host.read(result as u64, 4).unwrap(), 2u32.to_le_bytes());
+    assert_eq!(host.read(data as u64, 2).unwrap(), b"le");
+}
+
+#[test]
 fn msvcrt_streams_and_argument_vectors_use_the_callers_word_size() {
     for word in [4usize, 8] {
         let mut host = User::new();

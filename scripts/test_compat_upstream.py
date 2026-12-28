@@ -27,11 +27,13 @@ class UpstreamFixture(unittest.TestCase):
         expected = {
             "columns": b"0007FF804F726269\n746120C2B7205769\n6E646F777320F09F\nAA900A\n",
             "decoded": "Orbita · Windows\n".encode("utf-8"),
+            "tail": b"f09faa900a\n",
+            "middle": b"4f7262697461\n",
             "denied": b"xxd: error opening input file: sample.bin\n",
         }
         self.assertEqual([label for label, _, _ in upstream["CASES"]["xxd"]], list(expected))
         for label, data in expected.items():
-            for changed in [b"", data[:-1], data + data, data.lower(), b"not available\n"]:
+            for changed in [b"", data[:-1], data + data, data.lower(), data.upper(), b"not available\n"]:
                 if changed != data:
                     self.assertFalse(upstream["verify"](changed, label, "xxd"))
             self.assertTrue(upstream["verify"](data, label, "xxd"))

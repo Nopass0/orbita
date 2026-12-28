@@ -101,6 +101,7 @@ table! {
     CrtLength => Runtime(RuntimeCall::Length),
     CrtCompareN => Runtime(RuntimeCall::CompareN),
     CrtPrintList => Runtime(RuntimeCall::PrintList),
+    Size => GetFileSizeEx,
 }
 
 impl WinCall {

@@ -40,6 +40,8 @@ CASES = {
             ("text", "compat run --stdin build.txt make2compdb.exe", 0)),
     "xxd": (("columns", "compat run --stdin sample.bin xxd.exe -p -u -c 8", 0),
             ("decoded", "compat run --stdin source.hex xxd.exe -r -p", 0),
+            ("tail", "compat run --input sample.bin xxd.exe -p -s -5 sample.bin", 0),
+            ("middle", "compat run --input sample.bin xxd.exe -p -s 4 -l 6 sample.bin", 0),
             ("denied", "compat run xxd.exe sample.bin", 2)),
     "project": (("version", "compat run --input app.pc pkg-config.exe --modversion app.pc", 0),
                 ("flags", "compat run --input app.pc pkg-config.exe --libs --cflags app.pc", 0),
@@ -123,6 +125,9 @@ def verify(data, label, profile, compressed=False):
             return data == ("\n".join(rows) + "\n").encode("ascii")
         if label == "decoded":
             return data == XXD_TEXT
+        if label in ("tail", "middle"):
+            chunk = XXD_BINARY[-5:] if label == "tail" else XXD_BINARY[4:10]
+            return data == chunk.hex().encode("ascii") + b"\n"
         return label == "denied" and data == b"xxd: error opening input file: sample.bin\n"
     if profile == "w64":
         if label == "version":

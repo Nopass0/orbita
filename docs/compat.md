@@ -699,7 +699,8 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode` и `GetFileType` |
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения, отказ `FindFirstFileW`, `FindNextFileW` и `FindClose` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
-| `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу. `CreateFileW` только для чтения выбранной копии. `SetFilePointerEx` возвращает отказ |
+| `KERNEL32.dll`, файлы | `CreateFileW` только для чтения выбранной копии, `GetFileSizeEx` и `SetFilePointerEx` для её открытого дескриптора |
+| `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
 | `USER32.dll` | `MessageBoxW` для файлов GUI и CUI после подтверждения в карточке |
@@ -734,12 +735,11 @@ Windows к нему не подключается. `GetConsoleMode` для ви�
 получение его кода и изменение заголовка реальной консоли возвращают
 `ERROR_INVALID_HANDLE`.
 
-`GetFileType` сообщает `FILE_TYPE_PIPE` только для трёх стандартных
-потоков задачи. За запросом `CreateFileW` не следует обращение к
-файловой системе. Без `--input` возвращаются `INVALID_HANDLE_VALUE`
-и `ERROR_ACCESS_DENIED` даже для имени, совпадающего с файлом в
-домашнем каталоге пользователя. `SetFilePointerEx` возвращает ошибку
-без изменения позиции или записи по указателю результата.
+`GetFileType` сообщает `FILE_TYPE_PIPE` для трёх стандартных потоков
+задачи и `FILE_TYPE_DISK` для открытой копии документа. Запрос
+`CreateFileW` не обращается к файловой системе. Без `--input` возвращаются
+`INVALID_HANDLE_VALUE` и `ERROR_ACCESS_DENIED` даже для имени, совпадающего
+с файлом в домашнем каталоге пользователя.
 
 [Виртуальный дескриптор документа](../crates/orbita-compat/src/platform/document.rs)
 требует `GENERIC_READ`, `OPEN_EXISTING` и точное имя вместе с регистром
@@ -750,6 +750,19 @@ Windows к нему не подключается. `GetConsoleMode` для ви�
 нулевого смещения. Пределы задачи включают 128 проверок имени,
 64 открытия и 64 КиБ суммарного чтения. Закрытый дескриптор
 остаётся недействительным.
+
+`GetFileSizeEx` выдаёт размер копии в байтах без изменения позиции.
+`SetFilePointerEx` принимает 64-битное смещение от начала файла,
+текущей позиции или конца файла. За концом файла `ReadFile` успешно
+читает ноль байт. Переход до начала возвращает `ERROR_NEGATIVE_SEEK`
+и сохраняет позицию. Перемотка не восстанавливает лимит чтения.
+Для стандартных потоков, включая `--stdin`, обе операции возвращают
+`ERROR_INVALID_FUNCTION`.
+
+Например, для чтения шести байт с позиции 4 из образца
+[`sample.bin`](#проверка-xxdexe-для-windows) используйте
+`compat run --input sample.bin xxd.exe -p -s 4 -l 6 sample.bin`.
+Ожидаемый вывод — `4f7262697461` (слово `Orbita`).
 
 `GetModuleFileNameW` возвращает путь текущего файла в виртуальном
 корне `C:\`. Передача чужого дескриптора модуля отклоняется.
