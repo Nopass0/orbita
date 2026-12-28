@@ -21,6 +21,20 @@ static const char uid_map[] = "/proc/self/uid_map";
 static const char gid_map[] = "/proc/self/gid_map";
 static const char groups[] = "/proc/self/setgroups";
 
+/* Probe before clone, then verify the child did not alter our policy. */
+static int initial_policy(void) {
+    if (access(groups, F_OK) || access(groups, R_OK) ||
+        access(groups, W_OK) != -1 || errno != EACCES) return 0;
+    if (open(groups, O_WRONLY | O_CLOEXEC) != -1 || errno != EACCES) return 0;
+    int fd = open(groups, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char data[8];
+    struct stat st;
+    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0222) &&
+             read(fd, data, sizeof(data)) == 6 && !memcmp(data, "allow\n", 6);
+    return !close(fd) && ok;
+}
+
 static int record(const char *path, const char *value, int error) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -93,7 +107,7 @@ static int child(int socket_fd) {
     if (!record(uid_map, "37 999 1\n", EPERM) ||
         !record(gid_map, "42 1000 1\n", EPERM) ||
         !record(uid_map, "37 1000 1\n", 0) || !ids(37, 65534)) return 12;
-    if (!record(groups, "deny\n", 0) ||
+    if (!record(groups, "deny", 0) ||
         !record(groups, "allow\n", EPERM) ||
         !record(gid_map, "42 1000 1\n", 0)) return 13;
     if (!ids(37, 42) || !peer(socket_fd, 37, 42) || !unprivileged() ||
@@ -115,7 +129,8 @@ int main(int argc, char **argv) {
         return ids(37, 42) && unprivileged() &&
                getauxval(AT_UID) == 37 && getauxval(AT_EUID) == 37 &&
                getauxval(AT_GID) == 42 && getauxval(AT_EGID) == 42 ? nested() : 20;
-    if (argc != 1 || !ids(1000, 1000) || access(uid_map, F_OK) != -1 || errno != ENOENT)
+    if (argc != 1 || !ids(1000, 1000) || !initial_policy() ||
+        access(uid_map, F_OK) != -1 || errno != ENOENT)
         return 1;
     if (syscall(SYS_prctl, 38L, 1L, 0L, 0L, 0L) || !unprivileged()) return 2;
     int fd[2];
@@ -127,6 +142,7 @@ int main(int argc, char **argv) {
     if (waitpid((pid_t)pid, &status, 0) != pid || !WIFEXITED(status)) return 5;
     if (WEXITSTATUS(status)) return WEXITSTATUS(status);
     if (!ids(1000, 1000) || !peer(fd[1], 1000, 1000) || !unprivileged() ||
+        !initial_policy() ||
         access(uid_map, F_OK) != -1 || errno != ENOENT ||
         access(gid_map, F_OK) != -1 || errno != ENOENT) return 6;
     if (close(fd[0]) || close(fd[1])) return 7;

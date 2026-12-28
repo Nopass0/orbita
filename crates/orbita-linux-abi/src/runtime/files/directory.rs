@@ -94,8 +94,11 @@ impl Machine<'_> {
                 });
             }
         }
-        if dir == "/proc/self" && !self.family.userns().initial() {
+        if dir == "/proc/self" {
             for key in crate::runtime::userns::CONTROLS {
+                if self.family.userns().control(key).is_none() {
+                    continue;
+                }
                 items.push(Item {
                     name: key["/proc/self/".len()..].into(),
                     kind: 8,

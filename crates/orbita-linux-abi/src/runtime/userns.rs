@@ -54,7 +54,7 @@ enum Entry {
 // pathname in the ordinary writable overlay for either reads or writes.
 #[derive(Clone)]
 pub(super) struct Control {
-    maps: Rc<Maps>,
+    maps: Option<Rc<Maps>>,
     entry: Entry,
 }
 
@@ -134,14 +134,18 @@ impl Namespace {
     }
 
     pub(super) fn control(&self, path: &str) -> Option<Control> {
-        let maps = self.0.as_ref()?;
         let entry = match CONTROLS.iter().position(|key| *key == path)? {
             0 => Entry::Uid,
             1 => Entry::Gid,
             _ => Entry::Groups,
         };
+        // The caller probes setgroups before clone to decide whether to
+        // irrevocably disable it in the child. Only the latter has maps.
+        if self.initial() && !matches!(entry, Entry::Groups) {
+            return None;
+        }
         Some(Control {
-            maps: maps.clone(),
+            maps: self.0.clone(),
             entry,
         })
     }
@@ -177,26 +181,34 @@ fn parse_map(data: &[u8], expected: u32) -> Result<u32> {
 }
 
 impl Control {
+    pub(super) fn read_only(&self) -> bool {
+        self.maps.is_none()
+    }
+
     fn belongs_to(&self, family: &Family) -> bool {
-        family
-            .userns()
-            .0
-            .as_ref()
-            .is_some_and(|ns| Rc::ptr_eq(ns, &self.maps))
+        match (&self.maps, &family.userns().0) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn read(&self, family: &Family) -> Result<Bytes> {
         if !self.belongs_to(family) {
             return Err(1);
         }
+        let Some(maps) = &self.maps else {
+            // No inherited restriction. This grants no CAP_SETGID.
+            return Ok(Rc::new(b"allow\n".to_vec().into()));
+        };
         let bytes = match self.entry {
-            Entry::Groups if self.maps.deny_groups.get() => b"deny\n".to_vec(),
+            Entry::Groups if maps.deny_groups.get() => b"deny\n".to_vec(),
             Entry::Groups => b"allow\n".to_vec(),
             entry => family
                 .userns()
                 .mapped(matches!(entry, Entry::Gid))
                 .map_or_else(Vec::new, |inner| {
-                    let outer = self.maps.parent.outside(entry);
+                    let outer = maps.parent.outside(entry);
                     format!("{inner:10} {outer:10} {:10}\n", 1).into_bytes()
                 }),
         };
@@ -204,7 +216,8 @@ impl Control {
     }
 
     pub(super) fn write(&self, family: &Family, offset: usize, data: &[u8]) -> Result<()> {
-        if !self.belongs_to(family) || !family.can_map(self.maps.owner) {
+        let maps = self.maps.as_ref().ok_or(1)?;
+        if !self.belongs_to(family) || !family.can_map(maps.owner) {
             return Err(1);
         }
         if offset != 0 || data.is_empty() || data.len() >= 4096 {
@@ -212,25 +225,25 @@ impl Control {
         }
         match self.entry {
             Entry::Groups => {
-                if self.maps.gid.get().is_some() {
+                if maps.gid.get().is_some() {
                     return Err(1);
                 }
                 match data.strip_suffix(b"\n").unwrap_or(data) {
-                    b"deny" => self.maps.deny_groups.set(true),
+                    b"deny" => maps.deny_groups.set(true),
                     b"allow" => return Err(1),
                     _ => return Err(22),
                 }
             }
             entry => {
                 let target = match entry {
-                    Entry::Uid => &self.maps.uid,
-                    _ if self.maps.deny_groups.get() => &self.maps.gid,
+                    Entry::Uid => &maps.uid,
+                    _ if maps.deny_groups.get() => &maps.gid,
                     _ => return Err(1),
                 };
                 if target.get().is_some() {
                     return Err(1);
                 }
-                target.set(Some(parse_map(data, self.maps.parent.outside(entry))?));
+                target.set(Some(parse_map(data, maps.parent.outside(entry))?));
             }
         }
         Ok(())

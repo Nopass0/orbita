@@ -362,6 +362,9 @@ impl Machine<'_> {
             if flags & 3 == 3 || flags & !ACCEPTED != 0 {
                 return Err(22);
             }
+            if control.read_only() && flags & (3 | 512) != 0 {
+                return Err(13);
+            }
             let mut desc = Descriptor::new(key, 0, flags);
             desc.proc_data = Some(ProcFile::Control(control));
             return self.add(desc, 0);
@@ -653,7 +656,11 @@ impl Machine<'_> {
         } else {
             None
         };
-        let control = self.family.userns().control(&name).is_some();
+        let control_ro = if let Some(ProcFile::Control(control)) = pinned {
+            Some(control.read_only())
+        } else {
+            self.family.userns().control(&name).map(|c| c.read_only())
+        };
         let task = self.task_directory(&name);
         let ns = if let Some(ProcFile::Namespace(ns)) = pinned {
             Some(ns)
@@ -668,8 +675,8 @@ impl Machine<'_> {
             (0o120777, 0)
         } else if task || name == proc_tasks::TASKS {
             (0o40555, 0)
-        } else if control {
-            (0o100644, 0)
+        } else if let Some(read_only) = control_ro {
+            (if read_only { 0o100444 } else { 0o100644 }, 0)
         } else if let Some(ProcFile::Snapshot(data)) = pinned {
             (0o100444, data.len())
         } else if name == audio::PATH {
@@ -705,7 +712,7 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
-        let mode = if control || task || name == userns::USER {
+        let mode = if control_ro.is_some() || task || name == userns::USER {
             mode
         } else {
             self.fs.permissions(&name).map_or(mode, |bits| mode & !0o777 | bits)
@@ -824,10 +831,11 @@ impl Machine<'_> {
                         _ => Err(22),
                     };
                 }
-                if self.family.userns().control(&key).is_some() {
+                if let Some(control) = self.family.userns().control(&key) {
                     return match requested {
-                        0 | 2 | 4 | 6 => Ok(0),
-                        1 | 3 | 5 | 7 => Err(13),
+                        0 | 4 => Ok(0),
+                        2 | 6 if !control.read_only() => Ok(0),
+                        1..=7 => Err(13),
                         _ => Err(22),
                     };
                 }
@@ -1190,11 +1198,18 @@ mod tests {
         for file in ["uid_map", "gid_map", "setgroups", "fd/9"] {
             m.vm.write(p + 64, format!("{file}\0").as_bytes()).unwrap();
             let open = |flags| [dir, p + 64, flags, 0o600, 0, 0];
-            assert_eq!(m.files(257, open(1)), Err(2));
+            let policy = file == "setgroups";
+            assert_eq!(m.files(257, open(1)), Err(if policy { 13 } else { 2 }));
             assert_eq!(m.files(257, open(65)), Err(13));
             assert_eq!(m.files(258, [dir, p + 64, 0o755, 0, 0, 0]), Err(13));
             assert_eq!(m.files(266, [p, dir, p + 64, 0, 0, 0]), Err(13));
-            assert_eq!(m.files(257, open(0)), Err(2));
+            if policy {
+                let fd = m.files(257, open(0)).unwrap();
+                assert_eq!(m.files(91, [fd, 0o777, 0, 0, 0, 0]), Err(1));
+                m.close_fd(fd as i32);
+            } else {
+                assert_eq!(m.files(257, open(0)), Err(2));
+            }
         }
         let socket = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
         let address = b"\x01\0/tmp/me/uid_map\0";

@@ -117,7 +117,8 @@ fn identity_translation_keeps_the_outside_owner_and_fast_replies_separate() {
     assert!(m.linux_labels().is_some());
     assert_eq!(call(&mut m, 157, [38, 1, 0, 0, 0, 0]), Ok(0));
     for path in CONTROLS {
-        assert_eq!(open(&mut m, p, path, 1), Err(2));
+        let denial = if path == CONTROLS[2] { 13 } else { 2 };
+        assert_eq!(open(&mut m, p, path, 1), Err(denial));
     }
     m.vm.put(p, 42).unwrap();
     let child = spawn(&mut m, &mut r);
@@ -174,7 +175,8 @@ fn identity_translation_keeps_the_outside_owner_and_fast_replies_separate() {
     assert_eq!(call(&mut m, 247, [1, child, p, 4, 0, 0]), Ok(0));
     assert_eq!(m.vm.word(p + 16), Ok(child | (1000u64 << 32)));
     for path in CONTROLS {
-        assert_eq!(open(&mut m, p, path, 1), Err(2));
+        let denial = if path == CONTROLS[2] { 13 } else { 2 };
+        assert_eq!(open(&mut m, p, path, 1), Err(denial));
         assert!(!m.fs.files.contains_key(path));
     }
 }
@@ -645,4 +647,49 @@ fn namespace_handles_pin_the_open_identity_across_fork_unshare_and_fd_reuse() {
     assert_eq!(m.family.pid(), 1);
     assert_eq!(m.family.userns().inode(), pinned.inode());
     assert!(!m.fs.files.contains_key(USER) && !m.fs.links.contains_key(USER));
+}
+
+#[test]
+fn probe_group_policy_before_clone_and_lock_only_the_child() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let name = CONTROLS[2];
+    let dir = open(&mut m, p, "/proc/self", 65536).unwrap();
+    let n = call(&mut m, 217, [dir, p, 1024, 0, 0, 0]).unwrap();
+    let listing = m.vm.read(p, n as usize).unwrap();
+    assert!(listing.windows(10).any(|w| w == b"setgroups\0"));
+    for path in &CONTROLS[..2] {
+        let key = path.rsplit('/').next().unwrap().as_bytes();
+        assert!(!listing.windows(key.len()).any(|w| w == key));
+    }
+    assert_eq!(read(&mut m, p, 2), b"allow\n");
+    let fd = open(&mut m, p, name, 0).unwrap();
+    for mode in [0, 4] {
+        assert_eq!(call(&mut m, 21, [p, mode, 0, 0, 0, 0]), Ok(0));
+    }
+    for mode in [1, 2, 6] {
+        assert_eq!(call(&mut m, 21, [p, mode, 0, 0, 0, 0]), Err(13));
+    }
+    for flags in [1, 2, 65, 512, 513] {
+        assert_eq!(open(&mut m, p, name, flags), Err(13));
+    }
+    assert_eq!(call(&mut m, 4, [p, p + 256, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.vm.word(p + 256 + 24).unwrap() as u32, 0o100444);
+    assert_eq!(m.family.userns().control(name).unwrap().write(&m.family, 0, b"deny"), Err(1));
+    assert_eq!(call(&mut m, 116, [0; 6]), Err(1));
+    let mut r = Registers::default();
+    spawn(&mut m, &mut r);
+    assert_eq!(call(&mut m, 0, [fd, p, 128, 0, 0, 0]), Err(1));
+    assert_eq!(call(&mut m, 5, [fd, p, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.vm.word(p + 24).unwrap() as u32, 0o100444);
+    assert_eq!(read(&mut m, p, 2), b"allow\n");
+    assert_eq!(set(&mut m, p, 1, b"1000 1000 1"), Err(1));
+    assert_eq!(set(&mut m, p, 2, b"deny"), Ok(4));
+    assert_eq!(read(&mut m, p, 2), b"deny\n");
+    assert_eq!(set(&mut m, p, 0, b"1000 1000 1"), Ok(11));
+    assert_eq!(set(&mut m, p, 1, b"1000 1000 1"), Ok(11));
+    check_caps(&mut m, p);
+    assert_eq!(call(&mut m, 116, [0; 6]), Err(1));
+    assert!(!m.fs.files.contains_key(name));
 }
