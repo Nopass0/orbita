@@ -296,12 +296,19 @@ class ChromiumChecks(unittest.TestCase):
                     self.assertIsNone(read(path, "reason"))
 
     def test_failure_run_is_offline_fixed_and_nonzero_without_a_verifier_or_mtools(self):
+        self.failure_run(record=False)
+
+    def test_recorded_run_shows_validated_version_but_never_displays_stderr(self):
+        self.failure_run(record=True)
+
+    def failure_run(self, record):
         main = probe["main"]
         trace = []
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "report"
             opts = probe["arguments"]("").parse_args(["--out", str(out)])
+            opts.record_window = record
             serial = root / "serial.log"
 
             def fixture(options, exercise, **settings):
@@ -326,16 +333,19 @@ class ChromiumChecks(unittest.TestCase):
                 pass
 
             fake = dict(actions=lambda *args: (noop, None, noop, None), run=fixture,
-                        redirect=guest, gui=dict(wait_ready=noop, wait_for_gui_cycles=noop,
+                        redirect=guest, gui=dict(wait_ready=noop, wait_for_gui_cycles=noop, read_ppm=noop,
                                                 type_console_text=typed, disk_sync_count=noop,
                                                 wait_for_disk_sync=noop))
             log = StringIO()
             with patch.dict(main.__globals__, fake), patch("shutil.which", return_value=None), \
+                    patch("web_recording.recording", return_value=contextlib.nullcontext(None)) as recorder, \
                     contextlib.redirect_stdout(log):
                 self.assertEqual(main(opts), 1)
+            self.assertEqual(recorder.call_count, int(record))
             self.assertEqual(trace, ["chromium --version > version",
                                      "echo bg --window chromium --ozone-platform=wayland "
                                      "--window-size=960,600 --enable-logging=stderr about:blank > launch",
+                                     *(["cat version"] if record else []),
                                      "sh launch", "jobs > reason"])
             text = (out / "results.json").read_text()
             self.assertNotIn("secret", text + log.getvalue())

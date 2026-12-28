@@ -212,18 +212,29 @@ def libraries(cache):
     return items
 
 
+def browser_helpers(catalog):
+    """The same reviewed package must supply exactly one unprivileged local crash handler."""
+    name = "chrome_crashpad_handler"
+    entries = [item for item in catalog["entries"] if item["path"] == "/opt/yandex/browser/" + name]
+    if (len(entries) != 1 or entries[0]["format"] != "x86-64"
+            or entries[0].get("privileged") is not False or entries[0].get("bytes") != 1_724_304):
+        raise ValueError("unexpected Yandex crash handler")
+    return [name]
+
+
 def inspect_deb(path, name, cache=None, output=None, builder=None):
     catalog = inventory(path)
     alternative = unique_program(catalog, name)
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
     inputs = libraries(cache) if cache else []
-    resources = []
+    resources, helpers = [], []
     if output:
         if name != "yandex-browser-stable" or alternative != "/opt/yandex/browser/yandex_browser":
             raise ValueError("unexpected browser program path")
         resources = sorted(row["name"] for row in catalog["yandex_data"])
-    args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=[], output=output,
+        helpers = browser_helpers(catalog)
+    args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers, output=output,
                               builder=builder, library_deb=inputs)
     try:
         deb.run(args, report)

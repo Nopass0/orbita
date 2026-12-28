@@ -418,6 +418,11 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     if result(f"echo {launch} > launch", "launch") != launch.encode():
         return
     proof["launch_verified"] = True
+    if proof.get("record_window"):
+        # Only the scrubbed, one-line version was accepted by the control check.
+        # Diagnostic output is never displayed in a recording.
+        type_line("cat version")
+        gui["wait_for_gui_cycles"](serial, 2)
     terminal = capture("terminal")
     print("Running", launch, flush=True)
     type_line("sh launch")
@@ -457,8 +462,16 @@ def main(opts):
         if shutil.which("mdir") and shutil.which("mcopy"):
             sizes = commands["inspect"](opts.pkg, [proof["browser"]])
         proof["disk_size_checked"] = bool(sizes)
-        run(opts, lambda *ctx: exercise(*ctx, proof=proof, sizes=sizes),
-            cpus=1, network=False, desktop_mode=(1920, 1080, 4096))
+        def scenario(qmp, out, root, verifier):
+            if not getattr(opts, "record_window", False):
+                return exercise(qmp, out, root, verifier, proof=proof, sizes=sizes)
+            from web_recording import recording
+            proof["record_window"] = True
+            with recording(qmp, out, gui["read_ppm"]) as channel:
+                exercise(channel, out, root, verifier, proof=proof, sizes=sizes)
+            proof["recorded"] = True
+
+        run(opts, scenario, cpus=1, network=False, desktop_mode=(1920, 1080, 4096))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Exceptions can contain guest output or host paths. Do not copy
         # them into a shareable diagnostic or a terminal traceback.
@@ -477,4 +490,6 @@ def main(opts):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--browser", choices=BROWSERS, default="chromium")
+    parser.add_argument("--record-window", action="store_true",
+                        help="capture the offline guest display from the terminal through window close")
     raise SystemExit(main(parser.parse_args()))

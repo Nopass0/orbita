@@ -148,6 +148,16 @@ class Release(unittest.TestCase):
             self.assertTrue(report["index_match"])
             inspect.assert_not_called()
 
+    def test_yandex_handler_is_bound_to_the_reviewed_regular_executable(self):
+        helper = dict(path="/opt/yandex/browser/chrome_crashpad_handler", bytes=1724304,
+                      format="x86-64", privileged=False)
+        other = dict(helper, path="/opt/yandex/browser/yandex_browser-sandbox", privileged=True)
+        self.assertEqual(apps.browser_helpers(dict(entries=[helper, other])), ["chrome_crashpad_handler"])
+        for bad in ([], [other], [dict(helper, format="link")], [dict(helper, bytes=1724305)],
+                    [dict(helper, privileged=True)], [dict(helper, format="script")], [helper, helper]):
+            with self.assertRaises(ValueError):
+                apps.browser_helpers(dict(entries=bad))
+
     def test_resources_stay_under_the_pinned_browser_and_exclude_links_and_code(self):
         def scan(path, accept):
             for name, mode in (("opt/yandex/browser/icudtl.dat", 0o644),

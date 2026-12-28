@@ -51,7 +51,7 @@ jobs:
         run: |
           RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit,orbita-linux-abi/syscall-tail
           accel=$(bash scripts/qemu-ci-cpu.sh)
-          python3 -B scripts/qemu-chromium-window.py --browser yandex --cpu-accelerator "$accel" \
+          python3 -B scripts/qemu-chromium-window.py --browser yandex --record-window --cpu-accelerator "$accel" \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/guest
       - name: Convert guest screenshots
         if: always()
@@ -60,7 +60,10 @@ jobs:
           for frame in target/yandex-proof/guest/yandex-*.ppm; do
             ffmpeg -nostdin -loglevel error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
-      - name: Keep only measurements and screenshots
+          if test -s target/yandex-proof/guest/navigation.mp4; then
+            ffmpeg -nostdin -loglevel error -xerror -threads 1 -i target/yandex-proof/guest/navigation.mp4 -f null -
+          fi
+      - name: Keep only measurements and guest captures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -70,4 +73,5 @@ jobs:
           path: |
             target/yandex-proof/input.json
             target/yandex-proof/guest/results.json
+            target/yandex-proof/guest/navigation.mp4
             target/yandex-proof/guest/yandex-*.png
