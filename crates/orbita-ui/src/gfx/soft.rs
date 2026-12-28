@@ -1973,7 +1973,9 @@ impl BackdropRows {
         let x0 = core.x as usize;
         let x1 = core.right() as usize;
         self.visit(core, (source, w, h), |y, lo, hi, ty| {
-            for ((a, b), dst) in lo.iter().zip(hi).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
+            let row = &mut target[rows.at(y) + x0..rows.at(y) + x1];
+            let n = lens::flat_span(lo, hi, row, ty, sat, Px::default(), alpha);
+            for ((a, b), dst) in lo[n..].iter().zip(&hi[n..]).zip(&mut row[n..]) {
                 let src = backdrop_color(a.mix(*b, ty), sat, alpha);
                 *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
             }

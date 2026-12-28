@@ -1,9 +1,10 @@
-//! Composite four translucent lens interior pixels at a time. Edges use
+//! Composite four backdrop or lens interior pixels at a time. Edges use
 //! the usual displaced samples, including any partially covered pixels.
 use super::super::shadow_sse::normalized;
 use super::Px;
 use core::arch::x86_64::*;
 
+#[inline]
 pub(super) fn center(
     lower: &[Px],
     upper: &[Px],
@@ -14,7 +15,7 @@ pub(super) fn center(
     alpha: f32,
 ) -> usize {
     if dst.len() < 32
-        || !(0. ..1.).contains(&alpha)
+        || !(0. ..=1.).contains(&alpha)
         || !(0. ..=1.).contains(&tint.a)
         || !(0. ..=4.).contains(&sat)
     {
@@ -54,8 +55,12 @@ pub(super) fn center(
                 let adjusted = _mm_add_ps(lum, _mm_mul_ps(_mm_sub_ps(v, lum), splat(sat)));
                 let back = _mm_min_ps(one, _mm_max_ps(zero, adjusted));
                 let color = _mm_add_ps(splat(ink), _mm_mul_ps(back, weight));
-                let under = normalized(_mm_and_si128(packed, _mm_set1_epi32(255)));
-                let mixed = _mm_add_ps(_mm_mul_ps(color, splat(alpha)), _mm_mul_ps(under, keep));
+                let mixed = if alpha == 1. {
+                    color
+                } else {
+                    let under = normalized(_mm_and_si128(packed, _mm_set1_epi32(255)));
+                    _mm_add_ps(_mm_mul_ps(color, splat(alpha)), _mm_mul_ps(under, keep))
+                };
                 let value = _mm_add_ps(_mm_mul_ps(mixed, unit), splat(0.5));
                 _mm_cvttps_epi32(_mm_min_ps(unit, _mm_max_ps(value, zero)))
             };
@@ -76,6 +81,42 @@ mod tests {
     use super::super::{Px, backdrop_color, pack, unpack};
     use super::center;
     use alloc::vec::Vec;
+
+    #[test]
+    fn untinted_backdrop_and_opaque_lens_match_scalar_over_every_tail() {
+        let row = |seed: u32| -> Vec<_> {
+            (0u32..264)
+                .map(|i| unpack(i.wrapping_mul(seed)))
+                .collect()
+        };
+        let lo = row(0x731f_bbc5);
+        let hi = row(0x6f85_bea1);
+        let color = Px::premul([0.76, 0.42, 0.19, 0.69]);
+        for (tint, alpha) in [
+            (Px::default(), 0.0006),
+            (Px::default(), 0.5249),
+            (Px::default(), 1.),
+            (color, 1.),
+        ] {
+            for k in 0..40 {
+                let n = 256 + (k % 4);
+                let sat = [0., 1., 1.16, 1.35, 4.][k % 5];
+                let ty = ((k % 8) as f32 + 0.5) / 8.;
+                let mut got: Vec<_> = (0u32..264).map(|i| i.wrapping_mul(0xcf83_6d95)).collect();
+                let mut want = got.clone();
+                for ((a, b), dst) in lo.iter().zip(&hi).zip(&mut want[1..257]) {
+                    let source = if tint == Px::default() {
+                        backdrop_color(a.mix(*b, ty), sat, alpha)
+                    } else {
+                        tint.over(backdrop_color(a.mix(*b, ty), sat, 1.))
+                    };
+                    *dst = if alpha == 1. { pack(source) } else { pack(source.over(unpack(*dst))) };
+                }
+                assert_eq!(center(&lo, &hi, &mut got[1..1 + n], ty, sat, tint, alpha), 256);
+                assert_eq!(got, want, "tint={tint:?} alpha={alpha} k={k}");
+            }
+        }
+    }
 
     #[test]
     fn translucent_centers_match_scalar_saturation_rounding_and_partial_rows() {

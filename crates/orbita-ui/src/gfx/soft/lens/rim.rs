@@ -1,7 +1,7 @@
 //! On the straight section of a lens rim the normal is axial. Retain
 //! the displaced sample, caustic and reflection, shading four pixels
 //! together. The scalar sampler still handles the curved ends and AA.
-use super::super::shadow_sse::normalized;
+use super::super::{BLUR_DOWN, sample_blur, shadow_sse::normalized, unpack};
 use super::{Instance, Px};
 use core::arch::x86_64::*;
 use core::ops::{Add, Div, Mul, Range, Sub};
@@ -28,6 +28,40 @@ op!(Sub, sub, _mm_sub_ps);
 op!(Mul, mul, _mm_mul_ps);
 op!(Div, div, _mm_div_ps);
 
+/// Along the upper and lower straight rims only the vertical coordinate
+/// moves. At quarter resolution four consecutive pixel centres starting at
+/// 4*k + 2 use the same two columns. Keep the scalar interpolation order.
+#[inline]
+fn horizontal((sky, w, h): (&[u32], u32, u32), first: usize, y: f32) -> [V; 3] {
+    let x0 = (first / 4).min(w as usize - 1);
+    let x1 = (x0 + 1).min(w as usize - 1);
+    let fy = super::math::clamp(y * 0.25 - 0.5, 0., (h - 1) as f32);
+    let lower = fy as u32;
+    let upper = (lower + 1).min(h - 1);
+    let points = |row| {
+        let offset = (row * w) as usize;
+        [unpack(sky[offset + x0]), unpack(sky[offset + x1])]
+    };
+    let [a, b] = points(lower);
+    let [c, d] = points(upper);
+    // SAFETY: only register arithmetic on an SSE2 target.
+    unsafe {
+        let s = |x| V(_mm_set1_ps(x));
+        let tx = V(_mm_setr_ps(0.125, 0.375, 0.625, 0.875));
+        let ty = s(fy - lower as f32);
+        let lerp = |a, b, c, d| {
+            let above = s(a) + s(b - a) * tx;
+            let below = s(c) + s(d - c) * tx;
+            above + (below - above) * ty
+        };
+        [
+            lerp(a.r, b.r, c.r, d.r),
+            lerp(a.g, b.g, c.g, d.g),
+            lerp(a.b, b.b, c.b, d.b),
+        ]
+    }
+}
+
 /// Return the span already painted, relative to this strip. A failed
 /// eligibility check leaves all pixels untouched.
 pub(super) fn paint(
@@ -36,12 +70,15 @@ pub(super) fn paint(
     x0: usize,
     py: f32,
     tint: Px,
-    bg: &impl Fn(f32, f32) -> Px,
+    blur: (&[u32], u32, u32),
 ) -> Range<usize> {
     let [x, y, w, h] = i.rect;
     let r = i.radii[0];
     let [l, t, right, b] = i.clip;
     if row.len() < 8
+        || blur.0.is_empty()
+        || blur.1 == 0
+        || blur.2 == 0
         || w < 128.
         || h < 96.
         || i.extra[0] != 0.
@@ -79,6 +116,12 @@ pub(super) fn paint(
     if last <= first + 7 {
         return 0..0;
     }
+    let aligned = BLUR_DOWN == 4 && nx == 0. && last - first >= 16;
+    let first = if aligned {
+        first + (6 - (x0 + first) % 4) % 4
+    } else {
+        first
+    };
     let end = first + (last - first) / 4 * 4;
     // SAFETY: SSE2 is required. Chunks are four initialized words; all
     // memory operations use their exact byte count and allow unaligned data.
@@ -106,23 +149,28 @@ pub(super) fn paint(
             let edge = cap(one + distance * s(i.extra[3]));
             let curve = edge * edge;
             let shift = curve * (s(2.2) - s(1.2) * curve) * s(i.extra[2]);
-            let mut columns = [0.; 4];
-            _mm_storeu_ps(columns.as_mut_ptr(), (px - s(nx) * shift).0);
             let y = py - ny * _mm_cvtss_f32(shift.0);
-            let [mut red, mut green, mut blue, mut a] = columns.map(|x| {
-                let p = bg(x, y);
-                _mm_setr_ps(p.r, p.g, p.b, p.a)
-            });
-            _MM_TRANSPOSE4_PS(&mut red, &mut green, &mut blue, &mut a);
-            let l = lum(V(red), V(green), V(blue));
+            let [red, green, blue] = if aligned {
+                horizontal(blur, x0 + first + 4 * j, y)
+            } else {
+                let mut columns = [0.; 4];
+                _mm_storeu_ps(columns.as_mut_ptr(), (px - s(nx) * shift).0);
+                let [mut r, mut g, mut b, mut a] = columns.map(|x| {
+                    let p = sample_blur(blur.0, blur.1, blur.2, x, y);
+                    _mm_setr_ps(p.r, p.g, p.b, p.a)
+                });
+                _MM_TRANSPOSE4_PS(&mut r, &mut g, &mut b, &mut a);
+                [V(r), V(g), V(b)]
+            };
+            let l = lum(red, green, blue);
             let k = one - s(0.23) * curve * strength;
             let glass = |channel: V, ink| {
                 let body = cap(l + (channel - l) * s(i.extra[1]));
                 s(ink) * k + body * (one - s(tint.a) * k)
             };
-            let r = glass(V(red), tint.r);
-            let g = glass(V(green), tint.g);
-            let b = glass(V(blue), tint.b);
+            let r = glass(red, tint.r);
+            let g = glass(green, tint.g);
+            let b = glass(blue, tint.b);
             let along = (dx / s(hx) * s(lx) + s(dy / hy * ly)) * s(0.705);
             let spec = s(light * 0.64) + along * s(0.36);
             let spec = V(_mm_min_ps(_mm_max_ps(spec.0, s(-1.).0), one.0));
@@ -169,10 +217,33 @@ pub(super) fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{pack, sample_blur, unpack};
+    use super::super::super::pack;
     use super::super::{sample, tint};
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn horizontal_block_matches_every_displaced_sample_up_to_clamped_borders() {
+        let sky = (0u32..37 * 19)
+            .map(|x| x.wrapping_mul(0x351a_9185))
+            .collect::<Vec<_>>();
+        for x in (2..=154).step_by(4) {
+            for row in -12..=112 {
+                let y = row as f32 * 0.735;
+                let rgb = horizontal((&sky, 37, 19), x, y);
+                let channels = rgb.map(|v| {
+                    let mut out = [0.; 4];
+                    // SAFETY: the destination holds all four floats.
+                    unsafe { _mm_storeu_ps(out.as_mut_ptr(), v.0) };
+                    out
+                });
+                for lane in 0..4 {
+                    let p = sample_blur(&sky, 37, 19, (x + lane) as f32 + 0.5, y);
+                    assert_eq!(channels.map(|row| row[lane]), [p.r, p.g, p.b]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn axial_refraction_matches_the_shader_on_all_four_sides_and_partial_rows() {
@@ -206,7 +277,7 @@ mod tests {
                     .map(|j| (j as u32).wrapping_mul(0x43fc_af0d))
                     .collect();
                 let mut expected = got.clone();
-                let painted = paint(&i, &mut got[1..=n], x0, y, color, &bg);
+                let painted = paint(&i, &mut got[1..=n], x0, y, color, (&sky, 106, 73));
                 assert!(painted.len() >= 8 && painted.len().is_multiple_of(4));
                 for j in painted {
                     let src = sample(&i, (x0 + j) as f32 + 0.5, y, color, &bg);
@@ -216,7 +287,7 @@ mod tests {
             }
             i.extra[0] = 4.5;
             let mut untouched = [0x1234; 408];
-            assert!(paint(&i, &mut untouched, 4, 9.5, tint(&i, 9.5), &bg).is_empty());
+            assert!(paint(&i, &mut untouched, 4, 9.5, tint(&i, 9.5), (&sky, 106, 73)).is_empty());
             assert_eq!(untouched, [0x1234; 408]);
         }
     }

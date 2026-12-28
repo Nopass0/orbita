@@ -247,9 +247,10 @@ fn edges(
     y: f32,
     color: Px,
     background: &impl Fn(f32, f32) -> Px,
+    _blur: (&[u32], u32, u32),
 ) {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    let done = rim::paint(i, row, x0, y, color, background);
+    let done = rim::paint(i, row, x0, y, color, _blur);
     #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
     let done = 0..0;
     let (left, rest) = row.split_at_mut(done.start);
@@ -265,6 +266,23 @@ fn edges(
                 *dst = pack(src.over(unpack(*dst)));
             }
         }
+    }
+}
+
+/// Draw a full-coverage run of interpolated background pixels. An empty
+/// tint is the ordinary backdrop used by a newly opening window. Keep
+/// the caller's scalar path for the last few pixels and unsupported CPUs.
+pub(super) fn flat_span(
+    lower: &[Px], upper: &[Px], dst: &mut [u32], ty: f32, sat: f32, color: Px, alpha: f32,
+) -> usize {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        sse::center(lower, upper, dst, ty, sat, color, alpha)
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    {
+        let _ = (lower, upper, dst, ty, sat, color, alpha);
+        0
     }
 }
 
@@ -294,25 +312,22 @@ pub(super) fn moving(
         let color = tint(i, py);
         let row = &mut target[y * stride + x0..y * stride + x1];
         let Some((l, r)) = interior(i, py, x0, x1) else {
-            return edges(i, row, x0, py, color, background);
+            return edges(i, row, x0, py, color, background, blur);
         };
         let (left, rest) = row.split_at_mut(l - x0);
         let (center, right) = rest.split_at_mut(r - l);
-        edges(i, left, x0, py, color, background);
-        edges(i, right, r, py, color, background);
+        edges(i, left, x0, py, color, background, blur);
+        edges(i, right, r, py, color, background, blur);
         let span = l - x0..r - x0;
         let (lo, hi) = (&lower[span.clone()], &upper[span]);
-        let source = lo.iter().zip(hi);
+        let n = flat_span(lo, hi, center, ty, sat, color, alpha);
+        let tail = lo[n..].iter().zip(&hi[n..]).zip(&mut center[n..]);
         if alpha == 1. {
-            for ((a, b), dst) in source.zip(center) {
+            for ((a, b), dst) in tail {
                 *dst = pack(color.over(backdrop_color(a.mix(*b, ty), sat, 1.)));
             }
         } else {
-            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-            let n = sse::center(lo, hi, center, ty, sat, color, alpha);
-            #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-            let n = 0;
-            for ((a, b), dst) in source.skip(n).zip(&mut center[n..]) {
+            for ((a, b), dst) in tail {
                 let src = color
                     .over(backdrop_color(a.mix(*b, ty), sat, 1.))
                     .scale(alpha);
