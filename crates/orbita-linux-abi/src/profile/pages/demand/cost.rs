@@ -20,6 +20,8 @@ pub(super) struct Meter {
     // 1,408 distinct 256 KiB body blocks cover the entire pinned profile.
     seen: [Cell<u64>; 22],
     totals: Cell<Totals>,
+    #[cfg(feature = "demand-borrow")]
+    borrowed: Cell<(u64, u64, u64)>,
     #[cfg(feature = "demand-cluster")]
     clusters: Cell<(u64, u64, u64)>,
     #[cfg(feature = "demand-reuse")]
@@ -27,6 +29,20 @@ pub(super) struct Meter {
 }
 
 impl Meter {
+    #[cfg(feature = "demand-borrow")]
+    pub(super) fn borrowed(&self, pages: u64, joined: bool) {
+        let (faults, published, split) = self.borrowed.get();
+        self.borrowed.set(if joined {
+            (faults, published, split.saturating_add(1))
+        } else {
+            (
+                faults.saturating_add(1),
+                published.saturating_add(pages),
+                split,
+            )
+        });
+    }
+
     pub(super) fn verified(&self, start: usize, bytes: usize, elapsed_ns: u64) {
         let mut t = self.totals.get();
         t.blocks = t.blocks.saturating_add(1);
@@ -75,6 +91,14 @@ impl Meter {
 }
 
 impl LibraryTraffic {
+    /// Hardware faults and pages served directly from a verified block,
+    /// plus one-page joins requiring a temporary buffer across two blocks.
+    /// Does not count initial population or immutable aliases from peers.
+    #[cfg(feature = "demand-borrow")]
+    pub fn borrowed(&self) -> (u64, u64, u64) {
+        self.2.borrowed.get()
+    }
+
     /// Successful faults and leaves mapped from a stopped relative's
     /// immutable image. A fork alone does not count as a reuse fault.
     #[cfg(feature = "demand-reuse")]

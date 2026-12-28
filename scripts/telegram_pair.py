@@ -317,12 +317,15 @@ def parallel_metrics(guest, enabled):
 
 def primary_traffic(medium, guest, mode):
     """Check page demand against the reviewed x86-64 v4 file and independent sector totals."""
-    data = mode in ("readonly", "cluster", "reuse")
-    clustered = mode in ("cluster", "reuse")
-    reused = mode == "reuse"
+    direct = mode == "direct"
+    reused = direct or mode == "reuse"
+    clustered = reused or mode == "cluster"
+    data = clustered or mode == "readonly"
     if (medium.get("demand_primary") is not True or medium.get("demand_readonly", False) is not data
             or medium.get("demand_cluster", False) is not clustered
             or medium.get("demand_reuse", False) is not reused
+            or medium.get("demand_window512", False) is not direct
+            or medium.get("demand_borrow", False) is not direct
             or medium.get("primary_pages") != guest.get("primary_pages")
             or medium.get("primary_costs") != guest.get("primary_costs")):
         raise ValueError("mismatched primary paging experiment")
@@ -363,11 +366,17 @@ def primary_traffic(medium, guest, mode):
                 raise ValueError("inconsistent read-only faults")
         for stage in (costs[phase], guest["primary_costs"][phase]):
             elf_telegram.verify_costs(stage, previous_cost, row, traffic[phase]["requests"],
-                                      traffic[phase]["requested_bytes"], clustered, reused)
+                                      traffic[phase]["requested_bytes"], clustered, reused,
+                                      window=direct, visible=phase in ("first", "stop"), borrowed=direct)
         previous_cost = costs[phase]
         prior = values
     if clustered and not costs["first"]["cluster"]["batches"]:
         raise ValueError("the first frame did not exercise page clustering")
+    if direct:
+        first = costs["first"]
+        if (not first["borrow"]["pages"] or not first["window"]["released_blocks"]
+                or costs["stop"]["window"] != first["window"]):
+            raise ValueError("first frame must exercise direct publication and return excess buffers once")
     if reused and not costs["first"]["reuse"]["pages"]:
         raise ValueError("the first frame did not exercise reuse")
     return snapshots
@@ -421,7 +430,8 @@ def library_traffic(medium, guest, *, primary=None):
         primary_traffic(medium, guest, primary)
     elif (base < 279_234_536 or any(key in row for row in (medium, guest)
                                   for key in ("demand_primary", "demand_readonly", "primary_pages",
-                                              "demand_cluster", "demand_reuse", "primary_costs"))):
+                                              "demand_cluster", "demand_reuse", "demand_window512",
+                                              "demand_borrow", "primary_costs"))):
         raise ValueError("expected a fully loaded primary program")
     if (not 0 < inventory < base <= mapped < full or not mapped < first <= stop
             or before != counter(medium, "before_menu", 0) or before >= full
@@ -439,7 +449,8 @@ def library_metrics(report, enabled, cpus, *, primary=None):
     host = report["host_timings_ms"]
     stop = guest["stop"]
     if not primary and any(key in section for section in (medium, guest) for key in (
-            "demand_primary", "demand_readonly", "demand_cluster", "demand_reuse", "primary_pages", "primary_costs")):
+            "demand_primary", "demand_readonly", "demand_cluster", "demand_reuse", "demand_window512",
+            "demand_borrow", "primary_pages", "primary_costs")):
         raise ValueError("unexpected primary paging counters")
     if (counter(guest, "online_cpus") != cpus or report.get("first_click", {}).get("mode") != "standard"
             or any(counter(row, "batch_limit") != 128 for row in (guest, stop))
@@ -489,7 +500,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
            private_paired=False, demand_libraries=False, cpus=None, paging=None):
     if paging is not None:
-        if paging not in ("primary", "readonly", "cluster", "reuse") or demand_libraries:
+        if paging not in ("primary", "readonly", "cluster", "reuse", "direct") or demand_libraries:
             raise ValueError("select one primary paging experiment")
         demand_libraries = True
     if sum((batch, serial, vectors, budget, quad, parallel, shared_read,
@@ -720,6 +731,8 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--demand-direct", dest="paging", action="store_const", const="direct",
+                      help="compare the combined borrowed, trimmed and reused reader to full verification")
     mode.add_argument("--demand-reuse", dest="paging", action="store_const", const="reuse",
                       help="compare shared immutable leaves to full verification")
     mode.add_argument("--demand-cluster", dest="paging", action="store_const", const="cluster",

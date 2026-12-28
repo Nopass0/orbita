@@ -473,6 +473,7 @@ PAGING_TAG = "linux: Telegram paging "
 WINDOW_TAG = "linux: Telegram window "
 CLUSTER_TAG = "linux: Telegram cluster "
 REUSE_TAG = "linux: Telegram reuse "
+BORROW_TAG = "linux: Telegram borrow "
 READONLY_TAG = "linux: Telegram readonly "
 PRIMARY_TAG = "linux: Telegram primary "
 DEMAND_TAG = "linux: Telegram demand "
@@ -485,6 +486,7 @@ PAGING_FIELDS = ("blocks", "repeated", "reread_bytes", "read_us", "verify_us",
 WINDOW_FIELDS = ("active_blocks", "peak_blocks", "released_blocks", "trim_us")
 CLUSTER_FIELDS = ("batches", "pages", "max_pages")
 REUSE_FIELDS = ("faults", "pages")
+BORROW_FIELDS = ("faults", "pages", "joined")
 
 
 def cost_row(lines, at, tag, phase, keys):
@@ -497,7 +499,7 @@ def cost_row(lines, at, tag, phase, keys):
 
 
 def verify_costs(cost, previous, observed, requests, total, clustered, reused=False, *,
-                 window=False, visible=False):
+                 window=False, visible=False, borrowed=False):
     """Times are nested, never sum page publication and its containing device wait."""
     prior = previous or {}
     def checked(row, fields, last):
@@ -509,6 +511,8 @@ def verify_costs(cost, previous, observed, requests, total, clustered, reused=Fa
         expected.add("window")
     if reused:
         expected.add("reuse")
+    if borrowed:
+        expected.add("borrow")
     if not isinstance(cost, dict) or set(cost) != expected:
         raise ValueError("unexpected paging profile")
     row = cost["paging"]
@@ -549,15 +553,27 @@ def verify_costs(cost, previous, observed, requests, total, clustered, reused=Fa
         if (copy["faults"] > faults or not copy["faults"] <= copy["pages"] <= 16 * copy["faults"]
                 or copy["pages"] > observed["pages"]):
             raise ValueError("impossible number of reused pages or faults")
+    if borrowed:
+        direct = cost["borrow"]
+        checked(direct, BORROW_FIELDS, prior.get("borrow", {}))
+        count, direct_pages, joined = (direct[key] for key in BORROW_FIELDS)
+        shared = cost.get("reuse", {})
+        # A crossing page is joined in a checked scratch buffer and counted once.
+        # Reused pages and freshly installed pages must be disjoint.
+        if (not count <= direct_pages <= 16 * count
+                or count + joined + shared.get("faults", 0) > faults
+                or direct_pages + joined + shared.get("pages", 0) > observed["pages"]):
+            raise ValueError("impossible total of directly published pages or faults")
 
 
-def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False, window=False, costs=None):
+def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False,
+                  window=False, borrowed=False, costs=None):
     """Pair each primary snapshot with the sector record from the same guest milestone."""
     lines = log.splitlines()
     history = (0, 0, 0, 0)
     data_history = (0, 0)
     previous_cost = None
-    if (window or reused) and not clustered:
+    if (window or reused or borrowed) and not clustered:
         raise ValueError("the selected paging profile requires clusters")
     measured = PAGING_TAG in log or clustered
     base = rows["loading"]["requested_bytes"]
@@ -609,9 +625,12 @@ def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False, w
                 cost["cluster"] = cost_row(lines, at + 1, CLUSTER_TAG, phase, CLUSTER_FIELDS)
             if reused:
                 cost["reuse"] = cost_row(lines, at + 2, REUSE_TAG, phase, REUSE_FIELDS)
+            if borrowed:
+                cost["borrow"] = cost_row(lines, at + 2 + int(reused), BORROW_TAG, phase, BORROW_FIELDS)
             requests = int(re.search(r" requests=(\d+) ", lines[i - 1])[1])
             verify_costs(cost, previous_cost, item, requests, total, clustered, reused,
-                         window=window, visible=phase == "first" or "first" in result)
+                         window=window, visible=phase == "first" or "first" in result,
+                         borrowed=borrowed)
             if window and "first" in result and (
                     cost["window"]["trim_us"] != previous_cost["window"]["trim_us"]
                     or cost["window"]["released_blocks"] != previous_cost["window"]["released_blocks"]):
@@ -629,6 +648,7 @@ def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False, w
             or log.count(WINDOW_TAG) != (seen if window else 0)
             or log.count(CLUSTER_TAG) != (seen if clustered else 0)
             or log.count(REUSE_TAG) != (seen if reused else 0)
+            or log.count(BORROW_TAG) != (seen if borrowed else 0)
             or list(result) != ["loading", "mapped", "first", "stop"]):
         raise ValueError("incomplete primary fault milestones")
     return result
@@ -706,12 +726,13 @@ def library_reads(log, medium):
         medium["primary_pages"] = primary_pages(
             log, rows, readonly=bool(medium.get("demand_readonly")),
             clustered=bool(medium.get("demand_cluster")), reused=bool(medium.get("demand_reuse")),
-            window=bool(medium.get("demand_window512")), costs=costs)
+            window=bool(medium.get("demand_window512")), borrowed=bool(medium.get("demand_borrow")),
+            costs=costs)
         if costs:
             medium["primary_costs"] = costs
-    elif (any(tag in log for tag in (PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG))
+    elif (any(tag in log for tag in (PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG, BORROW_TAG))
           or medium.get("demand_readonly") or medium.get("demand_window512")
-          or medium.get("demand_cluster") or medium.get("demand_reuse")):
+          or medium.get("demand_cluster") or medium.get("demand_reuse") or medium.get("demand_borrow")):
         raise ValueError("primary executable demand was not selected")
     medium.update(file_bytes=length, full_transfer_bytes=full, read_bytes=after - before,
                   metadata_bytes=after - before - total, phases=rows)
@@ -1434,7 +1455,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not (closed and launcher and not tcp and not repeat):
             raise ValueError("library demand requires one cold offline session")
         library_reads(log, demand_medium)
-    elif any(tag in log for tag in (DEMAND_TAG, PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG)):
+    elif any(tag in log for tag in (DEMAND_TAG, PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG, BORROW_TAG)):
         raise ValueError("unexpected library demand firmware")
     checks = native_checks(tcp, compact=load == TG_LOAD, demand=demand)
     if repeat:

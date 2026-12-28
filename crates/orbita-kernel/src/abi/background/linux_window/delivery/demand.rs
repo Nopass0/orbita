@@ -124,6 +124,13 @@ impl Counters {
                 "linux: Telegram reuse {phase} faults={faults} pages={pages}"
             ));
         }
+        #[cfg(feature = "test-demand-borrow")]
+        {
+            let (faults, pages, joined) = self.logical.borrowed();
+            output.line(format_args!(
+                "linux: Telegram borrow {phase} faults={faults} pages={pages} joined={joined}"
+            ));
+        }
     }
 }
 

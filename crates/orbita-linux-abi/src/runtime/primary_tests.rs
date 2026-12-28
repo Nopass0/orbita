@@ -5,6 +5,116 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::fs;
 
+#[cfg(feature = "demand-borrow")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn borrowed_verified_blocks_recheck_owner_and_retain_no_device_aliases() {
+    use core::sync::atomic::AtomicBool;
+    struct Lease(fs::File, Arc<AtomicBool>);
+    impl TelegramSectors for Lease {
+        fn active(&self) -> bool {
+            self.1.load(Ordering::Relaxed)
+        }
+        fn file_len(&mut self) -> core::result::Result<u64, &'static str> {
+            self.0.file_len()
+        }
+        fn read_sectors(
+            &mut self,
+            off: u64,
+            dst: &mut [u8],
+        ) -> core::result::Result<usize, &'static str> {
+            self.0.read_sectors(off, dst)
+        }
+    }
+    let active = Arc::new(AtomicBool::new(true));
+    let launch = finish(
+        LibraryLaunch::open_cluster(Lease(fs::File::open(medium()).unwrap(), active.clone()))
+            .unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.load(&[COMMAND.into()], &[]).unwrap();
+    let base = m.vm.primary_base();
+    let at = base + (64 << 20) - base % (16 * PAGE);
+    let before = traffic.reads();
+    assert_eq!(traffic.borrowed(), (0, 0, 0));
+    assert!(m.vm.fault_primary(at + 9 * PAGE, 20));
+    assert_eq!(traffic.borrowed(), (1, 16, 0));
+    assert_eq!(traffic.reads().0, before.0 + 1);
+    let after = traffic.reads();
+    let file = m.fs.primary_plan(COMMAND).unwrap().unwrap().file.clone();
+    let original = file.read((at - base) as usize, 65536).unwrap();
+    assert_eq!(m.vm.read(at, 65536).unwrap(), original);
+    assert!(m.vm.executable_at(at));
+    assert!(m.vm.writable(at, 1).is_err());
+    let adjacent = at + 16 * PAGE;
+    let mut published = false;
+    let offset = (at - base) as usize;
+    for range in [
+        offset..offset,
+        offset + 1..offset + 4096,
+        offset..offset + 17 * 4096,
+        offset..usize::MAX,
+    ] {
+        assert!(
+            file.visit_primary(range, &mut |_| {
+                published = true;
+                Ok(1)
+            })
+            .is_err()
+        );
+    }
+    assert!(!published);
+    assert_eq!(traffic.reads(), after);
+    active.store(false, Ordering::Relaxed);
+    assert!(!m.vm.fault_primary(adjacent, 20));
+    active.store(true, Ordering::Relaxed);
+    assert!(!m.vm.fault_primary(adjacent, 20));
+    assert!(!m.vm.executable_at(adjacent));
+    assert_eq!(traffic.reads(), after);
+    assert_eq!(traffic.borrowed(), (1, 16, 0));
+    assert!(m.fs.pending.failed());
+}
+
+#[cfg(feature = "demand-borrow")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn borrowed_split_page_rejects_corruption_in_the_second_block_before_commit() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let launch = finish(
+        LibraryLaunch::open_cluster(Fault {
+            file: fs::File::open(medium()).unwrap(),
+            count: count.clone(),
+        })
+        .unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.load(&[COMMAND.into()], &[]).unwrap();
+    let base = m.vm.primary_base();
+    let origin = 75_679_744u64;
+    let page =
+        |off: u64| base + crate::memory::down((origin + off).next_multiple_of(256 << 10) - origin);
+    let before = traffic.reads();
+    let good = page(32 << 20);
+    assert!(m.vm.fault_primary(good, 20));
+    assert_eq!(traffic.borrowed(), (0, 0, 1));
+    assert!(m.vm.executable_at(good));
+    assert_eq!(traffic.reads().0, before.0 + 2);
+    let bad = page(96 << 20);
+    count.store(2, Ordering::Relaxed);
+    assert!(!m.vm.fault_primary(bad, 20));
+    assert!(!m.vm.executable_at(bad));
+    assert!(m.fs.pending.failed());
+    assert_eq!(traffic.borrowed(), (0, 0, 1));
+    assert_eq!(traffic.reads().0, before.0 + 4);
+    assert_eq!(traffic.primary().0, 3);
+}
+
 fn medium() -> std::ffi::OsString {
     std::env::var_os("ORBITA_TELEGRAM_READY").unwrap()
 }

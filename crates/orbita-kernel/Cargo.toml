@@ -44,6 +44,8 @@ test-demand-window512 = ["test-demand-cluster", "orbita-linux-abi/demand-window5
 test-demand-cluster = ["test-demand-readonly", "orbita-linux-abi/demand-cluster"]
 # Share verified, unchanged leaves with a stopped relative on an actual miss.
 test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
+# A checked span is borrowed only while copying into fresh, final-rights frames.
+test-demand-borrow = ["test-demand-cluster", "orbita-linux-abi/demand-borrow"]
 # Borrow verified desktop text only during a stopped BSP launch.
 test-pinned-rx = ["test-kit", "orbita-linux-abi/pinned-rx"]
 # Diagnostic firmware boot that requires the PCI entropy source.

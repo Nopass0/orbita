@@ -140,7 +140,10 @@ class GuestAccess(unittest.TestCase):
     def test_reuse_demand_runs_full_controls_and_records_all_selected_page_counters(self):
         self.check_demand_series("demand-reuse")
 
-    def check_demand_series(self, mode):
+    def test_direct_reader_changes_only_the_two_experimental_boots_per_cpu(self):
+        self.check_demand_series("demand-direct", "--telegram-demand-shared-window --telegram-demand-borrow")
+
+    def check_demand_series(self, mode, candidate=None):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
                              ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH=mode)
@@ -154,7 +157,7 @@ class GuestAccess(unittest.TestCase):
                                  ("baseline2", "control"), ("repeat", "efi")):
                 if expected:
                     expected.append(ACL)
-                flags = f" --telegram-{mode}" if kernel == "efi" else ""
+                flags = " " + (candidate or f"--telegram-{mode}") if kernel == "efi" else ""
                 expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
             expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --{mode} --cpus {n}")
             self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())

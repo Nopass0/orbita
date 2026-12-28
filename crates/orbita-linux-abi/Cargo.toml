@@ -20,6 +20,7 @@ demand-readonly = ["demand-primary"]
 demand-window512 = ["demand-cluster"]
 demand-cluster = ["demand-readonly"]
 demand-reuse = ["demand-cluster"]
+demand-borrow = ["demand-cluster"]
 desktop-network = ["dep:orbita-net"]
 # Opt-in aligned, verified program source for a stopped BSP launch.
 pinned-rx = ["desktop-profile"]

@@ -1001,6 +1001,34 @@ desktop job telegram exit=0 slices=310 pid=1
         with self.assertRaises(ValueError):
             check(log, True, True, demand_medium=dict(medium, demand_cluster=False))
 
+    def test_direct_install_and_crossing_pages_are_never_counted_as_reuse(self):
+        lines = []
+        for line in self.clustered_log().splitlines():
+            lines.append(line)
+            if line.startswith("linux: Telegram reuse "):
+                phase = line.split()[3]
+                live = int(phase not in ("loading", "mapped"))
+                lines.append(f"linux: Telegram borrow {phase} faults={live * 3} pages={live * 12} joined={live}")
+        log = "\n".join(lines)
+        medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True,
+                      demand_reuse=True, demand_borrow=True)
+        check = self.guest["native_measurements"]
+        result = check(log, True, True, demand_medium=medium.copy())
+        self.assertEqual(result["primary_costs"]["first"]["borrow"]["joined"], 1)
+        no_reuse = "\n".join(s for s in lines if "Telegram reuse " not in s)
+        check(no_reuse, True, True, demand_medium=dict(medium, demand_reuse=False))
+        for before, after in (("borrow mapped", "borrow first"), ("borrow first", "extra"),
+                              ("borrow running faults=3", "borrow running faults=4"),
+                              ("borrow first faults=3 pages=12", "borrow first faults=3 pages=29"),
+                              ("borrow mapped faults=0", "borrow mapped faults=1"),
+                              ("borrow stop faults=3 pages=12", "borrow stop faults=3 pages=11"),
+                              ("joined=1", "joined=5")):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                self.assertIn(before, log)
+                check(log.replace(before, after), True, True, demand_medium=medium.copy())
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=dict(medium, demand_borrow=False))
+
     def test_cluster_and_reuse_counters_follow_each_sector_milestone(self):
         log = self.clustered_log()
         medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True, demand_reuse=True)

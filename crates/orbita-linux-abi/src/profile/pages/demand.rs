@@ -40,6 +40,13 @@ pub struct LibraryTraffic(
 );
 
 impl LibraryTraffic {
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    fn charge_primary(&self, before: u64) {
+        let (pages, reads, fetches, bytes) = self.primary();
+        let issued = self.reads().1.saturating_sub(before);
+        self.1.set((pages, reads, fetches, bytes.saturating_add(issued)));
+    }
+
     /// Current and peak block buffers, number returned at the first
     /// accepted frame and cumulative release time in microseconds.
     #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
@@ -195,6 +202,60 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         dir.window.failed.is_none()
     }
 
+    #[cfg(all(feature = "demand-borrow", not(any(feature = "tools", target_os = "orbita"))))]
+    fn visit_primary(
+        &self,
+        name: &str,
+        range: Range<usize>,
+        install: &mut dyn FnMut(&[u8]) -> crate::memory::Result<u64>,
+    ) -> crate::memory::Result<Option<u64>> {
+        if !self.1 {
+            return Ok(None);
+        }
+        // The directory is immutable. Recheck the original member and
+        // owner's health even if the requested block is already resident.
+        let mut dir = self.0.try_borrow_mut().map_err(|_| 5)?;
+        if !dir.window.disk.active() {
+            dir.window.failed.get_or_insert("inactive profile owner");
+        }
+        if dir.window.failed.is_some() {
+            return Err(5);
+        }
+        let page = PAGE as usize;
+        let member = dir.index.file(name).map_err(|_| 5)?;
+        if name != COMMAND
+            || member.start != PRIMARY
+            || range.is_empty()
+            || range.end > member.len()
+            || range.len() > 16 * page
+            || !(range.start | range.end).is_multiple_of(page)
+        {
+            return Err(5);
+        }
+        let before = dir.window.disk.1.reads().1;
+        // Keep the window exclusively borrowed for the entire copy. span
+        // lends bytes only inside a verified digest block. A split page
+        // remains private until both blocks have passed their checks.
+        let (result, joined) = {
+            let len = range.len();
+            let span = dir.span(name, range).map_err(|_| 5)?;
+            let joined = matches!(span, alloc::borrow::Cow::Owned(_));
+            if span.len() != len || (joined && len != page) {
+                return Err(5);
+            }
+            (install(&span), joined)
+        };
+        let traffic = &dir.window.disk.1;
+        traffic.charge_primary(before);
+        #[cfg(feature = "demand-window512")]
+        if let Some(window) = &dir.window.spare {
+            traffic.observe_window(window.blocks());
+        }
+        let pages = result?;
+        traffic.2.borrowed(pages, joined);
+        Ok(Some(pages))
+    }
+
     fn load(
         &self,
         name: &str,
@@ -238,10 +299,7 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         }
         #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
         if name == COMMAND {
-            let traffic = &dir.window.disk.1;
-            let (pages, reads, fetches, bytes) = traffic.primary();
-            let issued = traffic.reads().1.saturating_sub(before);
-            traffic.1.set((pages, reads, fetches, bytes.saturating_add(issued)));
+            dir.window.disk.1.charge_primary(before);
         }
         #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
         if let Some(window) = &dir.window.spare {

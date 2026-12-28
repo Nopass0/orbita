@@ -27,6 +27,18 @@ pub(crate) trait Reader {
     }
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
     fn installed_primary(&self, _completed: Installed) {}
+    // The visitor may publish the bytes synchronously, but cannot retain
+    // the slice. None is permitted only before a read or an installation.
+    #[cfg(all(feature = "demand-borrow", not(any(feature = "tools", target_os = "orbita"))))]
+    fn visit_primary(
+        &self,
+        _name: &str,
+        _range: Range<usize>,
+        _install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    ) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     // Cached content must belong to the same stopped owner as fresh reads.
     fn authorized(&self) -> bool {
         !self.failed()
@@ -99,6 +111,22 @@ impl Member {
             return Ok(part);
         }
         self.reader.load(&self.name, start..end, None)?.ok_or(5)
+    }
+
+    #[cfg(all(feature = "demand-borrow", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn visit_primary(
+        &self,
+        range: Range<usize>,
+        install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    ) -> Result<Option<u64>> {
+        if range.is_empty() || range.end > self.len || !self.reader.authorized() {
+            return Err(5);
+        }
+        // Keep the usual stable full-object path once materialized.
+        if self.ready.get().is_some() {
+            return Ok(None);
+        }
+        self.reader.visit_primary(&self.name, range, install)
     }
 
     pub(crate) fn pages(&self, start: u64, len: u64, rights: u32) -> Result<Option<Bytes>> {

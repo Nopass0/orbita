@@ -446,6 +446,9 @@ def boot(args):
     window = shared or getattr(args, "telegram_demand_window512", False)
     reuse = shared or getattr(args, "telegram_demand_reuse", False)
     cluster = window or reuse or getattr(args, "telegram_demand_cluster", False)
+    borrow = getattr(args, "telegram_demand_borrow", False)
+    if borrow and not cluster:
+        raise ValueError("--telegram-demand-borrow requires a clustered demand profile")
     readonly = cluster or getattr(args, "telegram_demand_readonly", False)
     primary = readonly or getattr(args, "telegram_demand_primary", False)
     demand = primary or getattr(args, "telegram_demand_libraries", False)
@@ -523,6 +526,8 @@ def boot(args):
                             medium["demand_cluster"] = True
                         if window:
                             medium["demand_window512"] = True
+                        if borrow:
+                            medium["demand_borrow"] = True
                         if reuse:
                             medium["demand_reuse"] = True
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
@@ -643,6 +648,8 @@ def main():
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
+    parser.add_argument("--telegram-demand-borrow", action="store_true",
+                        help="also check direct publication from a verified block in a clustered profile")
     lazy = parser.add_mutually_exclusive_group()
     lazy.add_argument("--telegram-demand-shared-window", action="store_true",
                       help="verify both immutable leaf reuse and return of the larger block window")

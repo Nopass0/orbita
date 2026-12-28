@@ -669,6 +669,48 @@ class TelegramPair(unittest.TestCase):
         medium["primary_costs"] = guest["primary_costs"] = costs
         return report
 
+    def direct_fixture(self, cpus, visible=21):
+        sample = self.reuse_fixture(cpus, visible)
+        medium = sample["launch_medium"]
+        medium.update(demand_window512=True, demand_borrow=True)
+        for phase, cost in medium["primary_costs"].items():
+            shown = phase in ("first", "stop")
+            peak = {"loading": 142, "mapped": 143}.get(phase, 512)
+            cost["window"] = dict(active_blocks=min(256, peak), peak_blocks=peak,
+                                  released_blocks=256 * shown, trim_us=11 * shown)
+            cost["borrow"] = dict(faults=8 * shown, pages=71 * shown, joined=2 * shown)
+        return sample
+
+    def test_direct_read_compares_all_cpu_and_firmware_pairs(self):
+        for cpus in (1, 2):
+            for i, (name, path) in enumerate(self.paths.items()):
+                row = (self.direct_fixture(cpus, 21 + i) if name in pair.ENABLED
+                       else self.library_fixture(False, cpus, 17 + i))
+                path.write_text(json.dumps(row))
+            result = self.cli("--demand-direct", "--cpus", str(cpus))
+            self.assertEqual(result["comparison"], "demand_direct")
+            self.assertEqual(result["primary_costs"]["repeat"]["first"]["borrow"]["pages"], 71)
+            self.assertEqual(result["primary_costs"]["measure"]["first"]["window"]["released_blocks"], 256)
+            self.assertEqual(result["device_reads"]["baseline1"]["through"], "volume")
+
+    def test_direct_read_rejects_foreign_profiles_and_inconsistent_totals(self):
+        for group, field, value in (("borrow", "joined", 3), ("borrow", "pages", 74),
+                                    ("borrow", "faults", 0), ("borrow", "pages", 70),
+                                    ("borrow", "joined", False), ("window", "trim_us", 12),
+                                    ("window", "released_blocks", 0), ("window", "active_blocks", 257)):
+            sample = self.direct_fixture(1)
+            sample["launch_medium"]["primary_costs"]["stop"][group][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                pair.sample(sample, True, cpus=1, paging="direct")
+        for key in ("demand_window512", "demand_borrow"):
+            sample = self.direct_fixture(1)
+            del sample["launch_medium"][key]
+            with self.assertRaises(ValueError):
+                pair.sample(sample, True, cpus=1, paging="direct")
+        for sample, paging in ((self.reuse_fixture(1), "direct"), (self.direct_fixture(1), "reuse")):
+            with self.assertRaises(ValueError):
+                pair.sample(sample, True, cpus=1, paging=paging)
+
     def test_reuse_compares_same_cpu_cold_boot_with_unmodified_full_load(self):
         for cpus in (1, 2):
             for i, (name, path) in enumerate(self.paths.items()):

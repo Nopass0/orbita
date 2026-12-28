@@ -43,6 +43,75 @@ impl Reader for Medium {
     }
 }
 
+#[cfg(feature = "demand-borrow")]
+#[test]
+fn borrowed_primary_publishes_only_complete_authenticated_fresh_pages() {
+    #[derive(Default)]
+    struct Lending {
+        visits: Cell<usize>,
+        short: Cell<bool>,
+        dead: Cell<bool>,
+    }
+    impl Reader for Lending {
+        fn failed(&self) -> bool {
+            self.dead.get()
+        }
+        fn primary_block(&self, _name: &str, _offset: usize) -> Option<Range<usize>> {
+            Some(0..N as usize)
+        }
+        fn load(&self, _: &str, _: Range<usize>, _: Option<u32>) -> Result<Option<Vec<u8>>> {
+            panic!("a borrowed installation must never retry via the staged reader")
+        }
+        fn visit_primary(
+            &self,
+            name: &str,
+            range: Range<usize>,
+            install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+        ) -> Result<Option<u64>> {
+            assert_eq!(name, "/primary");
+            assert!(!self.dead.get());
+            self.visits.set(self.visits.get() + 1);
+            let mut block = [0u8; N as usize];
+            for (i, page) in block.chunks_exact_mut(PAGE as usize).enumerate() {
+                page.fill(i as u8 + 1);
+            }
+            let end = range.end - usize::from(self.short.get());
+            let result = install(&block[range.start..end]);
+            block.fill(0x9f);
+            result.map(Some)
+        }
+    }
+    let source = Rc::new(Lending::default());
+    let file = Rc::new(Member::new("/primary".into(), N as usize, source.clone()));
+    let mut vm = Memory::default();
+    let at = vm.allocate(N, PAGE, 0).unwrap();
+    vm.reserve_primary(at, N, None, file).unwrap();
+    for error in [0, 5, 6, 21, u64::MAX] {
+        assert!(!vm.fault_primary(at, error));
+    }
+    assert_eq!(source.visits.get(), 0);
+    source.short.set(true);
+    assert!(!vm.fault_primary(at, 20));
+    assert!(vm.pages.is_empty());
+    source.short.set(false);
+    vm.budget = Some(1);
+    let page = at + 3 * PAGE;
+    assert!(vm.fault_primary(page, 20));
+    assert_eq!(source.visits.get(), 2);
+    assert_eq!(vm.pages.len(), 1);
+    assert_eq!(vm.read(page, PAGE as usize).unwrap(), [4; PAGE as usize]);
+    assert!(vm.executable_at(page));
+    assert_eq!(vm.write(page, b"w"), Err(EFAULT));
+    assert!(!vm.fault_primary(at, 20));
+    assert_eq!(source.visits.get(), 3);
+    assert_eq!(vm.pages.len(), 1);
+    vm.budget = None;
+    source.dead.set(true);
+    assert!(!vm.fault_primary(at, 20));
+    assert_eq!(source.visits.get(), 3);
+    assert_eq!(vm.pages.len(), 1);
+}
+
 fn record(source: Rc<Medium>) -> Rc<Member> {
     Rc::new(Member::new("/main".into(), N as usize, source))
 }

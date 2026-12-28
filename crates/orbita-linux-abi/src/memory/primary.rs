@@ -209,14 +209,16 @@ impl Memory {
         Ok(prot)
     }
 
-    fn install_primary(&mut self, address: u64, error: u64, hardware: bool) -> Result<()> {
-        let prot = self.request_rights(address, error)?;
-        let started = crate::time::Instant::now();
-        let page = down(address);
-        let (at, bytes) = self.primary_bytes(page, hardware)?;
+    fn publish_primary(
+        &mut self,
+        page: u64,
+        at: u64,
+        prot: u32,
+        bytes: &[u8],
+    ) -> Result<(u64, u64)> {
         let len = bytes.len() as u64;
         let publishing = crate::time::Instant::now();
-        let pages = match self.initialize(at, len, prot, &bytes, true) {
+        let pages = match self.initialize(at, len, prot, bytes, true) {
             Ok(()) => len / PAGE,
             #[cfg(feature = "demand-cluster")]
             Err(ENOMEM) if len > PAGE => {
@@ -229,6 +231,57 @@ impl Memory {
             }
             Err(e) => return Err(e),
         };
+        Ok((pages, publishing.elapsed().as_nanos() as u64))
+    }
+
+    #[cfg(feature = "demand-borrow")]
+    fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64)>> {
+        // The same approved VMA, PT and block limits apply to borrowed
+        // bytes as to a staged read. No disk failure permits a retry.
+        let m = self.primary.as_ref().ok_or(EFAULT)?;
+        let range = self.cluster_bounds(m, page).unwrap_or(page..page + PAGE);
+        let start = range.start.checked_sub(m.base).ok_or(EFAULT)? as usize;
+        let end = range.end.checked_sub(m.base).ok_or(EFAULT)? as usize;
+        if range.end > m.end {
+            return Err(EFAULT);
+        }
+        let file = m.file.clone();
+        let mut published = None;
+        let pages = file.visit_primary(start..end, &mut |bytes| {
+            if bytes.len() != end - start || published.is_some() {
+                return Err(5);
+            }
+            let result = self.publish_primary(page, range.start, prot, bytes)?;
+            published = Some(result);
+            Ok(result.0)
+        })?;
+        // A provider may decline before invoking the callback. Never
+        // retry after publishing, or acknowledge a page not installed.
+        match (pages, published) {
+            (None, None) => Ok(None),
+            (Some(n), Some(result)) if n == result.0 => Ok(Some(result)),
+            _ => Err(5),
+        }
+    }
+
+    fn install_primary(&mut self, address: u64, error: u64, hardware: bool) -> Result<()> {
+        let prot = self.request_rights(address, error)?;
+        let started = crate::time::Instant::now();
+        let page = down(address);
+        #[cfg(feature = "demand-borrow")]
+        let direct = if hardware {
+            self.borrow_primary(page, prot)?
+        } else {
+            None
+        };
+        #[cfg(not(feature = "demand-borrow"))]
+        let direct = None;
+        let (pages, publish_ns) = if let Some(result) = direct {
+            result
+        } else {
+            let (at, bytes) = self.primary_bytes(page, hardware)?;
+            self.publish_primary(page, at, prot, &bytes)?
+        };
         if let Some(m) = &self.primary {
             m.file.installed_primary(crate::store::pending::Installed {
                 #[cfg(feature = "demand-reuse")]
@@ -236,7 +289,7 @@ impl Memory {
                 hardware: hardware.then_some(error),
                 rights: prot,
                 pages,
-                publish_ns: publishing.elapsed().as_nanos() as u64,
+                publish_ns,
                 fault_ns: if hardware {
                     started.elapsed().as_nanos() as u64
                 } else {
