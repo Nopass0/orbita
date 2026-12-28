@@ -277,7 +277,7 @@ fn prepare(
             ..Default::default()
         })),
     });
-    orbita_platform::log_line_fmt(format_args!(
+    orbita_platform::log_record_fmt(format_args!(
         "desktop: load {name} pid={pid} mapping+image={}ms sdk_pages={pages}", monotonic_ms().saturating_sub(started)
     ));
     Ok(job)

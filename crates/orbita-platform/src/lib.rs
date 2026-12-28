@@ -51,6 +51,13 @@ pub fn log_line_fmt(args: core::fmt::Arguments<'_>) {
     SERIAL.lock().write_line_fmt(args);
 }
 
+/// Emit a non-emergency diagnostic, combining formatting fragments into
+/// FIFO-sized writes. All bytes are sent before this function returns.
+/// Use [`log_line_fmt`] for failure paths that require immediate fragments.
+pub fn log_record_fmt(args: core::fmt::Arguments<'_>) {
+    SERIAL.lock().write_record_fmt(args);
+}
+
 /// Halt the CPU forever (terminal failure path).
 pub fn halt_forever() -> ! {
     cpu::halt_forever()

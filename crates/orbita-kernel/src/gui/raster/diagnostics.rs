@@ -78,7 +78,7 @@ fn emit(event: Event, asynchronous: bool) {
 /// retaining the job queue lock while the UART transmits each character.
 pub(crate) fn log_desktop(line: core::fmt::Arguments<'_>) {
     if smp_ap::online_workers() < 2 {
-        orbita_platform::log_line_fmt(line);
+        orbita_platform::log_record_fmt(line);
     } else {
         emit(Event::Desktop(alloc::fmt::format(line)), true);
     }

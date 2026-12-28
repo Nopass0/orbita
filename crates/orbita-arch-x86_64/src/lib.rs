@@ -440,6 +440,33 @@ pub mod serial {
             let _ = self.write_fmt(args);
             self.bytes(b"\r\n");
         }
+
+        // Routine telemetry can combine tiny formatter fragments into
+        // full FIFO writes. Never use this for panic or fault reporting:
+        // those paths must publish each fragment before the next one.
+        fn record(&mut self, args: fmt::Arguments<'_>) {
+            if self.limit != 16 {
+                return self.line(args);
+            }
+            let mut fifo = [0u8; 16];
+            let mut used = 0;
+            let mut fragments = Transmission {
+                limit: 16,
+                room: 0,
+                send: |_, bytes: &[u8]| {
+                    let end = used + bytes.len();
+                    fifo[used..end].copy_from_slice(bytes);
+                    used = end;
+                    if used == fifo.len() {
+                        self.bytes(&fifo);
+                        used = 0;
+                    }
+                },
+            };
+            // Use the ordinary UTF-8/CRLF encoding, including on fmt::Error.
+            fragments.line(args);
+            self.bytes(&fifo[..used]);
+        }
     }
 
     impl<F: FnMut(bool, &[u8])> Write for Transmission<F> {
@@ -575,6 +602,13 @@ pub mod serial {
         pub fn write_line_fmt(&mut self, args: fmt::Arguments<'_>) {
             self.transmission().line(args);
         }
+
+        /// Write one routine diagnostic record in whole FIFO batches.
+        /// Up to 15 bytes can be held on the stack during formatting.
+        /// Use `write_line_fmt` for emergency, panic or fault diagnostics.
+        pub fn write_record_fmt(&mut self, args: fmt::Arguments<'_>) {
+            self.transmission().record(args);
+        }
     }
 
     impl Write for SerialPort {
@@ -640,6 +674,55 @@ pub mod serial {
                 tx.write_str(text).unwrap();
                 assert_eq!(expected.next(), None);
             }
+        }
+
+        #[test]
+        fn routine_records_combine_fragments_including_the_final_crlf() {
+            fn check(args: fmt::Arguments<'_>, expected: &[u8]) {
+                for limit in [1, 16] {
+                    let mut batches = expected.chunks(usize::from(limit));
+                    let mut tx = Transmission {
+                        limit, room: 0,
+                        send: |poll: bool, bytes: &[u8]| {
+                            assert!(poll);
+                            assert_eq!(Some(bytes), batches.next());
+                        },
+                    };
+                    tx.record(args);
+                    assert!(batches.next().is_none());
+                }
+            }
+            let (name, pid, elapsed, pages) = ("telegram", 1u32, 0u64, 0u64);
+            check(format_args!("desktop: load {name} pid={pid} mapping+image={elapsed}ms sdk_pages={pages}"),
+                  b"desktop: load telegram pid=1 mapping+image=0ms sdk_pages=0\r\n");
+            let (name, pid) = ("Окно", u32::MAX);
+            check(format_args!("0123456789abcde{name}\npid={pid}"),
+                  "0123456789abcdeОкно\r\npid=4294967295\r\n".as_bytes());
+            check(format_args!(""), b"\r\n");
+            check(format_args!("0123456789abcd"), b"0123456789abcd\r\n");
+            check(format_args!("0123456789abcde"), b"0123456789abcde\r\n");
+        }
+
+        #[test]
+        fn record_drains_partial_output_if_a_formatter_returns_an_error() {
+            struct Failing;
+            impl fmt::Display for Failing {
+                fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    out.write_str("fragment")?;
+                    Err(fmt::Error)
+                }
+            }
+            let mut calls = 0;
+            let mut tx = Transmission {
+                limit: 16, room: 0,
+                send: |poll: bool, bytes: &[u8]| {
+                    assert!(poll);
+                    assert_eq!(bytes, b"name:fragment\r\n");
+                    calls += 1;
+                },
+            };
+            tx.record(format_args!("name:{} omitted", Failing));
+            assert_eq!(calls, 1);
         }
 
         #[test]
