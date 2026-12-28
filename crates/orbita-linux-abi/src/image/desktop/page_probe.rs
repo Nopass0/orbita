@@ -26,14 +26,8 @@ impl<R: Read + Seek> Probe<R> {
     // mprotect, forks or concurrent requests. All offsets below are
     // relative to the pinned body, never arbitrary device addresses.
     fn open(mut disk: Window<R>, extent: Range<usize>) -> Result<Self> {
-        if extent.len() < HEADER || extent.end > disk.body_len() {
-            return Err("member");
-        }
         let member = extent.start;
-        let header = disk.span(member..member + HEADER)?.into_owned();
-        let image = read_directory(&header, extent.len(), |r| {
-            disk.span(member + r.start..member + r.end)
-        })?;
+        let image = disk.read_program(extent)?;
         if image.fixed.is_some() {
             return Err("fixed");
         }
@@ -263,6 +257,13 @@ fn all_primary_pages_match_the_fully_verified_desktop_loader() {
             )
         );
     }
+    // Exercise the same no_std page source that a stopped root can query.
+    // Use an independent, initially cold index with no hard-coded extent.
+    let (mut code, inventory) =
+        crate::profile::TelegramDirectory::open_with_inventory(fs::File::open(&path).unwrap())
+            .unwrap();
+    assert_eq!(inventory, (4, 384));
+    let mut complete_rx = 0;
     let mut counts = [0usize; 8];
     let (mut zero, mut tail, mut seam) = (0usize, 0usize, 0usize);
     let mut old = [0; PAGE as usize];
@@ -283,6 +284,13 @@ fn all_primary_pages_match_the_fully_verified_desktop_loader() {
         reference.copy_out(address, &mut old).unwrap();
         p.vm.copy_out(address, &mut new).unwrap();
         assert!(old == new, "page contents diverged");
+        let authenticated = code.executable_pages(COMMAND, page..page + PAGE);
+        if prot == (READ | EXEC) && r.len() == PAGE as usize {
+            assert!(*authenticated.unwrap() == old, "RX page mismatch at {page}");
+            complete_rx += 1;
+        } else {
+            assert!(authenticated.is_err(), "ineligible page at {page}");
+        }
         assert_eq!(
             reference.writable(address, PAGE as usize),
             p.vm.writable(address, PAGE as usize)
@@ -292,6 +300,10 @@ fn all_primary_pages_match_the_fully_verified_desktop_loader() {
             p.vm.executable_at(address)
         );
     }
+    let (window, _) = code.into_parts();
+    show("inventory_complete_rx", &window);
+    assert_eq!(complete_rx, 40_923);
+    assert!(window.sector_bytes() < window.body_len());
     show("all", &p.disk);
     let mut reads = p.disk.reads.clone();
     assert!(
@@ -321,7 +333,7 @@ fn startup_pages_of_the_program_and_its_linker_resolve_by_name_only() {
     use std::{env, fs};
 
     let path = env::var_os("ORBITA_TELEGRAM_READY").expect("pinned telegram.ready");
-    let d = TelegramDirectory::open(fs::File::open(path).unwrap()).unwrap();
+    let d = TelegramDirectory::open(fs::File::open(&path).unwrap()).unwrap();
     let (disk, index) = d.into_parts();
     // Share only the immutable input. Each invocation uses an independent
     // private root, so one simulated program cannot populate the other.
@@ -341,10 +353,33 @@ fn startup_pages_of_the_program_and_its_linker_resolve_by_name_only() {
             p.disk.verified,
             p.disk.sector_bytes()
         );
-        (p.disk, p.image.interpreter)
+        let mut bytes = [0; PAGE as usize];
+        p.vm.copy_out(down(image.entry), &mut bytes).unwrap();
+        (p.disk, p.image.interpreter, (image.entry - p.base, bytes))
     };
-    let (disk, loader) = startup(disk, COMMAND);
-    let (disk, nested) = startup(disk, &loader.unwrap());
+    let (disk, loader, primary) = startup(disk, COMMAND);
+    let loader = loader.unwrap();
+    let (disk, nested, linker) = startup(disk, &loader);
     assert!(nested.is_none());
     assert!(disk.sector_bytes() < disk.body_len());
+
+    let (mut checked, counts) =
+        TelegramDirectory::open_with_inventory(fs::File::open(path).unwrap()).unwrap();
+    assert_eq!(counts, (4, 384));
+    // Both entry points lie in distinct complete pages in this pinned file.
+    // Repeating the pair should require no second read of either block.
+    for _ in 0..3 {
+        for (name, (pc, expected)) in [(COMMAND, &primary), (loader.as_str(), &linker)] {
+            let (entry, bytes) = checked.entry_page(name).unwrap();
+            assert_eq!(entry, *pc);
+            assert!(*bytes == *expected);
+        }
+    }
+    let (window, _) = checked.into_parts();
+    std::println!(
+        "stage=inventory_and_both_entries commands={} verified={} sector_bytes={}",
+        window.reads.len(),
+        window.verified,
+        window.sector_bytes()
+    );
 }

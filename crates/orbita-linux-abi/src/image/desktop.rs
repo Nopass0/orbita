@@ -42,19 +42,51 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
 #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
 impl<R: crate::profile::TelegramSectors> crate::profile::pages::Window<R> {
     /// Read the checked plan of one archive member without mapping it.
-    pub(crate) fn program(
+    pub(crate) fn read_program(
         &mut self,
         file: core::ops::Range<usize>,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Image, &'static str> {
         if file.len() < HEADER || file.end > self.body_len() {
             return Err(BAD);
         }
         let mut header = [0; HEADER];
         header.copy_from_slice(&self.span(file.start..file.start + HEADER)?);
-        let image = read_directory(&header, file.len(), |r| {
+        read_directory(&header, file.len(), |r| {
             self.span(file.start + r.start..file.start + r.end)
-        })?;
-        Ok(image.interpreter)
+        })
+    }
+}
+
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+impl Image {
+    pub(crate) fn text_entry(&self) -> Option<(u64, core::ops::Range<usize>)> {
+        let at = down(self.entry);
+        Some((self.entry, self.text_range(at..at + PAGE)?))
+    }
+
+    // Only whole file-backed RX pages of one PIE region qualify. Do not
+    // round outwards into a prefix, a zero tail, a gap or another region.
+    pub(crate) fn text_range(
+        &self,
+        pages: core::ops::Range<u64>,
+    ) -> Option<core::ops::Range<usize>> {
+        if self.fixed.is_some()
+            || pages.start >= pages.end
+            || !pages.start.is_multiple_of(PAGE)
+            || !pages.end.is_multiple_of(PAGE)
+        {
+            return None;
+        }
+        let i = self
+            .segments
+            .partition_point(|s| s.address + s.memory <= pages.start);
+        let s = self.segments.get(i)?;
+        if s.protection() != 5 || pages.start < s.address || pages.end > s.address + s.file as u64 {
+            return None;
+        }
+        // read_directory already bounded the entire segment by the member.
+        let from = s.offset + (pages.start - s.address) as usize;
+        Some(from..from + (pages.end - pages.start) as usize)
     }
 }
 

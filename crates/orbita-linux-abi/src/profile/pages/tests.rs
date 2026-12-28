@@ -530,3 +530,5 @@ fn inventory_from_resident_blocks_matches_a_separate_pass_in_physical_order() {
     assert_eq!(separate.index.counts(), combined.index.counts());
     assert!(combined.window.sector_bytes() < separate.window.sector_bytes());
 }
+
+mod executable;

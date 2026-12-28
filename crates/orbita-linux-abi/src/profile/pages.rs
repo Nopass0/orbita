@@ -1,6 +1,7 @@
 //! Authenticated sector window for a read-only, unmounted archive.
 //! No path creates a Store, executable or runtime handle from a partial volume.
 use super::{BLOCK, HEADER, LINKS, PIN, REQUIRED, Telegram};
+use crate::image::Image;
 use crate::store::{Directory, Record};
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
@@ -76,7 +77,49 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
     /// Check the complete ORBIMG3 segment plan and recover the interpreter
     /// name without reading the program body or issuing an executable.
     pub fn check_program(&mut self, path: &str) -> Result<Option<String>> {
-        self.window.program(self.index.file(path)?)
+        Ok(self
+            .window
+            .program(self.index.file(path)?)?
+            .interpreter
+            .clone())
+    }
+
+    /// Return the entry offset from the PIE base and the complete RX page
+    /// containing that byte. Fail for a partial or non-file-backed page.
+    /// Use this for inspection of a primary program or its interpreter.
+    pub fn entry_page(&mut self, path: &str) -> Result<(u64, Cow<'_, [u8]>)> {
+        let file = self.index.file(path)?;
+        let base = file.start;
+        let (entry, range) = self
+            .window
+            .program(file)?
+            .text_entry()
+            .ok_or("not executable pages")?;
+        Ok((entry, self.window.text(base, range)?))
+    }
+
+    /// Return complete read-only executable pages belonging to one PIE
+    /// region. `pages` is a half-open range of virtual byte offsets **before**
+    /// relocation, aligned to 4096 bytes and no larger than 256 KiB.
+    /// The checked plan and payload always come from the same archive.
+    /// Padding, gaps, writable bytes and partial pages are not eligible.
+    /// This never maps memory or authorizes running a partial volume.
+    pub fn executable_pages(&mut self, path: &str, pages: Range<u64>) -> Result<Cow<'_, [u8]>> {
+        if pages.start >= pages.end
+            || pages.end - pages.start > BLOCK as u64
+            || !pages.start.is_multiple_of(crate::memory::PAGE)
+            || !pages.end.is_multiple_of(crate::memory::PAGE)
+        {
+            return Err("page range");
+        }
+        let file = self.index.file(path)?;
+        let member = file.start;
+        let range = self
+            .window
+            .program(file)?
+            .text_range(pages)
+            .ok_or("not executable pages")?;
+        self.window.text(member, range)
     }
 
     // Keep the simulator separate from the public, member-relative API.
@@ -103,8 +146,15 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
     }
 }
 
-/// Each request covers one or two pinned blocks. Only the last block
-/// survives the call, including the still untrusted next-sector prefix.
+// An optional second slot for executable lookups spanning neighbouring
+// blocks. Only the exact authenticated interval is readable in each slot.
+struct Slot {
+    bytes: Vec<u8>,
+    ready: Option<(usize, usize)>,
+}
+
+/// Each request covers one or two pinned blocks. Any sector fragments
+/// outside those blocks remain untrusted, including after a cache hit.
 pub(crate) struct Window<R> {
     disk: R,
     size: usize,
@@ -114,6 +164,8 @@ pub(crate) struct Window<R> {
     // Body offset and corresponding in-buffer start. Keep an unaligned
     // block in place instead of shifting up to 256 KiB per random read.
     ready: Option<(usize, usize)>,
+    spare: Option<Slot>,
+    plans: Vec<(Range<usize>, Image)>,
     failed: Option<&'static str>,
     #[cfg(test)]
     pub(crate) reads: Vec<Range<usize>>,
@@ -146,6 +198,8 @@ impl<R: TelegramSectors> Window<R> {
             table,
             block: buffer(BLOCK + SECTOR)?,
             ready: None,
+            spare: None,
+            plans: Vec::new(),
             failed: None,
             #[cfg(test)]
             reads: core::iter::once(0..prefix).collect(),
@@ -163,6 +217,35 @@ impl<R: TelegramSectors> Window<R> {
         self.reads.iter().map(Range::len).sum()
     }
 
+    fn program(&mut self, file: Range<usize>) -> Result<&Image> {
+        if let Some(reason) = self.failed {
+            return Err(reason);
+        }
+        // The pinned inventory has four programs. Cache only their checked
+        // plans, keyed by the final member extent in this particular Window.
+        if let Some(i) = self.plans.iter().position(|(extent, _)| *extent == file) {
+            return Ok(&self.plans[i].1);
+        }
+        let image = self.read_program(file.clone())?;
+        if self.plans.len() == 4 {
+            self.plans.remove(0);
+        }
+        self.plans.try_reserve(1).map_err(|_| "profile memory")?;
+        self.plans.push((file, image));
+        Ok(&self.plans.last().unwrap().1)
+    }
+
+    // A miss is still safe with the original one-block window when
+    // allocation fails. Never issue a sector request just to fill a slot.
+    fn text(&mut self, member: usize, range: Range<usize>) -> Result<Cow<'_, [u8]>> {
+        if self.spare.is_none()
+            && let Ok(bytes) = buffer(BLOCK + SECTOR)
+        {
+            self.spare = Some(Slot { bytes, ready: None });
+        }
+        self.span(member + range.start..member + range.end)
+    }
+
     // `start` is a checked, block-aligned offset in the tar body.
     fn fill(&mut self, start: usize) -> Result<usize> {
         if let Some((at, origin)) = self.ready
@@ -170,7 +253,21 @@ impl<R: TelegramSectors> Window<R> {
         {
             return Ok(origin);
         }
-        let previous = self.ready.take();
+        let previous = if let Some(slot) = &mut self.spare {
+            // Swap the two owners, never copy a block or share a slot
+            // outside this Window. A miss reuses the least recent block.
+            core::mem::swap(&mut self.block, &mut slot.bytes);
+            core::mem::swap(&mut self.ready, &mut slot.ready);
+            if let Some((at, origin)) = self.ready
+                && at == start
+            {
+                return Ok(origin);
+            }
+            self.ready = None;
+            slot.ready
+        } else {
+            self.ready.take()
+        };
         let len = BLOCK.min(self.size - start);
         let skew = self.first % SECTOR;
         let prefix = match previous {
@@ -182,7 +279,11 @@ impl<R: TelegramSectors> Window<R> {
             Some((at, origin)) if at + BLOCK == start && skew != 0 => {
                 let tail = SECTOR - skew;
                 let from = origin + BLOCK;
-                self.block.copy_within(from..from + tail, 0);
+                if let Some(slot) = &self.spare {
+                    self.block[..tail].copy_from_slice(&slot.bytes[from..from + tail]);
+                } else {
+                    self.block.copy_within(from..from + tail, 0);
+                }
                 tail
             }
             _ => 0,
