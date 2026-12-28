@@ -271,9 +271,10 @@ def parallel_metrics(guest, enabled):
 
 
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
-           parallel=False, shared_read=False, private_fork=False):
-    if sum((batch, serial, vectors, budget, quad, parallel, shared_read, private_fork)) > 1:
+           parallel=False, shared_read=False, private_fork=False, pinned_rx=False):
+    if sum((batch, serial, vectors, budget, quad, parallel, shared_read, private_fork, pinned_rx)) > 1:
         raise ValueError("select one comparison")
+    memory = private_fork or pinned_rx
     cold = cold_launch(report, parallel=parallel or shared_read)
     guest = report["guest_timings"]
     stop = guest["stop"]
@@ -283,7 +284,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    if ((not (parallel or shared_read) and (leader > 0) != (enabled or batch or serial or vectors or budget or quad or private_fork))
+    if ((not (parallel or shared_read) and (leader > 0) != (enabled or batch or serial or vectors or budget or quad or memory))
             or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
@@ -318,17 +319,17 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
     # Earlier rotation reports predate the handoff counter.
-    if (parallel or shared_read or batch or serial or vectors or budget or quad or private_fork or "batch_handoffs" in guest or "batch_handoffs" in stop
+    if (parallel or shared_read or batch or serial or vectors or budget or quad or memory or "batch_handoffs" in guest or "batch_handoffs" in stop
             or "batch_limit" in guest or "batch_limit" in stop):
         limit = (256 if enabled else 128) if budget else None
         observed = counter(guest, "batch_handoffs", 0)
-        expected = observed > 0 if parallel or shared_read else serial or vectors or budget or quad or private_fork or (batch and enabled)
+        expected = observed > 0 if parallel or shared_read else serial or vectors or budget or quad or memory or (batch and enabled)
         metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
     if vectors or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad or parallel or shared_read or private_fork:
+    if vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx:
         metrics.update(serial_logs(guest))
     if parallel:
         metrics.update(parallel_metrics(guest, enabled))
@@ -337,16 +338,25 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         metrics.update(quad_metrics(report["launch_medium"], guest, geometry, enabled))
     if shared_read:
         metrics.update(shared_read_metrics(report["launch_medium"], guest, geometry, enabled))
-    if private_fork:
+    if memory:
         metrics.update(single_cpu_metrics(report["launch_medium"], guest, geometry))
+    if private_fork:
         metrics.update(private_metrics(guest, enabled))
     elif "private_fork" in guest:
         raise ValueError("unexpected private fork in another comparison")
+    if ("pinned_rx_bytes" in guest) != (pinned_rx and enabled):
+        raise ValueError("unexpected pinned code or missing cold RX contrast")
+    if pinned_rx:
+        # v4 inventory: only full interior groups of the main executable are eligible.
+        size = counter(guest, "pinned_rx_bytes") if enabled else 0
+        if enabled and size != 77 * (2 << 20):
+            raise ValueError("incomplete pinned executable")
+        metrics["guest_pinned_rx_bytes"] = size
     return geometry, metrics
 
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
-            parallel=False, shared_read=False, private_fork=False):
+            parallel=False, shared_read=False, private_fork=False, pinned_rx=False):
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -360,14 +370,14 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial,
                                          vectors=vectors, budget=budget, quad=quad,
                                          parallel=parallel, shared_read=shared_read,
-                                         private_fork=private_fork)
+                                         private_fork=private_fork, pinned_rx=pinned_rx)
             if reports:
                 if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
                     raise ValueError("different first click modes")
                 if reports[0]["checks"] != report["checks"]:
                     raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
-                if (vectors or budget or quad or parallel or shared_read or private_fork) and first["serial_mode"] != guest["serial_mode"]:
+                if (vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx) and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
                 if (not vectors or name in ENABLED) and first.get("vectors") != guest.get("vectors"):
                     raise ValueError("different vector modes")
@@ -396,10 +406,12 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "ahci_shared_read"
     if private_fork:
         comparison = "private_fork"
+    if pinned_rx:
+        comparison = "pinned_rx"
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if parallel or shared_read else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
-    if serial or vectors or budget or quad or parallel or shared_read or private_fork:
+    if serial or vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if vectors:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
@@ -420,6 +432,8 @@ if __name__ == "__main__":
                       help="compare paired vs single AHCI reads with one helper on both boots")
     mode.add_argument("--private-fork", action="store_true",
                       help="compare copy-on-write with eager anonymous copies on one CPU")
+    mode.add_argument("--pinned-rx", action="store_true",
+                      help="compare verified executable mappings with copying on one CPU")
     mode.add_argument("--quad", action="store_true",
                       help="compare 1 MiB and 512 KiB AHCI windows on the same cold profile")
     mode.add_argument("--serial", action="store_true",
@@ -430,7 +444,7 @@ if __name__ == "__main__":
     try:
         result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors,
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
-                         private_fork=args.private_fork)
+                         private_fork=args.private_fork, pinned_rx=args.pinned_rx)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

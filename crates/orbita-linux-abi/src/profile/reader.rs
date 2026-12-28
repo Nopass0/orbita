@@ -3,6 +3,8 @@ use super::{BLOCK, PIN, Telegram};
 use alloc::{sync::Arc, vec::Vec};
 
 mod overlap;
+#[cfg(all(test, feature = "pinned-rx"))]
+mod pinned;
 mod stream;
 mod usb;
 pub use overlap::ReadVerification;
@@ -27,6 +29,10 @@ pub struct TelegramReader {
     first: usize,
     len: usize,
     offset: usize,
+    // Optional space between the pinned table and the first body byte.
+    // Only in-memory offsets include it. Disk reads always count sectors.
+    #[cfg(feature = "pinned-rx")]
+    padding: Option<usize>,
     body_reads: BodyReads,
     overlap: Option<Arc<ReadVerification>>,
     sealed_blocks: usize,
@@ -43,6 +49,8 @@ impl TelegramReader {
             first: 0,
             len: 0,
             offset: 0,
+            #[cfg(feature = "pinned-rx")]
+            padding: None,
             body_reads: BodyReads::Chunk,
             overlap: None,
             sealed_blocks: 0,
@@ -62,7 +70,31 @@ impl TelegramReader {
 
     /// File bytes accepted so far, excluding any padding in the last sector.
     pub fn bytes_read(&self) -> u64 {
-        self.offset as u64
+        (self.offset - self.pad()) as u64
+    }
+
+    fn pad(&self) -> usize {
+        #[cfg(feature = "pinned-rx")]
+        { self.padding.unwrap_or(0) }
+        #[cfg(not(feature = "pinned-rx"))]
+        { 0 }
+    }
+
+    // Round a memory offset in the coordinate system of the original file.
+    fn sector_end(&self, at: usize) -> usize {
+        let pad = self.pad();
+        (at - pad).next_multiple_of(SECTOR) + pad
+    }
+
+    /// Align complete primary executable pages in the immutable allocation.
+    /// Call before the first sector. Verification still covers the original
+    /// table and every body block in the original order.
+    #[cfg(feature = "pinned-rx")]
+    pub fn align_primary(mut self) -> Self {
+        if self.offset == 0 {
+            self.padding = Some(0);
+        }
+        self
     }
 
     /// Fill one consecutive span at [Self::bytes_read], in whole 512-byte
@@ -135,9 +167,28 @@ impl TelegramReader {
             self.len = first + size;
             // The final table sector also contains unchecked payload.
             // Keep those bytes and reserve the rest without zeroing it yet.
-            self.bytes
-                .try_reserve_exact(self.len.next_multiple_of(SECTOR) - prefix)
-                .map_err(|_| "profile memory")?;
+            let reserve = self.len.next_multiple_of(SECTOR) - prefix;
+            #[cfg(feature = "pinned-rx")]
+            if self.padding.is_some() {
+                let page = crate::memory::PAGE as usize;
+                if self.bytes.try_reserve_exact(reserve + page - 1).is_ok() {
+                    // Only the unverified suffix of the last table sector
+                    // moves. The pinned header and digest slots never move
+                    // relative to the start of the allocation.
+                    let start = self.bytes.as_ptr() as usize + first + super::PRIMARY;
+                    let pad = start.wrapping_neg() % page;
+                    self.bytes.resize(prefix + pad, 0);
+                    self.bytes.copy_within(first..prefix, first + pad);
+                    self.bytes[first..first + pad].fill(0);
+                    self.padding = Some(pad);
+                    self.first += pad;
+                    self.len += pad;
+                    return Ok(());
+                }
+                // Fragmentation can still allow the original allocation.
+                self.padding = None;
+            }
+            self.bytes.try_reserve_exact(reserve).map_err(|_| "profile memory")?;
         } else {
             let end = self.body_end()?;
             self.bytes.resize(end, 0);
@@ -155,7 +206,7 @@ impl TelegramReader {
             work.status()?;
         }
         let limit = if self.body_reads == BodyReads::Chunk { CHUNK } else { BLOCK };
-        Ok((self.offset + limit).min(self.len.next_multiple_of(SECTOR)))
+        Ok((self.offset + limit).min(self.sector_end(self.len)))
     }
 
     fn accept_body(&mut self) -> Result<(), &'static str> {

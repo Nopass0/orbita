@@ -552,6 +552,60 @@ class TelegramPair(unittest.TestCase):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 read(bad, 0)
 
+    def pinned_fixture(self, enabled, visible=20):
+        r = self.single_cpu_fixture(visible)
+        if enabled:
+            r["guest_timings"].update(pinned_rx_bytes=77 * (2 << 20))
+        return r
+
+    def test_pinned_rx_matches_four_cold_boots_without_changing_transfers(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            path.write_text(json.dumps(self.pinned_fixture(name in pair.ENABLED, 24 + i)))
+        result = self.cli("--pinned-rx")
+        self.assertEqual((result["comparison"], result["cpus"]), ("pinned_rx", 1))
+        self.assertEqual(result["mean_enabled"]["guest_pinned_rx_bytes"], 161480704)
+        self.assertEqual(result["mean_baseline"]["guest_pinned_rx_bytes"], 0)
+        self.assertEqual(result["mean_enabled"]["guest_open_process_ms"], 1)
+        self.assertEqual(result["mean_enabled"]["guest_to_mapped_ms"], 4)
+        self.assertEqual(result["launch_medium"]["ahci"]["commands"], 678)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, pinned_rx=True, quad=True)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, pinned_rx=True, private_fork=True)
+
+    def test_pinned_rx_rejects_incomplete_maps_changed_io_and_wrong_baseline(self):
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.pinned_fixture(not enabled), enabled, pinned_rx=True)
+        for key, replacement in (("pinned_rx_bytes", 76 * (2 << 20)), ("pinned_rx_bytes", True),
+                                 ("dma_verified_blocks", 1352), ("verification", {}),
+                                 ("online_cpus", 2), ("first_frame_ms", 11), ("mount_ms", 4)):
+            report = self.pinned_fixture(True)
+            report["guest_timings"][key] = replacement
+            with self.subTest(key=key, replacement=replacement), self.assertRaises(ValueError):
+                pair.sample(report, True, pinned_rx=True)
+        with self.assertRaisesRegex(ValueError, "unexpected pinned code"):
+            pair.sample(self.pinned_fixture(True), True, batch=True)
+        report = self.pinned_fixture(True)
+        for row in (report["guest_timings"], report["launch_medium"]):
+            row["ahci"].update(commands=340, quads=338, paired=0)
+        with self.assertRaisesRegex(ValueError, "paired reads"):
+            pair.sample(report, True, pinned_rx=True)
+
+    def test_pinned_record_must_follow_verification_and_precede_the_mapping(self):
+        read = pair.elf_telegram.pinned_code
+        row = "linux: Telegram pinned RX bytes=161480704\r\n"
+        mapped = "linux: Telegram mapped private root sdk=0 network=offline elapsed_ms=30\r\n"
+        log = "verified\r\n" + row + mapped + "frame"
+        self.assertEqual(read(log, 8, log.index("frame")), 161480704)
+        self.assertIsNone(read(mapped, 0, len(mapped)))
+        for bad in (log + row, row + "verified\n" + mapped, "verified\n" + mapped + row,
+                    log.replace(mapped, ""), log.replace("161480704", "0"),
+                    log.replace("161480704", "1"), log.replace("161480704", "0161480704"),
+                    log.replace("161480704", "419430400"), log.replace("bytes", "wrong")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                read(bad, 8, len(bad))
+
     def shared_fixture(self, enabled, visible):
         report = self.quad_fixture(False, visible)
         report["cpus"] = 2

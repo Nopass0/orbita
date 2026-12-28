@@ -1,5 +1,6 @@
 //! Physical ownership for related private sparse address spaces. The
 //! kernel supplies both roots. A caller supplies only virtual addresses.
+mod pinned;
 use super::super::{ENTRIES, alloc::vec::Vec};
 use super::{
     ADDR_MASK, FrameMemory, PAGE, Runs, USER, WRITABLE, committed_table, index, range, runs,

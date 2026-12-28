@@ -208,6 +208,25 @@ impl Image {
             end: up(end).unwrap(),
         })
     }
+    // This experiment admits only the first, aligned RX region of a PIE.
+    // Exclude the header, the full AT_PHDR table and the initial PC.
+    #[cfg(all(feature = "pinned-rx", feature = "desktop-profile", not(feature = "tools")))]
+    pub(crate) fn primary_text(&self) -> Option<(core::ops::Range<usize>, usize)> {
+        let first = self.segments.first()?;
+        let len = first.immutable_len()?;
+        let headers = up(self.phdr.checked_add(u64::from(self.phnum) * 56)?)?;
+        if self.fixed.is_some()
+            || first.address != 0
+            || first.offset != 0
+            || first.protection() != 5
+            || headers >= len
+            || self.entry >= len
+        {
+            return None;
+        }
+        Some((headers as usize..len as usize, down(self.entry) as usize))
+    }
+
     /// Populate a fresh mapping from the same bytes supplied to [Self::parse].
     pub fn load(&self, file: &[u8], vm: &mut Memory) -> Result<Loaded, &'static str> {
         #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]

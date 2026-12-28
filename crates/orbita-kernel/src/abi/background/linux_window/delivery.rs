@@ -65,6 +65,8 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
     } else {
         TelegramReader::new()
     };
+    #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+    let reader = if spare >= (101 << 20) { reader.align_primary() } else { reader };
     Ok(Source::Reading(Reading {
         medium, len, first: None, reader, parallel: false, posted: false,
         #[cfg(feature = "test-kit")]

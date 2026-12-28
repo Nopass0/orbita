@@ -586,6 +586,8 @@ impl Session {
             source
                 .icon(&fs)
                 .ok_or("invalid original Telegram icon")?;
+            #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+            let pinned = source.pinned_rx(&fs).is_some_and(desktop::pin_primary);
             log_line_fmt(format_args!(
                 "linux: verified profile=telegram files={} mount_ms={}",
                 fs.files.len(),
@@ -598,6 +600,11 @@ impl Session {
             } else {
                 Desktop::open(fs, &argv, true)?
             };
+            #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+            if pinned {
+                let bytes = desktop::seal_primary().ok_or("lost executable owner")?;
+                log_line_fmt(format_args!("linux: Telegram pinned RX bytes={bytes}"));
+            }
             // The profile is trusted. Keep the same closeable window while
             // the client creates its own Wayland surface.
             let mark = icon(NAME).ok_or("missing registered icon")?;

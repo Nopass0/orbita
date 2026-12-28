@@ -1,7 +1,9 @@
 //! A reader may lend workers copies of complete blocks after pinning the
 //! table. The growing volume stays private to the reader. A short lock
 //! protects the slots, never a device request, a block copy or a digest.
-use super::{BLOCK, BodyReads, SECTOR, Telegram, TelegramReader};
+use super::{BLOCK, BodyReads, Telegram, TelegramReader};
+#[cfg(test)]
+use super::SECTOR;
 use crate::profile::HEADER;
 use alloc::{
     sync::{Arc, Weak},
@@ -116,7 +118,7 @@ impl TelegramReader {
             || self.first == 0
             || self.stopped.is_some()
             || self.overlap.is_some()
-            || self.offset != self.first.next_multiple_of(SECTOR)
+            || self.offset != self.sector_end(self.first)
         {
             return None;
         }

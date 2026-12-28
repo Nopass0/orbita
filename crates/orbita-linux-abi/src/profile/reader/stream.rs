@@ -24,7 +24,7 @@ impl TelegramReader {
             || self.first == 0
             || self.stopped.is_some()
             || self.overlap.is_some()
-            || self.offset != self.first.next_multiple_of(SECTOR)
+            || self.offset != self.sector_end(self.first)
             || self.offset + blocks * BLOCK >= self.len
             || !prepare()
         {

@@ -182,6 +182,21 @@ fn stopped() -> Option<u64> {
     (owner != 0 && !RUNNING.load(Ordering::Relaxed) && owner == cpu::read_cr3()).then_some(owner)
 }
 
+/// Acquire verified storage only on the BSP between guest entries.
+#[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+pub(in crate::abi) fn pin_primary(image: orbita_linux_abi::profile::PinnedRx) -> bool {
+    smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+        && !FIXED.load(Ordering::Relaxed)
+        && stopped().is_some_and(|root| scheduler::pin_primary(root, image).is_some())
+}
+
+/// Finish the initial installation and return the mapped byte count.
+#[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+pub(in crate::abi) fn seal_primary() -> Option<u64> {
+    (smp_ap::apic_id() == BSP.load(Ordering::Acquire)).then_some(())?;
+    scheduler::seal_primary(stopped()?)
+}
+
 /// Only the BSP services sockets, between timer stops. Never let a user
 /// address, a stack borrow or a network callback cross the next entry.
 pub(in crate::abi) fn network<T>(

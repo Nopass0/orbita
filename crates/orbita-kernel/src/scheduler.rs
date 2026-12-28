@@ -205,6 +205,9 @@ pub(crate) fn park_desktop_slice() -> Option<user_timer::Registration> {
     user_timer::park()
 }
 
+#[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+pub(crate) use heap::{pin_primary, seal_primary};
+
 /// A guest stop writes the caller's register buffer without a COW fault.
 pub(crate) fn owns_context(root: u64) -> bool {
     !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|

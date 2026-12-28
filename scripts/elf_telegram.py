@@ -841,6 +841,22 @@ def private_totals(counts):
     return copies, promotes
 
 
+def pinned_code(log, mounted, first):
+    """A successful seal belongs between verification and mapping of this process."""
+    prefix = "linux: Telegram pinned RX "
+    if prefix not in log:
+        return None
+    rows = list(re.finditer("^" + prefix + r"bytes=([1-9]\d*)\r?$", log, re.M))
+    mapped = log.find("linux: Telegram mapped private root")
+    if (log.count(prefix) != 1 or len(rows) != 1
+            or not mounted < rows[0].start() < rows[0].end() < mapped < first):
+        raise ValueError("invalid pinned code record or order")
+    size = int(rows[0][1])
+    if size % (2 << 20) or size > profile_geometry()[0]:
+        raise ValueError("invalid pinned executable range")
+    return size
+
+
 def process_phases(log, mounted_ms, frame_ms):
     """Split guest times from session creation through the first real surface."""
     volume = list(re.finditer(
@@ -1217,6 +1233,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     if len(cpus) == 1:
         result["online_cpus"] = int(cpus[0])
     result["first_frame_ms"] = result.pop("elapsed_ms")
+    if (pinned := pinned_code(log, loaded.end(), when)) is not None:
+        result["pinned_rx_bytes"] = pinned
     if (phases := process_phases(log, result["mount_ms"], result["first_frame_ms"])) is not None:
         result["phases_ms"] = phases
     if (intervals := launch_intervals(log)) is not None:

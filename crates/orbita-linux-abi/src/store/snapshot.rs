@@ -27,6 +27,12 @@ impl Content {
         Self(Backing::Slice(volume, range))
     }
 
+    #[cfg(all(feature = "pinned-rx", feature = "desktop-profile"))]
+    pub(crate) fn belongs_to(&self, owner: &Arc<Vec<u8>>, member: Range<usize>) -> bool {
+        matches!(&self.0, Backing::Slice(volume, range)
+            if Arc::ptr_eq(volume, owner) && *range == member)
+    }
+
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         match &self.0 {

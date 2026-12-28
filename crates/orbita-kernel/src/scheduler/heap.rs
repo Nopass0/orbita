@@ -18,6 +18,8 @@ pub(crate) use script::ScriptSource;
 #[derive(Default)]
 pub(super) struct PrivateHeap {
     root: u64,
+    #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+    pinned: Option<pinned::Mapping>,
     pages: usize,
     sparse_frames: usize,
     script_quota: orbita_compat::native::ScriptQuota,
@@ -34,6 +36,11 @@ pub(super) struct PrivateHeap {
     lease: Option<fixed::Lease>,
     frames: Vec<u64>,
 }
+
+#[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+mod pinned;
+#[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+pub(crate) use pinned::{pin_primary, seal_primary};
 
 /// Install a private document's budget before publishing any of its pages.
 /// Only the kernel's resident-worker entry point can supply a quota.
@@ -360,6 +367,28 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     let plan = sparse::prepare_commit(&mut mem, root, at, len, access)?;
     let tables = plan.data_frame_start()?;
     let count = plan.frame_count();
+    #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+    if let Some(source) = &mut heap.pinned
+        && source.loading()
+    {
+        // While opening the image, require the original frame budget
+        // even for leaves that can now borrow the immutable allocation.
+        source.check_budget(count)?;
+        if source.admits(at, len, prot, bytes) {
+            let logical = heap.sparse_frames.checked_add(count)?;
+            if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
+                return None;
+            }
+            with_fresh_frames(tables, |fresh| {
+                heap.aliases.lock().commit_pinned_rx(plan, fresh, bytes.as_ptr() as u64)
+            })?;
+            source.mapped(len);
+            heap.sparse_frames = logical;
+            heap.root = root;
+            flush(root);
+            return Some(());
+        }
+    }
     if let Some(shared) = heap.shared().filter(|_| matches!(prot, 1 | 5)) {
         let leaves = shared.lookup(at, len, prot)?;
         // Borrowed leaves count against the logical limit. The only new
@@ -509,6 +538,23 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
         && (!matches!(req.a1, COMMIT | PROTECT | RELEASE) || shared.overlaps(addr, len))
     {
         return None;
+    }
+    #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+    if let Some(source) = &heap.pinned
+        && (sparse::BASE..sparse::END).contains(&addr)
+    {
+        // Normal immutable VMAs already detach before NONE or WRITE.
+        // Also cover executable-only protection, physical range copies
+        // and every alias that could grant the destination write access.
+        let from = match req.a1 {
+            PROTECT if !matches!(prot, 1 | 5) => Some(addr),
+            COPY_RANGE => Some(addr),
+            ALIAS => Some(orbita_abi::context::alias_source(prot)?.0),
+            _ => None,
+        };
+        if let Some(from) = from {
+            source.detach(&mut mem, &mut heap.aliases.lock(), root, from, len)?;
+        }
     }
     let access = if isolated { sparse::Protection::isolated(prot) } else { prot.into() };
     if req.a1 == ALIAS_FROM {
@@ -670,6 +716,10 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
         COMMIT => {
             let plan = sparse::prepare_commit(&mut mem, root, addr, len, access)?;
             let count = plan.frame_count();
+            #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+            if let Some(source) = heap.pinned.as_ref().filter(|p| p.loading()) {
+                source.check_budget(count)?;
+            }
             if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
                 return None;
             }

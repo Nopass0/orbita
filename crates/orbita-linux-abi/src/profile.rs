@@ -7,11 +7,16 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod pages;
 pub use pages::{TelegramDirectory, TelegramSectors};
+#[cfg(feature = "pinned-rx")]
+mod pinned;
+#[cfg(feature = "pinned-rx")]
+pub use pinned::PinnedRx;
 mod reader;
 mod verification;
 pub use reader::{ReadVerification, TelegramReader};
 pub use verification::Verification;
 
+const PRIMARY: usize = 75_679_744;
 const BLOCK: usize = 256 << 10;
 const HEADER: usize = 48;
 const LIMIT: usize = 384 << 20;
@@ -189,7 +194,7 @@ impl Telegram {
     /// The launcher's artwork is pinned independently of the executable.
     /// No metadata or other unverified payload bytes are decoded at boot.
     pub fn launcher_icon(&self) -> Option<&[u8]> {
-        Self::checked_icon(self.volume.get(self.first + 75_679_744..)?)
+        Self::checked_icon(self.volume.get(self.first + PRIMARY..)?)
     }
 
     fn checked_icon(exe: &[u8]) -> Option<&[u8]> {
@@ -209,7 +214,7 @@ impl Telegram {
         }
         // Offset inside the pinned concatenated tar filesystem. The
         // standalone release archive has a different file ordering.
-        let origin = self.volume.get(self.first + 75_679_744..)?;
+        let origin = self.volume.get(self.first + PRIMARY..)?;
         if exe.as_ptr() != origin.as_ptr() {
             return None;
         }
