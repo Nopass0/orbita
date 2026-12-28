@@ -16,6 +16,16 @@ use spin::{Mutex, Once};
 pub trait FileSource: Send + Sync {
     /// Read the complete version, propagating any error from the medium.
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError>;
+
+    /// Read a range of the same immutable version as [Self::load].
+    ///
+    /// Sources must opt in only when they can guarantee both the version
+    /// and its length without fetching the complete file. An unsupported
+    /// request must not fall back to an implicit full-file allocation.
+    /// The checked handle rejects short transfers. Discard `out` on error.
+    fn read_at(&self, _offset: usize, _out: &mut [u8]) -> Result<usize, FsError> {
+        Err(FsError::Unsupported)
+    }
 }
 
 /// Both a pinned source handle and the inode use this same length check
@@ -27,6 +37,23 @@ pub(super) struct CheckedSource {
 }
 
 impl FileSource for CheckedSource {
+    fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {
+        let end = offset.checked_add(out.len()).ok_or(FsError::Corrupted)?;
+        if end > self.size {
+            return Err(FsError::Corrupted);
+        }
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let pinned = self.cache.lock().upgrade();
+        if let Some(data) = pinned {
+            out.copy_from_slice(&data[offset..end]);
+        } else if self.source.read_at(offset, out)? != out.len() {
+            return Err(FsError::Corrupted);
+        }
+        Ok(out.len())
+    }
+
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
         if let Some(data) = self.cache.lock().upgrade() {
             return Ok(data);

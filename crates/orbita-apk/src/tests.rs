@@ -231,7 +231,7 @@ fn dispatch_budgets_leave_the_previous_activity_state_intact() {
 #[cfg(feature = "storage")]
 mod stored {
     use super::*;
-    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+    use orbita_fs::{BlockSize, FsCapabilities, FsError, MemoryVolume, VolumeId};
     fn volume() -> MemoryVolume {
         let block = BlockSize(4096);
         let mut volume = MemoryVolume::new(
@@ -271,6 +271,81 @@ mod stored {
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             Ok(Arc::new(self.bytes.to_vec()))
         }
+    }
+
+    #[test]
+    fn manifest_uses_checked_parts_and_requires_an_unaliased_local_file() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        struct Parts(AtomicUsize);
+        impl orbita_fs::FileSource for Parts {
+            fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+                panic!("manifest must not materialize a deferred file");
+            }
+            fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+                self.0.fetch_add(out.len(), Ordering::Relaxed);
+                out.copy_from_slice(&COUNTER[at..at + out.len()]);
+                Ok(out.len())
+            }
+        }
+        let mut fs = volume();
+        let path = "/home/user/Counter.apk";
+        let shared = Arc::new(Parts(AtomicUsize::new(0)));
+        fs.install_source(path, COUNTER.len(), shared.clone())
+            .unwrap();
+        fs.create_hard_link_path(path, "/home/user/Other.apk")
+            .unwrap();
+        assert_eq!(storage::manifest(&fs, path), Err(Error::Storage));
+        fs.remove_path("/home/user/Other.apk").unwrap();
+        fs.create_symlink_path("/home/user/Alias.apk", path)
+            .unwrap();
+        assert_eq!(
+            storage::manifest(&fs, "/home/user/Alias.apk"),
+            Err(Error::Storage)
+        );
+        assert_eq!(shared.0.load(Ordering::Relaxed), 0);
+        let revision = fs.revision();
+        let result = storage::manifest(&fs, path).unwrap();
+        assert_eq!(fs.revision(), revision);
+        assert!(shared.0.load(Ordering::Relaxed) < COUNTER.len());
+        assert_eq!(result.id, Info::inspect(COUNTER).unwrap().id);
+        assert!(result.preview_png.is_none());
+        assert_eq!(result.dex_files, 0);
+        assert!(result.diagnostics.is_empty());
+        fs.replace_file_path(path, COUNTER).unwrap();
+        assert_eq!(storage::manifest(&fs, path).unwrap(), result);
+    }
+
+    #[test]
+    fn cold_load_only_source_and_short_manifest_reads_fail_without_fallback() {
+        let mut fs = volume();
+        let source = DeferredApk::new(COUNTER);
+        let path = "/home/user/Counter.apk";
+        fs.install_source(path, COUNTER.len(), source.clone())
+            .unwrap();
+        assert_eq!(storage::manifest(&fs, path), Err(Error::Storage));
+        assert_eq!(source.reads(), 0);
+        assert_eq!(
+            Info::manifest_at(COUNTER.len(), |_, _| None),
+            Err(Error::Storage)
+        );
+        assert_eq!(
+            Info::manifest_at(COUNTER.len(), |_, _| Some(1)),
+            Err(Error::Storage)
+        );
+        assert_eq!(
+            Info::manifest_at(orbita_zip::MAX_INDEX + 1, |_, _| unreachable!()),
+            Err(Error::Limit)
+        );
+        // The separate inspection path still owns a full checked version.
+        let pin = storage::snapshot(&fs, path).unwrap();
+        assert_eq!(
+            storage::manifest(&fs, path).unwrap().id,
+            Info::inspect(&pin).unwrap().id
+        );
+        assert_eq!(source.reads(), 1);
+        drop(pin);
+        assert_eq!(storage::manifest(&fs, path), Err(Error::Storage));
+        assert_eq!(source.reads(), 1);
     }
 
     #[test]

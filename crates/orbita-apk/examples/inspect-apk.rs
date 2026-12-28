@@ -1,7 +1,11 @@
 //! Local static report of the manifest and limited header previews.
 //! No DEX program or shared library is loaded for execution.
 use orbita_apk::{Info, Package};
-use std::{fs::File, io::Read, path::PathBuf};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
+};
 
 fn show_signature(signature: orbita_apk::Signature) {
     match signature {
@@ -78,12 +82,37 @@ fn show_class(data: &[u8], owner: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Reads {
+    requests: usize,
+    transferred: usize,
+    largest: usize,
+}
+
+fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, Reads), String> {
+    let mut reads = Reads::default();
+    let info = Info::manifest_at(size, |at, out| {
+        let pos = file.seek(SeekFrom::Start(at as u64)).ok()?;
+        if pos != at as u64 {
+            return None;
+        }
+        file.read_exact(out).ok()?;
+        reads.requests += 1;
+        reads.transferred += out.len();
+        reads.largest = reads.largest.max(out.len());
+        Some(out.len())
+    })
+    .map_err(|e| e.describe(false))?;
+    Ok((info, reads))
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--manifest-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
+    let ranged = first == "--manifest-at";
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
@@ -93,7 +122,7 @@ fn main() -> Result<(), String> {
         None
     };
     let api = java || lifecycle || class.is_some() || first == "--android-api";
-    let path = PathBuf::from(if manifest || review || api || checksum {
+    let path = PathBuf::from(if manifest || ranged || review || api || checksum {
         args.next().ok_or(usage)?
     } else {
         first
@@ -119,6 +148,23 @@ fn main() -> Result<(), String> {
             "select a local APK of at most 64 MiB"
         }
         .into());
+    }
+    if ranged {
+        let mut file = file;
+        let size = stat.len() as usize;
+        let (info, reads) = ranged_manifest(&mut file, size)?;
+        let after = file.metadata().map_err(|e| e.to_string())?;
+        if after.len() != stat.len() || after.modified().ok() != stat.modified().ok() {
+            return Err("the source changed during reading".into());
+        }
+        println!("Source {path:?}");
+        println!("Manifest only. Code and signature unverified. No permissions granted.");
+        println!(
+            "Ranges {} · bytes read {} · largest transfer {}",
+            reads.requests, reads.transferred, reads.largest
+        );
+        show(info, size, false);
+        return Ok(());
     }
     let data = read_snapshot(file, stat.len() as usize)?;
     #[cfg(not(any(unix, windows)))]
@@ -205,15 +251,17 @@ fn main() -> Result<(), String> {
     } else {
         println!("Manifest and headers. Code and signature unverified. No permissions granted.");
     }
+    show(info, data.len(), !manifest);
+    Ok(())
+}
+
+fn show(info: Info, size: usize, headers: bool) {
     println!(
         "{} {} ({}) · {} bytes",
-        info.id,
-        info.version,
-        info.version_code,
-        data.len()
+        info.id, info.version, info.version_code, size
     );
     println!("minSdk {:?} targetSdk {:?}", info.min_sdk, info.target_sdk);
-    if !manifest {
+    if headers {
         println!("DEX {} · ABI {}", info.dex_files, info.abis.join(", "));
         println!(
             "Unverified label {:?} · Launcher PNG {} bytes",
@@ -240,12 +288,22 @@ fn main() -> Result<(), String> {
     for name in info.permissions {
         println!("Requested {name}");
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranged_report_matches_a_separate_manifest_read_and_fails_on_short_files() {
+        let bytes = include_bytes!("../tests/counter/Counter.apk");
+        let mut file = std::io::Cursor::new(bytes);
+        let (info, reads) = ranged_manifest(&mut file, bytes.len()).unwrap();
+        assert_eq!(info.id, Info::inspect(bytes).unwrap().id);
+        assert!(reads.transferred < bytes.len());
+        assert!(reads.largest <= 64 * 1024);
+        assert!(ranged_manifest(&mut file, bytes.len() + 1).is_err());
+    }
 
     #[test]
     fn snapshot_reserves_for_the_actual_length_and_rejects_short_or_growing_files() {

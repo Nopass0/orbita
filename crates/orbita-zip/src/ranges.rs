@@ -1,0 +1,150 @@
+//! Bounded, unauthenticated manifest reads. Borrowed ZIP parsers use the
+//! same directory walk with direct slices. A range source never becomes
+//! an Archive or exposes an installation or execution handle.
+use super::{
+    Bad, Directory, Entry, Error, INDEX_EXPANDED, MAX_INDEX, MAX_INDEX_ENTRIES, METADATA, Result,
+    long, short,
+};
+use alloc::{borrow::Cow, vec::Vec};
+
+const DIRECTORY_LIMIT: usize = 2 << 20;
+const TRANSFER: usize = 64 * 1024;
+
+// Every prefix read is restricted to the bytes before the directory.
+pub(super) trait Prefix {
+    fn read<'a>(&'a mut self, offset: usize, scratch: &'a mut [u8]) -> Result<&'a [u8]>;
+    fn member(&mut self, _name: &str, _offset: usize, _entry: &[u8]) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl Prefix for &[u8] {
+    #[inline]
+    fn read<'a>(&'a mut self, offset: usize, scratch: &'a mut [u8]) -> Result<&'a [u8]> {
+        self.get(offset..offset.checked_add(scratch.len()).ok_or(Bad)?)
+            .ok_or(Bad)
+    }
+}
+
+struct Member {
+    offset: usize,
+    packed: usize,
+    size: usize,
+    crc: u32,
+    deflated: bool,
+}
+
+struct Parts<F> {
+    end: usize,
+    reader: F,
+    manifest: Option<Member>,
+}
+
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Prefix for Parts<F> {
+    fn read<'a>(&'a mut self, offset: usize, scratch: &'a mut [u8]) -> Result<&'a [u8]> {
+        if offset
+            .checked_add(scratch.len())
+            .is_none_or(|n| n > self.end)
+        {
+            return Err(Bad);
+        }
+        let mut at = offset;
+        for chunk in scratch.chunks_mut(TRANSFER) {
+            if (self.reader)(at, chunk) != Some(chunk.len()) {
+                return Err(Bad);
+            }
+            at += chunk.len();
+        }
+        Ok(scratch)
+    }
+
+    fn member(&mut self, name: &str, offset: usize, entry: &[u8]) -> Result<()> {
+        if name == "AndroidManifest.xml" {
+            self.manifest = Some(Member {
+                offset,
+                packed: long(entry, 20)?,
+                size: long(entry, 24)?,
+                crc: long(entry, 16)? as u32,
+                deflated: short(entry, 10)? == 8,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Parts<F> {
+    fn bytes(&mut self, at: usize, len: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| Error::Limit)?;
+        out.resize(len, 0);
+        self.read(at, &mut out)?;
+        Ok(out)
+    }
+
+    fn locate(&mut self) -> Result<Directory> {
+        let mut fixed = [0; 22];
+        let last = self.end.checked_sub(fixed.len()).ok_or(Bad)?;
+        self.read(last, &mut fixed)?;
+        // Nearly all APKs have no ZIP comment. Avoid reading up to 64 KiB
+        // at the end of the file unless a longer search is necessary.
+        if fixed.starts_with(b"PK\x05\x06") && short(&fixed, 20)? == 0 {
+            return Directory::find(&fixed, self.end, MAX_INDEX_ENTRIES);
+        }
+        let start = last.saturating_sub(u16::MAX as usize);
+        let tail = self.bytes(start, self.end - start)?;
+        Directory::find(&tail, self.end, MAX_INDEX_ENTRIES)
+    }
+
+    fn manifest(mut self) -> Result<Option<Vec<u8>>> {
+        {
+            let dir = self.locate()?;
+            let len = dir.end - dir.central;
+            if len > DIRECTORY_LIMIT {
+                return Err(Error::Limit);
+            }
+            let data = self.bytes(dir.central, len)?;
+            self.end = dir.central;
+            dir.validate(&data, INDEX_EXPANDED, &mut self)?;
+        }
+        // Directory bytes and sorting workspace have been released.
+        let Some(m) = self.manifest.take() else {
+            return Ok(None);
+        };
+        if m.packed > METADATA + 4096 || m.size > METADATA {
+            return Err(Error::Limit);
+        }
+        let data = self.bytes(m.offset, m.packed)?;
+        let entry = Entry {
+            packed: &data,
+            size: m.size,
+            crc: m.crc,
+            deflated: m.deflated,
+        };
+        Ok(Some(match entry.checked_data(METADATA)? {
+            Cow::Borrowed(_) => data,
+            Cow::Owned(bytes) => bytes,
+        }))
+    }
+}
+
+/// Read only AndroidManifest.xml from a stable, untrusted file version.
+/// Every callback must fill the output and return its exact byte count.
+/// A failed or short read rejects the result. Individual transfers are
+/// at most 64 KiB, and central-directory storage is limited to 2 MiB.
+/// The size, count, declared output and metadata limits of [super::Index]
+/// still apply. The ZIP directory and manifest CRC are checked, not the
+/// publisher, other payloads or code. Never use this for authorization.
+pub fn android_manifest_at(
+    size: usize,
+    read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+) -> Result<Option<Vec<u8>>> {
+    if size > MAX_INDEX {
+        return Err(Error::Limit);
+    }
+    Parts {
+        end: size,
+        reader: read_at,
+        manifest: None,
+    }
+    .manifest()
+}

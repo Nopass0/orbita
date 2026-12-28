@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+mod ranges;
+pub use ranges::android_manifest_at;
 pub mod volume;
 #[cfg(any(test, feature = "write"))]
 mod writer;
@@ -18,6 +20,7 @@ pub const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 /// Larger on-disk archives may be indexed for metadata only.
 /// Index never exposes the general-purpose Archive extraction interface.
 pub const MAX_INDEX: usize = 64 * 1024 * 1024;
+const INDEX_EXPANDED: usize = 128 * 1024 * 1024;
 const MAX_EXPANDED: usize = 24 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2048;
 // Only Index can exceed the ordinary archive entry count. One fallible
@@ -134,7 +137,7 @@ impl<'a> Index<'a> {
     /// to Archive's extraction methods or raise the installation size limit.
     pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
         let (archive, layout) =
-            Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024, MAX_INDEX_ENTRIES)?;
+            Archive::checked(bytes, MAX_INDEX, INDEX_EXPANDED, MAX_INDEX_ENTRIES)?;
         Ok((Self { archive }, layout))
     }
 
@@ -218,6 +221,24 @@ impl<'a> Archive<'a> {
         if bytes.len() > file_limit {
             return Err(Error::Limit);
         }
+        let dir = Directory::find(bytes, bytes.len(), entry_limit)?;
+        let bytes_in_directory = bytes.get(dir.central..dir.end).ok_or(Bad)?;
+        let mut prefix = &bytes[..dir.central];
+        let (records, layout) = dir.validate(bytes_in_directory, total_limit, &mut prefix)?;
+        Ok((Self { bytes, records }, layout))
+    }
+}
+
+struct Directory {
+    central: usize,
+    end: usize,
+    count: usize,
+}
+
+impl Directory {
+    // The final fixed record and the complete comment are in `bytes`.
+    fn find(bytes: &[u8], size: usize, entry_limit: usize) -> Result<Self> {
+        let base = size.checked_sub(bytes.len()).ok_or(Bad)?;
         let last = bytes.len().checked_sub(22).ok_or(Bad)?;
         let end = (last.saturating_sub(65535)..=last)
             .rev()
@@ -227,8 +248,7 @@ impl<'a> Archive<'a> {
         if count > entry_limit {
             return Err(Error::Limit);
         }
-        let mut pos = long(bytes, end + 16)?;
-        let central = pos;
+        let central = long(bytes, end + 16)?;
         let directory_len = long(bytes, end + 12)?;
         // A valid central record needs 46 fixed bytes and a nonempty name.
         // Reject an impossible count before reserving the directory.
@@ -236,19 +256,39 @@ impl<'a> Archive<'a> {
             || directory_len < count * 47
             || short(bytes, end + 8)? != count
             || long(bytes, end + 4)? != 0
-            || pos.checked_add(directory_len) != Some(end)
+            || central.checked_add(directory_len) != Some(base + end)
         {
             return Err(Bad);
         }
-        let prefix = bytes.get(..central).ok_or(Bad)?;
+        Ok(Self {
+            central,
+            end: base + end,
+            count,
+        })
+    }
+
+    // Keep one ZIP validator for both a borrowed file and a seekable
+    // source. No payload may be returned until *all* records validate.
+    fn validate<'a>(
+        self,
+        bytes: &'a [u8],
+        total_limit: usize,
+        prefix: &mut impl ranges::Prefix,
+    ) -> Result<(Vec<Record<'a>>, Layout)> {
+        let Self {
+            central,
+            end,
+            count,
+        } = self;
+        let mut pos = 0;
         let mut records = Vec::new();
         records.try_reserve_exact(count).map_err(|_| Error::Limit)?;
         let mut records_end = 0;
         let mut ordered = true;
         let mut total = 0usize;
         for _ in 0..count {
-            let directory_at = pos;
-            let entry = bytes.get(pos..end).ok_or(Bad)?;
+            let directory_at = central + pos;
+            let entry = bytes.get(pos..).ok_or(Bad)?;
             if !entry.starts_with(b"PK\x01\x02") || short(entry, 34)? != 0 {
                 return Err(Bad);
             }
@@ -276,7 +316,8 @@ impl<'a> Archive<'a> {
             }
             pos += 46 + n + short(entry, 30)? + short(entry, 32)?;
             let origin = long(entry, 42)?;
-            let local = prefix.get(origin..).ok_or(Bad)?;
+            let mut header = [0; 30 + NAME_BYTES];
+            let local = prefix.read(origin, &mut header[..30 + n])?;
             if !local.starts_with(b"PK\x03\x04")
                 || short(local, 6)? != flags
                 || short(local, 8)? != method
@@ -285,36 +326,41 @@ impl<'a> Archive<'a> {
             {
                 return Err(Bad);
             }
-            let offset = 30 + n + short(local, 28)?;
-            let mut stop = offset.checked_add(compressed).ok_or(Bad)?;
-            local.get(offset..stop).ok_or(Bad)?;
+            let offset = origin.checked_add(30 + n + short(local, 28)?).ok_or(Bad)?;
+            let mut stop = offset
+                .checked_add(compressed)
+                .filter(|&v| v <= central)
+                .ok_or(Bad)?;
             if flags & 8 != 0 {
-                let signature = long(local, stop)? == 0x08074b50;
-                if signature {
-                    stop += 4;
-                }
-                if local.get(stop..stop + 12) != entry.get(16..28) {
-                    return Err(Bad);
-                }
-                stop += 12;
                 for i in [0, 4, 8] {
                     let v = long(local, 14 + i)?;
                     if v != 0 && v != long(entry, 16 + i)? {
                         return Err(Bad);
                     }
                 }
+                // A data descriptor has either 12 bytes or a four-byte
+                // signature followed by those same CRC and sizes.
+                let mut descriptor = [0; 16];
+                let len = (central - stop).min(descriptor.len());
+                let data = prefix.read(stop, &mut descriptor[..len])?;
+                let start = if long(data, 0)? == 0x08074b50 { 4 } else { 0 };
+                if data.get(start..start + 12) != entry.get(16..28) {
+                    return Err(Bad);
+                }
+                stop += start + 12;
             } else if local.get(14..26) != entry.get(16..28) {
                 return Err(Bad);
             }
+            prefix.member(name, offset, entry)?;
             ordered &= origin >= records_end;
-            records_end = origin + stop;
+            records_end = stop;
             records.push(Record {
                 name,
                 central: u32::try_from(directory_at).map_err(|_| Bad)?,
                 end: u32::try_from(records_end).map_err(|_| Bad)?,
             });
         }
-        if pos != end {
+        if pos != bytes.len() {
             return Err(Bad);
         }
         if !ordered {
@@ -324,7 +370,7 @@ impl<'a> Archive<'a> {
             records.sort_unstable_by_key(|r| r.end);
             records_end = 0;
             for record in &records {
-                if long(bytes, record.central as usize + 42)? < records_end {
+                if long(bytes, record.central as usize - central + 42)? < records_end {
                     return Err(Bad);
                 }
                 records_end = record.end as usize;
@@ -339,9 +385,11 @@ impl<'a> Archive<'a> {
             central,
             eocd: end,
         };
-        Ok((Self { bytes, records }, layout))
+        Ok((records, layout))
     }
+}
 
+impl<'a> Archive<'a> {
     /// Enumerate UTF-8 names with no implicit extraction or I/O.
     pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.records.iter().map(|record| record.name)
@@ -457,6 +505,7 @@ impl<'a> Entry<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod manifest_ranges;
     use super::*;
 
     #[test]

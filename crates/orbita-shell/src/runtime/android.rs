@@ -23,7 +23,7 @@ pub(super) fn command(
         },
         [verb, file, extra @ ..]
             if (verb == "inspect" && extra.len() <= 1)
-                || (verb == "install" && extra.is_empty()) =>
+                || (matches!(verb.as_str(), "install" | "manifest") && extra.is_empty()) =>
         {
             let path = resolve_path(env.cwd(), file);
             if !user_apk(&path) {
@@ -32,7 +32,9 @@ pub(super) fn command(
             if verb == "install" {
                 return ask(env, &[verb.clone(), path]);
             }
+            let manifest = verb == "manifest";
             let inspect = match extra.first() {
+                None if manifest => storage::manifest(fs, &path),
                 None => storage::inspect(fs, &path),
                 Some(tag) if orbita_apk::supported_language(tag) => {
                     storage::inspect_language(fs, &path, tag)
@@ -46,16 +48,26 @@ pub(super) fn command(
             };
             let (info, limited) = match inspect {
                 Ok(info) => (info, false),
-                Err(orbita_apk::Error::Limit) => match storage::metadata(fs, &path) {
+                Err(orbita_apk::Error::Limit) if !manifest => match storage::metadata(fs, &path) {
                     Ok((info, _)) => (info, true),
                     Err(e) => return CommandResult::err(e.describe(false), None),
                 },
+                Err(orbita_apk::Error::Storage) if manifest => {
+                    return CommandResult::err(
+                        "android: select a single local APK with readable file ranges",
+                        None,
+                    );
+                }
                 Err(e) => return CommandResult::err(e.describe(false), None),
             };
             let api = |v: Option<u32>| v.map_or_else(|| String::from("-"), |n| n.to_string());
             let mut lines = vec![
                 format!("{} {} (code {})", info.id, info.version, info.version_code),
-                format!("label {}", info.label),
+                if manifest {
+                    String::from("manifest only, resources skipped")
+                } else {
+                    format!("label {}", info.label)
+                },
                 format!("source {path}"),
                 format!(
                     "minSdk {} targetSdk {}",
@@ -63,7 +75,9 @@ pub(super) fn command(
                     api(info.target_sdk)
                 ),
                 format!("activity {}", info.launcher.as_deref().unwrap_or("-")),
-                format!(
+            ];
+            if !manifest {
+                lines.push(format!(
                     "dex {} native ABI {}",
                     info.dex_files,
                     if info.abis.is_empty() {
@@ -71,9 +85,11 @@ pub(super) fn command(
                     } else {
                         info.abis.join(", ")
                     }
-                ),
-                String::from("signature unverified, code unchecked, no permissions granted"),
-            ];
+                ));
+            }
+            lines.push(String::from(
+                "signature unverified, code unchecked, no permissions granted",
+            ));
             if let Some(alias) = info.launcher_alias.as_deref() {
                 lines.push(format!("launcher alias {alias}"));
             }
@@ -105,7 +121,7 @@ pub(super) fn command(
         }
         [verb, id] if matches!(verb.as_str(), "open" | "remove") && valid_id(id) => ask(env, args),
         _ => CommandResult::err(
-            "android [list|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
+            "android [list|manifest FILE.apk|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
             None,
         ),
     }
@@ -142,6 +158,12 @@ mod tests {
             (env.last_status(), out.text)
         }
         assert_eq!(run(&mut env, &mut fs, "apk list").0, 0);
+        let (s, text) = run(&mut env, &mut fs, "android manifest Counter.apk");
+        assert_eq!(s, 0);
+        assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
+        assert!(text.contains("manifest only") && text.contains("no permissions granted"));
+        assert!(!text.contains("native ABI") && !text.contains("classes.dex"));
+        assert!(env.take_ui_action().is_none());
         let (s, text) = run(&mut env, &mut fs, "android inspect Counter.apk");
         assert_eq!(s, 0);
         assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
@@ -189,6 +211,8 @@ mod tests {
         env.enable_account_controls();
         for line in [
             "android open ../bad",
+            "android manifest Words.apk en",
+            "android manifest /etc/file.apk",
             "android inspect Words.apk --bad",
             "android inspect Words.apk en de",
             "android install Words.apk en",

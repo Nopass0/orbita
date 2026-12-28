@@ -74,6 +74,26 @@ pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {
     Ok((Info::preview(&bytes)?, bytes.len()))
 }
 
+/// Read a local manifest without forcing a deferred file into memory.
+/// Requires a literal, unaliased regular file. Resident files already have
+/// a complete, immutable snapshot, so borrow their ZIP directory in place.
+/// A cold source without range support must use the ordinary inspect path.
+pub fn manifest(fs: &MemoryVolume, path: &str) -> Result<Info> {
+    let size = literal_size(fs, path, orbita_zip::MAX_INDEX)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    match fs.file_source(path) {
+        Ok(source) => Info::manifest_at(size as usize, |at, out| source.read_at(at, out).ok()),
+        Err(FsError::Unsupported) => {
+            let data = version(fs, path, size)?;
+            let raw = orbita_zip::Index::open(&data)?
+                .metadata("AndroidManifest.xml")?
+                .ok_or(Error::Manifest)?;
+            Info::manifest(&raw)
+        }
+        Err(_) => Err(Error::Storage),
+    }
+}
+
 /// Inspect a local manifest without copying the full file or executing DEX.
 pub fn inspect(fs: &MemoryVolume, path: &str) -> Result<Info> {
     Info::inspect(literal(fs, path, MAX_APK)?.as_slice())

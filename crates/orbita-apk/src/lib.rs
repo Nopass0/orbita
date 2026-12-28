@@ -337,6 +337,29 @@ impl Info {
         manifest::read(data).map(|(info, _)| info)
     }
 
+    /// Parse only the binary manifest of a stable APK version by range.
+    ///
+    /// The callback receives an absolute byte offset and a buffer of at
+    /// most 64 KiB. Return its exact byte count, or None on error. The
+    /// ZIP catalog and manifest CRC are checked. Resources, DEX, native
+    /// libraries and signatures are not examined. This grants no authority
+    /// to install a package or run its code.
+    pub fn manifest_at(
+        size: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<Self> {
+        let mut failed = false;
+        let raw = orbita_zip::android_manifest_at(size, |offset, out| {
+            let count = read(offset, out);
+            failed |= count != Some(out.len());
+            count
+        });
+        if failed {
+            return Err(Error::Storage);
+        }
+        Self::manifest(&raw?.ok_or(Error::Manifest)?)
+    }
+
     /// Inspect the local directory, AndroidManifest.xml and bounded headers.
     /// No package snapshot, signature trust or execution handle is produced.
     pub fn metadata(bytes: &[u8]) -> Result<Self> {
