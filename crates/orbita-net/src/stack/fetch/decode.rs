@@ -160,6 +160,40 @@ impl Decoder {
             .ok_or(error)
     }
 
+    fn append_body(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        let end = self.body_end(bytes.len())?;
+        if self.partial_length.is_some_and(|limit| end > limit) {
+            return Err(INVALID);
+        }
+        if self.counted.is_some() {
+            self.counted = Some(end);
+            return Ok(());
+        }
+        if end > BODY && self.body.len() <= BODY
+            && !self.body.iter().chain(bytes).take(4).copied().eq(*b"PK\x03\x04")
+        {
+            return Err(INVALID);
+        }
+        if self.body.capacity() < end {
+            // Grow from bytes actually received. Doubling a capacity seeded
+            // by an arbitrary packet length can overshoot even the body cap.
+            // Only a checked APK crossing 2 MiB may reserve its full length.
+            let target = if end > BODY {
+                self.total.unwrap_or_else(|| end.next_power_of_two())
+            } else {
+                let bound = self.total.or(self.partial_length).unwrap_or(BODY).min(BODY);
+                end.max(8).next_power_of_two().min(bound)
+            };
+            let extra = target.checked_sub(self.body.len()).ok_or(INVALID)?;
+            self.body.try_reserve_exact(extra).map_err(|_| {
+                if end > BODY { "Недостаточно памяти для APK" }
+                else { "Недостаточно памяти для ответа HTTP" }
+            })?;
+        }
+        self.body.extend_from_slice(bytes);
+        Ok(())
+    }
+
     fn headers(&mut self) -> Result<(), &'static str> {
         let text = core::str::from_utf8(&self.line[..self.line.len() - 4]).map_err(|_| INVALID)?;
         let mut lines = text.split("\r\n");
@@ -437,38 +471,7 @@ impl Decoder {
                         Framing::Chunk(remaining) => input.len().min(remaining),
                         _ => input.len(),
                     };
-                    let end = self.body_end(n)?;
-                    if self.partial_length.is_some_and(|limit| end > limit) {
-                        return Err(INVALID);
-                    }
-                    if self.counted.is_none() && self.apk == Apk::Framed && end > BODY {
-                        if self.body.len() <= BODY
-                            && !self
-                                .body
-                                .iter()
-                                .chain(&input[..n])
-                                .take(4)
-                                .copied()
-                                .eq(*b"PK\x03\x04")
-                        {
-                            return Err(INVALID);
-                        }
-                        // Once a real transfer crosses 2 MiB reserve the
-                        // known remaining length. For chunked bodies avoid
-                        // doubling an arbitrary receive buffer past 8 MiB.
-                        if self.body.capacity() < end {
-                            let target = self.total.unwrap_or_else(|| end.next_power_of_two());
-                            let extra = target.checked_sub(self.body.len()).ok_or(INVALID)?;
-                            self.body
-                                .try_reserve_exact(extra)
-                                .map_err(|_| "Недостаточно памяти для APK")?;
-                        }
-                    }
-                    if self.counted.is_some() {
-                        self.counted = Some(end);
-                    } else {
-                        self.body.extend_from_slice(&input[..n]);
-                    }
+                    self.append_body(&input[..n])?;
                     input = &input[n..];
                     match self.framing {
                         Framing::Fixed if self.total == Some(self.received()) => {
@@ -647,6 +650,52 @@ mod tests {
         assert!(!d.feed(&vec![0; APK_BODY - 4], false).unwrap());
         assert!(d.feed(b"\r\n0\r\n\r\n", true).unwrap());
         assert_eq!(d.body.len(), APK_BODY);
+    }
+
+    #[test]
+    fn fragmented_bodies_grow_with_payload_and_stay_within_their_bounds() {
+        use alloc::format;
+        let payload = vec![0x5a; BODY - 73];
+        for chunked in [false, true] {
+            let mut reader = Decoder::default();
+            let header = if chunked {
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", payload.len())
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", payload.len())
+            };
+            assert!(!reader.feed(header.as_bytes(), false).unwrap());
+            assert_eq!(reader.body.capacity(), 0);
+            let bound = if chunked { BODY } else { payload.len() };
+            for part in payload.chunks(1460) {
+                let done = reader.feed(part, false).unwrap();
+                assert_eq!(done, !chunked && reader.received() == payload.len());
+                assert!(reader.body.capacity() <= bound);
+                assert!(reader.body.capacity() <= reader.received().next_power_of_two());
+            }
+            if chunked {
+                assert!(reader.feed(b"\r\n0\r\n\r\n", true).unwrap());
+            }
+            assert_eq!(reader.body, payload);
+        }
+    }
+
+    #[test]
+    fn apk_reserves_the_checked_length_only_after_crossing_the_ordinary_budget() {
+        use alloc::format;
+        let size = BODY + 12345;
+        let header = format!("HTTP/1.1 200 OK\r\n{TYPE}\r\nContent-Length: {size}\r\n\r\n");
+        let mut reader = navigation("/a.apk");
+        assert!(!reader.feed(header.as_bytes(), false).unwrap());
+        assert_eq!(reader.body.capacity(), 0);
+        assert!(!reader.feed(b"PK\x03\x04", false).unwrap());
+        for part in vec![0; BODY - 4].chunks(1460) {
+            assert!(!reader.feed(part, false).unwrap());
+            assert!(reader.body.capacity() <= BODY);
+        }
+        assert!(!reader.feed(b"x", false).unwrap());
+        assert_eq!(reader.body.capacity(), size);
+        assert!(reader.feed(&vec![1; size - BODY - 1], true).unwrap());
+        assert_eq!(reader.body.len(), size);
     }
 
     #[test]

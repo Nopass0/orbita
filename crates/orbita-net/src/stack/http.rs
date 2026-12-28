@@ -256,7 +256,7 @@ impl NetworkStack {
                 _ => return true,
             }
             if let Phase::Reading { checked } = &mut c.phase {
-                let request = &self.tcp[c.id].rx;
+                let request = self.tcp[c.id].rx.make_contiguous();
                 let old = (*checked).min(request.len());
                 *checked = request.len();
                 if old != request.len()

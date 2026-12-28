@@ -8,7 +8,7 @@
 
 use crate::ipv4::Ipv4Address;
 use crate::tcp_state::TcpControlBlock;
-use alloc::vec::Vec;
+use alloc::collections::VecDeque;
 
 /// One TCP connection (or listening slot) owned by the stack.
 #[derive(Debug, Clone)]
@@ -23,8 +23,8 @@ pub struct TcpEndpoint {
     pub remote_port: u16,
     /// Connection state machine.
     pub cb: TcpControlBlock,
-    /// In-order bytes received from the peer (drained by the app).
-    pub rx: Vec<u8>,
+    /// In-order bytes received from the peer. The queue can wrap on a partial read.
+    pub rx: VecDeque<u8>,
     /// Local read shutdown discards subsequent payload while still ACKing it.
     pub read_shutdown: bool,
     pub(crate) urgent: Urgent,
@@ -99,13 +99,27 @@ impl TcpEndpoint {
         }
     }
 
-    pub(crate) fn normal(&self) -> &[u8] {
+    pub(crate) fn normal(&self) -> core::ops::Range<usize> {
         let start = self.urgent.skip().min(self.rx.len());
         let end = match self.urgent.mark {
             Some(pos) if pos > 0 => pos.min(self.rx.len()),
             _ => self.rx.len(),
         };
-        &self.rx[start..end]
+        start..end
+    }
+
+    /// Borrow the readable prefix in wire order, even when it crosses the
+    /// end of the ring. A single byte limit applies to both slices together.
+    pub(crate) fn normal_slices(&self, limit: usize) -> [&[u8]; 2] {
+        let range = self.normal();
+        let start = range.start;
+        let end = start + range.len().min(limit);
+        let (first, second) = self.rx.as_slices();
+        let split = first.len();
+        [
+            &first[start.min(split)..end.min(split)],
+            &second[start.saturating_sub(split)..end.saturating_sub(split)],
+        ]
     }
 
     pub(crate) fn at_boundary(&self) -> bool {
@@ -141,7 +155,7 @@ impl TcpEndpoint {
             remote_ip: Ipv4Address::new([0, 0, 0, 0]),
             remote_port: 0,
             cb: TcpControlBlock::listen(),
-            rx: Vec::new(),
+            rx: VecDeque::new(),
             read_shutdown: false,
             urgent: Urgent::default(),
             flow: Default::default(),

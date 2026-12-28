@@ -527,10 +527,7 @@ impl NetworkStack {
             // Still at most one bounded receive and one send per visit.
             let mut step = tls.advance(&job.request, &mut job.decoder)?;
             if matches!(step, secure::Step::Receive) {
-                let mut result = Ok(());
-                let n = self.consume_tcp(id, 18 * 1024, |bytes| result = tls.receive(bytes));
-                if n > 0 {
-                    result?;
+                if self.feed_tcp(id, 18 * 1024, |bytes| tls.receive(bytes))?.is_some() {
                     job.expires = self.tcp_now.saturating_add(IDLE_MS);
                     step = tls.advance(&job.request, &mut job.decoder)?;
                 } else if self.tcp_eof(id) == Some(true) {
@@ -562,15 +559,15 @@ impl NetworkStack {
                 return Ok(false);
             }
         }
-        let mut result = Ok(false);
-        let n = self.consume_tcp(id, 16 * 1024, |bytes| result = job.decoder.feed(bytes, false));
-        if n > 0 {
+        let result = self.feed_tcp(id, 16 * 1024, |bytes| job.decoder.feed(bytes, false))?;
+        if result.is_some() {
             job.expires = self.tcp_now.saturating_add(IDLE_MS);
         }
-        if !result? && self.tcp_eof(id) == Some(true) {
+        let complete = result.unwrap_or(false);
+        if !complete && self.tcp_eof(id) == Some(true) {
             return job.decoder.feed(&[], true);
         }
-        result
+        Ok(complete)
     }
 
     /// Perform at most one step for a desktop transfer outside the frame
@@ -1081,6 +1078,52 @@ mod tests {
         );
         assert!(wire.contains("\r\nAccept-Encoding: gzip, deflate, br\r\n"));
         server
+    }
+
+    #[test]
+    fn wrapped_http_reads_keep_one_budget_and_check_both_sides_of_the_ring() {
+        const WINDOW: usize = 24 * 1024;
+        const POLL: usize = 16 * 1024;
+        const TAIL: usize = 12 * 1024;
+        let header_len = b"HTTP/1.1 200 OK\r\nContent-Length: 00000\r\n\r\n".len();
+        for trailing in [false, true] {
+            let mut net = NetworkStack::new();
+            let listener = net.tcp_listen(8080);
+            let ticket = net.fetch_start("http://localhost:8080/file", None).unwrap();
+            let peer = request(&mut net, listener, ticket, "/file");
+            let Endpoint::Tcp(client) = net.fetch.jobs[0].endpoint else { panic!() };
+            assert!(net.tcp_receive_limit(client, WINDOW as u16));
+            net.tcp_pump();
+            let size = WINDOW - header_len + if trailing { 0 } else { TAIL };
+            let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+            assert_eq!(wire.len(), header_len);
+            wire.extend((header_len..WINDOW + TAIL).map(|pos| (pos % 251) as u8));
+            let send = |net: &mut NetworkStack, data: &[u8]| {
+                for part in data.chunks(512) {
+                    assert!(net.tcp_send(peer, part));
+                    net.tcp_pump();
+                }
+            };
+            send(&mut net, &wire[..WINDOW]);
+            let unread = core::ptr::from_ref(&net.tcp[client].rx[POLL]);
+            assert!(matches!(net.fetch_poll(ticket),
+                Ok(FetchProgress::Receiving { received, .. }) if received == POLL - header_len));
+            // Reading a prefix must not move any of the unread suffix.
+            assert_eq!(core::ptr::from_ref(&net.tcp[client].rx[0]), unread);
+            net.tcp_pump();
+            send(&mut net, &wire[WINDOW..]);
+            let (first, second) = net.tcp[client].rx.as_slices();
+            assert_eq!((first.len(), second.len()), (WINDOW - POLL, TAIL));
+            if trailing {
+                // Content-Length ends exactly at the end of the first slice.
+                assert!(net.fetch_poll(ticket).is_err());
+                continue;
+            }
+            assert!(matches!(net.fetch_poll(ticket),
+                Ok(FetchProgress::Receiving { received, .. }) if received == 2 * POLL - header_len));
+            let FetchProgress::Complete { body, .. } = net.fetch_poll(ticket).unwrap() else { panic!() };
+            assert_eq!(body, wire[header_len..]);
+        }
     }
 
     #[test]

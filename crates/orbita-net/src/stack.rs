@@ -796,7 +796,7 @@ impl NetworkStack {
                 remote_ip: remote,
                 remote_port: segment.source_port,
                 cb: crate::tcp_state::TcpControlBlock::listen(),
-                rx: Vec::new(),
+                rx: VecDeque::new(),
                 read_shutdown: false,
                 urgent: Default::default(),
                 flow: self.tcp[index].flow.clone(),
@@ -879,7 +879,7 @@ impl NetworkStack {
             endpoint.urgent.announce(endpoint.rx.len() + usize::from(segment.urgent_pointer) - 1);
         }
         if delivers_data {
-            endpoint.rx.extend_from_slice(segment.payload);
+            endpoint.rx.extend(segment.payload);
         }
         if opened {
             if let Some(parent) = endpoint.parent {
@@ -1401,7 +1401,7 @@ impl NetworkStack {
             remote_ip: remote,
             remote_port,
             cb,
-            rx: Vec::new(),
+            rx: VecDeque::new(),
             read_shutdown: false,
             urgent: Default::default(),
             flow: Default::default(),
@@ -1526,7 +1526,7 @@ impl NetworkStack {
             } else {
                 let urgent = endpoint.urgent.pending(endpoint.rx.len());
                 endpoint.urgent.consume(endpoint.rx.len());
-                core::mem::swap(&mut out, &mut endpoint.rx);
+                out = core::mem::take(&mut endpoint.rx).into();
                 if !out.is_empty() { self.update_receive_window(id, urgent); }
             }
         }
@@ -1539,16 +1539,23 @@ impl NetworkStack {
     /// returns zero without changing any receive queue. The unread suffix
     /// stays queued for the next call; unused output bytes stay unchanged.
     pub fn tcp_read(&mut self, id: usize, buf: &mut [u8]) -> usize {
-        self.consume_tcp(id, buf.len(), |bytes| buf[..bytes.len()].copy_from_slice(bytes))
+        self.consume_tcp(id, buf.len(), |parts| Self::copy_tcp(parts, buf))
     }
 
-    /// Consume one bounded view of the receive queue. The callback cannot
-    /// retain the slice or re-enter the stack while the buffer is borrowed.
-    fn consume_tcp(&mut self, id: usize, limit: usize, receive: impl FnOnce(&[u8])) -> usize {
+    fn copy_tcp([first, second]: [&[u8]; 2], buf: &mut [u8]) {
+        let (head, tail) = buf.split_at_mut(first.len());
+        head.copy_from_slice(first);
+        tail[..second.len()].copy_from_slice(second);
+    }
+
+    /// Consume both slices as one bounded read. The callback cannot retain
+    /// them or re-enter the stack. Drop the prefix and update the window once.
+    fn consume_tcp(&mut self, id: usize, limit: usize, receive: impl FnOnce([&[u8]; 2])) -> usize {
         let Some(endpoint) = self.tcp.get_mut(id) else { return 0 };
-        let n = endpoint.normal().len().min(limit);
+        let parts = endpoint.normal_slices(limit);
+        let n = parts[0].len() + parts[1].len();
         if n != 0 {
-            receive(&endpoint.normal()[..n]);
+            receive(parts);
             let consumed = n + endpoint.urgent.skip();
             let urgent = consumed != n || endpoint.urgent.pending(endpoint.rx.len());
             endpoint.urgent.consume(consumed);
@@ -1556,6 +1563,27 @@ impl NetworkStack {
             self.update_receive_window(id, urgent);
         }
         n
+    }
+
+    /// Deliver both parts of one read to an incremental decoder. Stop on
+    /// the first error. Even a complete HTTP message must check any trailing
+    /// bytes in the second part before its connection can be reused.
+    fn feed_tcp<T>(
+        &mut self,
+        id: usize,
+        limit: usize,
+        mut feed: impl FnMut(&[u8]) -> Result<T, &'static str>,
+    ) -> Result<Option<T>, &'static str> {
+        let mut result = Ok(None);
+        self.consume_tcp(id, limit, |parts| {
+            for part in parts {
+                if !part.is_empty() {
+                    result = feed(part).map(Some);
+                    if result.is_err() { break; }
+                }
+            }
+        });
+        result
     }
 
     fn update_receive_window(&mut self, id: usize, urgent: bool) {
@@ -1578,9 +1606,9 @@ impl NetworkStack {
     /// Copies at most `buf.len()` queued bytes without consuming them.
     pub fn tcp_peek(&self, id: usize, buf: &mut [u8]) -> usize {
         let Some(endpoint) = self.tcp.get(id) else { return 0 };
-        let count = endpoint.normal().len().min(buf.len());
-        buf[..count].copy_from_slice(&endpoint.normal()[..count]);
-        count
+        let parts = endpoint.normal_slices(buf.len());
+        Self::copy_tcp(parts, buf);
+        parts[0].len() + parts[1].len()
     }
 
     /// A single snapshot for MSG_PEEK | MSG_WAITALL, including short EOF.
@@ -1614,7 +1642,7 @@ impl NetworkStack {
         }
         let ep = &mut self.tcp[id];
         ep.cb.state = TcpState::Closed;
-        ep.rx = Vec::new();
+        ep.rx = VecDeque::new();
         ep.flow.pending = Vec::new();
         ep.timers = Default::default();
         self.network_changed = true;
@@ -1774,7 +1802,7 @@ impl NetworkStack {
         }
         if read {
             self.tcp[id].read_shutdown = true;
-            self.tcp[id].rx = Vec::new();
+            self.tcp[id].rx = VecDeque::new();
             self.tcp[id].urgent = Default::default();
         }
         true
@@ -1785,7 +1813,7 @@ impl NetworkStack {
     pub fn tcp_release(&mut self, id: usize) -> bool {
         let Some(ep) = self.tcp.get_mut(id) else { return false };
         ep.read_shutdown = true;
-        ep.rx = Vec::new();
+        ep.rx = VecDeque::new();
         match ep.cb.state {
             TcpState::SynSent | TcpState::SynReceived => {
                 ep.cb.state = TcpState::Closed;
@@ -1811,7 +1839,7 @@ impl NetworkStack {
             for child in &mut self.tcp {
                 if child.parent == Some(id) {
                     child.cb.state = TcpState::Closed;
-                    child.rx = Vec::new();
+                    child.rx = VecDeque::new();
                     child.timers = Default::default();
                 }
             }
@@ -2618,7 +2646,7 @@ mod tests {
             assert_eq!(prefix, content[..prefix.len()]);
             stack.tcp_pump();
             assert_eq!(stack.tcp[client].flow.peer_window as usize, prefix.len());
-            assert_eq!(stack.tcp[peer].rx, content[prefix.len()..]);
+            assert_eq!(stack.tcp[peer].rx, &content[prefix.len()..]);
             if limit == 8192 {
                 assert!(stack.tcp_abort(peer));
             } else {
@@ -3035,6 +3063,66 @@ mod tests {
         assert_eq!(&buf, b"fde");
         assert_eq!(stack.tcp_read(server, &mut buf), 0);
         assert_eq!(&buf, b"fde");
+    }
+
+    #[test]
+    fn short_reads_leave_each_unread_suffix_in_place_across_a_full_window() {
+        let size = usize::from(u16::MAX);
+        let wire: Vec<_> = (0..size).map(|pos| (pos % 251) as u8).collect();
+        for block in [512, 16 * 1024, 18 * 1024] {
+            let mut net = NetworkStack::new();
+            let listener = net.tcp_listen(8091);
+            let client = net.tcp_connect(Ipv4Address::LOCALHOST, 8091).unwrap();
+            net.tcp_pump();
+            let peer = net.tcp_accept(listener).unwrap();
+            for part in wire.chunks(512) {
+                assert!(net.tcp_send(client, part));
+                net.tcp_pump();
+            }
+            assert_eq!(net.tcp_send_space(client), 0);
+            let mut buf = alloc::vec![0; block];
+            for part in wire.chunks(block) {
+                let next = net.tcp[peer].rx.get(part.len()).map(core::ptr::from_ref);
+                let read = net.tcp_read(peer, &mut buf);
+                assert_eq!(&buf[..read], part);
+                assert_eq!(net.tcp[peer].rx.front().map(core::ptr::from_ref), next);
+                assert_eq!(net.tcp[peer].rx.capacity(), size);
+                net.tcp_pump();
+            }
+            assert!(net.tcp[peer].rx.is_empty());
+        }
+    }
+
+    #[test]
+    fn wrapped_reads_preserve_peek_urgent_marks_and_window_updates() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(8091);
+        assert!(stack.tcp_receive_limit(listener, 8));
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 8091).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_send(client, b"abcdefgh"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_read(server, &mut [0; 5]), 5);
+        stack.tcp_pump();
+        assert!(stack.tcp_send_flags(client, b"ij!", true));
+        stack.tcp_pump();
+        assert!(stack.tcp_send(client, b"kl"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp[server].rx.as_slices(), (&b"fgh"[..], &b"ij!kl"[..]));
+        assert_eq!(stack.tcp_send_space(client), 0);
+        let mut out = [0xff; 8];
+        assert_eq!(stack.tcp_peek(server, &mut out), 5);
+        assert_eq!(&out, b"fghij\xff\xff\xff");
+        assert_eq!(stack.tcp_urgent(server, true), Some(b'!'));
+        assert_eq!(stack.tcp_read(server, &mut out[..4]), 4);
+        assert_eq!(&out[..4], b"fghi");
+        assert_eq!(stack.loopback_rx.len(), 1);
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_send_space(client), 4);
+        assert_eq!(stack.tcp_take_rx(server), b"j");
+        assert_eq!(stack.tcp_urgent(server, false), Some(b'!'));
+        assert_eq!(stack.tcp_take_rx(server), b"kl");
     }
 
     #[test]

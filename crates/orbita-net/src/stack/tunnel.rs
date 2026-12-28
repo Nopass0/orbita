@@ -232,7 +232,7 @@ impl NetworkStack {
                 )
             {
                 ep.cb.state = TcpState::Closed;
-                ep.rx = Vec::new();
+                ep.rx = Default::default();
                 ep.flow.pending = Vec::new();
                 ep.timers = Default::default();
             }

@@ -254,10 +254,7 @@ impl TlsStream {
         let mut step = self.advance()?;
         let mut progress = self.available() != 0;
         if matches!(step, Step::Receive) && !progress {
-            let mut receive = Ok(());
-            let bytes = net.consume_tcp(id, FLIGHT, |batch| receive = self.client.receive(batch));
-            receive?;
-            if bytes > 0 {
+            if net.feed_tcp(id, FLIGHT, |batch| self.client.receive(batch))?.is_some() {
                 progress = true;
                 step = self.advance()?;
             } else if net.tcp_eof(id) == Some(true) {
