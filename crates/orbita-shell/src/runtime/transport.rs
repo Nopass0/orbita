@@ -8,7 +8,7 @@ use orbita_abi::image::command;
 use orbita_compat::native::image;
 
 mod window;
-pub use window::{WindowRead, WindowSource};
+pub use window::{WindowRead, WindowSource, WindowTurn};
 
 pub(super) fn profile(name: &str) -> bool {
     name == "telegram"

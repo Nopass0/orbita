@@ -4,7 +4,7 @@ pub use vpn::VpnCommand;
 mod android;
 mod compat;
 mod transport;
-pub use transport::{WindowRead, WindowSource};
+pub use transport::{WindowRead, WindowSource, WindowTurn};
 mod javascript;
 pub use compat::{interactive_compat, interactive_compat_job};
 mod extensions;

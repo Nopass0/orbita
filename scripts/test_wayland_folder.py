@@ -25,6 +25,25 @@ REVOKED = HEADER + 2 * UPDATE + EXIT.format(125)
 
 
 class FolderChecks(unittest.TestCase):
+    def test_adaptive_read_requires_complete_steps_and_correct_slow_turn_count(self):
+        transfer = "packages: read on demand bytes=2381984 cluster=3\r\n"
+        result = ("linux: Wayland file bytes=2381984 max_bytes=2097152 slices=5 read_us=36000 "
+                  "max_us=17000 full_bytes=1966080 last_limit=524288 over_16ms=1\r\n")
+        valid = CLOSED.replace("linux: Wayland mapped", transfer + result + "linux: Wayland mapped")
+        row = check(valid, "close", 2, require_stepped=True)
+        self.assertEqual(row["file_read"]["over_16ms"], 1)
+        for old, new in [("1966080", "1966081"), ("1966080", "0"), ("1966080", "2424832"),
+                         ("last_limit=524288", "last_limit=262144"),
+                         ("last_limit=524288", "last_limit=524289"), ("2097152", "2097153"),
+                         ("slices=5", "slices=1"), ("slices=5", "slices=62"),
+                         ("max_us=17000", "max_us=16000"), ("read_us=36000", "read_us=82000"),
+                         ("over_16ms=1", "over_16ms=0"), ("over_16ms=1", "over_16ms=3"),
+                         ("over_16ms=1", ""), ("full_bytes=1966080", "")]:
+            with self.assertRaises(ValueError, msg=(old, new)):
+                check(valid.replace(old, new), "close", 2)
+        self.assertEqual(check(valid.replace("over_16ms=1", "over_16ms=2"),
+                               "close", 2)["file_read"]["over_16ms"], 2)
+
     def test_completed_read_is_owned_by_the_mapped_job(self):
         read = ("packages: read on demand bytes=2381984 cluster=3\r\n"
                 "linux: Wayland file bytes=2381984 max_bytes=524288 slices=5 read_us=123 max_us=40\r\n")

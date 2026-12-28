@@ -3,10 +3,6 @@
 use super::WindowProgram;
 use orbita_shell::{WindowRead, WindowSource};
 
-// Large enough for multiple requests per turn and small enough to regain
-// control regularly even on slower devices. A turn has no wall-time bound.
-const STEP: usize = 512 * 1024;
-
 pub(super) enum Window {
     Loading {
         read: WindowRead,
@@ -22,6 +18,8 @@ pub(super) struct Cost {
     slices: u64,
     total_us: u64,
     max_us: u64,
+    full_bytes: usize,
+    over_16ms: u64,
 }
 
 impl Window {
@@ -51,17 +49,22 @@ impl Window {
         } = self else {
             return Ok(true);
         };
-        #[cfg(feature = "test-kit")]
-        let began = super::desktop::now_us();
-        let version = read.step(STEP)?;
+        let turn = read.turn(|| (crate::gui::now_s() * 1_000_000.) as u64)?;
         #[cfg(feature = "test-kit")]
         {
-            let elapsed = super::desktop::now_us().saturating_sub(began);
+            let elapsed = turn.elapsed_us;
             cost.slices += 1;
-            cost.total_us += elapsed;
+            cost.total_us = cost.total_us.saturating_add(elapsed);
+            cost.over_16ms += u64::from(elapsed > 16_000);
             cost.max_us = cost.max_us.max(elapsed);
         }
-        let Some(version) = version else {
+        let Some(version) = turn.complete else {
+            #[cfg(feature = "test-kit")]
+            {
+                // The FAT reader fills the entire aligned budget on every
+                // incomplete step, including across fragmented clusters.
+                cost.full_bytes += turn.budget;
+            }
             return Ok(false);
         };
         #[cfg(feature = "test-kit")]
@@ -69,8 +72,9 @@ impl Window {
         let program = WindowProgram::new(version)?;
         #[cfg(feature = "test-kit")]
         orbita_platform::log_line_fmt(format_args!(
-            "linux: Wayland file bytes={size} max_bytes={STEP} slices={} read_us={} max_us={}",
-            cost.slices, cost.total_us, cost.max_us,
+            "linux: Wayland file bytes={size} max_bytes={} slices={} read_us={} max_us={} full_bytes={} last_limit={} over_16ms={}",
+            WindowRead::MAX_TURN_BYTES, cost.slices, cost.total_us, cost.max_us,
+            cost.full_bytes, turn.budget, cost.over_16ms,
         ));
         *self = Self::Checked(program);
         Ok(true)

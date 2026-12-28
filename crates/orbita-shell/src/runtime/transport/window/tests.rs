@@ -96,3 +96,42 @@ fn failed_medium_and_symlinks_never_fall_back_to_another_source() {
     let file = WindowSource::select(&fs, "/work/image", None).unwrap();
     assert_eq!(file.begin().unwrap().unwrap().step(512), Err(READ));
 }
+
+#[test]
+fn transfer_budget_reacts_to_cost_and_remains_sector_aligned() {
+    let mut bytes = INITIAL;
+    for t in [0, 2500, 4300, 6000] {
+        assert_eq!(adjust(bytes, t), INITIAL);
+    }
+    for _ in 0..12 {
+        bytes = adjust(bytes, 2499);
+        assert!(bytes.is_power_of_two() && bytes <= WindowRead::MAX_TURN_BYTES);
+    }
+    assert_eq!(bytes, 2 * 1024 * 1024);
+    assert_eq!(adjust(bytes, 6001), bytes / 2);
+    assert_eq!(adjust(bytes, 12000), bytes / 2);
+    assert_eq!(adjust(bytes, 12001), bytes / 4);
+    for _ in 0..12 {
+        bytes = adjust(bytes, u64::MAX);
+        assert!(bytes.is_power_of_two() && bytes >= MIN);
+    }
+    assert_eq!(bytes, 32 * 1024);
+    assert_eq!(adjust(bytes, 1), 2 * MIN);
+}
+
+#[test]
+fn clock_regression_does_not_speed_up_a_turn_or_cross_file_identity() {
+    let mut fs = volume();
+    let file = File::install(&mut fs, sample_directory(), false);
+    let selected = WindowSource::select(&fs, "/work/image", Some("sample")).unwrap();
+    let mut read = selected.begin().unwrap().unwrap();
+    let mut clock = [100, 99].into_iter();
+    let turn = read.turn(|| clock.next().unwrap()).unwrap();
+    assert_eq!((turn.budget, turn.elapsed_us, read.budget), (INITIAL, 0, INITIAL));
+    assert!(Arc::ptr_eq(&turn.complete.unwrap(), &file.data));
+    let mut next = selected.begin().unwrap().unwrap();
+    let mut clock = [0, 24_000].into_iter();
+    let turn = next.turn(|| clock.next().unwrap()).unwrap();
+    assert_eq!((turn.budget, turn.elapsed_us, next.budget), (INITIAL, 24_000, MIN));
+    assert_eq!(read.budget, INITIAL);
+}

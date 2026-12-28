@@ -26,6 +26,32 @@ pub struct WindowSource<'a> {
 pub struct WindowRead {
     inner: Box<dyn FileRead>,
     expected: Option<String>,
+    budget: usize,
+}
+
+/// An observed read of one window package. No partial bytes are exposed.
+pub struct WindowTurn {
+    /// The checked version, available exclusively on the last turn.
+    pub complete: Option<Arc<Vec<u8>>>,
+    /// Upper bound passed to the device's file reader on this turn.
+    pub budget: usize,
+    /// Time spent reading and checking, without the intervening UI work.
+    pub elapsed_us: u64,
+}
+
+const INITIAL: usize = 128 * 1024;
+const MIN: usize = 32 * 1024;
+
+// Use a conservative first read even on a previously fast medium. The
+// 2.5–6 ms dead band avoids alternating transfer sizes at steady throughput.
+// A slow or interrupted transfer can shrink fourfold. Growth is gradual.
+fn adjust(bytes: usize, elapsed_us: u64) -> usize {
+    match elapsed_us {
+        0 | 2500..=6000 => bytes,
+        1..=2499 => (bytes * 2).min(WindowRead::MAX_TURN_BYTES),
+        6001..=12000 => (bytes / 2).max(MIN),
+        _ => (bytes / 4).max(MIN),
+    }
 }
 
 fn check(data: Arc<Vec<u8>>, expected: Option<&str>) -> Result<Arc<Vec<u8>>, &'static str> {
@@ -71,13 +97,27 @@ impl<'a> WindowSource<'a> {
         match &self.body {
             Body::Pinned(_) => Ok(None),
             Body::Disk(source) => Ok(source.clone().begin().map_err(|_| READ)?.map(|inner| {
-                WindowRead { inner, expected: self.expected.map(String::from) }
+                WindowRead { inner, expected: self.expected.map(String::from), budget: INITIAL }
             })),
         }
     }
 }
 
 impl WindowRead {
+    /// Maximum payload per desktop turn, independent of the clock.
+    pub const MAX_TURN_BYTES: usize = 2 * 1024 * 1024;
+
+    /// Read once and choose the next sector-aligned budget using this
+    /// transfer's cost. A missing or regressing clock cannot raise it.
+    pub fn turn(&mut self, mut now_us: impl FnMut() -> u64) -> Result<WindowTurn, &'static str> {
+        let budget = self.budget;
+        let start = now_us();
+        let complete = self.step(budget)?;
+        let elapsed_us = now_us().saturating_sub(start);
+        self.budget = adjust(budget, elapsed_us);
+        Ok(WindowTurn { complete, budget, elapsed_us })
+    }
+
     /// Read the next portion. Recheck the name and directory before
     /// exposing the result, with the same rules as [WindowSource::load].
     pub fn step(&mut self, max_bytes: usize) -> Result<Option<Arc<Vec<u8>>>, &'static str> {
