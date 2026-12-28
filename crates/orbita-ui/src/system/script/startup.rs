@@ -1,7 +1,7 @@
 //! Recognize a split browser startup without retaining any source or DOM.
 //! The SDK client shares OBV1, but its byte 9 selects web/strict mode and
 //! its DONE contains a string. Only the browser installs an empty mode 3.
-use super::super::{V8_EXCEPTION_KINDS, V8_REFERENCE_GLOBALS, V8_STARTUP_TIMING};
+use super::super::{V8_API_CLUES, V8_EXCEPTION_KINDS, V8_REFERENCE_GLOBALS, V8_STARTUP_TIMING};
 
 const BATCH: u8 = 1;
 const DONE: u8 = 0;
@@ -39,7 +39,8 @@ impl Fragment {
         let last = flags & 1 != 0;
         let inspected = flags & 0x80 != 0;
         let count = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
-        if flags & !(0x81 | V8_EXCEPTION_KINDS | V8_STARTUP_TIMING | V8_REFERENCE_GLOBALS) != 0
+        if flags & !(0x81 | V8_EXCEPTION_KINDS | V8_STARTUP_TIMING | V8_REFERENCE_GLOBALS | V8_API_CLUES) != 0
+            || (flags & V8_API_CLUES != 0 && flags & V8_REFERENCE_GLOBALS == 0)
             || (flags & V8_REFERENCE_GLOBALS != 0 && flags & V8_EXCEPTION_KINDS == 0)
             || count > 1024 || (count == 0 && !last)
         {

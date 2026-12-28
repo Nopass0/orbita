@@ -36,7 +36,8 @@ def key(header):
     h.update(header)
     temporal = SOURCES / "v8-temporal"
     files = [Path(__file__).resolve(), SCRIPTS / "v8_static.py", SOURCES / "v8-worker.cc",
-             *SOURCES.glob("v8-*.h"), temporal / "Cargo.toml", temporal / "Cargo.lock",
+             *SOURCES.glob("v8-*.h"), *SOURCES.glob("v8-*.inc"),
+             temporal / "Cargo.toml", temporal / "Cargo.lock",
              *(temporal / "src").rglob("*.rs")]
     for item in sorted(files):
         h.update(item.relative_to(ROOT).as_posix().encode() + b"\0")

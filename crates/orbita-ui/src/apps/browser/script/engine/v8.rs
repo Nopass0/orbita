@@ -293,6 +293,9 @@ impl Remote {
                 data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
                 if self.port.reference_globals() {
                     data[HEADER] |= crate::system::V8_REFERENCE_GLOBALS;
+                    if self.port.api_clues() {
+                        data[HEADER] |= crate::system::V8_API_CLUES;
+                    }
                 }
             }
             if self.timing.is_some() {
@@ -364,6 +367,12 @@ impl Remote {
                 }
                 let body = &data[4..];
                 #[cfg(feature = "web-timing")]
+                let (body, clues) = if self.exception_kinds && self.port.reference_globals() && self.port.api_clues() {
+                    kinds::clues(body)?
+                } else {
+                    (body, None)
+                };
+                #[cfg(feature = "web-timing")]
                 let (body, globals) = if self.exception_kinds && self.port.reference_globals() {
                     kinds::globals(body, self.timing.is_some())?
                 } else {
@@ -384,6 +393,10 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 if let Some(mask) = globals {
                     kinds::save_globals(batch, mask)?;
+                }
+                #[cfg(feature = "web-timing")]
+                if let Some(codes) = clues {
+                    kinds::save_clues(batch, codes)?;
                 }
                 #[cfg(feature = "web-timing")]
                 let began = batch.cost.begin();

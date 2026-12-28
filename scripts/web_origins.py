@@ -72,6 +72,9 @@ ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
                 "mime", "encoding", "integrity", "policy", "transport", "http",
                 "total_limit", "images", "other", "js_bytes", "css_bytes", "asset_bytes")
 ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
+MEDIA_FIELDS = ("video_elements", "selected_sources", "blob_sources", "mse_opens", "mse_appends",
+                "mse_rejections", "mse_quota_errors", "mse_decode_errors", "mse_attached", "mse_indexed")
+MEDIA = re.compile(r"web-online: media ([0-9]{1,20})((?: [0-9]{1,10}){10})")
 V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01])")
 V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
@@ -79,6 +82,7 @@ JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6}
 JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
 JS_KINDS = re.compile(r"web-online: js-kinds ([0-9]{1,20})((?: [0-9]{1,10}){7})")
 JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){7})")
+JS_API = re.compile(r"web-online: js-api ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){2})")
 JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
 MISSING_FIELDS = ("request_limit", "policy", "integrity", "transport", "http", "body", "other")
 KIND_FIELDS = ("compile", "module", "reference", "type", "range", "syntax", "other")
@@ -140,6 +144,40 @@ def exception_kinds(log, document, total):
     return histogram(log, document, total, "kinds", JS_KINDS, KIND_FIELDS)
 
 
+def api_clues(log, document, kinds, submitted):
+    """Report ordinals and a closed Web vocabulary. Never use a page-provided name."""
+    clues = initial_record(log, document, "api", JS_API, after=JS_GLOBALS)
+    if clues is None:
+        return None
+    table = Path(__file__).parent / "fixtures" / "elf" / "v8-api-names.inc"
+    try:
+        names = re.findall(r'"([A-Za-z][A-Za-z0-9]{0,63})"', table.read_text(encoding="ascii"))
+    except (OSError, UnicodeError):
+        return None
+    if len(names) != 683 or names != sorted(set(names)):
+        return None
+    actions = ("unknown", "undefined", "uninitialized", "read_undefined", "read_null",
+               "write_undefined", "write_null", "call", "construct", "extends",
+               "illegal_invocation", "convert")
+    result = {}
+    seen = set()
+    for kind, word in zip(("reference", "type"), clues, strict=True):
+        if not kinds[kind]:
+            if word:
+                return None
+            continue
+        ordinal, op, name = word >> 16, (word >> 12) & 15, word & 4095
+        if not (1 <= ordinal <= min(submitted, 65535)) or ordinal in seen:
+            return None
+        if op and ((op <= 2) != (kind == "reference") or op >= len(actions)):
+            return None
+        if name > len(names) or (name and op not in range(1, 9)):
+            return None
+        seen.add(ordinal)
+        result[kind] = dict(script=ordinal, operation=actions[op], api=names[name - 1] if name else None)
+    return result
+
+
 def reference_globals(log, document, references):
     """Only local, versioned Web API names may be copied into a report."""
     values = initial_record(log, document, "globals", JS_GLOBALS, after=JS_KINDS)
@@ -185,6 +223,21 @@ def worker_sample(log):
     return result
 
 
+def media_state(log, document):
+    """Only numeric browser state for this document. Frame submissions are separate."""
+    for line in reversed(log.splitlines()):
+        if not line.startswith(f"web-online: media {document} "):
+            continue
+        if not (match := MEDIA.fullmatch(line)):
+            return None
+        counts = [int(value) for value in match[2].split()]
+        if (max(counts) <= 0xffff_ffff and counts[2] <= counts[1] <= counts[0]
+                and counts[9] <= counts[8] <= 1):
+            return dict(zip(MEDIA_FIELDS, counts, strict=True))
+        return None
+    return None
+
+
 def diagnostics(log, navigation=None):
     """Report only aggregate counters and numeric states from this navigation."""
     calls = timings(log)
@@ -219,6 +272,9 @@ def diagnostics(log, navigation=None):
                 names = reference_globals(log, document, kinds["reference"])
                 if names is not None:
                     result["v8_reference_globals"] = names
+                    clues = api_clues(log, document, kinds, counts["submitted"])
+                    if clues is not None:
+                        result["v8_api_clues"] = clues
     if groups := response_counts(calls):
         result["responses"] = groups
     # Only instrumented engines provide phase clocks. An empty profile
@@ -235,6 +291,8 @@ def diagnostics(log, navigation=None):
                 result["document_sample"] = row
                 break
         result["page_sample"] = rows[-1]
+        if media := media_state(log, rows[-1]["document"]):
+            result["media"] = media
         for doc, data in reversed(ASSETS.findall(log)):
             if int(doc) == rows[-1]["document"]:
                 result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
@@ -266,14 +324,19 @@ def settlement(report, sample):
     return "published"
 
 
+def guest_log(serial):
+    whole = serial.read_text(errors="replace")
+    if "PANIC:" in whole or "Exception Type" in whole or whole.count("UEFI entry reached") != 1:
+        raise RuntimeError("guest stopped during document observation")
+    return whole
+
+
 def wait_for_sample(serial, offset, report, seconds):
     # The previous navigation's JS may have still been active during address
     # entry. Only use rows logged after this top-level HTML response.
     started = time.monotonic()
     while True:
-        whole = serial.read_text(errors="replace")
-        if "PANIC:" in whole or "Exception Type" in whole or whole.count("UEFI entry reached") != 1:
-            raise RuntimeError("guest stopped during document observation")
+        whole = guest_log(serial)
         sample = diagnostics(whole[offset:], report.get("ticket"))
         status = settlement(report, sample)
         elapsed = time.monotonic() - started
@@ -288,6 +351,31 @@ def wait_for_sample(serial, offset, report, seconds):
             }
             return
         time.sleep(min(.12, seconds - elapsed))
+
+
+def observe_after_publication(serial, offset, report, seconds):
+    """Keep initial JS verdicts immutable. Re-sample cumulative counters without input."""
+    if not seconds or report["settle"]["status"] not in ("published", "published_with_errors"):
+        return
+    document = report["sample"]["script_sample"]["document"]
+    started = time.monotonic()
+    time.sleep(seconds)
+    log = guest_log(serial)[offset:]
+    elapsed = time.monotonic() - started
+    latest = diagnostics(log, report["ticket"])
+    after = dict(document=document, window_s=seconds, observed_ms=round(elapsed * 1000, 2))
+    report["after_publication"] = after
+    page = latest.get("page_sample")
+    script = latest.get("script_sample")
+    if not page or not script:
+        after["status"] = "missing"
+    elif page["document"] != document or script["document"] != document:
+        after["status"] = "document_changed"
+    else:
+        after["status"] = "observed"
+        after["sample"] = {key: latest[key] for key in (
+            "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
+            "media", "videos") if key in latest}
 
 
 def scripts_published(report):
@@ -380,6 +468,9 @@ def probe(qmp, out, root, verifier, args, open_browser):
         if args.settle_seconds:
             wait_for_sample(serial, len(before), report, args.settle_seconds)
             (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
+            if args.observe_after:
+                observe_after_publication(serial, len(before), report, args.observe_after)
+                (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
         name = host.split(".")[1]
         if handset:
             handset.settle(2)

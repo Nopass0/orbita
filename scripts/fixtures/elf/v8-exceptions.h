@@ -2,6 +2,7 @@
 // messages, source locations or identifiers are sent to the host.
 #pragma once
 #include "v8-values.h"
+#include "v8-api-clues.h"
 
 namespace orbita {
 __attribute__((used,retain,aligned(16)))
@@ -18,18 +19,25 @@ class ExceptionKinds {
     v8::Global<v8::Value> prototypes[Other - Reference];
     const bool globals;
     U32 mask[2]{};
+    const bool clues;
+    ApiClues api;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
-    // Only compare an own data string inside V8. Never copy, convert, retain
-    // or export the value, nor follow a property on an inherited prototype.
-    void observe(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error) {
+    // Inspect only an inert own data string. Never call toString, follow
+    // an inherited property, or export the value outside this process.
+    void observe(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error, bool reference) {
         v8::HandleScope local(vm);
         const auto key = v8::String::NewFromUtf8Literal(vm, "message");
         Value value;
         if (!error->HasRealNamedProperty(ctx, key).FromMaybe(false)
             || error->HasRealNamedCallbackProperty(ctx, key).FromMaybe(true)
             || !error->TryGetWithNoSideEffects(ctx, key).ToLocal(&value)
-            || !value->IsString()) return;
+            || !value->IsString()) {
+            if (clues) api.observe(vm, reference, {});
+            return;
+        }
+        if (clues) api.observe(vm, reference, value.As<v8::String>());
+        if (!reference) return;
         static constexpr const char *signatures[] = {
 #define WEB_API(name) #name " is not defined",
 #include "v8-globals.h"
@@ -61,14 +69,17 @@ class ExceptionKinds {
         if (!proto.IsEmpty()) {
             for (unsigned i = Reference; i < Other; ++i) {
                 if (!proto->StrictEquals(prototypes[i - Reference].Get(vm))) continue;
-                if (globals && i == Reference) observe(vm, ctx, exception.As<v8::Object>());
+                if ((globals && i == Reference) || (clues && i == Type))
+                    observe(vm, ctx, exception.As<v8::Object>(), i == Reference);
                 return i;
             }
         }
         return Other;
     }
 public:
-    explicit ExceptionKinds(bool globals) : globals(globals) {}
+    ExceptionKinds(bool globals, bool clues) : globals(globals), clues(clues) {}
+    bool clues_enabled() const { return clues; }
+    void script() { if (clues) api.script(); }
     bool globals_enabled() const { return globals; }
 
     // This is called only on sequence one, before the bootstrap or any JS.
@@ -104,6 +115,7 @@ public:
         if (!globals || response.size() + sizeof(mask) + 1 > kBody) return;
         for (auto word : mask) append(response, word);
         response.push_back(0xfe);
+        if (clues) api.finish(response);
     }
 };
 } // namespace orbita

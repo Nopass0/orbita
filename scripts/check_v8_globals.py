@@ -11,6 +11,7 @@ from check_v8_inspector import require
 from check_v8_timing import (BOOT, DOM, FLUSH, INSPECTOR, KINDS, LOOKUP, REPLY,
                              REPORT, TIMING, done, request, run)
 
+CLUES = 0x08
 GLOBALS = 0x10
 FLAGS = GLOBALS | KINDS
 LIST = Path(__file__).resolve().parent / "fixtures/elf/v8-globals.h"
@@ -50,6 +51,40 @@ def check_order(worker):
         require(output == LOOKUP + done(1, len(steps), data), "incorrect Web API bit mapping")
 
 
+def clues(reference=0, type_error=0):
+    return struct.pack("<IIB", reference, type_error, 0xfd)
+
+
+def check_clues(worker):
+    vocab = LIST.with_name("v8-api-names.inc").read_text("ascii")
+    names = re.findall(r'"([a-zA-Z_$][a-zA-Z0-9_$]*)"', vocab)
+    digest = hashlib.sha256(" ".join(names).encode("ascii")).hexdigest()
+    require(len(names) == len(set(names)) == 683
+            and digest == "2bf57fd543bd4668c26432f1c00a7b30825dd4df8e2050092a34d974077039a8",
+            "APICLUES001 changed wire order")
+    flags = FLAGS | CLUES
+    first = request(1, flags, BOOT + [(0, "1"), (0, "throw new ReferenceError('Document is not defined')")])
+    second = request(2, flags | FLUSH, [(0, "void (void 0).appendChild"),
+                                        (0, "void __unlistedOfflineFixture"), (0, "null.other")])
+    data = DOM + kinds(2, 2) + mask(0) + clues(2 << 16 | 1 << 12 | 62, 3 << 16 | 3 << 12 | 332)
+    output = run(worker, first + REPLY + second)
+    require(output == LOOKUP + done(1, 1) + done(2, 3, data), "wrong first error or author step")
+    trap = """let touched = false;
+        throw Object.defineProperty(new TypeError(), 'message', {
+            get() { touched = true; return 'Illegal invocation'; }
+        });"""
+    attempts = [
+        (trap, "throw new ReferenceError('x'.repeat(500000))", 0, 0),
+        ("null.privateName", "void __unlistedOfflineFixture", 4, 1),
+        ("throw new TypeError('Illegal invocation')", "throw new ReferenceError('unknown')", 10, 0),
+    ]
+    for a, b, op_t, op_r in attempts:
+        steps = [(0, a), (0, b), (0, "if (globalThis.touched || (typeof touched !== 'undefined' && touched)) throw 1")]
+        output = run(worker, request(1, flags | FLUSH, BOOT + steps) + REPLY)
+        data = DOM + kinds(1, 1) + mask(0) + clues(2 << 16 | op_r << 12, 1 << 16 | op_t << 12)
+        require(output == LOOKUP + done(1, 2, data), "callback or disclosure of unlisted data")
+
+
 def check_fragments(worker):
     flags = FLAGS | INSPECTOR | TIMING
     # Force ordinary V8 lookup failures even after these globals are implemented.
@@ -66,9 +101,10 @@ def check_fragments(worker):
     for flags, data in ((0, DOM), (KINDS, DOM + kinds(1))):
         output = run(worker, request(1, flags | FLUSH, BOOT + [a]) + REPLY)
         require(output == LOOKUP + done(1, 1, data), "unsolicited Web API mask")
-    for flags in (GLOBALS, GLOBALS | TIMING, FLAGS | 2, FLAGS | 4, FLAGS | 8):
+    for flags in (GLOBALS, GLOBALS | TIMING, FLAGS | 2, FLAGS | 4, KINDS | 8, 8):
         require(not run(worker, request(1, flags | FLUSH, BOOT)), "invalid flags accepted")
-    for initial, final in ((KINDS, FLAGS), (FLAGS, KINDS), (0, FLAGS), (FLAGS, 0)):
+    for initial, final in ((KINDS, FLAGS), (FLAGS, KINDS), (0, FLAGS), (FLAGS, 0),
+                           (FLAGS | CLUES, FLAGS), (FLAGS, FLAGS | CLUES)):
         stream = request(1, initial, BOOT) + REPLY + request(2, final | FLUSH)
         require(run(worker, stream) == LOOKUP + done(1), "changed flags accepted")
 
@@ -113,13 +149,15 @@ def check_untrusted(worker):
 def check_capacity(worker):
     flat = (b'[[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],'
             b'[4,3,"#text",[],"!"]],[],[],null,false,null,null,0]')
-    for timing, boundaries in ((0, (0, 9, 28, 29, 37, 38)), (TIMING, (38, 85, 86, 94, 95))):
+    for timing, boundaries in ((0, (0, 9, 28, 29, 37, 38, 46, 47)), (TIMING, (38, 85, 86, 94, 95, 103, 104))):
         for free in boundaries:
             size = (512 << 10) - 13 - len(flat) + 1 - free
             steps = BOOT + [(0, f'document.body.textContent="x".repeat({size})')]
-            output = run(worker, request(1, FLAGS | timing | FLUSH, steps) + REPLY)
+            output = run(worker, request(1, FLAGS | CLUES | timing | FLUSH, steps) + REPLY)
             data = flat.replace(b"!", b"x" * size) + (kinds() if free >= 29 else b"")
             trailer = mask(0) if free >= (95 if timing else 38) else b""
+            if free >= (104 if timing else 47):
+                trailer += clues()
             if timing and free >= 86:
                 expect_timed(output, LOOKUP, (1, 1, 2, 1, 0, 0, 1), data=data, trailer=trailer)
             else:
@@ -129,11 +167,13 @@ def check_capacity(worker):
 def check(worker):
     with Path(worker).open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(b"OBV1:REFGLOBALS1") % 16 == 0, "missing aligned Web API capability")
+        require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
     check_order(worker)
+    check_clues(worker)
     check_fragments(worker)
     check_untrusted(worker)
     check_capacity(worker)
-    print("V8_GLOBALS_PASS  64 fixed Web APIs, inert errors, opt-in and trailer priority")
+    print("V8_GLOBALS_PASS  64 globals, 683 API names, inert errors, opt-in and trailer priority")
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ jobs:
               fi
               accel=$(bash scripts/qemu-ci-cpu.sh "$accel")
               echo "Checking $mode/$site with native V8, accelerator=$accel"
-              timeout 355s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 75 \
+              timeout 355s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 75 --observe-after 6 \
                 --cpu-accelerator "$accel" --scripts --origin-site "$site" --out "target/public/$mode-$site" || failed=1
             done
           done

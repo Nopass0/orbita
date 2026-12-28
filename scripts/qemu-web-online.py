@@ -434,6 +434,8 @@ def main():
     p.add_argument("--seconds", type=int, default=90)
     p.add_argument("--settle-seconds", type=int, default=0,
                    help="additional host seconds to observe an origin's initial JS result (0-150)")
+    p.add_argument("--observe-after", type=int, default=0,
+                   help="observe an origin for this many host seconds after JS publication (0-150)")
     p.add_argument("--context", action="store_true",
                    help="open and dismiss the PyPI link menu with a right click or a phone hold")
     p.add_argument("--actions", action="store_true",
@@ -463,6 +465,10 @@ def main():
         p.error("--settle-seconds must be between 0 and 150")
     if args.settle_seconds and not (args.origins or args.watch_pages):
         p.error("--settle-seconds requires --origins or --watch-pages")
+    if not 0 <= args.observe_after <= 150:
+        p.error("--observe-after must be between 0 and 150")
+    if args.observe_after and not args.settle_seconds:
+        p.error("--observe-after requires a positive --settle-seconds")
     if args.origin_site != "both" and not (args.origins or args.watch_pages):
         p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:

@@ -42,6 +42,10 @@ impl V8Port for Port {
     fn reference_globals(&self) -> bool {
         self.local
     }
+    #[cfg(feature = "web-timing")]
+    fn api_clues(&self) -> bool {
+        self.local
+    }
     fn request_limit(&self) -> usize {
         if self.local {
             V8_REQUEST_LIMIT

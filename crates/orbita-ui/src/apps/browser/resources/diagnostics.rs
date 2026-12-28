@@ -2,7 +2,7 @@
 //! Values are fixed counters. Never retain URLs, snippets, headers or exception text.
 #[cfg(test)]
 use super::SCRIPT_BYTES;
-use super::{Request, Resources, Role, STYLES};
+use super::{Request, Resources, Role, STYLES, SystemPort};
 use alloc::collections::BTreeMap;
 
 // Order on the js-missing trace. One reason per missing initial script,
@@ -29,7 +29,21 @@ impl MissingScripts {
 }
 
 #[derive(Default)]
+pub(super) struct Media {
+    // Current DOM state and cumulative native command counts are separate.
+    pub(super) elements: [u32; 3],
+    pub(super) opens: u32,
+    pub(super) appends: u32,
+    pub(super) rejected: u32,
+    pub(super) quota: u32,
+    pub(super) decode: u32,
+    last: Option<[u32; 10]>,
+    sent: u8,
+}
+
+#[derive(Default)]
 pub(super) struct Assets {
+    pub(super) media: Media,
     pub(super) loaded: u32,
     large: u32,
     scripts: u32,
@@ -60,6 +74,39 @@ impl Assets {
 }
 
 impl Resources {
+    // Count only a verified native movie as indexed. A blob attribute,
+    // attachment or partial append on its own does not indicate playback.
+    fn media_counts(&self) -> [u32; 10] {
+        let m = &self.diagnostics.media;
+        let [videos, selected, blobs] = m.elements;
+        let bound = self.source.is_some();
+        [
+            videos,
+            selected,
+            blobs,
+            m.opens,
+            m.appends,
+            m.rejected,
+            m.quota,
+            m.decode,
+            u32::from(bound),
+            u32::from(bound && self.loaded_movie().is_some()),
+        ]
+    }
+
+    pub(in crate::apps::browser) fn trace_media(&mut self, sys: &dyn SystemPort, document: u64) {
+        if self.diagnostics.media.sent >= 48 {
+            return;
+        }
+        let counts = self.media_counts();
+        let m = &mut self.diagnostics.media;
+        if m.last != Some(counts) {
+            m.sent += 1;
+            m.last = Some(counts);
+            sys.web_media(document, counts);
+        }
+    }
+
     // Drop the keys after planning the batch. Later scripts cannot allocate
     // entries or change the causes reported for the original document.
     pub(in crate::apps::browser) fn take_missing_scripts(&mut self) -> MissingScripts {
@@ -117,6 +164,53 @@ impl Resources {
             self.used as u32,
         ]
     }
+}
+
+#[test]
+fn media_tracks_dom_attachment_and_the_first_index_independently() {
+    use super::{
+        Document, Preferences,
+        source::{Action, Command, Tracks},
+    };
+    use crate::system::NullSystem;
+    let page = "https://example.test/";
+    let mut doc = Document::html(
+        r#"<video src="blob:https://example.test/12345678123456781234567812345678"></video>
+           <video></video><video><source src="/other.mp4"></video><audio src="/sound.wav"></audio>"#,
+        true,
+    )
+    .unwrap();
+    let key = doc.tree.nodes.iter().find(|n| n.tag == "video").unwrap().key;
+    let prefs = Preferences::default();
+    let mut r = Resources::default();
+    let cmd = |sequence, tracks, action| Command {
+        generation: 1,
+        key,
+        sequence,
+        tracks,
+        duration: None,
+        action,
+    };
+    r.scan_with_source(&mut doc, page, prefs, Some(key));
+    assert_eq!(r.media_counts(), [3, 2, 1, 0, 0, 0, 0, 0, 0, 0]);
+    r.trace_media(&NullSystem, 2);
+    r.trace_media(&NullSystem, 2);
+    assert_eq!(r.diagnostics.media.sent, 1);
+    for _ in 0..2 {
+        r.source_command(cmd(1, Tracks::Mp4, Action::Open), &doc, page, prefs);
+    }
+    assert_eq!(r.media_counts(), [3, 2, 1, 1, 0, 1, 0, 0, 1, 0]);
+    let bytes = include_bytes!("../../video/fixtures/chart-vp9.webm");
+    for (sequence, data) in [(2, &bytes[..598]), (3, &bytes[598..])] {
+        let append = cmd(sequence, Tracks::Webm, Action::Append(0, data.to_vec()));
+        r.source_command(append, &doc, page, prefs);
+        r.poll_source(&mut NullSystem, &mut doc);
+        assert_eq!(r.media_counts()[9], u32::from(sequence == 3));
+    }
+    assert_eq!(r.media_counts(), [3, 2, 1, 1, 2, 1, 0, 0, 1, 1]);
+    r.drop_source(false);
+    r.scan(&mut doc, page, Preferences { images: false, ..prefs });
+    assert_eq!(r.media_counts(), [3, 0, 0, 1, 2, 1, 0, 0, 0, 0]);
 }
 
 #[test]

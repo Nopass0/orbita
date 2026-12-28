@@ -87,6 +87,10 @@ impl V8Port for Browser {
     fn reference_globals(&self) -> bool {
         self.2.globals
     }
+    #[cfg(feature = "web-online-trace")]
+    fn api_clues(&self) -> bool {
+        self.2.clues
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

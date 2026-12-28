@@ -58,6 +58,7 @@ struct ScriptErrors {
     v8_exceptions: u32,
     exception_kinds: Option<[u32; 7]>,
     reference_globals: Option<u64>,
+    api_clues: Option<[u32; 2]>,
 }
 
 // Resources accounts for received bodies. Execution also needs to account
@@ -432,6 +433,12 @@ impl Session {
     pub(super) fn initial_exception_kinds(&self) -> Option<[u32; 7]> {
         self.initial_v8_errors()?;
         self.initial_cost.errors.exception_kinds
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_api_clues(&self) -> Option<[u32; 2]> {
+        self.initial_reference_globals()?;
+        self.initial_cost.errors.api_clues
     }
 
     #[cfg(feature = "web-timing")]

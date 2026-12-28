@@ -17,6 +17,8 @@ pub struct ScriptProtocols {
     pub timing: bool,
     /// A fixed, public Web API bitset on the diagnostic exception channel.
     pub globals: bool,
+    /// A bounded script ordinal and standard API classification of each first failure.
+    pub clues: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -41,8 +43,8 @@ impl ScriptProtocols {
     // A new protocol must be considered here even if it is not mandatory
     // for boot. Link order may move its marker well past the baseline.
     fn found_all(self) -> bool {
-        let Self { modules, inspector, stepping, exception_kinds, timing, globals, console, client } = self;
-        modules && inspector && stepping && exception_kinds && timing && globals && console && client
+        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, console, client } = self;
+        modules && inspector && stepping && exception_kinds && timing && globals && clues && console && client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -59,6 +61,7 @@ impl ScriptProtocols {
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
                     b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
+                    b"OBV1:APICLUES001" => protocols.clues = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -70,6 +73,7 @@ impl ScriptProtocols {
         }
         protocols.stepping &= protocols.inspector;
         protocols.globals &= protocols.exception_kinds;
+        protocols.clues &= protocols.globals;
         protocols
     }
 }
@@ -161,7 +165,11 @@ mod tests {
         let globals = b"OBV1:REFGLOBALS1";
         assert!(!scan(&[segment(globals, 1)]).globals);
         assert!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
-                       segment(globals, 1)]).found_all());
+                       segment(globals, 1), segment(b"OBV1:APICLUES001", 1)]).found_all());
+        let clues = b"OBV1:APICLUES001";
+        assert!(!scan(&[segment(clues, 1), segment(marker, 1)]).clues);
+        assert!(!scan(&[segment(clues, 1), segment(globals, 1)]).clues);
+        assert!(!scan(&[segment(clues, 3), segment(marker, 1), segment(globals, 1)]).clues);
         for flags in [0, 3, 5, 7] {
             assert_eq!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
                               segment(globals, flags)]), all);

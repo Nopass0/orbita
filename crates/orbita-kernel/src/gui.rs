@@ -780,6 +780,10 @@ impl SystemPort for KernelPort {
     fn web_reference_globals(&self, document: u64, mask: u64) {
         orbita_std::println!("web-online: js-globals {} {}", document, mask);
     }
+    #[cfg(feature = "web-online-trace")]
+    fn web_api_clues(&self, document: u64, codes: [u32; 2]) {
+        orbita_std::println!("web-online: js-api {} {} {}", document, codes[0], codes[1]);
+    }
 
     #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {
@@ -804,6 +808,15 @@ impl SystemPort for KernelPort {
         orbita_std::println!(
             "web-online: page {} {} {} {} {} {} {} {} {} {} {}",
             us, document, state, nodes, boxes, sheets, requests, reserved, failures, imports, errors
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    fn web_media(&self, document: u64, counts: [u32; 10]) {
+        let [videos, selected, blobs, opens, appends, rejected, quota, decode, attached, indexed] = counts;
+        orbita_std::println!(
+            "web-online: media {} {} {} {} {} {} {} {} {} {} {}",
+            document, videos, selected, blobs, opens, appends, rejected, quota, decode, attached, indexed
         );
     }
 

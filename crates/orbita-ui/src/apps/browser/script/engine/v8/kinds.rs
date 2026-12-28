@@ -25,7 +25,54 @@ pub(super) fn extract<'a>(body: &'a [u8], batch: &mut Batch) -> Result<&'a [u8],
     Ok(json)
 }
 
-/// Globals are last, after any higher priority trailers. A negotiated
+/// The API clues follow a complete global mask. Unknown identifiers
+/// are always represented by zero and never resolved by the browser.
+pub(super) fn clues(body: &[u8]) -> Result<(&[u8], Option<[u32; 2]>), Fault> {
+    const LENGTH: usize = 9;
+    if body.last() != Some(&0xfd) {
+        if body.last() == Some(&0xfe) && HEADER + 4 + body.len() + LENGTH <= V8_REPLY_LIMIT {
+            return Err(Fault::Message);
+        }
+        return Ok((body, None));
+    }
+    let (rest, tail) = body.split_last_chunk::<LENGTH>().ok_or(Fault::Message)?;
+    if rest.last() != Some(&0xfe) {
+        return Err(Fault::Message);
+    }
+    let codes = [word(tail, 0).ok_or(Fault::Message)?, word(tail, 4).ok_or(Fault::Message)?];
+    Ok((rest, Some(codes)))
+}
+
+pub(super) fn save_clues(batch: &mut Batch, codes: [u32; 2]) -> Result<(), Fault> {
+    let errors = &mut batch.cost.errors;
+    let counts = errors.exception_kinds.ok_or(Fault::Message)?;
+    if errors.reference_globals.is_none() {
+        return Err(Fault::Message);
+    }
+    for (i, code) in codes.into_iter().enumerate() {
+        let ordinal = code >> 16;
+        let operation = (code >> 12) & 15;
+        let name = code & 4095;
+        let valid = match operation {
+            0 | 9..=11 => name == 0 && (operation == 0 || i == 1),
+            1..=2 => i == 0,
+            3..=8 => i == 1,
+            _ => false,
+        };
+        if !valid || name > 683 || ordinal > errors.submitted
+            || (counts[i + 2] == 0 && code != 0)
+            || (counts[i + 2] != 0 && ordinal == 0) {
+            return Err(Fault::Message);
+        }
+    }
+    if codes[0] != 0 && codes[0] >> 16 == codes[1] >> 16 {
+        return Err(Fault::Message);
+    }
+    errors.api_clues = Some(codes);
+    Ok(())
+}
+
+/// Globals follow the higher priority trailers. A negotiated
 /// trailer can be absent only when the reply is already near capacity.
 pub(super) fn globals(body: &[u8], timed: bool) -> Result<(&[u8], Option<u64>), Fault> {
     const LENGTH: usize = 9;
@@ -123,6 +170,33 @@ mod tests {
             bytes,
             random: None,
         }
+    }
+
+    #[test]
+    fn clues_require_the_prior_mask_a_real_script_and_matching_failure_kind() {
+        let mut batch = Batch::default();
+        batch.cost.errors.submitted = 4;
+        batch.cost.errors.exception_kinds = Some([0, 0, 1, 1, 0, 0, 0]);
+        let valid = [0x11001u32, 0x482ab];
+        assert!(save_clues(&mut batch, valid).is_err());
+        batch.cost.errors.reference_globals = Some(0);
+        for bad in [[0, 0x48000], [0x11000, 0x41001], [0x11000, 0x18000],
+                    [0x11000, 0x58000], [0x11000, 0x482ac], [0x11000, 0x49001]] {
+            assert!(save_clues(&mut batch, bad).is_err());
+            assert!(batch.cost.errors.api_clues.is_none());
+        }
+        let mut frame = alloc::vec![0xfe];
+        assert!(clues(&frame).is_err());
+        for v in valid { frame.extend_from_slice(&v.to_le_bytes()); }
+        frame.push(0xfd);
+        assert_eq!(clues(&frame).unwrap(), (&frame[..1], Some(valid)));
+        frame[0] = 0xff;
+        assert!(clues(&frame).is_err());
+        save_clues(&mut batch, valid).unwrap();
+        assert_eq!(batch.cost.errors.api_clues, Some(valid));
+        let full = alloc::vec![0xfe; V8_REPLY_LIMIT - HEADER - 4 - 8];
+        assert_eq!(clues(&full).unwrap(), (&full[..], None));
+        assert!(clues(&full[1..]).is_err());
     }
 
     #[test]

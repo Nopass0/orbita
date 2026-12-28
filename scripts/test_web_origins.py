@@ -1,7 +1,7 @@
 """Navigation reports must keep proxy and site status codes distinct."""
 from unittest import TestCase, main
 
-from web_origins import (HOSTS, WATCH, address_keys, diagnostics, observe, plan,
+from web_origins import (HOSTS, WATCH, address_keys, diagnostics, observe, observe_after_publication, plan,
                          scripts_published, settlement, wait_for_sample)
 
 
@@ -26,13 +26,16 @@ class OriginTests(TestCase):
         with patch("gui_fixture.run") as run:
             online = runpy.run_path(path)["main"]
             for options in (["--origins"], ["--watch-pages", "--phone"],
+                            ["--watch-pages", "--settle-seconds", "75", "--observe-after", "6"],
                             ["--origins", "--scripts", "--settle-seconds", "150"], ["--scripts"]):
                 with patch("sys.argv", [path, "--out", "unused", *options]):
                     online()
                 self.assertEqual(run.call_args.kwargs["memory_mib"], 3072)
                 self.assertEqual(run.call_args.kwargs["cpus"], 2)
             run.reset_mock()
-            for options in (["--scripts"], ["--settle-seconds", "151"], ["--actions"]):
+            for options in (["--scripts"], ["--settle-seconds", "151"], ["--actions"],
+                            ["--observe-after", "6"], ["--settle-seconds", "1", "--observe-after", "-1"],
+                            ["--settle-seconds", "1", "--observe-after", "151"]):
                 with patch("sys.argv", [path, "--out", "unused", "--origins", *options]), \
                         patch("sys.stderr"), self.assertRaises(SystemExit):
                     online()
@@ -93,7 +96,7 @@ class OriginTests(TestCase):
         from gui_fixture import gui
         from web_origins import probe
         args = SimpleNamespace(phone=False, origin_site="both", watch_pages=False, cpu_accelerator="kvm",
-                               scripts=True, seconds=1, settle_seconds=1)
+                               scripts=True, seconds=1, settle_seconds=1, observe_after=6)
         with TemporaryDirectory() as work:
             root = Path(work)
             serial = root / "serial.log"
@@ -112,6 +115,7 @@ class OriginTests(TestCase):
             qmp.call.side_effect = submit
             with patch.dict(gui, wait_for_gui_cycles=Mock()), \
                     patch("gui_fixture.actions", return_value=(None, None, Mock(), None)), \
+                    patch("web_origins.time.sleep") as pause, \
                     patch("builtins.print") as output, self.assertRaisesRegex(RuntimeError, "V8"):
                 probe(qmp, root, root, None, args, Mock(return_value=(Mock(), None)))
             reports = json.loads((root / "origins.json").read_text())
@@ -121,6 +125,8 @@ class OriginTests(TestCase):
             self.assertEqual([r["settle"]["status"] for r in reports],
                              ["published_with_errors", "published"])
             self.assertEqual([r["sample"]["v8"]["document"] for r in reports], [2, 3])
+            self.assertEqual([r["after_publication"]["document"] for r in reports], [2, 3])
+            self.assertEqual(pause.call_count, 2)
             output.assert_called_with("BROWSER_ONLINE_ORIGINS_HTML_PASS", flush=True)
 
     def test_cold_and_same_tab_runs_use_identical_targets(self):
@@ -181,6 +187,78 @@ class OriginTests(TestCase):
         self.assertEqual(empty["settle"]["status"], "timeout")
         self.assertEqual(empty["sample"]["replies"], 1)
         self.assertNotIn("site.test", repr(empty))
+
+    def test_observation_keeps_initial_verdict_and_reports_later_native_video_separately(self):
+        from copy import deepcopy
+        from unittest.mock import Mock, patch
+        initial = (BOOT + START + RESPONSE + WORKER
+                   + "web-online: media 2 1 0 0 0 0 0 0 0 0 0\n"
+                   + PUBLICATION.replace("published 0", "published 2"))
+        serial = Mock()
+        serial.read_text.return_value = initial
+        report = dict(result="html", ticket=8)
+        wait_for_sample(serial, len(BOOT), report, 10)
+        original = deepcopy(report)
+        serial.read_text.return_value = (initial
+            + "web-online: done 9 206 78422 private.test video/mp4\n"
+            + "web-online: media 2 3 2 1 1 5 0 0 0 1 1\r\n"
+            + "web-online: video 5000100 42 1 0 0\n"
+            + "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 0\n")
+        with patch("web_origins.time.sleep") as pause, \
+                patch("web_origins.time.monotonic", side_effect=[2, 8.01]):
+            observe_after_publication(serial, len(BOOT), report, 6)
+        pause.assert_called_once_with(6)
+        self.assertFalse(scripts_published(report))
+        after = report.pop("after_publication")
+        self.assertEqual(report, original)
+        self.assertEqual(report["sample"]["videos"], [])
+        self.assertEqual(report["sample"]["media"]["mse_appends"], 0)
+        self.assertEqual(after["observed_ms"], 6010)
+        self.assertEqual(after["status"], "observed")
+        latest = after["sample"]
+        self.assertEqual(latest["media"], dict(video_elements=3, selected_sources=2, blob_sources=1,
+                         mse_opens=1, mse_appends=5, mse_rejections=0, mse_quota_errors=0,
+                         mse_decode_errors=0, mse_attached=1, mse_indexed=1))
+        self.assertEqual(latest["page_sample"]["state"], "idle")
+        self.assertEqual(latest["responses"]["media"]["statuses"], {"206": 1})
+        self.assertEqual(latest["videos"][0]["submitted"], 1)
+        self.assertNotIn("private", repr(after))
+
+    def test_observation_requires_publication_and_stays_with_its_document(self):
+        from unittest.mock import Mock, patch
+        serial = Mock()
+        with patch("web_origins.time.sleep", side_effect=AssertionError):
+            for status in ("not_html", "timeout", "document_failed", "script_failed", "not_requested"):
+                report = dict(settle=dict(status=status))
+                observe_after_publication(serial, 0, report, 6)
+                self.assertNotIn("after_publication", report)
+            observe_after_publication(serial, 0, {}, 0)
+        serial.read_text.assert_not_called()
+        initial = BOOT + START + RESPONSE + WORKER + PUBLICATION
+        serial.read_text.return_value = initial
+        report = dict(result="html", ticket=8)
+        wait_for_sample(serial, len(BOOT), report, 10)
+        with patch("web_origins.time.sleep"):
+            serial.read_text.return_value = initial + PUBLICATION.replace(" 2 ", " 3 ")
+            observe_after_publication(serial, len(BOOT), report, 6)
+            self.assertEqual(report["after_publication"]["status"], "document_changed")
+            self.assertNotIn("sample", report["after_publication"])
+            self.assertTrue(scripts_published(report))
+            for failure in ("PANIC:", "Exception Type", "UEFI entry reached"):
+                serial.read_text.return_value = initial + failure
+                with self.assertRaisesRegex(RuntimeError, "guest stopped"):
+                    observe_after_publication(serial, len(BOOT), report, 6)
+
+    def test_media_snapshot_requires_current_document_and_bounded_numeric_fields(self):
+        good = "web-online: media 2 3 2 1 2 7 3 2 1 0 0\n"
+        self.assertEqual(diagnostics(PUBLICATION + good)["media"]["mse_rejections"], 3)
+        for bad in (good.replace("media 2", "media 1"), good.rstrip() + " private\n",
+                    good.replace(" 7 ", " 4294967296 "), good.replace("3 2 1", "1 2 1"),
+                    good.replace(" 0 0", " 0 1"), good.replace(" 0 0", " 2 2"), good[:-3]):
+            sample = diagnostics(PUBLICATION + bad)
+            self.assertNotIn("media", sample)
+            self.assertNotIn("private", repr(sample))
+        self.assertNotIn("media", diagnostics(good + RESPONSE + PUBLICATION, 8))
 
     def test_guest_sample_contains_only_bounded_diagnostic_fields(self):
         report = diagnostics(START + "web-online: error 8 private-value\n"
@@ -254,6 +332,26 @@ class OriginTests(TestCase):
         zero = diagnostics("web-online: js-errors 2 0 0 0 1 0 0\n"
                            "web-online: js-kinds 2 0 0 0 0 0 0 0\n" + PUBLICATION)
         self.assertEqual(sum(zero["v8_exception_kinds"].values()), 0)
+
+    def test_api_clues_use_local_names_and_only_actual_script_ordinals(self):
+        prefix = ("web-online: js-errors 2 0 0 0 42 0 2\n"
+                  "web-online: js-kinds 2 0 0 1 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n")
+        end = PUBLICATION.replace("published 0", "published 2")
+        a = 1 << 16 | 1 << 12 | 62
+        b = 42 << 16 | 3 << 12 | 332
+        row = f"web-online: js-api 2 {a} {b}\n"
+        self.assertEqual(diagnostics(prefix + row + end)["v8_api_clues"], {
+            "reference": dict(script=1, operation="undefined", api="Document"),
+            "type": dict(script=42, operation="read_undefined", api="appendChild"),
+        })
+        for line in (row + row, row.replace("api 2 ", "api 3 "), row.strip() + " private\n",
+                     f"web-online: js-api 2 {b} {a}\n", f"web-online: js-api 2 0 {b}\n",
+                     f"web-online: js-api 2 {a} {b + 65536}\n",
+                     f"web-online: js-api 2 {a} {2 << 16 | 7 << 12 | 684}\n"):
+            sample = diagnostics(prefix + line + end)
+            self.assertNotIn("v8_api_clues", sample)
+            self.assertNotIn("private", repr(sample))
 
     def test_missing_bodies_and_standard_names_require_matching_published_counts(self):
         counts = "web-online: js-errors 2 0 0 17 42 0 2\r\n"

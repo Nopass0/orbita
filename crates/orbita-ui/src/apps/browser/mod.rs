@@ -708,6 +708,9 @@ impl Tab {
                     sys.web_exception_kinds(self.epoch, kinds);
                     if let Some(mask) = self.session.initial_reference_globals() {
                         sys.web_reference_globals(self.epoch, mask);
+                        if let Some(codes) = self.session.initial_api_clues() {
+                            sys.web_api_clues(self.epoch, codes);
+                        }
                     }
                 }
             }
@@ -844,6 +847,8 @@ impl Tab {
                 return;
             }
         }
+        // An append or src change need not alter the page state or node count.
+        self.resources.trace_media(sys, self.epoch);
         let state = match self.session.fault {
             Some(script::Fault::Entropy) => "entropy",
             Some(script::Fault::Capacity) => "capacity",

@@ -746,8 +746,16 @@ impl Resources {
         });
         let mut hints = Vec::new();
         let mut classic_only = None;
+        #[cfg(feature = "web-timing")]
+        {
+            self.diagnostics.media.elements = [0; 3];
+        }
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
+            #[cfg(feature = "web-timing")]
+            if node.tag == "video" {
+                self.diagnostics.media.elements[0] += 1;
+            }
             if initial && prefs.scripts && hints.len() < preload::HINTS && preload::candidate(node)
             {
                 hints.push(node);
@@ -776,6 +784,11 @@ impl Resources {
             let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
                 continue;
             };
+            #[cfg(feature = "web-timing")]
+            if node.tag == "video" {
+                self.diagnostics.media.elements[1] += 1;
+                self.diagnostics.media.elements[2] += u32::from(value.starts_with("blob:"));
+            }
             let key = node.key;
             if self.seen.contains_key(&(role, key)) {
                 continue;

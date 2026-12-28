@@ -37,12 +37,12 @@ fn each_fragment_and_service_spends_the_same_startup_deadline() {
 
 #[test]
 fn timing_is_negotiated_separately_and_cannot_change_mid_batch() {
-    for flags in [0x10, 0x30, 0x90] {
+    for flags in [0x08, 0x10, 0x18, 0x30, 0x48, 0x68, 0x90] {
         let mut start = START.to_vec();
         start[9] = flags;
         assert!(Fragment::first(&start).is_none());
     }
-    for flags in [0x20, 0x60, 0x50, 0x70] {
+    for flags in [0x20, 0x60, 0x50, 0x58, 0x70, 0x78] {
         let mut start = START.to_vec();
         let mut next = NEXT.to_vec();
         start[9] = flags;

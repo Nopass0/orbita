@@ -260,6 +260,7 @@ pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
+pub(crate) const V8_API_CLUES: u8 = if cfg!(feature = "web-timing") { 8 } else { 0 };
 pub(crate) const V8_REFERENCE_GLOBALS: u8 = if cfg!(feature = "web-timing") {
     0x10
 } else {
@@ -299,6 +300,9 @@ pub trait V8Port: Send {
     /// No message, property name or source text crosses this channel.
     #[cfg(feature = "web-timing")]
     fn reference_globals(&self) -> bool { false }
+    /// Optional fixed API codes and script ordinals, without page strings.
+    #[cfg(feature = "web-timing")]
+    fn api_clues(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -345,6 +349,9 @@ pub trait SystemPort {
     /// Bounded set of known names matched in reference exceptions.
     #[cfg(feature = "web-timing")]
     fn web_reference_globals(&self, _document: u64, _mask: u64) {}
+    /// The first ReferenceError and TypeError on the initial publication.
+    #[cfg(feature = "web-timing")]
+    fn web_api_clues(&self, _document: u64, _codes: [u32; 2]) {}
     /// Missing initial script bodies by admission, policy, integrity,
     /// transport, HTTP status, body validation or other reason.
     #[cfg(feature = "web-timing")]
@@ -360,6 +367,10 @@ pub trait SystemPort {
     /// layout and admission counters without exposing the actual documents.
     #[cfg(feature = "web-timing")]
     fn web_page(&self, _document: u64, _state: &'static str, _counts: [u32; 8]) {}
+    /// Counts of video elements, selected sources, local object URLs, MSE
+    /// commands and failures, followed by attachment and index availability.
+    #[cfg(feature = "web-timing")]
+    fn web_media(&self, _document: u64, _counts: [u32; 10]) {}
     /// A new picture submitted to the compositor, with its timestamp in
     /// media time. This measures submission, not a hardware scan-out fence.
     #[cfg(feature = "web-timing")]

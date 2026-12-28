@@ -267,9 +267,25 @@ impl Resources {
                     Some(Surface::Movie(clip)) => clip.position(),
                     _ => 0.,
                 };
+                #[cfg(feature = "web-timing")]
+                let append = matches!(cmd.action, Action::Append(..));
                 if self.source.as_mut().is_some_and(|s| s.run(cmd, position)) {
+                    #[cfg(feature = "web-timing")]
+                    if append {
+                        let m = &mut self.diagnostics.media;
+                        m.appends = m.appends.saturating_add(1);
+                    }
                     return;
                 }
+            }
+        }
+        #[cfg(feature = "web-timing")]
+        {
+            let m = &mut self.diagnostics.media;
+            if reply[2] == 0 {
+                m.opens = m.opens.saturating_add(1);
+            } else {
+                m.rejected = m.rejected.saturating_add(1);
             }
         }
         self.source_reply = Some(reply);
@@ -331,6 +347,15 @@ impl Resources {
             }
             Err(_) => CLOSED,
         };
+        #[cfg(feature = "web-timing")]
+        if status != 0 {
+            let m = &mut self.diagnostics.media;
+            match status {
+                QUOTA => m.quota = m.quota.saturating_add(1),
+                DECODE => m.decode = m.decode.saturating_add(1),
+                _ => m.rejected = m.rejected.saturating_add(1),
+            }
+        }
         self.source_reply = Some(source.reply(self, status));
         if status == 0 || status == QUOTA {
             self.source = Some(source);
