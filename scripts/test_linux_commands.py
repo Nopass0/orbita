@@ -21,14 +21,15 @@ class DynamicCommands(unittest.TestCase):
 
     def test_process_local_checks_every_result_and_a_zero_exit(self):
         data = (b"truncate and zero regrowth ok\nUnix listener accepted child 42\n"
-                b"SIGCHLD and waitpid status 7\nPI futex ownership transferred\n")
+                b"SIGCHLD and waitpid status 7\nno_new_privs inherited\nPI futex ownership transferred\n")
         log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
             "stdout=14", f"stdout={len(data)}")
         sizes = {"orb-proc": 12345}
         rows = check(log, [("process-local", data)], sizes)
         self.assertEqual(rows[0]["status"], 0)
         for trace, body in ((log.replace("exit=0", "exit=41"), data),
-                            (log, data.replace(b"42", b"24")), (log, data[:-1])):
+                            (log, data.replace(b"42", b"24")), (log, data[:-1]),
+                            (log, data.replace(b"inherited", b"unrelated"))):
             with self.assertRaises(ValueError):
                 check(trace, [("process-local", body)], sizes)
 

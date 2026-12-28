@@ -84,7 +84,15 @@ static int client(int server) {
     return 7;
 }
 
+/* Keep this usable with the compiler fixture's small musl header set. */
+static long no_new_privs(void) {
+    return syscall(SYS_prctl, 39L, 0L, 0L, 0L, 0L);
+}
+
 int main(void) {
+    if (no_new_privs() != 0 || syscall(SYS_prctl, 38L, 1L, 0L, 0L, 0L)) return 51;
+    if (syscall(SYS_prctl, 38L, 0L, 0L, 0L, 0L) != -1 || errno != EINVAL) return 52;
+    if (no_new_privs() != 1) return 53;
     int proc = check_proc();
     if (proc) return proc;
     int file = open("/tmp/data", O_CREAT | O_RDWR, 0600);
@@ -110,7 +118,11 @@ int main(void) {
     if (sigprocmask(SIG_BLOCK, &wanted, NULL)) return 8;
     pid_t pid = fork();
     if (pid < 0) return 9;
-    if (!pid) _exit(client(fd));
+    if (!pid) {
+        int inherited = no_new_privs() == 1;
+        int outcome = client(fd);
+        _exit(inherited ? outcome : 54);
+    }
     int peer = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
     if (peer < 0 || unlink(path) || unlink(alias)) return 10;
     struct ucred client_id;
@@ -129,5 +141,7 @@ int main(void) {
     int status;
     if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7) return 16;
     puts("SIGCHLD and waitpid status 7");
+    if (no_new_privs() != 1) return 55;
+    puts("no_new_privs inherited");
     return check_pi();
 }

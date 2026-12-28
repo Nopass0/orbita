@@ -16,6 +16,8 @@ const AUTO: u64 = 1 << 31;
 const FP: u64 = 424;
 const INFO: u64 = 936;
 const SIZE: u64 = INFO + 128;
+const PR_SET_NO_NEW_PRIVS: u32 = 38;
+const PR_GET_NO_NEW_PRIVS: u32 = 39;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Action {
@@ -61,6 +63,10 @@ pub(super) struct Local {
     pub(super) name: [u8; 16],
     pub(super) robust_head: u64,
     pub(super) rseq: Option<super::tasks::Registration>,
+    // Both exec paths already keep the fixed unprivileged IDs and empty
+    // capability sets for every image. Preserve the irrevocable promise
+    // across exec and copy it by value on thread creation and fork.
+    no_new_privs: bool,
     mask: u64,
     pending: u64,
     // At most one entry per pending standard signal. The first sender
@@ -82,6 +88,7 @@ impl Local {
     pub(super) fn child(&self) -> Self {
         Self {
             name: self.name,
+            no_new_privs: self.no_new_privs,
             mask: self.mask,
             ..Default::default()
         }
@@ -191,7 +198,7 @@ impl Machine<'_> {
     pub(super) fn signal_call(
         &mut self,
         r: &mut Registers,
-        [a, b, c, d, _, _]: [u64; 6],
+        [a, b, c, d, e, _]: [u64; 6],
     ) -> Result<u64> {
         let vm = &mut self.vm;
         match r.rax {
@@ -308,6 +315,12 @@ impl Machine<'_> {
                 self.local.name = name;
             }
             157 if a == 16 => vm.write(b, &self.local.name)?,
+            157 if a as u32 == PR_SET_NO_NEW_PRIVS && [b, c, d, e] == [1, 0, 0, 0] => {
+                self.local.no_new_privs = true;
+            }
+            157 if a as u32 == PR_GET_NO_NEW_PRIVS && [b, c, d, e] == [0; 4] => {
+                return Ok(u64::from(self.local.no_new_privs));
+            }
             15 => return self.return_signal(r),
             62 | 200 | 234 => {
                 let (tid, sig) = match r.rax {
@@ -500,6 +513,9 @@ impl Machine<'_> {
         Ok(r.rax)
     }
 }
+
+#[cfg(test)]
+mod no_new_privs;
 
 #[cfg(test)]
 mod tests {

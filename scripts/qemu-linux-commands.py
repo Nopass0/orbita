@@ -39,7 +39,7 @@ CASES.update({
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
     "process-local": ("orb-proc", "", 0, b"truncate and zero regrowth ok\n"
                       b"Unix listener accepted child 42\nSIGCHLD and waitpid status 7\n"
-                      b"PI futex ownership transferred\n", 0),
+                      b"no_new_privs inherited\nPI futex ownership transferred\n", 0),
     "timer": ("orb-timer", "", 0, b"timerfd absolute periodic dup epoll poll verified\n", 0),
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
     "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),
