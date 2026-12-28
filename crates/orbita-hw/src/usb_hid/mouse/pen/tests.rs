@@ -199,3 +199,33 @@ fn incomplete_ambiguous_or_unsupported_layouts_never_create_a_pen() {
     d.extend_from_slice(DESCRIPTOR);
     assert!(MouseReports::parse_input(&d, 64).is_none());
 }
+
+#[test]
+fn tip_pressure_survives_idle_and_bad_data_but_never_release_or_disconnect() {
+    let layout = MouseReports::parse_input(DESCRIPTOR, 12).unwrap();
+    let mut receiver = Receiver::default();
+    for end in [16, 0, 21, 25] {
+        receiver
+            .decode(&layout, &packet(17, 200, 50, 2048))
+            .unwrap();
+        assert_eq!(receiver.pen_pressure(), Some(32776));
+        assert!(receiver.decode(&layout, &[14, 0]).is_none());
+        receiver
+            .decode(&layout, &packet(17, 200, 50, 5000))
+            .unwrap();
+        assert_eq!(receiver.pen_pressure(), Some(32776));
+        receiver.decode(&layout, &packet(17, 200, 50, 0)).unwrap();
+        assert_eq!(receiver.pen_pressure(), Some(0));
+        receiver
+            .decode(&layout, &packet(end, 200, 50, 4095))
+            .unwrap();
+        assert_eq!(receiver.pen_pressure(), None);
+    }
+    receiver
+        .decode(&layout, &packet(17, 200, 50, 4095))
+        .unwrap();
+    assert_eq!(receiver.pen_pressure(), Some(65535));
+    receiver.reset();
+    assert_eq!(receiver.pen_pressure(), None);
+    assert_eq!(receiver.buttons(), 0);
+}

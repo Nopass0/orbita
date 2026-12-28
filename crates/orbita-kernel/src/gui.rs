@@ -2254,6 +2254,9 @@ pub(crate) fn run(
                 p.y = (p.y + usb.dy as f32 / scale).clamp(0., (h - 1.).max(0.));
             }
             if let Some(p) = usb_cursor { input.mouse = Some(p); }
+            if !input.buttons.has(MouseButtons::LEFT) {
+                input.pen_pressure = usb.pen_pressure;
+            }
             input.buttons.0 |= usb.buttons;
             input.wheel.y -= usb.wheel as f32 * 48.;
         } else {
@@ -2334,10 +2337,10 @@ pub(crate) fn run(
         crate::live::session::Session::poll(&mut usb_session, unsafe { &*k.fs }, &mut desktop, now());
         #[cfg(feature = "test-kit")]
         charge(Part::Changes);
-        let state = (input.mouse, input.buttons.0, width, height);
+        let state = (input.mouse, input.buttons.0, width, height, input.pen_pressure);
         let installed = desktop.service_install();
-        let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
-            mouse != input.mouse || buttons != input.buttons.0
+        let user_input = pointer.is_some_and(|(mouse, buttons, _, _, pressure)| {
+            mouse != input.mouse || buttons != input.buttons.0 || pressure != input.pen_pressure
         }) || keyboard_input || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
         let dirty = download_ready || installed || raster::take_redraw() || design_changed || window_changed || mounted || completed.is_some();
         present_ready!();
@@ -2348,7 +2351,8 @@ pub(crate) fn run(
             && !keyboard_input && input.keys.is_empty() && input.text.is_empty()
             && input.wheel.x == 0. && input.wheel.y == 0.
             && input.mouse.is_some() && input.buttons.0 == MouseButtons::LEFT
-            && pointer.is_some_and(|(mouse, buttons, w, h)| mouse != input.mouse
+            && pointer.is_some_and(|(mouse, buttons, w, h, pressure)| mouse != input.mouse
+                && pressure == input.pen_pressure
                 && buttons == input.buttons.0 && (w, h) == (width, height))
             && desktop.ui.theme.mode == desktop.settings.mode && desktop.dragging_window();
         if drag_batch.defer(input.time, motion_only, backlogged) {

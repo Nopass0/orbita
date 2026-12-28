@@ -2,6 +2,8 @@
 //! implicit. No word can name a foreign window, screen coordinate or pointer.
 
 mod keyboard;
+mod pressure;
+pub use pressure::CanvasSample;
 pub use keyboard::{CanvasInput, CanvasKey};
 
 /// Which side draws the title bar and window controls.
@@ -47,6 +49,8 @@ pub enum Command {
     EnableInput,
     /// Request text and editing keys after enabling pointer input.
     EnableKeyboard,
+    /// Request atomic pen pressure on a previously enabled pointer stream.
+    EnablePressure,
     /// Submit a command against the caller's window.
     Action(WindowAction),
 }
@@ -64,6 +68,7 @@ impl Command {
             Self::Limits(w, h, x, y) => [3, w.into(), h.into(), u64::from(x) | u64::from(y) << 16],
             Self::EnableInput => [4, 0, 0, 0],
             Self::EnableKeyboard => [12, 0, 0, 0],
+            Self::EnablePressure => [13, 0, 0, 0],
             Self::Action(Resize(edge)) => [6, edge.into(), 0, 0],
             Self::Action(a) => [
                 match a {
@@ -102,6 +107,7 @@ impl Command {
             }
             [4, 0, 0, 0] => Some(Self::EnableInput),
             [12, 0, 0, 0] => Some(Self::EnableKeyboard),
+            [13, 0, 0, 0] => Some(Self::EnablePressure),
             [6, edge @ (1 | 2 | 4 | 5 | 6 | 8 | 9 | 10), 0, 0] => {
                 Some(Self::Action(Resize(edge as u8)))
             }
@@ -199,6 +205,7 @@ mod tests {
             Command::Titlebar(40, 36, 120),
             Command::EnableInput,
             Command::EnableKeyboard,
+            Command::EnablePressure,
             Command::Decorations(Decorations::Client),
             Command::Action(WindowAction::Resize(10)),
             Command::Action(WindowAction::Minimize),
@@ -214,6 +221,7 @@ mod tests {
             );
         }
         assert!(Command::decode([1, 1, 0, 11]).is_none());
+        assert!(Command::decode([13, 0, 0, 1]).is_none());
         assert!(Command::decode([3, 0, 0, 1 << 32]).is_none());
     }
 

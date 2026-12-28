@@ -1,6 +1,6 @@
 //! Application-owned title bars for both ordinary and RGB windows.
 use super::{
-    CanvasInput, Decorations, FrameInput, FrameView, Ui, View, WindowAction, call, media, nr,
+    CanvasInput, CanvasSample, Decorations, FrameInput, FrameView, Ui, View, WindowAction, call, media, nr,
     wait_raw,
 };
 use orbita_abi::window::{ACCEPTED, Command};
@@ -87,6 +87,20 @@ impl FrameView {
     /// waits indefinitely. Input outside this window never enters the queue.
     pub fn wait_canvas(&self, timeout_ms: u32) -> CanvasInput {
         CanvasInput::decode(wait_raw(timeout_ms)).unwrap_or(CanvasInput::Frame(FrameInput::Closed))
+    }
+
+    /// After [Self::enable_input], request tip pressure on presses and
+    /// captured motion. Switch to [Self::wait_sample] on success. Older
+    /// kernels reject the request and retain ordinary canvas input.
+    pub fn enable_pressure(&self) -> Result<(), i64> {
+        send(Command::EnablePressure)
+    }
+
+    /// Wait for one canvas event with optional tip pressure. This also
+    /// accepts a legacy pointer or keyboard stream if opt-in was rejected.
+    pub fn wait_sample(&self, timeout_ms: u32) -> CanvasSample {
+        CanvasSample::decode(wait_raw(timeout_ms))
+            .unwrap_or_else(|| CanvasInput::Frame(FrameInput::Closed).into())
     }
 
     /// Publish a tightly packed RGB24 frame. A window with extended input

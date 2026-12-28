@@ -711,7 +711,9 @@ impl Bridge {
         // Hover and configure events are not user activations. In particular,
         // a resize must not allow opening another app or modifying the clipboard.
         self.clicked = if self.extended_input {
-            matches!(PointerInput::decode(event), Some(PointerInput::Press { .. }))
+            use orbita_abi::window::{CanvasInput, CanvasSample};
+            matches!(CanvasSample::decode(event).map(|s| s.input),
+                     Some(CanvasInput::Frame(PointerInput::Press { .. })))
         } else {
             event != 0 && event != u64::MAX
         };
@@ -776,7 +778,9 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
                 b.extended_input = true;
                 b.clicked = false;
             }
-            if command == WindowCommand::EnableKeyboard && !b.extended_input {
+            if matches!(command, WindowCommand::EnableKeyboard | WindowCommand::EnablePressure)
+                && !b.extended_input
+            {
                 return u64::MAX;
             }
             b.window_commands.push_back(command);

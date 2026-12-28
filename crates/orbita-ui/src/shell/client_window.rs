@@ -11,6 +11,8 @@ pub(super) struct Client {
     limits: [u16; 4],
     extended: bool,
     keyboard: bool,
+    pressure: bool,
+    last_pressure: Option<u16>,
     sent: Option<(u16, u16, bool)>,
     last: Option<(u16, u16)>,
     held: bool,
@@ -131,17 +133,22 @@ impl Window {
             ((ui.mouse.x - card.x) * w as f32 / card.w).clamp(0., (w - 1) as f32) as u16,
             ((ui.mouse.y - card.y) * h as f32 / card.h).clamp(0., (h - 1) as f32) as u16,
         );
-        if client.held
-            && (!active || ui.active != Some(key) || !ui.input.buttons.has(MouseButtons::LEFT))
+        let left = ui.input.buttons.has(MouseButtons::LEFT);
+        let pressure = ui.input.pen_pressure.filter(|_| client.pressure && left);
+        // A mouse left pressed during a pen reset cannot extend the pen's
+        // capture or supply a fresh press until the next genuine edge.
+        let pen_lost = client.last_pressure.is_some() && pressure.is_none();
+        if client.held && (!active || ui.active != Some(key) || !left || pen_lost)
         {
             // If focus was lost, never reveal an unrelated pointer location.
-            let (x, y) = if active && ui.active == Some(key) {
+            let (x, y) = if active && ui.active == Some(key) && !(pen_lost && left) {
                 pos
             } else {
                 client.last.unwrap_or((0, 0))
             };
             if v.queue_input(FrameInput::Release { x, y }, true) {
                 client.held = false;
+                client.last_pressure = None;
                 client.last = None;
             }
             return;
@@ -153,13 +160,19 @@ impl Window {
         let resp = ui.interact(key, card);
         let (x, y) = pos;
         if resp.pressed {
-            client.held = v.queue_input(FrameInput::Press { x, y }, false);
+            client.held = v.queue_sample(FrameInput::Press { x, y }, false, pressure);
             client.last = Some(pos);
-        } else if (resp.hovered || client.held) && client.last != Some(pos) {
-            if v.queue_input(FrameInput::Move { x, y }, client.held) {
+            client.last_pressure = pressure.filter(|_| client.held);
+        } else if resp.hovered || client.held {
+            // Hover and drags begun with a mouse never expose pen pressure.
+            let pressure = pressure.filter(|_| client.held && client.last_pressure.is_some());
+            if (client.last != Some(pos) || client.last_pressure != pressure)
+                && v.queue_sample(FrameInput::Move { x, y }, client.held, pressure)
+            {
                 client.last = Some(pos);
+                client.last_pressure = pressure;
             }
-        } else if !resp.hovered && !client.held {
+        } else {
             client.last = None;
         }
     }
@@ -233,11 +246,15 @@ impl Desktop {
                 w.client.extended = true;
                 w.client.sent = None;
             }
-            Command::EnableKeyboard => {
+            Command::EnableKeyboard | Command::EnablePressure => {
                 if !w.client.extended || !matches!(&w.app, App::Native(v) if v.interactive_frame()) {
                     return false;
                 }
-                w.client.keyboard = true;
+                if command == Command::EnableKeyboard {
+                    w.client.keyboard = true;
+                } else {
+                    w.client.pressure = true;
+                }
             }
             Command::Action(WindowAction::Minimize) => self.set_minimized(wid, true),
             Command::Action(WindowAction::Close) => self.close(wid),

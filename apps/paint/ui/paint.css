@@ -14,6 +14,8 @@ button { font-size: 18px; text-align: center; color: #28374e; background: #fffff
 #title { left: 66px; top: 15px; width: 160px; height: 36px; font-size: 27px; }
 #undo { left: 208px; top: 13px; width: 116px; height: 40px; }
 #redo { left: 332px; top: 13px; width: 125px; height: 40px; }
+#pressure { left: 467px; top: 13px; width: 152px; height: 40px; font-size: 16px; }
+.caption { width: 1px; height: 1px; display: none; }
 #save { left: 629px; top: 13px; width: 159px; height: 40px; }
 #export { left: 798px; top: 13px; width: 132px; height: 40px; }
 #brush { left: 22px; top: 84px; width: 83px; height: 39px; }

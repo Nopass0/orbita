@@ -1,7 +1,7 @@
 //! Cached interface resources. All physical positions, colors and action
 //! placements are defined by the installed versioned HTML and CSS pair.
 use crate::document::{Composite, HEIGHT, MAX_LAYERS, WIDTH};
-use crate::editor::{Editor, WIDTHS, tool};
+use crate::editor::{Editor, Pressure, WIDTHS, tool};
 use orbita_scene::{Bitmap, Color, Font, Rect, Scene, Style};
 use orbita_sdk::sys::appearance::{Appearance, Language, Theme};
 use std::io::Read;
@@ -17,7 +17,7 @@ const ACTIONS: &[&str] = &[
     "picker", "add", "clone", "clear", "remove", "raise", "lower", "merge", "fainter", "deeper",
     "ink0", "ink1", "ink2", "ink3", "ink4", "ink5", "ink6", "ink7", "ink8", "ink9", "ink10",
     "ink11", "layer0", "layer1", "layer2", "layer3", "layer4", "layer5", "eye0", "eye1", "eye2",
-    "eye3", "eye4", "eye5", "tip0", "tip1", "tip2", "tip3", "tip4",
+    "eye3", "eye4", "eye5", "tip0", "tip1", "tip2", "tip3", "tip4", "pressure",
 ];
 
 fn design(html: &str, css: &str, dark: bool) -> Option<Scene> {
@@ -129,6 +129,13 @@ impl View {
 
     fn label(&self, editor: &Editor, id: &str, standard: &str) -> String {
         let d = &editor.history.doc;
+        let caption = match (id, editor.pressure) {
+            ("pressure", Pressure::Soft) => self.scene.get("pressure-soft"),
+            ("pressure", Pressure::Firm) => self.scene.get("pressure-firm"),
+            ("pressure", Pressure::Off) => self.scene.get("pressure-off"),
+            _ => None,
+        };
+        let (id, standard) = caption.map_or((id, standard), |n| (n.id.as_str(), n.label.as_str()));
         match id {
             "hex" => {
                 let [r, g, b] = editor.color;
@@ -303,6 +310,20 @@ mod tests {
                 assert_eq!(v.scene.hit(22, 142), Some("draw"));
                 assert_eq!(v.scene.hit(662, 558), None);
                 assert_eq!(v.scene.hit(650, 32), Some("save"));
+                assert_eq!(v.scene.hit(545, 32), Some("pressure"));
+                for (mode, ru, en) in [
+                    (Pressure::Soft, "Лёгкий нажим", "Light touch"),
+                    (Pressure::Firm, "Сильный нажим", "Firm touch"),
+                    (Pressure::Off, "Без нажима", "Pressure off"),
+                    (Pressure::Normal, "Обычный нажим", "Pen pressure"),
+                ] {
+                    app.pressure = mode;
+                    let item = v.scene.get("pressure").unwrap();
+                    assert_eq!(
+                        v.label(&app, &item.id, &item.label),
+                        if v.en { en } else { ru }
+                    );
+                }
                 assert_eq!(v.scene.hit(851, 245), Some("add"));
                 v.paint(&app, true);
                 let before = v.frame.bytes().to_vec();

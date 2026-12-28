@@ -87,14 +87,35 @@ impl Layer {
     }
 
     fn line(&mut self, a: Point, b: Point, r: usize, color: [u8; 3], erase: bool) {
-        // Stamp an antialiased disc along the segment, including both
-        // endpoints. Sparse motion events must never leave gaps in a line.
+        self.stroke(a, b, (r, r), color, erase);
+    }
+
+    /// Stamp a continuous line with a radius interpolated between contact
+    /// samples. Equal radii preserve the original fixed-width brush exactly.
+    pub(crate) fn stroke(
+        &mut self,
+        a: Point,
+        b: Point,
+        radii: (usize, usize),
+        color: [u8; 3],
+        erase: bool,
+    ) {
+        if a.0 >= WIDTH || a.1 >= HEIGHT || b.0 >= WIDTH || b.1 >= HEIGHT {
+            return;
+        }
+        let (from, to) = (radii.0.clamp(1, 32), radii.1.clamp(1, 32));
         let dx = b.0 as i32 - a.0 as i32;
         let dy = b.1 as i32 - a.1 as i32;
         let steps = dx.abs().max(dy.abs());
-        let outer = (2 * r + 1).pow(2);
-        let edge = 8 * r;
         for i in 0..=steps {
+            let r = if from == to || steps == 0 {
+                to
+            } else {
+                let n = steps as usize;
+                ((n - i as usize) * from + i as usize * to + n / 2) / n
+            };
+            let outer = (2 * r + 1).pow(2);
+            let edge = 8 * r;
             let cx = (a.0 as i32 + (i * dx) / steps.max(1)) as usize;
             let cy = (a.1 as i32 + (i * dy) / steps.max(1)) as usize;
             for y in cy.saturating_sub(r)..=(cy + r).min(HEIGHT - 1) {

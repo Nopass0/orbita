@@ -18,6 +18,9 @@ impl Pointer {
         let Some(motion) = self.0.borrow_mut().as_mut().and_then(VirtualMouse::sample) else {
             return (input, false);
         };
+        if motion.buttons & 1 != 0 {
+            input.pen_pressure = None;
+        }
         input.buttons |= motion.buttons;
         input.dx = input.dx.saturating_add(i32::from(motion.dx));
         input.dy = input.dy.saturating_add(i32::from(motion.dy));

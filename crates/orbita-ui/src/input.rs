@@ -132,6 +132,9 @@ pub struct FrameInput {
     pub touches: Vec<Touch>,
     /// Зажатые кнопки мыши.
     pub buttons: MouseButtons,
+    /// Давление активного наконечника в диапазоне 0–65535.
+    /// Для мыши, наведения и отпускания равно None.
+    pub pen_pressure: Option<u16>,
     /// Прокрутка колесом за кадр (логические px, вниз — положительно).
     pub wheel: Vec2,
     /// События клавиш за кадр.

@@ -243,8 +243,115 @@ def shortcuts(qmp, out, root, verifier):
     print("PAINT_KEYBOARD_PASS", flush=True)
 
 
+def pressure_widths(foreground):
+    """Count non-transparent pixels across each saved brush segment."""
+    if len(foreground) != 640 * 416 * 4:
+        raise ValueError("wrong Paint layer size")
+    def width(x, y):
+        return sum(foreground[4 * (640 * row + x) + 3] != 0 for row in range(y - 48, y + 49))
+    sizes = [[width(x, y) for x in (100, 310, 500)] for y in (70, 190, 310)]
+    if (sizes[0][0] != 3 or not 17 <= sizes[0][1] <= 23 or sizes[0][2] != 37
+            or sizes[1:] != [[37, 37, 37], [37, 37, 37]]):
+        raise AssertionError(f"unexpected pen, disabled and mouse widths {sizes}")
+    # A stale endpoint after exit or disconnect must not join the lines.
+    for y in (130, 250):
+        if any(foreground[y * 640 * 4 + 3:(y + 1) * 640 * 4:4]):
+            raise AssertionError("stray marks between strokes")
+    return sizes
+
+
+def pen(qmp, out, root, verifier, *, receiver):
+    """Exercise measured USB pressure, disable it and detach during contact."""
+    receiver.start()
+    serial = root / "serial.log"
+    key, command, capture, persist = actions(qmp, out, root, verifier, "pen")
+    gui["wait_ready"](serial, "software", 140)
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](serial, 1)
+    command("bg paint")
+    ox, oy, scale = drawing_origin(mounted(serial, 1, capture, "blank"))
+    receiver.attach()
+    if not receiver.interrupt.wait(45):
+        raise RuntimeError("guest did not subscribe to pen endpoint") from receiver.failure
+    gui["wait_for_gui_cycles"](serial, 1)
+    if "interface=1 report_id=14 bytes=10 x_bits=16 y_bits=16" not in serial.read_text(errors="replace"):
+        raise RuntimeError("missing USB pen layout")
+
+    def xy(x, y):
+        return round(ox + x * scale), round(oy + y * scale)
+
+    def contact(x, y, pressure=None):
+        px, py = xy(x, y)
+        dx, dy = px - receiver.position[0], py - receiver.position[1]
+        receiver.report(dx, dy, left=pressure is not None, pressure=pressure)
+        time.sleep(.25)
+
+    key("ctrl", "n")
+    key("5")
+    gui["wait_for_gui_cycles"](serial, 1)
+    contact(60, 70)
+    contact(60, 70, 0)
+    contact(170, 70, 0)
+    contact(450, 70, 4095)
+    contact(560, 70, 4095)
+    receiver.report(leave=True)
+    capture("pressure")
+    # Normal -> light -> firm -> disabled. The selected size stays at 36.
+    for _ in range(3):
+        key("p")
+    gui["wait_for_gui_cycles"](serial, 1)
+    contact(60, 190)
+    contact(60, 190, 0)
+    contact(560, 190, 0)
+    gui["wait_for_gui_cycles"](serial, 1)
+    qmp.call("device_del", id="pen")
+    gui["wait_for_gui_cycles"](serial, 2)
+    if "usb: detach port=" not in serial.read_text(errors="replace"):
+        raise RuntimeError("missing disconnect while drawing")
+    # Return to normal pressure mode and use the plain virtio pointer.
+    key("p")
+    move_pointer(qmp, *xy(60, 310))
+    for down in [True, False]:
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        time.sleep(.25)
+        if down:
+            move_pointer(qmp, *xy(560, 310))
+    capture("released")
+    key("ctrl", "s")
+    filename = "Drawing-001.orbpaint"
+    deadline = time.monotonic() + 45
+    while "[app] paint: save " + filename not in serial.read_text(errors="replace"):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Paint did not confirm project readback")
+        time.sleep(.2)
+    gui["wait_for_gui_cycles"](serial, 1)
+    project = persist(filename)
+    base, top = layers(project)
+    if any(base):
+        raise AssertionError("background layer changed")
+    widths = pressure_widths(top)
+    (out / filename).write_bytes(project)
+    print("PAINT_USB_PRESSURE_PASS", widths, flush=True)
+
+
 if __name__ == "__main__":
     parser = arguments(__doc__)
-    parser.add_argument("--shortcuts", action="store_true", help=shortcuts.__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shortcuts", action="store_true", help=shortcuts.__doc__)
+    mode.add_argument("--pen", action="store_true", help=pen.__doc__)
     args = parser.parse_args()
-    run(args, shortcuts if args.shortcuts else exercise, memory_mib=1024, cpus=3)
+    if args.pen:
+        from contextlib import closing
+        from functools import partial
+        from usb_hid_receiver import Receiver
+        with closing(Receiver(pen=True)) as receiver:
+            fd = receiver.child.fileno()
+            run(args, partial(pen, receiver=receiver), memory_mib=1024, cpus=3,
+                pass_fds=(fd,), devices=(
+                    "-device", "qemu-xhci,id=kit",
+                    "-chardev", f"socket,id=stylus,fd={fd}",
+                    "-device", "usb-redir,chardev=stylus,id=pen,bus=kit.0,port=2",
+                ))
+    else:
+        run(args, shortcuts if args.shortcuts else exercise, memory_mib=1024, cpus=3)

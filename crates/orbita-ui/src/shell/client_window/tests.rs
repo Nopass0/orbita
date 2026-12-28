@@ -497,3 +497,154 @@ fn desktop_shortcuts_never_replay_text_or_paste_across_window_owners() {
         }
     }
 }
+
+#[test]
+fn pressure_is_opt_in_and_stationary_contact_updates_reach_only_the_owner() {
+    use orbita_abi::window::{CanvasInput, CanvasSample};
+
+    for enabled in [false, true] {
+        let (mut d, id) = window();
+        assert!(!d.window_command(id, 142, Command::EnablePressure));
+        assert!(d.window_command(id, 142, Command::EnableInput));
+        assert!(!d.window_command(id, 143, Command::EnablePressure));
+        if enabled {
+            assert!(d.window_command(id, 142, Command::EnablePressure));
+        }
+        d.ui = Ui::new();
+        let mut b = Mailbox::default();
+        let mut step = |x: u16, left, pressure, focus| {
+            d.ui.begin(&crate::FrameInput {
+                width: 1280, height: 800, scale: 1., time: 1.,
+                mouse: Some(Vec2::new(f32::from(x), 80.)),
+                pen_pressure: pressure,
+                buttons: MouseButtons(if left { MouseButtons::LEFT } else { 0 }),
+                ..Default::default()
+            });
+            d.windows[0].configure_client(&mut d.ui, Rect::new(0., 0., 320., 200.), focus, false);
+            d.ui.end();
+            d.poll_canvas_input(id, 142, &mut b, Some(1.));
+            b.take(1000).and_then(CanvasSample::decode)
+        };
+        let expect = |frame, pressure| Some(CanvasSample { input: CanvasInput::Frame(frame), pressure });
+        assert_eq!(step(45, false, Some(123), true),
+            expect(FrameInput::Move { x: 45, y: 80 }, None));
+        assert_eq!(step(45, true, Some(0), true),
+            expect(FrameInput::Press { x: 45, y: 80 }, enabled.then_some(0)));
+        let changed = expect(FrameInput::Move { x: 45, y: 80 }, Some(65432));
+        assert_eq!(step(45, true, Some(65432), true), if enabled { changed } else { None });
+        assert_eq!(step(45, true, Some(65432), true), None);
+        assert_eq!(step(49, true, Some(200), true),
+            expect(FrameInput::Move { x: 49, y: 80 }, enabled.then_some(200)));
+        assert_eq!(step(90, true, Some(555), false),
+            expect(FrameInput::Release { x: 49, y: 80 }, None));
+        assert_eq!(step(90, false, None, false), None);
+        assert_eq!(step(40, true, Some(8192), true),
+            expect(FrameInput::Press { x: 40, y: 80 }, enabled.then_some(8192)));
+        if enabled {
+            // A reset while a second device keeps LEFT held.
+            assert_eq!(step(120, true, None, true),
+                expect(FrameInput::Release { x: 40, y: 80 }, None));
+            assert_eq!(step(120, false, None, true),
+                expect(FrameInput::Move { x: 120, y: 80 }, None));
+        } else {
+            assert_eq!(step(120, false, None, true),
+                expect(FrameInput::Release { x: 120, y: 80 }, None));
+        }
+        assert_eq!(step(130, true, None, true),
+            expect(FrameInput::Press { x: 130, y: 80 }, None));
+        assert_eq!(step(140, true, Some(111), true),
+            expect(FrameInput::Move { x: 140, y: 80 }, None));
+    }
+}
+
+#[test]
+fn pen_backpressure_keeps_each_measurement_with_its_point_and_reserves_release() {
+    use orbita_abi::window::{CanvasInput, CanvasSample};
+    let (mut d, _) = window();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    let press = FrameInput::Press { x: 0, y: 5 };
+    assert!(v.queue_sample(press, false, Some(100)));
+    for x in 1..100 {
+        assert!(v.queue_sample(FrameInput::Move { x, y: 5 }, true, Some(100 + x)));
+    }
+    let release = FrameInput::Release { x: 99, y: 5 };
+    assert!(v.queue_input(release, true));
+    for x in (0..30).chain([99]) {
+        let event = if x == 0 { press } else { FrameInput::Move { x, y: 5 } };
+        assert_eq!(v.take_action().and_then(CanvasSample::decode),
+            Some(CanvasSample { input: CanvasInput::Frame(event), pressure: Some(100 + x) }));
+    }
+    assert_eq!(v.take_action(), release.encode());
+    assert!(v.take_action().is_none());
+}
+
+#[test]
+fn delayed_office_frames_keep_the_document_formulas_and_save_in_order() {
+    use crate::{Key, KeyEvent, Modifiers, view_updates::Mailbox};
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+    let (mut desktop, _) = window();
+    let App::Native(view) = &mut desktop.windows[0].app else { panic!() };
+    let mut expected = Vec::new();
+    for line in [
+        "North Harbor", "Daily report", "Morning and evening departures",
+        "=IF(B1<B2,\"OK\",1/0)", "=COUNTIF(B1:B2,\">=20\")", "=B1<B2",
+        "Следующий рейс — утром",
+    ] {
+        let mut frame = crate::FrameInput { text: line.into(), ..Default::default() };
+        frame.keys.push(KeyEvent { key: Key::Enter, down: true, mods: Modifiers::default() });
+        view.canvas_keyboard(&frame, "");
+        expected.extend(line.chars().map(CanvasInput::Text));
+        expected.push(CanvasInput::Key { key: CanvasKey::Enter, ctrl: false, shift: false });
+    }
+    let save = KeyEvent {
+        key: Key::Char('s'), down: true, mods: Modifiers { ctrl: true, ..Default::default() },
+    };
+    view.canvas_keyboard(&crate::FrameInput { keys: vec![save], ..Default::default() }, "");
+    expected.push(CanvasInput::Key { key: CanvasKey::Letter('s'), ctrl: true, shift: false });
+    let mut mailbox = Mailbox::default();
+    for input in expected {
+        view.poll_events(&mut mailbox, None);
+        assert_eq!(mailbox.take(0).and_then(CanvasInput::decode), Some(input));
+    }
+    assert!(view.take_action().is_none());
+    assert_eq!(mailbox.take(0), None);
+}
+
+#[test]
+fn canvas_text_capacity_does_not_replace_pointer_capture_or_multiply_clipboard_grants() {
+    use crate::{Key, KeyEvent, Modifiers, view_updates::{Mailbox, PasteError}};
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+    let (mut desktop, _) = window();
+    let App::Native(view) = &mut desktop.windows[0].app else { panic!() };
+    let press = FrameInput::Press { x: 9, y: 4 };
+    let release = FrameInput::Release { x: 11, y: 7 };
+    assert!(view.queue_input(press, false));
+    view.canvas_keyboard(&crate::FrameInput {
+        text: "Ж".repeat(257), ..Default::default()
+    }, "");
+    let mut paste = crate::FrameInput::default();
+    for _ in 0..32 {
+        paste.keys.push(KeyEvent {
+            key: Key::Char('v'), down: true, mods: Modifiers { ctrl: true, ..Default::default() },
+        });
+    }
+    view.canvas_keyboard(&paste, "слово");
+    assert!(view.queue_input(release, true));
+    let mut mailbox = Mailbox::default();
+    assert_eq!(view.take_action(), press.encode());
+    for _ in 0..256 {
+        view.poll_events(&mut mailbox, None);
+        assert_eq!(mailbox.take(0), CanvasInput::Text('Ж').encode());
+        assert_eq!(mailbox.take_paste(64), Err(PasteError::Unavailable));
+    }
+    for _ in 0..30 {
+        view.poll_events(&mut mailbox, None);
+        assert_eq!(mailbox.take(0), CanvasInput::Key {
+            key: CanvasKey::Letter('v'), ctrl: true, shift: false
+        }.encode());
+        assert_eq!(mailbox.take_paste(64).as_deref(), Ok("слово"));
+        assert_eq!(mailbox.take_paste(64), Err(PasteError::Unavailable));
+    }
+    assert_eq!(view.take_action(), release.encode());
+    assert_eq!(view.take_action(), None);
+}

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 mod window;
 mod decorations;
-pub use orbita_abi::window::{CanvasInput, CanvasKey, Decorations, FrameInput, WindowAction};
+pub use orbita_abi::window::{CanvasInput, CanvasKey, CanvasSample, Decorations, FrameInput, WindowAction};
 mod hosted;
 /// Context menus and menu buttons in OV01 HTML.
 pub mod menu;

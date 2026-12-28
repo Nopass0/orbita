@@ -29,6 +29,10 @@
 
 <img src="docs/media/orbita-dec26-paint.webp" width="640" alt="Рисование кистью и заливка в Orbita Paint">
 
+[Нажим USB-пера](docs/screenshots.md#dec28-paint-pressure) регулирует толщину кисти. В Paint чувствительность можно отключить.
+
+<img src="docs/media/orbita-dec28-paint-pressure.webp" width="640" alt="Толщина кисти с нажимом и без него в Paint">
+
 ## Тестовая версия для ПК
 
 [Первые пять минут и команды](docs/test-kit.md) · [Снимки](docs/screenshots.md#dec26-testkit)

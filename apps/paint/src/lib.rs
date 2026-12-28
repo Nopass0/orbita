@@ -54,6 +54,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), &'static str> {
         .enable_input()
         .map_err(|_| "Требуется ввод на холсте")?;
     let _ = window.enable_keyboard();
+    // Older desktops keep the regular pointer stream, also understood by wait_sample.
+    let _ = window.enable_pressure();
     let _ = window.set_size_limits(500, 330, 0, 0);
     let mut refresh = time::now_ms();
     let mut redraw = Redraw::Full;
@@ -66,7 +68,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), &'static str> {
             }
         }
         let Some(change) = burst::read(
-            |ms| window.wait_canvas(ms),
+            |ms| window.wait_sample(ms),
             |input| app.event(input, &view, &home),
         ) else {
             return Ok(());

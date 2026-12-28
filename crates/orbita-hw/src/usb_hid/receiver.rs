@@ -20,6 +20,7 @@ pub enum Report {
 pub struct Receiver {
     buttons: u8,
     pen_buttons: u8,
+    pen_pressure: Option<u16>,
     keyboard: BootKeyboard,
 }
 
@@ -32,6 +33,13 @@ impl Receiver {
         }
         if let Some(sample) = layout.pen_sample(data) {
             self.pen_buttons = sample.buttons;
+            // Keep the last measured force between reports. A malformed
+            // pressure field during contact must not widen a thin stroke.
+            self.pen_pressure = if sample.buttons & 1 != 0 {
+                sample.pressure.or(self.pen_pressure)
+            } else {
+                None
+            };
             return Some(Report::Pen(sample));
         }
         Some(self.motion(layout.decode(data, self.buttons)?))
@@ -53,11 +61,22 @@ impl Receiver {
         self.buttons | self.pen_buttons
     }
 
+    /// Last measured force for a held pen tip. Never attribute the pen's
+    /// pressure to a simultaneously held mouse on this same receiver.
+    pub const fn pen_pressure(&self) -> Option<u16> {
+        if self.buttons & 1 == 0 {
+            self.pen_pressure
+        } else {
+            None
+        }
+    }
+
     /// Release all held keys and buttons on disconnect or endpoint failure.
     /// A second call before further input yields an empty transition set.
     pub fn reset(&mut self) -> Transitions {
         self.buttons = 0;
         self.pen_buttons = 0;
+        self.pen_pressure = None;
         self.keyboard.reset()
     }
 }

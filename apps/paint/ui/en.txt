@@ -1,6 +1,10 @@
 title=Canvas
 undo=Undo
 redo=Redo
+pressure=Pen pressure
+pressure-soft=Light touch
+pressure-firm=Firm touch
+pressure-off=Pressure off
 save=Save
 export=Export PNG
 brush=Brush

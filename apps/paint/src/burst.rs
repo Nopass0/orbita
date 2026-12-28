@@ -1,25 +1,27 @@
 //! Drain a short pointer burst in order before submitting a single preview.
 //! No application commands or saved drawing data are coalesced.
 use crate::{CanvasInput, FrameInput, Redraw};
+use orbita_sdk::view::CanvasSample;
 
 const LIMIT: usize = 12;
 
 /// None means that the owning surface closed. Poll again only while
 /// processing motion or an active gesture. A release always commits the
 /// current stroke before painting, a resize invalidates the old geometry.
-pub(crate) fn read(
-    mut wait: impl FnMut(u32) -> CanvasInput,
-    mut deliver: impl FnMut(CanvasInput) -> Redraw,
+pub(crate) fn read<T: Copy + Into<CanvasSample>>(
+    mut wait: impl FnMut(u32) -> T,
+    mut deliver: impl FnMut(T) -> Redraw,
 ) -> Option<Redraw> {
     let mut redraw = Redraw::None;
     for i in 0..LIMIT {
-        let input = wait(if i == 0 { 300 } else { 1 });
+        let sample = wait(if i == 0 { 300 } else { 1 });
+        let CanvasSample { input, .. } = sample.into();
         match input {
             CanvasInput::Frame(FrameInput::Closed) => return None,
             CanvasInput::Frame(FrameInput::Idle) => break,
             _ => {}
         }
-        let change = deliver(input);
+        let change = deliver(sample);
         if change == Redraw::Full || redraw == Redraw::None {
             redraw = change;
         }

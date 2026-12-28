@@ -381,7 +381,7 @@ impl NativeView {
         }
     }
 
-    /// Consume the oldest pending action. At most 32 events are queued per window.
+    /// Consume the oldest pending action. Canvases can queue up to 32 controls and 256 layout characters in order.
     pub fn take_action(&mut self) -> Option<u64> { self.take_client_event().map(|e| e.word) }
 
     /// Deliver one complete input operation to this window's mailbox.
@@ -401,13 +401,22 @@ impl NativeView {
     /// geometry, so keep its intermediate points until the bounded queue fills.
     /// Always leave room for the corresponding button release.
     pub(crate) fn queue_input(&mut self, event: orbita_abi::window::FrameInput, captured: bool) -> bool {
-        use orbita_abi::window::FrameInput;
+        self.queue_sample(event, captured, None)
+    }
+
+    /// Keep pressure and position in the same queue entry even when
+    /// replacing a move under backpressure. Release still has a reserved slot.
+    pub(crate) fn queue_sample(&mut self, event: orbita_abi::window::FrameInput,
+                               captured: bool, pressure: Option<u16>) -> bool {
+        use orbita_abi::window::{CanvasInput, CanvasSample, FrameInput};
         if !self.interactive_frame() { return false; }
-        let Some(word) = event.encode() else { return false; };
+        let sample = CanvasSample { input: CanvasInput::Frame(event), pressure };
+        let Some(word) = sample.encode() else { return false; };
         if matches!(event, FrameInput::Move { .. })
-            && (!captured || self.events.len() >= 31)
+            && (!captured || self.controls_full(31))
             && let Some(last) = self.events.back_mut()
-            && matches!(FrameInput::decode(last.word), Some(FrameInput::Move { .. })) {
+            && matches!(CanvasSample::decode(last.word).map(|s| s.input),
+                        Some(CanvasInput::Frame(FrameInput::Move { .. }))) {
             *last = word.into();
             return true;
         }
@@ -415,7 +424,7 @@ impl NativeView {
             self.events.retain(|evt| !matches!(FrameInput::decode(evt.word), Some(FrameInput::Resize { .. })));
         }
         let limit = if matches!(event, FrameInput::Release { .. }) { 32 } else { 31 };
-        if self.events.len() >= limit { return false; }
+        if self.controls_full(limit) { return false; }
         self.events.push_back(word.into());
         true
     }

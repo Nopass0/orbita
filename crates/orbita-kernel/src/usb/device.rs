@@ -836,7 +836,16 @@ impl Device {
             }
             if pipe.driver == Driver::Mouse {
                 input.mice += 1;
-                input.buttons |= pipe.receiver.buttons();
+                let buttons = pipe.receiver.buttons();
+                if buttons & 1 != 0 {
+                    // Two independent left captures have no unique pressure.
+                    input.pen_pressure = if input.buttons & 1 == 0 {
+                        pipe.receiver.pen_pressure()
+                    } else {
+                        None
+                    };
+                }
+                input.buttons |= buttons;
             }
         }
     }

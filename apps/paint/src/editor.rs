@@ -2,7 +2,7 @@ use crate::document::{Document, Edit, History, Point, Tool};
 use crate::render::{View, index};
 use crate::storage;
 use orbita_scene::{Color, Rect};
-use orbita_sdk::view::{CanvasInput, CanvasKey, FrameInput};
+use orbita_sdk::view::{CanvasInput, CanvasKey, CanvasSample, FrameInput};
 use std::path::Path;
 
 pub(crate) const WIDTHS: [usize; 5] = [2, 5, 10, 20, 36];
@@ -20,9 +20,49 @@ pub(crate) fn tool(name: &str) -> Option<Tool> {
     })
 }
 
+/// Pressure response for freehand tools. The selected mouse width stays
+/// the upper limit for every curve, including light-touch mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pressure {
+    Normal,
+    Soft,
+    Firm,
+    Off,
+}
+
+impl Pressure {
+    fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Soft,
+            Self::Soft => Self::Firm,
+            Self::Firm => Self::Off,
+            Self::Off => Self::Normal,
+        }
+    }
+
+    fn radius(self, tool: Tool, width: usize, pressure: Option<u16>) -> usize {
+        let cap = width.div_ceil(2).clamp(1, 32);
+        let Some(force) = pressure else { return cap };
+        if !matches!(tool, Tool::Brush | Tool::Eraser) {
+            return cap;
+        }
+        let p = usize::from(force);
+        let bend = p * (65535 - p) / 65535;
+        let value = match self {
+            Self::Normal => p,
+            Self::Soft => p + bend,
+            Self::Firm => p - bend,
+            Self::Off => return cap,
+        };
+        1 + ((cap - 1) * value + 32767) / 65535
+    }
+}
+
 struct Stroke {
     start: Point,
     last: Point,
+    radius: usize,
+    pen: bool,
     before: Document,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +77,7 @@ pub(crate) struct Editor {
     pub(crate) tool: Tool,
     pub(crate) color: Color,
     pub(crate) width: usize,
+    pub(crate) pressure: Pressure,
     pub(crate) hover: Option<String>,
     pub(crate) status: String,
     pressed: Option<String>,
@@ -49,6 +90,7 @@ impl Editor {
             tool: Tool::Brush,
             color: [0; 3],
             width: WIDTHS[2],
+            pressure: Pressure::Normal,
             hover: None,
             status: "640 × 416".into(),
             pressed: None,
@@ -61,6 +103,10 @@ impl Editor {
     }
 
     fn activate(&mut self, act: &str, view: &View, home: &Path) -> Redraw {
+        if act == "pressure" {
+            self.pressure = self.pressure.next();
+            return Redraw::Controls;
+        }
         if let Some(t) = tool(act) {
             self.tool = t;
             return Redraw::Controls;
@@ -126,7 +172,7 @@ impl Editor {
             Redraw::None
         }
     }
-    fn start(&mut self, point: Point, en: bool) -> Redraw {
+    fn start(&mut self, point: Point, en: bool, pressure: Option<u16>) -> Redraw {
         let d = &mut self.history.doc;
         if self.tool == Tool::Picker {
             self.color = d.paper(point.0, point.1);
@@ -144,57 +190,78 @@ impl Editor {
         }
         self.status = "640 × 416".into();
         let before = d.clone();
+        let radius = self.pressure.radius(self.tool, self.width, pressure);
         d.layer_mut()
-            .draw(self.tool, point, point, self.width.div_ceil(2), self.color);
+            .draw(self.tool, point, point, radius, self.color);
         if self.tool == Tool::Fill {
             self.history.record(before);
         } else {
             self.stroke = Some(Stroke {
                 start: point,
                 last: point,
+                radius,
+                pen: pressure.is_some(),
                 before,
             });
         }
         Redraw::Full
     }
 
-    fn extend(&mut self, p: Point, release: bool) -> Redraw {
+    fn extend(&mut self, p: Point, release: bool, pressure: Option<u16>) -> Redraw {
         let Some(g) = self.stroke.as_mut() else {
             return Redraw::None;
         };
-        let moved = p != g.last;
-        if moved {
-            let from = if self.tool.shape() {
+        // A pen release can carry hover coordinates after contact ended.
+        // A mouse release still contributes its final position as before.
+        let p = if g.pen && release { g.last } else { p };
+        let radius = if g.pen && pressure.is_none() {
+            g.radius
+        } else {
+            self.pressure
+                .radius(self.tool, self.width, pressure.filter(|_| g.pen))
+        };
+        let changed = p != g.last || radius > g.radius;
+        if changed {
+            if self.tool.shape() {
                 self.history.doc = g.before.clone();
-                g.start
+                self.history
+                    .doc
+                    .layer_mut()
+                    .draw(self.tool, g.start, p, radius, self.color);
             } else {
-                g.last
-            };
-            self.history.doc.layer_mut().draw(
-                self.tool,
-                from,
-                p,
-                self.width.div_ceil(2),
-                self.color,
-            );
+                self.history.doc.layer_mut().stroke(
+                    g.last,
+                    p,
+                    (g.radius, radius),
+                    self.color,
+                    self.tool == Tool::Eraser,
+                );
+            }
             g.last = p;
         }
+        g.radius = radius;
         if release {
             if let Some(done) = self.stroke.take() {
                 self.history.record(done.before);
             }
             Redraw::Full
-        } else if moved {
+        } else if changed {
             Redraw::Full
         } else {
             Redraw::None
         }
     }
 
-    pub(crate) fn event(&mut self, event: CanvasInput, view: &View, home: &Path) -> Redraw {
+    pub(crate) fn event(
+        &mut self,
+        event: impl Into<CanvasSample>,
+        view: &View,
+        home: &Path,
+    ) -> Redraw {
         use CanvasInput::*;
-        let key = match event {
-            Frame(frame) => return self.input(frame, view, home),
+        let CanvasSample { input, pressure } = event.into();
+        let key = match input {
+            Frame(frame) => return self.input(frame, pressure, view, home),
             Key {
                 key: CanvasKey::Escape,
                 ..
@@ -221,6 +288,7 @@ impl Editor {
             },
             Text(c) => match c.to_ascii_lowercase() {
                 'b' => "brush",
+                'p' => "pressure",
                 'e' => "eraser",
                 'l' => "line",
                 'r' => "rect",
@@ -239,7 +307,13 @@ impl Editor {
         self.activate(key, view, home)
     }
 
-    pub(crate) fn input(&mut self, event: FrameInput, view: &View, home: &Path) -> Redraw {
+    fn input(
+        &mut self,
+        event: FrameInput,
+        pressure: Option<u16>,
+        view: &View,
+        home: &Path,
+    ) -> Redraw {
         match event {
             FrameInput::Press { x, y } => {
                 if !self.idle() {
@@ -249,16 +323,16 @@ impl Editor {
                     return Redraw::None;
                 };
                 if action == "draw" {
-                    return self.start(local(view.paper(), x, y), view.en);
+                    return self.start(local(view.paper(), x, y), view.en, pressure);
                 }
                 self.pressed = Some(action.into());
                 Redraw::None
             }
             FrameInput::Move { x, y } if self.stroke.is_some() => {
-                self.extend(local(view.paper(), x, y), false)
+                self.extend(local(view.paper(), x, y), false, pressure)
             }
             FrameInput::Release { x, y } if self.stroke.is_some() => {
-                self.extend(local(view.paper(), x, y), true)
+                self.extend(local(view.paper(), x, y), true, None)
             }
             FrameInput::Release { x, y } => {
                 if let Some(key) = self.pressed.take()
@@ -313,8 +387,8 @@ mod tests {
         assert_eq!(editor.tool, Tool::Rect);
         assert_eq!(editor.width, 36);
         editor.event(key('n', false), &v, home);
-        editor.start((41, 90), false);
-        editor.extend((89, 190), false);
+        editor.start((41, 90), false, None);
+        editor.extend((89, 190), false, None);
         assert_eq!(editor.event(key('z', false), &v, home), Redraw::None);
         editor.event(
             CanvasInput::Key {
@@ -348,7 +422,7 @@ mod tests {
             Move { x: 200, y: 266 },
             Release { x: 350, y: 230 },
         ] {
-            app.input(e, &view, home);
+            app.input(e, None, &view, home);
         }
         assert_eq!(app.history.doc.layers.len(), 1);
         assert!(app.history.doc.pixel(20, 20) != 0);
@@ -363,16 +437,19 @@ mod tests {
         let v = View::new(Default::default()).unwrap();
         let mut app = Editor::new(Document::default());
         app.tool = Tool::Line;
-        app.start((4, 4), false);
-        app.extend((60, 4), false);
+        app.start((4, 4), false, None);
+        app.extend((60, 4), false, None);
         assert_ne!(app.history.doc.pixel(59, 4), 0);
-        app.extend((4, 60), true);
+        app.extend((4, 60), true, None);
         assert_eq!(app.history.doc.pixel(59, 4), 0);
         assert_ne!(app.history.doc.pixel(4, 59), 0);
         app.activate("add", &v, Path::new("."));
         app.activate("eye0", &v, Path::new("."));
         assert!(!app.history.doc.selected().visible);
-        assert_eq!(app.start((4, 4), false), Redraw::Controls);
+        assert_eq!(app.start((4, 4), false, None), Redraw::Controls);
         assert_eq!(app.history.doc.selected().get(4, 4), 0);
     }
 }
+
+#[cfg(test)]
+mod pressure_tests;

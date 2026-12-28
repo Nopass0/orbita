@@ -119,6 +119,21 @@ class ReceiverTest(unittest.TestCase):
             (0x82, 0, 10, 14, 1, 65535, 65535, 0, 0, 65535),
         ])
 
+    def test_pen_pressure_and_tip_are_independent_even_at_zero_force(self):
+        self.assertRaises(ValueError, self.device.report, left=True, pressure=20)
+        device = rx.Receiver(pen=True)
+        self.addCleanup(device.close)
+        device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+        device.handle(rx.START_INTERRUPT, 0, bytes([0x82]))
+        self.assertRaises(ValueError, device.report, pressure=1)
+        for bad in (-1, 4096, True):
+            self.assertRaises(ValueError, device.report, left=True, pressure=bad)
+        for pressure in (0, 1, 1023, 4095):
+            device.report(left=True, pressure=pressure)
+            data = self.packets[-1][1]
+            self.assertEqual(data[4:6], bytes([14, 17]))
+            self.assertEqual(int.from_bytes(data[-2:], "little"), pressure)
+
     def test_pen_bounds_and_invalid_combinations(self):
         self.assertRaises(ValueError, rx.Receiver, combo=True, pen=True)
         self.assertRaises(ValueError, rx.Receiver, packed=True, pen=True)

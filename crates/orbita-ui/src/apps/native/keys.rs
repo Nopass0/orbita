@@ -4,17 +4,44 @@ use super::NativeView;
 use crate::{FrameInput, Key};
 use orbita_abi::window::{CanvasInput, CanvasKey};
 
+// Four full PS/2 drain cycles can be pending while a guest paints a
+// document. Keep text and shortcuts in one FIFO, with separate budgets.
+// Only layout scalars use this reserve. Clipboard grants never do.
+const TEXT_CAPACITY: usize = 256;
+
 impl NativeView {
+    fn queued_scalars(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|e| matches!(CanvasInput::decode(e.word), Some(CanvasInput::Text(_))))
+            .count()
+    }
+
+    // Motion at ordinary occupancy must stay constant-time. Count text
+    // only when it could change whether a pointer packet can be queued.
+    pub(super) fn controls_full(&self, limit: usize) -> bool {
+        self.events.len() >= limit && self.events.len() - self.queued_scalars() >= limit
+    }
+
     pub(crate) fn canvas_keyboard(&mut self, input: &FrameInput, clipboard: &str) {
-        if !self.interactive_frame() {
+        if (input.text.is_empty() && input.keys.is_empty()) || !self.interactive_frame() {
             return;
         }
+        let queued = self.queued_scalars();
+        let mut scalars = TEXT_CAPACITY.saturating_sub(queued);
+        // Leave the last control slot for the release of a captured pointer.
+        let mut controls = 31usize.saturating_sub(self.events.len() - queued);
         let mut push = |event: CanvasInput| {
-            // Reserve the last slot for a captured pointer release.
-            if self.events.len() < 31
+            let remaining = if matches!(event, CanvasInput::Text(_)) {
+                &mut scalars
+            } else {
+                &mut controls
+            };
+            if *remaining > 0
                 && let Some(encoded) = super::WindowEvent::keyboard(event, clipboard)
             {
                 self.events.push_back(encoded);
+                *remaining -= 1;
             }
         };
         // A slow frame can contain e.g. "a", Enter, "b" and Ctrl+S.
@@ -31,7 +58,7 @@ impl NativeView {
         let paired = !input.text.is_empty()
             && input.keys.iter().filter(|k| printable(k)).count() == text.clone().count();
         if !paired && !(input.mods.alt || input.mods.logo || input.mods.ctrl) {
-            for c in text.by_ref().take(31) {
+            for c in text.by_ref().take(TEXT_CAPACITY) {
                 push(CanvasInput::Text(c));
             }
         }

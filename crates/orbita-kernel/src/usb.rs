@@ -39,6 +39,8 @@ pub(crate) struct Input {
     pub mice: usize,
     /// A fresh in-range sample only. An idle pen cannot steal the cursor.
     pub pen: Option<orbita_hw::usb_hid::mouse::PenPosition>,
+    /// A single held pen tip, including polls between new reports.
+    pub pen_pressure: Option<u16>,
     pub buttons: u8,
     pub dx: i32,
     pub dy: i32,

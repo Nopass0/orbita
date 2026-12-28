@@ -40,6 +40,23 @@ class PaintLaunch(unittest.TestCase):
                     (8, 5, bytes(3) + PALETTE + bytes(21))]:
             self.assertFalse(visible(bad))
 
+    def test_pressure_proof_requires_independent_saved_widths_and_clean_lift(self):
+        layer = bytearray(640 * 416 * 4)
+        check = paint["pressure_widths"]
+        for y in (70, 190, 310):
+            for x, radius in zip((100, 310, 500), (1, 10, 18) if y == 70 else (18, 18, 18)):
+                for row in range(y - radius, y + radius + 1):
+                    layer[4 * (640 * row + x) + 3] = 200
+        self.assertEqual(check(layer), [[3, 21, 37], [37, 37, 37], [37, 37, 37]])
+        for x, y in [(100, 71), (500, 70), (100, 190), (310, 310), (70, 250)]:
+            i = 4 * (640 * y + x) + 3
+            layer[i] ^= 200
+            with self.assertRaises(AssertionError):
+                check(layer)
+            layer[i] ^= 200
+        with self.assertRaises(ValueError):
+            check(layer[:-1])
+
     def test_software_target_unchanged_and_kvm_never_silently_emulated(self):
         self.assertEqual(cpu_args("tcg"), ["-accel", "tcg", "-cpu", "qemu64"])
         self.assertEqual(cpu_args("kvm"), ["-accel", "kvm", "-cpu", "host"])

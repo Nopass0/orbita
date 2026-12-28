@@ -133,7 +133,10 @@ class Receiver:
         self.send(ENDPOINTS, endpoints())
         self.send(CONNECT, struct.pack("<BBBBHHH", self.speed, 0, 0, 0, 0x1209, 0x0069, 0x0100))
 
-    def report(self, dx=0, dy=0, left=False, vendor=False, leave=False):
+    def report(self, dx=0, dy=0, left=False, vendor=False, leave=False, *, pressure=None):
+        if pressure is not None and (not self.pen or not left or vendor or leave
+                                     or type(pressure) is not int or not 0 <= pressure <= 4095):
+            raise ValueError("pressure needs a contacting pen and a 12-bit reading")
         if leave and (not self.pen or vendor or dx or dy or left):
             raise ValueError("expected a dedicated pen proximity-loss report")
         if not self.interrupt.wait(5):
@@ -150,7 +153,8 @@ class Receiver:
             if not 0 <= x < 1920 or not 0 <= y < 1080:
                 raise ValueError("pen outside the test canvas")
             self.position = x, y
-            data = struct.pack("<BBHHbbH", 14, 16 | int(left), x * 8, y * 16, 90, -90, 2048 if left else 0)
+            raw = (2048 if left else 0) if pressure is None else pressure
+            data = struct.pack("<BBHHbbH", 14, 16 | int(left), x * 8, y * 16, 90, -90, raw)
         elif self.packed:
             data = packed_report(dx, dy, left)
         else:
