@@ -8,11 +8,13 @@ use crate::runtime::metrics::Frames;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaylandStats {
     /// Inclusive entry microseconds for the leader, its workers and children.
+    /// Paired wall time is charged once to the BSP worker.
     pub role_us: [u64; 3],
     /// Partition of worker entry microseconds by the primary leader's
     /// recorded state. The buckets are runnable, futex (including PI), poll
     /// or epoll, local or audio I/O, sleep, other wait and absent, in order.
     /// No deadlines or descriptors are rechecked to classify a wait.
+    /// A leader admitted in the same turn counts as runnable.
     pub worker_wait_us: [u64; 7],
     /// Worker entry microseconds with a full local reply batch while the
     /// leader was queued. This is a subset of `worker_wait_us[0]`.

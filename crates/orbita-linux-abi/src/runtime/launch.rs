@@ -19,6 +19,8 @@ pub struct LaunchProfile {
     pub enter: u64,
     /// Breakdown of `enter` by stop (timer, syscall), then by thread
     /// (primary leader, primary worker, any descendant). No IDs are retained.
+    /// In a paired turn both stops count. Wall time is charged once to
+    /// the BSP worker, including any time waiting for the leader.
     pub entries: [[EntryStats; 3]; 2],
     /// Entry costs up to the first accepted connection, initial top-level
     /// configure, buffer snapshot and acceptance by the window owner.

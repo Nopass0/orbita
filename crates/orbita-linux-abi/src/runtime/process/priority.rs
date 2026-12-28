@@ -1,9 +1,22 @@
 //! Linux scheduling queries for the cooperative ELF runtime. Guest
-//! threads use one virtual CPU, equal quanta and SCHED_OTHER. These
+//! threads share a CPU mask, equal quanta and SCHED_OTHER. These
 //! queries never inspect the host process or change a native priority.
 use super::{Machine, Result};
 
 impl Machine<'_> {
+    #[cfg(not(feature = "tools"))]
+    pub(in crate::runtime) fn getcpu(&mut self, cpu: u64, node: u64) -> Result<u64> {
+        // Linux writes a pair of optional 32-bit integers and ignores the
+        // obsolete userspace cache argument. This domain has one NUMA node.
+        if cpu != 0 {
+            self.vm.write(cpu, &self.local.cpu_id().to_le_bytes())?;
+        }
+        if node != 0 {
+            self.vm.write(node, &0u32.to_le_bytes())?;
+        }
+        Ok(0)
+    }
+
     fn live_task(&self, id: u64) -> bool {
         id == 0
             || id == self.tid
@@ -72,7 +85,10 @@ impl Machine<'_> {
                 if len < 8 || len % 8 != 0 {
                     return Err(22);
                 }
-                self.vm.put(c, 1)?;
+                let mask = 1;
+                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                let mask = if self.parallel.enabled() { 3 } else { mask };
+                self.vm.put(c, mask)?;
                 Ok(8)
             }
             _ => Err(38),
@@ -92,6 +108,23 @@ mod tests {
             ..Default::default()
         };
         m.syscall(&mut regs, [a, b, c, 0, 0, 0])
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn getcpu_uses_optional_checked_int_pointers_and_a_zero_baseline() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, u64::MAX).unwrap();
+        assert_eq!(query(&mut m, 309, 0, 0, u64::MAX), Ok(0));
+        assert_eq!(query(&mut m, 309, p, 0, 0), Ok(0));
+        assert_eq!(m.vm.word(p), Ok(0xffff_ffff_0000_0000));
+        assert_eq!(query(&mut m, 309, 0, p + 4, 0), Ok(0));
+        assert_eq!(m.vm.word(p), Ok(0));
+        assert_eq!(query(&mut m, 309, p + 4093, 0, 0), Err(14));
+        m.vm.protect(p, 4096, 1).unwrap();
+        assert_eq!(query(&mut m, 309, 0, p, 0), Err(14));
     }
 
     #[test]

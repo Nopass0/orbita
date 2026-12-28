@@ -402,6 +402,75 @@ class TelegramPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measure"):
             pair.compare(self.root)
 
+    @staticmethod
+    def parallel_boot(enabled, visible):
+        report = fixture(visible, 3, 12, mode="rep")
+        report["cpus"] = 2
+        guest = report["guest_timings"]
+        guest["online_cpus"] = 2
+        guest["submission_ns"] = dict(to_surface=6000000, wait_scene=500, scene=100, total=6000600)
+        if enabled:
+            guest["parallel"] = dict(
+                first=dict(attempts=20, completed=14, overlap=10, peer_timers=8, peer_syscalls=6, failures=0),
+                stop=dict(attempts=25, completed=17, overlap=11, peer_timers=9, peer_syscalls=8, failures=0))
+        return report
+
+    def test_paired_threads_require_equal_live_cpu_counts_and_early_overlap(self):
+        for idx, (name, path) in enumerate(self.paths.items()):
+            report = self.parallel_boot(name in pair.ENABLED, 15 + idx)
+            path.write_text(json.dumps(report))
+        stats = pair.compare(self.root, parallel=True)
+        self.assertEqual((stats["comparison"], stats["cpus"]), ("parallel_quantum", 2))
+        self.assertEqual(stats["mean_enabled"]["guest_pair_first_completed"], 14)
+        self.assertEqual(stats["mean_baseline"]["guest_pair_stop_completed"], 0)
+        self.assertEqual(stats["mean_enabled_minus_baseline"]["guest_submission_ns"], 0)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, parallel=True, quad=True)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, batch=True)
+
+    def test_rejects_mismatched_executions_and_damaged_surface_timing(self):
+        for change in (
+                lambda r, g: r.update(cpus=1),
+                lambda r, g: g.update(online_cpus=True),
+                lambda r, g: g["submission_ns"].update(total=6000601),
+                lambda r, g: g["parallel"]["first"].update(overlap=0),
+                lambda r, g: g["parallel"]["first"].update(overlap=15),
+                lambda r, g: g["parallel"]["first"].update(overlap=True),
+                lambda r, g: g["parallel"]["stop"].update(failures=1),
+                lambda r, g: g["parallel"]["stop"].update(overlap=9),
+                lambda r, g: g["parallel"]["stop"].update(attempts=21),
+                lambda r, g: g["parallel"]["stop"].update(peer_syscalls=7),
+                lambda r, g: g["parallel"]["stop"].update(peer_syscalls=2, peer_timers=15)):
+            report = self.parallel_boot(True, 15)
+            change(report, report["guest_timings"])
+            with self.assertRaises(ValueError):
+                pair.sample(report, True, parallel=True)
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.parallel_boot(not enabled, 15), enabled, parallel=True)
+
+    def test_pair_serial_requires_exact_rows_and_order(self):
+        report = self.parallel_boot(True, 15)
+        guest = report["guest_timings"]
+        rows = []
+        for phase, sample in guest["parallel"].items():
+            fields = " ".join(f"{k}={sample[k]}" for k in pair.elf_telegram.PAIR_KEYS)
+            rows.append(f"linux: Telegram parallel {phase} {fields}\r\n")
+        first = "linux: Telegram first "
+        stop = "linux: Telegram stop "
+        end = "desktop job telegram exit=0 "
+        log = first + "\n" + rows[0] + stop + "\n" + rows[1] + end
+        parse = pair.elf_telegram.parallel_counts
+        self.assertEqual(parse(log, 0, log.index(stop), guest, guest["stop"]), guest["parallel"])
+        self.assertIsNone(parse("ordinary", 0, 1, guest, guest["stop"]))
+        for invalid in (log + rows[0], log.replace(rows[0], ""), log.replace(rows[1], ""),
+                        log.replace("completed=14", "completed=014"), log.replace(end, ""),
+                        log.replace(rows[1], rows[0]), log.replace("failures=0", "failures=2"),
+                        log.replace("peer_timers=9", "peer_timers=18446744073709551616")):
+            with self.assertRaises(ValueError):
+                parse(invalid, 0, invalid.index(stop), guest, guest["stop"])
+
     def quad_fixture(self, enabled, visible):
         report = fixture(visible, 3, 10, mode="rep")
         count = 340 if enabled else 678

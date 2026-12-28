@@ -54,6 +54,13 @@ pub(super) struct Wait {
     usage: u64,
 }
 
+#[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+impl Wait {
+    pub(super) fn vfork(self) -> bool {
+        matches!(self.report, Report::ResumeOnExec)
+    }
+}
+
 #[derive(Default, Clone)]
 struct ProcFiles {
     exe: Option<String>,
@@ -162,6 +169,12 @@ impl Default for Family {
 }
 
 impl Family {
+    // A vfork peer may share the active space without a parked root.
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    pub(super) fn private_primary(&self) -> bool {
+        self.pid() == 1 && Rc::strong_count(&self.active.space) == 1
+    }
+
     pub(super) fn process_count(&self) -> u16 {
         (self.queue.len() + 1).min(u16::MAX as usize) as u16
     }
@@ -751,6 +764,11 @@ impl Machine<'_> {
             self.family.active.space = Rc::new(());
         }
         self.tid = self.family.pid();
+        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        if self.parallel.enabled() {
+            // A successful exec has already discarded rseq and TLS.
+            self.local.after_pair_exec(previous, self.tid == 1);
+        }
         self.clear_tid = 0;
         self.family.active.execed = true;
         self.family.active.initializing_maps = false;

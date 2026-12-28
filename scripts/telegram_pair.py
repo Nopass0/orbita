@@ -56,13 +56,13 @@ def transfer(medium, guest):
     return geometry
 
 
-def cold_launch(report):
+def cold_launch(report, *, parallel=False):
     """Recheck the runner's milestones and the complete interaction after the first frame."""
     other_modes = ("relaunch", "telegram_click_recording", "telegram_preview_capture",
                    "telegram_dock_restore", "telegram_tcp", "telegram_keyboard")
     wire = report["guest_timings"].get("admission_format")
     if (report["suite"] != "telegram-desktop" or report["accelerator"] != "kvm"
-            or counter(report, "cpus") != 1 or counter(report, "memory_mib") != 3072
+            or counter(report, "cpus") != (2 if parallel else 1) or counter(report, "memory_mib") != 3072
             or report["telegram_native"] is not True or report["telegram_direct"] is not True
             or report["telegram_settings_closed"] is not True or report["elf_stats"] is not False
             or report["telegram_launcher"] != "launcher.ppm"
@@ -70,7 +70,9 @@ def cold_launch(report):
             or wire not in (None, "TG1")
             or report["checks"] != elf_telegram.native_checks(compact=wire == "TG1")
             or any(key in report for key in other_modes)):
-        raise ValueError("expected KVM launcher and Settings with 1 CPU and 3072 MiB")
+        raise ValueError(f"expected KVM launcher and Settings with {2 if parallel else 1} CPUs and 3072 MiB")
+    if not parallel and "parallel" in report["guest_timings"]:
+        raise ValueError("unexpected parallel counters in a single CPU comparison")
     host = report["host_timings_ms"]
     cold = cold_observations(host, report["guest_timings"], report["launch_medium"])
     if ("first_click" in report or "launch_to_input_down" in host or "launch_to_input_up" in host):
@@ -158,10 +160,38 @@ def quad_metrics(medium, guest, geometry, enabled):
                 **{f"guest_body_{k}_us": v for k, v in values.items()})
 
 
-def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False):
-    if sum((batch, serial, vectors, budget, quad)) > 1:
+def parallel_metrics(guest, enabled):
+    """A real overlap before the first surface is required on both test boots."""
+    if counter(guest, "online_cpus") != 2:
+        raise ValueError("two live CPUs are required")
+    submission = guest["submission_ns"]
+    surface = counter(submission, "to_surface")
+    waiting = counter(submission, "wait_scene")
+    scene = counter(submission, "scene", 0)
+    total = counter(submission, "total")
+    if total != surface + waiting + scene or surface < counter(guest["admission_ns"], "request"):
+        raise ValueError("invalid desktop submission intervals")
+    pairs = guest.get("parallel")
+    if enabled:
+        if not pairs:
+            raise ValueError("missing native pair observations")
+        elf_telegram.validate_pairs(pairs, guest, guest["stop"])
+        counter(pairs["first"], "overlap")
+    elif "parallel" in guest:
+        raise ValueError("unexpected paired kernel on a control boot")
+    result = dict(guest_to_surface_ns=surface, guest_wait_scene_ns=waiting, guest_scene_ns=scene,
+                  guest_submission_ns=total)
+    for phase in ("first", "stop"):
+        for field in elf_telegram.PAIR_KEYS:
+            result[f"guest_pair_{phase}_{field}"] = pairs[phase][field] if enabled else 0
+    return result
+
+
+def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
+           parallel=False):
+    if sum((batch, serial, vectors, budget, quad, parallel)) > 1:
         raise ValueError("select one comparison")
-    cold = cold_launch(report)
+    cold = cold_launch(report, parallel=parallel)
     guest = report["guest_timings"]
     stop = guest["stop"]
     phases = guest["runtime_us"]["by_wayland"]
@@ -170,7 +200,8 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    if ((leader > 0) != (enabled or batch or serial or vectors or budget or quad) or leader != counter(stop, "leader_turns", 0)
+    if ((not parallel and (leader > 0) != (enabled or batch or serial or vectors or budget or quad))
+            or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
     if (counter(guest, "frames") != 1 or counter(stop, "frames") < 2
@@ -180,10 +211,10 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
                    for key in ("enosys", "protocol_errors"))):
         raise ValueError("incomplete or failed launch and shutdown")
     waits = cfg["worker_wait_us"]
-    queued = counter(waits, "queued")
+    queued = counter(waits, "queued", 0 if parallel else 1)
     queued_full = counter(cfg, "queued_full_us", 0)
     main = counter(cfg, "main_us")
-    ready = counter(cfg, "main_with_ready_peer_us")
+    ready = counter(cfg, "main_with_ready_peer_us", 0 if parallel else 1)
     if queued_full > queued or ready > main:
         raise ValueError("inconsistent preconfigure queue times")
     metrics = dict(
@@ -204,24 +235,28 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
     # Earlier rotation reports predate the handoff counter.
-    if (batch or serial or vectors or budget or quad or "batch_handoffs" in guest or "batch_handoffs" in stop
+    if (parallel or batch or serial or vectors or budget or quad or "batch_handoffs" in guest or "batch_handoffs" in stop
             or "batch_limit" in guest or "batch_limit" in stop):
         limit = (256 if enabled else 128) if budget else None
-        metrics["guest_batch_handoffs"] = batch_handoffs(
-            guest, cfg, serial or vectors or budget or quad or (batch and enabled), limit)
+        observed = counter(guest, "batch_handoffs", 0)
+        expected = observed > 0 if parallel else serial or vectors or budget or quad or (batch and enabled)
+        metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
     if vectors or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad:
+    if vectors or budget or quad or parallel:
         metrics.update(serial_logs(guest))
+    if parallel:
+        metrics.update(parallel_metrics(guest, enabled))
     geometry = transfer(report["launch_medium"], guest)
     if quad:
         metrics.update(quad_metrics(report["launch_medium"], guest, geometry, enabled))
     return geometry, metrics
 
 
-def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False):
+def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
+            parallel=False):
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -233,14 +268,15 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             if report in reports:
                 raise ValueError("duplicate boot report")
             current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial,
-                                         vectors=vectors, budget=budget, quad=quad)
+                                         vectors=vectors, budget=budget, quad=quad,
+                                         parallel=parallel)
             if reports:
                 if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
                     raise ValueError("different first click modes")
                 if reports[0]["checks"] != report["checks"]:
                     raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
-                if (vectors or budget or quad) and first["serial_mode"] != guest["serial_mode"]:
+                if (vectors or budget or quad or parallel) and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
                 if (not vectors or name in ENABLED) and first.get("vectors") != guest.get("vectors"):
                     raise ValueError("different vector modes")
@@ -263,10 +299,12 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "worker_budget"
     if quad:
         comparison = "ahci_quad"
-    result = dict(comparison=comparison, accelerator="kvm", cpus=1, memory_mib=3072,
+    if parallel:
+        comparison = "parallel_quantum"
+    result = dict(comparison=comparison, accelerator="kvm", cpus=2 if parallel else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
-    if serial or vectors or budget or quad:
+    if serial or vectors or budget or quad or parallel:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if vectors:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
@@ -281,6 +319,8 @@ if __name__ == "__main__":
                       help="compare worker handoffs with leader extensions in both kernels")
     mode.add_argument("--budget", action="store_true",
                       help="compare 256 vs 128 worker handoffs with the same leader policy")
+    mode.add_argument("--parallel", action="store_true",
+                      help="compare sibling execution on two CPUs with the serial scheduler on the same CPUs")
     mode.add_argument("--quad", action="store_true",
                       help="compare 1 MiB and 512 KiB AHCI windows on the same cold profile")
     mode.add_argument("--serial", action="store_true",
@@ -290,7 +330,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors,
-                         budget=args.budget, quad=args.quad)
+                         budget=args.budget, quad=args.quad, parallel=args.parallel)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

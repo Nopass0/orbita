@@ -235,6 +235,8 @@ enum Source {
 }
 
 pub(super) struct Session {
+    #[cfg(feature = "parallel-quantum")]
+    pairs: desktop::pair::Stats,
     #[cfg(feature = "test-kit")]
     pub(super) launch: launch::Launch,
     source: Source,
@@ -274,6 +276,8 @@ impl Session {
         Self {
             #[cfg(feature = "test-kit")]
             launch: launch::Launch::default(),
+            #[cfg(feature = "parallel-quantum")]
+            pairs: desktop::pair::Stats::default(),
             source,
             check,
             tcp,
@@ -355,6 +359,13 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        #[cfg(feature = "parallel-quantum")]
+        if phase == "first" && self.telegram() {
+            report.line(format_args!(
+                "linux: Telegram parallel first {}",
+                desktop::pair::current_stats()
+            ));
+        }
         if cfg!(feature = "test-kit") && self.frames != 0 {
             report.line(format_args!(
                 "linux: {label} frame costs {phase} turns={} active_ms={} copy_ms={} commits={} replaced={} reused={} bytes={} copied_bytes={} partial_commits={}",
@@ -432,12 +443,25 @@ impl Session {
         let first = core::mem::replace(&mut self.fresh, false);
         #[cfg(feature = "test-kit")]
         self.launch.entered();
-        match self.step(first) {
+        #[cfg(feature = "parallel-quantum")]
+        desktop::pair::resume_stats(self.pairs);
+        let step = self.step(first);
+        #[cfg(feature = "parallel-quantum")]
+        {
+            self.pairs = desktop::pair::pause_stats();
+        }
+        match step {
             Ok(None) => None,
             result => {
                 #[cfg(feature = "test-kit")]
                 self.launch.first_report.flush(log_line);
                 self.report("stop");
+                #[cfg(feature = "parallel-quantum")]
+                if self.telegram() {
+                    log_line_fmt(format_args!("linux: Telegram parallel stop {}", self.pairs));
+                } else {
+                    log_line_fmt(format_args!("linux: desktop pair {}", self.pairs));
+                }
                 if !matches!(result, Ok(Some(0))) && !self.telegram()
                     && let Some(app) = &self.app
                 {

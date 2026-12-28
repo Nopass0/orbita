@@ -14,6 +14,31 @@ pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<
     (services()?.enter)(regs, Some(labels))
 }
 
+#[cfg(feature = "parallel-quantum")]
+pub(super) fn pair_available() -> bool {
+    services().is_some_and(|s| (s.pair_available)())
+}
+
+#[cfg(feature = "parallel-quantum")]
+pub(super) unsafe fn enter_pair(
+    current: &mut Registers,
+    local: Option<Linux>,
+    peer: &mut Registers,
+) -> crate::kernel::PairResult {
+    services().map_or(crate::kernel::PairResult::Unavailable, |s| {
+        (s.enter_pair)(current, local, peer)
+    })
+}
+
+#[cfg(feature = "parallel-quantum")]
+pub(super) unsafe fn enter_on(
+    regs: &mut Registers,
+    local: Option<Linux>,
+    cpu: u32,
+) -> Option<(Stop, u16)> {
+    (services()?.enter_on)(regs, local, cpu)
+}
+
 #[cfg(target_os = "uefi")]
 pub(super) use paging::*;
 

@@ -11,14 +11,16 @@ accel=${ORBITA_QEMU_ACCEL:-kvm}
 proof="$5"
 baseline=${ORBITA_TELEGRAM_BASELINE:-}
 pair_args=()
+cpus=1
 case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM_VECTORS:-0}" in
     0,0,0) ;;
     1,0,0) pair_args=(--batch) ;;
     budget,0,0) pair_args=(--budget) ;;
     quad,0,0) pair_args=(--quad) ;;
+    parallel,0,0) pair_args=(--parallel); cpus=2 ;;
     0,1,0) pair_args=(--serial) ;;
     0,0,1) pair_args=(--vectors) ;;
-    *) echo "Use BATCH=1, budget or quad, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
+    *) echo "Use BATCH=1, budget, quad or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2
@@ -30,7 +32,7 @@ if [[ -n "$baseline" ]]; then
         exit 2
     fi
 fi
-common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072
+common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus "$cpus" --memory 3072
         --timeout 900 --telegram-native --telegram-launcher --telegram-settings)
 
 run_guest() {

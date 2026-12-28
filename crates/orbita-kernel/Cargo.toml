@@ -12,6 +12,7 @@ default = ["v8-browser"]
 test-avx = ["test-kit"]
 # Measure four-block AHCI windows against two blocks on the same medium.
 test-quad = ["test-kit"]
+parallel-quantum = ["test-kit", "orbita-linux-abi/parallel-quantum", "orbita-arch-x86_64/parallel-quantum"]
 # Explicit test image. No samples or inspector in the production desktop.
 test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab", "orbita-linux-abi/launch-profile"]
 server = []

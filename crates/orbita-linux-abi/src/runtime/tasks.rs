@@ -9,6 +9,10 @@ use crate::time::Duration;
 mod clone3;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 pub(super) mod launch;
+#[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+mod pair;
+#[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+pub(super) use pair::Parallel;
 mod pi;
 mod robust;
 mod rseq;
@@ -57,6 +61,10 @@ pub(super) struct Tasks {
     wait: Option<Block>,
     retry_io: bool,
     pending: VecDeque<Paused>,
+    // The next runnable TID from this same poll. Valid only up to the
+    // first entry attempt, dispatch or return to the desktop.
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    next_polled: Option<u64>,
     reschedule: bool,
     extended: bool,
     exiting: Option<i32>,
@@ -71,6 +79,29 @@ struct Paused {
     // transfer, or an earlier poll already cleared the wait condition.
     was_blocked: bool,
     wait: Option<Block>,
+}
+
+impl Paused {
+    // This check cannot consume events or change a wait or its result.
+    fn blocked_at_tick(&self, now: Instant, events: &super::events::Events) -> bool {
+        match self.wait {
+            Some(Block::Sleep(deadline)) => deadline > now,
+            Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => {
+                timeout.is_none_or(|deadline| deadline > now)
+            }
+            Some(Block::LocalIo { fd, endpoint, mask }) => {
+                let local = events.is_pipe(fd)
+                    || events
+                        .socket(fd)
+                        .is_some_and(|s| s.borrow().pair().is_some());
+                local
+                    && events
+                        .local_ready(fd, endpoint)
+                        .is_some_and(|r| r & mask == 0)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Tasks {
@@ -88,7 +119,14 @@ impl Tasks {
     }
 
     pub(super) fn take_io_retry(&mut self) -> bool {
-        core::mem::take(&mut self.retry_io)
+        let retry = core::mem::take(&mut self.retry_io);
+        // An I/O retry bypasses user entry and can change the readiness
+        // of any other waiter from the same selection.
+        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        if retry {
+            self.next_polled = None;
+        }
+        retry
     }
 
     pub(super) fn forked(
@@ -132,23 +170,7 @@ impl Tasks {
     // the inactive user root.
     pub(super) fn blocked_at_tick(&self, now: Instant, events: &super::events::Events) -> bool {
         !self.pending.is_empty()
-            && self.pending.iter().all(|t| match t.wait {
-                Some(Block::Sleep(deadline)) => deadline > now,
-                Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => {
-                    timeout.is_none_or(|deadline| deadline > now)
-                }
-                Some(Block::LocalIo { fd, endpoint, mask }) => {
-                    let local = events.is_pipe(fd)
-                        || events
-                            .socket(fd)
-                            .is_some_and(|s| s.borrow().pair().is_some());
-                    local
-                        && events
-                            .local_ready(fd, endpoint)
-                            .is_some_and(|r| r & mask == 0)
-                }
-                _ => false,
-            })
+            && self.pending.iter().all(|t| t.blocked_at_tick(now, events))
     }
 
     pub(super) fn signal_from_parent(&mut self, bit: u64, sender: u64) -> Result<()> {
@@ -197,7 +219,12 @@ impl Tasks {
         fds: &alloc::collections::BTreeMap<i32, super::Descriptor>,
     ) -> Option<usize> {
         let mut first = None;
+        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        {
+            self.next_polled = None;
+        }
         for (i, t) in self.pending.iter_mut().enumerate() {
+            let mut retry_ready = false;
             match t.wait {
                 Some(Block::Signal {
                     mask,
@@ -229,17 +256,15 @@ impl Tasks {
                     if fds.get(&fd).and_then(|d| d.audio_id()) != Some(id) {
                         t.wait = None;
                         t.regs.rax = (-9i64) as u64;
-                    } else if first.is_none() && now >= retry {
-                        first = Some(i);
+                    } else {
+                        retry_ready = now >= retry;
                     }
                 }
                 Some(Block::LocalIo { fd, endpoint, mask }) => {
                     if let Some(ready) = events.local_ready(fd, endpoint) {
                         // Keep the original syscall number and arguments
                         // intact. Only the selected task may consume data.
-                        if first.is_none() && ready & mask != 0 {
-                            first = Some(i);
-                        }
+                        retry_ready = ready & mask != 0;
                     } else {
                         t.regs.rax = (-9i64) as u64;
                         t.wait = None;
@@ -280,8 +305,15 @@ impl Tasks {
                 }
                 _ => {}
             }
-            if t.wait.is_none() && first.is_none() {
-                first = Some(i)
+            if t.wait.is_none() || retry_ready {
+                if first.is_none() {
+                    first = Some(i);
+                    continue;
+                }
+                // A ready retry also occupies the next position. It must
+                // never be bypassed in favour of a later ordinary frame.
+                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                self.next_polled.get_or_insert(t.tid);
             }
         }
         first
@@ -537,8 +569,7 @@ impl Machine<'_> {
             && self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
             && self.tasks.pending.iter().any(|t| t.tid == 1 && t.wait.is_none())
         {
-            self.interrupt_rseq(r, false)
-                .map_err(|e| format!("invalid thread restart information errno={e}"))?;
+            self.preempt_thread(r)?;
             let worker = self.tid;
             self.schedule(r, true, false)?;
             // The deadline may have passed during selection. Only count a
@@ -558,6 +589,22 @@ impl Machine<'_> {
         r: &mut Registers,
         timer: bool,
     ) -> core::result::Result<(), String> {
+        self.rotate_stopped(r, timer, false)
+    }
+
+    fn preempt_thread(&mut self, r: &mut Registers) -> core::result::Result<(), String> {
+        self.interrupt_rseq(r, false)
+            .map_err(|e| format!("invalid thread restart information errno={e}"))
+    }
+
+    // A pair has already completed both rseq fixups before dispatching
+    // either syscall. Give both threads one turn, then resume FIFO order.
+    fn rotate_stopped(
+        &mut self,
+        r: &mut Registers,
+        timer: bool,
+        paired: bool,
+    ) -> core::result::Result<(), String> {
         let requested = core::mem::take(&mut self.tasks.reschedule);
         let yield_now = requested || timer;
         let forced = core::mem::take(&mut self.family.rotate);
@@ -566,12 +613,22 @@ impl Machine<'_> {
             self.tasks.terminating_signal.take().unwrap_or((code & 255) << 8)
         });
         if dead.is_none() && self.tasks.exiting.take().is_none() {
-            if !swap && self.tasks.wait.is_none() && (!yield_now || self.tasks.pending.is_empty()) {
+            if !swap && self.tasks.wait.is_none()
+                && ((!yield_now && !paired) || self.tasks.pending.is_empty())
+            {
+                // A single turn can follow a pair even when the other
+                // thread has exited. End the interrupted sequence here,
+                // before reusing the same registers on a later slice.
+                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                if timer && !paired && self.parallel.enabled() {
+                    self.preempt_thread(r)?;
+                }
                 return Ok(());
             }
             if timer {
-                self.interrupt_rseq(r, false)
-                    .map_err(|e| format!("invalid thread restart information errno={e}"))?;
+                if !paired {
+                    self.preempt_thread(r)?;
+                }
                 // A full round trip through blocked private roots would
                 // select this process again. Still rotate its threads, and
                 // leave explicit switches and incomplete slices alone.
@@ -592,7 +649,7 @@ impl Machine<'_> {
                 // constructing a window. An explicit yield, a child root,
                 // or an already extended turn always uses the normal queue.
                 let can_extend = !cfg!(any(feature = "tools", feature = "baseline-rotation"))
-                    && timer && !requested && !forced && !self.tasks.extended
+                    && timer && !paired && !requested && !forced && !self.tasks.extended
                     && self.tid == 1 && self.family.pid() == 1 && self.display.is_some();
                 return self.schedule(r, true, can_extend);
             }
@@ -602,6 +659,15 @@ impl Machine<'_> {
             self.switch_process(dead)?;
         }
         self.poll_runnable(r)
+    }
+
+    fn activate_thread(&mut self, r: &mut Registers, t: Paused) {
+        self.tasks.retry_io =
+            matches!(t.wait, Some(Block::LocalIo { .. } | Block::Audio { .. }));
+        self.tid = t.tid;
+        self.local = t.local;
+        self.clear_tid = t.clear_tid;
+        *r = t.regs;
     }
 
     fn enqueue_current(&mut self, r: &Registers) {
@@ -671,21 +737,23 @@ impl Machine<'_> {
                     // Same registers and queue order. No I/O was consumed
                     // for this peer. The next timer must perform a handoff.
                     self.tasks.retry_io = false;
+                    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                    {
+                        self.tasks.next_polled = Some(self.tasks.pending[i].tid);
+                    }
                     self.tasks.extended = true;
                     return Ok(());
                 }
                 let t = self.tasks.pending.remove(i).unwrap();
                 if current_ready {
                     // Reuse the slot freed by the selected peer, preserving
-                    // the order of every remaining waiter.
+                    // the order of every remaining waiter. If all the other
+                    // tasks were blocked, this is the next runnable TID.
+                    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                    self.tasks.next_polled.get_or_insert(self.tid);
                     self.enqueue_current(r);
                 }
-                self.tasks.retry_io =
-                    matches!(t.wait, Some(Block::LocalIo { .. } | Block::Audio { .. }));
-                self.tid = t.tid;
-                self.local = t.local;
-                self.clear_tid = t.clear_tid;
-                *r = t.regs;
+                self.activate_thread(r, t);
                 return Ok(());
             }
             if current_ready {

@@ -8,6 +8,7 @@ authors.workspace = true
 [features]
 # Optional paired boot variant. Normal boots use REP OUTSB with a proven FIFO.
 test-serial-out = []
+parallel-quantum = []
 
 [dependencies]
 spin.workspace = true

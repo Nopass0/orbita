@@ -16,6 +16,9 @@ use orbita_linux_abi::kernel::{self, LocalCalls, Notices, Services, Sound, Stop}
 use orbita_mm::paging::{PageTableMapper, Virt, fixed, sparse};
 use spin::Once;
 
+#[cfg(feature = "parallel-quantum")]
+pub(in crate::abi) mod pair;
+
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static BSP: AtomicU32 = AtomicU32::new(u32::MAX);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -61,6 +64,12 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     }
     kernel::install(Services {
         enter,
+        #[cfg(feature = "parallel-quantum")]
+        pair_available: pair::available,
+        #[cfg(feature = "parallel-quantum")]
+        enter_pair: pair::enter_pair,
+        #[cfg(feature = "parallel-quantum")]
+        enter_on: pair::enter_on,
         pages,
         commit_image,
         map_program,
@@ -154,6 +163,12 @@ impl Drop for Slice {
 }
 
 fn stopped() -> Option<u64> {
+    // The BSP can already be back in kernel mode while the peer is still
+    // using this root. Keep guest memory and all mappings frozen until join.
+    #[cfg(feature = "parallel-quantum")]
+    if pair::active() {
+        return None;
+    }
     let owner = OWNER.load(Ordering::Relaxed);
     (owner != 0 && !RUNNING.load(Ordering::Relaxed) && owner == cpu::read_cr3()).then_some(owner)
 }
@@ -338,15 +353,26 @@ fn enter(
     labels: Option<abi::linux::Linux>,
 ) -> Option<(Stop, u16)> {
     let root = stopped()?;
+    validated(root, regs).then_some(())?;
+    run_validated(root, regs, labels)
+}
+
+fn validated(root: u64, regs: &mut abi::Registers) -> bool {
     let mem = CloneFrames::new();
-    if syscall::switch_pending()
-        || !regs.sanitize()
-        || !(sparse::executable(&mem, root, regs.rip)
+    !syscall::switch_pending()
+        && regs.sanitize()
+        && (sparse::executable(&mem, root, regs.rip)
             || (FIXED.load(Ordering::Relaxed) && fixed::executable(&mem, root, regs.rip)))
-        || !(sparse::BASE..=sparse::END).contains(&regs.rsp)
-    {
-        return None;
-    }
+        && (sparse::BASE..=sparse::END).contains(&regs.rsp)
+}
+
+// The caller checked the root and frame before releasing a second CPU.
+// This path never opens the memory service gate while a peer is running.
+fn run_validated(
+    root: u64,
+    regs: &mut abi::Registers,
+    labels: Option<abi::linux::Linux>,
+) -> Option<(Stop, u16)> {
     let frame = context::frame_for(root, regs);
     *LOCAL.lock() = labels.map(LocalCalls::new);
     REASON.store(0, Ordering::Relaxed);

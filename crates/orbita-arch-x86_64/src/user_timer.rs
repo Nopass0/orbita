@@ -70,6 +70,47 @@ pub unsafe fn measure_ticks(delay: impl FnOnce()) -> u32 {
     u32::MAX - left
 }
 
+/// Only the desktop scheduler may own the BSP timer across a peer join.
+/// Never borrow the counter while a user upcall shares its tick.
+#[cfg(feature = "parallel-quantum")]
+pub fn can_join_peer() -> bool {
+    available() && TICK.load(Ordering::Acquire) != 0 && END.load(Ordering::Acquire) == 0
+}
+
+/// Wait for an admitted AP without charging its remaining one-shot time
+/// to the next BSP user entry. A ready result needs no LAPIC writes.
+///
+/// # Safety
+/// The BSP must have checked [`can_join_peer`], stopped its user thread and
+/// masked interrupts. The closure only collects this AP's result. It must
+/// not run user code, modify timer state, enable interrupts or unwind.
+#[cfg(feature = "parallel-quantum")]
+pub unsafe fn join_peer<T>(collect: impl FnMut() -> Option<T>) -> T {
+    let base = LAPIC.load(Ordering::Relaxed);
+    collect_paused(collect, |ticks| write_register(base, 0x380, ticks))
+}
+
+#[cfg(feature = "parallel-quantum")]
+fn collect_paused<T>(
+    mut collect: impl FnMut() -> Option<T>,
+    mut count: impl FnMut(u32),
+) -> T {
+    if let Some(result) = collect() {
+        return result;
+    }
+    // Writing zero to the initial count stops the local periodic timer.
+    // The vector, scheduler callback, pending IRQs and AP timer are intact.
+    count(0);
+    let result = loop {
+        if let Some(result) = collect() {
+            break result;
+        }
+        core::hint::spin_loop();
+    };
+    count(QUANTUM_TICKS);
+    result
+}
+
 /// Starts periodic delivery to a validated user entry on this BSP.
 /// Registration and teardown run with the application suspended.
 pub fn register(image: Range<u64>, begin: u64, end: u64, handler: u64) -> bool {
@@ -206,6 +247,46 @@ mod tests {
     // Only tests touching the BSP timer state need serialization.
     static TIMER: spin::Mutex<()> = spin::Mutex::new(());
     pub(super) static DISARMS: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(feature = "parallel-quantum")]
+    #[test]
+    fn ready_peer_never_delays_the_next_tick() {
+        let result = collect_paused(|| Some(42), |_| panic!("unexpected LAPIC write"));
+        assert_eq!(result, 42);
+    }
+
+    #[cfg(feature = "parallel-quantum")]
+    #[test]
+    fn late_peer_does_not_spend_the_next_bsp_quantum() {
+        use core::cell::Cell;
+        for reply in [Ok(7), Err("fault")] {
+            let mut polls = 0;
+            let initial = Cell::new(QUANTUM_TICKS);
+            let mut writes = [u32::MAX; 2];
+            let mut index = 0;
+            let result = collect_paused(
+                || {
+                    polls += 1;
+                    if polls == 1 {
+                        assert_eq!(initial.get(), QUANTUM_TICKS);
+                    } else {
+                        // Each wait here can exceed a full period. An armed
+                        // periodic counter would deliver a stale IRQ at iret.
+                        assert_eq!(initial.get(), 0);
+                    }
+                    (polls == 8).then_some(reply)
+                },
+                |ticks| {
+                    writes[index] = ticks;
+                    index += 1;
+                    initial.set(ticks);
+                },
+            );
+            assert_eq!(result, reply);
+            assert_eq!(writes, [0, QUANTUM_TICKS]);
+            assert_eq!(initial.get(), QUANTUM_TICKS);
+        }
+    }
 
     #[test]
     fn remote_timer_preserves_the_first_interrupted_user_pc() {

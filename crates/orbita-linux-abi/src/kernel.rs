@@ -18,6 +18,36 @@ pub enum Stop {
     Timer,
 }
 
+/// Result of a synchronous two-thread turn in one stopped, private address space.
+/// Only an unavailable turn permits retrying the original register images.
+#[cfg(feature = "parallel-quantum")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairResult {
+    /// Neither frame ran and neither register image was changed.
+    Unavailable,
+    /// Both CPUs returned to kernel mode before either request was serviced.
+    Completed {
+        /// The bootstrap processor's stop.
+        current: Stop,
+        /// Local calls completed on the bootstrap processor.
+        local: u16,
+        /// The second processor's stop.
+        peer: Stop,
+        /// The measured entry intervals overlapped on distinct processors.
+        overlap: bool,
+    },
+    /// A frame may have run. Discard the session and never replay it.
+    Failed,
+}
+
+/// Entry with a stable logical CPU ID, including single-threaded turns.
+#[cfg(feature = "parallel-quantum")]
+pub type EnterOn = fn(&mut Registers, Option<Linux>, u32) -> Option<(Stop, u16)>;
+
+/// Enter the bootstrap and peer threads and return only after both have stopped.
+#[cfg(feature = "parallel-quantum")]
+pub type EnterPair = fn(&mut Registers, Option<Linux>, &mut Registers) -> PairResult;
+
 /// Optional sound connection. All callbacks operate on the current job.
 pub struct Sound {
     /// Queued sample frames. None means playback is unavailable.
@@ -71,6 +101,15 @@ pub struct Services {
     /// Resume the current job, restoring the host on every stop.
     /// The count includes only completed same-root calls before this stop.
     pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
+    /// Can the stopped process be scheduled on two logical CPUs?
+    #[cfg(feature = "parallel-quantum")]
+    pub pair_available: fn() -> bool,
+    /// Run a turn without exposing the peer to the SDK dispatch path.
+    #[cfg(feature = "parallel-quantum")]
+    pub enter_pair: EnterPair,
+    /// Run one thread using its assigned CPU label.
+    #[cfg(feature = "parallel-quantum")]
+    pub enter_on: EnterOn,
     /// Bounded operation from the Orbita user-page ABI.
     pub pages: fn(u64, u64, u64, u64) -> bool,
     /// Commit one sparse image extent with its final rights. Copy the

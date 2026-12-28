@@ -173,6 +173,11 @@ extern "C" fn ap_entry() -> ! {
     // Startup is serialized and the firmware IDs need not be contiguous.
     let slot = AP_WORKERS.load(Ordering::Relaxed) as usize;
     let state = &AP_STATE[slot];
+    // SAFETY: still private, after vector setup and before publication.
+    // A failed peer probe leaves this AP available to ordinary jobs.
+    if cfg!(feature = "parallel-quantum") {
+        unsafe { crate::ap_user::initialize_peer(slot) };
+    }
     state.apic_id.store(apic_id(), Ordering::Release);
     AP_WORKERS.fetch_add(1, Ordering::Release);
     ONLINE_CORES.fetch_add(1, Ordering::Release);

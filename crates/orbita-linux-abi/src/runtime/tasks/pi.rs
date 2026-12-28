@@ -1,6 +1,6 @@
-//! Process-local priority-inheritance futexes. Only one guest thread can
-//! run between scheduler stops, so modifying both the owner word and ready
-//! queue in one syscall is atomic with respect to other guest threads.
+//! Process-local priority-inheritance futexes. Every guest thread is
+//! stopped during syscall dispatch, so the owner word and ready queue
+//! change atomically with respect to other guest threads.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 use super::{Block, Instant, Machine, Result};

@@ -15,6 +15,8 @@ desktop-profile = ["dep:sha2"]
 desktop-network = ["dep:orbita-net"]
 # Bounded, opt-in measurements on kernel-owned desktop processes.
 launch-profile = []
+# Two isolated native user frames per turn, only for the kernel test kit.
+parallel-quantum = ["launch-profile"]
 # Test-kit control for paired cold boots on the same host.
 baseline-rotation = ["launch-profile"]
 # Control for worker batch handoff. Keep the same leader timer policy.

@@ -51,7 +51,9 @@ jobs:
           python3 scripts/test_web_v8.py
           python3 -B -m unittest discover -s scripts -p 'test_native_v8.py'
           python3 -B -m unittest discover -s scripts -p 'test_v8_console.py'
-          python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
+          python3 -B -m unittest discover -s scripts -p 'test_wayland*.py'
+          cargo test --locked --lib -p orbita-linux-abi --features desktop-profile,desktop-network,parallel-quantum
+          cargo test --locked --lib -p orbita-arch-x86_64 --features parallel-quantum
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
           python3 -B scripts/test_gui_smoke.py
           python3 -B scripts/test_qemu_paint.py
@@ -409,6 +411,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
+           contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))
         timeout-minutes: 45
@@ -417,6 +420,7 @@ jobs:
           TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
+          TELEGRAM_PARALLEL: ${{ contains(github.event.head_commit.message, '[telegram-parallel]') }}
           TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
           TELEGRAM_VECTORS: ${{ contains(github.event.head_commit.message, '[telegram-vectors]') }}
         run: |
@@ -424,12 +428,25 @@ jobs:
           features=test-kit
           control=""
           accel=auto
+          if [[ "$TELEGRAM_PARALLEL" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" == true ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=parallel
+          fi
           case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
             false,false,false,false,false,false) ;;
             true,false,false,false,false,false)
               # Isolate the original timer policy with batch handoffs off in both kernels.
               features+=,orbita-linux-abi/baseline-batch
               control="$features,orbita-linux-abi/baseline-rotation"
+              ;;
+            false,parallel,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=parallel
+              accel=kvm
+              control="$features"
+              features+=,parallel-quantum
               ;;
             false,true,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=1
@@ -495,6 +512,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
+           contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))
         with:
@@ -508,6 +526,20 @@ jobs:
             target/telegram-proof/*/telegram-desktop-*/*.png
             target/telegram-proof/*/telegram-desktop-*/*-click.mp4
             target/telegram-proof/*/telegram-desktop-*/failure.ppm
+      - name: Keep the four offline Telegram interactions available separately
+        uses: actions/upload-artifact@v4
+        if: >-
+          always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          hashFiles('target/telegram-proof/interaction/telegram-desktop-*/*-click.mp4') != ''
+        with:
+          name: telegram-interaction-clips
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            target/telegram-proof/pair.txt
+            target/telegram-proof/*/telegram-desktop-*/result.json
+            target/telegram-proof/interaction/telegram-desktop-*/*-click.mp4
 
   qemu-profiles:
     name: QEMU server, phone and portable bundle

@@ -1,7 +1,7 @@
 //! Classify an already timed entry using the stop reported by the kernel.
 //! Sampling uses the interrupted timer PC only. The bounded history ends
 //! with the monitor and never forms part of the public profile.
-use super::Monitor;
+use super::{Active, Monitor};
 use crate::{
     context::Stop,
     memory::{down, up},
@@ -124,31 +124,67 @@ impl Monitor {
         let Some(elapsed) = p.entries.elapsed.take() else {
             return;
         };
+        p.observe((pid, tid), stop, completed, pc, elapsed, Some(tasks));
+    }
+
+    #[cfg(feature = "parallel-quantum")]
+    pub(in super::super) fn pair_entry(
+        &mut self,
+        worker_tid: u64,
+        worker: Stop,
+        completed: u16,
+        worker_pc: u64,
+        leader: Stop,
+        leader_pc: u64,
+    ) {
+        let Some(p) = &mut self.active else { return };
+        let Some(elapsed) = p.entries.elapsed.take() else {
+            return;
+        };
+        // One wall interval on the entering CPU, two independently
+        // classified stops. Neither CPU's own execution time is known.
+        p.observe((1, worker_tid), worker, completed, worker_pc, elapsed, None);
+        p.observe((1, 1), leader, 0, leader_pc, 0, None);
+    }
+}
+
+impl Active {
+    fn observe(
+        &mut self,
+        (pid, tid): (u64, u64),
+        stop: Stop,
+        completed: u16,
+        pc: u64,
+        elapsed: u64,
+        tasks: Option<&Tasks>,
+    ) {
         let cause = usize::from(stop == Stop::Syscall);
         // Local replies cannot rotate or wake peers. The queue here is the
         // one this entry ran alongside, before the stopping syscall or IRQ
         // is serviced. An inactive monitor never scans the queue.
         let role = match (pid, tid) {
             (1, 1) => {
-                if tasks.has_ready_peer() {
-                    let total = &mut p.entries.main_with_ready_peer_us;
+                if tasks.is_some_and(Tasks::has_ready_peer) {
+                    let total = &mut self.entries.main_with_ready_peer_us;
                     *total = total.saturating_add(elapsed);
                 }
                 0
             }
             (1, _) => {
-                let state = tasks.main_wait();
-                let total = &mut p.entries.worker_wait_us[state as usize];
+                // In a pair the leader was runnable at admission, even
+                // when it occupied the active slot instead of the queue.
+                let state = tasks.map_or(MainWait::Queued, Tasks::main_wait);
+                let total = &mut self.entries.worker_wait_us[state as usize];
                 *total = total.saturating_add(elapsed);
                 if state == MainWait::Queued && completed == 64 {
-                    let full = &mut p.entries.queued_full_us;
+                    let full = &mut self.entries.queued_full_us;
                     *full = full.saturating_add(elapsed);
                 }
                 1
             }
             _ => 2,
         };
-        let row = &mut p.report.entries[cause][role];
+        let row = &mut self.report.entries[cause][role];
         row.add(completed, elapsed);
         if stop == Stop::Timer {
             let current = Sample {
@@ -157,7 +193,7 @@ impl Monitor {
                 page: down(pc),
             };
             // A collision evicts an old sample. Never compare across threads.
-            let slot = &mut p.entries.samples[tid as usize % SLOTS];
+            let slot = &mut self.entries.samples[tid as usize % SLOTS];
             if let Some(old) = slot.replace(current)
                 && old.pid == pid
                 && old.tid == tid

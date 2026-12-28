@@ -77,6 +77,9 @@ pub(super) struct Local {
     pub(super) name: [u8; 16],
     pub(super) robust_head: u64,
     pub(super) rseq: Option<super::tasks::Registration>,
+    // A stable Linux CPU number, independent of the executing APIC ID.
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    pub(super) cpu: u32,
     // Both exec paths already keep the fixed unprivileged IDs and empty
     // capability sets for every image. Preserve the irrevocable promise
     // across exec and copy it by value on thread creation and fork.
@@ -92,8 +95,32 @@ pub(super) struct Local {
     frames: Vec<(u64, Alt)>,
 }
 impl Local {
+    pub(super) fn cpu_id(&self) -> u32 {
+        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        return self.cpu;
+        #[cfg(any(not(feature = "parallel-quantum"), feature = "tools"))]
+        0
+    }
+
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    pub(super) fn pair_ready(&self) -> bool {
+        self.pending == 0 && self.frames.is_empty()
+    }
+
+    // A signal sent by the other stopped thread may already be queued
+    // when this thread replaces its image. Keep the sender and mask.
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    pub(super) fn after_pair_exec(&mut self, old: Self, primary: bool) {
+        self.cpu = if primary { 1 } else { old.cpu };
+        self.pending = old.pending;
+        self.senders = old.senders;
+        self.child_status = old.child_status;
+    }
+
     pub(super) fn forked(&self) -> Self {
         Self {
+            #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+            cpu: self.cpu,
             alt: self.alt,
             frames: self.frames.clone(),
             ..self.child()

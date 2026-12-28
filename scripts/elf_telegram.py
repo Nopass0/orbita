@@ -997,6 +997,47 @@ def admission_timings(log, launcher, tcp):
     return result
 
 
+PAIR_KEYS = ("attempts", "completed", "overlap", "peer_syscalls", "peer_timers", "failures")
+
+
+def pair_counts(sample, snapshot):
+    """Validate a joined pair of native stops against the containing job."""
+    if set(sample) != set(PAIR_KEYS) or any(
+            type(n) is not int or not 0 <= n < 1 << 64 for n in sample.values()):
+        raise ValueError("invalid native pair counters")
+    attempted, done, overlap, requests, timers, failed = (sample[k] for k in PAIR_KEYS)
+    if (failed or not overlap <= done <= attempted or requests + timers != done
+            or requests > snapshot["calls"] or timers > snapshot["timers"]
+            or done * 2 > snapshot["calls"] + snapshot["timers"]):
+        raise ValueError("inconsistent native pair counters")
+
+
+def validate_pairs(samples, first, final):
+    if set(samples) != {"first", "stop"}:
+        raise ValueError("missing native pair snapshot")
+    pair_counts(samples["first"], first)
+    pair_counts(samples["stop"], final)
+    delta = {k: samples["stop"][k] - samples["first"][k] for k in PAIR_KEYS}
+    pair_counts(delta, {k: final[k] - first[k] for k in ("calls", "timers")})
+
+
+def parallel_counts(log, first_at, stop_at, first, final):
+    """No signal is expected from a kernel without parallel-quantum."""
+    tag = "linux: Telegram parallel "
+    if tag not in log:
+        return None
+    expr = "^" + tag + "(first|stop) " + " ".join(
+        k + r"=(0|[1-9][0-9]{0,19})" for k in PAIR_KEYS) + r"\r?$"
+    rows = list(re.finditer(expr, log, re.M))
+    if (log.count(tag) != 2 or [r[1] for r in rows] != ["first", "stop"]
+            or not first_at < rows[0].start() < stop_at < rows[1].start()
+            < log.find("desktop job telegram exit=0 ")):
+        raise ValueError("invalid native pair report order")
+    samples = {r[1]: dict(zip(PAIR_KEYS, map(int, r.groups()[1:]))) for r in rows}
+    validate_pairs(samples, first, final)
+    return samples
+
+
 def frame_submission(log, first, admission):
     """First changed scene submitted after the client buffer, on the BSP clock."""
     tag = "linux: Telegram submit "
@@ -1090,6 +1131,9 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     if when < loaded.end() or first["frames"] != 1:
         raise ValueError("inconsistent Telegram first frame")
     result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
+    cpus = re.findall(r"^Orbita OS: smp AP bring-up started_cpus=(\d+) firmware_aps=\d+\r?$", log, re.M)
+    if len(cpus) == 1:
+        result["online_cpus"] = int(cpus[0])
     result["first_frame_ms"] = result.pop("elapsed_ms")
     if (phases := process_phases(log, result["mount_ms"], result["first_frame_ms"])) is not None:
         result["phases_ms"] = phases
@@ -1178,6 +1222,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                                            for key in ("local", "stops"))):
             raise ValueError("inconsistent scheduler snapshots")
         result["stop"] = final
+        if (pairs := parallel_counts(log, when, stop, first, final)) is not None:
+            result["parallel"] = pairs
     if tcp:
         for phase in ("first", "stop"):
             matches = re.findall(

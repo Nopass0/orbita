@@ -1,9 +1,11 @@
 //! AP-local user execution. A worker owns one frame until the first syscall,
-//! local timer interrupt or exception. Independent services can finish
-//! in the stopped context. Shared kernel services return to the BSP.
+//! local timer interrupt or exception. Only an exclusive SDK job can use
+//! the per-worker service. A peer shares an immutable set of mappings with
+//! a BSP user thread and always returns its first stop to the BSP.
 //! No kernel pointers, dispatcher globals or ABI objects are shared with a
 //! running process. The AP returns to its kernel CR3 before publication.
 extern crate alloc;
+mod peer;
 use crate::{
     cpu::VECTOR_BYTES,
     gdt::{TaskStateSegment, encode_segment},
@@ -14,8 +16,11 @@ use alloc::boxed::Box;
 use core::{
     arch::asm,
     mem::offset_of,
-    sync::atomic::{AtomicBool, Ordering},
+    num::NonZeroU64,
+    sync::atomic::{AtomicPtr, Ordering},
 };
+pub(crate) use peer::initialize_peer;
+pub use peer::{has_tsc_aux, peer_capable};
 
 const TIMER: usize = 0xee;
 const GS_KERNEL: u32 = 0xc000_0102;
@@ -62,6 +67,7 @@ vector_asm!(
     .section .text
     .global orbita_ap_enter
 orbita_ap_enter:
+    pushfq
     push rbx
     push rbp
     push rsi
@@ -140,6 +146,11 @@ orbita_ap_leave:
     shl rdx, 32
     or rax, rdx
     mov gs:[{stopped}], rax
+    mov rax, cr3
+    cmp rax, gs:[0]
+    je 5f
+    mov ecx, 3
+5:
     mov rax, gs:[{root}]
     mov cr3, rax
     orb_restore_vectors 0, {kernel_fx}, gs:
@@ -153,6 +164,7 @@ orbita_ap_leave:
     pop rsi
     pop rbp
     pop rbx
+    popfq
     mov eax, ecx
     ret
 
@@ -215,20 +227,31 @@ fn segments(tss: u64) -> [u64; 8] {
     ]
 }
 
-// Installed once per AP, before its first user instruction. The GDT, IDT
-// and TSS remain valid for the lifetime of the processor.
-unsafe fn install(lapic: u64) {
-    let t = Box::leak(Box::new(Tables {
+fn private_tables() -> Box<Tables> {
+    let mut t = Box::new(Tables {
         gdt: [0; 8],
         idt: [gate(orbita_ap_fault as *const () as u64); 256],
         tss: TaskStateSegment::EMPTY,
         stack: [0; 4096],
-    }));
-    t.tss.privilege_stack_table[0] = t.stack.as_ptr_range().end as u64 & !15;
+    });
+    let rsp0 = t.stack.as_ptr_range().end as u64 & !15;
+    t.tss.privilege_stack_table[0] = rsp0;
+    // NMI can arrive at CPL0 with the user's RSP still live in SYSCALL.
+    // Reserve the lower half for IST1, disjoint from ring-3 IRQ frames.
+    // Both paths are assembly-only and never call Rust on these stacks.
+    t.tss.interrupt_stack_table[0] = rsp0 - 2048;
     t.gdt = segments(core::ptr::addr_of!(t.tss) as u64);
     t.idt[TIMER] = gate(orbita_ap_tick as *const () as u64);
     t.idt[255] = gate(orbita_ap_spurious as *const () as u64);
     t.idt[2] = t.idt[255];
+    t.idt[2][0] |= 1 << 32; // IST1
+    t
+}
+
+// Installed once per AP, before its first user instruction. The GDT, IDT
+// and TSS remain valid for the lifetime of the processor.
+unsafe fn install(lapic: u64) -> *mut Tables {
+    let t = Box::leak(private_tables());
     let gdtr = Descriptor {
         limit: 63,
         base: t.gdt.as_ptr() as u64,
@@ -257,6 +280,7 @@ unsafe fn install(lapic: u64) {
         ((lapic + 0xf0) as *mut u32).write_volatile(0x1ff);
         ((lapic + 0x3e0) as *mut u32).write_volatile(0x0b);
     }
+    t
 }
 
 /// Why this user slice stopped.
@@ -295,6 +319,20 @@ impl Interval {
     }
 }
 
+/// Ordered TSC reading on this CPU. Comparing CPUs requires a synchronized
+/// TSC. Bracketing a Rust call also includes transition and kernel time.
+#[inline]
+pub fn timestamp() -> u64 {
+    use core::arch::x86_64::{_mm_lfence, _rdtsc};
+    // SAFETY: x86-64 kernel code on CPUs with TSC and SSE2.
+    unsafe {
+        _mm_lfence();
+        let stamp = _rdtsc();
+        _mm_lfence();
+        stamp
+    }
+}
+
 /// A completed, exclusively owned user frame.
 pub struct Completion {
     /// Last user registers, including the full enabled vector state.
@@ -305,7 +343,16 @@ pub struct Completion {
     pub interval: Interval,
 }
 
-/// Initial register state for the entry point of an isolated ELF.
+/// The first stop of one shared-root thread, after restoring the AP.
+/// A fault is terminal. Its register image must never be resumed.
+pub struct PeerCompletion {
+    /// A pending syscall, a timer stop or a fault. Never `Serviced`.
+    pub completion: Completion,
+    /// User FS base read from the AP on exit, before restoring kernel TLS.
+    pub fs_base: u64,
+}
+
+/// Initial register state for an isolated user program.
 pub fn initial(root: u64, entry: u64, sp: u64) -> ResumeFrame {
     let mut f = ResumeFrame::zeroed();
     f.cr3 = root;
@@ -317,15 +364,39 @@ pub fn initial(root: u64, entry: u64, sp: u64) -> ResumeFrame {
     f
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Owner {
+    Sdk(u32),
+    Peer { token: NonZeroU64, fs_base: u64 },
+}
+
 enum Slot {
     Free,
-    Submitted(u32, ResumeFrame),
+    Submitted(Owner, ResumeFrame),
     Running,
     Returned(u32, Completion),
+    PeerReturned(NonZeroU64, PeerCompletion),
 }
 
 impl Slot {
-    fn begin(&mut self) -> Option<(u32, ResumeFrame)> {
+    fn submit(
+        &mut self,
+        owner: Owner,
+        frame: &ResumeFrame,
+        enqueue: impl FnOnce() -> bool,
+    ) -> bool {
+        if !matches!(self, Self::Free) {
+            return false;
+        }
+        *self = Self::Submitted(owner, *frame);
+        if enqueue() {
+            return true;
+        }
+        *self = Self::Free;
+        false
+    }
+
+    fn begin(&mut self) -> Option<(Owner, ResumeFrame)> {
         if !matches!(self, Self::Submitted(..)) {
             return None;
         }
@@ -334,6 +405,40 @@ impl Slot {
         };
         Some((owner, frame))
     }
+
+    fn stopped(
+        owner: Owner,
+        mut result: Completion,
+        fs_base: u64,
+        service: impl FnOnce(u32, &ResumeFrame) -> Option<u64>,
+    ) -> Self {
+        match owner {
+            Owner::Sdk(pid) => {
+                if result.reason == Stop::Request
+                    && let Some(value) = service(pid, &result.frame)
+                {
+                    result.frame.rax = value;
+                    result.reason = Stop::Serviced;
+                }
+                Self::Returned(pid, result)
+            }
+            Owner::Peer { token, .. } => {
+                if !matches!(result.reason, Stop::Request | Stop::Preempted)
+                    || !peer::valid_addresses(&result.frame, fs_base)
+                {
+                    result.reason = Stop::Fault;
+                }
+                Self::PeerReturned(
+                    token,
+                    PeerCompletion {
+                        completion: result,
+                        fs_base,
+                    },
+                )
+            }
+        }
+    }
+
     fn collect(&mut self, owner: u32) -> Option<Completion> {
         if !matches!(self, Self::Returned(id, _) if *id == owner) {
             return None;
@@ -343,10 +448,22 @@ impl Slot {
         };
         Some(result)
     }
+
+    fn collect_peer(&mut self, token: u64) -> Option<PeerCompletion> {
+        if !matches!(self, Self::PeerReturned(id, _) if id.get() == token) {
+            return None;
+        }
+        let Self::PeerReturned(_, result) = core::mem::replace(self, Self::Free) else {
+            unreachable!()
+        };
+        Some(result)
+    }
 }
 
 static WORK: [spin::Mutex<Slot>; SLOTS] = [const { spin::Mutex::new(Slot::Free) }; SLOTS];
-static INSTALLED: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+// Each slot's processor alone installs and accesses its permanent tables.
+static TABLES: [AtomicPtr<Tables>; SLOTS] =
+    [const { AtomicPtr::new(core::ptr::null_mut()) }; SLOTS];
 
 /// Handle one independent syscall with its private address space active.
 /// Arguments are worker slot, PID, operation and user request address.
@@ -362,6 +479,28 @@ static SERVICE: spin::Once<WorkerService> = spin::Once::new();
 /// data. It runs with interrupts disabled under the private CR3.
 pub unsafe fn install_service(service: WorkerService) {
     SERVICE.call_once(|| service);
+}
+
+// IF is clear. The caller owns this CPU's LAPIC, tables and SWAPGS slot.
+// Both entry paths use the same GPR/FX/AVX gate and one-shot timer.
+unsafe fn run(lapic: u64, state: &mut Switch) -> Stop {
+    unsafe {
+        let lvt = (lapic + 0x320) as *mut u32;
+        let count = (lapic + 0x380) as *mut u32;
+        lvt.write_volatile(TIMER as u32);
+        count.write_volatile(1_000_000);
+        let reason = orbita_ap_enter(state);
+        lvt.write_volatile((1 << 16) | TIMER as u32);
+        count.write_volatile(0);
+        if reason == 2 {
+            ((lapic + 0xb0) as *mut u32).write_volatile(0);
+        }
+        match reason {
+            1 => Stop::Request,
+            2 => Stop::Preempted,
+            _ => Stop::Fault,
+        }
+    }
 }
 
 fn worker() {
@@ -384,48 +523,25 @@ fn worker() {
         entered: 0,
         stopped: 0,
     };
-    // SAFETY: this worker is the sole owner of its descriptor tables, LAPIC
-    // and frame. submit() requires the private CR3 to stay alive until collect.
-    let reason = unsafe {
-        if !INSTALLED[slot].swap(true, Ordering::Relaxed) {
-            install(lapic);
+    // SAFETY: this worker owns its descriptor tables, LAPIC and frame.
+    // Both submission contracts pin the root until the matching collect.
+    let (reason, fs_base) = unsafe {
+        let mut tables = TABLES[slot].load(Ordering::Relaxed);
+        if tables.is_null() {
+            tables = install(lapic);
+            TABLES[slot].store(tables, Ordering::Relaxed);
         }
-        msr::write(GS_KERNEL, core::ptr::addr_of_mut!(state) as u64);
-        let lvt = (lapic + 0x320) as *mut u32;
-        let count = (lapic + 0x380) as *mut u32;
-        lvt.write_volatile(TIMER as u32);
-        count.write_volatile(1_000_000);
-        let reason = orbita_ap_enter(&mut state);
-        lvt.write_volatile((1 << 16) | TIMER as u32);
-        count.write_volatile(0);
-        msr::write(GS_KERNEL, 0);
-        if reason == 2 {
-            ((lapic + 0xb0) as *mut u32).write_volatile(0);
+        match owner {
+            Owner::Sdk(_) => {
+                msr::write(GS_KERNEL, core::ptr::addr_of_mut!(state) as u64);
+                let reason = run(lapic, &mut state);
+                msr::write(GS_KERNEL, 0);
+                (reason, 0)
+            }
+            Owner::Peer { fs_base, .. } => peer::enter(slot, lapic, tables, &mut state, fs_base),
         }
-        reason
     };
     state.frame.clear_unsaved_bytes(crate::cpu::avx_enabled());
-    let reason = match reason {
-        1 if SERVICE.get().is_some() => {
-            // The task is stopped. Reinstall only its private address space,
-            // never the BSP syscall/trampoline globals. Restore the kernel root
-            // before making the result visible, even on a delegated request.
-            let service = SERVICE.get().unwrap();
-            let reply = unsafe {
-                asm!("mov cr3, {}", in(reg) state.frame.cr3, options(nostack, preserves_flags));
-                let reply = service(slot, owner, state.frame.rax, state.frame.rdi);
-                asm!("mov cr3, {}", in(reg) state.kernel_root, options(nostack, preserves_flags));
-                reply
-            };
-            match reply {
-                Some(value) => { state.frame.rax = value; Stop::Serviced }
-                None => Stop::Request,
-            }
-        }
-        1 => Stop::Request,
-        2 => Stop::Preempted,
-        _ => Stop::Fault,
-    };
     let result = Completion {
         frame: state.frame,
         reason,
@@ -435,7 +551,18 @@ fn worker() {
             end: state.stopped,
         },
     };
-    *WORK[slot].lock() = Slot::Returned(owner, result);
+    let stopped = Slot::stopped(owner, result, fs_base, |pid, frame| {
+        let service = SERVICE.get()?;
+        // SAFETY: only the exclusive SDK branch invokes this closure.
+        // The kernel root is back in place before publication.
+        unsafe {
+            asm!("mov cr3, {}", in(reg) frame.cr3, options(nostack, preserves_flags));
+            let reply = service(slot, pid, frame.rax, frame.rdi);
+            asm!("mov cr3, {}", in(reg) state.kernel_root, options(nostack, preserves_flags));
+            reply
+        }
+    });
+    *WORK[slot].lock() = stopped;
 }
 
 /// Try to transfer an isolated address space to a specific idle worker.
@@ -450,16 +577,43 @@ pub unsafe fn submit(slot: usize, pid: u32, frame: &ResumeFrame) -> bool {
     {
         return false;
     }
-    let mut work = WORK[slot].lock();
-    if !matches!(*work, Slot::Free) {
+    WORK[slot].lock().submit(Owner::Sdk(pid), frame, || {
+        smp_ap::submit_if_idle(slot, worker)
+    })
+}
+
+/// Try to run one 64-bit Linux thread alongside its BSP peer. The AP
+/// reports logical CPU 1 in TSC_AUX when supported. A false result means
+/// no instruction was run and the caller retains the frame.
+/// On success the BSP must join exactly once via [`collect_peer`], even on
+/// faults, cancellation or timeout. Never replay an accepted frame.
+///
+/// # Safety
+/// The BSP must supply a fresh nonzero token bound to this thread, process
+/// generation and root, and a validated user frame and FS base. The live
+/// kernel-selected CR3 must map all kernel memory and have no global user
+/// entries. Until both threads stop and the AP result is collected, pin
+/// this root and all backing memory, freeze mappings and permissions, and
+/// exclude Rust references to user data and all other execution of either
+/// thread. Only the two user threads may access shared application bytes.
+pub unsafe fn submit_peer(slot: usize, token: u64, frame: &ResumeFrame, fs_base: u64) -> bool {
+    let Some(token) = NonZeroU64::new(token) else {
+        return false;
+    };
+    if !peer_capable(slot) || !peer::valid_entry(frame, fs_base) {
         return false;
     }
-    *work = Slot::Submitted(pid, *frame);
-    if smp_ap::submit_if_idle(slot, worker) {
-        return true;
-    }
-    *work = Slot::Free;
-    false
+    WORK[slot]
+        .lock()
+        .submit(Owner::Peer { token, fs_base }, frame, || {
+            smp_ap::submit_if_idle(slot, worker)
+        })
+}
+
+/// Collect the matching peer's first stop after its kernel CR3, vectors,
+/// TLS and MSRs have been restored. A miss never consumes a result.
+pub fn collect_peer(slot: usize, token: u64) -> Option<PeerCompletion> {
+    WORK.get(slot)?.lock().collect_peer(token)
 }
 
 /// Take a completed quantum without waiting or consuming another PID's result.
@@ -500,8 +654,10 @@ mod tests {
 
     #[test]
     fn stopped_frame_belongs_to_exactly_one_process() {
-        let mut slot = Slot::Submitted(5, initial(0xa000, 0x1000_0000, 0x107f_fff0));
-        let (pid, mut frame) = slot.begin().unwrap();
+        let mut slot = Slot::Submitted(Owner::Sdk(5), initial(0xa000, 0x1000_0000, 0x107f_fff0));
+        let (Owner::Sdk(pid), mut frame) = slot.begin().unwrap() else {
+            panic!()
+        };
         assert_eq!(pid, 5);
         assert_eq!(frame.cr3, 0xa000);
         assert_eq!(frame.rflags, 0x202);
@@ -526,6 +682,114 @@ mod tests {
         assert!(matches!(slot, Slot::Free));
     }
 
+    fn peer(token: u64, fs_base: u64) -> Owner {
+        Owner::Peer {
+            token: NonZeroU64::new(token).unwrap(),
+            fs_base,
+        }
+    }
+
+    fn result(reason: Stop, frame: ResumeFrame) -> Completion {
+        Completion {
+            reason,
+            frame,
+            interval: Interval {
+                cpu: 7,
+                start: 5,
+                end: 40,
+            },
+        }
+    }
+
+    #[test]
+    fn a_busy_worker_does_not_transfer_or_replace_a_frame() {
+        let frame = initial(0x1000, 0x8000, 0x9000);
+        let owner = peer(5, 0xa000);
+        let mut slot = Slot::Free;
+        assert!(!slot.submit(owner, &frame, || false));
+        assert!(matches!(slot, Slot::Free));
+        assert!(slot.submit(owner, &frame, || true));
+        assert!(!slot.submit(Owner::Sdk(5), &frame, || panic!()));
+        assert_eq!(slot.begin().unwrap().0, owner);
+        assert!(!slot.submit(owner, &frame, || panic!()));
+        assert!(slot.begin().is_none());
+        assert!(slot.collect_peer(5).is_none());
+        assert!(slot.collect(5).is_none());
+    }
+
+    #[test]
+    fn all_peer_stops_bypass_sdk_and_keep_the_full_token_and_tls() {
+        let mut slot = Slot::Free;
+        for (generation, reason) in [Stop::Request, Stop::Preempted, Stop::Fault]
+            .into_iter()
+            .enumerate()
+        {
+            let token = ((generation as u64 + 1) << 48) | 5;
+            let mut frame = initial(0x1000, 0x8000, 0x9000);
+            frame.rax = 0x1001;
+            frame.ymm_hi[255] = 0xa5;
+            assert!(slot.submit(peer(token, 0xa000), &frame, || true));
+            let (owner, saved) = slot.begin().unwrap();
+            assert_eq!(owner, peer(token, 0xa000));
+            slot = Slot::stopped(owner, result(reason, saved), 0xb000, |_, _| panic!());
+            assert!(!slot.submit(Owner::Sdk(5), &frame, || panic!()));
+            assert!(slot.collect(5).is_none());
+            assert!(slot.collect_peer(0).is_none());
+            assert!(slot.collect_peer(5).is_none());
+            assert!(slot.collect_peer(token + 1).is_none());
+            assert!(slot.collect_peer(token - (1 << 48)).is_none());
+            let stop = slot.collect_peer(token).unwrap();
+            assert_eq!(stop.fs_base, 0xb000);
+            assert_eq!(stop.completion.reason, reason);
+            assert_eq!(stop.completion.interval.cpu, 7);
+            assert_eq!(stop.completion.frame.cr3, 0x1000);
+            assert_eq!(stop.completion.frame.rax, 0x1001);
+            assert_eq!(stop.completion.frame.ymm_hi[255], 0xa5);
+            assert!(slot.collect_peer(token).is_none());
+        }
+    }
+
+    #[test]
+    fn only_an_exclusive_request_can_call_the_sdk_service() {
+        let frame = initial(0x1000, 0x8000, 0x9000);
+        for reply in [Some(7), None] {
+            let mut slot =
+                Slot::stopped(Owner::Sdk(5), result(Stop::Request, frame), 0, |pid, f| {
+                    assert_eq!((pid, f.cr3), (5, 0x1000));
+                    reply
+                });
+            assert!(slot.collect_peer(5).is_none());
+            let completed = slot.collect(5).unwrap();
+            assert_eq!(
+                completed.reason,
+                if reply.is_some() {
+                    Stop::Serviced
+                } else {
+                    Stop::Request
+                }
+            );
+            assert_eq!(completed.frame.rax, reply.unwrap_or(0));
+        }
+        for reason in [Stop::Preempted, Stop::Fault] {
+            let mut slot = Slot::stopped(Owner::Sdk(5), result(reason, frame), 0, |_, _| panic!());
+            assert_eq!(slot.collect(5).unwrap().reason, reason);
+        }
+    }
+
+    #[test]
+    fn malformed_peer_stops_are_terminal() {
+        for (reason, rip, rsp, fs) in [
+            (Stop::Serviced, 1, 1, 0),
+            (Stop::Request, 1 << 47, 1, 0),
+            (Stop::Preempted, 1, u64::MAX, 0),
+            (Stop::Request, 1, 1, 1 << 47),
+        ] {
+            let stop = result(reason, initial(0x1000, rip, rsp));
+            let mut slot = Slot::stopped(peer(1, 0), stop, fs, |_, _| panic!());
+            assert_eq!(slot.collect_peer(1).unwrap().completion.reason, Stop::Fault);
+        }
+    }
+
     #[test]
     fn overlap_requires_distinct_cores_and_live_intervals() {
         let a = Interval {
@@ -543,6 +807,21 @@ mod tests {
         assert_eq!(a.overlap(Interval { cpu: 2, ..b }), 0);
         assert_eq!(a.overlap(Interval { start: 50, ..b }), 0);
         assert_eq!(a.overlap(Interval { end: 34, ..b }), 0);
+    }
+
+    #[test]
+    fn nmi_uses_its_own_aligned_stack_even_during_syscall_entry() {
+        let tables = private_tables();
+        let rsp0 = tables.tss.privilege_stack_table[0];
+        let nmi = tables.tss.interrupt_stack_table[0];
+        let stack = tables.stack.as_ptr_range();
+        assert!(stack.start as u64 + 1024 <= nmi);
+        assert!(nmi + 1024 <= rsp0 && rsp0 <= stack.end as u64);
+        assert_eq!((rsp0 | nmi) & 15, 0);
+        assert_eq!((tables.idt[2][0] >> 32) & 7, 1);
+        assert_eq!((tables.idt[TIMER][0] >> 32) & 7, 0);
+        assert_eq!(tables.idt[2][0] & !(1 << 32), tables.idt[255][0]);
+        assert_eq!(tables.idt[2][1], tables.idt[255][1]);
     }
 
     #[test]

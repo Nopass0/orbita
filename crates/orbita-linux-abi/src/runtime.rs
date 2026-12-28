@@ -153,6 +153,8 @@ struct Machine<'a> {
     exit: Option<i32>,
     family: process::Family,
     tasks: tasks::Tasks,
+    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    parallel: tasks::Parallel,
     local: signals::Local,
     // The execution domain is shared by the entire process family.
     avx: bool,
@@ -218,6 +220,8 @@ impl<'a> Machine<'a> {
             exit: None,
             family: process::Family::default(),
             tasks: tasks::Tasks::default(),
+            #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+            parallel: tasks::Parallel::default(),
             local: signals::Local::default(),
             avx: orbita_abi::context::avx_enabled(),
             dispositions: [signals::Action::default(); 64],
@@ -574,6 +578,8 @@ impl<'a> Machine<'a> {
             247 => self.waitid(args),
             434 => self.pidfd_open(a, b),
             435 => self.clone3(r, a, b),
+            #[cfg(not(feature = "tools"))]
+            309 => self.getcpu(a, b),
             334 => self.rseq(a, b as u32 as u64, c as u32 as u64, d as u32),
             60 => {
                 self.exit_thread((a & 255) as i32);
@@ -667,12 +673,48 @@ impl<'a> Machine<'a> {
     }
 
     fn linux_labels(&self) -> Option<context::Linux> {
+        self.linux_labels_for(self.tid)
+    }
+
+    fn linux_labels_for(&self, tid: u64) -> Option<context::Linux> {
         // The in-place ABI answers UID/GID calls using the initial IDs.
         // Re-evaluate on every entry, including after a process switch.
         self.clock_origin
             .filter(|_| self.family.userns().initial() && !self.trace
                 && (!cfg!(feature = "tools") || self.metrics.is_none()))
-            .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start))
+            .and_then(|start| context::Linux::new(self.family.pid(), tid, start))
+    }
+
+    // The scheduler owns all stopped calls, including the second call
+    // captured in a shared quantum. None leaves the original registers
+    // intact for the selected I/O retry. No queue selection happens here.
+    fn dispatch(&mut self, regs: &mut Registers, args: [u64; 6]) -> Option<Result<u64>> {
+        let n = regs.rax;
+        let result = launch_time!(self, Dispatch(n), self.syscall(regs, args));
+        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+        if matches!(n, 9 | 10 | 11 | 25) && let Ok(value) = result {
+            self.launch.mapping(self.family.pid(), n, args, value, &self.fds);
+        }
+        if result == Err(38) && let Some(stats) = &mut self.metrics {
+            stats.unimplemented(n);
+        }
+        if (self.display.is_some() || self.notices.is_some())
+            && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
+        {
+            launch_time!(self, Service, {
+                self.service_display();
+                if let Some(bus) = &mut self.notices {
+                    bus.pump();
+                }
+            });
+        }
+        if result == Err(11) && self.defer_local_io(n, args) {
+            if let Some(stats) = &mut self.metrics {
+                stats.deferred += 1;
+            }
+            return None;
+        }
+        Some(result)
     }
 
     fn should_pause(&self) -> bool {
@@ -685,6 +727,8 @@ impl<'a> Machine<'a> {
     }
 
     fn resume(&mut self, regs: &mut Registers) -> core::result::Result<Option<i32>, String> {
+        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        self.begin_parallel(context::pair_available)?;
         let mut previous = None;
         let mut repeats = 0u64;
         // A new turn may have delivered input, I/O or a timeout. Keep the
@@ -737,6 +781,16 @@ impl<'a> Machine<'a> {
                     launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                     continue;
                 }
+                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                if remaining != 0 && self.run_pair(regs)? {
+                    remaining -= 1;
+                    if let Some(code) = self.exit {
+                        // Only the primary process is eligible for a pair.
+                        self.flush(true);
+                        return Ok(Some(code));
+                    }
+                    continue;
+                }
                 // A fresh label set per thread and per quantum. A full
                 // trace must see every trap. Only the kernel service can
                 // report the number of completed in-place replies.
@@ -745,6 +799,10 @@ impl<'a> Machine<'a> {
                 // No Rust borrows of guest buffers remain live across entry.
                 let reason = launch_time!(self, Enter, unsafe {
                     match local {
+                        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                        _ if self.parallel.enabled() => {
+                            context::enter_on(regs, local, self.local.cpu)
+                        }
                         Some(labels) => context::enter_linux(regs, labels),
                         None => context::enter(regs),
                     }
@@ -787,31 +845,10 @@ impl<'a> Machine<'a> {
             }
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
-            let result = launch_time!(self, Dispatch(n), self.syscall(regs, args));
-            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
-            if matches!(n, 9 | 10 | 11 | 25) && let Ok(value) = result {
-                self.launch.mapping(self.family.pid(), n, args, value, &self.fds);
-            }
-            if result == Err(38) && let Some(stats) = &mut self.metrics {
-                stats.unimplemented(n);
-            }
-            if (self.display.is_some() || self.notices.is_some())
-                && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
-            {
-                launch_time!(self, Service, {
-                    self.service_display();
-                    if let Some(bus) = &mut self.notices {
-                        bus.pump();
-                    }
-                });
-            }
-            if result == Err(11) && self.defer_local_io(n, args) {
-                if let Some(stats) = &mut self.metrics {
-                    stats.deferred += 1;
-                }
+            let Some(result) = self.dispatch(regs, args) else {
                 launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                 continue;
-            }
+            };
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
                 let key = (n, args, self.tid, result);
                 if previous != Some(key) {
