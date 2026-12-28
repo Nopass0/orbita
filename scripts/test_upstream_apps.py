@@ -94,20 +94,37 @@ class Release(unittest.TestCase):
                     apps.desktop(self.file)
             self.assertEqual(list(self.root.iterdir()), [self.file])
 
-    def test_android_reads_only_a_manifest_and_counts_dex(self):
+    def test_telegram_android_redirect_is_limited_to_the_observed_cdn(self):
+        hosts = apps.OFFICIAL["telegram-android"][1]
+        self.assertEqual(apps.allowed("https://cdn4.telesco.pe/file", hosts), "cdn4.telesco.pe")
+        for host in ("telesco.pe", "sub.cdn4.telesco.pe", "cdn4.telesco.pe.example", "other.example"):
+            with self.assertRaises(ValueError):
+                apps.allowed("https://" + host + "/file", hosts)
+        with self.assertRaises(ValueError):
+            apps.allowed("https://cdn4.telesco.pe/file", apps.OFFICIAL["telegram-linux"][1])
+
+    def test_android_checks_package_size_root_dex_and_abis_without_extracting_files(self):
         with ZipFile(self.file, "w") as apk:
             apk.writestr("AndroidManifest.xml", b"header")
             apk.writestr("classes.dex", b"123")
             apk.writestr("classes2.dex", b"4")
-            apk.writestr("../x", b"unselected")
-        with patch.object(apps.subprocess, "run", return_value=SimpleNamespace(
-                stdout="org.telegram.messenger.web 1\n")) as exe:
+            apk.writestr("lib/arm64-v8a/libx.so", b"unselected")
+            apk.writestr("other/classes.dex", b"unselected")
+        valid = (f"org.telegram.messenger.web 1 (19) · {self.file.stat().st_size} bytes\n"
+                 "DEX 2 · ABI arm64-v8a\nActivity extra\n")
+        with patch.object(apps.subprocess, "run", return_value=SimpleNamespace(stdout=valid)) as exe:
             row = apps.android(self.file, "inspect-apk")
             self.assertEqual((row["dex_files"], row["dex_bytes"]), (2, 4))
+            self.assertEqual((row["version_code"], row["abis"]), (19, ["arm64-v8a"]))
             self.assertFalse(row["signature_verified"])
-            self.assertEqual(exe.call_args.args[0], ["inspect-apk", "--manifest",
-                                                      self.root / "AndroidManifest.xml"])
-        self.assertEqual(len(list(self.root.iterdir())), 2)
+            self.assertEqual(exe.call_args.args[0], ["inspect-apk", "--manifest-at", self.file])
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+        for bad in (valid.replace("DEX 2", "DEX 1"), valid.replace("arm64-v8a", "-"),
+                    valid.replace(".web", ".fake"), valid.replace(" bytes", "0 bytes"),
+                    valid.replace("(19)", "(-1)"), "bad\n" + valid):
+            with patch.object(apps.subprocess, "run", return_value=SimpleNamespace(stdout=bad)), \
+                    self.assertRaises(ValueError):
+                apps.android(self.file, "inspect-apk")
 
     def test_pins_select_only_amd64_inputs_and_reject_replacements(self):
         row = ("deb-libdemo chrome 56 " + "a" * 64

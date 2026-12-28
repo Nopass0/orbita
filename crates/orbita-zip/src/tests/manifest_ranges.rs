@@ -192,3 +192,90 @@ fn archive_manifest_and_directory_limits_precede_payload_access() {
     });
     assert_eq!(result, Err(Error::Limit));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn host_reports_allow_large_directories_without_granting_an_archive() {
+    let mut f = Fixture::default();
+    for i in 1..32_768 {
+        f.push(&alloc::format!("assets/payload-{i:05}.bin"), &stored(&[]));
+    }
+    f.push(NAME, &stored(b"xml"));
+    let bytes = f.finish();
+    assert_eq!(read(&bytes), Err(Error::Limit));
+    assert!(matches!(Index::open(&bytes), Err(Error::Limit)));
+    assert!(matches!(Archive::open(&bytes), Err(Error::Limit)));
+    let count = android_manifest_report_at(
+        bytes.len(),
+        |at, out| {
+            assert!(out.len() <= 64 * 1024);
+            out.copy_from_slice(&bytes[at..at + out.len()]);
+            Some(out.len())
+        },
+        |xml, names| {
+            assert_eq!(xml, b"xml");
+            names.count()
+        },
+    );
+    assert_eq!(count, Ok(Some(32_768)));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn host_reports_reject_oversize_directories_before_reading_them() {
+    for (count, len) in [(32_769u16, 2 << 20), (100, (4 << 20) + 1)] {
+        let report = android_manifest_report_at(
+            len + 22,
+            |at, out| {
+                assert_eq!(at, len);
+                out[..4].copy_from_slice(b"PK\x05\x06");
+                out[8..10].copy_from_slice(&count.to_le_bytes());
+                out[10..12].copy_from_slice(&count.to_le_bytes());
+                out[12..16].copy_from_slice(&(len as u32).to_le_bytes());
+                Some(out.len())
+            },
+            |_, _| unreachable!(),
+        );
+        assert_eq!(report, Err(Error::Limit));
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn host_report_callback_waits_for_validated_names_sizes_and_manifest_crc() {
+    let check = |bytes: &[u8]| {
+        android_manifest_report_at(
+            bytes.len(),
+            |at, out| {
+                out.copy_from_slice(&bytes[at..at + out.len()]);
+                Some(out.len())
+            },
+            |_, _| unreachable!(),
+        )
+    };
+    assert_eq!(check(&archive("AndroidManifest.xml.bak")), Ok(None));
+    for name in [NAME, "../member"] {
+        let mut f = Fixture::default();
+        f.push(NAME, &stored(b"xml"));
+        f.push(name, &stored(b""));
+        assert_eq!(check(&f.finish()), Err(Bad));
+    }
+    let mut f = Fixture::default();
+    f.push(NAME, &stored(b"xml"));
+    f.push(
+        "asset",
+        &Entry {
+            size: 1 << 30,
+            deflated: true,
+            ..stored(b"")
+        },
+    );
+    assert_eq!(check(&f.finish()), Err(Error::Limit));
+    assert_eq!(
+        check(&compressed(&vec![0; METADATA + 1])),
+        Err(Error::Limit)
+    );
+    let mut invalid = compressed(b"xml");
+    invalid[30 + NAME.len()] ^= 1;
+    assert_eq!(check(&invalid), Err(Error::Integrity));
+}

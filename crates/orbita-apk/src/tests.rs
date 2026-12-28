@@ -15,6 +15,8 @@ mod dex_index;
 mod headers;
 mod keys;
 mod locale;
+#[cfg(any(unix, windows))]
+mod manifest_report;
 mod multidex;
 mod split;
 mod text_share;

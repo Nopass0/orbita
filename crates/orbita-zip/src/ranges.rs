@@ -81,32 +81,41 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Parts<F> {
         Ok(out)
     }
 
-    fn locate(&mut self) -> Result<Directory> {
+    fn locate(&mut self, entries: usize) -> Result<Directory> {
         let mut fixed = [0; 22];
         let last = self.end.checked_sub(fixed.len()).ok_or(Bad)?;
         self.read(last, &mut fixed)?;
         // Nearly all APKs have no ZIP comment. Avoid reading up to 64 KiB
         // at the end of the file unless a longer search is necessary.
         if fixed.starts_with(b"PK\x05\x06") && short(&fixed, 20)? == 0 {
-            return Directory::find(&fixed, self.end, MAX_INDEX_ENTRIES);
+            return Directory::find(&fixed, self.end, entries);
         }
         let start = last.saturating_sub(u16::MAX as usize);
         let tail = self.bytes(start, self.end - start)?;
-        Directory::find(&tail, self.end, MAX_INDEX_ENTRIES)
+        Directory::find(&tail, self.end, entries)
+    }
+
+    fn directory(&mut self, entries: usize, limit: usize) -> Result<(Directory, Vec<u8>)> {
+        let dir = self.locate(entries)?;
+        let len = dir.end - dir.central;
+        if len > limit {
+            return Err(Error::Limit);
+        }
+        let data = self.bytes(dir.central, len)?;
+        self.end = dir.central;
+        Ok((dir, data))
     }
 
     fn manifest(mut self) -> Result<Option<Vec<u8>>> {
         {
-            let dir = self.locate()?;
-            let len = dir.end - dir.central;
-            if len > DIRECTORY_LIMIT {
-                return Err(Error::Limit);
-            }
-            let data = self.bytes(dir.central, len)?;
-            self.end = dir.central;
+            let (dir, data) = self.directory(MAX_INDEX_ENTRIES, DIRECTORY_LIMIT)?;
             dir.validate(&data, INDEX_EXPANDED, &mut self)?;
         }
         // Directory bytes and sorting workspace have been released.
+        self.payload()
+    }
+
+    fn payload(&mut self) -> Result<Option<Vec<u8>>> {
         let Some(m) = self.manifest.take() else {
             return Ok(None);
         };
@@ -147,4 +156,41 @@ pub fn android_manifest_at(
         manifest: None,
     }
     .manifest()
+}
+
+/// Host-only ceiling for a seekable APK manifest report. This does not
+/// change the limits of a borrowed Index, application preview or installer.
+#[cfg(any(unix, windows))]
+pub const MAX_MANIFEST_REPORT: usize = 512 * 1024 * 1024;
+
+/// Inspect the binary manifest and validated entry names of one stable
+/// ZIP32 file on the host. The callback receives no extraction handle.
+/// Like [android_manifest_at], all local headers and descriptors are
+/// checked, but only the manifest payload is decoded and CRC-checked.
+/// The publisher, code and other payloads remain unverified.
+///
+/// No more than 32,768 directory records, 4 MiB of directory data or
+/// 1 GiB of declared output are accepted. Each read is at most 64 KiB.
+/// Manifest storage and decompression retain the normal metadata limits.
+#[cfg(any(unix, windows))]
+pub fn android_manifest_report_at<T>(
+    size: usize,
+    read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
+) -> Result<Option<T>> {
+    if size > MAX_MANIFEST_REPORT {
+        return Err(Error::Limit);
+    }
+    let mut parts = Parts {
+        end: size,
+        reader: read_at,
+        manifest: None,
+    };
+    let (dir, data) = parts.directory(32_768, 4 * 1024 * 1024)?;
+    let (records, _) = dir.validate(&data, 2 * MAX_MANIFEST_REPORT, &mut parts)?;
+    let Some(raw) = parts.payload()? else {
+        return Ok(None);
+    };
+    let mut names = records.iter().map(|r| r.name);
+    Ok(Some(report(&raw, &mut names)))
 }

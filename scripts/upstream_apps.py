@@ -32,7 +32,8 @@ OFFICIAL = {
               ("repo.steampowered.com", "steamstatic.com", "steamcdn-a.akamaihd.net"), "steam-launcher"),
     "telegram-linux": ("https://telegram.org/dl/desktop/linux",
                        ("telegram.org", "tdesktop.com"), None),
-    "telegram-android": ("https://telegram.org/dl/android/apk", ("telegram.org", "t.me", "telegram-cdn.org"), None),
+    "telegram-android": ("https://telegram.org/dl/android/apk",
+                         ("telegram.org", "t.me", "telegram-cdn.org", "cdn4.telesco.pe"), None),
 }
 YANDEX_SHA256 = "049a39a5e23f7203ffc3065bad5cad2d5565ad9431ad3b589da1c279d9c0c545"
 LIMIT = 512 << 20
@@ -44,7 +45,8 @@ def allowed(url, hosts):
     host = parsed.hostname or ""
     if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None
             or parsed.port not in (None, 443) or not re.fullmatch(r"[a-z0-9.-]+", host)
-            or not any(host == base or host.endswith("." + base) for base in hosts)):
+            or not any(host == base or (base != "cdn4.telesco.pe" and host.endswith("." + base))
+                       for base in hosts)):
         where = host if len(host) <= 253 and re.fullmatch(r"[a-z0-9.-]+", host) else "invalid"
         raise ValueError("unexpected download origin " + where)
     return host
@@ -258,23 +260,27 @@ def desktop(path):
 
 
 def android(path, reader):
+    # Limit the central directory before allowing a second independent reader to open it.
+    result = subprocess.run([reader, "--manifest-at", path], capture_output=True, text=True,
+                            timeout=30, check=True)
+    summary = re.match(r"(org\.telegram\.messenger(?:\.web)?) [^\r\n]* \(([0-9]{1,20})\) · ([0-9]+) bytes\r?\n"
+                       r"DEX ([0-9]+) · ABI (-|[A-Za-z0-9_.-]+(?:, [A-Za-z0-9_.-]+)*)\r?\n", result.stdout)
+    if not summary or int(summary[3]) != path.stat().st_size:
+        raise ValueError("unexpected Android package or size")
     with ZipFile(path) as apk:
         manifests = [item for item in apk.infolist() if item.filename == "AndroidManifest.xml"]
         if len(manifests) != 1 or not 0 < manifests[0].file_size <= 256 << 10:
             raise ValueError("invalid Android manifest")
         dex = [item for item in apk.infolist() if re.fullmatch(r"classes\d*\.dex", item.filename)]
-        if not dex or len(dex) > 128:
+        if not 1 <= len(dex) <= 128 or len(dex) != int(summary[4]):
             raise ValueError("unexpected DEX count")
-        binary = apk.read(manifests[0])
-    manifest = path.parent / "AndroidManifest.xml"
-    with manifest.open("xb") as dest:
-        dest.write(binary)
-    result = subprocess.run([reader, "--manifest", manifest], capture_output=True, text=True,
-                            timeout=30, check=True)
-    if not re.search(r"^org\.telegram\.messenger(?:\.web)? ", result.stdout, re.M):
-        raise ValueError("unexpected Android package")
-    return dict(status="manifest_only", dex_files=len(dex), dex_bytes=sum(t.file_size for t in dex),
-                manifest_bytes=len(binary), signature_verified=False)
+        abis = {name.split("/")[1] for name in apk.namelist()
+                if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)}
+        if abis != (set() if summary[5] == "-" else set(summary[5].split(", "))):
+            raise ValueError("unexpected Android ABI list")
+    return dict(status="manifest_only", package_id=summary[1], version_code=int(summary[2]),
+                abis=sorted(abis), dex_files=len(dex), dex_bytes=sum(t.file_size for t in dex),
+                manifest_bytes=manifests[0].file_size, signature_verified=False)
 
 
 def inspect(app, report, reader, cache=None, output=None, builder=None):

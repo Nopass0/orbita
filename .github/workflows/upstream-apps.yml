@@ -1,6 +1,13 @@
 name: Official application packages
 on:
   workflow_dispatch:
+    inputs:
+      package:
+        description: Vendor package to inspect
+        type: choice
+        required: true
+        default: all
+        options: [all, yandex, discord, steam, telegram-android, telegram-linux]
 
 permissions:
   contents: read
@@ -14,7 +21,10 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        package: [yandex, discord, steam, telegram-android, telegram-linux]
+        package: >-
+          ${{ inputs.package == 'all' &&
+          fromJSON('["yandex","discord","steam","telegram-android","telegram-linux"]') ||
+          fromJSON(format('["{0}"]', inputs.package)) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

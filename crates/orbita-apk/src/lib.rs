@@ -360,6 +360,31 @@ impl Info {
         Self::manifest(&raw?.ok_or(Error::Manifest)?)
     }
 
+    /// Host-only range report of the manifest and DEX and ABI entry names.
+    /// Requires a file that stays unchanged throughout the operation.
+    /// No code, signer, resources or other payloads are inspected. The
+    /// result conveys no authority to install or run a package.
+    #[cfg(any(unix, windows))]
+    pub fn manifest_report_at(
+        size: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<Self> {
+        let mut failed = false;
+        let result = orbita_zip::android_manifest_report_at(
+            size,
+            |offset, out| {
+                let count = read(offset, out);
+                failed |= count != Some(out.len());
+                count
+            },
+            |raw, names| Self::entries(raw, names).map(|(info, _)| info),
+        );
+        if failed {
+            return Err(Error::Storage);
+        }
+        result?.ok_or(Error::Manifest)?
+    }
+
     /// Inspect the local directory, AndroidManifest.xml and bounded headers.
     /// No package snapshot, signature trust or execution handle is produced.
     pub fn metadata(bytes: &[u8]) -> Result<Self> {

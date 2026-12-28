@@ -1,6 +1,10 @@
 //! Local static report of the manifest and limited header previews.
 //! No DEX program or shared library is loaded for execution.
 use orbita_apk::{Info, Package};
+#[cfg(any(unix, windows))]
+use orbita_zip::MAX_MANIFEST_REPORT;
+#[cfg(not(any(unix, windows)))]
+const MAX_MANIFEST_REPORT: usize = orbita_zip::MAX_INDEX;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -91,7 +95,11 @@ struct Reads {
 
 fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, Reads), String> {
     let mut reads = Reads::default();
-    let info = Info::manifest_at(size, |at, out| {
+    #[cfg(any(unix, windows))]
+    let inspect = Info::manifest_report_at;
+    #[cfg(not(any(unix, windows)))]
+    let inspect = Info::manifest_at;
+    let info = inspect(size, |at: usize, out: &mut [u8]| {
         let pos = file.seek(SeekFrom::Start(at as u64)).ok()?;
         if pos != at as u64 {
             return None;
@@ -134,6 +142,8 @@ fn main() -> Result<(), String> {
     let stat = file.metadata().map_err(|e| e.to_string())?;
     let limit = if manifest {
         256 * 1024
+    } else if ranged {
+        MAX_MANIFEST_REPORT
     } else if review {
         orbita_apk::MAX_APK
     } else {
@@ -142,6 +152,8 @@ fn main() -> Result<(), String> {
     if !stat.is_file() || stat.len() > limit as u64 {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
+        } else if ranged && cfg!(any(unix, windows)) {
+            "select a local APK of at most 512 MiB for --manifest-at"
         } else if review {
             "select a local APK of at most 8 MiB"
         } else {
@@ -152,18 +164,12 @@ fn main() -> Result<(), String> {
     if ranged {
         let mut file = file;
         let size = stat.len() as usize;
-        let (info, reads) = ranged_manifest(&mut file, size)?;
+        let (info, _) = ranged_manifest(&mut file, size)?;
         let after = file.metadata().map_err(|e| e.to_string())?;
         if after.len() != stat.len() || after.modified().ok() != stat.modified().ok() {
             return Err("the source changed during reading".into());
         }
-        println!("Source {path:?}");
-        println!("Manifest only. Code and signature unverified. No permissions granted.");
-        println!(
-            "Ranges {} · bytes read {} · largest transfer {}",
-            reads.requests, reads.transferred, reads.largest
-        );
-        show(info, size, false);
+        print!("{}", manifest_report(&info, size));
         return Ok(());
     }
     let data = read_snapshot(file, stat.len() as usize)?;
@@ -255,6 +261,45 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
+// Emit bounded, single-line fields even when a package contains long
+// component names or many declarations. Never echo the local file path.
+fn manifest_report(info: &Info, size: usize) -> String {
+    use std::fmt::Write;
+    const MAX_ROWS: usize = 12;
+    let mut text = format!(
+        "{} {} ({}) · {} bytes\nDEX {} · ABI {}\n",
+        info.id,
+        info.version.escape_default(),
+        info.long_version_code(),
+        size,
+        info.dex_files,
+        if info.abis.is_empty() {
+            "-".into()
+        } else {
+            info.abis.join(", ")
+        }
+    );
+    for activity in info.activities.iter().take(MAX_ROWS) {
+        writeln!(text, "Activity {}", activity.escape_default()).unwrap();
+    }
+    for (kind, name) in info.components.iter().take(MAX_ROWS) {
+        writeln!(text, "{kind} {}", name.escape_default()).unwrap();
+    }
+    for permission in info.permissions.iter().take(MAX_ROWS) {
+        writeln!(text, "Requested {}", permission.escape_default()).unwrap();
+    }
+    for (name, count) in [
+        ("activities", info.activities.len()),
+        ("components", info.components.len()),
+        ("permissions", info.permissions.len()),
+    ] {
+        if count > MAX_ROWS {
+            writeln!(text, "{} more {name}", count - MAX_ROWS).unwrap();
+        }
+    }
+    text
+}
+
 fn show(info: Info, size: usize, headers: bool) {
     println!(
         "{} {} ({}) · {} bytes",
@@ -303,6 +348,27 @@ mod tests {
         assert!(reads.transferred < bytes.len());
         assert!(reads.largest <= 64 * 1024);
         assert!(ranged_manifest(&mut file, bytes.len() + 1).is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn manifest_report_caps_each_list_and_escapes_untrusted_text() {
+        let bytes = include_bytes!("../tests/counter/Counter.apk");
+        let (mut info, _) = ranged_manifest(&mut std::io::Cursor::new(bytes), bytes.len()).unwrap();
+        assert_eq!(info.dex_files, 1);
+        assert!(info.diagnostics.is_empty() && info.preview_png.is_none());
+        info.version = "1\nforged".into();
+        info.activities = vec!["A\nB".into(); 15];
+        info.components = vec![("service", "C\tD".into()); 20];
+        info.permissions = vec!["E\u{1b}F".into(); 13];
+        let text = manifest_report(&info, bytes.len());
+        assert!(text.starts_with("dev.orbita.counter 1\\nforged ("));
+        assert!(text.contains(&format!("{} bytes\nDEX 1 · ABI -\n", bytes.len())));
+        assert_eq!(text.matches("Activity A\\nB\n").count(), 12);
+        assert_eq!(text.matches("service C\\tD\n").count(), 12);
+        assert_eq!(text.matches("Requested E\\u{1b}F\n").count(), 12);
+        assert!(text.ends_with("3 more activities\n8 more components\n1 more permissions\n"));
+        assert_eq!(text.lines().count(), 41);
     }
 
     #[test]

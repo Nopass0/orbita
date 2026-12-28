@@ -6,6 +6,8 @@
 extern crate alloc;
 mod ranges;
 pub use ranges::android_manifest_at;
+#[cfg(any(unix, windows))]
+pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_report_at};
 pub mod volume;
 #[cfg(any(test, feature = "write"))]
 mod writer;
