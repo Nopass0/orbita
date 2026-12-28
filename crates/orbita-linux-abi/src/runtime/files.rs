@@ -14,6 +14,7 @@ use alloc::rc::Rc;
 mod audio;
 mod directory;
 mod hardlinks;
+mod lookup;
 mod memfd;
 mod metadata;
 mod namespace;
@@ -344,24 +345,36 @@ impl Machine<'_> {
         if raw.is_empty() {
             return Err(2);
         }
+        let path_only = flags & 0x20_0000 != 0;
+        let create = !path_only && flags & 64 != 0;
+        if create && flags & lookup::DIRECTORY != 0 {
+            return Err(22);
+        }
         let path = self.key(dir, &raw)?;
-        let key = self.resolve_proc(&path)?;
-        // Path normalization removes the trailing slash. O_CREAT must
-        // never create or truncate a regular file through that spelling.
-        if flags & 64 != 0 && raw.ends_with('/') {
+        // Resolve the parent before rejecting a trailing slash, without
+        // following or creating the final component.
+        if create && raw.ends_with('/') {
+            let parent = self.resolve_proc(store::parent(&path))?;
+            if !self.is_directory(&parent) {
+                return Err(self.directory_error(&parent));
+            }
             return Err(21);
         }
+        let key = self.resolve_proc(&path)?;
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
         }
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
         }
+        let directory = self.is_directory(&key);
+        if !directory && (flags & lookup::DIRECTORY != 0 || lookup::directory_suffix(&raw)) {
+            return Err(self.directory_error(&key));
+        }
         if key == userns::USER {
             // This handle identifies and pins one namespace. It is never
             // an ordinary file in the overlay or a writable mapping.
             if flags & 192 == 192 { return Err(17); }
-            if flags & 65536 != 0 || raw.ends_with('/') { return Err(20); }
             if flags & 0x20000 != 0 { return Err(40); }
             if flags & (3 | 512) != 0 { return Err(13); }
             if flags & !(0x20_0000 | CLOEXEC | 0x8000 | 0x800 | 256 | 64) != 0 {
@@ -377,9 +390,6 @@ impl Machine<'_> {
             const ACCEPTED: u64 = 3 | 64 | 128 | 256 | 512 | 0x800 | 0x8000 | 0x20000 | CLOEXEC;
             if flags & 192 == 192 {
                 return Err(17);
-            }
-            if flags & 65536 != 0 {
-                return Err(20);
             }
             if flags & 0x20000 != 0 && self.fs.links.contains_key(&self.unfollowed(&path)?) {
                 return Err(40);
@@ -401,13 +411,9 @@ impl Machine<'_> {
             self.socket_access(&key, 0)?;
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
-        let directory = self.is_directory(&key);
         let status = self.status_tid(&key);
         if !directory && status.is_none() && key.starts_with("/proc/self/task/") {
             return Err(2);
-        }
-        if status.is_some() && raw.ends_with('/') {
-            return Err(20);
         }
         if flags & 0x20000 != 0 && (status.is_some() || self.task_directory(&key)) {
             let leaf = self.unfollowed(&path)?;
@@ -416,14 +422,11 @@ impl Machine<'_> {
             }
         }
         let exists = directory || status.is_some() || self.fs.files.contains_key(&key);
-        if exists && flags & 192 == 192 {
+        if exists && create && flags & 128 != 0 {
             return Err(17);
         }
-        if directory && flags & 3 != 0 {
+        if directory && !path_only && flags & 3 != 0 {
             return Err(21);
-        }
-        if !directory && flags & 65536 != 0 {
-            return Err(20);
         }
         // This call owns the descriptor table until it returns. Check
         // capacity before publishing a file or truncating existing data.
@@ -432,21 +435,23 @@ impl Machine<'_> {
             if !matches!(
                 key.as_str(),
                 "/dev/zero" | "/dev/null" | "/dev/random" | "/dev/urandom"
-            ) && (flags & 64 == 0 || !self.fs.dirs.contains(store::parent(&key)))
+            ) && (!create || !self.fs.dirs.contains(store::parent(&key)))
             {
-                return Err(2);
+                return Err(self.missing_path(&key));
             }
-            if flags & 64 != 0 {
+            if create {
                 self.check_owner(store::parent(&key), 3)?;
                 self.fs.modes.insert(key.clone(), self.family.mode(mode));
             }
-            self.fs.insert(&key, Vec::new());
-            self.changed(&key, true);
+            if !path_only {
+                self.fs.insert(&key, Vec::new());
+                self.changed(&key, true);
+            }
         } else if store::is_kernel_tree(&key) && flags & (3 | 512) != 0 {
             // An O_PATH combination must not bypass the access check and
             // install a writable descriptor or truncate a generated file.
             return Err(13);
-        } else if flags & 0x20_0000 == 0 {
+        } else if !path_only {
             self.check_owner(
                 &key,
                 match flags & 3 {
@@ -456,6 +461,13 @@ impl Machine<'_> {
                 },
             )?;
         }
+        // Check read-only system paths against the original request above.
+        // Only pathname flags survive on a successfully opened O_PATH fd.
+        let flags = if path_only {
+            flags & (0x20_0000 | lookup::DIRECTORY | 0x20000 | CLOEXEC)
+        } else {
+            flags
+        };
         if exists && flags & 512 != 0 && flags & 3 != 0 {
             self.fs.insert(&key, Vec::new());
             self.changed(&key, false);
@@ -479,7 +491,7 @@ impl Machine<'_> {
             desc.directory = Some(directory::Cursor::default());
         }
         self.fds.insert(num, desc);
-        if flags & 0x20_0000 == 0 {
+        if !path_only {
             self.changes.opened(&self.fds[&num].path, directory);
         }
         Ok(num as u64)
@@ -689,12 +701,16 @@ impl Machine<'_> {
 
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
         let key = self.key(dir, path)?;
-        let name = if follow {
+        let directory = lookup::directory_suffix(path);
+        let name = if follow || directory {
             self.resolve_proc(&key)?
         } else {
             let raw = self.unfollowed(&key)?;
             self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
         };
+        if directory && !self.is_directory(&name) {
+            return Err(self.directory_error(&name));
+        }
         let pinned = if path.is_empty() {
             self.fd(dir)?.proc_data.as_ref()
         } else {
@@ -754,17 +770,14 @@ impl Machine<'_> {
             )
         } else if let Some(link) = self.fs.links.get(&name) {
             (0o120777, link.len())
-        } else if matches!(
-            name.as_str(),
-            "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random" | "/dev/tty"
-        ) {
+        } else if lookup::character_device(&name) {
             (0o20666, 0)
         } else if self.fs.command(&name).is_some() {
             (0o100555, 0)
         } else if let Some(data) = self.fs.files.get(&name) {
             (0o100755, data.len())
         } else {
-            return Err(2);
+            return Err(self.missing_path(&name));
         };
         let mode = if control_ro.is_some() || task || name == userns::USER
             || name == proc_status::THREAD_SELF
@@ -838,7 +851,7 @@ impl Machine<'_> {
                     Err(9)
                 }
             }
-            4 | 6 => self.stat(CWD, &self.vm.string(a)?, b, n == 4),
+            4 | 6 => self.stat(CWD, &self.at_name(CWD, a, 0)?, b, n == 4),
             5 => self.stat(fd, "", b, true),
             8 => {
                 if self.fd(fd)?.console() || self.events.is_pipe(fd) {
@@ -878,7 +891,16 @@ impl Machine<'_> {
             19 | 20 => self.vector(fd, b, c, n == 20),
             21 | 269 | 439 => {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
-                let key = self.resolve_proc(&self.key(dir, &self.vm.string(p)?)?)?;
+                // faccessat2 accepts an empty string with AT_EMPTY_PATH,
+                // but still requires a non-null pathname pointer.
+                if p == 0 {
+                    return Err(14);
+                }
+                let raw = self.at_name(dir, p, if n == 439 { d as u32 } else { 0 })?;
+                let key = self.resolve_proc(&self.key(dir, &raw)?)?;
+                if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
+                    return Err(self.directory_error(&key));
+                }
                 let requested = if n == 21 { b } else { c };
                 if key == userns::USER {
                     return match requested {
@@ -904,7 +926,7 @@ impl Machine<'_> {
                 } else if self.domain.contains(&key) {
                     self.socket_access(&key, requested)?;
                 } else {
-                    return Err(2);
+                    return Err(self.missing_path(&key));
                 }
                 Ok(0)
             }
@@ -1042,9 +1064,10 @@ impl Machine<'_> {
                 Ok(name.len() as u64)
             }
             80 => {
-                let key = self.resolve_proc(&self.key(CWD, &self.vm.string(a)?)?)?;
+                let name = self.at_name(CWD, a, 0)?;
+                let key = self.resolve_proc(&self.key(CWD, &name)?)?;
                 if !self.is_directory(&key) {
-                    return Err(2);
+                    return Err(self.directory_error(&key));
                 }
                 self.cwd = key;
                 Ok(0)
@@ -1232,10 +1255,11 @@ impl Machine<'_> {
                 Ok(size as u64)
             }
             132 | 235 | 261 | 280 => self.set_times(n, a, b, c, d),
+            217 if self.fd(fd)?.status() & 0x20_0000 != 0 => Err(9),
             217 => self.dirents(fd, b, c),
             221 => self.advise(fd, c, d as u32),
             257 => self.open(fd, b, c, d),
-            262 => self.stat(fd, &self.vm.string(b)?, c, d & 256 == 0),
+            262 => self.stat_at(fd, b, d as u32, c),
             _ => Err(38),
         }
     }

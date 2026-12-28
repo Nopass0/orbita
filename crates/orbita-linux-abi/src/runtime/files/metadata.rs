@@ -1,6 +1,7 @@
 //! x86-64 statx. Translate the same private inode snapshot as stat and
 //! fstat in kernel memory, with one checked write of the entire result.
 use super::{CWD, Machine, Result};
+use alloc::string::String;
 
 const NOFOLLOW: u32 = 0x100;
 const NO_AUTOMOUNT: u32 = 0x800;
@@ -74,6 +75,31 @@ impl Machine<'_> {
         Ok(0)
     }
 
+    // Only AT_EMPTY_PATH permits an empty name to select a descriptor.
+    // Keep an empty name for fds so stat_record can see any pinned snapshot.
+    pub(super) fn at_name(&self, fd: i32, path: u64, flags: u32) -> Result<String> {
+        let name = if path == 0 && flags & EMPTY != 0 {
+            String::new()
+        } else {
+            self.vm.string(path)?
+        };
+        if !name.is_empty() {
+            return Ok(name);
+        }
+        if flags & EMPTY == 0 {
+            return Err(2);
+        }
+        Ok(if fd == CWD { self.cwd.clone() } else { name })
+    }
+
+    pub(super) fn stat_at(&mut self, fd: i32, path: u64, flags: u32, dst: u64) -> Result<u64> {
+        if flags & !(NOFOLLOW | NO_AUTOMOUNT | EMPTY) != 0 {
+            return Err(22);
+        }
+        let name = self.at_name(fd, path, flags)?;
+        self.stat(fd, &name, dst, flags & NOFOLLOW == 0)
+    }
+
     pub(super) fn statx(
         &mut self,
         fd: i32,
@@ -88,19 +114,7 @@ impl Machine<'_> {
         {
             return Err(22);
         }
-        let name = if path == 0 && flags & EMPTY != 0 {
-            Default::default()
-        } else {
-            self.vm.string(path)?
-        };
-        if name.is_empty() && flags & EMPTY == 0 {
-            return Err(2);
-        }
-        let name = if name.is_empty() && fd == CWD {
-            self.cwd.clone()
-        } else {
-            name
-        };
+        let name = self.at_name(fd, path, flags)?;
         let stat = self.stat_record(fd, &name, flags & NOFOLLOW == 0)?;
         self.vm.write(dst, &expanded(&stat))?;
         Ok(0)
@@ -113,6 +127,86 @@ mod tests {
     #[cfg(not(feature = "tools"))]
     use crate::prelude::*;
     use crate::store::Store;
+
+    #[test]
+    fn an_empty_name_is_not_an_implicit_descriptor_lookup() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let out = p + 256;
+        m.vm.write(p, b"/etc/hosts\0").unwrap();
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, b"\0").unwrap();
+        m.vm.write(out, &[0xaa; 256]).unwrap();
+        for (call, args) in [
+            (4, [p, out, 0, 0, 0, 0]),
+            (6, [p, out, 0, 0, 0, 0]),
+            (21, [p, 0, 0, 0, 0, 0]),
+            (80, [p, 0, 0, 0, 0, 0]),
+            (262, [fd, p, out, 0, 0, 0]),
+            (262, [u64::MAX, p, out, NOFOLLOW as u64, 0, 0]),
+            (269, [fd, p, 0, 0, 0, 0]),
+            (332, [fd, p, 0, 0, out, 0]),
+            (439, [fd, p, 0, 0, 0, 0]),
+        ] {
+            assert_eq!(m.files(call, args), Err(2), "syscall {call}");
+        }
+        assert_eq!(m.files(262, [fd, 0, out, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(262, [fd, p, out, 0x400, 0, 0]), Err(22));
+        assert_eq!(m.files(262, [u64::MAX, p, out, EMPTY as u64, 0, 0]), Err(9));
+        assert_eq!(m.vm.read(out, 256).unwrap(), [0xaa; 256]);
+    }
+
+    #[test]
+    fn empty_path_describes_the_fd_or_cwd_consistently() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let out = p + 256;
+        m.vm.write(p, b"/etc/hosts\0").unwrap();
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(5, [fd, out, 0, 0, 0, 0]), Ok(0));
+        let inode = m.vm.word(out + 8).unwrap();
+        m.vm.write(p, b".\0").unwrap();
+        assert_eq!(m.files(4, [p, out, 0, 0, 0, 0]), Ok(0));
+        let cwd_inode = m.vm.word(out + 8).unwrap();
+        assert_ne!(inode, cwd_inode);
+        let flags = (EMPTY | NO_AUTOMOUNT) as u64;
+        for (dir, expected) in [(fd, inode), (CWD as u64, cwd_inode)] {
+            for path in [p + 1, 0] {
+                assert_eq!(m.files(262, [dir, path, out, flags, 0, 0]), Ok(0));
+                assert_eq!(m.vm.word(out + 8), Ok(expected));
+                assert_eq!(m.files(332, [dir, path, flags, 0, out, 0]), Ok(0));
+                assert_eq!(m.vm.word(out + 32), Ok(expected));
+                let access = if path == 0 { Err(14) } else { Ok(0) };
+                assert_eq!(m.files(439, [dir, path, 0, EMPTY as u64, 0, 0]), access);
+            }
+        }
+    }
+
+    #[test]
+    fn wayland_parent_and_socket_are_distinct_from_an_absent_display() {
+        let mut fs = Store::new();
+        let mut env = crate::runtime::environment(&mut fs);
+        let mut m = Machine::new(&mut fs, false);
+        m.start_display(&mut env).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let out = p + 256;
+        m.vm.write(p, b"/run/user/1000/\0").unwrap();
+        let dir = m.files(2, [p, 0x10000, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(262, [dir, 0, out, EMPTY as u64, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(out + 24).unwrap() & 0o170777, 0o40700);
+        for (path, errno) in [("wayland-1", 2), ("wayland-0", 20), ("wayland-0/sub", 20)] {
+            m.vm.write(p, format!("{path}\0").as_bytes()).unwrap();
+            assert_eq!(m.files(257, [dir, p, 0x10000, 0, 0, 0]), Err(errno));
+        }
+        m.vm.write(p, b"wayland-0\0").unwrap();
+        assert_eq!(m.files(262, [dir, p, out, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(out + 24).unwrap() & 0o170000, 0o140000);
+        let inode = m.vm.word(out + 8).unwrap();
+        assert_eq!(m.files(332, [dir, p, 0, BASIC as u64, out, 0]), Ok(0));
+        assert_eq!(m.vm.word(out + 32), Ok(inode));
+    }
 
     #[cfg(not(feature = "tools"))]
     #[test]
