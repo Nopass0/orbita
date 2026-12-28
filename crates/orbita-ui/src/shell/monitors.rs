@@ -447,9 +447,21 @@ impl Desktop {
     }
 }
 
-fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invalid> {
+#[derive(Debug, PartialEq, Eq)]
+enum DisplayError {
+    Invalid(Invalid),
+    MirrorScale(u8),
+}
+
+impl From<Invalid> for DisplayError {
+    fn from(error: Invalid) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, DisplayError> {
     if words == ["reset"] {
-        return Layout::initial(sinks);
+        return Layout::initial(sinks).map_err(Into::into);
     }
     let id = words
         .first()
@@ -461,11 +473,13 @@ fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invali
         .find(|s| s.id == id)
         .ok_or(Invalid::Connector)?;
     if !monitor.driver.configurable() {
-        return Err(Invalid::Mode);
+        return Err(Invalid::Mode.into());
     }
     let screen = l.screen(id).ok_or(Invalid::Connector)?;
     match &words[1..] {
-        ["main"] => l.with_primary(sinks, id),
+        ["main"] => l
+            .edit(sinks, id, |s| s.role = Role::Extend)?
+            .with_primary(sinks, id),
         ["extend"] => l.edit(sinks, id, |s| s.role = Role::Extend),
         ["mirror"] => l.edit(sinks, id, |s| s.role = Role::Mirror),
         ["off"] => l.edit(sinks, id, |s| s.role = Role::Off),
@@ -506,6 +520,7 @@ fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invali
             };
             l.edit(sinks, id, |s| s.fps = value)
         }
+        ["scale", _] if screen.role == Role::Mirror => return Err(DisplayError::MirrorScale(id)),
         ["scale", arg] | ["rotate", arg] => {
             let value = arg.parse().map_err(|_| Invalid::Mode)?;
             l.edit(sinks, id, |s| {
@@ -536,6 +551,7 @@ fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invali
         }
         _ => Err(Invalid::Mode),
     }
+    .map_err(Into::into)
 }
 
 impl Desktop {
@@ -555,15 +571,22 @@ impl Desktop {
                             .find(|m| m.id == s.id)
                             .map_or("", |m| m.name.as_str());
                         let label = if d.active.primary == s.id { "*" } else { " " };
+                        let scale = if s.role == Role::Mirror {
+                            self.settings
+                                .language
+                                .text("по главному", "match primary")
+                                .into()
+                        } else {
+                            format!("{}%", s.scale)
+                        };
                         format!(
-                            "{label}{} {name} {:?} {}x{} @{},{} {}% {}° {} FPS{}",
+                            "{label}{} {name} {:?} {}x{} @{},{} {scale} {}° {} FPS{}",
                             s.id + 1,
                             s.role,
                             s.mode.width,
                             s.mode.height,
                             s.x,
                             s.y,
-                            s.scale,
                             s.rotation,
                             s.limit(),
                             if s.aspect == Aspect::Native {
@@ -598,10 +621,18 @@ impl Desktop {
             _ => {
                 let d = &self.ui.displays;
                 match proposal(&d.active, &d.sinks, &words)
-                    .and_then(|next| self.ui.trial_displays(next))
+                    .and_then(|next| self.ui.trial_displays(next).map_err(Into::into))
                 {
                     Ok(()) => Vec::new(),
-                    Err(error) => {
+                    Err(DisplayError::MirrorScale(id)) => {
+                        ok = false;
+                        let message = self.settings.language.text(
+                            "При дублировании масштаб задаёт главный экран. Для отдельного масштаба выполните",
+                            "A mirrored display follows the primary scale. For a separate scale, run",
+                        );
+                        alloc::vec![format!("{message} display {} extend", id + 1)]
+                    }
+                    Err(DisplayError::Invalid(error)) => {
                         ok = false;
                         alloc::vec![format!("display: {error:?} · display help")]
                     }
@@ -672,6 +703,88 @@ mod tests {
         assert_ne!(next, d.ui.displays.active);
         d.display_applied(next, time);
         frame(d, time + 0.1, None);
+    }
+
+    #[test]
+    fn main_enables_a_connected_mirror_or_disabled_screen_in_one_preview() {
+        for role in ["2 mirror", "2 off"] {
+            let mut d = desktop();
+            frame(&mut d, 0., None);
+            apply(&mut d, role, 1.);
+            d.display_command(None, "keep");
+            let before = d.ui.displays.active.clone();
+            d.display_command(None, "2 main");
+            let next = d.take_display_request().unwrap();
+            assert_eq!(next.primary, 1);
+            assert_eq!(next.screen(1).unwrap().role, Role::Extend);
+            assert_eq!(d.ui.displays.active, before);
+            d.display_failed();
+            assert_eq!(d.ui.displays.active, before);
+            apply(&mut d, "2 main", 2.);
+            assert_eq!(d.ui.displays.active, next);
+            frame(&mut d, 3., Some(Key::Escape));
+            assert_eq!(d.take_display_request(), Some(before));
+        }
+    }
+
+    #[test]
+    fn main_rejects_a_missing_connector_and_unusable_saved_geometry() {
+        let sinks = pair();
+        let off = Layout::initial(&sinks)
+            .unwrap()
+            .edit(&sinks, 1, |s| s.role = Role::Off)
+            .unwrap();
+        let main = ["2", "main"];
+        assert_eq!(
+            proposal(&off, &sinks[..1], &main),
+            Err(DisplayError::Invalid(Invalid::Connector))
+        );
+        // 1024×768 at 200% is too short for an independent desktop.
+        let small = off.edit(&sinks, 1, |s| s.scale = 200).unwrap();
+        assert_eq!(
+            proposal(&small, &sinks, &main),
+            Err(DisplayError::Invalid(Invalid::Mode))
+        );
+        let large = off
+            .edit(&sinks, 1, |s| {
+                s.mode = *sinks[1].modes.iter().find(|m| m.width == 3840).unwrap();
+            })
+            .unwrap();
+        assert_eq!(
+            proposal(&large, &sinks, &main),
+            Err(DisplayError::Invalid(Invalid::Budget))
+        );
+    }
+
+    #[test]
+    fn mirror_scale_is_explained_in_the_terminal_without_changing_the_saved_scale() {
+        let mut d = desktop();
+        frame(&mut d, 0., None);
+        apply(&mut d, "2 scale 125", 1.);
+        apply(&mut d, "2 mirror", 2.);
+        let owner = Some(win_key(d.open(AppKind::Terminal, None), 0));
+        for (language, label, explanation) in [
+            (Language::Russian, "по главному", "При дублировании"),
+            (Language::English, "match primary", "A mirrored display"),
+        ] {
+            d.settings.language = language;
+            d.display_command(owner, "list");
+            d.display_command(owner, "2 scale 150");
+            assert!(d.take_display_request().is_none());
+            let App::Terminal(term) = &d.windows[0].app else {
+                panic!()
+            };
+            let mut lines = term.lines.iter().rev();
+            let error = lines.next().unwrap();
+            assert_eq!(error.tone, crate::apps::terminal::Tone::Error);
+            assert!(error.text.contains(explanation));
+            assert!(error.text.contains("display 2 extend"));
+            let listed = &lines.next().unwrap().text;
+            assert!(listed.contains(label) && !listed.contains("125%"));
+        }
+        apply(&mut d, "2 rotate 90", 3.);
+        apply(&mut d, "2 extend", 4.);
+        assert_eq!(d.ui.displays.active.screen(1).unwrap().scale, 125);
     }
 
     #[test]
