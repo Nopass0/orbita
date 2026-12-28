@@ -1020,7 +1020,10 @@ impl SystemPort for KernelPort {
                     orbita_std::println!("web-online: done {} {} {} {} {}", ticket, status, body.len(), name, mime);
                 }
             }
-            Err(message) => orbita_std::println!("web-online: error {} {}", ticket, message),
+            Err(message) => {
+                let category = orbita_ui::apps::browser::transport_category(message);
+                orbita_std::println!("web-online: error {} {}", ticket, category);
+            }
             _ => {}
         }
         Ok(match result? {

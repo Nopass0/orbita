@@ -201,6 +201,7 @@ class OriginTests(TestCase):
         original = deepcopy(report)
         serial.read_text.return_value = (initial
             + "web-online: done 9 206 78422 private.test video/mp4\n"
+            + "web-online: error 10 BODY_SIZE\nweb-online: error 11 private-reason\n"
             + "web-online: media 2 3 2 1 1 5 0 0 0 1 1\r\n"
             + "web-online: video 5000100 42 1 0 0\n"
             + "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 0\n")
@@ -221,6 +222,8 @@ class OriginTests(TestCase):
                          mse_decode_errors=0, mse_attached=1, mse_indexed=1))
         self.assertEqual(latest["page_sample"]["state"], "idle")
         self.assertEqual(latest["responses"]["media"]["statuses"], {"206": 1})
+        self.assertEqual(latest["transport_errors"], {"BODY_SIZE": 1, "NETWORK": 1})
+        self.assertEqual(latest["errors"], 2)
         self.assertEqual(latest["videos"][0]["submitted"], 1)
         self.assertNotIn("private", repr(after))
 
@@ -269,6 +272,30 @@ class OriginTests(TestCase):
         self.assertEqual(report["errors"], 1)
         for item in ["private-value", "site.test"]:
             self.assertNotIn(item, repr(report))
+
+    def test_failed_requests_only_export_approved_categories(self):
+        lines = ("web-online: error 1 TLS_CERTIFICATE\r\n"
+                 "web-online: error 2 BODY_TRUNCATED\nweb-online: error 2 BODY_TRUNCATED\n"
+                 "web-online: error 3 https://private.test/?token=123\n"
+                 "web-online: error 4 PROXY_CONNECT_403 private\nweb-online: error 5 BODY_TRUNCATED\n"
+                 "web-online: error 6 Прокси запретил соединение с сайтом\n"
+                 "web-online: error 7 SCRIPT_SIZE\nweb-online: done 8 403 9 site.test text/html\n")
+        sample = diagnostics(lines)
+        self.assertEqual(sample["transport_errors"], dict(TLS_CERTIFICATE=1, BODY_TRUNCATED=2,
+                                                        NETWORK=2, PROXY_CONNECT_403=1, SCRIPT_SIZE=1))
+        self.assertEqual(sum(sample["transport_errors"].values()), sample["errors"])
+        self.assertEqual(sample["responses"]["html"]["statuses"], {"403": 1})
+        self.assertNotIn("private", repr(sample))
+        self.assertNotIn("token", repr(sample))
+        self.assertNotIn("transport_errors", diagnostics(RESPONSE))
+
+    def test_exact_connect_code_is_required_when_the_guest_sanitizes_errors(self):
+        for code, result in (("PROXY_CONNECT_403", "proxy_denied"), ("PROXY_CONNECT_407", "network_error"),
+                             ("PROXY_CONNECT_403 private", "network_error"), ("HTTP_TIMEOUT", "network_error")):
+            _, event = observe(START + "web-online: error 8 " + code, "site.test", set(), 1., 0., 2.)
+            self.assertEqual(event["result"], result)
+            self.assertEqual(event.get("connect_status"), 403 if result == "proxy_denied" else None)
+            self.assertNotIn("private", repr(event))
 
     def test_finished_responses_preserve_fixed_types_and_status_counts_only(self):
         log = ("web-online: done 1 200 600000 private.test application/javascript\n"

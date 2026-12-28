@@ -1,6 +1,7 @@
 // A transport message can include an arbitrary path or server text. Only
 // stable categories may enter a local log, including on synchronous failure.
-pub(super) fn category(reason: &str) -> &'static str {
+/// Classify a transport failure without returning any part of its input.
+pub fn category(reason: &str) -> &'static str {
     use orbita_web::network::*;
     match reason {
         NO_ADAPTER => "NO_ADAPTER",
@@ -21,6 +22,25 @@ pub(super) fn category(reason: &str) -> &'static str {
         | "Прокси закрыл соединение"
         | "Некорректный ответ HTTPS-прокси" => "PROXY_CONNECT",
         "Истекло время ожидания HTTP" => "HTTP_TIMEOUT",
+        "Размер ответа превышает 2 МиБ" => "BODY_SIZE",
+        "Превышен размер внешнего скрипта" => "SCRIPT_SIZE",
+        "Заголовки HTTP превышают 16 КиБ" => "HEADER_SIZE",
+        "Соединение HTTPS оборвалось до конца ответа" | "Обрыв ответа HTTP" => {
+            "BODY_TRUNCATED"
+        }
+        "Неизвестный способ сжатия HTTP" | "Повреждены сжатые данные HTTP" => {
+            "CONTENT_ENCODING"
+        }
+        "Перенаправление ресурса на другой источник заблокировано"
+        | "Перенаправление с HTTPS на HTTP заблокировано" => {
+            "REDIRECT_POLICY"
+        }
+        "Слишком много перенаправлений HTTP" => "REDIRECT_LIMIT",
+        "Недостаточно памяти для ответа HTTP" => "HTTP_MEMORY",
+        "Нет свободных сетевых запросов" => "HTTP_BUSY",
+        "Некорректный ответ HTTP" | "Неподдерживаемая передача HTTP" => {
+            "HTTP_FRAMING"
+        }
         "Сервер закрыл соединение TCP" => "TCP_CLOSED",
         "Для HTTPS нужен источник случайных данных" => "TLS_RANDOM",
         "Для HTTPS нужны часы с датой UTC" => "TLS_CLOCK",
@@ -41,6 +61,41 @@ pub(super) fn phase(code: &str, l: orbita_abi::appearance::Language) -> Option<&
         "DNS" | "NO_DNS" | "DNS_TIMEOUT" | "DNS_NXDOMAIN" => "DNS",
         "TLS" | "TLS_CERTIFICATE" | "TLS_RANDOM" | "TLS_CLOCK" => "TLS",
         "TCP_CLOSED" => "TCP",
+        "BODY_SIZE" | "SCRIPT_SIZE" | "HEADER_SIZE" | "BODY_TRUNCATED" | "CONTENT_ENCODING"
+        | "REDIRECT_POLICY" | "REDIRECT_LIMIT" | "HTTP_MEMORY" | "HTTP_BUSY" | "HTTP_FRAMING"
+        | "HTTP_TIMEOUT" => "HTTP",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_transport_stage_without_server_text_or_urls() {
+        for (error, code) in [
+            ("Размер ответа превышает 2 МиБ", "BODY_SIZE"),
+            ("Превышен размер внешнего скрипта", "SCRIPT_SIZE"),
+            ("Обрыв ответа HTTP", "BODY_TRUNCATED"),
+            ("Некорректный ответ HTTP", "HTTP_FRAMING"),
+            ("Заголовки HTTP превышают 16 КиБ", "HEADER_SIZE"),
+            ("Неизвестный способ сжатия HTTP", "CONTENT_ENCODING"),
+            ("Повреждены сжатые данные HTTP", "CONTENT_ENCODING"),
+            ("Слишком много перенаправлений HTTP", "REDIRECT_LIMIT"),
+        ] {
+            assert_eq!(category(error), code);
+            assert!(phase(code, orbita_abi::appearance::Language::English).is_some());
+        }
+        assert_eq!(category("TLS https://private.test/file?q=token"), "TLS");
+        assert_eq!(
+            category("Прокси запретил соединение с сайтом"),
+            "PROXY_CONNECT_403"
+        );
+        assert_eq!(
+            category("Прокси запретил соединение с сайтом /secret"),
+            "NETWORK"
+        );
+        assert_eq!(category("https://private.test/"), "NETWORK");
+    }
 }

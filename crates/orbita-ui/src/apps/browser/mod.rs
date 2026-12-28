@@ -36,6 +36,8 @@ mod webview;
 mod worker;
 pub use tabs::BrowserApp;
 pub(crate) use tabs::returning::Answer as AndroidAnswer;
+#[cfg(feature = "web-timing")]
+pub use transport::category as transport_category;
 pub use webview::WebView;
 #[cfg(test)]
 mod integration;

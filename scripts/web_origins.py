@@ -47,6 +47,35 @@ def response_kind(mime):
             "application/wasm": "wasm", "": "empty"}.get(kind, "other")
 
 
+# Keep this allowlist in sync with apps/browser/transport.rs. Legacy serial
+# output could include server text or paths. Never use those as report keys.
+TRANSPORT = frozenset((
+    "NO_ADAPTER", "OFFLINE", "IPv6", "NO_DNS", "DNS_TIMEOUT", "DNS_NXDOMAIN", "DNS",
+    "PROXY_CONNECT_403", "PROXY_CONNECT_407", "TEST_PROFILE", "PROXY_CONNECT",
+    "HTTP_TIMEOUT", "BODY_SIZE", "SCRIPT_SIZE", "HEADER_SIZE", "BODY_TRUNCATED",
+    "CONTENT_ENCODING", "REDIRECT_POLICY", "REDIRECT_LIMIT", "HTTP_MEMORY",
+    "HTTP_BUSY", "HTTP_FRAMING", "TCP_CLOSED", "TLS_RANDOM", "TLS_CLOCK",
+    "TLS_CERTIFICATE", "TLS", "CORS", "NETWORK",
+))
+
+
+def transport_code(reason):
+    """Recognize the pre-category CONNECT marker in archived guest logs."""
+    if reason == "Прокси запретил соединение с сайтом":
+        return "PROXY_CONNECT_403"
+    return reason if reason in TRANSPORT else "NETWORK"
+
+
+def transport_counts(calls):
+    """Count a failed ticket once, independently of final HTTP responses."""
+    groups = {}
+    for item in calls.values():
+        if "error" in item:
+            code = transport_code(item["error"])
+            groups[code] = groups.get(code, 0) + 1
+    return groups
+
+
 def response_counts(calls):
     """Only aggregate numeric data from completed responses, including HTTP errors."""
     groups = {}
@@ -326,6 +355,8 @@ def diagnostics(log, navigation=None):
                     clues = api_clues(log, document, kinds, counts["submitted"])
                     if clues is not None:
                         result["v8_api_clues"] = clues
+    if failures := transport_counts(calls):
+        result["transport_errors"] = failures
     if groups := response_counts(calls):
         result["responses"] = groups
     # Only instrumented engines provide phase clocks. An empty profile
@@ -426,7 +457,7 @@ def observe_after_publication(serial, offset, report, seconds):
         after["status"] = "observed"
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
-            "media", "videos") if key in latest}
+            "transport_errors", "media", "videos") if key in latest}
 
 
 def scripts_published(report):
@@ -459,7 +490,7 @@ def observe(log, host, previous, since, sent, now):
                   observed_ms=round((now - since) * 1000, 2) if now > since else None)
     if "error" in row:
         # Only this specific diagnostic maps to a CONNECT 403 from the transport.
-        if row["error"] == "Прокси запретил соединение с сайтом":
+        if transport_code(row["error"]) == "PROXY_CONNECT_403":
             result.update(result="proxy_denied", connect_status=403)
         else:
             result["result"] = "network_error"
