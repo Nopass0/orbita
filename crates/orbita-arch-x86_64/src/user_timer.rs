@@ -92,6 +92,10 @@ fn periodic() -> bool {
 }
 
 fn arm(enabled: bool) {
+    #[cfg(test)]
+    if !enabled {
+        tests::DISARMS.fetch_add(1, Ordering::Relaxed);
+    }
     let base = LAPIC.load(Ordering::Relaxed);
     if base != 0 {
         let mode = if enabled { 1 << 17 } else { 1 << 16 };
@@ -157,6 +161,15 @@ pub fn snapshot() -> Option<Registration> {
     })
 }
 
+/// Save the current upcall and disarm both timer consumers together.
+/// Use on the BSP with interrupts masked after a desktop quantum. The
+/// scheduler installs its own tick when resuming the saved registration.
+pub fn park() -> Option<Registration> {
+    let saved = snapshot();
+    stop();
+    saved
+}
+
 /// Replace user addresses without restarting an active process quantum.
 pub fn restore(registration: Option<Registration>) {
     let was = periodic();
@@ -189,6 +202,11 @@ pub fn resume(registration: Registration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only tests touching the BSP timer state need serialization.
+    static TIMER: spin::Mutex<()> = spin::Mutex::new(());
+    pub(super) static DISARMS: AtomicU64 = AtomicU64::new(0);
+
     #[test]
     fn remote_timer_preserves_the_first_interrupted_user_pc() {
         let mut timer = Registration { begin: 100, end: 150, handler: 170, resume: 0 };
@@ -204,6 +222,7 @@ mod tests {
     }
     #[test]
     fn switching_preserves_pending_upcall_only_for_its_owner() {
+        let _timer = TIMER.lock();
         // No MMIO configured on the host.
         restore(Some(Registration {
             begin: 100,
@@ -222,6 +241,30 @@ mod tests {
         assert!(!periodic());
     }
 
+    #[test]
+    fn parking_disarms_once_and_preserves_only_the_owner_upcall() {
+        let _timer = TIMER.lock();
+        for upcall in [false, true] {
+            // Stand in for a scheduler tick. No IRQ stub or MMIO on the host.
+            TICK.store(1, Ordering::Release);
+            restore(upcall.then_some(Registration {
+                begin: 100,
+                end: 150,
+                handler: 170,
+                resume: 123,
+            }));
+            DISARMS.store(0, Ordering::Relaxed);
+            let saved = park();
+            assert_eq!(DISARMS.load(Ordering::Relaxed), 1);
+            assert!(!periodic());
+            assert!(snapshot().is_none());
+            assert_eq!(take_resume_pc(), 0);
+            assert_eq!(saved.is_some(), upcall);
+            restore(saved);
+            assert_eq!(take_resume_pc(), if upcall { 123 } else { 0 });
+            stop();
+        }
+    }
 
     #[test]
     fn handler_and_preemptible_instructions_stay_in_user_image() {

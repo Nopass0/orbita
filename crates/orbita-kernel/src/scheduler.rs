@@ -181,10 +181,17 @@ fn frame_from_slot(cr3: u64, context: &SavedUserContext, fpu: &[u8; 512]) -> Res
 static DESKTOP_SLICE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Enable desktop preemption even for a single native process.
-pub(crate) fn desktop_slice(active: bool) {
-    DESKTOP_SLICE.store(active, Ordering::Relaxed);
+pub(crate) fn begin_desktop_slice() {
+    DESKTOP_SLICE.store(true, Ordering::Relaxed);
     // SAFETY: BSP only. The callback saves a full frame with interrupts masked.
-    unsafe { user_timer::set_tick(active.then_some(timer_tick)) };
+    unsafe { user_timer::set_tick(Some(timer_tick)) };
+}
+
+/// End a BSP slice with interrupts masked. Removing the tick separately
+/// would mask the LAPIC twice for jobs without a registered user upcall.
+pub(crate) fn park_desktop_slice() -> Option<user_timer::Registration> {
+    DESKTOP_SLICE.store(false, Ordering::Relaxed);
+    user_timer::park()
 }
 
 /// A guest stop writes the caller's register buffer without a COW fault.

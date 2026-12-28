@@ -447,7 +447,7 @@ impl Job {
             }
         }
         user_timer::restore(self.timer.take());
-        crate::scheduler::desktop_slice(true);
+        crate::scheduler::begin_desktop_slice();
         #[cfg(feature = "v8-runtime")]
         script::enter(restricted);
         let code = if cancelled || abort {
@@ -501,9 +501,7 @@ impl Job {
         };
         #[cfg(feature = "v8-runtime")]
         script::enter(false);
-        self.timer = user_timer::snapshot();
-        crate::scheduler::desktop_slice(false);
-        user_timer::stop();
+        self.timer = crate::scheduler::park_desktop_slice();
         RING3_EXEC.store(false, Ordering::Relaxed);
         crate::paging_setup::restore_kernel_address_space();
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
