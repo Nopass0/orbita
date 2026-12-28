@@ -6,6 +6,7 @@ mod arrays;
 pub use api::AndroidApi;
 pub(crate) use application::Application;
 mod classes;
+pub(super) mod fields;
 mod inheritance;
 pub(super) mod io;
 mod link;
@@ -416,13 +417,14 @@ impl<'a> Tables<'a> {
             client,
             listeners,
             fields,
+            base_fields: _,
             resource_ids: _,
             resource_inits,
             mut bodies,
             mut screens,
             field_owners,
         } = symbols;
-        let mut fields = links.resolve_fields(self, fields, out.fields.len())?;
+        let (mut fields, inherited) = links.resolve_fields(self, fields, out.fields.len())?;
         let screen_ids: BTreeMap<usize, usize> = types
             .iter()
             .enumerate()
@@ -739,6 +741,10 @@ impl<'a> Tables<'a> {
                 file_callback: [chrome.chooser, activity_result].contains(&Some(i)),
                 methods,
                 field_owners: &field_owners,
+                inherited: Some(links.inherited.access(
+                    &inherited,
+                    (body.access & 8 == 0).then_some(class(methods[i].class)?),
+                )),
                 screens: &screen_ids,
                 words: code,
                 registers: registers as u8,
@@ -761,7 +767,7 @@ impl<'a> Tables<'a> {
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
             app.validate(i, registers, &ops)?;
-            bases.relocate(&mut ops);
+            bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;
                 let binding = listener.constructor(&ops, registers, params)?;

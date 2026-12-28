@@ -206,6 +206,7 @@ mod tests {
                     signature: 0,
                 }],
                 field_owners: &[],
+                inherited: None,
                 words: &words,
                 registers: 3,
                 outs: 2,

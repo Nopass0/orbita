@@ -125,7 +125,8 @@ class InheritedActivity(unittest.TestCase):
         with ZipFile(steps["APP_APK"]) as apk:
             self.assertCountEqual([n for n in apk.namelist() if n.endswith(".dex")],
                                   ["classes.dex", "classes2.dex"])
-            self.assertEqual(definitions(apk.read("classes.dex")), [(child, parent)])
+            primary = apk.read("classes.dex")
+            self.assertEqual(definitions(primary), [(child, parent)])
             data = apk.read("classes2.dex")
         self.assertEqual(definitions(data), [(parent, "Landroid/app/Activity;")])
         word = lambda at: unpack_from("<I", data, at)[0]
@@ -144,7 +145,9 @@ class InheritedActivity(unittest.TestCase):
                     return value
             self.fail("invalid class data")
 
-        self.assertEqual([leb() for _ in range(4)], [0, 0, 1, 1])
+        self.assertEqual([leb() for _ in range(4)], [0, 2, 1, 1])
+        # Two distinct protected fields precede the method declarations.
+        self.assertEqual([(leb(), leb()), (leb(), leb())], [(0, 4), (1, 4)])
         _, constructor, _ = leb(), leb(), leb()
         _, on_create, code = leb(), leb(), leb()
         self.assertEqual((constructor, on_create), (0x10004, 4))
@@ -164,6 +167,30 @@ class InheritedActivity(unittest.TestCase):
         self.assertEqual((descriptor(owner), string(name), params, descriptor(result)),
                          ("Landroid/app/Activity;", "getApplication", 0, "Landroid/app/Application;"))
         self.assertNotIn(b"dev.orbita.stepsapp", data)
+
+        def fields(dex):
+            def u32(offset):
+                return unpack_from("<I", dex, offset)[0]
+
+            def text(index):
+                offset = u32(u32(0x3c) + 4 * index)
+                return dex[offset + 1:offset + 1 + dex[offset]].decode("ascii")
+
+            def ty(index):
+                return text(u32(u32(0x44) + 4 * index))
+
+            rows = []
+            for i in range(u32(0x50)):
+                owner, kind, name = unpack_from("<HHI", dex, u32(0x54) + 8 * i)
+                rows.append((ty(owner), text(name), ty(kind)))
+            return rows
+
+        # D8 names the defining class for super.pagesPerTap and the
+        # subclass for unqualified progress. Both must share the base slots.
+        view = "Landroid/widget/TextView;"
+        self.assertEqual(fields(data), [(parent, "pagesPerTap", "I"), (parent, "progress", view)])
+        self.assertEqual(fields(primary), [(parent, "pagesPerTap", "I"), (child, "pages", "I"),
+                                           (child, "progress", view)])
 
     def test_steps_app_selects_its_own_disk_and_package_on_both_cpus(self):
         for arm in (False, True):
@@ -222,15 +249,18 @@ class InheritedActivity(unittest.TestCase):
                     self.events(arm, bad)
 
     def test_steps_app_rejects_a_skipped_identity_check_or_an_old_trace(self):
-        records = [(4, 4), (42, 50), (8, 9), (8, 9)]
+        records = [(5, 6), (42, 50), (9, 10), (9, 10)]
         for arm in (False, True):
             for count in (2, 3, 4):
                 output = self.events(arm, records[:count], count, application=True)
                 if count == 4 and not arm:
-                    self.assertIn("events=4 services=62 compute=10", output)
+                    self.assertIn("events=4 services=65 compute=11", output)
             for wrong in [(35, 39), (42, 49), (41, 50)]:
                 with self.subTest(arm=arm, wrong=wrong), self.assertRaises(RuntimeError):
                     self.events(arm, [records[0], wrong, *records[2:]], application=True)
+            for old in [[(4, 4), *records[1:]], [*records[:2], (8, 9), records[3]]]:
+                with self.assertRaises(RuntimeError):
+                    self.events(arm, old, application=True)
             with self.assertRaises(RuntimeError):
                 self.events(arm, records)
 

@@ -133,6 +133,34 @@ fn signed_steps_app_resolves_an_abstract_parent_and_the_application_context() {
 }
 
 #[test]
+fn steps_app_reads_both_inherited_fields_in_either_dex_order() {
+    let archive = Archive::open(include_bytes!("../../tests/stepsapp/StepsApp.apk")).unwrap();
+    let mut files =
+        ["classes.dex", "classes2.dex"].map(|name| archive.extract(name, 65_536).unwrap().unwrap());
+    for _ in 0..2 {
+        let program = dex::Program::parse_package(
+            &files,
+            "dev.orbita.stepsapp.PageActivity",
+            &[],
+            &[],
+            "dev.orbita.stepsapp",
+            None,
+        )
+        .unwrap();
+        let mut app = Activity::new(program, Preferences::default()).unwrap();
+        // The parent creates progress and assigns pagesPerTap = 1.
+        // A second slot for either reference breaks the first tap.
+        assert_eq!(app.views()[1].text, "0");
+        app.click(2).unwrap();
+        assert_eq!(app.views()[1].text, "1");
+        app.click(2).unwrap();
+        assert_eq!(app.views()[1].text, "2");
+        assert_eq!(app.title(), "dev.orbita.stepsapp");
+        files.reverse();
+    }
+}
+
+#[test]
 fn missing_aliased_and_excess_dex_numbers_block_review_and_shortcuts() {
     for name in [
         "classes0.dex",

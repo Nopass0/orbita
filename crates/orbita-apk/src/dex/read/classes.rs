@@ -13,6 +13,7 @@ pub(super) struct Symbols {
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, usize>,
     pub fields: Vec<Option<Field>>,
+    pub base_fields: BTreeMap<usize, usize>,
     pub resource_ids: Vec<usize>,
     pub resource_inits: BTreeSet<usize>,
     pub bodies: BTreeMap<usize, Body>,
@@ -183,6 +184,7 @@ pub(super) fn read(
         client: None,
         listeners: BTreeMap::new(),
         fields: Vec::new(),
+        base_fields: BTreeMap::new(),
         resource_ids: Vec::new(),
         resource_inits: BTreeSet::new(),
         bodies: BTreeMap::new(),
@@ -190,16 +192,22 @@ pub(super) fn read(
         field_owners: Vec::new(),
     };
     let mut fields = Vec::new();
+    let mut field_ids = BTreeSet::new();
     for at in d.section(80, 8, MAX_FIELDS)? {
         let owner = d.u16(at)?;
         let ty = class(d.u16(at + 2)?)?;
         let name = string(d.word(at + 4)?)?;
+        // An undeclared duplicate cannot masquerade as an inherited field.
+        if !field_ids.insert((class(owner)?, name, ty)) {
+            return Err(Bad);
+        }
         fields.push(Member {
             class: owner,
             ty,
             kind: builtin(class(owner)?, name, ty),
         });
     }
+    drop(field_ids);
     for def in d.section(96, 32, MAX_CLASSES)? {
         let owner = d.word(def)?;
         let name = class(owner)?;
@@ -210,10 +218,12 @@ pub(super) fn read(
         let access = hierarchy.bases.get(name).copied();
         let base = access.is_some();
         let needs_public = access.is_some_and(|a| a.needs_public);
-        if base || (screen && !matches!(parent, ACTIVITY | LIST_ACTIVITY)) {
-            symbols.lineage.record(owner, parent_id, access);
-        }
         let flags = d.word(def + 4)?;
+        if base || (screen && !matches!(parent, ACTIVITY | LIST_ACTIVITY)) {
+            symbols
+                .lineage
+                .record(owner, parent_id, flags & 1 != 0, access);
+        }
         // A base is never instantiated. It can be abstract, but both
         // lifecycle methods below still need concrete, verified bodies.
         if base
@@ -365,7 +375,7 @@ pub(super) fn read(
                 && !listener
                 && !application
                 && (instances != 0 || virtuals != 0))
-            || (base && (statics != 0 || instances != 0 || direct != 1 || virtuals != 1))
+            || (base && (statics != 0 || direct != 1 || virtuals != 1))
             || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 1))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
@@ -463,6 +473,16 @@ pub(super) fn read(
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
                     _ => return Err(Error::Framework),
                 };
+                if base {
+                    // Only ordinary mutable instance fields. No static,
+                    // final, volatile, service or callback references.
+                    if !matches!(access, 0 | 1 | 2 | 4)
+                        || !matches!(kind, Field::Int | Field::View | Field::String)
+                    {
+                        return Err(Error::Framework);
+                    }
+                    symbols.base_fields.insert(key, access);
+                }
                 if ids {
                     let Field::Static(value) = kind else {
                         return Err(Bad);
@@ -561,8 +581,8 @@ pub(super) fn read(
         }
     }
     symbols.field_owners = fields.iter().map(|m| m.class).collect();
-    // A reference without a local declaration must bind to a verified
-    // resource holder in a different DEX before any method is decoded.
+    // References without local declarations must resolve to a checked
+    // base instance field or external resource ID before decoding code.
     symbols.fields = fields.into_iter().map(|m| m.kind).collect();
     Ok(symbols)
 }

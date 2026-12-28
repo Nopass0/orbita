@@ -4,9 +4,13 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.os.Bundle;
+import android.widget.TextView;
 
 /** A base in another Java package, compiled into classes2.dex. */
 public abstract class BaseActivity extends Activity {
+    protected int pagesPerTap = 1;
+    protected TextView progress;
+
     protected BaseActivity() {
         super();
     }
@@ -22,5 +26,6 @@ public abstract class BaseActivity extends Activity {
         } else {
             setTitle("Error");
         }
+        progress = new TextView(this);
     }
 }

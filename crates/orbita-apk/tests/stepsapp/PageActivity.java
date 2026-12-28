@@ -11,7 +11,6 @@ import dev.orbita.reading.BaseActivity;
 
 /** A static label uses the app context. The screen handles all input. */
 public final class PageActivity extends BaseActivity implements View.OnClickListener {
-    private TextView progress;
     private int pages;
 
     @Override
@@ -25,7 +24,6 @@ public final class PageActivity extends BaseActivity implements View.OnClickList
         heading.setTextSize(21);
         heading.setGravity(Gravity.CENTER);
         paper.addView(heading);
-        progress = new TextView(this);
         progress.setGravity(Gravity.CENTER);
         progress.setTextSize(39);
         progress.setText("0");
@@ -39,7 +37,7 @@ public final class PageActivity extends BaseActivity implements View.OnClickList
 
     @Override
     public void onClick(View button) {
-        pages++;
+        pages += super.pagesPerTap;
         progress.setText(Integer.toString(pages));
     }
 }

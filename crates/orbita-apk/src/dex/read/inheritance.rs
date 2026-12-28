@@ -4,7 +4,7 @@
 use super::*;
 use alloc::collections::BTreeSet;
 
-const MAX_BASES: usize = 4;
+pub(super) const MAX_BASES: usize = 4;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct BaseAccess {
@@ -14,7 +14,7 @@ pub(super) struct BaseAccess {
     outside_launcher: bool,
 }
 
-fn namespace(owner: &str) -> &str {
+pub(super) fn namespace(owner: &str) -> &str {
     owner.rsplit_once('/').map_or("", |(name, _)| name)
 }
 
@@ -100,14 +100,20 @@ impl<'a> Hierarchy<'a> {
 
 #[derive(Default)]
 pub(super) struct Lineage {
-    // Local class_def owners and their original local superclass_idx.
-    next: BTreeMap<usize, usize>,
+    // Local class_def owners, original superclass_idx and class visibility.
+    pub(super) next: BTreeMap<usize, (usize, bool)>,
     bases: BTreeMap<usize, BaseAccess>,
 }
 
 impl Lineage {
-    pub fn record(&mut self, owner: usize, parent: usize, access: Option<BaseAccess>) {
-        self.next.insert(owner, parent);
+    pub fn record(
+        &mut self,
+        owner: usize,
+        parent: usize,
+        public: bool,
+        access: Option<BaseAccess>,
+    ) {
+        self.next.insert(owner, (parent, public));
         if let Some(access) = access {
             self.bases.insert(owner, access);
         }
@@ -140,7 +146,7 @@ impl Lineage {
             _ if self.is_base(current.class) => return Err(Error::Framework),
             _ => None,
         };
-        let parent = self.next.get(&current.class);
+        let parent = self.next.get(&current.class).map(|(id, _)| id);
         let mut rest = ops;
         if let (Some(&owner), Some((params, framework))) = (parent, role) {
             let Some((Op::Invoke { target, argc, args }, tail)) = ops.split_first() else {

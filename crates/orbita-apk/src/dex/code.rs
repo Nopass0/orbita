@@ -16,6 +16,7 @@ pub(super) struct Compiler<'a> {
     pub screens: &'a alloc::collections::BTreeMap<usize, usize>,
     pub methods: &'a [Ref],
     pub field_owners: &'a [usize],
+    pub inherited: Option<read::fields::Access<'a>>,
     pub words: &'a [u8],
     pub registers: u8,
     pub outs: u8,
@@ -302,7 +303,16 @@ impl Compiler<'_> {
                         let captured_screen = listener
                             .is_some_and(|h| h.owner == *owner && h.click == Some(self.method))
                             && matches!(ty, Field::String | Field::View | Field::Int);
-                        if (*owner != self.owner && !client_callback && !captured_screen)
+                        // Check inherited aliases even when D8 names the
+                        // caller itself as the symbolic field owner.
+                        let inherited = match &self.inherited {
+                            Some(access) => access.check(field, code)?,
+                            None => false,
+                        };
+                        if (*owner != self.owner
+                            && !client_callback
+                            && !captured_screen
+                            && !inherited)
                             || (*ty == Field::WebCallback && !self.file_callback)
                             || matches!(
                                 ty,
@@ -537,6 +547,7 @@ mod tests {
             screens: &Default::default(),
             methods,
             field_owners: &[],
+            inherited: None,
             words: &bytes,
             registers: 4,
             outs: 2,

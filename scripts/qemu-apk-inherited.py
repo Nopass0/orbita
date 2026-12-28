@@ -5,7 +5,8 @@ The signed example is assembled with Android's D8 and aapt2. Its parent
 initialises the title, its child provides the layout and button handler.
 Use --multidex to load the parent from classes2.dex in the same APK.
 With --steps-app the abstract parent is in a different Java package and
-the title comes from Activity.getApplication().getPackageName().
+the title comes from Activity.getApplication().getPackageName(). The
+parent creates the progress view and sets the increment for each tap.
 """
 from functools import partial
 from pathlib import Path
@@ -33,7 +34,10 @@ BUTTON = (132, 560, 347, 604)
 EVENTS = ((4, 4), (35, 39), (8, 9), (8, 9))
 # Both onCreate bodies query the context. The parent's success path
 # takes three identity tests and jumps over the literal error title.
-APP_EVENTS = ((4, 4), (42, 50), (8, 9), (8, 9))
+# The base constructor writes the increment, and each tap reads it.
+# Moving the creation of the TextView to the parent leaves onCreate's
+# total unchanged. No services are omitted on either architecture.
+APP_EVENTS = ((5, 6), (42, 50), (9, 10), (9, 10))
 
 
 def counter(frame, number, *, application=False):
@@ -108,7 +112,7 @@ def main():
     parser.add_argument("--multidex", action="store_true",
                         help="run StepsMulti with BaseActivity in classes2.dex")
     parser.add_argument("--steps-app", action="store_true",
-                        help="use StepsApp with two DEX files and verify Application identity")
+                        help="check Application identity and inherited fields in StepsApp across two DEX files")
     args = release["parse"](parser)
     if args.steps_app:
         apk, name, saved = APP_APK, "inherited_application", APP_SAVED

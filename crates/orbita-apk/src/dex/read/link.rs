@@ -37,6 +37,7 @@ pub(super) struct Links<'a> {
     pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     base_ids: BTreeSet<usize>,
+    pub inherited: fields::Catalog<'a>,
     resources: BTreeMap<(&'a str, &'a str), (usize, i32)>,
     fields: usize,
     methods: usize,
@@ -44,28 +45,30 @@ pub(super) struct Links<'a> {
 }
 
 impl<'a> Links<'a> {
-    pub fn resolve_fields(
-        &self,
-        unit: &Tables<'_>,
+    pub fn resolve_fields<'b>(
+        &'b self,
+        unit: &'b Tables<'_>,
         fields: Vec<Option<Field>>,
         base: usize,
-    ) -> Result<Vec<Field>> {
+    ) -> Result<(Vec<Field>, fields::Bindings<'b>)> {
         let local = base..base + fields.len();
-        fields
-            .into_iter()
-            .enumerate()
-            .map(|(i, field)| {
-                if let Some(field) = field {
-                    return Ok(field);
-                }
-                let key = unit.resource_key(i)?;
-                let &(id, value) = self.resources.get(&key).ok_or(Error::Framework)?;
-                if local.contains(&id) {
-                    return Err(Bad);
-                }
-                Ok(Field::Static(value))
-            })
-            .collect()
+        let mut bindings = fields::Bindings::default();
+        let mut kinds = Vec::with_capacity(fields.len());
+        for (i, field) in fields.into_iter().enumerate() {
+            let kind =
+                if let Some(known) = self.inherited.bind(unit, i, field, base, &mut bindings)? {
+                    known
+                } else {
+                    let key = unit.resource_key(i)?;
+                    let &(id, value) = self.resources.get(&key).ok_or(Error::Framework)?;
+                    if local.contains(&id) {
+                        return Err(Bad);
+                    }
+                    Field::Static(value)
+                };
+            kinds.push(kind);
+        }
+        Ok((kinds, bindings))
     }
 
     pub fn is_base_method(&self, id: usize) -> bool {
@@ -106,6 +109,7 @@ impl<'a> Links<'a> {
                 return Err(Bad);
             }
         }
+        self.inherited.declare(unit, symbols, self.fields)?;
         for &i in &symbols.resource_ids {
             let Some(Field::Static(value)) = symbols.fields[i] else {
                 return Err(Bad);
@@ -149,11 +153,12 @@ pub(super) struct Bases {
 }
 
 impl Bases {
-    pub fn relocate(&self, ops: &mut [Op]) {
+    pub fn relocate(&self, ops: &mut [Op], inherited: &fields::Bindings<'_>) {
         for op in ops {
             match op {
                 Op::Label(_, text) => *text += self.strings,
-                Op::Field { field, .. } | Op::ReadListener { field, .. } => *field += self.fields,
+                Op::Field { field, .. } => *field = inherited.slot(*field, self.fields),
+                Op::ReadListener { field, .. } => *field += self.fields,
                 Op::StaticArray(_, slot) => *slot += self.arrays,
                 _ => {}
             }
