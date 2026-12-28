@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Wrap the offline, one-vCPU qemu-elf run. Preserve the QMP channel."""
+import os
+import sys
+import shutil
+from pathlib import Path
+
+def command(args):
+    def value(key):
+        if args.count(key) != 1 or args.index(key)+1 == len(args):
+            raise ValueError("unexpected QEMU argument layout")
+        return args[args.index(key)+1]
+    if (value("-smp"), value("-accel"), value("-display")) != ("1", "tcg", "none"):
+        raise ValueError("single-vCPU headless TCG only")
+    if any(a == "-plugin" or a.startswith("-plugin=") for a in args):
+        raise ValueError("unexpected additional plugin")
+    serial = value("-serial")
+    if not serial.startswith("file:"):
+        raise ValueError("serial must be a file")
+    log = Path(serial[5:]).resolve()
+    if log.name != "serial.log" or not log.parent.is_dir():
+        raise ValueError("unexpected serial destination")
+    result = log.with_name("telegram-page-window.json")
+    if result.exists() or result.is_symlink():
+        raise ValueError("metrics output already exists")
+    plugin = Path(os.environ["ORBITA_PAGE_PLUGIN"]).resolve(strict=True)
+    if not plugin.is_file() or "," in str(plugin):
+        raise ValueError("missing local plugin")
+    qemu = shutil.which(os.environ.get("ORBITA_PAGE_QEMU", "qemu-system-x86_64"))
+    if not qemu or Path(qemu).resolve() == Path(__file__).resolve():
+        raise ValueError("expected the actual qemu-system-x86_64 binary")
+    env = {**os.environ, "ORBITA_OBSERVE_LOG":str(log), "ORBITA_OBSERVE_RESULT":str(result)}
+    return [qemu, "-plugin", str(plugin), *args], env
+
+if __name__ == "__main__":
+    argv, env = command(sys.argv[1:])
+    os.execve(argv[0], argv, env)

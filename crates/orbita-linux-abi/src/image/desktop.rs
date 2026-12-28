@@ -34,8 +34,22 @@ fn loader(bytes: &[u8]) -> Result<Option<String>, &'static str> {
 }
 
 pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
-    let h = file.get(..HEADER).ok_or(BAD)?;
-    if h[..8] != MAGIC || h[44..].iter().any(|b| *b != 0) || word(h, 36) != file.len() as u64 {
+    read_directory(file.get(..HEADER).ok_or(BAD)?, file.len(), |range| {
+        file.get(range).ok_or(BAD)
+    })
+}
+
+// Only the header, region plan and interpreter name are metadata. The
+// contiguous reader and the host sparse-read probe share every check.
+fn read_directory<D: AsRef<[u8]>>(
+    h: &[u8],
+    size: usize,
+    read: impl FnOnce(core::ops::Range<usize>) -> Result<D, &'static str>,
+) -> Result<Image, &'static str> {
+    if h.len() != HEADER {
+        return Err(BAD);
+    }
+    if h[..8] != MAGIC || h[44..].iter().any(|b| *b != 0) || word(h, 36) != size as u64 {
         return Err(BAD);
     }
     let entry = word(h, 8);
@@ -60,13 +74,18 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
         || path > 4095
         || plan < HEADER
         || !plan.is_multiple_of(8)
-        || file.len() as u64 > LIMIT
+        || size as u64 > LIMIT
     {
         return Err(BAD);
     }
-    let start = plan.checked_add(count * REGION).ok_or(BAD)?;
-    let table = file.get(plan..start).ok_or(BAD)?;
-    let interpreter = loader(file.get(start..start + path).ok_or(BAD)?)?;
+    let bytes = count * REGION + path;
+    let end = plan.checked_add(bytes).filter(|&n| n <= size).ok_or(BAD)?;
+    let directory = read(plan..end)?;
+    if directory.as_ref().len() != bytes {
+        return Err(BAD);
+    }
+    let (table, name) = directory.as_ref().split_at(count * REGION);
+    let interpreter = loader(name)?;
     if base != 0 && interpreter.as_deref() != Some(super::command::INTERPRETER) {
         return Err("fixed address requires a primary glibc command");
     }
@@ -199,6 +218,9 @@ pub(super) fn convert(file: &mut [u8], command: bool) -> Result<(), &'static str
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "desktop-profile", not(feature = "tools"), not(target_os = "orbita")))]
+mod page_probe;
 
 #[cfg(test)]
 mod tests {

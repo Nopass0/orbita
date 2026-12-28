@@ -5,6 +5,8 @@ use crate::store::Store;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
+#[cfg(all(test, not(target_os = "orbita")))]
+pub(crate) mod pages;
 mod reader;
 mod verification;
 pub use reader::{ReadVerification, TelegramReader};
