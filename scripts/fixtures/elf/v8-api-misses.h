@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iterator>
 #include <string_view>
+#include "v8-api-receiver.h"
 #ifdef ORBITA_V8_STATIC
 #include "v8-values.h"
 #endif
@@ -434,7 +435,116 @@ private:
         }
         return !depth && start == s.size();
     }
-    static Alias resolve(View before, View value, bool key) {
+public:
+    // PROTOSITE01 only classifies syntax. No position, page spelling or
+    // value survives this scan. Code order is part of the wire protocol.
+    struct Site {
+        enum Access : std::uint8_t {
+            None, Value, Member, Index, Assign, Copy, Create, Descriptor,
+            Define, Inspect, Argument, Iterate, Return, Compare
+        };
+        enum Binding : std::uint8_t {
+            Unknown, Parameter, Identifier, Property, GlobalProperty,
+            Indexed, GlobalIndex, Call, Other
+        };
+        enum Stop : std::uint8_t {
+            Unresolved, Syntax, Scope, Reuse, Expression, Caller, ArgumentSlot,
+            Filtered, Limit, ClippedSyntax
+        };
+        Access access = None;
+        Binding binding = Unknown;
+        Stop stop = Unresolved;
+        std::uint16_t member = 0;
+    };
+private:
+    static unsigned quoted_member(View s, char close) {
+        s = trim(s);
+        if (!s.starts_with('"') && !s.starts_with('\'')) return 0;
+        const auto end = s.find(s.front(), 1);
+        if (end == View::npos) return 0;
+        const auto rest = trim(slice(s, end + 1));
+        if (!rest.starts_with(close)) return 0;
+        return api_id(slice(s, 1, end - 1));
+    }
+
+    // The exact .prototype or ["prototype"] must match the V8 position.
+    // The following token can yield an existing APICLUES001 code only.
+    static void use_site(Site &site, View prefix, View suffix, bool complete) {
+        if (!ApiReceiver::prototype(prefix, suffix, complete)) return;
+        const auto token = pop_word(prefix);
+        prefix = trim(prefix);
+        if (!identifier(token) || prefix.ends_with('.')) return;
+        suffix = trim(suffix);
+        if (suffix.starts_with('.')) {
+            site.access = Site::Member;
+            auto rhs = trim(slice(suffix, 1));
+            size_t i = 0;
+            while (i < rhs.size() && part(rhs[i])) ++i;
+            if (i == rhs.size() ? complete :
+                space(rhs[i]) || View("()[]{}+-*/%&|^!~=<>,;:?.").find(rhs[i]) != View::npos)
+                site.member = api_id(slice(rhs, 0, i));
+            return;
+        }
+        if (suffix.starts_with('[')) {
+            site.member = quoted_member(slice(suffix, 1), ']');
+            site.access = site.member ? Site::Member : Site::Index;
+            return;
+        }
+        if (suffix.starts_with("==") || suffix.starts_with("!=")) {
+            site.access = Site::Compare;
+            return;
+        }
+        if (suffix.starts_with('=')) { site.access = Site::Assign; return; }
+        site.access = Site::Value;
+        if (prefix.ends_with('=')) {
+            prefix.remove_suffix(1);
+            if (pop_word(prefix) == "prototype" && trim(prefix).ends_with('.'))
+                site.access = Site::Copy;
+        } else if (prefix.ends_with('(')) {
+            prefix.remove_suffix(1);
+            const auto method = pop_word(prefix);
+            if (method.empty()) return;
+            site.access = Site::Argument;
+            prefix = trim(prefix);
+            if (!prefix.ends_with('.')) return;
+            prefix.remove_suffix(1);
+            const auto owner = pop_word(prefix);
+            if (trim(prefix).ends_with('.') || (owner != "Object" && owner != "Reflect")) return;
+            if (method == "create" && owner == "Object") site.access = Site::Create;
+            else if (method == "getOwnPropertyDescriptor" || method == "defineProperty") {
+                site.access = method == "defineProperty" ? Site::Define : Site::Descriptor;
+                if (suffix.starts_with(','))
+                    site.member = quoted_member(slice(suffix, 1), site.access == Site::Define ? ',' : ')');
+            } else if (method == "getOwnPropertyDescriptors" || method == "getPrototypeOf" ||
+                       method == "getOwnPropertyNames" || method == "ownKeys" || method == "keys")
+                site.access = Site::Inspect;
+        } else if (prefix.ends_with(',')) site.access = Site::Argument;
+        else {
+            const auto word = pop_word(prefix);
+            if (word == "in" || word == "of") site.access = Site::Iterate;
+            else if (word == "return") site.access = Site::Return;
+        }
+    }
+
+    static Site::Binding declaration(View value) {
+        value = trim(value);
+        size_t end = 0;
+        while (end < value.size() && part(value[end])) ++end;
+        const auto base = slice(value, 0, end);
+        if (!identifier(base)) return Site::Other;
+        const auto rest = trim(slice(value, end));
+        if (rest.empty()) return Site::Identifier;
+        if (rest.starts_with('(')) return Site::Call;
+        if (rest.starts_with('.')) return global_name(base) ? Site::GlobalProperty : Site::Property;
+        if (rest.starts_with('[')) return global_name(base) ? Site::GlobalIndex : Site::Indexed;
+        return Site::Other;
+    }
+
+    static Alias resolve(View before, View value, bool key, Site *site, bool clipped) {
+        auto stop = [site](Site::Stop reason) -> Alias {
+            if (site) site->stop = reason;
+            return {};
+        };
         unsigned member_id = 0;
         for (unsigned hop = 0; hop < 4; ++hop) {
             value = trim(value);
@@ -452,7 +562,7 @@ private:
                 const auto property = trim(slice(value, end));
                 if (property.starts_with('.')) {
                     member_id = api_id(trim(slice(property, 1)));
-                    if (!member_id || member_id > interfaces) return {};
+                    if (!member_id || member_id > interfaces) return stop(Site::Expression);
                     if (global) return {member_id};
                     value = base;
                 } else if (property.starts_with('[') && property.ends_with(']')) {
@@ -465,7 +575,7 @@ private:
                     else return parameters(before, base, value);
                 }
             }
-            if (!identifier(value) || value.size() > 63) return {};
+            if (!identifier(value) || value.size() > 63) return stop(Site::Expression);
             // Require the most recent use in this block to be the exact
             // declaration. A write or another mention invalidates the link.
             struct Scope { size_t open = 0, found = View::npos, group = 0; };
@@ -474,12 +584,12 @@ private:
             unsigned depth = 0;
             for (size_t i = 0; i < before.size(); ++i) {
                 const auto last = lexical_end(before, i);
-                if (last == View::npos) return {};
+                if (last == View::npos) return stop(clipped ? Site::ClippedSyntax : Site::Syntax);
                 if (last != i) { i = last; continue; }
                 if (before[i] == ';' || before[i] == '{' || before[i] == '}')
                     statement = i + 1;
                 if (before[i] == '{') {
-                    if (depth + 1 == std::size(scopes)) return {};
+                    if (depth + 1 == std::size(scopes)) return stop(Site::Limit);
                     scopes[++depth] = {i};
                 } else if (before[i] == '}') {
                     // Ignore an unrelated nested block. If it refers to
@@ -499,44 +609,46 @@ private:
             while (depth && scopes[depth].found == View::npos &&
                    conditional(slice(before, 0, scopes[depth].open))) --depth;
             const auto [open, found, group] = scopes[depth];
-            if (found == before.size()) return {};
+            if (found == before.size()) return stop(Site::Reuse);
             if (found == View::npos) {
-                if (!depth) return {};
+                if (!depth) return stop(Site::Scope);
                 const auto slot = parameter(slice(before, 0, open), value);
-                if (!slot) return {};
+                if (!slot) return stop(Site::Scope);
+                if (site && !site->binding) site->binding = Site::Parameter;
                 if (member_id) return {0, slot, false, slot, member_id};
                 return {0, slot, key};
             }
             auto prefix = trim(slice(before, 0, found));
             if (prefix.ends_with(',')) {
                 // Retain the earlier declarations for a second alias hop.
-                if (!declaration_list(slice(before, group, found - group))) return {};
+                if (!declaration_list(slice(before, group, found - group))) return stop(Site::Reuse);
             } else {
                 const auto kind = pop_word(prefix);
-                if (kind != "const" && kind != "let" && kind != "var") return {};
+                if (kind != "const" && kind != "let" && kind != "var") return stop(Site::Reuse);
                 if (!prefix.empty() && !space(prefix.back()) &&
-                    View("({;").find(prefix.back()) == View::npos) return {};
+                    View("({;").find(prefix.back()) == View::npos) return stop(Site::Expression);
             }
             auto rhs = trim(slice(before, found + value.size()));
-            if (!rhs.starts_with('=')) return {};
+            if (!rhs.starts_with('=')) return stop(Site::Expression);
             rhs.remove_prefix(1);
-            const auto stop = rhs.find_first_of(";,");
-            if (stop == View::npos) return {};
+            const auto end = rhs.find_first_of(";,");
+            if (end == View::npos) return stop(Site::Expression);
             before = prefix;
-            value = slice(rhs, 0, stop);
+            value = slice(rhs, 0, end);
+            if (site && !site->binding) site->binding = declaration(value);
         }
-        return {};
+        return stop(Site::Limit);
     }
 
 public:
     // Called only when the narrow scan found no candidates. Offsets and
     // lengths stay in UTF-16 code units, even for non-ASCII documents.
     template<typename Copy>
-    static Alias follow(int length, int position, Alias incoming, Copy copy) {
+    static Alias follow(int length, int position, Alias incoming, Copy copy, Site *site = nullptr) {
         if (position < 0 || position >= length || incoming.id) return {};
         constexpr int before = 4096, after = 192;
         const int left = std::min(position, before);
-        const int right = incoming.slot ? std::min(length - position, after) : 0;
+        const int right = incoming.slot || site ? std::min(length - position, after) : 0;
         if (left + right == 0) return {};
         char ascii[before + after];
         for (int i = 0; i < left + right;) {
@@ -551,21 +663,31 @@ public:
         if (incoming.slot) {
             const View call(ascii + left, right);
             if (incoming.host_slot) {
-                if (!global_name(argument(call, incoming.host_slot))) return {};
+                if (!global_name(argument(call, incoming.host_slot))) {
+                    if (site) site->stop = Site::ArgumentSlot;
+                    return {};
+                }
                 if (incoming.member) return {incoming.member};
             }
-            return resolve(prefix, argument(call, incoming.slot), incoming.key);
+            const auto value = argument(call, incoming.slot);
+            if (value.empty()) {
+                if (site) site->stop = Site::ArgumentSlot;
+                return {};
+            }
+            return resolve(prefix, value, incoming.key, site, left != position);
         }
+        if (site) use_site(*site, prefix, View(ascii + left, right), right == length - position);
         // ApiReceiver has already checked the exact .prototype or subscript.
         prefix = trim(prefix);
         if (prefix.ends_with('.') || prefix.ends_with('[')) prefix.remove_suffix(1);
         const auto token = pop_word(prefix);
-        return resolve(prefix, token, false);
+        return resolve(prefix, token, false, site, left != position);
     }
 
 #ifdef ORBITA_V8_STATIC
 private:
-    bool enabled = false;
+    bool enabled = false, with_site = false;
+    Site site;
     bool absent[interfaces]{};
     std::uint16_t codes[4]{};
     unsigned count = 0;
@@ -587,6 +709,7 @@ private:
         return false;
     }
 public:
+    void enable_site(bool enabled) { with_site = enabled; }
     void installed(v8::Isolate *vm, Context ctx) {
         v8::HandleScope local(vm);
         using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
@@ -633,10 +756,13 @@ public:
         if (count) return;
         Alias binding;
         for (int i = 0; i < used; ++i) {
-            binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]));
+            binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]),
+                             with_site ? &site : nullptr);
             if (!binding.slot) break;
         }
         candidate(binding.id);
+        if (binding.slot) site.stop = Site::Caller;
+        if (binding.id && !count) site.stop = Site::Filtered;
     }
 
     void finish(Bytes &response) const {
@@ -646,6 +772,17 @@ public:
             response.push_back(Byte(code >> 8));
         }
         response.push_back(0xfb);
+        if (with_site && response.size() + 6 <= kBody) {
+            // Preserve every existing field. Only an empty candidate list
+            // for this exact failure may be accompanied by site hints.
+            const Site out = count ? Site{} : site;
+            response.push_back(out.access);
+            response.push_back(out.binding);
+            response.push_back(out.stop);
+            response.push_back(Byte(out.member));
+            response.push_back(Byte(out.member >> 8));
+            response.push_back(0xfa);
+        }
     }
 #endif
 };
@@ -655,5 +792,11 @@ __attribute__((used,retain,aligned(16)))
 static const char misses_protocol[] = "OBV1:APIMISS0001";
 static_assert(sizeof(misses_protocol) - 1 == 16);
 constexpr Byte kApiMisses = 0x02;
+__attribute__((used,retain,aligned(16)))
+static const char site_protocol[] = "OBV1:PROTOSITE01";
+static_assert(sizeof(site_protocol) - 1 == 16);
+// Bit 15 of the little-endian command count. Counts remain capped at
+// 1024 including when this extension is negotiated.
+constexpr Byte kApiSite = 0x80;
 #endif
 } // namespace orbita

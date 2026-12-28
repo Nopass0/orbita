@@ -20,6 +20,7 @@ pub(super) struct Fragment {
     sequence: u32,
     last: bool,
     options: u8,
+    prototype_site: bool,
     scripts: u32,
     #[cfg(feature = "web-timing")]
     largest: u32,
@@ -48,9 +49,12 @@ impl Fragment {
         let flags = *packet.get(9)?;
         let last = flags & 1 != 0;
         let inspected = flags & 0x80 != 0;
-        let count = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
+        let encoded = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
+        let prototype_site = encoded & 0x8000 != 0;
+        let count = encoded & 0x7fff;
         if flags & !(0x81 | V8_EXCEPTION_KINDS | V8_STARTUP_TIMING | V8_REFERENCE_GLOBALS
                      | V8_API_CLUES | V8_API_RECEIVER | V8_API_MISSES) != 0
+            || (prototype_site && flags & V8_API_MISSES == 0)
             || (flags & V8_API_MISSES != 0 && flags & V8_API_RECEIVER == 0)
             || (flags & V8_API_RECEIVER != 0 && flags & V8_API_CLUES == 0)
             || (flags & V8_API_CLUES != 0 && flags & V8_REFERENCE_GLOBALS == 0)
@@ -92,6 +96,7 @@ impl Fragment {
             sequence,
             last,
             options: flags & !1,
+            prototype_site,
             scripts,
             #[cfg(feature = "web-timing")]
             largest,
@@ -108,7 +113,7 @@ impl Fragment {
         let Some(next) = self.sequence.checked_add(1).and_then(|n| Self::batch(packet, n)) else {
             return false;
         };
-        if next.options != self.options {
+        if next.options != self.options || next.prototype_site != self.prototype_site {
             return false;
         }
         *self = next;

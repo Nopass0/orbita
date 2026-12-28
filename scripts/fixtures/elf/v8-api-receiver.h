@@ -35,7 +35,7 @@ class ApiReceiver {
 
     // V8 can point at the property or at its separator. Do not search the
     // surrounding line: an unrelated expression may be one character away.
-    static bool access(View &left, View right, View key, bool end) {
+    static bool access(View &left, View &right, View key, bool end) {
         trim_right(left);
         const bool bracket = right.starts_with('[') || left.ends_with('[');
         if (right.starts_with(bracket ? '[' : '.')) {
@@ -65,7 +65,9 @@ class ApiReceiver {
             right.remove_prefix(1);
         }
         trim_left(right);
-        return right.starts_with(']');
+        if (!right.starts_with(']')) return false;
+        right.remove_prefix(1);
+        return true;
     }
 
     static Code receiver(View left, bool begin) {
@@ -98,6 +100,13 @@ class ApiReceiver {
     }
 
 public:
+    // Match exactly the reported access, reusing the receiver grammar.
+    // On success prefix no longer contains the separator and suffix starts
+    // after the dot-property or the complete quoted subscript.
+    static bool prototype(View &prefix, View &suffix, bool end) {
+        return access(prefix, suffix, "prototype", end);
+    }
+
     // Frozen wire order. Only these categories may leave the worker.
     // Unqualified names are checked against globals only. Member names
     // such as "plugins" can still be recognized on a minified alias.
@@ -143,9 +152,8 @@ public:
         char ascii[before + after];
         for (int i = 0; i < left + right; ++i)
             ascii[i] = units[i] < 128 ? char(units[i]) : '\x7f';
-        View prefix(ascii, left);
-        if (!access(prefix, View(ascii + left, right), key, right == length - position))
-            return Unknown;
+        View prefix(ascii, left), suffix(ascii + left, right);
+        if (!access(prefix, suffix, key, right == length - position)) return Unknown;
         return receiver(prefix, left == position);
     }
 

@@ -125,6 +125,10 @@ impl V8Port for Browser {
     fn api_misses(&self) -> bool {
         self.2.misses
     }
+    #[cfg(feature = "web-online-trace")]
+    fn prototype_site(&self) -> bool {
+        self.2.prototype_site
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

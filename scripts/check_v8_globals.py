@@ -357,17 +357,85 @@ def check_untrusted(worker):
             "unexpected Web API hint, callback or error count")
 
 
-def check_capacity(worker, misses=False):
+def site_request(seq, flags, steps=()):
+    # The high bit of the count is independent of inspector and timing.
+    data = bytearray(request(seq, flags, steps))
+    data[15] |= 0x80
+    return bytes(data)
+
+
+def check_site(worker):
+    flags = FLAGS | CLUES | RECEIVER | MISSES
+    tests = [
+        ("const a=undefined;a.prototype", 1, 2, 2, 0),
+        ('let a;Object.getOwnPropertyDescriptor(a.prototype,"parentNode")', 7, 0, 4, 559),
+        ('const a=globalThis.privateConstructor;a.prototype.removeChild', 2, 4, 4, 591),
+        ('const key="private";const a=window[key];a.prototype[method]', 3, 6, 4, 0),
+        ('function fn(a){return a.prototype;}fn(undefined)', 12, 1, 2, 0),
+        ('function fn(a){return Object.create(a.prototype);}fn(undefined)', 6, 1, 2, 0),
+        ('let a=void 0;Object.defineProperty(a.prototype,"appendChild",{})', 8, 8, 4, 332),
+        ('let a=void 0;Object.keys(a.prototype)', 9, 8, 4, 0),
+        ('let a=void 0;function b(){};b.prototype=a.prototype', 5, 8, 4, 0),
+        ('let a=void 0;a.prototype["parentNode"]', 2, 8, 4, 559),
+        ('let a=void 0;a.prototype["privateKey"]', 3, 8, 4, 0),
+        ('let a=void 0;a["prototype"].parentNode', 2, 8, 4, 559),
+        ('let a=void 0;a.prototype===null', 13, 8, 4, 0),
+        ('let a;for (let f in a.prototype) {}', 11, 0, 4, 0),
+        ('let fn=()=>void 0;const a=fn();a.prototype.customHidden', 2, 7, 4, 0),
+        ('let a=globalThis.Node;a=undefined;a.prototype["removeChild"]', 2, 0, 3, 591),
+        ('const obj={};const a=obj.noop;a.prototype.parentNode', 2, 3, 4, 559),
+        ('let a=void 0;Reflect.getOwnPropertyDescriptor(a.prototype,"constructor")', 7, 8, 4, 378),
+        ('let a=void 0;Object.getOwnPropertyDescriptor(a.prototype,"parentNode"+extra)', 7, 8, 4, 0),
+        ('let a=void 0;a.prototype.parentNodeExtra', 2, 8, 4, 0),
+        ('let a=void 0;a.prototype.parentNodeπ', 2, 8, 4, 0),
+        ('let a=void 0;a.prototype.' + ' ' * 182 + 'parentNodeX', 2, 8, 4, 0),
+        ('let a=void 0;pass(a.prototype)', 10, 8, 4, 0),
+    ]
+    for index, (source, access, binding, stop, member) in enumerate(tests):
+        first = site_request(1, flags, BOOT + [(0, "function pass(){}")] + [(0, "1")] * 7) + REPLY
+        second = site_request(2, flags, [(0, source)])
+        later = [(0, "let later=window.WebGLTexture;later.prototype")]
+        old = DOM + kinds(types=2) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+        old += bytes([1, 0xfc]) + bytes(8) + bytes([0xfb])
+        tail = struct.pack("<3BHB", access, binding, stop, member, 0xfa)
+        out = run(worker, first + second + site_request(3, flags | FLUSH, later))
+        require(out == LOOKUP + done(1) + done(2, 1) + done(3, 1, old + tail),
+                f"wrong prototype use or exposed field in offline case {index}")
+    # No secondary hints for hits, another operation or a different receiver.
+    for src in ("let x=window.XPathResult;x.prototype", "let x;x.prototype=1",
+                "let x;x.querySelector", "window.privateMissing.prototype", "1"):
+        steps = BOOT + [(0, src)]
+        old = run(worker, request(1, flags | FLUSH, steps) + REPLY)
+        new = run(worker, site_request(1, flags | FLUSH, steps) + REPLY)
+        tail = old[len(LOOKUP) + 4:]
+        enlarged = struct.pack("<I", len(tail) + 6)
+        require(old.startswith(LOOKUP) and new == LOOKUP + enlarged + tail + bytes(5) + bytes([0xfa]),
+                "site changed a prior field")
+    for start, final in ((site_request, request), (request, site_request)):
+        stream = start(1, flags, BOOT) + REPLY + final(2, flags | FLUSH)
+        require(run(worker, stream) == LOOKUP + done(1), "changed site request accepted")
+    require(not run(worker, site_request(1, (flags ^ MISSES) | FLUSH, BOOT)), "site without misses")
+    too_many = BOOT + [(0, "1")] * 1022
+    require(not run(worker, site_request(1, flags | FLUSH, too_many)), "site relaxed count limit")
+    output = run(worker, site_request(1, flags | INSPECTOR | FLUSH, BOOT) + REPLY)
+    empty = DOM + kinds() + mask(0) + clues() + bytes([0, 0xfc]) + bytes(8) + bytes([0xfb])
+    require(output == LOOKUP + done(1, data=empty + bytes(5) + bytes([0xfa])), "site inspector")
+
+
+def check_capacity(worker, misses=False, site=False):
     flat = (b'[[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],'
             b'[4,3,"#text",[],"!"]],[],[],null,false,null,null,0]')
     for timing, boundaries in ((0, (0, 9, 28, 29, 37, 38, 46, 47)), (TIMING, (38, 85, 86, 94, 95, 103, 104))):
         extra = RECEIVER | MISSES if misses else 0
         if misses:
             boundaries = (105, 106, 114, 115) if timing else (48, 49, 57, 58)
+        if site:
+            boundaries = (120, 121) if timing else (63, 64)
         for free in boundaries:
             size = (512 << 10) - 13 - len(flat) + 1 - free
             steps = BOOT + [(0, f'document.body.textContent="x".repeat({size})')]
-            output = run(worker, request(1, FLAGS | CLUES | extra | timing | FLUSH, steps) + REPLY)
+            encode = site_request if site else request
+            output = run(worker, encode(1, FLAGS | CLUES | extra | timing | FLUSH, steps) + REPLY)
             data = flat.replace(b"!", b"x" * size) + (kinds() if free >= 29 else b"")
             trailer = mask(0) if free >= (95 if timing else 38) else b""
             if free >= (104 if timing else 47):
@@ -376,6 +444,8 @@ def check_capacity(worker, misses=False):
                 trailer += bytes([0, 0xfc])
             if misses and free >= (115 if timing else 58):
                 trailer += bytes(8) + bytes([0xfb])
+            if site and free >= (121 if timing else 64):
+                trailer += bytes(5) + bytes([0xfa])
             if timing and free >= 86:
                 expect_timed(output, LOOKUP, (1, 1, 2, 1, 0, 0, 1), data=data, trailer=trailer)
             else:
@@ -391,6 +461,9 @@ def check(worker):
         if image.find(b"OBV1:APIMISS0001") % 16 == 0:
             check_misses(worker)
             check_capacity(worker, misses=True)
+        if image.find(b"OBV1:PROTOSITE01") % 16 == 0:
+            check_site(worker)
+            check_capacity(worker, misses=True, site=True)
     check_order(worker)
     check_clues(worker)
     check_fragments(worker)

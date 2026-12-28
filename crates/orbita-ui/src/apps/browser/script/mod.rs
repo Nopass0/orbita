@@ -93,6 +93,7 @@ struct ScriptErrors {
     api_clues: Option<([u32; 2], [u8; 2])>,
     api_receiver: Option<u8>,
     api_misses: Option<[u16; 4]>,
+    prototype_site: Option<[u16; 4]>,
 }
 
 // Resources accounts for received bodies. Execution also needs to account
@@ -491,6 +492,12 @@ impl Session {
     pub(super) fn initial_api_misses(&self) -> Option<[u16; 4]> {
         self.initial_api_receiver()?;
         self.initial_cost.errors.api_misses
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_prototype_site(&self) -> Option<[u16; 4]> {
+        self.initial_api_misses()?;
+        self.initial_cost.errors.prototype_site
     }
 
     #[cfg(feature = "web-timing")]

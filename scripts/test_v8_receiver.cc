@@ -325,7 +325,57 @@ static void test_binding_context() {
     }) assert(!follow(std::u16string(bad) + gap + u"C.#prototype").id);
 }
 
+using Site = orbita::ApiMisses::Site;
+static Site site_at(std::u16string text) {
+    const auto mark = text.find(u'#');
+    assert(mark != Source::npos);
+    text.erase(mark, 1);
+    size_t end = mark > 4096 ? mark - 4096 : 0;
+    Site site;
+    const auto alias = orbita::ApiMisses::follow(int(text.size()), int(mark), {},
+        [&](int start, int n, std::uint16_t *out) {
+            assert(start >= 0 && size_t(start) == end && n > 0 && n <= 256);
+            end += n;
+            assert(end <= text.size() && end <= mark + 192);
+            std::copy_n(text.data() + start, n, out);
+        }, &site);
+    assert(alias.id <= 320 && !(alias.id && alias.slot));
+    assert(site.access <= 13 && site.binding <= 8 && site.stop <= 9 && site.member <= 683);
+    return site;
+}
+
+static void test_site() {
+    // Exhaust every possible member and require complete, exact spellings.
+    unsigned code = 0;
+    for (View name : orbita::api_names) {
+        ++code;
+        const std::u16string token(name.begin(), name.end());
+        const auto dot = site_at(u"let a=host.f; a.#prototype." + token);
+        assert(dot.access == Site::Member && dot.member == code && dot.binding == Site::Property);
+        const auto key = site_at(u"a#['prototype']['" + token + u"']");
+        assert(key.access == Site::Member && key.member == code);
+        const auto descriptor = site_at(u"Object.getOwnPropertyDescriptor(a#.prototype,'" + token + u"')");
+        assert(descriptor.access == Site::Descriptor && descriptor.member == code);
+    }
+    const auto copy = site_at(u"function f(a,b){c.prototype = b.#prototype;}");
+    assert(copy.access == Site::Copy && copy.binding == Site::Parameter);
+    assert(site_at(u"x.#prototype.parentNodeX").member == 0);
+    assert(site_at(u"x.#prototype.parentNodeπ").member == 0);
+    assert(site_at(u"u.#prototype[hidden]").access == Site::Index);
+    assert(site_at(u"x.#prototype['parentNode' + hidden]").member == 0);
+    assert(site_at(u"x.#prototype." + std::u16string(173, u' ') + u"parentNodeX").member == 0);
+    assert(site_at(u"Object.getOwnPropertyDescriptor(x.#prototype, '\\x70arentNode')").member == 0);
+    assert(site_at(u"fake.Object.getOwnPropertyDescriptor(x.#prototype, 'parentNode')").member == 0);
+    assert(site_at(u"x.#prototypeSome.member").access == Site::None);
+    assert(site_at(u"const a=window[key];a.#prototype").binding == Site::GlobalIndex);
+    assert(site_at(u"let a=window.Node; a=0; a.#prototype").stop == Site::Reuse);
+    assert(site_at(u"foo; 'unterminated; a.#prototype").stop == Site::Syntax);
+    const auto clipped = site_at(std::u16string(9000, u' ') + u"'unterminated;a.#prototype.parentNode");
+    assert(clipped.stop == Site::ClippedSyntax && clipped.member == 559);
+}
+
 int main() {
+    test_site();
     test_binding_context();
     test_declaration_lists();
     test_aliases();

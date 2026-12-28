@@ -811,6 +811,13 @@ impl SystemPort for KernelPort {
         let [a, b, c, d] = codes;
         orbita_std::println!("web-online: js-candidates {} {} {} {} {}", document, a, b, c, d);
     }
+    #[cfg(feature = "web-online-trace")]
+    fn web_prototype_site(&self, document: u64, codes: [u16; 4]) {
+        let [access, binding, stop, member] = codes;
+        orbita_std::println!(
+            "web-online: js-prototype-site {} {} {} {} {}", document, access, binding, stop, member
+        );
+    }
 
     #[cfg(feature = "web-online-trace")]
     fn web_v8_group(&self, document: u64, group: u64) {

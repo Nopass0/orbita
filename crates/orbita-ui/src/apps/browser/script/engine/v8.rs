@@ -302,6 +302,11 @@ impl Remote {
                             data[HEADER] |= crate::system::V8_API_RECEIVER;
                             if self.port.api_misses() {
                                 data[HEADER] |= crate::system::V8_API_MISSES;
+                                // The count is a u16 capped at 1024. Its high bit
+                                // is reserved only for a negotiated PROTOSITE01.
+                                if self.port.prototype_site() {
+                                    data[HEADER + 2] |= 0x80;
+                                }
                             }
                         }
                     }
@@ -380,7 +385,15 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 let expect_receiver = expect_clues && self.port.api_receiver();
                 #[cfg(feature = "web-timing")]
-                let (body, misses) = if expect_receiver && self.port.api_misses() {
+                let expect_misses = expect_receiver && self.port.api_misses();
+                #[cfg(feature = "web-timing")]
+                let (body, site) = if expect_misses && self.port.prototype_site() {
+                    kinds::site(body)?
+                } else {
+                    (body, None)
+                };
+                #[cfg(feature = "web-timing")]
+                let (body, misses) = if expect_misses {
                     kinds::misses(body)?
                 } else {
                     (body, None)
@@ -430,6 +443,10 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 if let Some(ids) = misses {
                     kinds::save_misses(batch, ids)?;
+                }
+                #[cfg(feature = "web-timing")]
+                if let Some(site) = site {
+                    kinds::save_site(batch, site)?;
                 }
                 #[cfg(feature = "web-timing")]
                 let began = batch.cost.begin();

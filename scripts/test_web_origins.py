@@ -504,6 +504,35 @@ class OriginTests(TestCase):
         other = f"web-online: js-api 2 0 {1 << 16 | 4 << 12}\n"
         self.assertNotIn("receiver", first(other + source + row + end))
 
+    def test_prototype_site_requires_empty_candidates_and_an_exact_wire_vocabulary(self):
+        prefix = ("web-online: js-errors 2 0 0 0 9 0 1\n"
+                  "web-online: js-kinds 2 0 0 0 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n"
+                  f"web-online: js-api 2 0 {9 << 16 | 3 << 12 | 573}\n"
+                  "web-online: js-source 2 0 2\n"
+                  "web-online: js-receiver 2 1\n")
+        end = PUBLICATION.replace("published 0", "published 1")
+        empty = "web-online: js-candidates 2 0 0 0 0\n"
+        row = "web-online: js-prototype-site 2 7 1 4 559\r\n"
+
+        def first(data):
+            return diagnostics(prefix + data)["v8_api_clues"]["type"]
+
+        old = first(empty + end)
+        site = dict(use="descriptor", binding="parameter", stop="expression", member="parentNode")
+        self.assertEqual(first(empty + row + end), dict(old, prototype_site=site))
+        unknown = row.replace("7 1 4 559", "2 6 9 0")
+        self.assertEqual(first(empty + unknown + end)["prototype_site"],
+                         dict(use="member", binding="global_index", stop="clipped_syntax", member=None))
+        for bad in ("14 1 4 559", "7 9 4 559", "7 1 10 559", "7 1 4 684", "6 1 4 559",
+                    "-1 1 4 559", "7 1 4 559 private", "7 1 4", "7 1 04 559"):
+            self.assertEqual(first(empty + row.replace("7 1 4 559", bad) + end), old)
+        for tail in (row + empty + end, empty + row + row + end, empty + end + row,
+                     empty + row.replace("site 2", "site 3") + end):
+            self.assertEqual(first(tail), old)
+        for prior in ("", empty.replace("2 0", "2 320"), empty + empty):
+            self.assertNotIn("prototype_site", first(prior + row + end))
+
     def test_missing_globals_need_the_exact_prototype_read_and_own_publication(self):
         prefix = ("web-online: js-errors 2 0 0 0 9 0 1\n"
                   "web-online: js-kinds 2 0 0 0 1 0 0 0\n"

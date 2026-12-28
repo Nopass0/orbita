@@ -25,6 +25,43 @@ pub(super) fn extract<'a>(body: &'a [u8], batch: &mut Batch) -> Result<&'a [u8],
     Ok(json)
 }
 
+/// PROTOSITE01 is optional only when the preceding trailer is absent or
+/// the original reply budget is exhausted. Codes are frozen by ApiMisses::Site.
+pub(super) fn site(body: &[u8]) -> Result<(&[u8], Option<[u16; 4]>), Fault> {
+    const LENGTH: usize = 6;
+    if body.last() != Some(&0xfa) {
+        if body.last() == Some(&0xfb) && HEADER + 4 + body.len() + LENGTH <= V8_REPLY_LIMIT {
+            return Err(Fault::Message);
+        }
+        return Ok((body, None));
+    }
+    let (rest, tail) = body.split_last_chunk::<LENGTH>().ok_or(Fault::Message)?;
+    let [access, binding, stop, lo, hi, _] = *tail;
+    let member = u16::from_le_bytes([lo, hi]);
+    if rest.last() != Some(&0xfb)
+        || access > 13
+        || binding > 8
+        || stop > 9
+        || member > 683
+        || (member != 0 && !matches!(access, 2 | 7 | 8))
+    {
+        return Err(Fault::Message);
+    }
+    Ok((rest, Some([access.into(), binding.into(), stop.into(), member])))
+}
+
+pub(super) fn save_site(batch: &mut Batch, codes: [u16; 4]) -> Result<(), Fault> {
+    let errors = &mut batch.cost.errors;
+    // save_misses has already established a matching classic script,
+    // operation, property and receiver. Ignore unrelated all-zero padding.
+    if errors.api_misses == Some([0; 4]) {
+        errors.prototype_site = Some(codes);
+    } else if codes != [0; 4] {
+        return Err(Fault::Message);
+    }
+    Ok(())
+}
+
 /// APIMISS0001 follows the complete receiver. Only distinct capitalized
 /// APICLUES001 names (1..=320) followed by zero padding are valid.
 pub(super) fn misses(body: &[u8]) -> Result<(&[u8], Option<[u16; 4]>), Fault> {
@@ -215,6 +252,7 @@ mod tests {
     struct Port {
         clues: bool,
         misses: bool,
+        site: bool,
     }
 
     impl V8Port for Port {
@@ -233,6 +271,9 @@ mod tests {
         fn api_misses(&self) -> bool {
             self.misses
         }
+        fn prototype_site(&self) -> bool {
+            self.site
+        }
         fn send(&mut self, data: Vec<u8>) -> bool {
             assert_eq!(data[8], BATCH);
             let startup = if self.misses { 0x5e } else if self.clues { 0x58 } else { 0x40 };
@@ -243,6 +284,7 @@ mod tests {
                 _ => panic!("unexpected batch"),
             };
             assert_eq!(data[9], expected);
+            assert_eq!(data[11] & 0x80 != 0, self.site && self.misses && expected != 1);
             true
         }
         fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
@@ -300,6 +342,67 @@ mod tests {
     }
 
     #[test]
+    fn prototype_site_rejects_wrong_context_unknown_codes_and_lost_trailers() {
+        let valid = [0xfb, 7, 1, 4, 47, 2, 0xfa];
+        let codes = [7, 1, 4, 559];
+        assert_eq!(site(&valid).unwrap(), (&valid[..1], Some(codes)));
+        for (index, value) in [(0, 0xfc), (1, 14), (2, 9), (3, 10), (5, 3), (1, 3)] {
+            let mut bad = valid;
+            bad[index] = value;
+            assert!(site(&bad).is_err());
+        }
+        assert!(site(&valid[1..]).is_err());
+        assert!(site(&[0xfa]).is_err());
+        assert!(site(&[0xfb]).is_err());
+        let full = alloc::vec![0xfb; V8_REPLY_LIMIT - HEADER - 4 - 5];
+        assert_eq!(site(&full).unwrap(), (&full[..], None));
+        assert!(site(&full[1..]).is_err());
+        let mut batch = Batch::default();
+        assert!(save_site(&mut batch, codes).is_err());
+        batch.cost.errors.api_misses = Some([1, 0, 0, 0]);
+        assert!(save_site(&mut batch, codes).is_err());
+        save_site(&mut batch, [0; 4]).unwrap();
+        assert_eq!(batch.cost.errors.prototype_site, None);
+    }
+
+    #[test]
+    fn prototype_site_requires_negotiation_on_each_initial_fragment() {
+        let mut batch = Batch::default();
+        batch.boot();
+        batch.script("u".into(), "x".into(), false, true, None);
+        for _ in batch.queue.len()..MAX_STEPS {
+            batch.setup("[2]");
+        }
+        batch.setup("[2]");
+        let mut remote = Remote::new(Box::new(Port { clues: true, misses: true, site: true }));
+        remote.submit(&mut batch).unwrap();
+        assert!(matches!(remote.handle(done(1, 1, &[]), &mut batch), Ok(Action::Waiting)));
+        let mut reply = with_counts([0, 0, 0, 1, 0, 0, 0]);
+        reply.extend_from_slice(&[0; 8]);
+        reply.push(0xfe);
+        reply.extend_from_slice(&0u32.to_le_bytes());
+        reply.extend_from_slice(&(1u32 << 16 | 3 << 12 | 573).to_le_bytes());
+        reply.extend_from_slice(&[0xfd, 1, 0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb]);
+        reply.extend_from_slice(&[7, 1, 4, 47, 2, 0xfa]);
+        let Action::Complete(change) = remote.handle(done(2, 0, &reply), &mut batch).unwrap() else {
+            panic!("expected initial publication");
+        };
+        let mut session = Session::default();
+        session.initial_cost = change.cost;
+        assert_eq!(session.initial_prototype_site(), None);
+        session.native = true;
+        assert_eq!(session.initial_prototype_site(), Some([7, 1, 4, 559]));
+        session.fault = Some(Fault::Engine);
+        assert_eq!(session.initial_prototype_site(), None);
+        batch.setup("[2]");
+        remote.submit(&mut batch).unwrap();
+        let Action::Complete(change) = remote.handle(done(3, 0, DOM), &mut batch).unwrap() else {
+            panic!("expected later publication");
+        };
+        assert_eq!(change.cost.errors.prototype_site, None);
+    }
+
+    #[test]
     fn nearby_interfaces_follow_only_the_negotiated_initial_publication() {
         let mut batch = Batch::default();
         batch.boot();
@@ -308,7 +411,7 @@ mod tests {
             batch.setup("[2]");
         }
         batch.setup("[2]");
-        let mut remote = Remote::new(Box::new(Port { clues: true, misses: true }));
+        let mut remote = Remote::new(Box::new(Port { clues: true, misses: true, site: false }));
         remote.submit(&mut batch).unwrap();
         assert!(matches!(remote.handle(done(1, 1, &[]), &mut batch), Ok(Action::Waiting)));
         let mut reply = with_counts([0, 0, 0, 1, 0, 0, 0]);
@@ -427,7 +530,7 @@ mod tests {
         }
         // Same URL, opposite source kinds. Only the inline step is a bundle.
         batch.script(url.into(), "x".into(), false, true, None);
-        let mut remote = Remote::new(Box::new(Port { clues: true, misses: false }));
+        let mut remote = Remote::new(Box::new(Port { clues: true, misses: false, site: true }));
         remote.submit(&mut batch).unwrap();
         assert!(matches!(
             remote.handle(done(1, 1, &[]), &mut batch),
@@ -497,7 +600,7 @@ mod tests {
             batch.setup("[2]");
         }
         batch.script(url.into(), "b".into(), false, true, None);
-        let mut remote = Remote::new(Box::new(Port { clues: false, misses: false }));
+        let mut remote = Remote::new(Box::new(Port { clues: false, misses: false, site: false }));
         remote.submit(&mut batch).unwrap();
         assert!(matches!(
             remote.handle(done(1, 1, &[]), &mut batch),

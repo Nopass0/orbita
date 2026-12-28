@@ -723,6 +723,9 @@ impl Tab {
                                 sys.web_api_receiver(self.epoch, receiver);
                                 if let Some(ids) = self.session.initial_api_misses() {
                                     sys.web_api_misses(self.epoch, ids);
+                                    if let Some(site) = self.session.initial_prototype_site() {
+                                        sys.web_prototype_site(self.epoch, site);
+                                    }
                                 }
                             }
                         }

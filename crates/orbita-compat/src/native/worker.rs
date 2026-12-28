@@ -25,6 +25,8 @@ pub struct ScriptProtocols {
     pub receiver: bool,
     /// Optional standard interfaces missing near a failed prototype read.
     pub misses: bool,
+    /// Optional use-site categories after an empty prototype candidate list.
+    pub prototype_site: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -60,6 +62,7 @@ impl ScriptProtocols {
             clues,
             receiver,
             misses,
+            prototype_site,
             console,
             client,
         } = self;
@@ -73,6 +76,7 @@ impl ScriptProtocols {
             && clues
             && receiver
             && misses
+            && prototype_site
             && console
             && client
     }
@@ -95,6 +99,7 @@ impl ScriptProtocols {
                     b"OBV1:APICLUES001" => protocols.clues = true,
                     b"OBV1:RECEIVER001" => protocols.receiver = true,
                     b"OBV1:APIMISS0001" => protocols.misses = true,
+                    b"OBV1:PROTOSITE01" => protocols.prototype_site = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -109,6 +114,7 @@ impl ScriptProtocols {
         protocols.clues &= protocols.globals;
         protocols.receiver &= protocols.clues;
         protocols.misses &= protocols.receiver;
+        protocols.prototype_site &= protocols.misses;
         protocols
     }
 }
@@ -233,6 +239,8 @@ mod tests {
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
                         segment(receiver, 3)]).receiver);
         let misses = b"OBV1:APIMISS0001";
+        let site = b"OBV1:PROTOSITE01";
+        assert!(!scan(&[segment(site, 1), segment(misses, 1)]).prototype_site);
         let before = [segment(old, 1), segment(marker, 1), segment(timing, 1),
                       segment(globals, 1), segment(clues, 1), segment(receiver, 1)];
         assert!(scan(&before).receiver && !scan(&before).misses);
@@ -248,8 +256,16 @@ mod tests {
                 segment(receiver, 1),
                 segment(misses, flags),
                 segment(b"OBV1:CLASSIC08MB", 1),
+                segment(site, 1),
             ]);
             assert_eq!(current.found_all(), flags == 1);
+            assert_eq!(current.prototype_site, flags == 1);
+            let other = scan(&[
+                segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                segment(receiver, 1), segment(misses, 1), segment(site, flags),
+            ]);
+            assert!(other.misses);
+            assert_eq!(other.prototype_site, flags == 1);
         }
         assert!(!scan(&[segment(clues, 1), segment(marker, 1)]).clues);
         assert!(!scan(&[segment(clues, 1), segment(globals, 1)]).clues);

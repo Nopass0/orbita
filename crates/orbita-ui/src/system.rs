@@ -312,6 +312,9 @@ pub trait V8Port: Send {
     /// Optional nearby standard interface IDs. Requires receiver diagnostics.
     #[cfg(feature = "web-timing")]
     fn api_misses(&self) -> bool { false }
+    /// Optional fixed syntax codes after a failed prototype candidate search.
+    #[cfg(feature = "web-timing")]
+    fn prototype_site(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -378,6 +381,9 @@ pub trait SystemPort {
     /// Up to four nearby missing interface IDs. Zero is trailing padding.
     #[cfg(feature = "web-timing")]
     fn web_api_misses(&self, _document: u64, _codes: [u16; 4]) {}
+    /// Operation, declaration, search outcome and optional standard member.
+    #[cfg(feature = "web-timing")]
+    fn web_prototype_site(&self, _document: u64, _codes: [u16; 4]) {}
     /// Missing initial script bodies by admission, policy, integrity,
     /// transport, HTTP status, body validation or other reason.
     #[cfg(feature = "web-timing")]

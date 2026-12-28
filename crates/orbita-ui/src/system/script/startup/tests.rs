@@ -61,6 +61,28 @@ fn timing_is_negotiated_separately_and_cannot_change_mid_batch() {
 }
 
 #[test]
+fn prototype_site_requires_misses_and_a_stable_request_on_all_fragments() {
+    let mut start = START.to_vec();
+    start[11] |= 0x80;
+    for flags in [0, 0x40, 0x58, 0x5c, 0x7c] {
+        start[9] = flags;
+        assert!(Fragment::first(&start).is_none());
+    }
+    start[9] = 0x5e;
+    if !cfg!(feature = "web-timing") {
+        assert!(Fragment::first(&start).is_none());
+        return;
+    }
+    let mut next = NEXT.to_vec();
+    next[9] = start[9];
+    assert!(!Fragment::first(&start).unwrap().advance(&next));
+    next[11] |= 0x80;
+    assert!(Fragment::first(&start).unwrap().advance(&next));
+    start[11] |= 0x04; // 1025 commands must still be rejected
+    assert!(Fragment::first(&start).is_none());
+}
+
+#[test]
 fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
     let mut start = START.to_vec();
     start[9] = 0x40;

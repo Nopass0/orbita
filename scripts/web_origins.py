@@ -123,6 +123,8 @@ JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){
 JS_API = re.compile(r"web-online: js-api ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){2})")
 JS_SOURCE = re.compile(r"web-online: js-source ([0-9]{1,20})((?: [0-4]){2})")
 JS_RECEIVER = re.compile(r"web-online: js-receiver ([0-9]{1,20}) (0|[1-9][0-9]{0,2})")
+JS_PROTOTYPE_SITE = re.compile(
+    r"web-online: js-prototype-site ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,2})){4})")
 JS_CANDIDATES = re.compile(r"web-online: js-candidates ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,2})){4})")
 SOURCE_KINDS = (None, "inline_classic", "external_classic", "inline_module", "external_module")
 JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
@@ -216,6 +218,26 @@ def api_candidates(log, document, names):
     return [names[i - 1] for i in ids]
 
 
+def prototype_site(log, document, names):
+    """Decode PROTOSITE01 categories and a verified APICLUES001 name only."""
+    row = initial_record(log, document, "prototype-site", JS_PROTOTYPE_SITE, after=JS_CANDIDATES)
+    if row is None:
+        return None
+    access, binding, stop, member = row
+    uses = ("unknown", "value", "member", "index", "assign", "prototype_copy",
+            "object_create", "descriptor", "define_property", "inspect", "argument",
+            "iteration", "return", "comparison")
+    bindings = ("unknown", "parameter", "identifier", "property", "global_property",
+                "indexed", "global_index", "call", "other")
+    stops = ("unresolved", "syntax", "scope", "reused", "expression", "caller",
+             "argument_slot", "filtered", "limit", "clipped_syntax")
+    if (access >= len(uses) or binding >= len(bindings) or stop >= len(stops)
+            or member > len(names) or (member and access not in (2, 7, 8))):
+        return None
+    return dict(use=uses[access], binding=bindings[binding], stop=stops[stop],
+                member=names[member - 1] if member else None)
+
+
 def api_clues(log, document, kinds, submitted):
     """Report ordinals and a closed Web vocabulary. Never use a page-provided name."""
     clues = initial_record(log, document, "api", JS_API, after=JS_GLOBALS)
@@ -263,6 +285,8 @@ def api_clues(log, document, kinds, submitted):
                         candidates = api_candidates(log, document, names)
                         if candidates is not None:
                             result[kind]["nearby_missing_globals"] = candidates
+                            if not candidates and (site := prototype_site(log, document, names)):
+                                result[kind]["prototype_site"] = site
     return result
 
 
