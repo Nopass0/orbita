@@ -12,6 +12,34 @@ from web_recording import FrameStream, SharedQmp, recording, validate
 
 
 class NavigationCapture(unittest.TestCase):
+    def test_recording_budget_is_bounded_before_opening_control_or_files(self):
+        with TemporaryDirectory() as work:
+            for budget in (-1, 0, 1201, 1.5, True, None):
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    with recording(None, work, None, limit_s=budget):
+                        self.fail("invalid recording budget accepted")
+            self.assertEqual(list(Path(work).iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_exhausted_recording_cannot_be_reported_as_complete(self):
+        with TemporaryDirectory() as work:
+            screen = bytes(1920 * 1080 * 3)
+            complete = threading.Event()
+
+            def blocked(_):
+                complete.set()
+                return 1920, 1080, screen
+
+            with recording(SimpleNamespace(call=lambda *args, **kw: None), work, blocked,
+                           limit_s=1) as channel:
+                self.assertTrue(complete.wait(5))
+                for _ in range(100):
+                    if channel.truncated:
+                        break
+                    threading.Event().wait(.05)
+            self.assertTrue(channel.truncated)
+            self.assertTrue((Path(work) / "navigation.mp4").stat().st_size)
+
     def test_holds_real_pixels_during_delays_and_bounds_work(self):
         frames = []
         stream = FrameStream(frames.append, fps=4, limit_s=2)

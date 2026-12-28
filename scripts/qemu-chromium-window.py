@@ -2,8 +2,8 @@
 """Probe Debian Chromium or Yandex Browser on Orbita's private Wayland display.
 
 Use the test-kit EFI and a commands disk containing the selected command in /pkg.
-The only browser target is about:blank. No network adapter, supplied user
-profile, extra browser arguments or guest disk verifier is needed. A version
+Targets are about:blank and a fixed, opt-in offline HTML document. No
+network adapter, external URL or supplied user profile is used. A version
 string, a started job and an empty window all fail the window test.
 """
 import json
@@ -15,8 +15,9 @@ import struct
 import subprocess
 import time
 
+import chromium_document as document
 from window_read import file_read
-from gui_fixture import actions, arguments, changed, gui, run
+from gui_fixture import actions, arguments, changed, gui, run, touch
 
 
 commands = runpy.run_path(str(Path(__file__).with_name("qemu-linux-commands.py")))
@@ -340,6 +341,11 @@ def faults(log, mapped, job):
     # Keep only labels shared with the diagnostic kernel. Ignore unsolicited
     # data, extra records and malformed fields instead of copying file text.
     lookup = "linux: Wayland first child fault lookups="
+    # A truncated counter or its orphaned detail must not turn a child
+    # failure into a clean parent exit. Never copy its text to the report.
+    if (log.count("linux: Wayland child fault") != seen
+            or not previous and "linux: Wayland first child fault" in log):
+        result["invalid_child_faults"] = True
     if previous and lookup in body and log.count(lookup) == 1:
         if match := re.search("^" + re.escape(lookup) + r"([^\r\n]{1,2048})\r?$", body, re.M):
             parts = match[1].split(" second_lookups=")
@@ -542,6 +548,15 @@ def check(log, proof):
         return fail("user_fault")
     if not verified:
         return fail("version_not_verified")
+    if proof.get("recording_truncated"):
+        return fail("recording_budget_exceeded")
+    if proof.get("renderer_test") or proof.get("url", "about:blank") != "about:blank":
+        if (proof.get("renderer_test") is not True or first_window is not True or row["frames"] < 2
+                or browser == "yandex" and (proof.get("accelerator") != "kvm" or proof.get("diagnostic_jitless"))
+                or proof.get("record_window") and proof.get("recorded") is not True
+                or proof.get("url") != document.URL or not document.prove(proof.get("document"))):
+            return fail("document_not_verified")
+        return dict(row, passed=True, reason="document_verified")
     return dict(row, passed=True, reason="window_verified")
 
 
@@ -568,10 +583,22 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     browser = proof["browser"]
     program = BROWSERS[browser]
     launch = LAUNCH.replace("chromium", program)
+    renderer = proof.get("renderer_test", False)
+    if (renderer or proof.get("diagnostic_jitless")) and not proof.get("window_first"):
+        raise ValueError("diagnostic modes require a window-first test")
+    if proof.get("diagnostic_jitless"):
+        if browser != "chromium":
+            raise ValueError("jitless diagnostics require Chromium")
+        launch = launch.replace("--enable-logging", "--js-flags=--jitless --enable-logging")
+    if renderer:
+        if browser == "yandex" and proof.get("accelerator") != "kvm":
+            raise ValueError("Yandex renderer tests require KVM")
+        launch = launch.removesuffix("about:blank") + document.URL
     key, _, capture, _ = actions(qmp, out, root, verifier, browser)
 
     def send(*codes, hold):
-        codes = {("=",): ("equal",), ("_",): ("shift", "minus")}.get(codes, codes)
+        codes = {("=",): ("equal",), ("_",): ("shift", "minus"),
+                 ("%",): ("shift", "5")}.get(codes, codes)
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
                  **{"hold-time": hold})
 
@@ -641,14 +668,38 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     terminal = capture("terminal")
     print("Running", launch, flush=True)
     type_line("sh launch")
-    log = wait(OPEN, 300)
+    log = wait(OPEN, 800 if proof.get("accelerator") == "tcg" else 300)
     if OPEN in log and not JOB.search(log):
-        for _ in range(3):
+        deadline = time.monotonic() + 120
+        for _ in range(50 if renderer else 3):
             opened = capture("window")
             log = serial.read_text(errors="replace")
             if JOB.search(log):
                 break
             proof["scanout"] = scanout(terminal, opened)
+            if renderer:
+                initial = document.coverage(opened, document.INITIAL)
+                page = proof["document"] = dict(initial=initial)
+                scan = proof["scanout"]
+                scan["visible"] = (initial >= .95 and scan["toolbar_cells"] >= 10
+                                   and scan["changed_fraction"] > .08)
+                if scan["visible"]:
+                    start = time.monotonic()
+                    touch(qmp, 960, 590)
+                    page["clicked"] = True
+                    while time.monotonic() - start < 120:
+                        updated = capture("clicked")
+                        log = serial.read_text(errors="replace")
+                        if JOB.search(log):
+                            break
+                        page["after"] = document.coverage(updated, document.CLICKED)
+                        if page["after"] >= .95:
+                            page["response_ms"] = round((time.monotonic() - start) * 1000)
+                            opened = updated
+                            break
+                    break
+                if time.monotonic() >= deadline:
+                    break
             if proof["scanout"]["visible"]:
                 break
         if not JOB.search(log):
@@ -678,6 +729,10 @@ def main(opts):
     proof = dict(browser=getattr(opts, "browser", "chromium"), url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
     if getattr(opts, "window_first", False):
         proof["window_first"] = True
+    if getattr(opts, "renderer_test", False):
+        proof.update(renderer_test=True, window_first=True, url=document.URL)
+    if getattr(opts, "jitless", False):
+        proof.update(diagnostic_jitless=True, window_first=True)
     try:
         sizes = None
         if shutil.which("mdir") and shutil.which("mcopy"):
@@ -690,9 +745,12 @@ def main(opts):
             # The encoder has a fixed size. UEFI may still be displaying a smaller mode.
             gui["wait_ready"](root / "serial.log", "software", 300)
             proof["record_window"] = True
-            with recording(qmp, out, gui["read_ppm"]) as channel:
+            extra = {"limit_s": 1200} if proof.get("window_first") else {}
+            with recording(qmp, out, gui["read_ppm"], **extra) as channel:
                 exercise(channel, out, root, verifier, proof=proof, sizes=sizes)
             proof["recorded"] = True
+            if getattr(channel, "truncated", False):
+                proof["recording_truncated"] = True
 
         run(opts, scenario, cpus=1, network=False, desktop_mode=(1920, 1080, 4096))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -715,6 +773,15 @@ if __name__ == "__main__":
     parser.add_argument("--browser", choices=BROWSERS, default="chromium")
     parser.add_argument("--window-first", action="store_true",
                         help="open the unprimed browser before running its version control (requires mtools)")
+    parser.add_argument("--renderer-test", action="store_true",
+                        help="verify a fixed offline page and JavaScript click (Yandex requires KVM)")
+    parser.add_argument("--jitless", action="store_true",
+                        help="request V8 jitless mode in a separate Chromium diagnostic")
     parser.add_argument("--record-window", action="store_true",
                         help="capture the offline guest display from the terminal through window close")
-    raise SystemExit(main(parser.parse_args()))
+    opts = parser.parse_args()
+    if opts.jitless and opts.browser != "chromium":
+        parser.error("jitless diagnostics require Chromium")
+    if opts.renderer_test and opts.browser == "yandex" and opts.cpu_accelerator != "kvm":
+        parser.error("Yandex renderer tests require KVM")
+    raise SystemExit(main(opts))

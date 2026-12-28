@@ -10,6 +10,11 @@ on:
         options:
           - pages
           - pipeline
+      renderer_test:
+        description: Check a fixed offline document and a JavaScript click in another fresh KVM guest
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ permissions:
 jobs:
   browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: ${{ inputs.renderer_test && 90 || 65 }}
     env:
       COMPARISON: ${{ inputs.comparison }}
     steps:
@@ -34,7 +39,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg
-          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_command_pair test_chromium_window test_upstream_apps test_deb_command
+          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_command_pair test_chromium_window test_yandex_renderer test_upstream_apps test_deb_command
       - name: Build the Orbita import tools
         run: |
           cargo build --release --locked -p orbita-build
@@ -86,16 +91,31 @@ jobs:
           accel=$(bash scripts/qemu-ci-cpu.sh)
           python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --record-window --cpu-accelerator "$accel" \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/guest
+      - name: Check the offline document in a separate fresh KVM guest
+        if: "!cancelled() && inputs.renderer_test && steps.kernels.outcome == 'success'"
+        env:
+          ACCELERATOR: ${{ steps.kernels.outputs.accelerator }}
+        run: |
+          if [[ "$ACCELERATOR" != kvm ]]; then
+            echo "::error::The requested Yandex renderer test requires KVM"
+            exit 1
+          fi
+          accel=$(bash scripts/qemu-ci-cpu.sh kvm)
+          python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --renderer-test \
+            --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
+            --out target/yandex-proof/renderer
       - name: Convert guest screenshots
         if: always()
         run: |
           shopt -s nullglob
-          for frame in target/yandex-proof/guest/yandex-*.ppm; do
-            ffmpeg -nostdin -loglevel error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
+          for folder in target/yandex-proof/{guest,renderer}; do
+            for frame in "$folder"/yandex-*.ppm; do
+              ffmpeg -nostdin -loglevel error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
+            done
+            if test -s "$folder/navigation.mp4"; then
+              ffmpeg -nostdin -loglevel error -xerror -threads 1 -i "$folder/navigation.mp4" -f null -
+            fi
           done
-          if test -s target/yandex-proof/guest/navigation.mp4; then
-            ffmpeg -nostdin -loglevel error -xerror -threads 1 -i target/yandex-proof/guest/navigation.mp4 -f null -
-          fi
       - name: Keep only measurements and guest captures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -110,3 +130,6 @@ jobs:
             target/yandex-proof/guest/results.json
             target/yandex-proof/guest/navigation.mp4
             target/yandex-proof/guest/yandex-*.png
+            target/yandex-proof/renderer/results.json
+            target/yandex-proof/renderer/navigation.mp4
+            target/yandex-proof/renderer/yandex-*.png

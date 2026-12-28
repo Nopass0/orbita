@@ -46,6 +46,7 @@ class SharedQmp:
     def __init__(self, qmp):
         self._qmp = qmp
         self._lock = threading.Lock()
+        self.truncated = False
 
     def call(self, *args, **kwargs):
         with self._lock:
@@ -71,8 +72,10 @@ def encoder(path, fps):
 
 
 @contextlib.contextmanager
-def recording(qmp, out, read_ppm):
+def recording(qmp, out, read_ppm, *, limit_s=360):
     """Use a fresh file and preserve navigation errors after closing the MP4."""
+    if type(limit_s) is not int or not 1 <= limit_s <= 1200:
+        raise ValueError("recording budget must be between 1 and 1200 seconds")
     channel = SharedQmp(qmp)
     finished = threading.Event()
     errors = []
@@ -84,7 +87,7 @@ def recording(qmp, out, read_ppm):
         staged = frame.with_name("capture.mp4")
         fps = 4
         with subprocess.Popen(encoder(staged, fps), stdin=subprocess.PIPE) as process:
-            stream = FrameStream(process.stdin.write, fps)
+            stream = FrameStream(process.stdin.write, fps, limit_s=limit_s)
 
             def sample():
                 try:
@@ -95,6 +98,7 @@ def recording(qmp, out, read_ppm):
                         if (width, height) != (1920, 1080):
                             raise ValueError("recording requires a 1920x1080 desktop")
                         if not stream.sample(time.monotonic(), rgb):
+                            channel.truncated = True
                             break
                         if finished.wait(max(0, 1 / fps - (time.monotonic() - before))):
                             break

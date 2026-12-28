@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
+import chromium_document as document
 from orbita_disk import create
 
 probe = runpy.run_path(str(Path(__file__).with_name("qemu-chromium-window.py")))
@@ -68,6 +69,48 @@ class ChromiumChecks(unittest.TestCase):
         timeout = dict(cold)
         del timeout["version"]
         self.assertEqual(check(header + start, timeout)["reason"], "timeout_before_wayland")
+
+    def test_document_requires_the_exact_page_two_colours_and_a_real_click(self):
+        header, control = BOOT.split("native:", 1)
+        transfer = "packages: read on demand bytes=381020499 cluster=90\r\n"
+        steps = ("linux: Wayland file bytes=381020499 max_bytes=524288 slices=727 "
+                 "read_us=46000 max_us=224\r\n")
+        start = START.replace("linux: Wayland mapped", transfer + steps + "linux: Wayland mapped")
+        log = header + start + FIRST + STOP + transfer + "native:" + control
+        proof = dict(PROOF, window_first=True, window_bytes=381020499, renderer_test=True,
+                     diagnostic_jitless=True, url=document.URL,
+                     document=dict(clicked=True, initial=.95, after=1., response_ms=1400))
+        self.assertEqual(check(log, proof)["reason"], "document_verified")
+        self.assertEqual(check(log, dict(proof, recording_truncated=True))["reason"],
+                         "recording_budget_exceeded")
+        for wrong in (dict(proof, document=None), dict(proof, url="about:blank"),
+                      dict(proof, url=document.URL + "#other")):
+            self.assertEqual(check(log, wrong)["reason"], "document_not_verified")
+        for key, bad in (("clicked", 1), ("clicked", False), ("initial", True),
+                         ("initial", float("nan")), ("after", .94999), ("after", 1.1),
+                         ("response_ms", 0), ("response_ms", True), ("response_ms", 180_001)):
+            page = dict(proof["document"])
+            page[key] = bad
+            self.assertEqual(check(log, dict(proof, document=page))["reason"],
+                             "document_not_verified")
+        self.assertFalse(check(LOG, dict(proof, window_first=False))["passed"])
+        self.assertFalse(check(log.replace("frames=4", "frames=1").replace("reused=3", "reused=0"),
+                               proof)["passed"])
+
+    def test_document_samples_the_interior_and_rejects_truncated_captures(self):
+        from urllib.parse import unquote
+        self.assertEqual(unquote(document.URL), "data:text/html," + document.BODY)
+        self.assertFalse(set(" ;&|><'") & set(document.URL))
+        rgb = bytearray(1920 * 1080 * 3)
+        for y in range(430, 740):
+            i = 3 * (y * 1920 + 600)
+            rgb[i:i + 720 * 3] = bytes(document.INITIAL) * 720
+        initial = (1920, 1080, rgb)
+        self.assertEqual(document.coverage(initial, document.INITIAL), 1.)
+        self.assertEqual(document.coverage(initial, document.CLICKED), 0.)
+        for wrong in ((1920, 1080, b""), (1280, 720, rgb), (1920, 1080, rgb[:-1])):
+            with self.assertRaisesRegex(ValueError, "capture"):
+                document.coverage(wrong, document.INITIAL)
 
     def test_window_first_does_not_run_version_until_the_window_job_has_exited(self):
         exercise = probe["exercise"]
