@@ -31,7 +31,7 @@ impl Machine<'_> {
     // Resolve ordinary in-tree symlinks first. Never put a changing
     // thread-self link or a process snapshot into the shared overlay.
     pub(super) fn resolve_proc(&self, path: &str) -> Result<String> {
-        let resolved = self.fs.resolve(path)?;
+        let resolved = self.resolve_file(path)?;
         let Some(tail) = resolved.strip_prefix("/proc/") else {
             return Ok(resolved);
         };

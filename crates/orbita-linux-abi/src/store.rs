@@ -262,8 +262,27 @@ impl Store {
     // Archive hard links are normalized into the same bounded link graph.
     // User-created hard links only exist on a complete mutable Store.
     fn follow(links: &BTreeMap<String, String>, key: &str) -> Result<String> {
+        Self::follow_until(links, key, |_| false)
+    }
+
+    /// A mounted subtree owns every name below it, including names
+    /// reached through a link located outside that subtree.
+    pub(crate) fn resolve_until(&self, key: &str, mounted: impl Fn(&str) -> bool) -> Result<String> {
+        let name = Self::follow_until(&self.links, key, &mounted)?;
+        if mounted(&name) {
+            return Ok(name);
+        }
+        Ok(self.hardlinks.get(&name).cloned().unwrap_or(name))
+    }
+
+    fn follow_until(
+        links: &BTreeMap<String, String>, key: &str, mounted: impl Fn(&str) -> bool,
+    ) -> Result<String> {
         let mut key = key.to_owned();
         for _ in 0..40 {
+            if mounted(&key) {
+                return Ok(key);
+            }
             let mut next = None;
             for end in key
                 .match_indices('/')

@@ -14,6 +14,7 @@ use alloc::rc::Rc;
 
 mod audio;
 mod directory;
+mod desktop;
 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
 mod demand;
 mod fdinfo;
@@ -73,6 +74,7 @@ pub(super) struct Descriptor {
     // Image files pin the snapshot at open. Namespace controls pin the
     // object instead, so a second open observes a committed mapping.
     proc_data: Option<ProcFile>,
+    desktop: Option<Rc<orbita_fs::DesktopHandle>>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -91,6 +93,7 @@ impl Descriptor {
             #[cfg(not(feature = "tools"))]
             input: None,
             proc_data: None,
+            desktop: None,
             offset: Rc::new(Cell::new(offset)),
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
@@ -238,7 +241,11 @@ impl Machine<'_> {
             return Err(13);
         }
         let path = self.key(CWD, &self.vm.string(at)?)?;
-        let key = if nofollow { self.unfollowed(&path)? } else { self.fs.resolve(&path)? };
+        let key = if nofollow { self.unfollowed(&path)? } else { self.resolve_file(&path)? };
+        if self.desktop_path(&key) {
+            let m = self.desktop_lookup(&key, 4)?;
+            return if only_dir && !m.is_directory() { Err(20) } else { Ok(key) };
+        }
         if self.domain.contains(&key) {
             self.socket_access(&key, 4)?;
             return if only_dir { Err(20) } else { Ok(key) };
@@ -259,7 +266,7 @@ impl Machine<'_> {
             return self.root_key(owner, fd, name);
         }
         if fd == CWD || name.starts_with('/') {
-            return store::path(&self.cwd, name);
+            return self.path_at(&self.cwd, name);
         }
         let desc = self.fd(fd)?;
         self.check_fd_directory(desc)?;
@@ -270,7 +277,7 @@ impl Machine<'_> {
         if !self.is_directory(&base) {
             return Err(20);
         }
-        store::path(&base, name)
+        self.path_at(&base, name)
     }
     // Resolve the directory portion for readlink and lstat, leaving the
     // final component untouched even if it is a dangling relative link.
@@ -280,7 +287,11 @@ impl Machine<'_> {
         }
         let (dir, file) = path.rsplit_once('/').ok_or(2)?;
         let base = self.resolve_proc(if dir.is_empty() { "/" } else { dir })?;
-        if self.fs.has_file(&base) || self.status_tid(&base).is_some() || self.info_fd(&base).is_some() {
+        if self.desktop_path(&base) {
+            if !self.desktop_lookup(&base, 0)?.is_directory() {
+                return Err(20);
+            }
+        } else if self.fs.has_file(&base) || self.status_tid(&base).is_some() || self.info_fd(&base).is_some() {
             return Err(20);
         }
         store::path(&base, file)
@@ -324,6 +335,10 @@ impl Machine<'_> {
     }
 
     fn descriptor_len(&self, fd: i32) -> Result<usize> {
+        if let Some(file) = self.fd(fd)?.desktop_file() {
+            let stat = self.desktop_files.as_ref().ok_or(9)?.stat(file).map_err(desktop::errno)?;
+            return usize::try_from(stat.size_bytes).map_err(|_| 75);
+        }
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         if !self.fs.pending.files.is_empty() {
             let d = self.fd(fd)?;
@@ -338,6 +353,12 @@ impl Machine<'_> {
 
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         let desc = self.fd(fd)?;
+        #[cfg(not(feature = "tools"))]
+        if let Some(file) = desc.desktop_file() {
+            let bytes = self.desktop_files.as_ref().ok_or(9)?.version(file).map_err(desktop::errno)?;
+            let len = bytes.len();
+            return Ok(Rc::new(store::Content::window(bytes, 0..len)));
+        }
         if desc.audio.is_some() {
             return Err(9);
         }
@@ -380,6 +401,9 @@ impl Machine<'_> {
     }
 
     fn check_owner(&self, key: &str, requested: u64) -> Result<()> {
+        if self.desktop_path(key) {
+            return self.desktop_lookup(key, requested).map(|_| ());
+        }
         let key = self.fs.primary(key);
         if requested & !7 != 0 {
             return Err(22);
@@ -432,6 +456,9 @@ impl Machine<'_> {
         let key = self.resolve_proc(&path)?;
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Open, &key);
+        if self.desktop_path(&key) {
+            return self.desktop_open(key, &raw, flags, mode);
+        }
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
         }
@@ -625,29 +652,38 @@ impl Machine<'_> {
         }
         let start = pos.unwrap_or(f.offset.get());
         let want = want.min(MAX_IO as u64) as usize;
-        let size = match f.path.as_str() {
-            "/dev/zero" | "/dev/urandom" | "/dev/random" => {
-                let mut buf = vec![0; want];
-                if f.path != "/dev/zero" {
-                    crate::entropy(&mut buf).map_err(|_| 5)?
+        let size = if let Some(file) = f.desktop_file() {
+            // Borrow native bytes only until the checked copy to user memory.
+            // Failed copies leave the shared cursor untouched.
+            let bytes = self.desktop_files.as_ref().ok_or(9)?
+                .read(file, start as u64, want).map_err(desktop::errno)?;
+            self.vm.write(at, bytes)?;
+            bytes.len()
+        } else {
+            match f.path.as_str() {
+                "/dev/zero" | "/dev/urandom" | "/dev/random" => {
+                    let mut buf = vec![0; want];
+                    if f.path != "/dev/zero" {
+                        crate::entropy(&mut buf).map_err(|_| 5)?
+                    }
+                    self.vm.write(at, &buf)?;
+                    want
                 }
-                self.vm.write(at, &buf)?;
-                want
-            }
-            _ => {
-                #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
-                let pending = self.demand_read(n, start, want)?;
-                #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
-                let pending: Option<Vec<u8>> = None;
-                if let Some(bytes) = pending {
-                    self.vm.write(at, &bytes)?;
-                    bytes.len()
-                } else {
-                    let bytes = self.file_data(n)?;
-                    let slice = bytes.get(start..).unwrap_or_default();
-                    let count = want.min(slice.len());
-                    self.vm.write(at, &slice[..count])?;
-                    count
+                _ => {
+                    #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+                    let pending = self.demand_read(n, start, want)?;
+                    #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
+                    let pending: Option<Vec<u8>> = None;
+                    if let Some(bytes) = pending {
+                        self.vm.write(at, &bytes)?;
+                        bytes.len()
+                    } else {
+                        let bytes = self.file_data(n)?;
+                        let slice = bytes.get(start..).unwrap_or_default();
+                        let count = want.min(slice.len());
+                        self.vm.write(at, &slice[..count])?;
+                        count
+                    }
                 }
             }
         };
@@ -697,6 +733,18 @@ impl Machine<'_> {
             let f = self.fd(n)?.clone();
             if f.status() & 3 == 0 {
                 return Err(9);
+            }
+            if let Some(file) = f.desktop_file() {
+                let start = (f.status() & 1024 == 0).then_some(pos.unwrap_or(f.offset.get()) as u64);
+                let end = self.desktop_files.as_mut().ok_or(9)?
+                    .write(file, start, data).map_err(desktop::errno)?;
+                if !data.is_empty() {
+                    self.changed(&f.current_path(), false);
+                    if pos.is_none() {
+                        f.offset.set(end as usize);
+                    }
+                }
+                return Ok(data.len() as u64);
             }
             if let Some(control) = f.user_control() {
                 if f.status() & 1024 != 0 {
@@ -804,6 +852,10 @@ impl Machine<'_> {
     }
 
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
+        if path.is_empty() && let Some(file) = self.fd(dir)?.desktop_file() {
+            let m = self.desktop_files.as_ref().ok_or(9)?.stat(file).map_err(desktop::errno)?;
+            return self.desktop_stat(m);
+        }
         if self.family.root_owner().is_some() && !path.is_empty() && !path.starts_with('/') {
             if self.confined_proc(dir) && path.trim_end_matches('/') == "self/task" {
                 // Only the existing thread-count query. Do not follow a
@@ -827,13 +879,24 @@ impl Machine<'_> {
             self.resolve_proc(&key)?
         } else {
             let raw = self.unfollowed(&key)?;
-            self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
+            if self.desktop_path(&raw) {
+                raw
+            } else {
+                self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
+            }
         };
         if !path.is_empty() && self.family.root_owner().is_none()
             && let Some(number) = name.strip_prefix(fdlinks::PREFIX)
             && !directory
         {
             return self.fd_link_stat(number, follow);
+        }
+        if self.desktop_path(&name) {
+            let info = self.desktop_lookup(&name, 0)?;
+            if directory && !info.is_directory() {
+                return Err(20);
+            }
+            return self.desktop_stat(info);
         }
         self.stat_resolved(dir, path, follow, name)
     }
@@ -1058,6 +1121,9 @@ impl Machine<'_> {
                     return Err(self.directory_error(&key));
                 }
                 let requested = if n == 21 { b } else { c };
+                if self.desktop_path(&key) {
+                    return self.desktop_lookup(&key, requested).map(|_| 0);
+                }
                 if key == userns::USER || key == PID {
                     return match requested {
                         0 | 4 => Ok(0),
@@ -1122,6 +1188,13 @@ impl Machine<'_> {
             // The private overlay is immediately visible to all branches.
             // There is no backing device to flush or host file to sync.
             74 | 75 => {
+                if let Some(file) = self.fd(fd)?.desktop_file() {
+                    if self.fd(fd)?.status() & 0x20_0000 != 0 {
+                        return Err(9);
+                    }
+                    return self.desktop_files.as_mut().ok_or(9)?.flush(file)
+                        .map(|_| 0).map_err(desktop::errno);
+                }
                 let path = self.fd(fd)?.current_path();
                 if self.fs.has_file(path.as_ref()) || self.fs.dirs.contains(path.as_ref())
                 {
@@ -1145,7 +1218,7 @@ impl Machine<'_> {
                 if desc.status() & 3 == 0 {
                     return Err(9);
                 }
-                if desc.user_control().is_some() {
+                if desc.user_control().is_some() || desc.desktop_file().is_some() {
                     return Err(95);
                 }
                 if self.events.has(fd) {
@@ -1174,7 +1247,11 @@ impl Machine<'_> {
             }
             76 | 77 => {
                 let key = if n == 76 {
-                    let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
+                    let raw = self.at_name(CWD, a, 0)?;
+                    let key = self.resolve_file(&self.key(CWD, &raw)?)?;
+                    if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
+                        return Err(self.directory_error(&key));
+                    }
                     self.check_owner(&key, 2)?;
                     key
                 } else {
@@ -1188,6 +1265,15 @@ impl Machine<'_> {
                 };
                 if (b as i64) < 0 {
                     return Err(22);
+                }
+                if n == 77 && let Some(file) = self.fd(fd)?.desktop_file() {
+                    return self.desktop_resize(file, b, &key);
+                }
+                if n == 76 && self.desktop_path(&key) {
+                    let file = self.desktop_files.as_mut().ok_or(2)?
+                        .open(&key, orbita_fs::AccessRequest::WRITE, None, false, false, false)
+                        .map_err(desktop::errno)?;
+                    return self.desktop_resize(file, b, &key);
                 }
                 if b > 512 << 20 {
                     return Err(27);
@@ -1249,7 +1335,13 @@ impl Machine<'_> {
             82 | 264 | 316 => self.rename_at(n, a, b, c, d, e),
             83 | 258 => {
                 let (dir, p, mode) = if n == 83 { (CWD, a, b) } else { (fd, b, c) };
-                let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                let key = self.unfollowed(&self.key(dir, &self.at_name(dir, p, 0)?)?)?;
+                if self.desktop_path(&key) {
+                    let permissions = self.family.mode(mode) as u16;
+                    self.desktop_files.as_mut().ok_or(2)?.mkdir(&key, permissions).map_err(desktop::errno)?;
+                    self.changes.created(&key, true);
+                    return Ok(0);
+                }
                 if key == audio::PATH {
                     return Err(13);
                 }
@@ -1270,8 +1362,11 @@ impl Machine<'_> {
             }
             84 | 263 if n == 84 || c == 0x200 => {
                 let (dir, p) = if n == 84 { (CWD, a) } else { (fd, b) };
-                let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
-                if key == "/" || key == self.cwd {
+                let key = self.removal_name(dir, p, true)?;
+                if self.desktop_path(&key) {
+                    return self.desktop_remove(&key, true);
+                }
+                if key == "/" || key == self.cwd || key == "/home" && self.desktop_files.is_some() {
                     return Err(16);
                 }
                 self.check_owner(store::parent(&key), 3)?;
@@ -1306,8 +1401,10 @@ impl Machine<'_> {
                 if n == 263 && c != 0 {
                     return Err(22);
                 }
-                let key = self.key(dir, &self.vm.string(p)?)?;
-                let key = self.unfollowed(&key)?;
+                let key = self.removal_name(dir, p, false)?;
+                if self.desktop_path(&key) {
+                    return self.desktop_remove(&key, false);
+                }
                 self.check_owner(store::parent(&key), 3)?;
                 if self.fs.dirs.contains(&key) {
                     return Err(21);
@@ -1328,7 +1425,10 @@ impl Machine<'_> {
                     return Err(2);
                 }
                 let (dir, p) = if n == 88 { (CWD, b) } else { (b as i32, c) };
-                let link = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                let link = self.unfollowed(&self.key(dir, &self.at_name(dir, p, 0)?)?)?;
+                if self.desktop_path(&link) {
+                    return Err(95);
+                }
                 if link == audio::PATH {
                     return Err(13);
                 }
@@ -1349,12 +1449,23 @@ impl Machine<'_> {
             }
             90 | 91 | 268 => {
                 let (path, mode) = match n {
-                    90 => (self.key(CWD, &self.vm.string(a)?)?, b),
+                    90 => (self.at_name(CWD, a, 0)?, b),
                     91 if self.is_memfd(fd) && b & 0o111 != 0 => return Err(1),
                     91 => (self.fd(fd)?.current_path().into_owned(), b),
-                    _ => (self.key(fd, &self.vm.string(b)?)?, c),
+                    _ => (self.at_name(fd, b, 0)?, c),
                 };
-                let key = self.fs.resolve(&path)?;
+                let key = if n == 91 {
+                    path
+                } else {
+                    let key = self.resolve_file(&self.key(if n == 90 { CWD } else { fd }, &path)?)?;
+                    if lookup::directory_suffix(&path) && !self.is_directory(&key) {
+                        return Err(self.directory_error(&key));
+                    }
+                    key
+                };
+                if self.desktop_path(&key) {
+                    return self.desktop_chmod(&key, (n == 91).then_some(fd), mode);
+                }
                 if self.family.userns().control(&key).is_some() {
                     return Err(1);
                 }
@@ -1383,6 +1494,10 @@ impl Machine<'_> {
                 }
                 let k = self.key(dir, &self.vm.string(p)?)?;
                 let k = self.unfollowed(&k)?;
+                if self.desktop_path(&k) {
+                    self.desktop_lookup(&k, 0)?;
+                    return Err(22);
+                }
                 // realpath(3) probes each directory with readlink, expecting
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {

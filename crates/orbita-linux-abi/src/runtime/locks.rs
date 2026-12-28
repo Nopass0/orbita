@@ -42,6 +42,10 @@ pub(super) struct Registry {
 }
 
 impl Registry {
+    pub(super) fn is_open(&self, path: &str) -> bool {
+        self.open.get(path).is_some_and(|entry| entry.strong_count() != 0)
+    }
+
     pub(super) fn open(&mut self, path: &str) -> Rc<Lease> {
         let state = self
             .open
@@ -92,6 +96,18 @@ impl Registry {
     pub(super) fn unlink(&mut self, path: &str) {
         self.open.remove(path);
         self.inodes.remove(path);
+    }
+
+    // Native directory moves keep inode handles intact. Update only the
+    // descriptions with live paths under that directory, including peers.
+    pub(super) fn rebind_below(&mut self, old: &str, new: &str) {
+        let prefix = format!("{old}/");
+        let keys: Vec<_> = self.open.range(prefix.clone()..)
+            .take_while(|(path, _)| path.starts_with(&prefix))
+            .map(|(path, _)| path.clone()).collect();
+        for key in keys {
+            self.rebind(&key, &format!("{new}{}", &key[old.len()..]));
+        }
     }
 
     pub(super) fn rebind(&mut self, old: &str, new: &str) {

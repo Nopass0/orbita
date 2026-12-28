@@ -2,7 +2,7 @@
 //! Neither the host shell nor an Orbita shell parses the line after "#!".
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use super::{MAX_ARG_BYTES, MAX_ARGUMENTS, Result, Store, store};
+use super::{MAX_ARG_BYTES, MAX_ARGUMENTS, Machine, Result, Store};
 use alloc::borrow::Cow;
 
 const HEADER_LIMIT: usize = 256;
@@ -44,8 +44,17 @@ fn check_size(args: &[String], env: &[String]) -> Result<()> {
 /// A nested interpreter gets its own name, one optional argument, the
 /// caller's spelling of the script path and the remaining original words.
 pub(in crate::runtime) fn resolve<'a>(
+    machine: &Machine<'_>,
+    name: &str,
+    args: &'a [String],
+    env: &[String],
+) -> Result<(String, Cow<'a, [String]>)> {
+    follow(&machine.fs, |p| machine.program_key(p), name, args, env)
+}
+
+fn follow<'a>(
     fs: &Store,
-    cwd: &str,
+    lookup: impl Fn(&str) -> Result<String>,
     name: &str,
     args: &'a [String],
     env: &[String],
@@ -53,7 +62,8 @@ pub(in crate::runtime) fn resolve<'a>(
     let mut requested = name.to_owned();
     let mut argv = Cow::Borrowed(args);
     for depth in 0..=MAX_SCRIPTS {
-        let path = fs.resolve(&store::path(cwd, &requested)?)?;
+        // Recheck the executable boundary at every interpreter hop.
+        let path = lookup(&requested)?;
         if fs.command(&path).is_some() {
             return Ok((path, argv));
         }
@@ -88,6 +98,16 @@ pub(in crate::runtime) fn resolve<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve<'a>(
+        fs: &Store,
+        cwd: &str,
+        name: &str,
+        args: &'a [String],
+        env: &[String],
+    ) -> Result<(String, Cow<'a, [String]>)> {
+        follow(fs, |p| fs.resolve(&crate::store::path(cwd, p)?), name, args, env)
+    }
 
     #[test]
     fn script_arguments_keep_quotes_spaces_and_the_callers_path() {

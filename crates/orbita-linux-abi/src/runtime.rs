@@ -121,6 +121,9 @@ const EXECUTION_TIMEOUT: &str = "process execution deadline exceeded";
 
 struct Machine<'a> {
     fs: Root<'a>,
+    // An exclusive borrow for the foreground command. No machine owns
+    // a pointer to the desktop across a background scheduling boundary.
+    desktop_files: Option<orbita_fs::DesktopFiles<'a>>,
     #[cfg(feature = "tools")]
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
@@ -199,6 +202,7 @@ impl<'a> Machine<'a> {
         let (start, origin_ms) = start.process_origin();
         Self {
             fs,
+            desktop_files: None,
             #[cfg(feature = "tools")]
             driver: None,
             domain: domain::Namespace::default(),
@@ -273,7 +277,7 @@ impl<'a> Machine<'a> {
                 .ok_or("invalid primary identity")?;
             return self.load_path(path, args, env, None);
         }
-        let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
+        let (path, args) = process::scripts::resolve(self, path, args, env)
             .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
         if let Some(name) = self.fs.command(&path) {
             let plan = self.native(name, &args, env, 0)
@@ -431,7 +435,13 @@ impl<'a> Machine<'a> {
         } else {
             None
         };
-        let noexec = file.is_some() && self.is_memfd(fd as i32);
+        let user_file = file.is_some() && self.fds.get(&(fd as i32))
+            .is_some_and(|d| d.desktop_file().is_some());
+        if user_file && flags & 3 != 2 {
+            // Shared dirty mappings require live writeback to OrbitaFS.
+            return Err(19);
+        }
+        let noexec = file.is_some() && (user_file || self.is_memfd(fd as i32));
         if noexec && rights & 4 != 0 {
             return Err(1);
         }

@@ -135,7 +135,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     fn exec_bundle(
-        &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         version: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
     ) -> Result<orbita_shell::ConsoleOutput, String> {
         if self.background == Some(true) {
@@ -146,7 +146,13 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             path, args.iter().map(String::as_str), [],
         )?.with_identity(uid, uid);
         startup.bounding_capabilities = 0;
-        crate::abi::foreign::command(version, startup, args, stdin)
+        let home = match orbita_fs::DesktopFiles::bind(fs, uid) {
+            Ok(files) => Some((files, env.cwd())),
+            // A minimal boot profile may have no desktop volume.
+            Err(orbita_fs::FsError::NotFound) => None,
+            Err(_) => return Err("run: desktop home access denied".into()),
+        };
+        crate::abi::foreign::command(version, startup, args, stdin, home)
     }
 
     fn start_window(

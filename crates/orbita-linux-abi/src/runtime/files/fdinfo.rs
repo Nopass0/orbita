@@ -37,6 +37,16 @@ impl Machine<'_> {
         // A confined listing can never be used as an ordinary directory,
         // including after a descriptor transfer to a different process.
         self.fd_list(desc)?;
+        if let Some(file) = desc.desktop_file() {
+            if !file.is_directory() {
+                return Err(20);
+            }
+            let home = self.desktop_files.as_ref().ok_or(9)?;
+            let m = home.stat(file).map_err(super::desktop::errno)?;
+            if self.desktop_lookup(&desc.current_path(), 0)?.inode != m.inode {
+                return Err(2);
+            }
+        }
         if let Some(ProcFile::FdDirectory(owner)) = &desc.proc_data
             && *owner != self.family.pid()
         {
@@ -53,7 +63,11 @@ impl Machine<'_> {
         // This private tree does not advertise a mount ID in statx.
         let ino = match desc.namespace() {
             Some(ns) => ns.inode(),
-            None => self.locks.inode(self.fs.primary(&desc.current_path())),
+            None => match desc.desktop_file() {
+                Some(file) => self.desktop_files.as_ref().ok_or(9)?
+                    .stat(file).map_err(super::desktop::errno)?.inode.0,
+                None => self.locks.inode(self.fs.primary(&desc.current_path())),
+            },
         };
         let data = format!("pos:\t{pos}\nflags:\t0{flags:o}\nino:\t{ino}\n");
         Ok(Rc::new(data.into_bytes().into()))

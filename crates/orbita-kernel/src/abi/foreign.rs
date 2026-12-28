@@ -745,6 +745,7 @@ pub(crate) fn command(
     startup: Startup,
     args: &[String],
     stdin: Option<Arc<Vec<u8>>>,
+    home: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
@@ -758,7 +759,7 @@ pub(crate) fn command(
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
         let _slice = desktop::Slice::command(root, fixed_image).ok_or("run: private command root unavailable")?;
-        orbita_linux_abi::runtime::console::run(volume, args, stdin, FOREGROUND_MS)?
+        orbita_linux_abi::runtime::console::run_with_files(volume, args, stdin, FOREGROUND_MS, home)?
     };
     if cfg!(feature = "test-kit") {
         let end_us = (crate::gui::now_s() * 1_000_000.) as u64;

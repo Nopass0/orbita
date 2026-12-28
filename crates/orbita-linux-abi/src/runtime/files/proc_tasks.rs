@@ -6,6 +6,9 @@ pub(super) const TASKS: &str = "/proc/self/task";
 
 impl Machine<'_> {
     pub(super) fn is_directory(&self, name: &str) -> bool {
+        if self.desktop_path(name) {
+            return self.desktop_lookup(name, 0).is_ok_and(|m| m.is_directory());
+        }
         self.fs.dirs.contains(name) || self.task_directory(name)
     }
 

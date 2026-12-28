@@ -10,7 +10,7 @@ use super::{
 };
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use crate::store::{self, Bytes, Store};
+use crate::store::{Bytes, Store};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use core::mem;
@@ -18,6 +18,7 @@ use core::mem;
 #[cfg(not(feature = "tools"))]
 mod fault;
 mod fs;
+mod native_exec;
 pub(super) mod pidfd;
 pub(super) mod pids;
 use pids::{Actor, NEWPID, Scope};
@@ -788,7 +789,27 @@ impl Machine<'_> {
         if args.is_empty() {
             args.push(String::new());
         }
-        let (path, args) = scripts::resolve(&self.fs, &self.cwd, &requested, &args, &env)?;
+        let (path, args) = scripts::resolve(self, &requested, &args, &env)?;
+        if self.fs.command(&path).is_some() {
+            // A built-in can consume inherited descriptors synchronously,
+            // or tail-call a binary whose loader can still fail.
+            #[cfg(not(feature = "tools"))]
+            if self.local.filters.active() {
+                // Built-in I/O has no guest syscall frame for this filter.
+                return Err(13);
+            }
+            return self.with_native_fds(|m| m.exec_resolved(regs, path, args, env));
+        }
+        self.exec_resolved(regs, path, args, env)
+    }
+
+    fn exec_resolved(
+        &mut self,
+        regs: &mut Registers,
+        path: String,
+        args: alloc::borrow::Cow<'_, [String]>,
+        env: Vec<String>,
+    ) -> Result<u64> {
         let (path, args, env) = if let Some(name) = self.fs.command(&path) {
             // A built-in executes synchronously and may write to inherited
             // descriptors. Revoke map initialization during dispatch, then
@@ -936,7 +957,7 @@ mod tests {
         m.fs.modes.insert(path.into(), 0o444);
         assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
         m.fs.modes.insert(path.into(), 0o555);
-        store::edit(m.fs.files.get_mut(path).unwrap()).unwrap()[256] ^= 1;
+        crate::store::edit(m.fs.files.get_mut(path).unwrap()).unwrap()[256] ^= 1;
         assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
         m.fs.insert(path, b"#!/bin/true\n".to_vec());
         assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));

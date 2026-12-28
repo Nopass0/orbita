@@ -46,6 +46,7 @@ v8-worker = ["tools"]
 
 [dependencies]
 orbita-abi = { path = "../orbita-abi" }
+orbita-fs = { path = "../orbita-fs" }
 spin.workspace = true
 orbita-net = { path = "../orbita-net", optional = true }
 orbita-sdk = { path = "../orbita-sdk", optional = true }

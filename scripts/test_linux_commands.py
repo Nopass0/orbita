@@ -208,6 +208,53 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 version(bad)
 
+    def test_native_home_requires_original_seed_independent_write_and_shell_copy(self):
+        output = probe["CASES"]["desktop-files"][3]
+        boot, rows = self.log.split("\n", 1)
+        record = rows.splitlines(keepends=True)[0].replace("stdout=14", f"stdout={len(output)}")
+        log = boot + "\n" + record
+        cases, sizes = [("desktop-files", output)], {"orb-home": 12345}
+        disk = {0: {"deskseed0": b"fromshell0", "deskfile0": b"saved:fromshell0\n",
+                    "deskcopy0": b"saved:fromshell0\n"}}
+        row = check(log, cases, sizes, disk_files=disk)[0]
+        self.assertEqual(row["desktop_files"]["deskfile0"], "saved:fromshell0\n")
+        for key in disk[0]:
+            bad = disk[0].copy()
+            bad.pop(key)
+            with self.assertRaises(ValueError):
+                check(log, cases, sizes, disk_files={0: bad})
+            bad[key] = b"fromshell1"
+            with self.assertRaises(ValueError):
+                check(log, cases, sizes, disk_files={0: bad})
+        with self.assertRaises(ValueError):
+            check(log, cases, sizes)
+        again = log + record.replace("pid=8", "pid=9")
+        with self.assertRaises(ValueError):
+            check(again, cases * 2, sizes, disk_files={**disk, 1: disk[0]})
+        reports = check(again, cases * 2, sizes, disk_files={
+            **disk, 1: probe["desktop_files"]("desktop-files", 1)})
+        self.assertEqual(reports[1]["desktop_files"]["deskcopy1"], "saved:fromshell1\n")
+
+    def test_real_desktop_tools_require_their_own_files_and_exact_output(self):
+        for label, result in (("desktop-cat", b"fromshell0"), ("desktop-gawk", b"fromshell0\n"),
+                              ("desktop-child", b"writer SIGSEGV, desktop file and permissions preserved\n"),
+                              ("desktop-dash", b"written\n")):
+            disk = {0: probe["desktop_files"](label, 0)}
+            data = [(label, result)]
+            program = probe["CASES"][label][0]
+            sizes = {program: 12345}
+            log = self.log.partition("native: ORBIMG command pid=9")[0]
+            log = log.replace("stdout=14", f"stdout={len(result)}")
+            self.assertEqual(check(log, data, sizes, disk_files=disk)[0]["case"], label)
+            with self.assertRaises(ValueError):
+                check(log, data, sizes, disk_files={0: {}})
+            with self.assertRaises(ValueError):
+                check(log, [(label, result.upper())], sizes, disk_files=disk)
+            if label in ("desktop-dash", "desktop-child"):
+                del disk[0]["deskcopy0"]
+                with self.assertRaises(ValueError):
+                    check(log, data, sizes, disk_files=disk)
+
     def test_short_name_does_not_accidentally_execute_shell_cat_or_sdk_hello(self):
         for name in ("cat", "ls", "uname", "gawk", "hello", "jq"):
             self.assertEqual(probe["executable"](name, False), f"/pkg/{name}.orbimg")

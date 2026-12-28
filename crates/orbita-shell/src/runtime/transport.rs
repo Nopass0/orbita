@@ -18,10 +18,11 @@ enum Delivery<'a> {
 
 /// Keep the checked version alive through the callback. A console plan
 /// borrows that version, and a bundle passes the same buffer to the host.
+/// The snapshot owns its bytes independently of the borrowed live volume.
 fn with_delivery<T>(
-    fs: &MemoryVolume,
+    fs: &mut MemoryVolume,
     name: &str,
-    use_image: impl FnOnce(String, Delivery<'_>) -> T,
+    use_image: impl FnOnce(&mut MemoryVolume, String, Delivery<'_>) -> T,
 ) -> Option<T> {
     if profile(name) || !command::delivery_name(name) {
         return None;
@@ -33,31 +34,31 @@ fn with_delivery<T>(
         if command::Directory::read(&data).ok()?.program.name != name {
             return None;
         }
-        return Some(use_image(path, Delivery::Bundle(data)));
+        return Some(use_image(fs, path, Delivery::Bundle(data)));
     }
     // prepare also accepts PE sources on explicit paths. A short name
     // must never trigger an implicit import.
     if !data.starts_with(&image::MAGIC) {
         return None;
     }
-    image::prepare(&data, |plan| use_image(path, Delivery::Console(plan))).ok()
+    image::prepare(&data, |plan| use_image(fs, path, Delivery::Console(plan))).ok()
 }
 
-pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
-    with_delivery(fs, name, |path, _| path)
+pub(super) fn delivered(fs: &mut MemoryVolume, name: &str) -> Option<String> {
+    with_delivery(fs, name, |_, path, _| path)
 }
 
 pub(super) fn run_delivered(
     env: &ShellEnvironment,
-    fs: &MemoryVolume,
+    fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     name: &str,
     args: &[String],
     background: bool,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Option<CommandResult> {
-    with_delivery(fs, name, |path, delivery| match delivery {
-        Delivery::Bundle(data) => bundle(env, host, &path, data, args, background, stdin),
+    with_delivery(fs, name, |fs, path, delivery| match delivery {
+        Delivery::Bundle(data) => bundle(env, fs, host, &path, data, args, background, stdin),
         Delivery::Console(plan) => {
             if !background && let Some(execution) = host.exec_console(env, &path, plan, args, stdin)
             {
@@ -109,6 +110,7 @@ const CONSOLE_UNAVAILABLE: &str =
 
 fn bundle(
     env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     path: &str,
     data: Arc<Vec<u8>>,
@@ -119,11 +121,12 @@ fn bundle(
     if background {
         return CommandResult::err("run: ORBIMG commands require the foreground", None);
     }
-    streams(path, host.exec_bundle(env, path, data, args, stdin))
+    streams(path, host.exec_bundle(env, fs, path, data, args, stdin))
 }
 
 pub(super) fn path(
     env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     path: &str,
     data: Arc<Vec<u8>>,
@@ -138,7 +141,7 @@ pub(super) fn path(
                 None,
             ));
         }
-        return Some(bundle(env, host, path, data, args, background, stdin));
+        return Some(bundle(env, fs, host, path, data, args, background, stdin));
     }
     // A legacy source must not fall through to a generic package handler
     // under any basename. Only the build host parses its file headers.

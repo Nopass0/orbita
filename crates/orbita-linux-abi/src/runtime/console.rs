@@ -153,6 +153,15 @@ fn deadline(opened: Instant, ready: Instant, budget_ms: u64) -> Result<Instant, 
 pub fn run(
     volume: Arc<Vec<u8>>, args: &[String], input: Option<Arc<Vec<u8>>>, budget_ms: u64,
 ) -> Result<Output, String> {
+    run_with_files(volume, args, input, budget_ms, None)
+}
+
+/// Run with the foreground desktop's borrowed home and trusted working
+/// directory. Neither HOME nor PWD grants access to a different mount.
+pub fn run_with_files(
+    volume: Arc<Vec<u8>>, args: &[String], input: Option<Arc<Vec<u8>>>, budget_ms: u64,
+    desktop: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
+) -> Result<Output, String> {
     if budget_ms == 0 || budget_ms > MAX_FOREGROUND_MS {
         return Err("invalid foreground time limit".into());
     }
@@ -162,6 +171,9 @@ pub fn run(
     let mut env = environment(&mut fs);
     env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
     let mut machine = Machine::new(&mut fs, false);
+    if let Some((files, cwd)) = desktop {
+        machine.bind_files(files, cwd, &mut env);
+    }
     capture(&mut machine, input);
     let mut regs = machine.load(&args, &env)?;
     let ready = Instant::now();

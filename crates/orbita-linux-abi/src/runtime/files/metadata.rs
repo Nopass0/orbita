@@ -60,14 +60,33 @@ fn volume(total: usize, available: usize) -> [u8; 120] {
 impl Machine<'_> {
     #[cfg(not(feature = "tools"))]
     pub(super) fn statfs(&mut self, n: u64, file: u64, dst: u64) -> Result<u64> {
-        if n == 137 {
+        let desktop = if n == 137 {
             let name = self.vm.string(file)?;
             if name.is_empty() {
                 return Err(2);
             }
-            self.stat_record(CWD, &name, true)?;
+            self.stat_record(CWD, &name, true)?[..8] == 2u64.to_le_bytes()
         } else {
-            self.fd(file as i32)?;
+            self.fd(file as i32)?.desktop_file().is_some()
+        };
+        if desktop {
+            let stats = self.desktop_files.as_ref().ok_or(9)?.space();
+            let mut record = [0; 120];
+            for (at, value) in [
+                (0, 0x4f52_4246u64), // ORBF
+                (8, u64::from(stats.block_size.0)),
+                (16, stats.total_blocks),
+                (24, stats.free_blocks),
+                (32, stats.free_blocks),
+                (56, 2),
+                (64, 255),
+                (72, u64::from(stats.block_size.0)),
+                (80, 0x2e), // ST_VALID | ST_NOEXEC | ST_NODEV | ST_NOSUID
+            ] {
+                record[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            self.vm.write(dst, &record)?;
+            return Ok(0);
         }
         let info = crate::kernel::services().ok_or(38)?;
         let bytes = volume(info.heap_bytes, (info.free_heap)());

@@ -21,6 +21,14 @@ fn now() -> [u64; 2] {
 
 impl Machine<'_> {
     pub(in crate::runtime) fn changed(&mut self, key: &str, created: bool) {
+        if self.desktop_path(key) {
+            if created {
+                self.changes.created(key, self.is_directory(key));
+            } else {
+                self.changes.modified(key);
+            }
+            return;
+        }
         if created {
             self.changes.created(key, self.fs.dirs.contains(key));
         } else {
@@ -106,8 +114,12 @@ impl Machine<'_> {
         let key = if flags & NOFOLLOW != 0 {
             self.unfollowed(&key)?
         } else {
-            self.fs.resolve(&key)?
+            self.resolve_file(&key)?
         };
+        if self.desktop_path(&key) {
+            self.desktop_lookup(&key, 0)?;
+            return Err(95);
+        }
         if !self.fs.has_file(&key)
             && !self.fs.dirs.contains(&key)
             && !self.fs.links.contains_key(&key)

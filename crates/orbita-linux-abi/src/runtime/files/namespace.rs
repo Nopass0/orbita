@@ -88,6 +88,7 @@ impl Machine<'_> {
         }
         let key = self.unfollowed(&self.key(fd, &raw)?)?;
         if key == "/"
+            || self.desktop_files.is_some() && matches!(key.as_str(), "/home" | "/home/user")
             || store::is_kernel_tree(&key)
             || key.starts_with("/dev/")
             || key == "/dev"
@@ -96,7 +97,7 @@ impl Machine<'_> {
             return Err(16);
         }
         let dir = store::parent(&key);
-        if !self.fs.dirs.contains(dir) {
+        if !self.is_directory(dir) {
             return Err(2);
         }
         self.check_owner(dir, 3)?;
@@ -124,6 +125,30 @@ impl Machine<'_> {
         };
         let (from, old_slash) = self.move_path(src, old)?;
         let (to, new_slash) = self.move_path(dst, new)?;
+        if self.desktop_path(&from) || self.desktop_path(&to) {
+            if !self.desktop_path(&from) || !self.desktop_path(&to) {
+                return Err(18);
+            }
+            let directory = self.desktop_lookup(&from, 0)?.is_directory();
+            if !directory && (old_slash || new_slash) {
+                return Err(20);
+            }
+            if from == to {
+                return if flags == 1 { Err(17) } else { Ok(0) };
+            }
+            self.desktop_files.as_mut().ok_or(2)?
+                .rename(&from, &to).map_err(super::desktop::errno)?;
+            self.changes.moved(&from, &to, directory);
+            self.locks.rebind(&from, &to);
+            if directory {
+                self.locks.rebind_below(&from, &to);
+                reroot(&mut self.cwd, &from, &to);
+                for path in self.family.parked_dirs() {
+                    reroot(path, &from, &to);
+                }
+            }
+            return Ok(0);
+        }
         let directory = self.fs.dirs.contains(&from);
         if !directory && !self.fs.has_file(&from) && !self.fs.links.contains_key(&from) {
             return Err(2);

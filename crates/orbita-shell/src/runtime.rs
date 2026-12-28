@@ -287,9 +287,11 @@ pub trait ShellHost {
 
     /// Execute a foreground v5 command with its own immutable modules.
     /// The kernel validates every mapping against this exact version.
+    /// The foreground host borrows the live shell volume for the duration
+    /// of this call. Resolve relative file operations from `env.cwd()`.
     /// Return the exit status, standard output and separate diagnostics.
     fn exec_bundle(
-        &mut self, _env: &ShellEnvironment, _path: &str,
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
         _version: Arc<Vec<u8>>, _args: &[String], _stdin: Option<Arc<Vec<u8>>>,
     ) -> Result<ConsoleOutput, String> {
         Err("run: ORBIMG command execution unavailable".into())
@@ -686,7 +688,7 @@ impl ShellRuntime {
             other => {
                 if let Some(path) = script_by_path(env, fs, other) {
                     if let Ok(data) = fs.file_version(&path)
-                        && let Some(result) = transport::path(env, host, &path, data, &args, false, stdin)
+                        && let Some(result) = transport::path(env, fs, host, &path, data, &args, false, stdin)
                     {
                         result
                     } else {
@@ -1689,7 +1691,7 @@ fn command_run(
     if (explicit || !desktop)
         && let Ok(data) = fs.file_version(&direct)
         && (explicit || data.starts_with(b"ORBIMG") || data.starts_with(b"\x7fELF"))
-        && let Some(result) = transport::path(env, host, &direct, data, &args[1..], background, stdin.clone())
+        && let Some(result) = transport::path(env, fs, host, &direct, data, &args[1..], background, stdin.clone())
     {
         return result;
     }
@@ -2340,6 +2342,7 @@ mod file_command_tests {
         background: bool,
         console: bool,
         launched: Option<Arc<Vec<u8>>>,
+        bundle_write: Option<&'static str>,
     }
 
     impl ShellHost for ManualTestHost {
@@ -2398,7 +2401,7 @@ mod file_command_tests {
             Ok(ConsoleOutput { status: 0, stdout, stderr: Vec::new() })
         }
         fn exec_bundle(
-            &mut self, _: &ShellEnvironment, path: &str,
+            &mut self, env: &ShellEnvironment, fs: &mut MemoryVolume, path: &str,
             version: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
         ) -> Result<ConsoleOutput, String> {
             assert!(self.console && !self.background);
@@ -2406,6 +2409,10 @@ mod file_command_tests {
             assert_eq!(dir.program.name, "sample");
             self.launched = Some(version);
             if self.fail { return Err("denied command".into()); }
+            if let Some(name) = self.bundle_write {
+                fs.replace_file_path(&resolve_path(env.cwd(), name), path.as_bytes())
+                    .map_err(|_| String::from("cannot write to shell volume"))?;
+            }
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
             Ok(ConsoleOutput { status: 27, stdout, stderr: b"warning only\n".to_vec() })
         }
@@ -2704,6 +2711,43 @@ mod file_command_tests {
                 assert_eq!(run_with_host(&mut fs, &mut host, call).0, 1, "{call}");
                 assert!(host.launched.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn foreground_bundles_write_to_the_live_volume_from_the_current_directory() {
+        let mut fs = volume();
+        let bytes = sample_directory();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_dir_all("/work/sub").unwrap();
+        fs.create_file_path("/pkg/sample.orbimg", &bytes).unwrap();
+        fs.create_file_path("/work/sub/local.orbimg", &bytes).unwrap();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        for (line, output, path) in [
+            ("sample", "by-name", "/pkg/sample.orbimg"),
+            ("run sample", "by-run", "/pkg/sample.orbimg"),
+            ("./local.orbimg", "explicit", "/work/sub/local.orbimg"),
+            ("run ./local.orbimg", "explicit-run", "/work/sub/local.orbimg"),
+        ] {
+            host.bundle_write = Some(output);
+            let command = format!("cd sub && {line}");
+            assert_eq!(run_with_host(&mut fs, &mut host, &command).0, 27, "{line}");
+            assert_eq!(fs.read_file_path(&format!("/work/sub/{output}")).unwrap(), path.as_bytes());
+            assert!(fs.read_file_path(&format!("/work/{output}")).is_err());
+            assert!(Arc::ptr_eq(&host.launched.take().unwrap(), &fs.file_version(path).unwrap()));
+        }
+
+        host.bundle_write = Some("blocked");
+        for (line, status) in [
+            ("bg sample", 1),
+            ("bg ./local.orbimg", 1),
+            ("bg --window sample", 0),
+            ("bg --window ./local.orbimg", 0),
+        ] {
+            let command = format!("cd sub && {line}");
+            assert_eq!(run_with_host(&mut fs, &mut host, &command).0, status, "{line}");
+            assert!(host.launched.is_none());
+            assert!(fs.read_file_path("/work/sub/blocked").is_err());
         }
     }
 

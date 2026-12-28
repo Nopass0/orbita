@@ -33,6 +33,15 @@ CASES = {
 DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
+    # Every desktop case gets a new file from the shell, never stdin.
+    "desktop-files": ("orb-home", " {i}", 0,
+                      b"home file verified, cursor shared, append visible, package denied\n", 0),
+    "desktop-child": ("orb-home", " {i} child", 0,
+                      b"writer SIGSEGV, desktop file and permissions preserved\n", 0),
+    "desktop-cat": ("cat", " deskseed{i}", 0, b"fromshell{i}", 0),
+    "desktop-gawk": ("gawk", " '{print $1}' deskseed{i}", 0, b"fromshell{i}\n", 0),
+    "desktop-dash": ("dash", " -c 'read v < deskseed{i}; echo saved:$v > deskfile{i}; echo written'",
+                     0, b"written\n", 0),
     "chromium": ("chromium", " --version", 0, None, 0),
     "yandex": ("yandex_browser", " --version", 0, None, 0),
     "precision": ("orb-fine-clock", "", 0,
@@ -165,7 +174,18 @@ def load_metrics(serial, rows):
                 row[name] = page_counts(values)
 
 
-def check(serial, completed, sizes, require_local=False):
+def desktop_files(label, i):
+    """Expected independent disk reads for this invocation, including repeated cases."""
+    if label not in ("desktop-files", "desktop-child", "desktop-cat", "desktop-gawk", "desktop-dash"):
+        return {}
+    data = f"fromshell{i}".encode("ascii")
+    expected = {f"deskseed{i}": data}
+    if label in ("desktop-files", "desktop-child", "desktop-dash"):
+        expected[f"deskfile{i}"] = expected[f"deskcopy{i}"] = b"saved:" + data + b"\n"
+    return expected
+
+
+def check(serial, completed, sizes, require_local=False, *, disk_files=None):
     """Match output, process status and image size on each completed call."""
     matches = list(ROW.finditer(serial))
     rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in matches]
@@ -176,8 +196,14 @@ def check(serial, completed, sizes, require_local=False):
                 "unowned frame", "/pkg/elf.orbpkg", "[app] elf:", "desktop: load elf ",
                 "native: ORBIMG console ", "app elf exited"))):
         raise ValueError(f"unexpected boot, process path or record count: {rows!r}")
-    for (name, data), row in zip(completed, rows):
+    for i, ((name, data), row) in enumerate(zip(completed, rows)):
         cmd, _, code, expected, err = CASES[name]
+        expected_disk = desktop_files(name, i)
+        if expected_disk:
+            expected = expected.replace(b"{i}", str(i).encode("ascii"))
+            if disk_files is None or disk_files.get(i) != expected_disk:
+                raise ValueError(f"{name}: missing or incorrect desktop files at invocation {i}")
+            row["desktop_files"] = {k: v.decode("ascii") for k, v in expected_disk.items()}
         correct = data == expected
         if name == "bc":
             correct = (re.match(rb"bc \d+\.\d+", data) is not None
@@ -259,7 +285,11 @@ def inspect(disk, selected):
     if "elf.orbpkg" in names:
         raise ValueError("the external executable handler is not permitted")
     sizes = {}
-    for command in sorted({CASES[c][0] for c in selected}):
+    required = {CASES[c][0] for c in selected}
+    if {"desktop-files", "desktop-child"}.intersection(selected):
+        # The attempted traversal names a real file on the system package disk.
+        required.add("hello")
+    for command in sorted(required):
         filename = f"{command}.orbimg"
         if filename not in names:
             raise ValueError(f"missing {filename}")
@@ -291,7 +321,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
     key, _, capture, persisted = actions(qmp, out, root, verifier, "command")
 
     def send(*codes, hold):
-        more = {"_": ("shift", "minus"), ";": ("semicolon",), "'": ("apostrophe",), "$": ("shift", "4"),
+        more = {"<": ("shift", "comma"), "_": ("shift", "minus"), ";": ("semicolon",), "'": ("apostrophe",), "$": ("shift", "4"),
                 "%": ("shift", "5"), "@": ("shift", "2"), "&": ("shift", "7"),
                 "{": ("shift", "bracket_left"), "}": ("shift", "bracket_right")}
         if len(codes) == 1:
@@ -303,11 +333,21 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
     gui["wait_ready"](serial, "software", 300)
     key("ctrl", "alt", "t")
     capture("terminal")
-    completed = []
+    completed, disk_files = [], {}
     for i, label in enumerate(selected):
         program, args, _, _, _ = CASES[label]
         dest = f"result{i}"
+        files = desktop_files(label, i)
+        if files:
+            args = args.replace("{i}", str(i))
+            seed = f"deskseed{i}"
+            gui["type_console_text"](f"echo fromshell{i} > {seed}", send)
+            key("ret")
+            gui["wait_for_gui_cycles"](serial, 1)
+            persisted(seed, files[seed])
         command = f"{executable(program, short_names)}{args} > {dest}; cat {dest}"
+        if f"deskfile{i}" in files:
+            command += f"; cat deskfile{i} > deskcopy{i}; cat deskcopy{i}"
         print(f"running {label}: {command}", flush=True)
         gui["type_console_text"](command, send)
         key("ret")
@@ -318,7 +358,13 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
         data = persisted(dest)
         completed.append((label, data))
         (out / f"{sample}.txt").write_bytes(data)
-        rows = check(serial.read_text(errors="replace"), completed, sizes, require_local)
+        if files:
+            disk_files[i] = {}
+            for name, expected in files.items():
+                content = persisted(name, expected)
+                (out / f"{sample}-{name}.txt").write_bytes(content)
+                disk_files[i][name] = content
+        rows = check(serial.read_text(errors="replace"), completed, sizes, require_local, disk_files=disk_files)
         (out / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
         print(rows[-1], flush=True)
     print("ORBITA_LINUX_COMMANDS_PASS", len(completed), flush=True)

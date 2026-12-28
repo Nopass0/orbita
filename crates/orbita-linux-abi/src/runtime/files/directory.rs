@@ -140,6 +140,14 @@ impl Machine<'_> {
                 });
             }
         }
+        if dir == "/home" && let Ok(home) = self.desktop_lookup("/home/user", 0) {
+            items.retain(|i| i.name != "user");
+            items.push(Item {
+                name: "user".into(),
+                kind: 4,
+                inode: home.inode.0,
+            });
+        }
         items
     }
 
@@ -157,7 +165,25 @@ impl Machine<'_> {
             || desc.path == super::proc_tasks::TASKS || self.family.root_owner().is_some()
         {
             let path = desc.current_path().into_owned();
-            *items = self.entries(&path);
+            *items = if let Some(file) = desc.desktop_file() {
+                let home = self.desktop_files.as_ref().ok_or(9)?;
+                let info = home.stat(file).map_err(super::desktop::errno)?;
+                let parent = self.desktop_lookup(store::parent(&path), 0)
+                    .map_or(info.inode.0, |m| m.inode.0);
+                let mut list = vec![
+                    Item { name: ".".into(), kind: 4, inode: info.inode.0 },
+                    Item { name: "..".into(), kind: 4, inode: parent },
+                ];
+                let entries = home.entries(file).map_err(super::desktop::errno)?;
+                list.extend(entries.into_iter().map(|entry| Item {
+                    name: entry.name,
+                    kind: if entry.metadata.is_directory() { 4 } else { 8 },
+                    inode: entry.inode.0,
+                }));
+                list
+            } else {
+                self.entries(&path)
+            };
         }
         let capacity = len.min(MAX_IO as u64) as usize;
         let mut buf = Vec::new();

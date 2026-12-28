@@ -76,10 +76,13 @@ impl Machine<'_> {
             return Err(2);
         }
         let old = if flags & FOLLOW != 0 {
-            self.fs.resolve(&old)?
+            self.resolve_file(&old)?
         } else {
             self.unfollowed(&old)?
         };
+        if self.desktop_path(&old) {
+            return Err(18);
+        }
         if self.fs.dirs.contains(&old) {
             return Err(1);
         }
@@ -95,7 +98,7 @@ impl Machine<'_> {
         let data = self.fs.files.get(&key).cloned().ok_or(2)?;
         let dest = self.unfollowed(&self.key(dest_dir, &to)?)?;
         for path in [&key, &dest] {
-            if path.starts_with("/dev/") || store::is_kernel_tree(path)
+            if self.desktop_path(path) || path.starts_with("/dev/") || store::is_kernel_tree(path)
             {
                 return Err(18);
             }

@@ -1,13 +1,16 @@
 //! Native commands for compiler recipes and shebangs in the guest.
-//! Parse with Orbita's terminal grammar. All paths refer to the current
-//! private Store, all output uses the calling process's open descriptors.
+//! Parse with Orbita's terminal grammar. Data paths use the caller's
+//! filesystem view. Programs stay in the approved private image.
 //! There is no host command, executable archive or network fallback.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 use super::{Descriptor, Machine, Result, store};
 use crate::runtime::process::scripts;
 use orbita_shell::{CommandArg, Connector, ParseError, RedirectKind, ShellParser};
-use alloc::rc::Rc;
+mod home;
+mod io;
+#[cfg(all(test, not(feature = "tools")))]
+mod tests_home;
 
 const MAX_SCRIPT: usize = 256 << 10;
 const MAX_DEPTH: usize = 12;
@@ -144,19 +147,20 @@ impl Machine<'_> {
         let requested = if name.contains('/') {
             name.clone()
         } else {
-            paths
-                .split(':')
-                .map(|dir| {
-                    if dir.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{dir}/{name}")
+            let mut failure = 2;
+            paths.split(':').find_map(|dir| {
+                let path = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+                match self.program_key(&path) {
+                    Ok(key) if self.fs.command(&key).is_some() || self.fs.has_file(&key) => Some(path),
+                    Err(13) => {
+                        failure = 13;
+                        None
                     }
-                })
-                .find(|key| self.fs.command(key).is_some() || self.fs.file(key).is_ok())
-                .ok_or(2)?
+                    _ => None,
+                }
+            }).ok_or(failure)?
         };
-        let (key, argv) = scripts::resolve(&self.fs, &self.cwd, &requested, args, &env)?;
+        let (key, argv) = scripts::resolve(self, &requested, args, &env)?;
         if let Some(command) = self.fs.command(&key) {
             self.native(command, &argv, &env, depth)
         } else {
@@ -202,7 +206,8 @@ impl Machine<'_> {
             source.as_str()
         } else {
             shell.args = tail;
-            let key = store::path(&self.cwd, source)?;
+            let key = self.program_key(source)?;
+            self.check_owner(&key, 4)?;
             file = self.fs.file(&key)?;
             core::str::from_utf8(&file).map_err(|_| 8)?
         };
@@ -230,6 +235,9 @@ impl Machine<'_> {
                 assign(&mut vars, &entry.name, &shell.word(&entry.value)?)?;
             }
             let Some(name) = item.name else {
+                if !item.redirects.is_empty() {
+                    return Err(95);
+                }
                 shell.env = vars;
                 shell.code = 0;
                 continue;
@@ -245,18 +253,8 @@ impl Machine<'_> {
                 argv.push(arg);
             }
             let words = &argv[1..];
-            let restore = self.fds.get(&1).cloned();
-            if !item.redirects.is_empty() {
-                if item.redirects.len() != 1
-                    || item.redirects[0].kind == RedirectKind::Input
-                    || self.events.has(1)
-                {
-                    return Err(95);
-                }
-                let op = &item.redirects[0];
-                self.redirect(&shell.word(&op.target)?, op.kind == RedirectKind::Append)?;
-            }
-            let result = match argv[0].as_str() {
+            let saved = self.redirect_io(&shell, &item.redirects)?;
+            let result = (|| match argv[0].as_str() {
                 "set" => {
                     for flag in words {
                         for mode in flag.strip_prefix('-').ok_or(22)?.chars() {
@@ -277,32 +275,36 @@ impl Machine<'_> {
                     Ok(Launch::Exit(0))
                 }
                 "exit" => {
-                    return Ok(Launch::Exit(
+                    Ok(Launch::Exit(
                         words
                             .first()
                             .map_or(Ok(shell.code), |v| v.parse::<i32>().map_err(|_| 22))?
                             & 255,
-                    ));
+                    ))
                 }
-                "cd" => self.change_dir(words).map(Launch::Exit),
+                "cd" => {
+                    let old = self.cwd.clone();
+                    self.change_dir(words, shell.value("HOME"))?;
+                    assign(&mut shell.env, "OLDPWD", &old)?;
+                    assign(&mut shell.env, "PWD", &self.cwd)?;
+                    Ok(Launch::Exit(0))
+                }
+                "read" => self.read_line(&mut shell, words).map(Launch::Exit),
                 ":" => Ok(Launch::Exit(0)),
-                "exec" => return self.resolve_command(words, vars, depth + 1),
+                "exec" => self.resolve_command(words, vars, depth + 1),
                 _ => self.resolve_command(&argv, vars, depth + 1),
-            };
-            if let Ok(Launch::Image(..)) = result {
-                // A final external command replaces this shell image and
-                // inherits its private directory, environment, fds and pipes.
-                // Never silently drop a trailing statement.
-                if rest.peek().is_some() {
-                    return Err(95);
-                }
+            })();
+            let image = matches!(result, Ok(Launch::Image(..)));
+            if image && (rest.peek().is_none() || argv[0] == "exec") {
+                // A tail image inherits its redirects, including stdin.
                 return result;
             }
-            if !item.redirects.is_empty() {
-                self.fds.remove(&1);
-                if let Some(original) = restore {
-                    self.fds.insert(1, original);
-                }
+            self.restore_io(saved);
+            if image {
+                return Err(95);
+            }
+            if matches!(argv[0].as_str(), "exit" | "exec") {
+                return result;
             }
             shell.code = match result {
                 Ok(Launch::Exit(code)) => code,
@@ -323,21 +325,18 @@ impl Machine<'_> {
         Ok(Launch::Exit(shell.code))
     }
 
-    fn file_key(&self, name: &str) -> Result<String> {
-        self.fs.resolve(&store::path(&self.cwd, name)?)
-    }
-
-    fn change_dir(&mut self, words: &[String]) -> Result<i32> {
+    fn change_dir(&mut self, words: &[String], home: Option<&str>) -> Result<()> {
         if words.len() > 1 {
             return Err(22);
         }
-        let key = self.file_key(words.first().map_or("/home", String::as_str))?;
-        if !self.fs.dirs.contains(&key) {
-            return Err(2);
+        let default = if self.desktop_files.is_some() { "/home/user" } else { "/home" };
+        let key = self.file_key(words.first().map(String::as_str).or(home).unwrap_or(default))?;
+        if !self.is_directory(&key) {
+            return Err(self.directory_error(&key));
         }
         self.check_owner(&key, 1)?;
         self.commit_cwd(key);
-        Ok(0)
+        Ok(())
     }
 
     fn send_line(&mut self, text: &str) -> Result<()> {
@@ -350,12 +349,18 @@ impl Machine<'_> {
             if count == 0 {
                 return Err(5);
             }
+            if count == 0 || count > bytes.len() {
+                return Err(5);
+            }
             bytes = &bytes[count..];
         }
         Ok(())
     }
 
     fn create(&mut self, key: &str, truncate: bool) -> Result<()> {
+        if self.desktop_path(key) {
+            return Err(95);
+        }
         if self.fs.dirs.contains(key) {
             return Err(21);
         }
@@ -373,17 +378,6 @@ impl Machine<'_> {
             self.fs.insert(key, Vec::new());
         }
         self.changed(key, new);
-        Ok(())
-    }
-
-    fn redirect(&mut self, name: &str, append: bool) -> Result<()> {
-        let key = self.file_key(name)?;
-        if key != "/dev/null" {
-            self.create(&key, !append)?;
-        }
-        let mut fd = Descriptor::new(key.clone(), 0, if append { 1025 } else { 1 });
-        fd.lock = Some(self.locks.open(&key));
-        self.fds.insert(1, fd);
         Ok(())
     }
 
@@ -428,6 +422,9 @@ impl Machine<'_> {
                     [op, val] if op == "-z" || op == "-n" => val.is_empty() == (op == "-z"),
                     [op, name] => {
                         let key = self.file_key(name)?;
+                        if self.desktop_path(&key) {
+                            return self.home_test(&key, name, op).map(|yes| i32::from(!yes));
+                        }
                         let dir = self.fs.dirs.contains(&key);
                         let file =
                             self.fs.has_file(&key) || self.fs.command(&key).is_some();
@@ -453,6 +450,10 @@ impl Machine<'_> {
                 }
                 for name in dirs {
                     let key = self.file_key(name)?;
+                    if self.desktop_path(&key) {
+                        self.home_mkdir(&key, parents)?;
+                        continue;
+                    }
                     let mut todo = Vec::new();
                     let mut here = key.as_str();
                     while !self.fs.dirs.contains(here) {
@@ -485,6 +486,10 @@ impl Machine<'_> {
                         return Err(22);
                     }
                     let key = self.file_key(name)?;
+                    if self.desktop_path(&key) {
+                        self.home_touch(key, name)?;
+                        continue;
+                    }
                     self.create(&key, false)?;
                     self.changed(&key, true);
                 }
@@ -499,18 +504,10 @@ impl Machine<'_> {
                     if name.starts_with('-') {
                         return Err(22);
                     }
-                    let key = self.unfollowed(&store::path(&self.cwd, name)?)?;
-                    if self.fs.dirs.contains(&key) {
-                        return Err(21);
+                    match self.command_remove(name) {
+                        Err(2) if force => continue,
+                        result => result?,
                     }
-                    if !self.fs.has_file(&key) && !self.fs.links.contains_key(&key) {
-                        if force {
-                            continue;
-                        }
-                        return Err(2);
-                    }
-                    self.check_owner(store::parent(&key), 3)?;
-                    self.unlink_entry(&key);
                 }
             }
             "cp" => {
@@ -520,31 +517,20 @@ impl Machine<'_> {
                     args
                 };
                 let [from, to] = files else { return Err(22) };
-                let src = self.file_key(from)?;
-                self.check_owner(&src, 4)?;
-                let mut dst = self.file_key(to)?;
-                if self.fs.dirs.contains(&dst) {
-                    dst = self
-                        .fs
-                        .resolve(&store::path(&dst, from.rsplit('/').next().ok_or(22)?)?)?;
-                }
-                if src == dst {
-                    return Err(22);
-                }
-                let data = self.fs.file(&src)?;
-                self.create(&dst, true)?;
-                #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
-                self.fs.pending.files.remove(&dst);
-                self.fs.files.insert(dst, Rc::clone(&data));
+                self.copy_data(from, to)?;
             }
             "cat" => {
                 if args.is_empty() {
-                    return Err(95);
+                    self.cat_stdin()?;
                 }
                 for from in args {
+                    if from == "-" {
+                        self.cat_stdin()?;
+                        continue;
+                    }
                     let src = self.file_key(from)?;
-                    self.check_owner(&src, 4)?;
-                    self.send_native(&self.fs.file(&src)?)?;
+                    let data = self.command_data(&src, from)?;
+                    self.send_native(&data)?;
                 }
             }
             _ => return Err(2),
