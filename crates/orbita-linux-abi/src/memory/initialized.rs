@@ -11,7 +11,18 @@ impl Memory {
         at: u64,
         len: u64,
         prot: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.initialize(at, len, prot, bytes, false)
+    }
+
+    pub(super) fn initialize(
+        &mut self,
+        at: u64,
+        len: u64,
+        prot: u32,
         mut bytes: &[u8],
+        primary: bool,
     ) -> Result<()> {
         let end = extent(at, len)?;
         if self.parked != 0
@@ -26,8 +37,11 @@ impl Memory {
         if a.lo > at
             || a.hi < end
             || a.backed
-            || a.prot != 0
-            || a.immutable
+            || if primary {
+                !a.deferred_primary() || prot != a.prot || bytes.len() as u64 != len
+            } else {
+                a.prot != 0 || a.immutable
+            }
             || a.anonymous
             || a.noexec
             || a.shared.is_some()

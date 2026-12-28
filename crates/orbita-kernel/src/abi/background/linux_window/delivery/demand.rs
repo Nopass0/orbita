@@ -82,6 +82,41 @@ impl Counters {
         output.line(format_args!(
             "linux: Telegram demand {phase} requests={requests} requested_bytes={requested} packages_reads={commands} completed_bytes={bytes}"
         ));
+        #[cfg(feature = "test-demand-primary")]
+        {
+            let (pages, reads, fetches, issued) = self.logical.primary();
+            output.line(format_args!(
+                "linux: Telegram primary {phase} pages={pages} read_faults={reads} fetch_faults={fetches} requested_bytes={issued}"
+            ));
+        }
+        #[cfg(feature = "test-demand-readonly")]
+        {
+            let (pages, reads) = self.logical.readonly();
+            output.line(format_args!(
+                "linux: Telegram readonly {phase} pages={pages} read_faults={reads}"
+            ));
+        }
+        #[cfg(feature = "test-demand-primary")]
+        {
+            let [blocks, repeated, bytes, io, verify, publish, fault, peak] = self.logical.paging();
+            output.line(format_args!(
+                "linux: Telegram paging {phase} blocks={blocks} repeated={repeated} reread_bytes={bytes} read_us={io} verify_us={verify} publish_us={publish} fault_us={fault} peak_fault_us={peak}"
+            ));
+        }
+        #[cfg(feature = "test-demand-cluster")]
+        {
+            let (batches, pages, maximum) = self.logical.clusters();
+            output.line(format_args!(
+                "linux: Telegram cluster {phase} batches={batches} pages={pages} max_pages={maximum}"
+            ));
+        }
+        #[cfg(feature = "test-demand-reuse")]
+        {
+            let (faults, pages) = self.logical.reuse();
+            output.line(format_args!(
+                "linux: Telegram reuse {phase} faults={faults} pages={pages}"
+            ));
+        }
     }
 }
 
@@ -106,7 +141,15 @@ impl Session {
                 transfers: state.transfers.clone(),
             };
             self.launch.begin_reading(desktop::now_us());
-            let launch = LibraryLaunch::open(disk).map_err(|e| {
+            #[cfg(feature = "test-demand-cluster")]
+            let open = LibraryLaunch::open_cluster(disk);
+            #[cfg(all(feature = "test-demand-readonly", not(feature = "test-demand-cluster")))]
+            let open = LibraryLaunch::open_readonly(disk);
+            #[cfg(all(feature = "test-demand-primary", not(feature = "test-demand-readonly")))]
+            let open = LibraryLaunch::open_primary(disk);
+            #[cfg(not(feature = "test-demand-primary"))]
+            let open = LibraryLaunch::open(disk);
+            let launch = open.map_err(|e| {
                 log_line_fmt(format_args!("linux: library inventory failed: {e}"));
                 "library inventory failed"
             })?;

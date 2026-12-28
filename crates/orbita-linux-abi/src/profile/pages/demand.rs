@@ -1,5 +1,6 @@
 //! Explicitly selected, single-owner launch over a pinned sector source.
-//! The primary, interpreter and ordinary files are complete before entry.
+//! The primary is complete before entry unless its immutable RX prefix
+//! uses the separately selected native page-fault path.
 //! Other programs and libraries remain typed, fallible handles, never
 //! partial file contents. The full-volume mount policy is independent.
 use super::{BLOCK, Result, Telegram, TelegramDirectory, TelegramSectors, retained::Recent};
@@ -16,14 +17,42 @@ use core::{
     ops::Range,
 };
 
+#[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+mod readonly;
+#[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+mod cost;
+
 type Checked<T> = core::result::Result<T, String>;
 
 /// Cumulative reads issued to a single file-relative sector device.
 /// A clone holds counters only, without retaining the device or its buffers.
 #[derive(Default, Clone)]
-pub struct LibraryTraffic(Rc<Cell<(u64, u64)>>);
+pub struct LibraryTraffic(
+    Rc<Cell<(u64, u64)>>,
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    Rc<Cell<(u64, u64, u64, u64)>>,
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    Rc<cost::Meter>,
+    #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+    Rc<Cell<(u64, u64)>>,
+);
 
 impl LibraryTraffic {
+    /// Committed primary pages, successful read and fetch faults, and
+    /// sector bytes requested for the primary file after the eager suffix.
+    /// The last value includes repeat reads and excludes hits in the window.
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub fn primary(&self) -> (u64, u64, u64, u64) {
+        self.1.get()
+    }
+
+    /// Subset of primary pages from the non-executable R segment and
+    /// the number populated by hardware data reads.
+    #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+    pub fn readonly(&self) -> (u64, u64) {
+        self.3.get()
+    }
+
     /// Return the number of sector requests and the requested bytes, including
     /// padding, the authenticated table, and repeated reads.
     pub fn reads(&self) -> (u64, u64) {
@@ -36,6 +65,11 @@ struct Counted<R>(R, LibraryTraffic);
 impl<R: TelegramSectors> TelegramSectors for Counted<R> {
     fn active(&self) -> bool {
         self.0.active()
+    }
+
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    fn verified_block(&self, start: usize, bytes: usize, elapsed_ns: u64) {
+        self.1.2.verified(start, bytes, elapsed_ns);
     }
 
     fn file_len(&mut self) -> Result<u64> {
@@ -51,18 +85,66 @@ impl<R: TelegramSectors> TelegramSectors for Counted<R> {
             reads.saturating_add(1),
             bytes.saturating_add(dst.len() as u64),
         ));
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        let io = crate::time::Instant::now();
         let n = self.0.read_sectors(offset, dst)?;
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        self.1.2.sectors(io.elapsed().as_nanos() as u64);
         self.0.active().then_some(n).ok_or("inactive profile owner")
     }
 }
 
-struct Owner<R>(RefCell<TelegramDirectory<Counted<R>>>);
+struct Owner<R>(
+    RefCell<TelegramDirectory<Counted<R>>>,
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    bool,
+);
 
 impl<R: TelegramSectors> Reader for Owner<R> {
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    fn primary_block(&self, name: &str, offset: usize) -> Option<Range<usize>> {
+        if !self.1 || name != COMMAND {
+            return None;
+        }
+        let dir = self.0.try_borrow().ok()?;
+        let file = dir.index.file(name).ok()?;
+        if file.start != PRIMARY || offset >= file.len() {
+            return None;
+        }
+        let page = PAGE as usize;
+        let at = file.start.checked_add(offset)?;
+        let block = at - at % BLOCK;
+        let start = block.saturating_sub(file.start).next_multiple_of(page);
+        let end = block.checked_add(BLOCK)?.min(file.end) - file.start;
+        let end = end - end % page;
+        // A page split across two digest blocks remains a single-page read.
+        (offset >= start && offset.checked_add(page)? <= end).then_some(start..end)
+    }
+
     fn failed(&self) -> bool {
         self.0
             .try_borrow()
             .map_or(true, |d| d.window.failed.is_some())
+    }
+
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    fn installed_primary(&self, completed: crate::store::pending::Installed) {
+        let hardware = completed.hardware;
+        let dir = self.0.borrow();
+        let counters = &dir.window.disk.1;
+        #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+        if completed.rights == 1 {
+            let (pages, reads) = counters.readonly();
+            counters.3.set((pages.saturating_add(completed.pages), reads.saturating_add(u64::from(hardware == Some(4)))));
+        }
+        counters.2.published(completed);
+        let (pages, reads, fetches, bytes) = counters.primary();
+        counters.1.set((
+            pages.saturating_add(completed.pages),
+            reads.saturating_add(u64::from(hardware == Some(4))),
+            fetches.saturating_add(u64::from(hardware == Some(20))),
+            bytes,
+        ));
     }
 
     fn authorized(&self) -> bool {
@@ -102,6 +184,8 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(range.len()).map_err(|_| 12)?;
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        let before = dir.window.disk.1.reads().1;
         let mut pos = range.start;
         while pos < range.end {
             let end = range.end.min(pos + BLOCK);
@@ -113,6 +197,13 @@ impl<R: TelegramSectors> Reader for Owner<R> {
             .map_err(|_| 5)?;
             bytes.extend_from_slice(&data);
             pos = end;
+        }
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        if name == COMMAND {
+            let traffic = &dir.window.disk.1;
+            let (pages, reads, fetches, bytes) = traffic.primary();
+            let issued = traffic.reads().1.saturating_sub(before);
+            traffic.1.set((pages, reads, fetches, bytes.saturating_add(issued)));
         }
         Ok(Some(bytes))
     }
@@ -130,6 +221,12 @@ pub struct LibraryLaunch<R> {
     total: usize,
     completed: usize,
     saved: Option<Recent>,
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    primary: Option<(crate::image::Image, usize, Vec<u8>)>,
+    #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+    extra: Option<readonly::Extra>,
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    cluster: bool,
     traffic: LibraryTraffic,
 }
 
@@ -197,8 +294,45 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
             pending,
             current: Vec::new(),
             saved: None,
+            #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+            primary: None,
+            #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+            extra: None,
+            #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+            cluster: false,
             traffic,
         })
+    }
+
+    /// Select the direct, single-owner fault path for complete RX pages
+    /// of the first ORBIMG3 segment. No other image may select this policy.
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub fn open_primary(disk: R) -> Checked<Self> {
+        let mut launch = Self::open(disk)?;
+        let (key, extent) = launch.eager.first_mut().ok_or("primary missing")?;
+        if key != COMMAND || extent.start != PRIMARY
+            || launch.fs.has_file(COMMAND) || launch.fs.resolve(COMMAND).map_err(|_| "primary alias")? != COMMAND
+        {
+            return Err("unexpected primary identity".into());
+        }
+        let image = launch.dir.window.read_program(extent.clone())?;
+        let (text, _) = image.primary_text().ok_or("invalid primary text")?;
+        if text.end >= extent.len() || image.text_range(0..text.end as u64) != Some(0..text.end) {
+            return Err("invalid primary prefix".into());
+        }
+        extent.start += text.end;
+        launch.total -= text.end;
+        launch.primary = Some((image, text.end, Vec::new()));
+        Ok(launch)
+    }
+
+    /// Publish nearby full pages only inside the same checked body block
+    /// and VMA on an actual stopped user fault. No additional read-ahead.
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    pub fn open_cluster(disk: R) -> Checked<Self> {
+        let mut launch = Self::open_readonly(disk)?;
+        launch.cluster = true;
+        Ok(launch)
     }
 
     /// Percentage of the bytes required before mapping the main executable.
@@ -217,14 +351,21 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
             self.dir.window.failed = Some("inactive profile owner");
             return Err("inactive profile owner");
         }
-        let Some((_, file)) = self.eager.last() else {
+        #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+        if let Some(extra) = &mut self.extra
+            && let Some(count) = extra.step(&mut self.dir.window)?
+        {
+            self.completed += count;
+            return Ok(false);
+        }
+        let Some((key, file)) = self.eager.last() else {
             return Ok(true);
         };
         if self.current.is_empty() {
             self.current
                 .try_reserve_exact(file.len())
                 .map_err(|_| "member allocation")?;
-            if file.start == PRIMARY {
+            if key == COMMAND {
                 self.saved = self.dir.window.spare.take();
             }
         }
@@ -235,17 +376,30 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
         self.completed += end - begin;
         if end == file.end {
             let (key, _) = self.eager.pop().ok_or("member state")?;
-            self.fs.insert(&key, core::mem::take(&mut self.current));
             if let Some(cache) = self.saved.take() {
                 self.dir.window.spare = Some(cache);
             }
+            let data = core::mem::take(&mut self.current);
+            #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+            if key == COMMAND && let Some((_, _, suffix)) = &mut self.primary {
+                *suffix = data;
+                return Ok(self.eager.is_empty());
+            }
+            self.fs.insert(&key, data);
         }
         Ok(self.eager.is_empty())
     }
 
-    /// The fixed PNG is checked independently, even after loading the
-    /// entire main program. There is no incomplete-program icon path.
+    /// The fixed PNG must be fully read and independently authenticated.
     pub fn icon(&self) -> Option<&[u8]> {
+        #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+        if let Some(extra) = &self.extra {
+            return self.eager.is_empty().then(|| extra.icon()).flatten();
+        }
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        if let Some((_, start, suffix)) = &self.primary {
+            return Telegram::checked_icon_at(suffix, *start);
+        }
         Telegram::checked_icon(self.fs.files.get(COMMAND)?)
     }
 
@@ -262,8 +416,27 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
         {
             return Err("incomplete verified desktop".into());
         }
-        let reader: Rc<dyn Reader> = Rc::new(Owner(RefCell::new(self.dir)));
+        let reader: Rc<dyn Reader> = Rc::new(Owner(
+            RefCell::new(self.dir),
+            #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+            self.cluster,
+        ));
         self.fs.pending.owner = Some(reader.clone());
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        if let Some((image, start, suffix)) = self.primary {
+            if start.checked_add(suffix.len()) != Some(279_234_536) {
+                return Err("incomplete primary suffix".into());
+            }
+            let file = Rc::new(Member::new(COMMAND.into(), start + suffix.len(), reader.clone()));
+            self.fs.pending.files.insert(COMMAND.into(), file.clone());
+            self.fs.pending.primary = Some(Rc::new(crate::store::pending::Primary {
+                image, file, suffix,
+                #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
+                rx_tail: self.extra.map(|extra| extra.tail),
+                #[cfg(not(feature = "demand-readonly"))]
+                rx_tail: None,
+            }));
+        }
         for (name, len) in self.pending {
             let file = Member::new(name.clone(), len, reader.clone());
             self.fs.pending.files.insert(name, Rc::new(file));

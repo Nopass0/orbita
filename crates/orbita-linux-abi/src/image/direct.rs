@@ -11,10 +11,74 @@ impl Image {
         let base = vm
             .allocate(self.end, self.alignment, 0)
             .map_err(|_| "no address range for executable")?;
-        let result = self.install_regions(file, vm, base);
+        let result = self.install_regions(file, vm, base, 0, None);
         if result.is_err() {
             vm.release(base, self.end)
                 .map_err(|_| "image rollback failed")?;
+        }
+        result
+    }
+
+    /// Original offsets of the RX tail and every complete R page. Keep
+    /// both partial final pages out of the deferred mapping.
+    #[cfg(feature = "demand-primary")]
+    pub(crate) fn primary_data(&self) -> Option<(core::ops::Range<usize>, core::ops::Range<usize>)> {
+        let [rx, data, mutable] = self.segments.as_slice() else { return None };
+        let (text, _) = self.primary_text()?;
+        let end = data.offset.checked_add(data.immutable_len()? as usize)?;
+        if !cfg!(feature = "demand-readonly")
+            || text.end >= rx.file
+            || data.protection() != 1
+            || data.address != data.offset as u64
+            || data.address != up(rx.file as u64)?
+            || mutable.protection() != 3
+            || down(mutable.offset as u64) < end as u64
+        {
+            return None;
+        }
+        Some((text.end..rx.file, data.offset..end))
+    }
+
+    #[cfg(feature = "demand-primary")]
+    pub(crate) fn load_deferred(
+        &self,
+        main: &crate::store::pending::Primary,
+        vm: &mut Memory,
+    ) -> Result<Loaded, &'static str> {
+        let (text, entry) = self.primary_text().ok_or("primary text")?;
+        let data = if let Some(tail) = &main.rx_tail {
+            let (required, range) = self.primary_data().ok_or("invalid primary data")?;
+            if required.len() != tail.len() {
+                return Err("invalid primary tail");
+            }
+            Some(range)
+        } else {
+            None
+        };
+        let origin = data.as_ref().map_or(text.end, |r| r.end);
+        if origin.checked_add(main.suffix.len()) != Some(main.file.len)
+            || self.text_range(0..text.end as u64) != Some(0..text.end)
+        {
+            return Err("inconsistent primary extent");
+        }
+        let base = vm
+            .allocate(self.end, self.alignment, 0)
+            .map_err(|_| "no primary address range")?;
+        let result = (|| {
+            let data = data.map(|r| r.start as u64..r.end as u64);
+            vm.reserve_primary(base, text.end as u64, data, main.file.clone())
+                .map_err(|_| "primary reservation")?;
+            let loaded = self.install_regions(&main.suffix, vm, base, origin, main.rx_tail.as_deref())?;
+            // The verified loader passes AT_PHDR to the interpreter. Resolve
+            // its complete table and initial PC before the first user entry.
+            for at in (0..text.start).step_by(super::PAGE as usize) {
+                vm.prepare_primary_pc(base + at as u64).map_err(|_| "primary headers")?;
+            }
+            vm.prepare_primary_pc(base + entry as u64).map_err(|_| "primary entry")?;
+            Ok(loaded)
+        })();
+        if result.is_err() {
+            vm.release(base, self.end).map_err(|_| "primary rollback")?;
         }
         result
     }
@@ -24,6 +88,8 @@ impl Image {
         file: &[u8],
         vm: &mut Memory,
         base: u64,
+        origin: usize,
+        rx_tail: Option<&[u8]>,
     ) -> Result<Loaded, &'static str> {
         let mut cursor = 0;
         for p in &self.segments {
@@ -41,11 +107,38 @@ impl Image {
             // segment. The partial last page and BSS must end in zeros.
             let prefix = (p.address - start) as usize;
             let source = p.offset.checked_sub(prefix).ok_or("region prefix")?;
-            let bytes = file
-                .get(source..p.offset + p.file)
-                .ok_or("segment changed")?;
-            vm.commit_image(base + start, end - start, p.protection(), bytes)
-                .map_err(|_| "image page initialization failed")?;
+            // When the following R segment is also deferred, its preceding
+            // RX tail was read independently. Install just those file bytes
+            // and let the kernel zero the remainder of the physical frame.
+            if start == 0 && let Some(tail) = rx_tail {
+                let at = p.immutable_len().ok_or("invalid primary text")?;
+                if p.protection() != 5 || tail.is_empty() || at + tail.len() as u64 != p.file as u64
+                    || end.checked_sub(at) != Some(super::PAGE)
+                {
+                    return Err("invalid primary tail");
+                }
+                vm.commit_image(base + at, super::PAGE, 5, tail)
+                    .map_err(|_| "primary tail initialization failed")?;
+                cursor = end;
+                continue;
+            }
+            // Only complete immutable pages already reserved above can be
+            // absent from this suffix. A writable segment may repeat bytes
+            // of the previous partial page through its own unaligned prefix.
+            let skip = origin.saturating_sub(source);
+            if skip != 0 && (source as u64 != start || skip as u64 != p.immutable_len().unwrap_or(0)) {
+                return Err("invalid primary skip");
+            }
+            let from = source.checked_add(skip).and_then(|at| at.checked_sub(origin))
+                .ok_or("missing segment start")?;
+            let to = (p.offset + p.file).checked_sub(origin).ok_or("missing segment end")?;
+            let bytes = file.get(from..to).ok_or("segment changed")?;
+            let start = start.checked_add(skip as u64).filter(|&at| at <= end)
+                .ok_or("invalid segment skip")?;
+            if start < end {
+                vm.commit_image(base + start, end - start, p.protection(), bytes)
+                    .map_err(|_| "image page initialization failed")?;
+            }
             cursor = end;
         }
         if cursor != self.end {

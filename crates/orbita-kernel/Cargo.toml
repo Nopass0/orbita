@@ -34,6 +34,14 @@ web-online-proxy = ["web-online-trace", "orbita-net/https-egress-probe"]
 gpu-reset-smoke = []
 # Direct test-disk sector reads on demand, in a stopped single-owner session.
 test-demand-libraries = ["test-kit", "orbita-linux-abi/demand-libraries"]
+# Same disk and owner constraints, plus authenticated, fault-driven primary RX.
+test-demand-primary = ["test-demand-libraries", "orbita-linux-abi/demand-primary", "orbita-arch-x86_64/primary-stop"]
+# Optionally defer complete non-executable pages of the second segment.
+test-demand-readonly = ["test-demand-primary", "orbita-linux-abi/demand-readonly"]
+# No additional sectors. Publish at most one verified 64 KiB group per fault.
+test-demand-cluster = ["test-demand-readonly", "orbita-linux-abi/demand-cluster"]
+# Share verified, unchanged leaves with a stopped relative on an actual miss.
+test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
 # Borrow verified desktop text only during a stopped BSP launch.
 test-pinned-rx = ["test-kit", "orbita-linux-abi/pinned-rx"]
 # Diagnostic firmware boot that requires the PCI entropy source.

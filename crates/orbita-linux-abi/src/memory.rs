@@ -27,6 +27,8 @@ const ENOMEM: i32 = 12;
 
 #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
 mod initialized;
+#[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+mod primary;
 mod program;
 #[cfg(not(feature = "tools"))]
 mod remap;
@@ -61,6 +63,16 @@ struct Area {
 }
 
 impl Area {
+    // Only reserve_primary can designate an unbacked immutable primary area.
+    // MAP_FIXED replacement, PROT_NONE and anonymous allocations cannot
+    // acquire this identity merely by reusing the same virtual address.
+    fn deferred_primary(&self) -> bool {
+        cfg!(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))
+            && !self.backed && self.immutable && !self.noexec
+            && (self.prot == 5 || (cfg!(feature = "demand-readonly") && self.prot == 1))
+            && !self.anonymous && self.shared.is_none() && self.file == FileSnapshot::None
+    }
+
     fn program_pages(&self) -> bool {
         self.backed
             && matches!(self.prot, 1 | 5)
@@ -116,6 +128,8 @@ pub struct Memory {
     // Zero denotes the active sparse window. Inactive spaces own a slot:
     // their drop path must never issue unmap against the current addresses.
     parked: u32,
+    #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+    primary: Option<primary::Mapping>,
     program: Option<program::Program>,
     #[cfg(not(feature = "tools"))]
     last_file: Option<remap::FilePages>,
@@ -187,6 +201,10 @@ impl Memory {
             .try_reserve_exact(self.areas.len())
             .map_err(|_| ENOMEM)?;
         child.program = self.program.clone();
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        {
+            child.primary = self.primary.clone();
+        }
         child.prefix_end = self.prefix_end;
         for area in &self.areas {
             // Omit reservations, private pages and aliases alike. The
@@ -648,6 +666,8 @@ impl Memory {
             }
         }
         self.areas.drain(first..last);
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        self.clear_released_primary(at, end);
         if at >= MAP_BASE {
             self.prefix_end = self.prefix_end.min(at);
         }
@@ -739,18 +759,18 @@ impl Memory {
                 self.merge(first, last);
             }
             22 | 23 => {
-                // Orbita installs all accessible PTEs eagerly and detaches
-                // private aliases before granting write access. Validate
-                // the existing pages. Never upgrade a reservation or copy
-                // application bytes to answer a population request.
+                // Validate every page before populating immutable code.
+                // Never upgrade an inaccessible reservation.
                 let needed = if advice == 22 { 1 } else { 2 };
                 if self.areas[self.first(at)..]
                     .iter()
                     .take_while(|a| a.lo < end)
-                    .any(|a| !a.backed || a.prot & needed == 0)
+                    .any(|a| (!a.backed && !a.deferred_primary()) || a.prot & needed == 0)
                 {
                     return Err(EINVAL);
                 }
+                #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+                self.populate_primary(at, end)?;
             }
             _ => {}
         }
@@ -835,6 +855,8 @@ impl Memory {
         {
             return Err(13);
         }
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        self.populate_primary(at, end)?;
         let (first, last) = self.split_range(at, end)?;
         // Detach the entire range before allowing a single write. Also
         // detach before PROT_NONE: the kernel only copies readable pages.
@@ -915,6 +937,14 @@ impl Memory {
             return Ok(());
         }
         self.checked(at, out.len() as u64, if writable { 3 } else { 1 })?;
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        if !writable && self.has_primary() && self.copy_primary(at, out)? {
+            return Ok(());
+        }
+        self.copy_backed(at, out)
+    }
+    // Only use this after checking permissions and excluding deferred pages.
+    fn copy_backed(&self, at: u64, out: &mut [u8]) -> Result<()> {
         #[cfg(target_os = "uefi")]
         if !context::read(at, out) { return Err(EFAULT); }
         #[cfg(target_os = "orbita")]

@@ -414,6 +414,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
@@ -429,6 +430,7 @@ jobs:
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
+          TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
           TELEGRAM_PRIVATE_FORK: ${{ contains(github.event.head_commit.message, '[telegram-private-fork]') }}
           TELEGRAM_PRIVATE_PAIRED: ${{ contains(github.event.head_commit.message, '[telegram-private-paired]') }}
           TELEGRAM_SHARED_READ: ${{ contains(github.event.head_commit.message, '[telegram-shared-read]') }}
@@ -489,6 +491,13 @@ jobs:
             fi
             TELEGRAM_BATCH=demand-libraries
           fi
+          if [[ "$TELEGRAM_DEMAND_REUSE" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=demand-reuse
+          fi
           case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
             false,false,false,false,false,false) ;;
             true,false,false,false,false,false)
@@ -513,6 +522,12 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-demand-libraries
+              ;;
+            false,demand-reuse,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=demand-reuse
+              accel=kvm
+              control="$features"
+              features+=,test-demand-reuse
               ;;
             false,private-paired,false,false,false,false)
               # Both CPUs participate in package verification. Only the BSP enters userspace.
@@ -605,6 +620,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
@@ -627,6 +643,20 @@ jobs:
             target/telegram-proof/cpu-*/*/telegram-desktop-*/serial.log
             target/telegram-proof/cpu-*/*/telegram-desktop-*/*.png
             target/telegram-proof/cpu-*/*/telegram-desktop-*/failure.ppm
+      - name: Keep cold-start counters and selected guest screens in a small separate archive
+        if: >-
+          always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          hashFiles('target/telegram-proof/cpu-*/pair.txt') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-cold-results
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/telegram-proof/cpu-*/pair.txt
+            target/telegram-proof/cpu-*/*/telegram-desktop-*/result.json
+            target/telegram-proof/cpu-*/measure/telegram-desktop-*/welcome.png
+            target/telegram-proof/cpu-*/measure/telegram-desktop-*/settings.png
       - name: Keep the four offline Telegram interactions available separately
         uses: actions/upload-artifact@v4
         if: >-

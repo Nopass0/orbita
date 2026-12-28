@@ -368,6 +368,10 @@ def cold_observations(timings, costs, medium):
     if demand:
         if early or not costs.get("library_reads") or costs["library_reads"] != medium.get("phases"):
             raise ValueError("library timings require matching guest and block measurements")
+        if (bool(medium.get("demand_primary")) != bool(costs.get("primary_pages"))
+                or costs.get("primary_pages") != medium.get("primary_pages")
+                or costs.get("primary_costs") != medium.get("primary_costs")):
+            raise ValueError("executable paging requires matching fault counters")
         opening = ("open", "first_read", "inventory")
         if timings.get("launch_to_open", 0) > timings.get("launch_to_first_read", 0):
             opening = ("first_read", "open", "inventory")
@@ -438,9 +442,13 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
-    demand = getattr(args, "telegram_demand_libraries", False)
+    reuse = getattr(args, "telegram_demand_reuse", False)
+    cluster = reuse or getattr(args, "telegram_demand_cluster", False)
+    readonly = cluster or getattr(args, "telegram_demand_readonly", False)
+    primary = readonly or getattr(args, "telegram_demand_primary", False)
+    demand = primary or getattr(args, "telegram_demand_libraries", False)
     if demand and (not cold or tcp):
-        raise ValueError("--telegram-demand-libraries requires --require-cold and offline networking")
+        raise ValueError("demand paging requires --require-cold and offline networking")
     quick = getattr(args, "telegram_quick_input", False)
     if quick and not cold:
         raise ValueError("--telegram-quick-input requires --require-cold")
@@ -505,6 +513,14 @@ def boot(args):
                     medium = {"device": "p"} if native and launcher else None
                     if demand:
                         medium["mode"] = "demand-libraries"
+                        if primary:
+                            medium["demand_primary"] = True
+                        if readonly:
+                            medium["demand_readonly"] = True
+                        if cluster:
+                            medium["demand_cluster"] = True
+                        if reuse:
+                            medium["demand_reuse"] = True
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
@@ -623,7 +639,16 @@ def main():
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
-    parser.add_argument("--telegram-demand-libraries", action="store_true",
+    lazy = parser.add_mutually_exclusive_group()
+    lazy.add_argument("--telegram-demand-reuse", action="store_true",
+                      help="also require the counts of shared, immutable executable or read-only leaves")
+    lazy.add_argument("--telegram-demand-cluster", action="store_true",
+                      help="require clustered page publication from a verified block")
+    lazy.add_argument("--telegram-demand-readonly", action="store_true",
+                      help="also require separate counters for read-only data pages")
+    lazy.add_argument("--telegram-demand-primary", action="store_true",
+                      help="verify offline faults and disk reads for the primary executable and libraries")
+    lazy.add_argument("--telegram-demand-libraries", action="store_true",
                         help="require verified library reads on demand on an offline AHCI cold boot")
     parser.add_argument("--require-cold", action="store_true",
                         help="require test-kit sector counts, admission, client, input and clean exit")

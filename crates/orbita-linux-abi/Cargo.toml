@@ -14,6 +14,11 @@ default = []
 desktop-profile = ["dep:sha2"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.
 demand-libraries = ["desktop-profile"]
+# Explicit direct desktop experiment. Defer complete ORBIMG3 RX pages only.
+demand-primary = ["demand-libraries"]
+demand-readonly = ["demand-primary"]
+demand-cluster = ["demand-readonly"]
+demand-reuse = ["demand-cluster"]
 desktop-network = ["dep:orbita-net"]
 # Opt-in aligned, verified program source for a stopped BSP launch.
 pinned-rx = ["desktop-profile"]

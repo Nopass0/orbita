@@ -9,6 +9,8 @@ authors.workspace = true
 # Optional paired boot variant. Normal boots use REP OUTSB with a proven FIFO.
 test-serial-out = []
 parallel-quantum = []
+# Capture recoverable 64-bit CPL3 non-present faults as stopped frames.
+primary-stop = []
 
 [dependencies]
 spin.workspace = true

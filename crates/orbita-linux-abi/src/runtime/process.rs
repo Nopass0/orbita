@@ -741,8 +741,14 @@ impl Machine<'_> {
         };
         // Reserve a separate slot so malformed interpreters or allocation
         // failures can restore the entire calling image, including TLS.
-        let image = self.fs.file(&path)?;
-        super::Image::parse(&image).map_err(|_| 8)?;
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        let verified = self.fs.primary_plan(&path)?.is_some();
+        #[cfg(not(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita")))))]
+        let verified = false;
+        if !verified {
+            let image = self.fs.file(&path)?;
+            super::Image::parse(&image).map_err(|_| 8)?;
+        }
         // A shared old image must survive success. Give it a durable slot
         // now, leaving EXEC_SLOT available for subsequent atomic loads.
         let peer = self.family.peer(&self.family.active.space);

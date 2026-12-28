@@ -315,7 +315,65 @@ def parallel_metrics(guest, enabled):
     return result
 
 
-def library_traffic(medium, guest):
+def primary_traffic(medium, guest, mode):
+    """Check page demand against the reviewed x86-64 v4 file and independent sector totals."""
+    data = mode in ("readonly", "cluster", "reuse")
+    clustered = mode in ("cluster", "reuse")
+    reused = mode == "reuse"
+    if (medium.get("demand_primary") is not True or medium.get("demand_readonly", False) is not data
+            or medium.get("demand_cluster", False) is not clustered
+            or medium.get("demand_reuse", False) is not reused
+            or medium.get("primary_pages") != guest.get("primary_pages")
+            or medium.get("primary_costs") != guest.get("primary_costs")):
+        raise ValueError("mismatched primary paging experiment")
+    snapshots = medium["primary_pages"]
+    costs = medium["primary_costs"]
+    phases = ("loading", "mapped", "first", "stop")
+    if any(not isinstance(block, dict) or set(block) != set(phases) for block in (snapshots, costs)):
+        raise ValueError("missing primary paging snapshot")
+    fields = ("pages", "read_faults", "fetch_faults", "requested_bytes")
+    if data:
+        fields += ("readonly_pages", "readonly_faults")
+    traffic = medium["phases"]
+    base = 52_965_888 if data else 148_123_136
+    if (traffic["loading"]["requested_bytes"] != base
+            or traffic["mapped"]["requested_bytes"] != base + 262_656):
+        raise ValueError("unexpected initial primary transfer")
+    prior = (0,) * len(fields)
+    previous_cost = None
+    for phase in phases:
+        row = snapshots[phase]
+        peer = guest["primary_pages"][phase]
+        if (not isinstance(row, dict) or set(row) != set(fields)
+                or any(type(peer[k]) is not int for k in fields)):
+            raise ValueError("invalid primary paging counters")
+        values = tuple(counter(row, key, 0) for key in fields)
+        pages, reads, fetches, issued = values[:4]
+        if (any(n < before for n, before in zip(values, prior)) or issued % 512
+                or issued > traffic[phase]["requested_bytes"] - base
+                or (phase == "loading" and any(values))
+                or (phase == "mapped" and values[:4] != (2, 0, 0, 262_656))
+                or (phase in ("first", "stop") and (not fetches or pages < 2 + reads + fetches))):
+            raise ValueError("inconsistent primary faults or transfers")
+        if data:
+            ro_pages, ro_faults = values[4:]
+            if (ro_faults > min(ro_pages, reads) or ro_pages > 23_427
+                    or (phase == "mapped" and ro_pages)
+                    or (phase in ("first", "stop") and (not ro_faults or pages < ro_pages + 2 + fetches))):
+                raise ValueError("inconsistent read-only faults")
+        for stage in (costs[phase], guest["primary_costs"][phase]):
+            elf_telegram.verify_costs(stage, previous_cost, row, traffic[phase]["requests"],
+                                      traffic[phase]["requested_bytes"], clustered, reused)
+        previous_cost = costs[phase]
+        prior = values
+    if clustered and not costs["first"]["cluster"]["batches"]:
+        raise ValueError("the first frame did not exercise page clustering")
+    if reused and not costs["first"]["reuse"]["pages"]:
+        raise ValueError("the first frame did not exercise reuse")
+    return snapshots
+
+
+def library_traffic(medium, guest, *, primary=None):
     """Check cumulative package reads independently of the QMP snapshots."""
     _, length, full = elf_telegram.profile_geometry()
     ordinary = ("usb", "ahci", "body_us", "first_bytes", "header_before_open",
@@ -359,8 +417,13 @@ def library_traffic(medium, guest):
     metadata = counter(medium, "metadata_bytes", 0)
     after_inventory = counter(medium, "after_inventory")
     after_loading = counter(medium, "after_loading")
-    # v4 requires the entire 279,234,536-byte primary before mapping.
-    if (not 0 < inventory < base <= mapped < full or base < 279_234_536 or not mapped < first <= stop
+    if primary:
+        primary_traffic(medium, guest, primary)
+    elif (base < 279_234_536 or any(key in row for row in (medium, guest)
+                                  for key in ("demand_primary", "demand_readonly", "primary_pages",
+                                              "demand_cluster", "demand_reuse", "primary_costs"))):
+        raise ValueError("expected a fully loaded primary program")
+    if (not 0 < inventory < base <= mapped < full or not mapped < first <= stop
             or before != counter(medium, "before_menu", 0) or before >= full
             or not before + inventory <= after_inventory <= after_loading <= after
             or after_loading < before + base
@@ -370,11 +433,14 @@ def library_traffic(medium, guest):
     return mapped, first, stop
 
 
-def library_metrics(report, enabled, cpus):
+def library_metrics(report, enabled, cpus, *, primary=None):
     """Compare the same launch milestones while allowing the read policy to change."""
     guest, medium = report["guest_timings"], report["launch_medium"]
     host = report["host_timings_ms"]
     stop = guest["stop"]
+    if not primary and any(key in section for section in (medium, guest) for key in (
+            "demand_primary", "demand_readonly", "demand_cluster", "demand_reuse", "primary_pages", "primary_costs")):
+        raise ValueError("unexpected primary paging counters")
     if (counter(guest, "online_cpus") != cpus or report.get("first_click", {}).get("mode") != "standard"
             or any(counter(row, "batch_limit") != 128 for row in (guest, stop))
             or any(key in row for row in (guest, stop)
@@ -388,7 +454,7 @@ def library_metrics(report, enabled, cpus):
     if enabled:
         if "launch_to_volume" in host or "launch_to_first_transfer" in host:
             raise ValueError("full-volume markers in the library reader")
-        mapped, first, final = library_traffic(medium, guest)
+        mapped, first, final = library_traffic(medium, guest, primary=primary)
         mapped_ms = counter(guest, "library_mapped_ms")
         if mapped_ms >= frame_ms:
             raise ValueError("library mapping must precede the first client frame")
@@ -421,7 +487,11 @@ def library_metrics(report, enabled, cpus):
 
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-           private_paired=False, demand_libraries=False, cpus=None):
+           private_paired=False, demand_libraries=False, cpus=None, paging=None):
+    if paging is not None:
+        if paging not in ("primary", "readonly", "cluster", "reuse") or demand_libraries:
+            raise ValueError("select one primary paging experiment")
+        demand_libraries = True
     if sum((batch, serial, vectors, budget, quad, parallel, shared_read,
             private_fork, pinned_rx, batch_turn, private_paired, demand_libraries)) > 1:
         raise ValueError("select one comparison")
@@ -429,7 +499,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         if type(cpus) is not int or cpus not in (1, 2):
             raise ValueError("the library comparison requires --cpus 1 or 2")
     elif cpus is not None:
-        raise ValueError("--cpus only applies to --demand-libraries")
+        raise ValueError("--cpus only applies to demand comparisons")
     single = private_fork or pinned_rx or batch_turn
     two_cpus = parallel or shared_read or private_paired or cpus == 2
     cold = cold_launch(report, parallel=two_cpus, demand=demand_libraries and enabled)
@@ -476,7 +546,8 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
     if demand_libraries:
-        geometry, library = library_metrics(report, enabled, cpus)
+        geometry, library = library_metrics(report, enabled, cpus,
+                                            primary=paging if enabled else None)
         metrics.update(library)
     else:
         metrics["guest_run_until_frame_ms"] = counter(guest["phases_ms"], "run_until_frame")
@@ -531,10 +602,11 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-            private_paired=False, demand_libraries=False, cpus=None):
+            private_paired=False, demand_libraries=False, cpus=None, paging=None):
     two_cpus = parallel or shared_read or private_paired or cpus == 2
+    library_series = demand_libraries or paging is not None
     same_serial = (vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
-                   or demand_libraries)
+                   or library_series)
     initial = {}
     runs, reports = {}, []
     geometry = None
@@ -551,8 +623,8 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                                          parallel=parallel, shared_read=shared_read,
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
                                          private_paired=private_paired, demand_libraries=demand_libraries,
-                                         cpus=cpus)
-            if demand_libraries:
+                                         cpus=cpus, paging=paging)
+            if library_series:
                 arm = "enabled" if name in ENABLED else "baseline"
                 transfer_start = current.pop("initial")
                 if initial.setdefault(arm, transfer_start) != transfer_start:
@@ -566,7 +638,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
                 # The two library policies have different, independently
                 # checked marker sets but must use the same admission format.
-                if ((not demand_libraries and reports[0]["checks"] != report["checks"])
+                if ((not library_series and reports[0]["checks"] != report["checks"])
                         or first.get("admission_format") != guest.get("admission_format")):
                     raise ValueError("different launcher record formats")
                 if same_serial and first["serial_mode"] != guest["serial_mode"]:
@@ -604,15 +676,20 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "pinned_rx"
     if private_paired:
         comparison = "private_paired"
-    if demand_libraries:
-        comparison = "demand_libraries"
+    if library_series:
+        comparison = "demand_" + (paging or "libraries")
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if two_cpus else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
     if serial or same_serial:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
-    if demand_libraries:
+    if library_series:
         result["initial_transfers"] = initial
+        if paging:
+            result["primary_costs"] = {name: r["guest_timings"]["primary_costs"]
+                                       for name, r in zip(BOOTS, reports) if name in ENABLED}
+            result["primary_snapshots"] = {name: r["guest_timings"]["primary_pages"]
+                                           for name, r in zip(BOOTS, reports) if name in ENABLED}
         # QMP is sampled at different endpoints for these two readers.
         # Retain the raw observations per boot, never subtract unlike windows.
         result["device_reads"] = {
@@ -620,7 +697,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                        read_bytes=r["launch_medium"]["read_bytes"],
                        metadata_bytes=r["launch_medium"]["metadata_bytes"])
             for name, r in zip(BOOTS, reports)}
-    if vectors or private_paired or demand_libraries:
+    if vectors or private_paired or library_series:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
     return result
 
@@ -643,10 +720,18 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--demand-reuse", dest="paging", action="store_const", const="reuse",
+                      help="compare shared immutable leaves to full verification")
+    mode.add_argument("--demand-cluster", dest="paging", action="store_const", const="cluster",
+                      help="compare page clustering to full verification")
+    mode.add_argument("--demand-primary", dest="paging", action="store_const", const="primary",
+                      help="compare executable demand to full verification")
+    mode.add_argument("--demand-readonly", dest="paging", action="store_const", const="readonly",
+                      help="compare executable and immutable data demand to full verification")
     mode.add_argument("--demand-libraries", action="store_true",
                       help="compare the checked library reader with full-volume AHCI reads")
     parser.add_argument("--cpus", type=int, choices=(1, 2),
-                        help="expected CPU count for all four --demand-libraries boots")
+                        help="expected CPU count for all four demand boots")
     mode.add_argument("--pinned-rx", action="store_true",
                       help="compare verified executable mappings with copying on one CPU")
     mode.add_argument("--quad", action="store_true",
@@ -661,7 +746,7 @@ if __name__ == "__main__":
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
                          private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn,
                          private_paired=args.private_paired, demand_libraries=args.demand_libraries,
-                         cpus=args.cpus)
+                         cpus=args.cpus, paging=args.paging)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

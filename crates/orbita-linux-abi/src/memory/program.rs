@@ -145,6 +145,31 @@ impl Memory {
         Ok(())
     }
 
+    // The source must consist of unchanged program leaves, and the target
+    // must be the exact deferred area whose identity the caller checked.
+    #[cfg(all(feature = "demand-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(super) fn import_primary_chunk(
+        &mut self,
+        peer: &Self,
+        source: u64,
+        target: u64,
+        len: u64,
+        prot: u32,
+    ) -> Result<()> {
+        let end = extent(target, len)?;
+        let dest = self.areas.get(self.first(target)).ok_or(EINVAL)?;
+        if self.parked != 0 || peer.parked == 0 || target < MAP_BASE
+            || len > MAP_CHUNK - target % MAP_CHUNK
+            || len > MAP_CHUNK - source % MAP_CHUNK
+            || peer.eligible(source, len, prot, true).is_none()
+            || dest.lo > target || dest.hi < end || dest.prot != prot
+            || !dest.deferred_primary()
+        {
+            return Err(EINVAL);
+        }
+        self.import_program_chunk(peer, source, target, len, prot)
+    }
+
     #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
     fn import_program_chunk(
         &mut self,

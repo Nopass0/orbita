@@ -255,8 +255,7 @@ orbita_x86_64_ring3_kill_restore:
     cld  # The user context may use backward string operations.
     .endm
 
-    .global orbita_timer_preempt
-orbita_timer_preempt:
+    .macro capture_interrupted_frame
     # Only CPL3 reaches here. Hardware pushed RIP, CS, flags, RSP, SS
     # on the aligned TSS stack. RCX and R11 are ordinary user registers.
     capture_user_registers
@@ -270,6 +269,21 @@ orbita_timer_preempt:
     mov [r10 + 136], rax
     mov rax, [rsp + 24]
     mov [r10 + 144], rax
+    .endm
+
+    .if {primary_stop}
+    .global orbita_page_stop
+orbita_page_stop:
+    # The interrupted instruction must retry, with all GPRs and vectors.
+    # No timer callback, timer acknowledgement, or syscall dispatch here.
+    capture_interrupted_frame
+    xor eax, eax
+    jmp orbita_syscall_done_path
+    .endif
+
+    .global orbita_timer_preempt
+orbita_timer_preempt:
+    capture_interrupted_frame
     sub rsp, 40         # Win64 shadow space + alignment
     mov [rsp + 32], r10
     call qword ptr [rip + {tick}]
@@ -441,6 +455,7 @@ orbita_ring3_context_halt:
     slot_bytes = const size_of::<Ring3Context>(),
     user_fx = const RESUME_FRAME_FPU_OFFSET,
     kernel_fx = const offset_of!(Ring3Context, kernel_vectors),
+    primary_stop = const cfg!(feature = "primary-stop") as usize,
     fault_kill = const FAULT_KILL_SENTINEL,
     tick = sym crate::user_timer::TICK,
 );

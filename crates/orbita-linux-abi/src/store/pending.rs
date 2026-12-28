@@ -4,8 +4,27 @@ use super::{Bytes, Result, Store};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::{cell::OnceCell, ops::Range};
 
+#[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+#[derive(Clone, Copy)]
+pub(crate) struct Installed {
+    pub(crate) hardware: Option<u64>,
+    pub(crate) rights: u32,
+    pub(crate) pages: u64,
+    pub(crate) publish_ns: u64,
+    pub(crate) fault_ns: u64,
+    #[cfg(all(feature = "demand-reuse", not(target_os = "orbita")))]
+    pub(crate) reused: bool,
+}
+
 pub(crate) trait Reader {
     fn failed(&self) -> bool;
+    // A single digest block containing this complete page. No sector access.
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    fn primary_block(&self, _name: &str, _offset: usize) -> Option<Range<usize>> {
+        None
+    }
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    fn installed_primary(&self, _completed: Installed) {}
     // Cached content must belong to the same stopped owner as fresh reads.
     fn authorized(&self) -> bool {
         !self.failed()
@@ -32,6 +51,21 @@ impl Member {
             reader,
             ready: OnceCell::new(),
         }
+    }
+
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub(crate) fn installed_primary(&self, completed: Installed) {
+        self.reader.installed_primary(completed);
+    }
+
+    #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+    pub(crate) fn primary_block(&self, offset: usize) -> Option<Range<usize>> {
+        self.reader.primary_block(&self.name, offset)
+    }
+
+    #[cfg(all(feature = "demand-reuse", not(target_os = "orbita")))]
+    pub(crate) fn primary_authorized(&self) -> bool {
+        self.reader.authorized()
     }
 
     pub(crate) fn full(&self) -> Result<Bytes> {
@@ -81,8 +115,18 @@ impl Member {
     }
 }
 
+#[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+pub(crate) struct Primary {
+    pub(crate) image: crate::image::Image,
+    pub(crate) file: Rc<Member>,
+    pub(crate) suffix: Vec<u8>,
+    pub(crate) rx_tail: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Pending {
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub(crate) primary: Option<Rc<Primary>>,
     pub(crate) files: BTreeMap<String, Rc<Member>>,
     // Keep the health check independent of namespace operations and of
     // the lifetime of any one file descriptor in a forked process.
@@ -96,6 +140,31 @@ impl Pending {
 }
 
 impl Store {
+    // The verified plan belongs to its immutable archive member. A new
+    // exec, including /proc/self/exe in a child, can use the same plan only
+    // after resolving the name and rechecking object identity and ownership.
+    // Never reuse a writable, removed or substituted member by pathname.
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub(crate) fn primary_plan(&self, key: &str) -> Result<Option<Rc<Primary>>> {
+        let Some(main) = &self.pending.primary else {
+            return Ok(None);
+        };
+        if key != main.file.name
+            || !self.pending.files.get(key).is_some_and(|f| Rc::ptr_eq(f, &main.file))
+        {
+            return Ok(None);
+        }
+        if !self.command_images.is_empty()
+            || super::is_kernel_tree(key)
+            || self.resolve(key)? != key
+            || self.files.contains_key(key)
+            || !main.file.reader.authorized()
+        {
+            return Err(13);
+        }
+        Ok(Some(main.clone()))
+    }
+
     // Writers, shared mappings and hard links must use the regular COW
     // object. Only replace a handle after its entire member has verified.
     pub(crate) fn promote(&mut self, key: &str) -> Result<()> {

@@ -21,9 +21,9 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     private-fork,0,0) pair_args=(--private-fork) ;;
     private-paired,0,0) pair_args=(--private-paired); cpus=2 ;;
     pinned-rx,0,0) pair_args=(--pinned-rx) ;;
-    demand-libraries,0,0)
-        pair_args=(--demand-libraries)
-        candidate_args=(--telegram-demand-libraries)
+    demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0)
+        pair_args=("--$ORBITA_TELEGRAM_BATCH")
+        candidate_args=("--telegram-$ORBITA_TELEGRAM_BATCH")
         case "$accel" in
             auto|kvm) accel=kvm ;;
             *) echo "The library comparison requires KVM" >&2; exit 2 ;;
@@ -34,7 +34,7 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     shared-read,0,0) pair_args=(--shared-read); cpus=2 ;;
     0,1,0) pair_args=(--serial) ;;
     0,0,1) pair_args=(--vectors) ;;
-    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-libraries, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
+    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2
@@ -82,7 +82,7 @@ if (( ${#candidate_args[@]} )); then cpu_counts=(1 2); fi
 for cpus in "${cpu_counts[@]}"; do
     if (( ${#candidate_args[@]} )); then
         proof="$root/cpu-$cpus"
-        pair_args=(--demand-libraries --cpus "$cpus")
+        pair_args=("--$ORBITA_TELEGRAM_BATCH" --cpus "$cpus")
     fi
     common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus "$cpus" --memory 3072
             --timeout 900 --telegram-native --telegram-launcher --telegram-settings)

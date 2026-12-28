@@ -19,6 +19,9 @@ use spin::Once;
 #[cfg(feature = "parallel-quantum")]
 pub(in crate::abi) mod pair;
 
+#[cfg(feature = "test-demand-primary")]
+mod primary;
+
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static BSP: AtomicU32 = AtomicU32::new(u32::MAX);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -69,8 +72,14 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     if let Some(seconds) = crate::gui::unix_time() {
         EPOCH.call_once(|| (seconds.saturating_mul(1_000_000_000), monotonic_ns()));
     }
+    // SAFETY: installed on the BSP before desktop entry. The handler
+    // accepts only this gate's direct stopped-frame protocol.
+    #[cfg(feature = "test-demand-primary")]
+    unsafe { cpu::install_page_stop(primary::capture) };
     kernel::install(Services {
         enter,
+        #[cfg(feature = "test-demand-primary")]
+        enter_primary: primary::enter,
         #[cfg(feature = "parallel-quantum")]
         pair_available: pair::available,
         #[cfg(feature = "parallel-quantum")]
@@ -433,6 +442,24 @@ fn run_validated(
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
 ) -> Option<(Stop, u16)> {
+    let (reason, completed) = run_frame(root, regs, labels)?;
+    stopped_reason(reason).map(|stop| (stop, completed))
+}
+
+fn stopped_reason(reason: u64) -> Option<Stop> {
+    match reason {
+        abi::SYSCALL => Some(Stop::Syscall),
+        abi::TIMER => Some(Stop::Timer),
+        syscall::FAULT_KILL_SENTINEL => Some(Stop::UserFault),
+        _ => None,
+    }
+}
+
+fn run_frame(
+    root: u64,
+    regs: &mut abi::Registers,
+    labels: Option<abi::linux::Linux>,
+) -> Option<(u64, u16)> {
     let frame = context::frame_for(root, regs);
     *LOCAL.lock() = labels.map(LocalCalls::new);
     REASON.store(0, Ordering::Relaxed);
@@ -464,16 +491,12 @@ fn run_validated(
         return (stopped() == Some(root)
             && !syscall::switch_pending()
             && REASON.load(Ordering::Relaxed) == 0)
-            .then_some((Stop::UserFault, completed));
+            .then_some((syscall::FAULT_KILL_SENTINEL, completed));
     }
     let captured = syscall::captured_frame();
     if captured.cr3 != root || captured.rip >= 1 << 47 || captured.rsp >= 1 << 47 {
         return None;
     }
     *regs = context::registers(captured, fs);
-    match REASON.load(Ordering::Relaxed) {
-        abi::SYSCALL => Some((Stop::Syscall, completed)),
-        abi::TIMER => Some((Stop::Timer, completed)),
-        _ => None,
-    }
+    Some((REASON.load(Ordering::Relaxed), completed))
 }

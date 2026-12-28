@@ -115,6 +115,15 @@ pub struct Services {
     /// invalidates the whole invocation.
     /// The count includes only completed same-root calls before this stop.
     pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
+    /// The checked direct owner may resolve an RX miss only after a complete
+    /// return to kernel context, without changing root or retaining buffers.
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    pub enter_primary: fn(
+        &mut Registers,
+        Option<Linux>,
+        core::ops::Range<u64>,
+        &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Option<(Stop, u16)>,
     /// Can the stopped process be scheduled on two logical CPUs?
     #[cfg(feature = "parallel-quantum")]
     pub pair_available: fn() -> bool,

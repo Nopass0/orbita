@@ -469,9 +469,140 @@ NATIVE_CHECKS = [
 ]
 
 
+PAGING_TAG = "linux: Telegram paging "
+CLUSTER_TAG = "linux: Telegram cluster "
+REUSE_TAG = "linux: Telegram reuse "
+READONLY_TAG = "linux: Telegram readonly "
+PRIMARY_TAG = "linux: Telegram primary "
 DEMAND_TAG = "linux: Telegram demand "
 DEMAND_CHECKS = [LOAD, *(DEMAND_TAG + phase + " " for phase in
                         ("inventory", "loading", "mapped", "first", "stop")), *NATIVE_CHECKS[4:]]
+
+
+PAGING_FIELDS = ("blocks", "repeated", "reread_bytes", "read_us", "verify_us",
+                 "publish_us", "fault_us", "peak_fault_us")
+CLUSTER_FIELDS = ("batches", "pages", "max_pages")
+REUSE_FIELDS = ("faults", "pages")
+
+
+def cost_row(lines, at, tag, phase, keys):
+    line = lines[at] if at < len(lines) else ""
+    pattern = re.escape(tag + phase) + "".join(" " + key + r"=([0-9]{1,18})" for key in keys)
+    match = re.fullmatch(pattern, line)
+    if not match:
+        raise ValueError("expected paging totals at the matching launch phase")
+    return dict(zip(keys, map(int, match.groups())))
+
+
+def verify_costs(cost, previous, observed, requests, total, clustered, reused=False):
+    """Times are nested, never sum page publication and its containing device wait."""
+    prior = previous or {}
+    def checked(row, fields, last):
+        if (not isinstance(row, dict) or set(row) != set(fields)
+                or any(type(row[k]) is not int or row[k] < last.get(k, 0) for k in fields)):
+            raise ValueError("invalid cumulative paging counter")
+    expected = {"paging", "cluster"} if clustered else {"paging"}
+    if reused:
+        expected.add("reuse")
+    if not isinstance(cost, dict) or set(cost) != expected:
+        raise ValueError("unexpected paging profile")
+    row = cost["paging"]
+    checked(row, PAGING_FIELDS, prior.get("paging", {}))
+    repeated, reread = row["repeated"], row["reread_bytes"]
+    faults = observed["read_faults"] + observed["fetch_faults"]
+    if (row["blocks"] + 1 != requests or repeated > row["blocks"]
+            or not repeated * 512 <= reread <= min(total, repeated * ((256 << 10) + 512))
+            or reread % 512 or row["peak_fault_us"] > row["fault_us"]
+            or (not faults and row["fault_us"])):
+        raise ValueError("paging samples disagree with the disk or fault count")
+    if not clustered:
+        return
+    cluster = cost["cluster"]
+    checked(cluster, CLUSTER_FIELDS, prior.get("cluster", {}))
+    batches, pages, peak = (cluster[key] for key in CLUSTER_FIELDS)
+    if (batches > faults or (not batches and (pages or peak))
+            or (batches and not 2 <= peak <= min(16, pages))
+            or not 2 * batches <= pages <= peak * batches
+            or pages + faults - batches > observed["pages"]):
+        raise ValueError("impossible cluster size or number of installed pages")
+    if reused:
+        copy = cost["reuse"]
+        checked(copy, REUSE_FIELDS, prior.get("reuse", {}))
+        if (copy["faults"] > faults or not copy["faults"] <= copy["pages"] <= 16 * copy["faults"]
+                or copy["pages"] > observed["pages"]):
+            raise ValueError("impossible number of reused pages or faults")
+
+
+def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False, costs=None):
+    """Pair each primary snapshot with the sector record from the same guest milestone."""
+    lines = log.splitlines()
+    history = (0, 0, 0, 0)
+    data_history = (0, 0)
+    previous_cost = None
+    measured = PAGING_TAG in log or clustered
+    base = rows["loading"]["requested_bytes"]
+    result = {}
+    seen = 0
+    for i, line in enumerate(lines):
+        if not line.startswith(PRIMARY_TAG):
+            continue
+        match = re.fullmatch(
+            r"(loading|mapped|running|first|stop) pages=([0-9]{1,18}) "
+            r"read_faults=([0-9]{1,18}) fetch_faults=([0-9]{1,18}) requested_bytes=([0-9]{1,18})",
+            line.removeprefix(PRIMARY_TAG))
+        if not match or not i or not lines[i - 1].startswith(DEMAND_TAG + match[1] + " "):
+            raise ValueError("primary counters require the matching disk record")
+        phase = match[1]
+        # library_reads has already checked the preceding record and reconciled it with QMP.
+        total = int(re.search(r" requested_bytes=(\d+) ", lines[i - 1])[1])
+        now = tuple(map(int, match.groups()[1:]))
+        pages, reads, fetches, issued = now
+        if (any(n < last for n, last in zip(now, history)) or issued % 512 or issued > total - base
+                or (phase == "loading" and any(now))
+                or (phase != "loading" and (not issued or pages < 2 + reads + fetches))
+                or (phase == "mapped" and (reads or fetches))
+                or (phase in ("first", "stop") and not fetches)):
+            raise ValueError("inconsistent primary fault or sector counters")
+        item = dict(pages=pages, read_faults=reads, fetch_faults=fetches, requested_bytes=issued)
+        if readonly:
+            extra = lines[i + 1] if i + 1 < len(lines) else ""
+            data = re.fullmatch(re.escape(READONLY_TAG + phase) +
+                                r" pages=([0-9]{1,18}) read_faults=([0-9]{1,18})", extra)
+            if not data:
+                raise ValueError("expected read-only counters after each primary snapshot")
+            ro_pages, ro_reads = map(int, data.groups())
+            if (ro_pages < data_history[0] or ro_reads < data_history[1]
+                    or ro_reads > min(ro_pages, reads) or ro_pages > 23_427
+                    or (phase in ("loading", "mapped") and ro_pages)
+                    or (phase in ("first", "stop") and not ro_reads)
+                    or (phase != "loading" and pages < ro_pages + 2 + fetches)):
+                raise ValueError("inconsistent read-only data fault counters")
+            data_history = (ro_pages, ro_reads)
+            item.update(readonly_pages=ro_pages, readonly_faults=ro_reads)
+        if measured:
+            at = i + 1 + int(readonly)
+            cost = dict(paging=cost_row(lines, at, PAGING_TAG, phase, PAGING_FIELDS))
+            if clustered:
+                cost["cluster"] = cost_row(lines, at + 1, CLUSTER_TAG, phase, CLUSTER_FIELDS)
+            if reused:
+                cost["reuse"] = cost_row(lines, at + 2, REUSE_TAG, phase, REUSE_FIELDS)
+            requests = int(re.search(r" requests=(\d+) ", lines[i - 1])[1])
+            verify_costs(cost, previous_cost, item, requests, total, clustered, reused)
+            if costs is not None and phase != "running":
+                costs[phase] = cost
+            previous_cost = cost
+        history = now
+        seen += 1
+        if phase != "running":
+            result[phase] = item
+    if (seen != log.count(PRIMARY_TAG) or seen + 1 != log.count(DEMAND_TAG)
+            or log.count(READONLY_TAG) != (seen if readonly else 0)
+            or log.count(PAGING_TAG) != (seen if measured else 0)
+            or log.count(CLUSTER_TAG) != (seen if clustered else 0)
+            or log.count(REUSE_TAG) != (seen if reused else 0)
+            or list(result) != ["loading", "mapped", "first", "stop"]):
+        raise ValueError("incomplete primary fault milestones")
+    return result
 
 
 def library_reads(log, medium):
@@ -541,6 +672,17 @@ def library_reads(log, medium):
             or medium["after_loading"] < before + base
             or not 0 <= after - before - total < (8 << 20)):
         raise ValueError("library totals disagree with independent block counters")
+    if medium.get("demand_primary"):
+        costs = {}
+        medium["primary_pages"] = primary_pages(
+            log, rows, readonly=bool(medium.get("demand_readonly")),
+            clustered=bool(medium.get("demand_cluster")), reused=bool(medium.get("demand_reuse")),
+            costs=costs)
+        if costs:
+            medium["primary_costs"] = costs
+    elif (any(tag in log for tag in (PRIMARY_TAG, READONLY_TAG, PAGING_TAG, CLUSTER_TAG, REUSE_TAG))
+          or medium.get("demand_readonly") or medium.get("demand_cluster") or medium.get("demand_reuse")):
+        raise ValueError("primary executable demand was not selected")
     medium.update(file_bytes=length, full_transfer_bytes=full, read_bytes=after - before,
                   metadata_bytes=after - before - total, phases=rows)
     return rows
@@ -1262,7 +1404,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not (closed and launcher and not tcp and not repeat):
             raise ValueError("library demand requires one cold offline session")
         library_reads(log, demand_medium)
-    elif DEMAND_TAG in log:
+    elif any(tag in log for tag in (DEMAND_TAG, PRIMARY_TAG, READONLY_TAG, PAGING_TAG, CLUSTER_TAG, REUSE_TAG)):
         raise ValueError("unexpected library demand firmware")
     checks = native_checks(tcp, compact=load == TG_LOAD, demand=demand)
     if repeat:
@@ -1332,6 +1474,10 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     result = dict(first)
     if demand:
         result["library_reads"] = demand_medium["phases"]
+        if demand_medium.get("demand_primary"):
+            result["primary_pages"] = demand_medium["primary_pages"]
+            if "primary_costs" in demand_medium:
+                result["primary_costs"] = demand_medium["primary_costs"]
         result["library_mapped_ms"] = loaded_ms
     else:
         result.update(files=int(loaded[1]), mount_ms=int(loaded[2]))

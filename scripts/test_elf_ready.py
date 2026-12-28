@@ -931,6 +931,104 @@ linux: Telegram stop elapsed_ms=1800 calls=990 timers=100 enosys=0 clients=2 pro
 desktop job telegram exit=0 slices=310 pid=1
 """
 
+    def test_cluster_and_reuse_counters_follow_each_sector_milestone(self):
+        history = {"loading": (0, 0, 0, 0, 0), "mapped": (2, 0, 0, 262656, 0),
+                   "running": (20, 3, 2, 787968, 12), "first": (30, 4, 5, 1050624, 14),
+                   "stop": (30, 4, 5, 1050624, 14)}
+        lines = []
+        for line in self.log.splitlines():
+            if "demand mapped" in line:
+                line = line.replace("1206", "1207").replace("1239", "1241").replace("315895296", "316157952")
+            lines.append(line)
+            if not line.startswith("linux: Telegram demand ") or (phase := line.split()[3]) not in history:
+                continue
+            pages, reads, fetches, issued, data = history[phase]
+            blocks = int(line.split()[4].split("=")[1]) - 1
+            live = int(bool(reads))
+            lines.extend((
+                f"linux: Telegram primary {phase} pages={pages} read_faults={reads} "
+                f"fetch_faults={fetches} requested_bytes={issued}",
+                f"linux: Telegram readonly {phase} pages={data} read_faults={reads}",
+                f"linux: Telegram paging {phase} blocks={blocks} repeated=2 reread_bytes=525312 "
+                f"read_us=41 verify_us=71 publish_us=13 fault_us={live * 25} peak_fault_us={live * 9}",
+                f"linux: Telegram cluster {phase} batches={live * 2} pages={live * 14} max_pages={live * 9}",
+                f"linux: Telegram reuse {phase} faults={live} pages={live * 5}"))
+        log = "\r\n".join(lines) + "\r\n"
+        medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True, demand_reuse=True)
+        check = self.guest["native_measurements"]
+        result = check(log, True, True, demand_medium=medium.copy())
+        self.assertEqual(result["primary_costs"]["first"]["reuse"]["pages"], 5)
+        self.assertNotIn("running", result["primary_costs"])
+        for before, after in (("paging loading blocks=1205", "paging loading blocks=1206"),
+                              ("reread_bytes=525312", "reread_bytes=525313"),
+                              ("peak_fault_us=9", "peak_fault_us=26"),
+                              ("cluster mapped batches=0", "cluster mapped batches=1"),
+                              ("cluster first", "cluster running"),
+                              ("reuse first", "reuse absent"),
+                              ("reuse first faults=1", "reuse first faults=0"),
+                              ("reuse stop faults=1 pages=5", "reuse stop faults=1 pages=4"),
+                              ("pages=14 max_pages=9", "pages=14 max_pages=17")):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                check(log.replace(before, after), True, True, demand_medium=medium.copy())
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=dict(medium, demand_reuse=False))
+
+    def test_primary_counts_match_verified_bytes_and_successful_user_faults(self):
+        log = []
+        phases = {"loading": (0, 0, 0, 0), "mapped": (2, 0, 0, 262656),
+                  "running": (7, 3, 2, 787968), "first": (12, 4, 5, 1050624),
+                  "stop": (12, 4, 5, 1050624)}
+        for line in self.log.splitlines():
+            if "demand mapped" in line:
+                line = line.replace("1206", "1207").replace("1239", "1241").replace("315895296", "316157952")
+            log.append(line)
+            if line.startswith("linux: Telegram demand ") and (phase := line.split()[3]) in phases:
+                pages, reads, fetches, issued = phases[phase]
+                log.append(f"linux: Telegram primary {phase} pages={pages} read_faults={reads} "
+                           f"fetch_faults={fetches} requested_bytes={issued}")
+        log = "\r\n".join(log) + "\r\n"
+        check = self.guest["native_measurements"]
+        medium = dict(self.medium, demand_primary=True)
+        report = check(log, True, True, demand_medium=medium)
+        self.assertEqual(report["primary_pages"], medium["primary_pages"])
+        self.assertEqual(report["primary_pages"]["first"]["fetch_faults"], 5)
+        self.assertNotIn("running", report["primary_pages"])
+        full = []
+        for line in log.splitlines():
+            full.append(line)
+            if line.startswith("linux: Telegram primary "):
+                phase = line.split()[3]
+                reads = phases[phase][1]
+                full.append(f"linux: Telegram readonly {phase} pages={reads} read_faults={reads}")
+        full = "\n".join(full)
+        data = dict(self.medium, demand_primary=True, demand_readonly=True)
+        self.assertEqual(check(full, True, True, demand_medium=data)
+                         ["primary_pages"]["first"]["readonly_faults"], 4)
+        with self.assertRaises(ValueError):
+            check(full, True, True, demand_medium=medium)
+        for value in (log, full.replace("readonly first", "readonly stop"),
+                      full.replace("readonly mapped pages=0", "readonly mapped pages=1"),
+                      full.replace("readonly stop pages=4", "readonly stop pages=3"),
+                      full.replace("readonly first pages=4", "readonly first pages=0"),
+                      full.replace("readonly first pages=4", "readonly first pages=7"),
+                      full.replace("readonly first pages=4 read_faults=4", "readonly first pages=4 read_faults=0")):
+            with self.assertRaises(ValueError):
+                check(value, True, True, demand_medium=data.copy())
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=self.medium.copy())
+        for text in (self.log, log.replace("primary running", "primary first"),
+                     log.replace("fetch_faults=5", "fetch_faults=0"),
+                     log.replace("primary stop pages=12", "primary stop pages=11"),
+                     log.replace("primary loading pages=0", "primary loading pages=1"),
+                     log.replace("primary mapped pages=2", "primary mapped pages=1"),
+                     log.replace("requested_bytes=262656", "requested_bytes=263168"),
+                     log.replace("requested_bytes=787968", "requested_bytes=787967"),
+                     log.replace("primary first pages=12", "primary first pages=10"),
+                     log.replace("primary stop pages=12", "primary stop pages=-1"),
+                     log.replace("primary running", "primary old"), log + "linux: Telegram primary "):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check(text, True, True, demand_medium=dict(self.medium, demand_primary=True))
+
     def test_matches_client_visibility_and_sector_milestones_without_a_full_mount(self):
         self.guest["check_direct_source"](self.log, True, True)
         report = self.guest["native_measurements"](self.log, True, True, demand_medium=self.medium)

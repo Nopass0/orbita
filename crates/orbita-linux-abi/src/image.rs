@@ -210,7 +210,8 @@ impl Image {
     }
     // This experiment admits only the first, aligned RX region of a PIE.
     // Exclude the header, the full AT_PHDR table and the initial PC.
-    #[cfg(all(feature = "pinned-rx", feature = "desktop-profile", not(feature = "tools")))]
+    #[cfg(all(any(feature = "pinned-rx", feature = "demand-primary"),
+        feature = "desktop-profile", not(feature = "tools")))]
     pub(crate) fn primary_text(&self) -> Option<(core::ops::Range<usize>, usize)> {
         let first = self.segments.first()?;
         let len = first.immutable_len()?;

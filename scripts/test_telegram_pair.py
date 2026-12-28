@@ -643,6 +643,65 @@ class TelegramPair(unittest.TestCase):
             report["checks"] = pair.elf_telegram.native_checks(demand=True)
         return report
 
+    def reuse_fixture(self, cpus, visible=21):
+        report = self.library_fixture(True, cpus, visible)
+        medium = report["launch_medium"]
+        guest = report["guest_timings"]
+        medium.update(demand_primary=True, demand_readonly=True, demand_cluster=True, demand_reuse=True)
+        medium.update(after_loading=53_180_416, after_read=255_046_144, read_bytes=254_920_192)
+        snapshots, costs = {}, {}
+        for phase, requests, size, commands in (
+                ("loading", 203, 52_965_888, 241), ("mapped", 204, 53_228_544, 243),
+                ("first", 972, 254_831_616, 1548), ("stop", 972, 254_831_616, 1548)):
+            medium["phases"][phase] = dict(requests=requests, requested_bytes=size,
+                                           packages_reads=commands, completed_bytes=size)
+            live = phase in ("first", "stop")
+            snapshots[phase] = dict(pages=90 if live else 2 if phase == "mapped" else 0,
+                                    read_faults=8 if live else 0, fetch_faults=4 if live else 0,
+                                    requested_bytes=size - 52_965_888, readonly_pages=42 if live else 0,
+                                    readonly_faults=8 if live else 0)
+            costs[phase] = dict(
+                paging=dict(blocks=requests - 1, repeated=1, reread_bytes=262656, read_us=120,
+                            verify_us=104, publish_us=20, fault_us=10 if live else 0, peak_fault_us=2 if live else 0),
+                cluster=dict(batches=10 if live else 0, pages=86 if live else 0, max_pages=16 if live else 0),
+                reuse=dict(faults=2 if live else 0, pages=15 if live else 0))
+        medium["primary_pages"] = guest["primary_pages"] = snapshots
+        medium["primary_costs"] = guest["primary_costs"] = costs
+        return report
+
+    def test_reuse_compares_same_cpu_cold_boot_with_unmodified_full_load(self):
+        for cpus in (1, 2):
+            for i, (name, path) in enumerate(self.paths.items()):
+                row = (self.reuse_fixture(cpus, 21 + i) if name in pair.ENABLED
+                       else self.library_fixture(False, cpus, 17 + i))
+                path.write_text(json.dumps(row))
+            result = self.cli("--demand-reuse", "--cpus", str(cpus))
+            self.assertEqual(result["comparison"], "demand_reuse")
+            self.assertEqual(result["mean_baseline"]["guest_file_to_first_frame_bytes"], 354961920)
+            self.assertEqual(result["mean_enabled"]["guest_file_to_first_frame_bytes"], 254831616)
+            self.assertEqual(result["primary_costs"]["measure"]["first"]["reuse"]["pages"], 15)
+            self.assertEqual(result["primary_snapshots"]["repeat"]["first"]["readonly_faults"], 8)
+            self.assertEqual(result["device_reads"]["baseline1"]["through"], "volume")
+            self.assertEqual(result["device_reads"]["measure"]["through"], "stop")
+
+    def test_reuse_rejects_mixed_kernels_and_invalid_or_decreasing_counters(self):
+        for mode in ("primary", "readonly", "cluster", "unsupported"):
+            with self.assertRaises(ValueError):
+                pair.sample(self.reuse_fixture(1), True, cpus=1, paging=mode)
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.library_fixture(True, 1), enabled, cpus=1, paging="reuse")
+        for group, field, value in (
+                ("paging", "blocks", 970), ("paging", "read_us", -1), ("paging", "reread_bytes", 513),
+                ("paging", "peak_fault_us", 11), ("paging", "repeated", 0),
+                ("cluster", "pages", 90), ("cluster", "batches", 13), ("cluster", "max_pages", 17),
+                ("reuse", "pages", 34), ("reuse", "pages", 1), ("reuse", "faults", 0),
+                ("reuse", "faults", True)):
+            row = self.reuse_fixture(2)
+            row["launch_medium"]["primary_costs"]["stop"][group][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                pair.sample(row, True, cpus=2, paging="reuse")
+
     def test_library_comparison_preserves_slower_times_and_distinct_sector_endpoints(self):
         for cpus in (1, 2):
             for i, (name, path) in enumerate(self.paths.items()):

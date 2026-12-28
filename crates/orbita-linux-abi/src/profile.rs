@@ -200,10 +200,18 @@ impl Telegram {
     }
 
     fn checked_icon(exe: &[u8]) -> Option<&[u8]> {
+        Self::checked_icon_at(exe, 0)
+    }
+
+    fn icon_range() -> core::ops::Range<usize> {
+        208_220_205..208_220_205 + 21_447
+    }
+
+    fn checked_icon_at(exe: &[u8], origin: usize) -> Option<&[u8]> {
         const PNG: &str = "44af9a76a532559ef8cb450b48096713be819103ab79a19d7e4abb9b32ff4cb7";
-        const START: usize = 208_220_205;
-        const LEN: usize = 21_447;
-        let png = exe.get(START..START + LEN)?;
+        let range = Self::icon_range();
+        let start = range.start.checked_sub(origin)?;
+        let png = exe.get(start..start + range.len())?;
         (format!("{:x}", Sha256::digest(png)) == PNG).then_some(png)
     }
 

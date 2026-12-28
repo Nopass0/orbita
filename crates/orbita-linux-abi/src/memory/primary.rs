@@ -1,0 +1,304 @@
+//! A synchronous miss belongs to one stopped Memory. There is no global
+//! address-to-file lookup, outstanding request or state shared by processes.
+use super::{EFAULT, EINVAL, ENOMEM, FileSnapshot, MAP_BASE, Memory, PAGE, Result, down, extent};
+use crate::store::pending::Member;
+use alloc::{rc::Rc, vec::Vec};
+
+#[cfg(feature = "demand-reuse")]
+mod reuse;
+
+#[derive(Clone)]
+pub(super) struct Mapping {
+    file: Rc<Member>,
+    base: u64,
+    end: u64,
+}
+
+impl Mapping {
+    fn read(&self, at: u64, size: usize) -> Result<Vec<u8>> {
+        if at < self.base || at.checked_add(size as u64).is_none_or(|v| v > self.end) {
+            return Err(EFAULT);
+        }
+        let bytes = self.file.read((at - self.base) as usize, size)?;
+        if bytes.len() != size {
+            return Err(5);
+        }
+        Ok(bytes)
+    }
+}
+
+impl Memory {
+    pub(crate) fn has_primary(&self) -> bool {
+        self.primary.is_some()
+    }
+
+    pub(crate) fn primary_range(&self) -> Option<core::ops::Range<u64>> {
+        self.primary.as_ref().map(|m| m.base..m.end)
+    }
+
+    pub(super) fn clear_released_primary(&mut self, at: u64, end: u64) {
+        if self
+            .primary
+            .as_ref()
+            .is_some_and(|m| m.base < end && m.end > at)
+            && !self.areas.iter().any(|a| a.deferred_primary())
+        {
+            self.primary = None;
+        }
+    }
+
+    // The approved first LOAD starts at virtual and file offset zero.
+    // The private range has already been reserved by the ordinary allocator.
+    pub(crate) fn reserve_primary(
+        &mut self,
+        base: u64,
+        len: u64,
+        data: Option<core::ops::Range<u64>>,
+        file: Rc<Member>,
+    ) -> Result<()> {
+        let text_end = extent(base, len)?;
+        let end = if let Some(r) = &data {
+            // Exactly one partial RX tail separates the two complete
+            // file-backed regions. Never include this page in either.
+            if !cfg!(feature = "demand-readonly")
+                || r.start != len.checked_add(PAGE).ok_or(EINVAL)?
+                || r.is_empty()
+                || r.end > file.len as u64
+                || !r.end.is_multiple_of(PAGE)
+            {
+                return Err(EINVAL);
+            }
+            extent(base, r.end)?
+        } else {
+            text_end
+        };
+        if base < MAP_BASE
+            || self.parked != 0
+            || self.has_primary()
+            || !len.is_multiple_of(PAGE)
+            || len > file.len as u64
+        {
+            return Err(EINVAL);
+        }
+        let a = self.areas.get(self.first(base)).ok_or(ENOMEM)?;
+        if a.lo > base
+            || a.hi < end
+            || a.backed
+            || a.prot != 0
+            || a.noexec
+            || a.anonymous
+            || a.immutable
+            || a.file != FileSnapshot::None
+            || a.shared.is_some()
+        {
+            return Err(EINVAL);
+        }
+        self.areas.try_reserve(4).map_err(|_| ENOMEM)?;
+        let first = self.split(base);
+        let mut last = self.split(text_end);
+        self.areas[first].prot = 5;
+        self.areas[first].immutable = true;
+        if let Some(r) = data {
+            let index = self.split(base + r.start);
+            last = self.split(end);
+            self.areas[index].prot = 1;
+            self.areas[index].immutable = true;
+        }
+        self.primary = Some(Mapping { file, base, end });
+        self.merge(first, last);
+        Ok(())
+    }
+
+    fn pending_at(&self, at: u64) -> bool {
+        self.areas
+            .get(self.first(at))
+            .is_some_and(|a| a.lo <= at && a.deferred_primary())
+    }
+
+    // A timer or signal may point the next entry at a missing RX page.
+    // Other PCs remain subject to the normal kernel entry validation.
+    pub(crate) fn prepare_primary_pc(&mut self, pc: u64) -> Result<()> {
+        if self.has_primary() && self.pending_at(pc) {
+            self.resolve_primary(pc, 0x14)?;
+        }
+        Ok(())
+    }
+
+    // Only non-present CPL3 reads (4) and instruction fetches (20).
+    // Refuse writes, protection faults, supervisor accesses and all other
+    // error bits before checking the medium or allocating a physical leaf.
+    pub(crate) fn resolve_primary(&mut self, address: u64, error: u64) -> Result<()> {
+        self.install_primary(address, error, false)
+    }
+
+    pub(crate) fn fault_primary(&mut self, address: u64, error: u64) -> bool {
+        self.install_primary(address, error, true).is_ok()
+    }
+
+    #[cfg(feature = "demand-cluster")]
+    fn cluster_bounds(&self, m: &Mapping, page: u64) -> Option<core::ops::Range<u64>> {
+        const GROUP: u64 = 16 * PAGE;
+        let area = self.areas.get(self.first(page))?;
+        let block = m.file.primary_block(page.checked_sub(m.base)? as usize)?;
+        let group = page - page % GROUP;
+        let start = m
+            .base
+            .checked_add(block.start as u64)?
+            .max(area.lo)
+            .max(group);
+        let end = m
+            .base
+            .checked_add(block.end as u64)?
+            .min(area.hi)
+            .min(group.checked_add(GROUP)?);
+        (start <= page
+            && page.checked_add(PAGE)? <= end
+            && start >= m.base
+            && end <= m.end
+            && end - start > PAGE
+            && (start | end).is_multiple_of(PAGE))
+        .then_some(start..end)
+    }
+
+    fn primary_bytes(&self, page: u64, _hardware: bool) -> Result<(u64, Vec<u8>)> {
+        let mapping = self.primary.as_ref().ok_or(EFAULT)?;
+        #[cfg(feature = "demand-cluster")]
+        if _hardware && let Some(range) = self.cluster_bounds(mapping, page) {
+            match mapping.read(range.start, (range.end - range.start) as usize) {
+                Ok(bytes) => return Ok((range.start, bytes)),
+                // The scratch buffer was unavailable. Only the original
+                // page is mandatory. Never retry an I/O or integrity error.
+                Err(ENOMEM) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((page, mapping.read(page, PAGE as usize)?))
+    }
+
+    fn request_rights(&self, address: u64, error: u64) -> Result<u32> {
+        if self.parked != 0 || !matches!(error, 4 | 20) || !self.pending_at(address) {
+            return Err(EFAULT);
+        }
+        let prot = self.areas[self.first(address)].prot;
+        if error == 20 && prot != 5 {
+            return Err(EFAULT);
+        }
+        Ok(prot)
+    }
+
+    fn install_primary(&mut self, address: u64, error: u64, hardware: bool) -> Result<()> {
+        let prot = self.request_rights(address, error)?;
+        let started = crate::time::Instant::now();
+        let page = down(address);
+        let (at, bytes) = self.primary_bytes(page, hardware)?;
+        let len = bytes.len() as u64;
+        let publishing = crate::time::Instant::now();
+        let pages = match self.initialize(at, len, prot, &bytes, true) {
+            Ok(()) => len / PAGE,
+            #[cfg(feature = "demand-cluster")]
+            Err(ENOMEM) if len > PAGE => {
+                // One aligned group cannot cross a PT. A failed reservation
+                // publishes nothing. Reuse the same verified bytes and try
+                // the requested leaf alone without another disk operation.
+                let from = (page - at) as usize;
+                self.initialize(page, PAGE, prot, &bytes[from..from + PAGE as usize], true)?;
+                1
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(m) = &self.primary {
+            m.file.installed_primary(crate::store::pending::Installed {
+                #[cfg(feature = "demand-reuse")]
+                reused: false,
+                hardware: hardware.then_some(error),
+                rights: prot,
+                pages,
+                publish_ns: publishing.elapsed().as_nanos() as u64,
+                fault_ns: if hardware {
+                    started.elapsed().as_nanos() as u64
+                } else {
+                    0
+                },
+            });
+        }
+        Ok(())
+    }
+
+    // Full mprotect/madvise eligibility is checked by the caller first.
+    // A failed read cannot replace a missing file page with anonymous zeros.
+    pub(super) fn populate_primary(&mut self, at: u64, end: u64) -> Result<()> {
+        let Some(m) = &self.primary else {
+            return Ok(());
+        };
+        let mut pos = at.max(m.base);
+        let end = end.min(m.end);
+        while pos < end {
+            let area = *self.areas.get(self.first(pos)).ok_or(EFAULT)?;
+            if area.lo > pos {
+                return Err(EFAULT);
+            }
+            let next = area.hi.min(end);
+            if area.deferred_primary() {
+                while pos < next {
+                    self.resolve_primary(pos, 4)?;
+                    pos += PAGE;
+                }
+            } else {
+                pos = next;
+            }
+        }
+        Ok(())
+    }
+
+    // Kernel copyin is allowed on logical RX regions even without PTEs.
+    // Stage the complete range, including its resident portions, so a late
+    // device failure exposes no prefix to the caller. A kernel fault never
+    // triggers any disk operation.
+    pub(super) fn copy_primary(&self, at: u64, out: &mut [u8]) -> Result<bool> {
+        let Some(mapping) = self.primary.as_ref() else {
+            return Ok(false);
+        };
+        let end = at.checked_add(out.len() as u64).ok_or(EFAULT)?;
+        if end <= mapping.base || at >= mapping.end {
+            return Ok(false);
+        }
+        let areas = || {
+            self.areas[self.first(at)..]
+                .iter()
+                .take_while(|a| a.lo < end)
+        };
+        if !areas().any(|a| a.deferred_primary()) {
+            return Ok(false);
+        }
+        if self.parked != 0 {
+            return Err(EFAULT);
+        }
+        let mut staged = Vec::new();
+        staged.try_reserve_exact(out.len()).map_err(|_| ENOMEM)?;
+        staged.resize(out.len(), 0);
+        for area in areas() {
+            let begin = at.max(area.lo);
+            let limit = end.min(area.hi);
+            let part = &mut staged[(begin - at) as usize..(limit - at) as usize];
+            if area.deferred_primary() {
+                part.copy_from_slice(&mapping.read(begin, part.len())?);
+            } else if area.backed {
+                self.copy_backed(begin, part)?;
+            } else {
+                return Err(EFAULT);
+            }
+        }
+        out.copy_from_slice(&staged);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+impl Memory {
+    pub(crate) fn primary_base(&self) -> u64 {
+        self.primary.as_ref().unwrap().base
+    }
+}
+
+#[cfg(test)]
+mod tests;

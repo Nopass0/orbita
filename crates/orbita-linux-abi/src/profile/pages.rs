@@ -25,6 +25,10 @@ pub trait TelegramSectors {
     #[cfg(feature = "demand-libraries")]
     fn active(&self) -> bool { true }
 
+    /// Accounting after a complete body block passed its digest.
+    #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+    fn verified_block(&self, _start: usize, _bytes: usize, _elapsed_ns: u64) {}
+
     /// Length in bytes, excluding any padding of the final sector.
     fn file_len(&mut self) -> Result<u64>;
 
@@ -301,9 +305,13 @@ impl<R: TelegramSectors> Window<R> {
             return Err("body");
         }
         let slot = HEADER + 32 * (start / BLOCK);
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        let hash = crate::time::Instant::now();
         if Sha256::digest(&self.block[before..before + len])[..] != self.table[slot..slot + 32] {
             return Err("digest");
         }
+        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        self.disk.verified_block(start, n, hash.elapsed().as_nanos() as u64);
         #[cfg(test)]
         {
             self.verified += 1;

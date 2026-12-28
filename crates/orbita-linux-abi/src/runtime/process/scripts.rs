@@ -57,6 +57,12 @@ pub(in crate::runtime) fn resolve<'a>(
         if fs.command(&path).is_some() {
             return Ok((path, argv));
         }
+        // The immutable ORBIMG3 header and program plan are already
+        // authenticated. Do not read a 279 MB executable to detect "#!".
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        if fs.primary_plan(&path)?.is_some() {
+            return Ok((path, argv));
+        }
         let bytes = fs.code_file(&path, false)?;
         let Some((program, flag)) = interpreter(&bytes)? else {
             return Ok((path, argv));

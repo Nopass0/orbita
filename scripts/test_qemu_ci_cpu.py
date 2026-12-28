@@ -135,9 +135,15 @@ class GuestAccess(unittest.TestCase):
             ACL, "open", command.format("efi") + "interaction --record-click"])
 
     def test_library_demand_uses_two_isolated_abba_series_and_no_recording(self):
+        self.check_demand_series("demand-libraries")
+
+    def test_reuse_demand_runs_full_controls_and_records_all_selected_page_counters(self):
+        self.check_demand_series("demand-reuse")
+
+    def check_demand_series(self, mode):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
-                             ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH="demand-libraries")
+                             ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH=mode)
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = []
         for n in (1, 2):
@@ -148,9 +154,9 @@ class GuestAccess(unittest.TestCase):
                                  ("baseline2", "control"), ("repeat", "efi")):
                 if expected:
                     expected.append(ACL)
-                flags = " --telegram-demand-libraries" if kernel == "efi" else ""
+                flags = f" --telegram-{mode}" if kernel == "efi" else ""
                 expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
-            expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --demand-libraries --cpus {n}")
+            expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --{mode} --cpus {n}")
             self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())
         self.assertEqual(self.events, expected)
 

@@ -180,4 +180,109 @@ mod tests {
         assert!(ram.0[..2 * PAGE_SIZE].iter().all(|&b| b == 0));
         assert!(ram.0[2 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
     }
+
+    #[test]
+    fn first_rx_fault_installs_one_initialized_leaf_and_reclaims_all_frames() {
+        use crate::paging::{
+            ENTRIES, FrameMemory, NO_EXEC, PageTableMapper, Phys, USER, Virt, WRITABLE, sparse,
+        };
+
+        #[repr(C, align(4096))]
+        struct Pages([[u64; ENTRIES]; 5]);
+
+        impl Pages {
+            fn index(&self, frame: u64) -> Option<usize> {
+                let offset = frame.checked_sub(self.0.as_ptr() as u64)?;
+                offset
+                    .is_multiple_of(PAGE_SIZE as u64)
+                    .then_some(offset as usize / PAGE_SIZE)
+            }
+        }
+
+        impl FrameMemory for Pages {
+            fn alloc_frame(&mut self) -> Option<u64> {
+                None
+            }
+            fn frame(&self, frame: u64) -> Option<&[u64; ENTRIES]> {
+                self.0.get(self.index(frame)?)
+            }
+            fn frame_mut(&mut self, frame: u64) -> Option<&mut [u64; ENTRIES]> {
+                let index = self.index(frame)?;
+                self.0.get_mut(index)
+            }
+        }
+
+        // Exactly one free data page plus its private page tables. The
+        // physical addresses are the allocator's aligned host addresses.
+        let mut ram = Pages([[u64::MAX; ENTRIES]; 5]);
+        ram.0[0].fill(0);
+        let root = ram.0.as_mut_ptr() as u64;
+        let page = PAGE_SIZE as u64;
+        let region = MemoryRegion {
+            start: PhysAddr(root + page),
+            len_bytes: 4 * page,
+            kind: MemoryRegionKind::Usable,
+        };
+        let mut pool = PersistentFrameAllocator::new(&[region], 0, 0);
+        let at = sparse::BASE + sparse::LIMIT - page;
+        let rx = sparse::Protection::isolated(5);
+        let rwx = sparse::Protection::isolated(7);
+        assert!(sparse::prepare_commit(&mut ram, root, at, page, rwx).is_none());
+        assert_eq!(sparse::required(&ram, root, at, page), Some(4));
+        let mut fresh = [0; 4];
+        assert_eq!(pool.allocate_batch(&mut fresh[..3]), 3);
+        assert_eq!(
+            pool.allocate_initialized_batch(&mut fresh[3..], &[0xa7; PAGE_SIZE]),
+            1
+        );
+        let leaf = fresh[3];
+        assert!(
+            fresh[..3]
+                .iter()
+                .all(|&f| ram.frame(f).unwrap().iter().all(|&word| word == 0))
+        );
+        assert!(
+            ram.frame(leaf)
+                .unwrap()
+                .iter()
+                .all(|&word| word == u64::from_ne_bytes([0xa7; 8]))
+        );
+        assert!(!sparse::accessible(&ram, root, at));
+        let plan = sparse::prepare_commit(&mut ram, root, at, page, rx).unwrap();
+        assert_eq!((plan.frame_count(), plan.data_frame_start()), (4, Some(3)));
+        assert!(plan.commit(&fresh[..3]).is_none());
+        assert!(!sparse::accessible(&ram, root, at));
+        sparse::prepare_commit(&mut ram, root, at, page, rx)
+            .unwrap()
+            .commit(&fresh)
+            .unwrap();
+        assert!(sparse::prepare_commit(&mut ram, root, at, page, rx).is_none());
+        let (frame, flags) = PageTableMapper::new(root)
+            .translate(&ram, Virt(at))
+            .unwrap();
+        assert_eq!(frame, Phys(leaf));
+        assert_eq!(flags & (NO_EXEC | WRITABLE | USER), USER);
+        assert!(sparse::executable(&ram, root, at + page - 1));
+        assert!(sparse::readable(&ram, root, at, page));
+        assert!(!sparse::writable(&ram, root, at, 1));
+        assert!(sparse::protect(&mut ram, root, at, page, rwx).is_none());
+        assert!(!sparse::executable(&ram, root, at - 1));
+        assert!(!sparse::executable(&ram, root, at + page));
+        assert_eq!(
+            pool.allocate_initialized_batch(&mut [0], &[0xcc; PAGE_SIZE]),
+            0
+        );
+        let released = sparse::unmap(&mut ram, root, at, page, |f| {
+            assert!(pool.free_frame(PageFrame { start: PhysAddr(f) }));
+        });
+        assert_eq!(released, Some(4));
+        assert_eq!(pool.stats(), (4, 0));
+        assert!(!sparse::accessible(&ram, root, at));
+        assert_eq!(pool.allocate_batch(&mut fresh), 4);
+        assert!(
+            fresh
+                .iter()
+                .all(|&f| ram.frame(f).unwrap().iter().all(|&word| word == 0))
+        );
+    }
 }

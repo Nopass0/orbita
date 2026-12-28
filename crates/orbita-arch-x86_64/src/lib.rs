@@ -179,9 +179,36 @@ pub mod cpu {
         cld
         mov rcx, cr2
         mov rdx, [rsp + {fault_error}]
-        call qword ptr [rip + {page_handler}]
-        orb_restore_vectors rsp, 32
+        .if {primary_stop}
+        # Only non-present CPL3 data reads and instruction fetches may
+        # suspend. The ordinary repair hook still handles protection faults.
+        cmp word ptr [rsp + {fault_cs}], 0x2b
+        jne 41f
+        cmp qword ptr [rip + {page_stop}], 0
+        je 41f
+        cmp rdx, 4
+        je 40f
+        cmp rdx, 20
+        jne 41f
+    40:
+        call qword ptr [rip + {page_stop}]
         test al, al
+        jz 42f
+        mov al, 2
+        jmp 43f
+    42:
+        mov rcx, cr2
+        mov rdx, [rsp + {fault_error}]
+    41:
+        .endif
+        call qword ptr [rip + {page_handler}]
+    43:
+        orb_restore_vectors rsp, 32
+        .if {primary_stop}
+        cmp al, 1           # 0 fatal, 1 repaired, 2 stop
+        .else
+        test al, al
+        .endif
         lea rsp, [rsp + {fault_scratch}]
         pop r11
         pop r10
@@ -190,7 +217,15 @@ pub mod cpu {
         pop rdx
         pop rcx
         pop rax
+        .if {primary_stop}
+        jb 7f
+        je 44f
+        add rsp, 8          # leave exactly the CPL3 interrupt frame
+        jmp orbita_page_stop
+    44:
+        .else
         jz 7f
+        .endif
         add rsp, 8          # discard hardware error code
         iretq
     7:
@@ -206,6 +241,9 @@ pub mod cpu {
     "#,
         fault_scratch = const FAULT_SCRATCH,
         fault_error = const FAULT_SCRATCH + 7 * 8,
+        fault_cs = const FAULT_SCRATCH + 7 * 8 + 16,
+        primary_stop = const cfg!(feature = "primary-stop") as usize,
+        page_stop = sym PAGE_STOP,
         page_handler = sym PAGE_HANDLER,
         cause = sym NET_CAUSE,
         events = sym NET_EVENTS,
@@ -218,6 +256,20 @@ pub mod cpu {
     );
 
     static PAGE_HANDLER: AtomicU64 = AtomicU64::new(0);
+    static PAGE_STOP: AtomicU64 = AtomicU64::new(0);
+
+    /// Install the optional 64-bit CPL3 non-present fault stop gate.
+    ///
+    /// # Safety
+    /// Install once before user entry. Accept only an active BSP context
+    /// whose caller can consume the complete saved user frame. The callback
+    /// must only record a request, never block, access userspace or perform
+    /// I/O. A true result unwinds to the trusted caller without repairing
+    /// the translation. The caller must revalidate before resuming.
+    #[cfg(feature = "primary-stop")]
+    pub unsafe fn install_page_stop(handler: extern "win64" fn(u64, u64) -> bool) {
+        PAGE_STOP.store(handler as usize as u64, Ordering::Release);
+    }
 
     /// Enable supervisor write protection and install the BSP page-fault hook.
     ///

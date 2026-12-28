@@ -45,6 +45,8 @@ mod ip;
 mod locks;
 #[cfg(test)]
 mod memory_advice;
+#[cfg(all(test, feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+mod primary_tests;
 #[cfg(feature = "tools")]
 pub mod notification_demo;
 mod notifications;
@@ -250,6 +252,12 @@ impl<'a> Machine<'a> {
 
     fn load(&mut self, args: &[String], env: &[String]) -> core::result::Result<Registers, String> {
         let path = args.first().ok_or("missing command")?;
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.fs.pending.primary.is_some() {
+            self.fs.primary_plan(path).map_err(|_| "invalid primary owner")?
+                .ok_or("invalid primary identity")?;
+            return self.load_path(path, args, env, None);
+        }
         let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
             .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
         if let Some(name) = self.fs.command(&path) {
@@ -275,6 +283,11 @@ impl<'a> Machine<'a> {
     ) -> core::result::Result<Registers, String> {
         self.local
             .set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
+        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(main) = self.fs.primary_plan(path).map_err(|_| "invalid primary owner")? {
+            let exe = main.image.load_deferred(&main, &mut self.vm)?;
+            return self.start_loaded(path, args, env, main.image.interpreter.clone(), exe);
+        }
         let file = self
             .fs
             .code_file(path, false)
@@ -287,6 +300,17 @@ impl<'a> Machine<'a> {
         if self.trace && reused != 0 {
             println!("elf: private image reused_bytes={reused}");
         }
+        self.start_loaded(path, args, env, image.interpreter, exe)
+    }
+
+    fn start_loaded(
+        &mut self,
+        path: &str,
+        args: &[String],
+        env: &[String],
+        interpreter: Option<String>,
+        exe: crate::image::Loaded,
+    ) -> core::result::Result<Registers, String> {
         self.brk_min = exe.end;
         self.brk = exe.end;
         self.brk_max = (exe.end + BREAK_SIZE).min(if exe.base == 0 {
@@ -299,7 +323,7 @@ impl<'a> Machine<'a> {
             .map_err(|_| "brk reservation")?;
         #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
         let mut ld_end = 0;
-        let (ld, rip) = if let Some(name) = image.interpreter {
+        let (ld, rip) = if let Some(name) = interpreter {
             let loader = self
                 .fs
                 .code_file(&name, true)
@@ -854,6 +878,8 @@ impl<'a> Machine<'a> {
                 // A fresh label set per thread and per quantum. A full
                 // trace must see every trap. Only the kernel service can
                 // report the number of completed in-place replies.
+                #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+                self.vm.prepare_primary_pc(regs.rip).map_err(|_| "primary entry unavailable")?;
                 let local = self.linux_labels();
                 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
                 let start_pc = regs.rip;
@@ -861,6 +887,15 @@ impl<'a> Machine<'a> {
                 // No Rust borrows of guest buffers remain live across entry.
                 let reason = launch_time!(self, Enter, unsafe {
                     match local {
+                        #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+                        _ if let Some(span) = self.vm.primary_range() => {
+                            context::enter_primary(regs, local, span, &mut |addr, error| {
+                                #[cfg(feature = "demand-reuse")]
+                                return self.vm.fault_primary_from(addr, error, self.family.parked_memory());
+                                #[cfg(not(feature = "demand-reuse"))]
+                                self.vm.fault_primary(addr, error)
+                            })
+                        }
                         #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
                         _ if self.parallel.enabled() => {
                             context::enter_on(regs, local, self.local.cpu)

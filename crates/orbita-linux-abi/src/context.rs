@@ -10,6 +10,16 @@ pub(super) unsafe fn enter(regs: &mut Registers) -> Option<(Stop, u16)> {
     (services()?.enter)(regs, None)
 }
 
+#[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+pub(super) unsafe fn enter_primary(
+    regs: &mut Registers,
+    labels: Option<Linux>,
+    span: core::ops::Range<u64>,
+    resolve: &mut dyn FnMut(u64, u64) -> bool,
+) -> Option<(Stop, u16)> {
+    (services()?.enter_primary)(regs, labels, span, resolve)
+}
+
 pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<(Stop, u16)> {
     (services()?.enter)(regs, Some(labels))
 }
