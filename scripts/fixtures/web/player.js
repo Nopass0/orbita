@@ -1,6 +1,8 @@
 // Plyr provides the controls, click handlers, labels and elapsed time.
 const clip = document.getElementById("screenvideo");
 const statusLine = document.getElementById("status");
+const largeMovie = clip.getAttribute("data-tracks") === "large";
+const expectedWidth = largeMovie ? 384 : 96, expectedHeight = largeMovie ? 256 : 64;
 const player = new Plyr(clip, {
     controls: ["play", "current-time", "duration", "mute"],
     loadSprite: false, iconUrl: "", muted: true, volume: 0.75,
@@ -12,10 +14,10 @@ let ready = false, loaded = false, started = false, announced = false;
 function show() {
     if (announced || (window.segments && window.segments.readyState !== "ended")) return;
     if (ready && loaded && player.duration === 2 &&
-        clip.videoWidth === 96 && clip.videoHeight === 64 &&
+        clip.videoWidth === expectedWidth && clip.videoHeight === expectedHeight &&
         clip.buffered.length === 1 && clip.buffered.end(0) === 2) {
         announced = true;
-        statusLine.textContent = "96 × 64 · Ready";
+        statusLine.textContent = expectedWidth + " × " + expectedHeight + " · Ready";
         fetch("/studio-ready");
     }
 }

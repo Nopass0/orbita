@@ -218,6 +218,10 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | --- | --- |
 | ![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp) | ![После второго нажатия число изменилось на 22](docs/media/orbita-dec27-v8-react.webp) |
 
+[Плеер Plyr на V8](docs/screenshots.md#dec28-v8-plyr) воспроизводит
+локальный поток H.264/AAC через MediaSource. В госте проверены мини-плеер,
+возврат на страницу, перемотка и звук при скорости 1,25×.
+
 [Оконные приложения Linux](docs/linux-commands.md#окна-wayland)
 запускаются через `bg --window`. Проверены анимация `weston-simple-shm`,
 ресурсы и шрифты [Weston Clickdot](docs/screenshots.md#dec27-clickdot),

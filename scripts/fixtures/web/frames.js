@@ -15,7 +15,7 @@ clip.addEventListener("seeking", () => {
             quality instanceof VideoPlaybackQuality && quality.creationTime === now &&
             quality.totalVideoFrames === frame.presentedFrames && quality.droppedVideoFrames === 0 &&
             frame.mediaTime === 1 && frame.presentedFrames > 1 &&
-            frame.width === 96 && frame.height === 64 &&
+            frame.width === clip.videoWidth && frame.height === clip.videoHeight &&
             frame.presentationTime <= now && frame.expectedDisplayTime >= frame.presentationTime) {
             fetch("/studio-frame");
         }

@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 import runpy
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -71,6 +72,37 @@ class PlayerSite(web["Site"]):
         self.wfile.write(b"." * remaining)
 
 
+def large_segments():
+    """Generate two real fragmented MP4 payloads larger than the bridge packet.
+
+    The noise is encoded in the H.264 frames. No padding or extra HTTP
+    resources carry the test volume. Only an isolated 425 Hz test tone is
+    sent to the disposable AC97 sink.
+    """
+    with tempfile.TemporaryDirectory(prefix="orbita-mse-") as directory:
+        root = Path(directory)
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "1",
+            "-filter_threads", "1", "-i", str(web["FIXTURES"] / "chart.mp4"),
+            "-f", "lavfi", "-i", "sine=frequency=425:duration=2:sample_rate=44100",
+            "-map", "0:v:0", "-map", "1:a:0", "-vf",
+            "scale=384:256:flags=neighbor,noise=alls=18:allf=t+u:all_seed=42",
+            "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p",
+            "-g", "6", "-bf", "2", "-sc_threshold", "0", "-preset", "medium", "-crf", "5",
+            "-c:a", "aac", "-ac", "2", "-b:a", "64k", "-f", "hls", "-hls_time", "1",
+            "-hls_segment_type", "fmp4", "-hls_playlist_type", "vod",
+            "-hls_flags", "independent_segments", "-hls_fmp4_init_filename", "init.mp4",
+            "-hls_segment_filename", "part%d.m4s", "chart.m3u8",
+        ], cwd=root, timeout=30, check=True)
+        parts = [root / "part0.m4s", root / "part1.m4s"]
+        sizes = [part.stat().st_size for part in parts]
+        if sorted(root.glob("*.m4s")) != parts or any(n <= 256 * 1024 for n in sizes):
+            raise RuntimeError(f"expected two large media fragments, got {sizes}")
+        print(f"large MSE 384x256, media bytes {sizes}", flush=True)
+        return {"/hls/" + p.name: ("video/iso.segment", p.read_bytes())
+                for p in [root / "init.mp4", *parts]}
+
+
 def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
     fixtures = web["TEST_SITE"]
     paths = {
@@ -84,7 +116,7 @@ def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
         del paths["/chart.mp4"]
         paths["/"] = ("text/html; charset=utf-8", fixtures / "segments.html")
         paths["/segments.js"] = ("text/javascript", fixtures / "segments.js")
-        if mse in ("webm", "webm-paired"):
+        if mse in ("webm", "webm-paired", "large"):
             files = []
         elif mse == "paired":
             files = ["dash/init-0.m4s", "dash/init-1.m4s", "dash/part-0-1.m4s",
@@ -98,7 +130,9 @@ def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
     data = {url: (mime, source.read_bytes()) for url, (mime, source) in paths.items()}
     if mse:
         mime, html = data["/"]
-        if mse == "webm-paired":
+        if mse == "large":
+            data.update(large_segments())
+        elif mse == "webm-paired":
             video["movie_site"]("vp9", "webm")
             for kind, codec, edge in (("video", "vp9", 4915), ("audio", "opus", 6610)):
                 clip = (web["FIXTURES"] / "webm" / f"paired-{codec}.webm").read_bytes()
@@ -320,13 +354,20 @@ def exercise(qmp, out, root, reader, server, mobile):
         expected.append("/reel.mp4")
     if sorted(server.seen) != sorted(expected):
         raise RuntimeError(f"unexpected request list {server.seen!r}")
-    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+    log = serial.read_text(errors="replace")
+    if server.v8_direct:
+        from web_v8 import direct_evidence
+        direct_evidence(log, 1)
+        print("verified independent V8 process for the film", flush=True)
+    if log.count("UEFI entry reached") != 1:
         raise RuntimeError("guest restarted")
     print(f"verified Plyr over HTTP, metadata, sound, seek, playback, {windows} PCM windows and saved URL")
 
 
 def main():
     parser = arguments(__doc__)
+    parser.add_argument("--v8-direct", action="store_true",
+                        help="require the native V8 process and its first successful publication")
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
     parser.add_argument("--pip", action="store_true",
                         help="verify the embedded picture detaches before normal playback")
@@ -334,7 +375,7 @@ def main():
                         help="check frame callback, playback quality and quarter-step speed after seeking")
     parser.add_argument("--no-preserve-pitch", action="store_false", dest="preserve_pitch",
                         help="with --frames, opt out of pitch correction in the page")
-    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),
+    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "large", "webm", "webm-paired"),
                         help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
     args = parser.parse_args()
     if not args.preserve_pitch and not args.frames:
@@ -348,6 +389,7 @@ def main():
         server.pip = args.pip
         server.frames = args.frames
         server.mse = args.mse
+        server.v8_direct = args.v8_direct
         server.release = threading.Event()
         server.expired = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -356,8 +398,11 @@ def main():
             def test(*a):
                 exercise(*a, server, args.phone)
 
+            # Match qemu-web.py for the native engine. The compatibility
+            # fixture keeps the same machine and device defaults.
+            machine = {"cpus": 2, "memory_mib": 3072} if args.v8_direct else {}
             if not args.phone:
-                run(args, test, network=True, devices=audio)
+                run(args, test, network=True, devices=audio, **machine)
                 return
             with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as listener:
                 path = str(Path(folder) / "sensors")
@@ -370,7 +415,7 @@ def main():
                            "-chardev", f"socket,id=sensors,path={path.replace(',', ',,')},server=off",
                            "-device", "virtserialport,bus=handset.0,nr=2,name=org.orbita.sensors.v1,chardev=sensors"]
                 try:
-                    run(args, test, portrait=True, network=True, devices=devices)
+                    run(args, test, portrait=True, network=True, devices=devices, **machine)
                 finally:
                     worker.join(timeout=4)
         finally:

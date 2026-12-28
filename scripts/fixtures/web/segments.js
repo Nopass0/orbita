@@ -6,6 +6,7 @@
     const splitWebm = video.getAttribute("data-tracks") === "webm-paired";
     const paired = splitWebm || video.getAttribute("data-tracks") === "paired";
     const ranged = video.getAttribute("data-tracks") === "ranged";
+    const large = video.getAttribute("data-tracks") === "large";
     const webm = splitWebm || video.getAttribute("data-tracks") === "webm";
     const source = window.segments = new MediaSource();
     const url = URL.createObjectURL(source);
@@ -25,6 +26,19 @@
             buffer.onupdateend = () => phase === 2 ? resolve() : reject(new Error("event order"));
             buffer.appendBuffer(data);
         });
+    }
+    async function appendLarge(buffer, last) {
+        const part = await read(last ? "/hls/part1.m4s" : "/hls/part0.m4s");
+        if (part.byteLength <= 256 * 1024) throw new Error("small fragment");
+        let starts = 0, ends = 0;
+        const start = () => starts++;
+        const end = () => ends++;
+        buffer.addEventListener("updatestart", start);
+        buffer.addEventListener("updateend", end);
+        await append(buffer, part);
+        buffer.removeEventListener("updatestart", start);
+        buffer.removeEventListener("updateend", end);
+        if (starts !== 1 || ends !== 1 || buffer.updating) throw new Error("split update");
     }
     async function interval(buffer, last) {
         const edge = Number(video.getAttribute("data-edge"));
@@ -69,6 +83,10 @@
             await append(picture, new Uint8Array(first, 0, 3));
             if (picture.buffered.length) throw new Error("short Cluster");
             await append(picture, new DataView(first, 3));
+        } else if (large) {
+            await append(picture, await read("/hls/init.mp4"));
+            if (picture.buffered.length) throw new Error("metadata without frames");
+            await appendLarge(picture, false);
         } else if (ranged) {
             await interval(picture, false);
         } else if (paired) {
@@ -97,6 +115,8 @@
             await Promise.all([append(sound, a), append(picture, v)]);
         } else if (webm) {
             await append(picture, await read("/webm/cluster-2"));
+        } else if (large) {
+            await appendLarge(picture, true);
         } else if (ranged) {
             await interval(picture, true);
         } else if (paired) {
