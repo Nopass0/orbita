@@ -82,7 +82,7 @@ impl OrbitaDiskFs {
         include: fn(&str) -> bool,
     ) -> MirrorReport {
         let mut result = MirrorReport::default();
-        if self.mirror.is_some() {
+        if self.mirror.is_some() || ram.has_home_view() {
             result.failed = 1;
             return result;
         }
@@ -105,9 +105,9 @@ impl OrbitaDiskFs {
                     .push(slot);
             }
         }
-        let mut parents = vec![(0usize, String::new(), false)];
+        let mut parents = vec![(0usize, String::new(), false, ram.mirror_root())];
         let mut seen = BTreeSet::new();
-        while let Some((parent, base, tracked)) = parents.pop() {
+        while let Some((parent, base, tracked, ram_parent)) = parents.pop() {
             for slot in children.remove(&parent).unwrap_or_default() {
                 let inode = &self.inodes[slot];
                 let name = inode.name_text();
@@ -127,14 +127,15 @@ impl OrbitaDiskFs {
                 }
                 let writable = tracked || (parent == 0 && roots.contains(&path.as_str()));
                 let restored = if inode.is_dir() {
-                    if inode.size != 0
-                        || inode.first_block != 0
-                        || ram.create_dir_all(&path).is_err()
-                    {
+                    if inode.size != 0 || inode.first_block != 0 {
                         result.failed += 1;
                         continue;
                     }
-                    parents.push((slot, path.clone(), writable));
+                    let Ok(folder) = ram.mirror_directory(ram_parent, &name) else {
+                        result.failed += 1;
+                        continue;
+                    };
+                    parents.push((slot, path.clone(), writable, folder));
                     Node::Dir
                 } else {
                     let limit = ram.space_stats().free_bytes().min(usize::MAX as u64) as usize;
@@ -142,23 +143,13 @@ impl OrbitaDiskFs {
                         result.failed += 1;
                         continue;
                     };
-                    let writable_entry = match ram.stat_path_nofollow(&path) {
-                        Ok(meta) => meta.is_file(),
-                        Err(FsError::NotFound) => true,
-                        _ => false,
-                    };
-                    // Move the validated chain directly into the RAM version.
-                    // Copying it here doubled peak payload memory during boot.
-                    if !writable_entry || ram.install_version(&path, bytes.into()).is_err() {
-                        result.failed += 1;
-                        continue;
-                    }
-                    let Some(node) = ram.stat_path_nofollow(&path).ok().and_then(Node::from_meta)
-                    else {
+                    // Preserve exact UTF-8 entry names. The shell path
+                    // parser trims components and can select another file.
+                    let Ok(meta) = ram.mirror_file(ram_parent, &name, bytes.into()) else {
                         result.failed += 1;
                         continue;
                     };
-                    node
+                    Node::File(meta.inode, meta.generation)
                 };
                 if writable {
                     mirror.remember(self, path, restored, slot);
@@ -239,13 +230,10 @@ impl Mirror {
 
     fn scan(&self, ram: &MemoryVolume) -> Result<VecDeque<(String, Option<Node>)>, FsError> {
         let mut current = BTreeMap::new();
-        let mut stack = vec![String::new()];
+        let mut stack = vec![(String::new(), ram.mirror_root())];
         let mut directories = BTreeSet::new();
-        while let Some(base) = stack.pop() {
-            let entries = ram
-                .list_path(if base.is_empty() { "/" } else { &base })?
-                .entries;
-            for entry in entries {
+        while let Some((base, parent)) = stack.pop() {
+            for entry in ram.mirror_entries(parent)?.entries {
                 let path = format!("{base}/{}", entry.name);
                 if base.is_empty() && !self.roots.contains(&path.as_str()) || !(self.include)(&path)
                 {
@@ -260,7 +248,7 @@ impl Mirror {
                     if !directories.insert(entry.inode) {
                         return Err(FsError::Corrupted);
                     }
-                    stack.push(path.clone());
+                    stack.push((path.clone(), entry.inode));
                 }
                 current.insert(path, node);
             }

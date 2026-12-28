@@ -1,5 +1,7 @@
 use super::*;
 use crate::{BlockSize, FsCapabilities, VolumeId};
+mod replace;
+mod literal;
 
 const ROOTS: &[&str] = &["/home", "/etc", "/var"];
 fn include(path: &str) -> bool {

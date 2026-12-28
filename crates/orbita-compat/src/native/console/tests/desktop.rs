@@ -252,3 +252,102 @@ fn winhome_file_sequence_uses_only_volume_operations() {
         b"windows:linux:data"
     );
 }
+
+#[test]
+fn a_win64_file_remains_busy_on_the_volume_until_both_local_tokens_close() {
+    let mut t = Command::new();
+    let path = "/home/user/docs/doc";
+    let draft = "/home/user/docs/draft";
+    t.fs.create_file_path(path, b"old").unwrap();
+    t.fs.create_file_path(draft, b"new").unwrap();
+    let first = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 3, 0], 3);
+    let second = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 3, 0], 3);
+    assert_ne!(first, u64::MAX);
+    assert_ne!(second, u64::MAX);
+    let transfers = t.transfers;
+    for token in [first, second] {
+        let mut peer = DesktopFiles::bind(&mut t.fs, 1000).unwrap();
+        assert_eq!(
+            peer.rename_file(draft, path, true, |_| false),
+            Err(orbita_fs::FsError::Busy)
+        );
+        assert_eq!(peer.remove(path, false), Err(orbita_fs::FsError::Busy));
+        assert_eq!(t.fs.read_file_path(path).unwrap(), b"old");
+        assert_eq!(t.invoke(WinCall::Close, [token, 0, 0, 0], 0), 1);
+        assert_eq!(t.transfers, transfers);
+    }
+    DesktopFiles::bind(&mut t.fs, 1000)
+        .unwrap()
+        .rename_file(draft, path, true, |_| false)
+        .unwrap();
+    assert_eq!(t.fs.read_file_path(path).unwrap(), b"new");
+}
+
+#[test]
+fn win64_mixed_delete_sharing_blocks_rename_until_the_last_denial_closes() {
+    let mut t = Command::new();
+    let path = "/home/user/docs/doc";
+    let draft = "/home/user/docs/draft";
+    t.fs.create_file_path(path, b"old").unwrap();
+    t.fs.create_file_path(draft, b"new").unwrap();
+    let shared = t.invoke(WinCall::OpenA, [128, 0xc000_0000, 7, 0], 3);
+    let first = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 3, 0], 3);
+    let second = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 3, 0], 3);
+    assert!([shared, first, second].into_iter().all(|h| h != u64::MAX));
+    for handle in [first, second] {
+        let mut peer = DesktopFiles::bind(&mut t.fs, 1000).unwrap();
+        assert_eq!(
+            peer.rename_posix(draft, path, true),
+            Err(orbita_fs::FsError::Busy)
+        );
+        assert_eq!(
+            peer.rename_posix(path, draft, true),
+            Err(orbita_fs::FsError::Busy)
+        );
+        assert_eq!(peer.unlink_file(path), Err(orbita_fs::FsError::Busy));
+        assert_eq!(t.invoke(WinCall::Close, [handle, 0, 0, 0], 0), 1);
+    }
+    DesktopFiles::bind(&mut t.fs, 1000)
+        .unwrap()
+        .rename_posix(draft, path, true)
+        .unwrap();
+    assert_eq!(t.invoke(WinCall::Read, [shared, 360, 10, 300], 0), 1);
+    assert_eq!(&t.mem.0[360..363], b"old");
+    t.mem.write(200, b"!");
+    assert_eq!(t.invoke(WinCall::Write, [shared, 200, 1, 300], 0), 1);
+    assert_eq!(t.invoke(WinCall::Size, [shared, 312, 0, 0], 0), 1);
+    assert_eq!(&t.mem.0[312..320], &4u64.to_le_bytes());
+    assert_eq!(t.invoke(WinCall::Information, [shared, 384, 0, 0], 0), 1);
+    assert_eq!(&t.mem.0[424..428], &0u32.to_le_bytes());
+    assert_eq!(t.invoke(WinCall::FinalPathW, [shared, 512, 100, 0], 0), 0);
+    assert_eq!(t.error(), 2);
+    let fresh = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 0, 0], 3);
+    assert_ne!(fresh, u64::MAX);
+    assert_eq!(t.invoke(WinCall::Information, [fresh, 384, 0, 0], 0), 1);
+    assert_eq!(&t.mem.0[424..428], &1u32.to_le_bytes());
+    assert_eq!(t.invoke(WinCall::Read, [fresh, 360, 10, 300], 0), 1);
+    assert_eq!(&t.mem.0[360..363], b"new");
+    assert_eq!(t.invoke(WinCall::Close, [shared, 0, 0, 0], 0), 1);
+    assert_eq!(t.invoke(WinCall::Close, [fresh, 0, 0, 0], 0), 1);
+    assert_eq!(t.fs.read_file_path(path).unwrap(), b"new");
+}
+
+#[test]
+fn win64_shared_delete_unlink_keeps_only_the_granted_read_handle() {
+    let mut t = Command::new();
+    let path = "/home/user/docs/doc";
+    t.fs.create_file_path(path, b"old").unwrap();
+    let h = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 7, 0], 3);
+    assert_ne!(h, u64::MAX);
+    DesktopFiles::bind(&mut t.fs, 1000)
+        .unwrap()
+        .unlink_file(path)
+        .unwrap();
+    assert!(t.fs.stat_path(path).is_err());
+    assert_eq!(t.invoke(WinCall::Write, [h, 200, 1, 300], 0), 0);
+    assert_eq!(t.error(), 5);
+    assert_eq!(t.invoke(WinCall::Read, [h, 360, 10, 300], 0), 1);
+    assert_eq!(&t.mem.0[360..363], b"old");
+    assert_eq!(t.invoke(WinCall::Close, [h, 0, 0, 0], 0), 1);
+    assert!(t.fs.stat_path(path).is_err());
+}

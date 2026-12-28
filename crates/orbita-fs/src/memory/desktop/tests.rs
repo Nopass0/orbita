@@ -1,7 +1,7 @@
 use super::*;
 use crate::AccessRequest as A;
 
-fn workspace() -> MemoryVolume {
+pub(super) fn workspace() -> MemoryVolume {
     let mut fs = MemoryVolume::new(
         VolumeId(9),
         BlockSize(512),

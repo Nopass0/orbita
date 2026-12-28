@@ -106,6 +106,10 @@ impl Machine<'_> {
             }
             name
         };
+        if name.is_empty() && dir != CWD && let Some(file) = &self.fd(dir)?.desktop {
+            file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(super::desktop::errno)?;
+            return Err(95);
+        }
         let key = if name.is_empty() && dir == CWD {
             self.cwd.clone()
         } else {

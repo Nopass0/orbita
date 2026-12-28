@@ -76,7 +76,7 @@ pub(super) struct Descriptor {
     // Image files pin the snapshot at open. Namespace controls pin the
     // object instead, so a second open observes a committed mapping.
     proc_data: Option<ProcFile>,
-    desktop: Option<Rc<orbita_fs::DesktopHandle>>,
+    desktop: Option<Rc<orbita_fs::DesktopDescription>>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -201,7 +201,9 @@ impl Machine<'_> {
         let Some(desc) = self.fds.remove(&fd) else {
             return false;
         };
-        if desc.lock.is_some() && Rc::strong_count(&desc.offset) == 1 && desc.status() & 0x20_0000 == 0 {
+        if desc.lock.is_some() && Rc::strong_count(&desc.offset) == 1
+            && desc.status() & 0x20_0000 == 0 && !desc.desktop_deleted()
+        {
             self.changes.closed(&desc.current_path(), desc.directory.is_some(), desc.status() & 3 != 0);
         }
         desc.release_pid(self.family.pid());
@@ -337,8 +339,8 @@ impl Machine<'_> {
     }
 
     fn descriptor_len(&self, fd: i32) -> Result<usize> {
-        if let Some(file) = self.fd(fd)?.desktop_file() {
-            let stat = self.desktop_files.as_ref().ok_or(9)?.stat(file).map_err(desktop::errno)?;
+        if let Some(file) = &self.fd(fd)?.desktop {
+            let stat = file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
             return usize::try_from(stat.size_bytes).map_err(|_| 75);
         }
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
@@ -356,8 +358,8 @@ impl Machine<'_> {
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         let desc = self.fd(fd)?;
         #[cfg(not(feature = "tools"))]
-        if let Some(file) = desc.desktop_file() {
-            let bytes = self.desktop_files.as_ref().ok_or(9)?.version(file).map_err(desktop::errno)?;
+        if let Some(file) = &desc.desktop {
+            let bytes = file.version(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
             let len = bytes.len();
             return Ok(Rc::new(store::Content::window(bytes, 0..len)));
         }
@@ -473,6 +475,17 @@ impl Machine<'_> {
         self.family.probe_file(super::tail::Operation::Open, &key);
         if self.desktop_path(&key) {
             return self.desktop_open(key, &raw, flags, mode);
+        }
+        if self.desktop_files.is_some() && let Some(number) = key.strip_prefix(fdlinks::PREFIX) {
+            let source = fdinfo::number(number).ok_or(2)?;
+            if self.fds.get(&source).ok_or(2)?.desktop.is_some() {
+                // Reopen only the caller's own explicit proc link. Never
+                // follow a private package alias or reuse the old spelling.
+                if self.family.root_owner().is_some() || raw != key || path != key {
+                    return Err(13);
+                }
+                return self.desktop_reopen(source, flags);
+            }
         }
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
@@ -667,11 +680,11 @@ impl Machine<'_> {
         }
         let start = pos.unwrap_or(f.offset.get());
         let want = want.min(MAX_IO as u64) as usize;
-        let size = if let Some(file) = f.desktop_file() {
+        let size = if let Some(file) = &f.desktop {
             // Borrow native bytes only until the checked copy to user memory.
             // Failed copies leave the shared cursor untouched.
-            let bytes = self.desktop_files.as_ref().ok_or(9)?
-                .read(file, start as u64, want).map_err(desktop::errno)?;
+            let bytes = file.read(self.desktop_files.as_ref().ok_or(9)?, start as u64, want)
+                .map_err(desktop::errno)?;
             self.vm.write(at, bytes)?;
             bytes.len()
         } else {
@@ -705,7 +718,7 @@ impl Machine<'_> {
         if pos.is_none() {
             self.fd(n)?.offset.set(start.saturating_add(size))
         }
-        if size != 0 && let Some(file) = self.fds.get(&n) {
+        if size != 0 && let Some(file) = self.fds.get(&n) && !file.desktop_deleted() {
             self.changes.accessed(&file.current_path());
         }
         Ok(size as u64)
@@ -749,12 +762,14 @@ impl Machine<'_> {
             if f.status() & 3 == 0 {
                 return Err(9);
             }
-            if let Some(file) = f.desktop_file() {
+            if let Some(file) = &f.desktop {
                 let start = (f.status() & 1024 == 0).then_some(pos.unwrap_or(f.offset.get()) as u64);
-                let end = self.desktop_files.as_mut().ok_or(9)?
-                    .write(file, start, data).map_err(desktop::errno)?;
+                let end = file.write(self.desktop_files.as_mut().ok_or(9)?, start, data)
+                    .map_err(desktop::errno)?;
                 if !data.is_empty() {
-                    self.changed(&f.current_path(), false);
+                    if !file.is_deleted() {
+                        self.changed(&f.current_path(), false);
+                    }
                     if pos.is_none() {
                         f.offset.set(end as usize);
                     }
@@ -868,9 +883,13 @@ impl Machine<'_> {
     }
 
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
-        if path.is_empty() && let Some(file) = self.fd(dir)?.desktop_file() {
-            let m = self.desktop_files.as_ref().ok_or(9)?.stat(file).map_err(desktop::errno)?;
-            return self.desktop_stat(m);
+        if path.is_empty() && let Some(file) = &self.fd(dir)?.desktop {
+            let m = file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
+            let mut record = self.desktop_stat(m)?;
+            if file.is_deleted() {
+                record[16..24].fill(0);
+            }
+            return Ok(record);
         }
         if self.family.root_owner().is_some() && !path.is_empty() && !path.starts_with('/') {
             if path.trim_end_matches('/') == "self/task"
@@ -1207,11 +1226,11 @@ impl Machine<'_> {
             // The private overlay is immediately visible to all branches.
             // There is no backing device to flush or host file to sync.
             74 | 75 => {
-                if let Some(file) = self.fd(fd)?.desktop_file() {
+                if let Some(file) = self.fd(fd)?.desktop.clone() {
                     if self.fd(fd)?.status() & 0x20_0000 != 0 {
                         return Err(9);
                     }
-                    return self.desktop_files.as_mut().ok_or(9)?.flush(file)
+                    return file.flush(self.desktop_files.as_mut().ok_or(9)?)
                         .map(|_| 0).map_err(desktop::errno);
                 }
                 let path = self.fd(fd)?.current_path();
@@ -1285,8 +1304,12 @@ impl Machine<'_> {
                 if (b as i64) < 0 {
                     return Err(22);
                 }
-                if n == 77 && let Some(file) = self.fd(fd)?.desktop_file() {
-                    return self.desktop_resize(file, b, &key);
+                if n == 77 && let Some(file) = self.fd(fd)?.desktop.clone() {
+                    file.resize(self.desktop_files.as_mut().ok_or(9)?, b).map_err(desktop::errno)?;
+                    if !file.is_deleted() {
+                        self.changed(&key, false);
+                    }
+                    return Ok(0);
                 }
                 if n == 76 && self.desktop_path(&key) {
                     let file = self.desktop_files.as_mut().ok_or(2)?
@@ -1540,6 +1563,13 @@ impl Machine<'_> {
                         let name = path.current_path();
                         if let Some(ns) = path.namespace() {
                             Cow::Owned(ns.target())
+                        } else if let Some(file) = &path.desktop {
+                            file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(desktop::errno)?;
+                            if file.is_deleted() {
+                                Cow::Owned(format!("{name} (deleted)"))
+                            } else {
+                                name
+                            }
                         } else if name.starts_with('\0') {
                             Cow::Owned(format!("{} (deleted)", path.path))
                         } else {

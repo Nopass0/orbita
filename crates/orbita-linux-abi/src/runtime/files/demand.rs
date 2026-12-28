@@ -16,7 +16,7 @@ impl Machine<'_> {
         }
         // read/pread already checked the descriptor mode, including O_PATH.
         let d = self.fd(fd)?;
-        if d.proc_data.is_some() || d.memfd.is_some() || d.audio.is_some() {
+        if d.desktop.is_some() || d.proc_data.is_some() || d.memfd.is_some() || d.audio.is_some() {
             return Ok(None);
         }
         let key = d.current_path();
@@ -41,7 +41,7 @@ impl Machine<'_> {
             return Ok(None);
         }
         let desc = self.fd(fd)?;
-        if desc.proc_data.is_some() || desc.memfd.is_some() || desc.audio.is_some() {
+        if desc.desktop.is_some() || desc.proc_data.is_some() || desc.memfd.is_some() || desc.audio.is_some() {
             return Ok(None);
         }
         let path = desc.current_path();

@@ -129,16 +129,28 @@ impl Machine<'_> {
             if !self.desktop_path(&from) || !self.desktop_path(&to) {
                 return Err(18);
             }
-            let directory = self.desktop_lookup(&from, 0)?.is_directory();
+            let source = self.desktop_lookup(&from, 0)?;
+            let directory = source.is_directory();
             if !directory && (old_slash || new_slash) {
                 return Err(20);
             }
             if from == to {
                 return if flags == 1 { Err(17) } else { Ok(0) };
             }
-            self.desktop_files.as_mut().ok_or(2)?
-                .rename(&from, &to).map_err(super::desktop::errno)?;
+            let view = self.desktop_files.as_mut().ok_or(2)?;
+            if directory {
+                view.rename(&from, &to).map_err(super::desktop::errno)?;
+            } else {
+                let replaced = view.lookup(&to, orbita_fs::AccessRequest::NONE).is_ok();
+                view.rename_posix(&from, &to, flags == 0)
+                    .map_err(super::desktop::errno)?;
+                if replaced {
+                    self.changes.replaced(&to);
+                    self.locks.unlink(&to);
+                }
+            }
             self.changes.moved(&from, &to, directory);
+            self.locks.check_desktop_inode(&from, source.inode);
             self.locks.rebind(&from, &to);
             if directory {
                 self.locks.rebind_below(&from, &to);

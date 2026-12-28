@@ -2,9 +2,12 @@
 //! A foreground mount can also address the active desktop through a borrowed
 //! view. Only typed handles, never the volume, survive in the process table.
 mod desktop;
+mod proc_fd;
 use super::{AGAIN, BAD_FD, CLOEXEC, FAULT, Files, INVALID, Kind, Memory, NO_ENTRY, NONBLOCK};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
-use orbita_fs::{AccessRequest, DesktopFiles, DesktopHandle, DirectoryListingEntry};
+use orbita_fs::{
+    AccessRequest, DesktopDescription, DesktopFiles, DesktopHandle, DirectoryListingEntry,
+};
 use orbita_fs::{
     BlockSize, FileType, FsCapabilities, FsError, InodeId, InodeMetadata, InodePermissions,
     MemoryVolume, VolumeId,
@@ -47,11 +50,17 @@ type Result<T> = core::result::Result<T, u64>;
 
 pub(super) struct Handle {
     inode: InodeId,
-    desktop: Option<DesktopHandle>,
+    desktop: Option<DesktopDescription>,
     name: String,
     offset: u64,
     directory: bool,
     lock: u32,
+}
+
+impl Handle {
+    fn desktop_handle(&self) -> Option<DesktopHandle> {
+        self.desktop.as_ref().map(DesktopDescription::handle)
+    }
 }
 
 pub(in crate::linux) struct Storage {
@@ -68,6 +77,7 @@ fn errno(error: FsError) -> u64 {
     match error {
         FsError::NotFound => NO_ENTRY,
         FsError::AlreadyExists => EXISTS,
+        FsError::CrossDeviceLink => -18i64 as u64,
         FsError::NotDirectory => NOT_DIR,
         FsError::IsDirectory => IS_DIR,
         FsError::PermissionDenied | FsError::ReadOnly => DENIED,
@@ -249,14 +259,28 @@ impl Storage {
                 ..meta
             },
             1,
+            false,
         )
     }
 
-    fn stat(mem: &mut impl Memory, out: u64, meta: InodeMetadata, dev: u64) -> Result<u64> {
+    fn stat(
+        mem: &mut impl Memory,
+        out: u64,
+        meta: InodeMetadata,
+        dev: u64,
+        deleted: bool,
+    ) -> Result<u64> {
         let mut stat = [0; 144]; // Linux x86-64 struct stat
         stat[..8].copy_from_slice(&dev.to_le_bytes());
         stat[8..16].copy_from_slice(&meta.inode.0.to_le_bytes());
-        stat[16..24].copy_from_slice(&(if meta.is_directory() { 2u64 } else { 1 }).to_le_bytes());
+        let links = if deleted {
+            0u64
+        } else if meta.is_directory() {
+            2
+        } else {
+            1
+        };
+        stat[16..24].copy_from_slice(&links.to_le_bytes());
         stat[24..28].copy_from_slice(&mode(&meta).to_le_bytes());
         stat[28..32].copy_from_slice(&meta.uid.to_le_bytes());
         stat[32..36].copy_from_slice(&meta.gid.to_le_bytes());
@@ -359,7 +383,7 @@ impl Storage {
         name: String,
         flags: u64,
         meta: InodeMetadata,
-        desktop: Option<DesktopHandle>,
+        desktop: Option<DesktopDescription>,
     ) -> Result<u64> {
         let handle = Handle {
             name,
@@ -408,9 +432,9 @@ impl Storage {
         }
         let (bytes, end) = if writing {
             let data = mem.read(ptr, n).ok_or(FAULT)?;
-            let end = if let Some(handle) = h.desktop {
-                home.ok_or(DENIED)?
-                    .write(handle, (!append).then_some(at), data)
+            let end = if let Some(handle) = &h.desktop {
+                handle
+                    .write(home.ok_or(DENIED)?, (!append).then_some(at), data)
                     .map_err(errno)?
             } else {
                 if append {
@@ -423,8 +447,8 @@ impl Storage {
             };
             (data.len(), end)
         } else {
-            let data = if let Some(handle) = h.desktop {
-                home.ok_or(DENIED)?.read(handle, at, n)
+            let data = if let Some(handle) = &h.desktop {
+                handle.read(home.ok_or(DENIED)?, at, n)
             } else {
                 self.volume.regular_file_range(h.inode, at, n)
             }
@@ -515,6 +539,7 @@ impl Storage {
             | 263
             | 266..=269
             | 439 => Some(self.desktop),
+            82 | 264 | 316 if self.desktop => Some(true),
             95 => Some(false),
             _ => None,
         }
@@ -541,14 +566,19 @@ impl Storage {
         }
         let mut op = || -> Result<u64> {
             match nr {
+                82 | 264 | 316 => {
+                    let view = home.as_deref_mut().ok_or(DENIED)?;
+                    return self.desktop_rename(view, files, cwd, mem, (nr, args));
+                }
                 0 | 1 | 17 | 18 => return self.transfer(files, mem, nr, args, home.as_deref_mut()),
                 5 => {
-                    if let Some(h) = files.handle(a)?.desktop {
+                    if let Some(h) = &files.handle(a)?.desktop {
                         return Self::stat(
                             mem,
                             b,
-                            home.as_deref().ok_or(DENIED)?.stat(h).map_err(errno)?,
+                            h.stat(home.as_deref().ok_or(DENIED)?).map_err(errno)?,
                             2,
+                            h.is_deleted(),
                         );
                     }
                     let meta = self
@@ -563,8 +593,8 @@ impl Storage {
                         0 => 0,
                         1 => h.offset,
                         2 => {
-                            if let Some(file) = h.desktop {
-                                home.as_deref().ok_or(DENIED)?.stat(file)
+                            if let Some(file) = &h.desktop {
+                                file.stat(home.as_deref().ok_or(DENIED)?)
                             } else {
                                 self.volume.stat_inode(h.inode)
                             }
@@ -581,8 +611,8 @@ impl Storage {
                 }
                 73 => return files.flock(a, b),
                 74 | 75 => {
-                    if let Some(h) = files.handle(a)?.desktop {
-                        home.as_deref_mut().ok_or(DENIED)?.flush(h).map_err(errno)?;
+                    if let Some(h) = &files.handle(a)?.desktop {
+                        h.flush(home.as_deref_mut().ok_or(DENIED)?).map_err(errno)?;
                     }
                     return Ok(0);
                 }
@@ -590,10 +620,8 @@ impl Storage {
                     if files.object(files.id(a).unwrap()).unwrap().flags & 3 == 0 {
                         return Err(INVALID);
                     }
-                    if let Some(h) = files.handle(a)?.desktop {
-                        home.as_deref_mut()
-                            .ok_or(DENIED)?
-                            .resize(h, b)
+                    if let Some(h) = &files.handle(a)?.desktop {
+                        h.resize(home.as_deref_mut().ok_or(DENIED)?, b)
                             .map_err(errno)?;
                         return Ok(0);
                     }
@@ -614,11 +642,17 @@ impl Storage {
                     return Ok(0);
                 }
                 91 => {
-                    if let Some(handle) = files.handle(a)?.desktop {
+                    if let Some(handle) = &files.handle(a)?.desktop {
                         if files.object(files.id(a).unwrap()).unwrap().flags & PATH != 0 {
                             return Err(BAD_FD);
                         }
-                        return desktop::chmod(home.as_deref_mut().ok_or(DENIED)?, handle, b);
+                        if b & !0o777 != 0 {
+                            return Err(DENIED);
+                        }
+                        handle
+                            .chmod(home.as_deref_mut().ok_or(DENIED)?, b as u16)
+                            .map_err(errno)?;
+                        return Ok(0);
                     }
                     if self.desktop && !files.handle(a)?.name.starts_with("/tmp/") {
                         return Err(DENIED);
@@ -632,7 +666,7 @@ impl Storage {
                 95 => return Ok(core::mem::replace(&mut self.umask, a as u16 & 0o777) as u64),
                 217 => {
                     let h = files.handle_mut(a)?;
-                    if let Some(file) = h.desktop {
+                    if let Some(file) = h.desktop_handle() {
                         let view = home.as_deref().ok_or(DENIED)?;
                         desktop::check_dir(view, h)?;
                         let list = view.entries(file).map_err(errno)?;
@@ -656,16 +690,23 @@ impl Storage {
                 _ => (CWD, a),
             };
             let name = string(mem, pointer)?;
+            // Accept one literal self/fd entry before normalization. No
+            // application name, alias or numeric inode can select a source.
+            if let Some(view) = home.as_deref()
+                && let Some(raw) = name.strip_prefix("/proc/self/fd/")
+            {
+                return Self::proc_fd(view, files, mem, raw, (nr, args));
+            }
             if nr == 262 && d & 0x1000 != 0 && name.is_empty() {
                 if let Some(view) = home.as_deref() {
                     if a as i32 == -100 {
                         let dir = core::str::from_utf8(cwd).map_err(|_| INVALID)?;
                         if desktop::contains(dir) {
                             let meta = view.lookup(dir, AccessRequest::NONE).map_err(errno)?;
-                            return Self::stat(mem, c, meta, 2);
+                            return Self::stat(mem, c, meta, 2, false);
                         }
-                    } else if let Some(h) = files.handle(a)?.desktop {
-                        return Self::stat(mem, c, view.stat(h).map_err(errno)?, 2);
+                    } else if let Some(h) = &files.handle(a)?.desktop {
+                        return Self::stat(mem, c, h.stat(view).map_err(errno)?, 2, h.is_deleted());
                     }
                 }
                 let meta = if a as i32 == -100 {

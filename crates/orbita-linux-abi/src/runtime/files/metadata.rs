@@ -66,8 +66,11 @@ impl Machine<'_> {
                 return Err(2);
             }
             self.stat_record(CWD, &name, true)?[..8] == 2u64.to_le_bytes()
+        } else if let Some(desc) = &self.fd(file as i32)?.desktop {
+            desc.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(super::desktop::errno)?;
+            true
         } else {
-            self.fd(file as i32)?.desktop_file().is_some()
+            false
         };
         if desktop {
             let stats = self.desktop_files.as_ref().ok_or(9)?.space();

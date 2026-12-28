@@ -25,6 +25,7 @@ const UNLOCK: u64 = 8;
 
 #[derive(Default)]
 struct State {
+    native_inode: Option<orbita_fs::InodeId>,
     readers: usize,
     exclusive: bool,
     moved: Option<String>,
@@ -42,8 +43,26 @@ pub(super) struct Registry {
 }
 
 impl Registry {
+    #[cfg(all(test, not(feature = "tools")))]
     pub(super) fn is_open(&self, path: &str) -> bool {
         self.open.get(path).is_some_and(|entry| entry.strong_count() != 0)
+    }
+
+    // Another process family can unlink a native file while this machine
+    // is parked. A reused spelling must never inherit the stale inode's locks.
+    pub(super) fn check_desktop_inode(&mut self, path: &str, inode: orbita_fs::InodeId) {
+        if self.open.get(path).and_then(Weak::upgrade)
+            .is_some_and(|state| state.borrow().native_inode != Some(inode))
+        {
+            self.unlink(path);
+        }
+    }
+
+    pub(super) fn open_desktop(&mut self, path: &str, inode: orbita_fs::InodeId) -> Rc<Lease> {
+        self.check_desktop_inode(path, inode);
+        let lease = self.open(path);
+        lease.state.borrow_mut().native_inode = Some(inode);
+        lease
     }
 
     pub(super) fn open(&mut self, path: &str) -> Rc<Lease> {
@@ -158,6 +177,12 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    // Opening /proc/self/fd/N creates a separate open description. Its
+    // flock ownership is independent, but the inode and record locks match.
+    pub(super) fn reopen(&self) -> Rc<Self> {
+        Rc::new(Self { state: self.state.clone(), held: Cell::new(UNLOCK) })
+    }
+
     pub(super) fn redirected(&self) -> Option<String> {
         self.state.borrow().moved.clone()
     }

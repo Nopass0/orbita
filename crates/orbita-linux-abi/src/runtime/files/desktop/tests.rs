@@ -1,6 +1,10 @@
 //! Exercise actual descriptor/syscall dispatch, then inspect the borrowed
 //! Orbita volume independently once control has returned to the desktop.
 use super::*;
+
+mod rename;
+mod reopen;
+mod unlink;
 use crate::store::Store;
 use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
 
@@ -144,7 +148,8 @@ fn malformed_removals_and_clipped_paths_cannot_target_a_different_object() {
     assert_eq!(m.files(263, [fd, p + 4, 0, 0, 0, 0]), Err(2));
     assert_eq!(m.files(263, [dir, p + 4, 0x200, 0, 0, 0]), Err(2));
     assert_eq!(m.files(268, [fd, p + 4, 0, 0, 0, 0]), Err(2));
-    assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Err(16));
+    assert_eq!(m.files(5, [fd, p + 512, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.vm.word(p + 528).unwrap(), 1);
     assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
     assert_eq!(m.files(3, [dir, 0, 0, 0, 0, 0]), Ok(0));
     let x = p + 256;

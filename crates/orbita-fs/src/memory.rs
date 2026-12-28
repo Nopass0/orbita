@@ -1,11 +1,12 @@
 mod desktop;
-pub use desktop::{DesktopFiles, DesktopGrant, DesktopHandle};
+pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle};
 mod session;
 mod source;
 pub use source::{FileRead, FileSource};
 use source::FileData;
 
 use alloc::collections::BTreeMap;
+mod mirror;
 pub(crate) mod profile;
 use alloc::sync::Arc;
 use alloc::string::{String, ToString};
@@ -193,6 +194,12 @@ pub struct MemoryVolume {
     // hard links. Keep repeated values when names share a directory.
     aliases: BTreeMap<InodeId, Vec<InodeId>>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
+    // Only live application descriptions keep strong references to leases.
+    // Detached bytes stay outside the name and ordinary inode tables.
+    desktop_leases: BTreeMap<InodeId, alloc::sync::Weak<desktop::Lease>>,
+    desktop_orphans: Vec<desktop::Orphan>,
+    desktop_orphan_sweep: Arc<core::sync::atomic::AtomicBool>,
+    desktop_lease_sweep: usize,
     // Only the borrowed-slice API needs a volume-owned read pin.
     borrowed: spin::Mutex<Vec<InodeId>>,
 }
@@ -264,6 +271,10 @@ impl MemoryVolume {
             nodes,
             aliases: BTreeMap::new(),
             handles: BTreeMap::new(),
+            desktop_leases: BTreeMap::new(),
+            desktop_orphans: Vec::new(),
+            desktop_orphan_sweep: Arc::new(core::sync::atomic::AtomicBool::new(false)),
+            desktop_lease_sweep: 256,
             borrowed: spin::Mutex::new(Vec::new()),
         }
     }
@@ -339,6 +350,7 @@ impl MemoryVolume {
         }
         let block_size = self.geometry.block_size;
         let required = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
+        self.collect_desktop_orphans();
         if required > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
@@ -361,6 +373,15 @@ impl MemoryVolume {
     ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child_following(parent, name, 0)?;
+        self.replace_version_at(parent, name, existing, length, build)
+    }
+
+    // The shell and disk mirror resolve names differently. Use one quota,
+    // publication and revision path after either caller selects a target.
+    fn replace_version_at(
+        &mut self, parent: InodeId, name: &str, existing: Option<InodeId>, length: usize,
+        build: impl FnOnce() -> Result<FileData, FsError>,
+    ) -> Result<InodeId, FsError> {
         let old_blocks = if let Some(inode) = existing {
             let node = self.node(inode)?;
             if !node.metadata.is_file() {
@@ -372,6 +393,7 @@ impl MemoryVolume {
         };
         let block_size = self.geometry.block_size;
         let required = (length as u64).div_ceil(u64::from(block_size.0));
+        self.collect_desktop_orphans();
         if required.saturating_sub(old_blocks) > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
@@ -474,6 +496,7 @@ impl MemoryVolume {
         let block_size = self.geometry.block_size;
         let old = self.nodes.get(&inode).ok_or(FsError::NotFound)?.metadata.blocks;
         let blocks = (size as u64).div_ceil(block_size.as_u64());
+        self.collect_desktop_orphans();
         if blocks > old && blocks - old > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
@@ -510,6 +533,7 @@ impl MemoryVolume {
         let block_size = self.geometry.block_size;
         let blocks = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
         let old = self.node(inode)?.metadata.blocks;
+        self.collect_desktop_orphans();
         if blocks > old && blocks - old > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
@@ -1341,6 +1365,10 @@ impl MemoryVolume {
             }
         }
 
+        for node in self.live_desktop_orphans() {
+            files += 1;
+            allocated_blocks = allocated_blocks.saturating_add(node.metadata.blocks);
+        }
         let total_blocks = self.geometry.block_count;
         let free_blocks = total_blocks.saturating_sub(allocated_blocks);
         VolumeSpaceStats {
@@ -1365,6 +1393,8 @@ impl MemoryVolume {
                 directories += 1;
             }
         }
+        let detached = self.live_desktop_orphans().count() as u64;
+        files += detached;
         VolumeStatistics {
             volume: self.volume,
             mounted: true,
@@ -1374,7 +1404,7 @@ impl MemoryVolume {
             directories,
             symlinks: 0,
             special_nodes: 0,
-            inodes: self.nodes.len() as u64,
+            inodes: self.nodes.len() as u64 + detached,
             extents: files,
             tx_count: 0,
             last_checkpoint_tx: None,
@@ -1644,6 +1674,9 @@ impl FilesystemVolume for MemoryVolume {
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
         self.session_access(child_inode, true)?;
         let child = self.node(child_inode)?;
+        if self.desktop_busy(child_inode) {
+            return Err(FsError::Busy);
+        }
         let names = child.desktop_names_after(Some(name), None)?;
         if let MemoryNodeData::Directory(children) = &child.data
             && !children.is_empty()
@@ -1674,6 +1707,7 @@ impl FilesystemVolume for MemoryVolume {
             if aliases.is_empty() { self.aliases.remove(&child_inode); }
         } else {
             self.nodes.remove(&child_inode);
+            self.desktop_leases.remove(&child_inode);
         }
         Ok(())
     }

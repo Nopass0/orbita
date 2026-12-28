@@ -347,6 +347,7 @@ fn positional_io_checks_offsets_and_keeps_cursors_shared_only_on_dup() {
 }
 
 mod active_home {
+    mod rename;
     use super::*;
     use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
 
@@ -494,7 +495,16 @@ mod active_home {
         assert!(fd >= 3 && fd < 1024);
         assert_eq!(t.run(262, [fd, 90, 200, 0x1000]), 0);
         assert_eq!(t.run(263, [dir, 40, 0, 0]), 0);
-        assert_eq!(t.run(84, [20, 0, 0, 0]), 0);
+        assert_eq!(t.run(262, [fd, 90, 200, 0x1000]), 0);
+        assert_eq!(&t.mem.0[216..224], &0u64.to_le_bytes());
+        assert_eq!(t.run(3, [fd, 0, 0, 0]), 0);
+        assert_eq!(t.run(263, [dir, 40, 0, 0]), -2i64 as u64);
+        assert_eq!(t.run(84, [20, 0, 0, 0]), -16i64 as u64);
+        // A second borrower can move this open directory but cannot
+        // discard its inode. A stale dirfd must not follow the new path.
+        assert_eq!(t.fs.remove_path("/home/user/work/d"), Err(orbita_fs::FsError::Busy));
+        t.fs.rename_path("/home/user/work/d", "/home/user/work/old")
+            .unwrap();
         assert_eq!(t.run(83, [20, 0o700, 0, 0]), 0);
         assert!((t.run(257, [dir, 40, 0x42, 0o600]) as i64) < 0);
         assert!((t.run(81, [dir, 0, 0, 0]) as i64) < 0);

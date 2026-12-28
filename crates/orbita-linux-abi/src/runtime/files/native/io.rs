@@ -61,7 +61,7 @@ impl Machine<'_> {
             // A temporary redirection does not close the original table
             // entry or remove its registration from the original epoll.
             if let Some(file) = self.fds.remove(&number)
-                && file.desktop_file().is_some()
+                && file.desktop_file().is_some() && !file.desktop_deleted()
             {
                 self.changes.closed(
                     &file.current_path(),

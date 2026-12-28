@@ -232,3 +232,46 @@ fn shared_mapping_uses_one_complete_verified_member_and_existing_writeback() {
 
 #[cfg(not(target_os = "orbita"))]
 mod original;
+
+#[test]
+fn a_private_desktop_mapping_never_selects_a_pending_member_with_the_same_name() {
+    use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
+    let mut fs = Store::new();
+    let source = Rc::new(Source::default());
+    fs.pending.owner = Some(source.clone());
+    fs.pending.files.insert(
+        "/home/user/seed".into(),
+        Rc::new(Member::new("/libtest".into(), N, source.clone())),
+    );
+    let mut home = MemoryVolume::new(
+        VolumeId(1),
+        BlockSize(512),
+        512,
+        FsCapabilities {
+            block_size: BlockSize(512),
+            features: &[],
+        },
+    );
+    home.create_dir_all("/home/user").unwrap();
+    home.create_file_path("/home/user/seed", b"native").unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.bind_files(
+        DesktopFiles::bind(&mut home, 1000).unwrap(),
+        "/home/user",
+        &mut Vec::new(),
+    );
+    let p = m.vm.allocate(PAGE, PAGE, 3).unwrap();
+    m.vm.write(p, b"seed\0").unwrap();
+    let fd = call(&mut m, 2, [p, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(call(&mut m, 17, [fd, p + 64, 10, 0, 0, 0]), Ok(6));
+    assert_eq!(m.vm.read(p + 64, 6).unwrap(), b"native");
+    for rights in [1, 3] {
+        let ptr = call(&mut m, 9, [0, PAGE, rights, PRIVATE, fd, 0]).unwrap();
+        assert_eq!(m.vm.read(ptr, 6).unwrap(), b"native");
+        assert!(!m.vm.executable_at(ptr));
+    }
+    assert_eq!(call(&mut m, 9, [0, PAGE, 5, PRIVATE, fd, 0]), Err(1));
+    assert_eq!(source.pages.get(), 0);
+    assert_eq!(source.full.get(), 0);
+    assert!(m.fs.pending.files.contains_key("/home/user/seed"));
+}

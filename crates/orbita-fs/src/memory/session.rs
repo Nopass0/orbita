@@ -38,6 +38,7 @@ impl MemoryVolume {
         match result {
             Ok(view) => {
                 self.session = Some(view);
+                self.desktop_orphans.clear();
                 self.session_epoch = self.session_epoch.wrapping_add(1);
                 if previous.is_none_or(|v| v.active != view.active) {
                     // Drop old handle mappings on an identity switch. Keep
@@ -60,6 +61,7 @@ impl MemoryVolume {
     /// disables login with no secondary users. No files are deleted.
     pub fn leave_desktop_home(&mut self) {
         if self.session.take().is_some() {
+            self.desktop_orphans.clear();
             self.session_epoch = self.session_epoch.wrapping_add(1);
             self.handles.clear();
             self.revision = self.revision.wrapping_add(1);

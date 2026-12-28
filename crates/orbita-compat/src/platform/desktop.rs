@@ -2,7 +2,7 @@
 //! C:\ names only /home/user. No path can select another drive or a device.
 use super::{Api, Console, Memory, ProcessCall, Reply};
 use alloc::{string::String, vec::Vec};
-use orbita_fs::{AccessRequest, DesktopFiles, DesktopHandle, FsError, InodeMetadata};
+use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
 const ROOT: &str = "/home/user";
 const FIRST: u64 = 0x4000_0000;
@@ -16,7 +16,7 @@ type Result<T> = core::result::Result<T, u32>;
 
 struct File {
     token: u64,
-    handle: DesktopHandle,
+    description: DesktopDescription,
     path: String,
     position: u64,
     rights: u32,
@@ -122,15 +122,16 @@ fn attributes(meta: &InodeMetadata) -> u32 {
     }
 }
 
-fn information(mem: &mut Memory, at: u64, meta: InodeMetadata, by_handle: bool) -> Result<u64> {
+fn information(mem: &mut Memory, at: u64, meta: InodeMetadata, links: Option<u32>) -> Result<u64> {
+    let by_handle = links.is_some();
     let mut data = [0; 52];
     data[..4].copy_from_slice(&attributes(&meta).to_le_bytes());
     let size = if by_handle { 32 } else { 28 };
     data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
     data[size + 4..size + 8].copy_from_slice(&(meta.size_bytes as u32).to_le_bytes());
-    if by_handle {
+    if let Some(links) = links {
         data[28..32].copy_from_slice(&2u32.to_le_bytes());
-        data[40..44].copy_from_slice(&1u32.to_le_bytes());
+        data[40..44].copy_from_slice(&links.to_le_bytes());
         data[44..48].copy_from_slice(&((meta.inode.0 >> 32) as u32).to_le_bytes());
         data[48..].copy_from_slice(&(meta.inode.0 as u32).to_le_bytes());
     }
@@ -282,7 +283,10 @@ impl Files {
                     return Err(DENIED);
                 }
                 for file in &self.open {
-                    if home.stat(file.handle).is_ok_and(|m| m.inode == meta.inode)
+                    if file
+                        .description
+                        .stat(home)
+                        .is_ok_and(|m| m.inode == meta.inode)
                         && (file.rights & !sharing != 0 || rights & !file.sharing != 0)
                     {
                         return Err(32);
@@ -295,14 +299,21 @@ impl Files {
         };
         let create = matches!(disposition, 1 | 2 | 4).then_some(0o644);
         self.open.try_reserve(1).map_err(|_| 8u32)?;
-        let handle = home
-            .open(&path, access, create, disposition == 1, truncate, false)
+        let description = home
+            .open_description(&path, access, create, disposition == 1, truncate, false)
             .map_err(winerror)?;
+        // The independent process that renames this file may borrow
+        // the same volume much later, without our local handle table.
+        let description = if sharing & 4 == 0 {
+            description.deny_delete()
+        } else {
+            description
+        };
         let token = self.next;
         self.next += 1;
         self.open.push(File {
             token,
-            handle,
+            description,
             path,
             position: 0,
             rights,
@@ -391,7 +402,7 @@ impl Files {
                 if b as u32 != 0 {
                     return Err(INVALID);
                 }
-                return information(mem, c, meta, false);
+                return information(mem, c, meta, None);
             }
             _ => {}
         }
@@ -401,23 +412,33 @@ impl Files {
             .position(|h| h.token == a)
             .ok_or(BAD_HANDLE)?;
         let file = &mut self.open[index];
-        let handle = file.handle;
+        let handle = &file.description;
         match api {
             Api::GetFileType => {
-                home.stat(handle).map_err(winerror)?;
+                handle.stat(home).map_err(winerror)?;
             }
             Api::GetFileSizeEx => {
-                let size = home.stat(handle).map_err(winerror)?.size_bytes;
+                let size = handle.stat(home).map_err(winerror)?.size_bytes;
                 store(mem, b, &size.to_le_bytes())?;
             }
             Api::GetFileInformationByHandle => {
-                return information(mem, b, home.stat(handle).map_err(winerror)?, true);
+                let meta = handle.stat(home).map_err(winerror)?;
+                return information(mem, b, meta, Some(u32::from(!handle.is_deleted())));
             }
             Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {
                 if d as u32 != 0 {
                     return Err(INVALID);
                 }
-                home.stat(handle).map_err(winerror)?;
+                let meta = handle.stat(home).map_err(winerror)?;
+                if handle.is_deleted()
+                    || home
+                        .lookup(&file.path, AccessRequest::NONE)
+                        .map_err(winerror)?
+                        .inode
+                        != meta.inode
+                {
+                    return Err(winerror(FsError::NotFound));
+                }
                 return display(
                     mem,
                     b,
@@ -431,7 +452,7 @@ impl Files {
                 let base = match d as u32 {
                     0 => 0,
                     1 => file.position,
-                    2 => home.stat(handle).map_err(winerror)?.size_bytes,
+                    2 => handle.stat(home).map_err(winerror)?.size_bytes,
                     _ => return Err(INVALID),
                 };
                 let next = base
@@ -459,15 +480,15 @@ impl Files {
                     } else {
                         mem.read(b, count).map_err(|_| ADDRESS)?
                     };
-                    let next = home
-                        .write(handle, (!file.append).then_some(file.position), data)
+                    let next = handle
+                        .write(home, (!file.append).then_some(file.position), data)
                         .map_err(winerror)?;
                     (next, data.len())
                 } else {
                     if file.rights & 1 == 0 {
                         return Err(DENIED);
                     }
-                    let data = home.read(handle, file.position, count).map_err(winerror)?;
+                    let data = handle.read(home, file.position, count).map_err(winerror)?;
                     if !data.is_empty() {
                         store(mem, b, data)?;
                     }

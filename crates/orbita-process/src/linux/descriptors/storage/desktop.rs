@@ -1,6 +1,8 @@
 //! Translate the static x86-64 file ABI to Orbita's active login view.
 use super::*;
 
+mod rename;
+
 pub(super) const HOME: &str = "/home/user";
 
 pub(super) fn contains(name: &str) -> bool {
@@ -31,7 +33,7 @@ pub(super) fn check_dir(view: &DesktopFiles<'_>, h: &Handle) -> Result<()> {
     if !h.directory {
         return Err(NOT_DIR);
     }
-    if let Some(file) = h.desktop {
+    if let Some(file) = h.desktop_handle() {
         // A dirfd is an inode reference. If the path was replaced, never
         // rebind it to the new directory during relative path resolution.
         let meta = view.stat(file).map_err(errno)?;
@@ -118,7 +120,7 @@ impl Storage {
                 let create =
                     (data && flags & CREATE != 0).then_some(bits as u16 & 0o777 & !self.umask);
                 let handle = view
-                    .open(
+                    .open_description(
                         &name,
                         access,
                         create,
@@ -127,7 +129,7 @@ impl Storage {
                         flags & DIRECTORY != 0,
                     )
                     .map_err(errno)?;
-                let meta = view.stat(handle).map_err(errno)?;
+                let meta = view.stat(handle.handle()).map_err(errno)?;
                 Self::install(files, name, flags, meta, Some(handle))
             }
             4 | 6 | 262 => {
@@ -135,7 +137,7 @@ impl Storage {
                     return Err(INVALID);
                 }
                 let meta = view.lookup(&name, AccessRequest::NONE).map_err(errno)?;
-                Self::stat(mem, if nr == 262 { c } else { b }, meta, 2)
+                Self::stat(mem, if nr == 262 { c } else { b }, meta, 2, false)
             }
             21 | 269 | 439 => {
                 let rights = if nr == 21 { b } else { c };
@@ -181,8 +183,15 @@ impl Storage {
                 if nr == 263 && c & !0x200 != 0 {
                     return Err(INVALID);
                 }
-                view.remove(&name, nr == 84 || nr == 263 && c & 0x200 != 0)
-                    .map_err(errno)?;
+                let dir = nr == 84 || nr == 263 && c & 0x200 != 0;
+                if name == HOME || dir && cwd.as_slice() == name.as_bytes() {
+                    return Err(errno(FsError::Busy));
+                }
+                if dir {
+                    view.remove(&name, true).map_err(errno)?;
+                } else {
+                    view.unlink_file(&name).map_err(errno)?;
+                }
                 Ok(0)
             }
             90 | 268 => {

@@ -13,7 +13,8 @@ pub(super) fn reserved_name(name: &str) -> bool {
     normalized.starts_with(".orbita-") || normalized == ".browser-engine"
 }
 
-/// An open description granted at a checked path. Duplicates may share it.
+/// Access to a checked inode. Use [DesktopDescription] to keep it open
+/// across scheduler slices or between independently borrowed desktop views.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DesktopHandle {
     inode: InodeId,
@@ -60,6 +61,7 @@ impl<'a> DesktopFiles<'a> {
         {
             return Err(FsError::PermissionDenied);
         }
+        fs.collect_desktop_orphans();
         Ok(Self { fs, uid, root })
     }
 
@@ -73,7 +75,7 @@ impl<'a> DesktopFiles<'a> {
     /// Files marked privileged can never become writable application data.
     fn metadata(&self, inode: InodeId) -> Result<InodeMetadata, FsError> {
         let node = self.fs.node(inode)?;
-        let mut m = node.metadata;
+        let m = node.metadata;
         if !matches!(
             node.data,
             MemoryNodeData::File(_) | MemoryNodeData::Directory(_)
@@ -84,6 +86,10 @@ impl<'a> DesktopFiles<'a> {
         {
             return Err(FsError::PermissionDenied);
         }
+        Ok(self.present(m))
+    }
+
+    fn present(&self, mut m: InodeMetadata) -> InodeMetadata {
         // Before accounts are enabled the GUI and mirror create local files
         // with zero owner fields. Present those as the local desktop owner
         // only within the verified home, still applying mode bits and ACLs.
@@ -91,7 +97,7 @@ impl<'a> DesktopFiles<'a> {
             m.uid = self.uid;
             m.gid = self.uid;
         }
-        Ok(m)
+        m
     }
 
     fn authorize(&self, inode: InodeId, request: AccessRequest) -> Result<InodeMetadata, FsError> {
@@ -349,6 +355,12 @@ impl<'a> DesktopFiles<'a> {
             return Err(FsError::PermissionDenied);
         }
         let node = self.fs.node_mut(m.inode)?;
+        Self::set_mode(node, mode);
+        Ok(())
+    }
+
+    fn set_mode(node: &mut MemoryNode, mode: u16) {
+        let m = node.metadata;
         if let Some(acl) = node.acl.as_mut() {
             let masked = acl.iter().any(|e| e.tag == crate::ACL_MASK);
             for entry in acl {
@@ -365,7 +377,6 @@ impl<'a> DesktopFiles<'a> {
         let bits = mode | (m.permissions.0 & 0o1000);
         node.metadata.permissions = InodePermissions(bits);
         node.metadata.mode = FileMode((m.mode.0 & !0o7777) | u32::from(bits));
-        Ok(())
     }
 
     /// Remove an entry of the expected type, never the mount point.
@@ -387,13 +398,14 @@ impl<'a> DesktopFiles<'a> {
     pub fn rename(&mut self, old: &str, new: &str) -> Result<(), FsError> {
         let (old_parent, old_name) = self.parent(old)?;
         let (new_parent, new_name) = self.parent(new)?;
-        self.lookup(old, AccessRequest::NONE)?;
+        let source = self.lookup(old, AccessRequest::NONE)?;
         match self.lookup(new, AccessRequest::NONE) {
             Ok(_) if new == old => return Ok(()),
             Err(FsError::NotFound) => {}
             Ok(_) => return Err(FsError::AlreadyExists),
             Err(e) => return Err(e),
         }
+        self.fs.check_delete_share(source.inode)?;
         // Do not pass a checked name back through the shell path parser.
         // Its whitespace/alias rules could select a different directory.
         let src = DirectoryHandle(self.fs.handle_for_inode(old_parent));
@@ -408,6 +420,13 @@ fn valid(name: &str) -> Result<(), FsError> {
     }
     validate_name(name)
 }
+
+mod lease;
+pub use lease::DesktopDescription;
+pub(super) use lease::Lease;
+mod orphan;
+pub(super) use orphan::Orphan;
+mod replace;
 
 #[cfg(test)]
 mod tests;

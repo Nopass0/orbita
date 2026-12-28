@@ -244,6 +244,14 @@ impl Registry {
             q.dispatch(path, DELETE_SELF, dir, 0, false);
         });
     }
+    // Replacing a name destroys the old inode. Retire its watches before
+    // moving the source watches there. The directory sees a single move.
+    pub(in crate::runtime) fn replaced(&mut self, path: &str) {
+        self.each(|q| {
+            q.dispatch(path, ATTRIB, false, 0, false);
+            q.dispatch(path, DELETE_SELF, false, 0, false);
+        });
+    }
     pub(in crate::runtime) fn detached(&mut self, name: &str, old: &str, new: &str) {
         self.each(|q| {
             q.dispatch(name, DELETE, false, 0, true);

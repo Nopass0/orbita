@@ -30,8 +30,12 @@ pub(super) fn errno(error: FsError) -> i32 {
 }
 
 impl Descriptor {
+    pub(super) fn desktop_deleted(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|file| file.is_deleted())
+    }
+
     pub(in crate::runtime) fn desktop_file(&self) -> Option<DesktopHandle> {
-        self.desktop.as_deref().copied()
+        self.desktop.as_deref().map(orbita_fs::DesktopDescription::handle)
     }
 }
 
@@ -107,21 +111,25 @@ impl<'a> Machine<'a> {
         if mode & 0o7000 != 0 {
             return Err(1);
         }
-        let file = match fd {
-            Some(fd) => {
-                let desc = self.fd(fd)?;
-                if desc.status() & 0x20_0000 != 0 {
-                    return Err(9);
-                }
-                desc.desktop_file().ok_or(9)?
+        if let Some(fd) = fd {
+            let desc = self.fd(fd)?;
+            if desc.status() & 0x20_0000 != 0 {
+                return Err(9);
             }
-            None => self
-                .desktop_files
-                .as_mut()
-                .ok_or(2)?
-                .open(path, Access::NONE, None, false, false, false)
-                .map_err(errno)?,
-        };
+            let file = desc.desktop.clone().ok_or(9)?;
+            let home = self.desktop_files.as_mut().ok_or(9)?;
+            if file.stat(home).map_err(errno)?.uid != home.login_uid() {
+                return Err(1);
+            }
+            file.chmod(home, mode as u16 & 0o777).map_err(errno)?;
+            if !file.is_deleted() {
+                self.changes.attributes(path, file.handle().is_directory());
+            }
+            return Ok(0);
+        }
+        let file = self.desktop_files.as_mut().ok_or(2)?
+            .open(path, Access::NONE, None, false, false, false)
+            .map_err(errno)?;
         let home = self.desktop_files.as_mut().ok_or(9)?;
         if home.stat(file).map_err(errno)?.uid != home.login_uid() {
             return Err(1);
@@ -202,8 +210,8 @@ impl<'a> Machine<'a> {
         let number = self.free_fd(0)?;
         let home = self.desktop_files.as_mut().ok_or(2)?;
         let new = create && home.lookup(&key, Access::NONE) == Err(FsError::NotFound);
-        let handle = home
-            .open(
+        let description = home
+            .open_description(
                 &key,
                 access,
                 permissions,
@@ -218,8 +226,10 @@ impl<'a> Machine<'a> {
             flags & !(64 | 128 | 512)
         };
         let mut desc = Descriptor::new(key, 0, flags);
-        desc.desktop = Some(Rc::new(handle));
-        desc.lock = Some(self.locks.open(&desc.path));
+        let handle = description.handle();
+        let inode = description.stat(home).map_err(errno)?.inode;
+        desc.desktop = Some(Rc::new(description));
+        desc.lock = Some(self.locks.open_desktop(&desc.path, inode));
         if handle.is_directory() {
             desc.directory = Some(directory::Cursor::default());
         }
@@ -233,6 +243,43 @@ impl<'a> Machine<'a> {
             self.changes.opened(&desc.path, handle.is_directory());
         }
         self.fds.insert(number, desc);
+        Ok(number as u64)
+    }
+
+    // No O_PATH, directory, creation or truncation through proc. A
+    // successful open starts at offset zero regardless of the source fd.
+    pub(super) fn desktop_reopen(&mut self, source: i32, flags: u64) -> Result<u64> {
+        const ALLOWED: u64 = 3 | 1024 | 2048 | 0x8000 | CLOEXEC;
+        if flags & 0x20000 != 0 {
+            return Err(40);
+        }
+        if flags & lookup::DIRECTORY != 0 {
+            return Err(20);
+        }
+        if flags & !ALLOWED != 0 {
+            return Err(13);
+        }
+        let access = match flags & 3 {
+            0 => Access::READ,
+            1 => Access::WRITE,
+            2 => Access::READ_WRITE,
+            _ => return Err(22),
+        };
+        let desc = self.fd(source)?;
+        if desc.status() & 0x20_0000 != 0 || desc.directory.is_some() {
+            return Err(13);
+        }
+        let file = desc.desktop.as_ref().ok_or(9)?
+            .reopen(self.desktop_files.as_ref().ok_or(9)?, access)
+            .map_err(errno)?;
+        let number = self.free_fd(0)?;
+        let mut opened = Descriptor::new(desc.current_path().into_owned(), 0, flags);
+        opened.lock = Some(desc.lock.as_ref().ok_or(9)?.reopen());
+        if !file.is_deleted() {
+            self.changes.opened(&opened.path, false);
+        }
+        opened.desktop = Some(Rc::new(file));
+        self.fds.insert(number, opened);
         Ok(number as u64)
     }
 
@@ -252,20 +299,20 @@ impl<'a> Machine<'a> {
     }
 
     pub(super) fn desktop_remove(&mut self, key: &str, dir: bool) -> Result<u64> {
-        // MemoryVolume frees an unlinked inode immediately. Do not leave
-        // another process, dup or queued fd with a dangling description.
         if key == "/home/user"
-            || self.locks.is_open(key)
             || (dir && (self.cwd == key || self.family.parked_dirs().any(|p| *p == key)))
         {
             return Err(16);
         }
-        self.desktop_files
-            .as_mut()
-            .ok_or(2)?
-            .remove(key, dir)
-            .map_err(errno)?;
-        self.locks.retire(key);
+        let home = self.desktop_files.as_mut().ok_or(2)?;
+        if dir {
+            home.remove(key, true).map_err(errno)?;
+        } else {
+            home.unlink_file(key).map_err(errno)?;
+        }
+        // The old lock remains attached to its open descriptions. Do not
+        // allocate a hidden overlay name or bind future opens to this lock.
+        self.locks.unlink(key);
         self.changes.deleted(key, dir);
         Ok(0)
     }

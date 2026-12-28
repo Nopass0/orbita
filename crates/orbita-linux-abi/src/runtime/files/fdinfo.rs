@@ -68,9 +68,9 @@ impl Machine<'_> {
         // This private tree does not advertise a mount ID in statx.
         let ino = match desc.namespace() {
             Some(ns) => ns.inode(),
-            None => match desc.desktop_file() {
-                Some(file) => self.desktop_files.as_ref().ok_or(9)?
-                    .stat(file).map_err(super::desktop::errno)?.inode.0,
+            None => match &desc.desktop {
+                Some(file) => file.stat(self.desktop_files.as_ref().ok_or(9)?)
+                    .map_err(super::desktop::errno)?.inode.0,
                 None => self.locks.inode(self.fs.primary(&desc.current_path())),
             },
         };
