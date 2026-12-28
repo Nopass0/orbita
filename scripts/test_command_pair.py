@@ -4,7 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from command_pair import BOOTS, compare
+from unittest.mock import patch
+
+from command_pair import BOOTS, compare, run_boot
 
 
 class CommandPair(unittest.TestCase):
@@ -25,6 +27,22 @@ class CommandPair(unittest.TestCase):
                            command_pages=dict(images=1, deferred=4 << 20, populated=1 << 20,
                                               reads=2, fetches=1))
             (path / "results.json").write_text(json.dumps([row]))
+
+    @patch("command_pair.subprocess.run")
+    def test_check_kvm_before_every_boot_and_reject_a_mode_change(self, run):
+        run.return_value.stdout = "kvm\n"
+        for name, mode in BOOTS:
+            run_boot("yandex", mode, "disk", self.root / name)
+        self.assertEqual(run.call_count, 8)
+        for check, guest in zip(run.call_args_list[::2], run.call_args_list[1::2]):
+            self.assertEqual(check.args[0][1].name, "qemu-ci-cpu.sh")
+            self.assertEqual(check.args[0][-1], "kvm")
+            argv = guest.args[0]
+            self.assertEqual(argv[argv.index("--cpu-accelerator") + 1], "kvm")
+        run.return_value.stdout = "tcg\n"
+        with self.assertRaises(ValueError):
+            run_boot("yandex", "candidate", "disk", self.root / "bad")
+        self.assertEqual(run.call_count, 9)
 
     def test_independent_phase_deltas(self):
         result = compare(self.root, "chromium")

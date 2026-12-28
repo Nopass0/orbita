@@ -93,6 +93,18 @@ def digest(path):
     return value.hexdigest()
 
 
+def run_boot(case, efi, disk, out):
+    # The hosted runner can recreate /dev/kvm after the previous VM exits.
+    # Use the same checked selection before every launch, never a TCG fallback.
+    selected = subprocess.run(["bash", Path(__file__).with_name("qemu-ci-cpu.sh"), "kvm"],
+                              check=True, stdout=subprocess.PIPE, text=True, timeout=30)
+    if selected.stdout.strip() != "kvm":
+        raise ValueError("cold command timing requires KVM for every boot")
+    subprocess.run([sys.executable, "-B", Path(__file__).with_name("qemu-linux-commands.py"),
+                    "--short-names", "--cases", case, "--cpu-accelerator", "kvm",
+                    "--efi", efi, "--pkg", disk, "--out", out], check=True, timeout=720)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=("yandex", "chromium"), required=True)
@@ -108,11 +120,8 @@ def main():
     if fingerprints["control"] == fingerprints["candidate"]:
         raise ValueError("both guest builds are identical")
     for name, mode in BOOTS:
-        subprocess.run([sys.executable, "-B", Path(__file__).with_name("qemu-linux-commands.py"),
-                        "--short-names", "--cases", args.case, "--cpu-accelerator", "kvm",
-                        "--efi", args.candidate if mode == "paged" else args.control,
-                        "--pkg", args.pkg, "--out", args.out / name],
-                       check=True, timeout=720)
+        run_boot(args.case, args.candidate if mode == "paged" else args.control,
+                 args.pkg, args.out / name)
     if {k: digest(v) for k, v in inputs.items()} != fingerprints:
         raise ValueError("builds or disk changed during comparison")
     report = compare(args.out, args.case, args.comparison)
