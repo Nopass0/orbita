@@ -81,6 +81,7 @@ EFI рабочего стола с `orbita-kernel/test-kit` и соответс�
 
 ```sh
 python3 scripts/qemu-ble-hid.py BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd target/ble-disconnect --desktop-packages target/orbita-pkg.img
+python3 scripts/qemu-ble-hid.py BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd target/ble-fragmented --desktop-packages target/orbita-pkg.img --fragmented
 python3 scripts/qemu-ble-hid.py BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd target/ble-detach --desktop-packages target/orbita-pkg.img --detach
 python3 scripts/qemu-ble-hid.py BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd target/ble-deny --desktop-packages target/orbita-pkg.img --deny
 ```
@@ -95,6 +96,7 @@ python3 scripts/qemu-ble-hid.py production/BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd
 | Сценарий | Ожидаемая проверка |
 | --- | --- |
 | Обычный | После `Disconnection Complete` указатель снова управляется через Ctrl+Alt. |
+| `--fragmented` | Чтение карты HID и ввод проходят с фрагментацией ACL. Все 16 перемещений дают те же 160 пикселей. |
 | `--detach` | Удаление порта VirtIO обнуляет ожидающие данные и зажатую кнопку. |
 | `--deny` | При ошибке ATT `Insufficient Authentication` ввод не активируется, запрос записи CCCD не отправляется. |
 | `--no-lab` | За два отчёта графического цикла на тестовый порт не отправлено ни одного байта. |
@@ -108,6 +110,41 @@ python3 scripts/qemu-ble-hid.py production/BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd
 и перемещает окно ещё на 72 пикселя уже клавиатурой. В каталоге остаются
 снимки PPM и журнал гостя `serial.log`.
 
+### Сборка входящих пакетов LE ACL
+
+Граница порции байтов VirtIO может проходить внутри кадра H4. Отдельно
+контроллер может разделить одно сообщение L2CAP на несколько пакетов ACL.
+Сначала `H4Rx` выделяет из потока целые кадры. Затем `AttRx` проверяет
+номер соединения, отсутствие широковещательного флага и порядок фрагментов
+(PB = 10₂ для начала, PB = 01₂ для продолжения). Заголовок L2CAP содержит
+общую длину ATT и номер канала 4. В продолжении заголовка нет.
+
+```mermaid
+sequenceDiagram
+    participant C as Контроллер H4
+    participant R as Приёмник ACL
+    participant G as Клиент ATT
+    C->>R: Начало ответа, PB 10
+    C->>R: Number Of Completed Packets
+    Note over R: Кредит возвращён, ответ ещё не готов
+    C->>R: Продолжение, PB 01
+    C->>R: Последние байты, PB 01
+    R->>G: Сообщение целиком после проверки длины
+    G-->>C: Следующий запрос
+```
+
+Цельные сообщения передаются без копирования. Буфер для одного
+незавершённого сообщения занимает 27 байт с заголовком L2CAP. От первого
+байта H4 до завершения сообщения даётся до пяти секунд. Продолжения
+и события контроллера не сдвигают этот срок. При ошибке, потере соединения
+или тайм-ауте очередь и зажатые кнопки сбрасываются вместе с буфером.
+
+В режиме `--fragmented` контроллер возвращает кредит передачи между первыми
+двумя фрагментами длинного ответа. Уведомление мыши занимает три
+пакета с полезной нагрузкой 7, 7 и 1 байт. Сценарий проверяет результат
+по положению окна. Маркер успеха — `X86_64_BLE_HID_FRAGMENTED_PASS`.
+Этот вариант совместим с `--deny` и `--detach`.
+
 ### Границы профиля
 
 - Вход включается лишь в сборке с `test-kit` и при явной передаче порта
@@ -120,8 +157,8 @@ python3 scripts/qemu-ble-hid.py production/BOOTX64.EFI OVMF_CODE.fd OVMF_VARS.fd
   категории устройства. Для соединения должны совпасть адрес с типом,
   тип объявления, служба HID `0x1812` и категория мыши `0x03C2`.
 - `bluetooth/hci.rs` разбирает кадры H4, события контроллера и ACL
-  с фиксированным CID ATT. Поддерживаются фрагменты потока H4. На уровне
-  ACL каждое сообщение ATT должно помещаться в один пакет. MTU равен 23.
+  с фиксированным CID ATT. Приём поддерживает разделённые пакеты.
+  MTU равен 23. Каждый исходящий запрос помещается в один пакет ACL.
   Запросы выдаются по одному с учётом подтверждённых пакетов контроллера.
 - `bluetooth/gatt.rs` работает отдельно от транспорта. Перед обращением
   к физической периферии необходимо получить разрешение пользователя,

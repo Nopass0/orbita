@@ -3,7 +3,7 @@
 //! authorization and secure key storage are outside this test profile.
 use super::{
     gatt::HidMouse,
-    hci::{self, Frame, H4Rx, Peer},
+    hci::{self, AttRx, Frame, H4Rx, Peer},
 };
 use crate::usb_hid::mouse::Motion;
 use alloc::{collections::VecDeque, vec};
@@ -69,7 +69,7 @@ struct Session {
     phase: Phase,
     sent: bool,
     deadline: u64,
-    handle: u16,
+    link: Option<AttRx>,
     credit: bool,
     client: HidMouse,
     reports: VecDeque<Motion>,
@@ -89,6 +89,7 @@ impl Session {
 
     fn close(&mut self) {
         self.phase = Phase::Closed;
+        self.link = None;
         self.reports.clear();
         self.buttons = 0;
         self.client = HidMouse::default();
@@ -103,10 +104,14 @@ impl Session {
             command.extend_from_slice(payload);
             self.sent = transmit(&command);
         } else if self.phase == Phase::Discover && self.credit {
+            let Some(link) = &self.link else {
+                self.close();
+                return;
+            };
             let Some(pdu) = self
                 .client
                 .request()
-                .and_then(|a| hci::acl(self.handle, &a).ok())
+                .and_then(|a| hci::acl(link.handle(), &a).ok())
             else {
                 self.close();
                 return;
@@ -168,15 +173,15 @@ impl Session {
                 {
                     return None;
                 }
-                self.handle = u16::from_le_bytes([*lo, *hi]);
-                if self.handle > 0x0eff {
-                    return None;
-                }
+                self.link = Some(AttRx::new(u16::from_le_bytes([*lo, *hi])).ok()?);
                 self.advance(now, Discover);
             }
             (0x13, [1, lo, hi, 1, 0])
                 if matches!(self.phase, Discover | Ready)
-                    && u16::from_le_bytes([*lo, *hi]) == self.handle
+                    && self
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| u16::from_le_bytes([*lo, *hi]) == link.handle())
                     && !self.credit =>
             {
                 self.credit = true
@@ -197,7 +202,9 @@ impl Session {
             Frame::Acl(bytes)
                 if self.phase == Phase::Ready || self.phase == Phase::Discover && self.sent =>
             {
-                let pdu = hci::att(self.handle, bytes).ok()?;
+                let Some(pdu) = self.link.as_mut()?.push(bytes).ok()? else {
+                    return Some(());
+                };
                 if let Some(motion) = self.client.receive(pdu).ok()? {
                     // Coalesce only moves with identical button states. Button
                     // edges are delivered to separate GUI frames in order.
@@ -255,7 +262,7 @@ impl VirtualMouse {
                 phase: Phase::Init(0),
                 sent: false,
                 deadline: ms.saturating_add(TIMEOUT),
-                handle: 0,
+                link: None,
                 credit: false,
                 client: HidMouse::default(),
                 reports: VecDeque::new(),
@@ -297,10 +304,15 @@ impl VirtualMouse {
         for &byte in fragment {
             match self.rx.push(byte) {
                 Ok(Some(packet)) => {
-                    self.partial = None;
                     if self.session.frame(ms, packet).is_none() {
                         self.session.close();
                         break;
+                    }
+                    // One deadline from the first H4 byte to the complete
+                    // ATT message. Neither continuations nor HCI events
+                    // (e.g. controller credits) may extend this deadline.
+                    if !self.session.link.as_ref().is_some_and(AttRx::pending) {
+                        self.partial = None;
                     }
                 }
                 Ok(None) => {

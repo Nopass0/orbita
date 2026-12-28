@@ -46,6 +46,50 @@ class HciController(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ble.attribute(invalid)
 
+    def test_split_acl_lengths_boundaries_and_interleaved_credit(self):
+        for n in range(1, 24):
+            data = bytes(range(n))
+            whole = ble.attribute(data)
+            self.assertEqual(ble.acl_frames(data, fragmented=False), [whole])
+            frames = ble.acl_frames(data, fragmented=True)
+            self.assertEqual(len(frames), (4 + n + 6) // 7)
+            for i, frame in enumerate(frames):
+                self.assertEqual(frame[:3], bytes([2, ble.HANDLE, 0x10 if i else 0x20]))
+                self.assertEqual(frame[3:5], bytes([len(frame) - 5, 0]))
+                self.assertTrue(1 <= len(frame) - 5 <= 7)
+            self.assertEqual(b"".join(f[5:] for f in frames), whole[5:])
+        for deny in (True, False):
+            normal = ble.dialogue(deny)
+            split = ble.dialogue(deny, fragmented=True)
+            for (a, before), (b, after) in zip(normal, split, strict=True):
+                self.assertEqual(a, b)
+                if a[0] != 2 or len(before) <= len(ble.DONE) + 12:
+                    self.assertEqual(before, after)
+                else:
+                    self.assertEqual(after[12:12 + len(ble.DONE)], ble.DONE)
+                    self.assertEqual(after[12 + len(ble.DONE):15 + len(ble.DONE)],
+                                     bytes([2, ble.HANDLE, 0x10]))
+
+    @unittest.skipUnless(os.name == "posix", "requires private POSIX socket pairs")
+    def test_mouse_report_uses_a_one_byte_final_acl_fragment(self):
+        ctrl = ble.Controller(fragmented=True)
+        self.addCleanup(ctrl.close)
+        stream = ctrl.child.dup()
+        self.addCleanup(stream.close)
+        stream.settimeout(3)
+        sequence = list(ble.dialogue(False, fragmented=True))
+        stream.sendall(b"".join(request for request, _ in sequence))
+        ctrl.serve()
+        ctrl.move(-246, 160, left=True, wheel=-2)
+        ctrl.disconnect()
+        expected = b"".join(response for _, response in sequence)
+        expected += bytes.fromhex("""
+            02 2c 20 07 00 0b 00 04 00 1b 09 00
+            02 2c 10 07 00 01 11 0a ff a0 00 fe
+            02 2c 10 01 00 00
+        """) + ble.DISCONNECT
+        self.assertEqual(stream.recv(len(expected), socket.MSG_WAITALL), expected)
+
     @unittest.skipUnless(os.name == "posix", "requires private POSIX socket pairs")
     def test_reject_unexpected_command_and_pre_subscription_input(self):
         ctrl = ble.Controller()

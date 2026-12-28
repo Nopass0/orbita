@@ -81,7 +81,16 @@ fn discover() -> VirtualMouse {
     m
 }
 
+fn part(start: bool, data: &[u8]) -> Vec<u8> {
+    let flag = if start { 0x20 } else { 0x10 };
+    [&[2, HANDLE as u8, flag, data.len() as u8, 0][..], data].concat()
+}
+
 fn ready() -> VirtualMouse {
+    subscribed(false)
+}
+
+fn subscribed(fragmented: bool) -> VirtualMouse {
     let mut m = discover();
     let exchanges: &[(&[u8], &[u8])] = &[
         (&[6, 1, 0, 255, 255, 0, 0x28, 0x12, 0x18], &[7, 5, 0, 11, 0]),
@@ -116,9 +125,19 @@ fn ready() -> VirtualMouse {
             sent(&mut m),
             [&[2][..], &hci::acl(HANDLE, query).unwrap()].concat()
         );
-        input(&mut m, &acl(HANDLE, reply));
-        m.poll(180, |_| panic!("controller has no ACL credit"));
-        input(&mut m, DONE);
+        let packet = acl(HANDLE, reply);
+        if fragmented {
+            input(&mut m, &part(true, &packet[5..9]));
+            input(&mut m, DONE);
+            for byte in &packet[9..] {
+                m.poll(180, |_| panic!("incomplete ATT response"));
+                input(&mut m, &part(false, core::slice::from_ref(byte)));
+            }
+        } else {
+            input(&mut m, &packet);
+            m.poll(180, |_| panic!("controller has no ACL credit"));
+            input(&mut m, DONE);
+        }
     }
     assert_eq!(m.status(), Status::Ready);
     m
@@ -247,4 +266,54 @@ fn backpressure_and_initialization_fail_closed() {
     assert!(hci::event(&[14, 255, 1]).is_err());
     assert!(hci::acl(0x0f00, &[1]).is_err());
     assert!(hci::acl(HANDLE, &[1; 24]).is_err());
+}
+
+#[test]
+fn fragmented_discovery_credit_and_reports_progress_only_at_message_boundaries() {
+    let mut m = subscribed(true);
+    let press = notify(1, 35);
+    let release = notify(0, 0);
+    m.receive(200, &part(true, &press[5..13]));
+    assert_eq!(m.sample(), Some(Motion::default()));
+    m.receive(201, &[part(false, &press[13..]), release].concat());
+    let motion = m.sample().unwrap();
+    assert_eq!((motion.buttons, motion.dx), (1, 35));
+    assert_eq!(m.sample(), Some(Motion::default()));
+    m.poll(6000, |_| panic!("unexpected work"));
+    assert_eq!(m.status(), Status::Ready);
+}
+
+#[test]
+fn slow_acl_continuations_do_not_extend_the_h4_deadline() {
+    let mut m = ready();
+    input(&mut m, &notify(1, 0));
+    assert_eq!(m.sample().unwrap().buttons, 1);
+    let release = notify(0, 1);
+    let head = part(true, &release[5..10]);
+    m.receive(200, &head[..1]);
+    m.receive(4000, &head[1..]);
+    m.receive(5199, &part(false, &release[10..14]));
+    assert_eq!(m.sample().unwrap().buttons, 1);
+    m.receive(5200, &part(false, &release[14..]));
+    assert_eq!(m.status(), Status::Closed);
+    assert_eq!(m.sample(), None);
+}
+
+#[test]
+fn incomplete_report_is_discarded_on_disconnect_or_wrong_continuation() {
+    let report = notify(1, 4);
+    let mut wrong_handle = part(false, &report[10..]);
+    wrong_handle[1] += 1;
+    for stop in [DISCONNECT.to_vec(), wrong_handle, notify(1, 3)] {
+        let mut m = ready();
+        input(&mut m, &notify(1, 0));
+        assert_eq!(m.sample().unwrap().buttons, 1);
+        input(&mut m, &report);
+        input(&mut m, &part(true, &report[5..10]));
+        input(&mut m, &stop);
+        assert_eq!(m.status(), Status::Closed);
+        input(&mut m, &part(false, &report[10..]));
+        assert_eq!(m.sample(), None);
+        assert!(m.session.link.is_none());
+    }
 }

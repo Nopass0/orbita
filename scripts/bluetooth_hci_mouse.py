@@ -38,6 +38,21 @@ def attribute(data, *, from_host=False):
     return struct.pack("<BHHHH", 2, handle, len(data) + 4, len(data), 4) + data
 
 
+def acl_frames(data, *, fragmented):
+    """Encode one inbound ATT PDU, optionally in 7-byte LE ACL fragments."""
+    full = attribute(data)
+    if not fragmented or len(full) <= 5 + 7:
+        return [full]
+    # Strip only H4 and HCI. The L2CAP header is part of the first chunk.
+    pdu = full[5:]
+    frames = []
+    for start in range(0, len(pdu), 7):
+        part = pdu[start:start + 7]
+        flags = 0x1000 if start else 0x2000
+        frames.append(struct.pack("<BHH", 2, HANDLE | flags, len(part)) + part)
+    return frames
+
+
 def advertisement(address, appearance):
     data = (HID_DATA[:-2] + struct.pack("<H", appearance)
             + bytes([len(NAME) + 1, 9]) + NAME.encode("ascii"))
@@ -83,14 +98,19 @@ def attributes(deny=False):
     yield SUBSCRIBED, b"\x13"
 
 
-def dialogue(deny):
+def dialogue(deny, *, fragmented=False):
     yield from discover()
     for query, response in attributes(deny):
-        yield attribute(query, from_host=True), DONE + attribute(response)
+        frames = acl_frames(response, fragmented=fragmented)
+        # Returning the outbound credit mid-reply must not cause a second
+        # ATT request until the last continuation has arrived.
+        frames.insert(1 if len(frames) > 1 else 0, DONE)
+        yield attribute(query, from_host=True), b"".join(frames)
 
 
 class Controller:
-    def __init__(self):
+    def __init__(self, *, fragmented=False):
+        self.fragmented = fragmented
         self.host, self.child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.host.settimeout(100)
         self.ready = False
@@ -102,7 +122,7 @@ class Controller:
 
     def serve(self, deny=False):
         self.child.close()
-        for i, (expected, reply) in enumerate(dialogue(deny)):
+        for i, (expected, reply) in enumerate(dialogue(deny, fragmented=self.fragmented)):
             received = bytearray()
             while len(received) < len(expected):
                 packet = self.host.recv(len(expected) - len(received))
@@ -121,7 +141,7 @@ class Controller:
         # No report ID in the value. HID-over-GATT selects it via the
         # Report Reference descriptor that the guest read from handle 11.
         report = struct.pack("<BHBBhhbb", 27, handle, int(left), 0x11, dx, dy, wheel, 0)
-        self.host.sendall(attribute(report))
+        self.host.sendall(b"".join(acl_frames(report, fragmented=self.fragmented)))
 
     def disconnect(self):
         self.ready = False

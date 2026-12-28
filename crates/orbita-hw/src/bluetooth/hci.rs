@@ -1,7 +1,7 @@
 //! Small host-controller framing helpers. An H4 stream adds a packet tag;
 //! USB HCI uses separate endpoints and omits this tag. Both transports must
 //! validate event and ACL lengths before dispatch. The ATT bearer uses the
-//! default MTU and requires a controller that can carry it without splitting.
+//! default MTU. Incoming LE ACL fragments are reassembled per connection.
 use alloc::vec::Vec;
 
 /// One controller-to-host packet. Neither variant includes the H4 tag.
@@ -62,11 +62,11 @@ impl H4Rx {
             if self.used < 5 {
                 return Ok(None);
             }
-            let n = word(&self.buffer[3..]);
-            if !(5..=27).contains(&n) {
+            let n = usize::from(word(&self.buffer[3..]));
+            if !(1..=MAX_FRAGMENT).contains(&n) {
                 return Err(Error::Length);
             }
-            usize::from(n) + 5
+            n + 5
         };
         if self.used < required {
             return Ok(None);
@@ -95,23 +95,103 @@ pub fn event(bytes: &[u8]) -> Result<(u8, &[u8])> {
 }
 
 const ATT: u16 = 4;
+const ATT_MTU: usize = 23;
+const L2CAP_HEADER: usize = 4;
+const MAX_FRAGMENT: usize = L2CAP_HEADER + ATT_MTU;
 
-/// Parse a complete, non-broadcast controller-to-host ACL packet on the
-/// fixed ATT channel. Fragmented or misdirected data is never interpreted.
-pub fn att(handle: u16, bytes: &[u8]) -> Result<&[u8]> {
-    if !(9..=31).contains(&bytes.len())
-        || usize::from(word(&bytes[2..])) + 4 != bytes.len()
-        || usize::from(word(&bytes[4..])) + 8 != bytes.len()
-    {
+// Controller-to-host LE ACL (Core, Vol 4, Part E, §5.4.2). Compare all
+// flags, including BC=00. PB=10 starts a PDU and PB=01 continues it.
+fn fragment(handle: u16, continuing: bool, bytes: &[u8]) -> Result<&[u8]> {
+    let (header, part) = bytes.split_at_checked(4).ok_or(Error::Length)?;
+    if !(1..=MAX_FRAGMENT).contains(&part.len()) || usize::from(word(&header[2..])) != part.len() {
         return Err(Error::Length);
     }
-    if handle > 0x0eff || word(bytes) != (0x2000 | handle) {
+    let boundary = if continuing { 0x1000 } else { 0x2000 };
+    if handle > 0x0eff || word(header) != (boundary | handle) {
         return Err(Error::Link);
     }
-    if word(&bytes[6..]) != ATT {
+    Ok(part)
+}
+
+// Validate fields as soon as their bytes arrive. A continuation carries
+// raw PDU bytes, never a second L2CAP header.
+fn attribute(pdu: &[u8]) -> Result<Option<&[u8]>> {
+    if pdu.len() < 2 {
+        return Ok(None);
+    }
+    let n = usize::from(word(pdu));
+    if !(1..=ATT_MTU).contains(&n) || pdu.len() > L2CAP_HEADER + n {
+        return Err(Error::Length);
+    }
+    if pdu.len() >= L2CAP_HEADER && word(&pdu[2..]) != ATT {
         return Err(Error::Channel);
     }
-    Ok(&bytes[8..])
+    Ok(pdu.get(L2CAP_HEADER..L2CAP_HEADER + n))
+}
+
+/// Parse one complete, non-broadcast controller-to-host LE ACL packet on
+/// the fixed ATT channel. Use [`AttRx`] for a sequence of fragments.
+pub fn att(handle: u16, bytes: &[u8]) -> Result<&[u8]> {
+    attribute(fragment(handle, false, bytes)?)?.ok_or(Error::Length)
+}
+
+/// Receive fixed-channel ATT on one already authorized LE connection.
+/// Never reuse the receiver across disconnects, even for a repeated handle.
+/// The caller must bound the wait for continuations and drop it on error.
+pub struct AttRx {
+    handle: u16,
+    data: [u8; MAX_FRAGMENT],
+    used: usize,
+}
+
+impl AttRx {
+    /// Bind an empty receiver to the handle from LE Connection Complete.
+    pub fn new(handle: u16) -> Result<Self> {
+        if handle > 0x0eff {
+            return Err(Error::Link);
+        }
+        Ok(Self {
+            handle,
+            data: [0; MAX_FRAGMENT],
+            used: 0,
+        })
+    }
+
+    /// The connection used for all requests, credits and replies.
+    pub fn handle(&self) -> u16 {
+        self.handle
+    }
+
+    /// A partial L2CAP PDU is awaiting its continuation.
+    pub fn pending(&self) -> bool {
+        self.used != 0
+    }
+
+    /// Accept one complete HCI ACL packet without the transport tag.
+    /// Return an ATT message only at the exact declared length. Unsplit
+    /// packets are borrowed directly, and partial ones use a fixed buffer.
+    pub fn push<'a>(&'a mut self, bytes: &'a [u8]) -> Result<Option<&'a [u8]>> {
+        let used = core::mem::take(&mut self.used);
+        let part = fragment(self.handle, used != 0, bytes)?;
+        if used == 0 {
+            if let Some(whole) = attribute(part)? {
+                return Ok(Some(whole));
+            }
+            self.data[..part.len()].copy_from_slice(part);
+            self.used = part.len();
+            return Ok(None);
+        }
+        let end = used + part.len();
+        self.data
+            .get_mut(used..end)
+            .ok_or(Error::Length)?
+            .copy_from_slice(part);
+        let result = attribute(&self.data[..end])?;
+        if result.is_none() {
+            self.used = end;
+        }
+        Ok(result)
+    }
 }
 
 /// Construct host-to-controller ACL using a non-flushable start packet
@@ -120,7 +200,7 @@ pub fn acl(handle: u16, attribute: &[u8]) -> Result<Vec<u8>> {
     if handle > 0x0eff {
         return Err(Error::Link);
     }
-    if !(1..=23).contains(&attribute.len()) {
+    if !(1..=ATT_MTU).contains(&attribute.len()) {
         return Err(Error::Length);
     }
     let size = attribute.len() as u16;
@@ -197,3 +277,6 @@ pub fn advertises_mouse(peer: Peer, payload: &[u8]) -> Result<bool> {
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests;

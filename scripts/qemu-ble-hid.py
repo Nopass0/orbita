@@ -19,6 +19,7 @@ from bluetooth_hci_mouse import Controller, PORT
 
 fixture = runpy.run_path(str(Path(__file__).with_name("qemu-usb-hid.py")))
 ui = fixture["ui"]
+desktop_baseline = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))["desktop_baseline"]
 
 
 def exercise(qmp, serial, out, controller, mode):
@@ -98,7 +99,11 @@ def exercise(qmp, serial, out, controller, mode):
         if marker not in log:
             raise AssertionError(f"missing controller state {marker!r}")
     presented()
-    desktop = strip(capture("desktop"))
+    # The first GOP timing report can describe the boot logo. Drag
+    # alignment needs the wallpaper and terminal in the same viewport.
+    desktop = strip(desktop_baseline(
+        lambda label: (1920, 1080, capture(label)), "desktop", timeout=70
+    )[2])
     key("ctrl", "alt", "t")
     wait("desktop: builtin terminal opened window=")
     presented()
@@ -157,11 +162,15 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--desktop-packages", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--fragmented", action="store_true",
+                        help="send split LE ACL replies and three fragments per mouse report")
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--deny", action="store_true", help="require ATT authorization refusal")
     profile.add_argument("--detach", action="store_true", help="unplug the entire named port")
     profile.add_argument("--no-lab", action="store_true", help="prove that an ordinary EFI ignores H4")
     args = parser.parse_args()
+    if args.fragmented and args.no_lab:
+        parser.error("--fragmented requires an active virtual controller")
     if os.name != "posix":
         parser.error("requires anonymous POSIX socket pairs")
     mode = "deny" if args.deny else "detach" if args.detach else "no-lab" if args.no_lab else "disconnect"
@@ -171,7 +180,8 @@ def main():
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     log = out / "serial.log"
-    with tempfile.TemporaryDirectory(prefix="orbita-ble-") as tmp, closing(Controller()) as controller:
+    with (tempfile.TemporaryDirectory(prefix="orbita-ble-") as tmp,
+          closing(Controller(fragmented=args.fragmented)) as controller):
         if "," in tmp:
             parser.error("unsupported temporary path")
         root = Path(tmp)
@@ -195,6 +205,8 @@ def main():
             try:
                 qmp = ui["Qmp"](proc.stdout, proc.stdin)
                 exercise(qmp, log, out, controller, mode)
+                if args.fragmented:
+                    print("X86_64_BLE_HID_FRAGMENTED_PASS " + mode, flush=True)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
