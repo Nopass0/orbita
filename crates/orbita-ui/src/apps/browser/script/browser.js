@@ -443,12 +443,13 @@ class FormData extends URLSearchParams {
         }
     }
 }
-// Without an inline PDF viewer HTML specifies two empty legacy collections.
-// They still have indexed property rules and convert Web IDL arguments.
-function installNavigatorPlugins(navigator) {
+// The document has no ancestor windows or inline PDF viewer. Its empty
+// collections still have indexed property rules and Web IDL conversions.
+function installEmptyCollections(navigator,location) {
     class Navigator { constructor(){throw TypeError("Illegal constructor");} }
     class PluginArray { constructor(){throw TypeError("Illegal constructor");} }
     class MimeTypeArray { constructor(){throw TypeError("Illegal constructor");} }
+    class DOMStringList { constructor(){throw TypeError("Illegal constructor");} }
     function expose(type,members) {
         Object.defineProperties(type.prototype,Object.getOwnPropertyDescriptors(members));
         Object.defineProperty(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});
@@ -474,14 +475,24 @@ function installNavigatorPlugins(navigator) {
                 if(!arguments.length) throw TypeError("Missing index");
                 void (index>>>0);
                 return null;
-            },
+            }
+        };
+        if(type===DOMStringList) Object.assign(members,{
+            contains(value) {
+                check(this,list);
+                if(!arguments.length) throw TypeError("Missing string");
+                void `${value}`;
+                return false;
+            }
+        });
+        else Object.assign(members,{
             namedItem(name) {
                 check(this,list);
                 if(!arguments.length) throw TypeError("Missing name");
                 void `${name}`;
                 return null;
             }
-        };
+        });
         if(type===PluginArray) Object.assign(members,{refresh(){check(this,list);}});
         expose(type,members);
         Object.defineProperty(type.prototype,Symbol.iterator,{
@@ -489,6 +500,10 @@ function installNavigatorPlugins(navigator) {
         });
         return list;
     }
+    const ancestors=collection(DOMStringList);
+    Object.defineProperty(location,"ancestorOrigins",{
+        get(){check(this,location);return ancestors;},enumerable:true
+    });
     const plugins=collection(PluginArray),mimeTypes=collection(MimeTypeArray);
     expose(Navigator,{
         get plugins(){check(this,navigator);return plugins;},
@@ -533,7 +548,7 @@ function setClient(view) {
             vendor:"Orbita",cookieEnabled:false,hardwareConcurrency:1,
             javaEnabled(){return false;}
         };
-        installNavigatorPlugins(navigator);
+        installEmptyCollections(navigator,win.location);
         if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
         if(secure && win.location.protocol==="https:")
             Object.defineProperty(navigator,"mediaDevices",{value:cameraDevices,enumerable:true});

@@ -1,6 +1,38 @@
 // Each active document has its own session history. The native tab owns
 // the entries and enforces the origin and traversal boundary again. State
 // remains serialized in memory and is never placed in the visit index.
+// A document owns one top-level window. An iframe element alone does not
+// create a browsing context. The name survives same-document navigation
+// but is never included in a host message or restored into another realm.
+function installTopLevelWindow() {
+    let name="";
+    function check(receiver) {
+        if(receiver!=null && receiver!==win) throw TypeError("Illegal invocation");
+    }
+    // The two [Replaceable] properties can be shadowed by author data.
+    function replaceable(key,initial) {
+        return {
+            get(){check(this);return initial;},
+            set(value){
+                check(this);
+                Object.defineProperty(win,key,{value,writable:true,enumerable:true,configurable:true});
+            },
+            enumerable:true,configurable:true
+        };
+    }
+    Object.defineProperties(win,{
+        name:{
+            get(){check(this);return name;},
+            set(value){check(this);name=`${value}`;},
+            enumerable:true,configurable:true
+        },
+        frames:replaceable("frames",win),
+        length:replaceable("length",0),
+        frameElement:{get(){check(this);return null;},enumerable:true,configurable:true}
+    });
+}
+installTopLevelWindow();
+
 // No child window handle or cross-realm references are passed to the
 // opener. An actual host click is independently checked on the Rust side.
 let childURL=null;

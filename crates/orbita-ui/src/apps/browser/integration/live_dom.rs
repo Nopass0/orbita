@@ -34,6 +34,20 @@ fn plugin_lists_match_the_available_browser_features() {
 }
 
 #[test]
+fn top_level_window_is_local_to_one_document() {
+    check(include_str!("../script/tests/window_context.js"));
+    check(
+        r#"window.name === "" && window.frames === window && window.length === 0 &&
+        window.frameElement === null && document.referrer === "" ? "ok" : "leaked context""#,
+    );
+}
+
+#[test]
+fn ancestor_origins_is_a_stable_empty_dom_string_list() {
+    check(include_str!("../script/tests/ancestor_origins.js"));
+}
+
+#[test]
 fn parsed_and_created_scripts_share_the_html_namespace() {
     check(
         r#"(() => {

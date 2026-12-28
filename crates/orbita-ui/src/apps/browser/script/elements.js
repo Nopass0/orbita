@@ -751,9 +751,11 @@ KeyboardEvent.prototype.initKeyboardEvent=function initKeyboardEvent(type,bubble
     this.repeat=false;
     setEventModifiers(this,ctrl,alt,shift,meta);
 };
+const documents=new WeakSet();
 class Document extends Node {
     constructor() {
         super("#document",9,0);
+        documents.add(this);
         this.readyState="loading";
         this.defaultView=win;
         this.activeElement=null;
@@ -852,6 +854,14 @@ class Document extends Node {
     write(...args) { this.body.insertAdjacentHTML("beforeend",args.join("")); }
     writeln(...args) { this.write(...args,"\n"); }
 }
+// Navigation supplies no referring URL. Never derive one from the current
+// address, history or another tab.
+Object.defineProperty(Document.prototype,"referrer",{
+    get(){
+        if(!documents.has(this)) throw TypeError("Illegal invocation");
+        return "";
+    },enumerable:true,configurable:true
+});
 Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
