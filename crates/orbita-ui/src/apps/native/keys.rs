@@ -24,6 +24,23 @@ impl NativeView {
     }
 
     pub(crate) fn canvas_keyboard(&mut self, input: &FrameInput, clipboard: &str) {
+        self.route_keys(input, |event| super::WindowEvent::keyboard(event, clipboard));
+    }
+
+    pub(crate) fn paint_keyboard(
+        &mut self,
+        input: &FrameInput,
+        clipboard: &crate::clipboard::Clipboard,
+        target: &alloc::sync::Arc<crate::clipboard::PaintTarget>,
+    ) {
+        self.route_keys(input, |event| super::WindowEvent::paint_keyboard(event, clipboard, target));
+    }
+
+    fn route_keys(
+        &mut self,
+        input: &FrameInput,
+        encode: impl Fn(CanvasInput) -> Option<super::WindowEvent>,
+    ) {
         if (input.text.is_empty() && input.keys.is_empty()) || !self.interactive_frame() {
             return;
         }
@@ -38,7 +55,7 @@ impl NativeView {
                 &mut controls
             };
             if *remaining > 0
-                && let Some(encoded) = super::WindowEvent::keyboard(event, clipboard)
+                && let Some(encoded) = encode(event)
             {
                 self.events.push_back(encoded);
                 *remaining -= 1;

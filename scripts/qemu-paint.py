@@ -335,13 +335,131 @@ def pen(qmp, out, root, verifier, *, receiver):
     print("PAINT_USB_PRESSURE_PASS", widths, flush=True)
 
 
+def paste(qmp, out, root, verifier):
+    """Capture a real desktop region and paste it as a new layer with undo and redo."""
+    import json
+    from paint_capture import check_capture
+
+    serial = root / "serial.log"
+    key, _, capture, persist = actions(qmp, out, root, verifier, "paste")
+    gui["wait_ready"](serial, "software", 150)
+    gui["wait_for_gui_cycles"](serial, 2)
+
+    def wait_for(marker, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            log = serial.read_text(errors="replace")
+            if any(fatal in log for fatal in gui["GUEST_FAILURES"]) or "exit=139" in log:
+                raise RuntimeError("guest failed during capture or paste")
+            if marker in log:
+                return log
+            time.sleep(.12)
+        raise TimeoutError(marker)
+
+    def button(down):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        time.sleep(.65)
+
+    def frozen(name):
+        path = out / f"paste-{name}.ppm"
+        qmp.call("screendump", filename=str(path))
+        return gui["read_ppm"](path)
+
+    move_pointer(qmp, 455, 368)
+    gui["wait_for_gui_cycles"](serial, 1)
+    qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in ("ctrl", "shift", "f12")],
+             **{"hold-time": 140})
+    wait_for("screenshot preview armed")
+    source = frozen("frozen")
+    button(True)
+    move_pointer(qmp, 1415, 908)
+    time.sleep(.8)
+    frozen("selection")
+    button(False)
+    log = wait_for("screenshot pilot copied PNG to memory")
+    sizes = re.findall(r"screenshot preview selected (\d+)x(\d+)", log)
+    if len(sizes) != 1:
+        raise RuntimeError(f"expected exactly one selected image, got {sizes}")
+    size = tuple(map(int, sizes[0]))
+    move_pointer(qmp, 98, 212)
+    gui["wait_for_gui_cycles"](serial, 2)
+    key("meta_l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    for letter in "paint":
+        key(letter)
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ret")
+    blank = mounted(serial, 1, capture, "blank", timeout=150)
+    ox, oy, scale = drawing_origin(blank)
+
+    def center(frame):
+        i = 3 * ((oy + round(198 * scale)) * 1920 + ox + round(315 * scale))
+        return frame[2][i:i+24]
+
+    def expect(name, predicate):
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            sample = center(capture(name))
+            if predicate(sample):
+                return sample
+        raise RuntimeError(f"canvas did not reach expected state for {name}")
+
+    white = b"\xff" * 24
+    if center(blank) != white:
+        raise RuntimeError("paint did not open a clean board")
+    key("ctrl", "v")
+    if center(capture("text-only")) != white:
+        raise RuntimeError("ordinary Ctrl+V inserted the screenshot")
+    key("ctrl", "shift", "v")
+    sample = expect("layer", lambda p: p != white)
+    key("ctrl", "z")
+    expect("undo", lambda p: p == white)
+    key("ctrl", "shift", "z")
+    expect("redo", lambda p: p == sample)
+    key("ctrl", "s")
+    path = "Drawing-001.orbpaint"
+    log = wait_for("[app] paint: save " + path, timeout=120)
+    if log.count("UEFI entry reached") != 1 or log.count("native window opened paint") != 1:
+        raise RuntimeError("unexpected reboot or different Paint process")
+    gui["wait_for_gui_cycles"](serial, 1)
+    project = persist(path)
+    (out / path).write_bytes(project)
+    result = check_capture(*layers(project), source, size)
+    # Validate the same file with a second application instance. Search
+    # through Files instead of trusting the profile decoder in this test.
+    key("alt", "f4")
+    gui["wait_for_gui_cycles"](serial, 2)
+    key("ctrl", "shift", "n")
+    gui["wait_for_gui_cycles"](serial, 2)
+    key("ctrl", "f")
+    for c in "orbpaint":
+        key(c)
+    capture("explorer")
+    key("ret")
+    reopened = mounted(serial, 2, capture, "reopened", timeout=150)
+    ox, oy, scale = drawing_origin(reopened)
+    if center(reopened) != sample:
+        raise RuntimeError("reopening the saved capture did not restore the pasted layer")
+    log = serial.read_text(errors="replace")
+    if log.count("UEFI entry reached") != 1 or log.count("native window opened paint") != 2:
+        raise RuntimeError("expected a fresh Paint process without reboot")
+    if persist(path) != project:
+        raise RuntimeError("reopening changed the saved project")
+    result.update(source=list(size), undo=True, redo=True, reopened=True, bytes=len(project))
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("PAINT_CAPTURE_LAYER_PASS", result, flush=True)
+
+
 if __name__ == "__main__":
     parser = arguments(__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shortcuts", action="store_true", help=shortcuts.__doc__)
     mode.add_argument("--pen", action="store_true", help=pen.__doc__)
+    mode.add_argument("--paste", action="store_true", help=paste.__doc__)
     args = parser.parse_args()
-    if args.pen:
+    if args.paste:
+        run(args, paste, memory_mib=1024, cpus=2)
+    elif args.pen:
         from contextlib import closing
         from functools import partial
         from usb_hid_receiver import Receiver

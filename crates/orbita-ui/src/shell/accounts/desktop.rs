@@ -74,6 +74,7 @@ impl Desktop {
         self.clear_toasts();
         self.audio = Default::default();
         for w in &mut self.windows {
+            w.client.paint_target = None;
             if let App::Packages(packages) = &mut w.app {
                 packages.revoke_drop();
                 packages.revoke_text();

@@ -837,8 +837,15 @@ fn kernel_main(
                         // Keep a single immutable allocation from FAT to the
                         // installed app. Independent inodes detach on write.
                         let bytes = alloc::sync::Arc::new(bytes);
+                        // Pin only a package actually staged from this boot
+                        // transport. Do not look it up later via a mutable path.
+                        let paint = (!headless && entry.name == "paint.orbpkg")
+                            .then(|| bytes.clone());
                         match shell_fs.install_version(&target, bytes) {
                             Ok(()) => {
+                                if let Some(raw) = paint {
+                                    abi::pin_paint(&raw);
+                                }
                                 staged += 1;
                             }
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
@@ -849,7 +856,7 @@ fn kernel_main(
                         else { "esp" };
                     #[cfg(feature = "v8-runtime")]
                     if !headless {
-                        // Only the trusted engine is pinned before mutable autorun.
+                        // Pin the trusted engine before mutable autorun.
                         // A second probe of the same version could reread it.
                         abi::script::pin(&shell_fs);
                     }

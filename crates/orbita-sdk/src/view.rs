@@ -285,6 +285,39 @@ pub fn paste_text(out: &mut [u8]) -> Result<&str, i64> {
     paste_with(out,call)
 }
 
+/// Consume the screenshot behind the active factory Paint canvas's
+/// Ctrl+Shift+V. Call before waiting for another event. The host may revoke
+/// access between the length check and the atomic copy. No text is read.
+///
+/// Returns the encoded PNG (at most 6 MiB), -1 if unavailable, -2 if the
+/// size changed or is invalid, or -3 if the allocation failed. No partial
+/// result is returned. Other applications cannot inspect the image slot.
+pub fn paste_png() -> Result<Vec<u8>, i64> {
+    paste_png_with(call)
+}
+
+fn paste_png_with(mut send: impl FnMut(u64, u64, u64, u64, u64) -> u64) -> Result<Vec<u8>, i64> {
+    let size = send(nr::VIEW_PASTE_PNG, 0, 0, 0, 0) as i64;
+    if size < 0 {
+        return Err(size);
+    }
+    let n = usize::try_from(size).map_err(|_| -2i64)?;
+    if !(8..=nr::VIEW_PASTE_PNG_LIMIT).contains(&n) {
+        return Err(-2);
+    }
+    let mut bytes = Vec::<u8>::new();
+    bytes.try_reserve_exact(n).map_err(|_| -3i64)?;
+    bytes.resize(n, 0);
+    let count = send(nr::VIEW_PASTE_PNG, bytes.as_mut_ptr() as u64, n as u64, 0, 0) as i64;
+    if count < 0 {
+        return Err(count);
+    }
+    if count != size || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(-2);
+    }
+    Ok(bytes)
+}
+
 fn paste_with(out: &mut [u8], send: impl FnOnce(u64,u64,u64,u64,u64)->u64) -> Result<&str,i64> {
     let n=out.len().min(nr::VIEW_COPY_LIMIT);
     let status=send(nr::VIEW_PASTE,out.as_mut_ptr() as u64,n as u64,0,0) as i64;
@@ -300,6 +333,40 @@ fn copy_with(value: &str, send: impl FnOnce(u64, u64, u64, u64, u64) -> u64) -> 
 
 #[cfg(test)]
 mod component_tests {
+    #[test]
+    fn png_paste_reads_once_and_rejects_short_overlong_and_revoked_handoffs() {
+        use super::{nr, paste_png_with};
+        let payload = b"\x89PNG\r\n\x1a\n\x00A";
+        for returned in [-1i64, -2, 0, 7, 11, 10] {
+            let mut step = 0;
+            let value = paste_png_with(|op, ptr, n, a, b| {
+                assert_eq!((op, a, b), (nr::VIEW_PASTE_PNG, 0, 0));
+                step += 1;
+                if step == 1 {
+                    assert_eq!((ptr, n), (0, 0));
+                    return payload.len() as u64;
+                }
+                assert_eq!((step, n), (2, payload.len() as u64));
+                // SAFETY: valid initialized output of the SDK call, alive for this closure.
+                unsafe { core::ptr::copy_nonoverlapping(payload.as_ptr(), ptr as *mut u8, n as usize) };
+                returned as u64
+            });
+            assert_eq!(step, 2);
+            if returned == 10 {
+                assert_eq!(value.unwrap(), payload);
+            } else {
+                assert_eq!(value.unwrap_err(), if returned < 0 { returned } else { -2 });
+            }
+        }
+        for size in [0, 7, nr::VIEW_PASTE_PNG_LIMIT + 1, usize::MAX] {
+            assert!(paste_png_with(|_, ptr, _, _, _| {
+                assert_eq!(ptr, 0);
+                size as u64
+            }).is_err());
+        }
+        assert_eq!(paste_png_with(|_, _, _, _, _| 12), Err(-2));
+    }
+
     #[test]
     fn paste_binds_an_exact_capacity_and_rejects_bad_lengths_and_invalid_utf8() {
         let mut bytes=[0u8;5000];

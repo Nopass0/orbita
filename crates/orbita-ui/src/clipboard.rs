@@ -1,8 +1,13 @@
 //! Small in-memory clipboard for text and separately typed screenshot PNGs.
 //!
-//! This service has no disk history, host sharing, or native-app ABI yet.
+//! No disk history or host sharing. The screenshot slot is only available
+//! to the active factory Paint canvas through a one-shot paste gesture.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 
 use crate::screenshot::{CaptureError, CapturePreview, RegionImage};
 
@@ -14,7 +19,7 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub struct TextTooLarge;
 
 /// Shared clipboard and file limit. A 1920×1080 RGB8 PNG fits even without compression.
-pub const MAX_PNG_BYTES: usize = 6 * 1024 * 1024;
+pub const MAX_PNG_BYTES: usize = orbita_abi::nr::VIEW_PASTE_PNG_LIMIT;
 
 /// Why a trusted captured PNG was not accepted by the clipboard.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,7 +42,10 @@ pub struct CaptureKey(u64);
 #[derive(Default)]
 pub struct Clipboard {
     text: String,
-    png: Option<Vec<u8>>,
+    png: Option<Arc<Vec<u8>>>,
+    // Separate from CaptureKey. A newer text copy cancels pasting without
+    // disabling the explicit save/open actions on the existing screenshot.
+    paste_epoch: Option<Arc<()>>,
     preview: Option<CapturePreview>,
     generation: u64,
 }
@@ -45,7 +53,7 @@ pub struct Clipboard {
 impl Clipboard {
     /// Borrow the exact opaque RGB8 image/png bytes, if present.
     pub fn png(&self) -> Option<&[u8]> {
-        self.png.as_deref()
+        self.png.as_ref().map(|png| png.as_slice())
     }
 
     /// Return the identifier for the image that is currently available.
@@ -120,13 +128,15 @@ impl Clipboard {
             error => PngClipboardError::Encode(error),
         })?;
         self.generation = next;
-        self.png = Some(encoded);
+        self.png = Some(Arc::new(encoded));
+        self.paste_epoch = Some(Arc::new(()));
         self.preview = preview;
         Ok(())
     }
 
     /// Remove the current image without touching text.
     pub fn clear_png(&mut self) {
+        self.paste_epoch = None;
         self.png = None;
         self.preview = None;
     }
@@ -155,9 +165,44 @@ impl Clipboard {
         if text.len() > MAX_TEXT_BYTES {
             return Err(TextTooLarge);
         }
+        self.paste_epoch = None;
         self.text.clear();
         self.text.push_str(text);
         Ok(())
+    }
+}
+
+// Held by a single focused canvas. The owner, not the caption or HTML,
+// is selected by the desktop bridge using the pinned factory executable.
+pub(crate) struct PaintTarget {
+    pub(crate) owner: u32,
+    pub(crate) window: u64,
+}
+
+// Queued events cannot retain old PNG buffers or extend the lifetime of
+// another window's focus. The upload only holds strong data during a copy.
+pub(crate) struct ImagePaste {
+    target: Weak<PaintTarget>,
+    current: Weak<()>,
+    image: Weak<Vec<u8>>,
+}
+
+impl ImagePaste {
+    pub(crate) fn capture(clipboard: &Clipboard, target: &Arc<PaintTarget>) -> Option<Self> {
+        Some(Self {
+            target: Arc::downgrade(target),
+            current: Arc::downgrade(clipboard.paste_epoch.as_ref()?),
+            image: Arc::downgrade(clipboard.png.as_ref()?),
+        })
+    }
+
+    pub(crate) fn image(&self, owner: u32, window: u64) -> Option<Arc<Vec<u8>>> {
+        let target = self.target.upgrade()?;
+        if owner != target.owner || window != target.window {
+            return None;
+        }
+        self.current.upgrade()?;
+        self.image.upgrade()
     }
 }
 

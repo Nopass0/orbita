@@ -81,6 +81,66 @@ pub(crate) fn png(doc: &Document) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn fit(w: usize, h: usize) -> (usize, usize) {
+    if w <= WIDTH && h <= HEIGHT {
+        (w, h)
+    } else if w * HEIGHT >= h * WIDTH {
+        (WIDTH, (h * WIDTH / w).max(1))
+    } else {
+        ((w * HEIGHT / h).max(1), HEIGHT)
+    }
+}
+
+/// The trusted screen encoder produces noninterlaced RGB8. Only retain its
+/// current row and the fit-to-canvas layer, never another full-size bitmap.
+pub(crate) fn decode_capture(data: &[u8]) -> Option<Layer> {
+    if data.len() > orbita_sdk::abi::nr::VIEW_PASTE_PNG_LIMIT {
+        return None;
+    }
+    let mut reader = png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: LIMIT })
+        .read_info()
+        .ok()?;
+    let info = reader.info();
+    let (w, h) = (info.width as usize, info.height as usize);
+    if !(1..=65535).contains(&w)
+        || !(1..=65535).contains(&h)
+        || w.checked_mul(h)?.checked_mul(3)? > LIMIT
+        || info.color_type != png::ColorType::Rgb
+        || info.bit_depth != png::BitDepth::Eight
+        || info.animation_control.is_some()
+        || info.trns.is_some()
+        || info.interlaced
+    {
+        return None;
+    }
+    let (dw, dh) = fit(w, h);
+    let mut layer = Layer::empty();
+    let mut y = 0;
+    for row in 0..h {
+        let line = reader.next_row().ok()??;
+        if line.data().len() != w * 3 {
+            return None;
+        }
+        if y < dh && row == (2 * y + 1) * h / (2 * dh) {
+            for x in 0..dw {
+                let at = ((2 * x + 1) * w / (2 * dw)) * 3;
+                let [r, g, b] = *line.data().get(at..at + 3)?.first_chunk::<3>()?;
+                layer.put(
+                    x + (WIDTH - dw) / 2,
+                    y + (HEIGHT - dh) / 2,
+                    u32::from_le_bytes([r, g, b, 255]),
+                );
+            }
+            y += 1;
+        }
+    }
+    if y != dh || reader.next_row().ok()?.is_some() {
+        return None;
+    }
+    reader.finish().ok()?;
+    Some(layer)
+}
+
 fn decode_png(data: &[u8]) -> Option<Document> {
     let mut decoder =
         png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: LIMIT });
@@ -99,13 +159,7 @@ fn decode_png(data: &[u8]) -> Option<Document> {
     if frame.line_size != w * channels || frame.height as usize != h {
         return None;
     }
-    let (dw, dh) = if w <= WIDTH && h <= HEIGHT {
-        (w, h)
-    } else if w * HEIGHT >= h * WIDTH {
-        (WIDTH, (h * WIDTH / w).max(1))
-    } else {
-        ((w * HEIGHT / h).max(1), HEIGHT)
-    };
+    let (dw, dh) = fit(w, h);
     let mut doc = Document::default();
     for y in 0..dh {
         for x in 0..dw {

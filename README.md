@@ -37,6 +37,12 @@
 
 <img src="docs/media/orbita-dec28-paint-pressure.webp" width="640" alt="Толщина кисти с нажимом и без него в Paint">
 
+[Снимок экрана в отдельном слое](docs/screenshots.md#dec28-paint-paste) можно
+отменить и вернуть. Выделите область по Ctrl+Shift+F12, вернитесь
+на холст и нажмите Ctrl+Shift+V в английской раскладке.
+
+<img src="docs/media/orbita-dec28-paint-layer.webp" width="640" alt="Выделенная область рабочего стола на втором слое в Paint">
+
 ## Тестовая версия для ПК
 
 [Первые пять минут и команды](docs/test-kit.md) · [Снимки](docs/screenshots.md#dec26-testkit)

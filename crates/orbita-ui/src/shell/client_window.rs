@@ -1,6 +1,8 @@
 //! Owner-scoped client decoration, size negotiation and pointer captures.
 //! The shell keeps focus, screen placement, clipping, and all resize gestures.
 use super::{App, Desktop, Rect, Window, id2, win_key};
+use crate::clipboard::PaintTarget;
+use alloc::sync::Arc;
 use crate::{input::MouseButtons, math, ui::Ui, view_updates::Mailbox};
 use orbita_abi::window::{Command, Decorations, FrameInput, WindowAction};
 
@@ -11,6 +13,7 @@ pub(super) struct Client {
     limits: [u16; 4],
     extended: bool,
     keyboard: bool,
+    pub(super) paint_target: Option<Arc<PaintTarget>>,
     pressure: bool,
     last_pressure: Option<u16>,
     sent: Option<(u16, u16, bool)>,
@@ -94,6 +97,9 @@ impl Window {
         focused: bool,
         settled: bool,
     ) {
+        if !focused || ui.popup.is_some() || self.closing || self.minimized {
+            self.client.paint_target = None;
+        }
         if !self.client.extended || self.closing || self.minimized {
             return;
         }
@@ -126,7 +132,13 @@ impl Window {
         let key = win_key(self.id, 0x7700);
         let active = focused && ui.popup.is_none();
         if client.keyboard && active && !ui.keys_taken {
-            v.canvas_keyboard(&ui.input, ui.clipboard.text());
+            if let Some(target) = &client.paint_target
+                && self.owner == Some(target.owner) && self.id == target.window
+            {
+                v.paint_keyboard(&ui.input, &ui.clipboard, target);
+            } else {
+                v.canvas_keyboard(&ui.input, ui.clipboard.text());
+            }
             ui.keys_taken = true;
         }
         let pos = (
@@ -179,6 +191,23 @@ impl Window {
 }
 
 impl Desktop {
+    /// Refresh the active factory Paint canvas. Only the kernel can attest
+    /// the loaded executable. No action, window title or SDK call can opt in.
+    pub fn bind_paint_paste(&mut self, wid: u64, owner: u32) {
+        let active = self.focused == Some(wid) && !self.launcher.open
+            && !self.center_open && self.ui.popup.is_none() && !self.sign_in_active();
+        let Some(window) = self.windows.iter_mut().find(|w| w.id == wid) else { return };
+        let client = &mut window.client;
+        if !active || window.closing || window.minimized || window.owner != Some(owner)
+            || !client.extended || !client.keyboard
+            || !matches!(&window.app, App::Native(view) if view.interactive_frame())
+        {
+            client.paint_target = None;
+        } else if !client.paint_target.as_ref().is_some_and(|t| t.owner == owner && t.window == wid) {
+            client.paint_target = Some(Arc::new(PaintTarget { owner, window: wid }));
+        }
+    }
+
     /// Hand off events already routed by this frame to the owning canvas.
     /// A captured release can belong to a window which just lost focus.
     pub fn poll_canvas_input(

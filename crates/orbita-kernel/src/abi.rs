@@ -1682,7 +1682,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     }
     match nr {
         op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE | op::VIEW_PATCH
-        | op::VIEW_OPEN | op::VIEW_COPY | op::VIEW_PASTE | op::VIEW_ICON | op::VIEW_WINDOW | op::VIEW_FRAME | op::MEDIA_AUDIO | op::MEDIA_SILENCE
+        | op::VIEW_OPEN | op::VIEW_COPY | op::VIEW_PASTE | op::VIEW_PASTE_PNG
+        | op::VIEW_ICON | op::VIEW_WINDOW | op::VIEW_FRAME | op::MEDIA_AUDIO | op::MEDIA_SILENCE
         | op::BROWSER_AUDIO_PENDING | op::NOTICE_POST | op::NOTICE_CLOSE
         | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
@@ -4293,5 +4294,5 @@ pub(crate) mod context;
 pub(crate) mod foreign;
 pub(crate) use background::{
     account_switch_allowed, clear_job_result, job_status, mount_workspace, poll_background,
-    poll_canvas_input, start_background, sync_windows,
+    pin_paint, poll_canvas_input, start_background, sync_windows,
 };

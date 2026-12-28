@@ -5,6 +5,8 @@ use orbita_scene::{Color, Rect};
 use orbita_sdk::view::{CanvasInput, CanvasKey, CanvasSample, FrameInput};
 use std::path::Path;
 
+mod paste;
+
 pub(crate) const WIDTHS: [usize; 5] = [2, 5, 10, 20, 36];
 
 pub(crate) fn tool(name: &str) -> Option<Tool> {
@@ -284,6 +286,7 @@ impl Editor {
                 ('s', false) => "save",
                 ('s', true) => "export",
                 ('n', false) => "add",
+                ('v', true) => return self.paste_capture(view.en, orbita_sdk::view::paste_png),
                 _ => return Redraw::None,
             },
             Text(c) => match c.to_ascii_lowercase() {

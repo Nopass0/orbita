@@ -23,6 +23,27 @@ use orbita_ui::{
 
 const MAX_JOBS: usize = 16;
 
+// As with V8, the package transport is the boot-time trust boundary. Keep
+// its immutable version alive; mutable app paths and names are insufficient.
+static PAINT: spin::Once<orbita_process::OrbExec> = spin::Once::new();
+
+pub(crate) fn pin_paint(raw: &Arc<Vec<u8>>) {
+    if let Ok(factory) = orbita_process::OrbExec::parse_version(raw)
+        && factory.name() == "paint" && !factory.requires_root() && !factory.payload().is_empty()
+    {
+        PAINT.call_once(|| factory);
+    }
+}
+
+fn factory_paint(name: &str, payload: &[u8]) -> bool {
+    name == "paint" && PAINT.get().is_some_and(|factory| {
+        let expected = factory.payload();
+        // The menu normally retains the exact allocation. The shell can
+        // supply a private copy of the same executable.
+        core::ptr::eq(expected, payload) || expected == payload
+    })
+}
+
 static JOBS: Mutex<VecDeque<Box<Job>>> = Mutex::new(VecDeque::new());
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
@@ -92,6 +113,7 @@ struct Bridge {
     icon_set: bool,
     interactive_frame: bool,
     extended_input: bool,
+    factory_paint: bool,
     window_commands: VecDeque<WindowCommand>,
     workspace_name: Option<&'static str>,
     argument: Option<String>,
@@ -279,6 +301,7 @@ fn prepare(
         unsafe { ap_user::install_service(service::dispatch) };
         Box::new(service::Port::new(&startup))
     });
+    let paint = linux.is_none() && direct_entry.is_none() && factory_paint(name, payload);
     let job = Box::new(Job {
         name: name.into(),
         root,
@@ -305,6 +328,7 @@ fn prepare(
         resume: None,
         bridge: Some(Box::new(Bridge {
             owner: pid,
+            factory_paint: paint,
             #[cfg(feature = "v8-runtime")]
             script: worker,
             started,
@@ -818,6 +842,29 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             let Ok(id) = u32::try_from(r.a1) else { return (-5i64) as u64 };
             b.notifications.close(id).map_or_else(|err| err as u64, |()| orbita_abi::notification::ACK)
         }
+        nr::VIEW_PASTE_PNG if b.factory_paint && b.extended_input
+            && !b.workspace && !b.inbox.closed() && RING3_EXEC.load(Ordering::Relaxed) => {
+            use orbita_ui::view_updates::PasteError;
+            let Some(window) = b.window else { return u64::MAX };
+            if r.a1 | r.a2 | r.a3 | r.a4 == 0 {
+                return b.inbox.paste_png_len(b.owner, window).map_or(u64::MAX, |n| n as u64);
+            }
+            if r.a3 | r.a4 != 0 || r.a2 == 0 || r.a2 > nr::VIEW_PASTE_PNG_LIMIT as u64
+                || !user_range_ok(r.a1, r.a2)
+            {
+                b.inbox.finish_clipboard();
+                return u64::MAX;
+            }
+            let png = match b.inbox.take_paste_png(b.owner, window, r.a2 as usize) {
+                Ok(png) => png,
+                Err(PasteError::TooLarge) => return (-2i64) as u64,
+                Err(PasteError::Unavailable) => return u64::MAX,
+            };
+            // SAFETY: the caller is suspended. Its entire destination was
+            // validated, the grant is consumed and the source is immutable.
+            unsafe { ptr::copy_nonoverlapping(png.as_ptr(), r.a1 as *mut u8, png.len()) };
+            png.len() as u64
+        }
         nr::VIEW_PASTE if b.extended_input && !b.workspace && !b.inbox.closed()
             && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0
             && user_range_ok(r.a1, r.a2) => {
@@ -981,6 +1028,9 @@ pub(crate) fn poll_canvas_input(desktop: &mut Desktop, input: Option<f64>) {
         if !b.workspace && b.extended_input && !b.inbox.closed()
             && let Some(id) = b.window
         {
+            if b.factory_paint {
+                desktop.bind_paint_paste(id, b.owner);
+            }
             desktop.poll_canvas_input(id, b.owner, &mut b.inbox, input);
         }
     }
@@ -1057,6 +1107,9 @@ pub(crate) fn sync_windows(
             for command in b.window_commands.drain(..) {
                 dirty |= desktop.window_command(id, b.owner, command);
             }
+        }
+        if b.factory_paint {
+            desktop.bind_paint_paste(id, b.owner);
         }
         let Some(window) = desktop.windows.iter_mut().find(|w| w.id == id && !w.closing) else {
             b.inbox.poll(false, || None);

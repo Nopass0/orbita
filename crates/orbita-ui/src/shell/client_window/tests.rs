@@ -350,6 +350,54 @@ fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
 }
 
 #[test]
+fn screenshot_paste_is_armed_only_for_a_pinned_focused_canvas_and_dies_on_blur() {
+    use crate::{Key, KeyEvent, Modifiers, view_updates::{Mailbox, PasteError}};
+    let (mut d, id) = window();
+    d.focus(id);
+    let area = Rect::new(0., 0., 320., 200.);
+    d.ui = Ui::new();
+    let mods = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let mut input = crate::FrameInput::default();
+    input.keys.push(KeyEvent { key: Key::Char('v'), down: true, mods });
+    let image = crate::screenshot::SoftwareFrame::new(&[0x123456], 1, 1, 1)
+        .unwrap().capture((0., 0.), (1., 1.), 1.).unwrap();
+    d.ui.clipboard.set_capture_png(&image).unwrap();
+    let size = d.ui.clipboard.png().unwrap().len();
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(d.window_command(id, 142, Command::EnableKeyboard));
+    let route = |d: &mut Desktop, trusted: bool| {
+        d.ui.begin(&input);
+        if trusted {
+            d.bind_paint_paste(id, 142);
+        }
+        d.windows[0].configure_client(&mut d.ui, area, true, false);
+        let mut b = Mailbox::default();
+        d.poll_canvas_input(id, 142, &mut b, None);
+        b.take(1).unwrap();
+        d.ui.end();
+        b
+    };
+    assert_eq!(route(&mut d, false).paste_png_len(142, id), None);
+    d.bind_paint_paste(id, 144);
+    assert_eq!(route(&mut d, false).paste_png_len(142, id), None);
+    let mut b = route(&mut d, true);
+    assert_eq!(b.paste_png_len(142, id), Some(size));
+    d.set_active_window(None);
+    d.focus(id);
+    d.bind_paint_paste(id, 142);
+    assert_eq!(b.take_paste_png(142, id, size), Err(PasteError::Unavailable));
+    let mut b = route(&mut d, true);
+    assert_eq!(b.paste_png_len(142, id), Some(size));
+    d.center_open = true;
+    d.bind_paint_paste(id, 142);
+    assert_eq!(b.take_paste_png(142, id, size), Err(PasteError::Unavailable));
+    d.center_open = false;
+    let mut b = route(&mut d, true);
+    assert_eq!(b.paste_png_len(142, id), Some(size));
+    assert_eq!(b.take_paste_png(142, id, size).unwrap().as_slice(), d.ui.clipboard.png().unwrap());
+}
+
+#[test]
 fn first_buffer_must_not_undo_the_clients_minimum_before_configure() {
     let (mut d, id) = window();
     d.settings.look.animations = false;

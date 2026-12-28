@@ -740,6 +740,13 @@ pub mod nr {
     /// Returns UTF-8 bytes copied, -1 if unavailable or -2 for a short buffer
     /// or oversized snapshot. A successful read consumes the authorization.
     pub const VIEW_PASTE: u64 = 193;
+    /// One focused Ctrl+Shift+V in the factory Paint canvas. (0,0,0,0)
+    /// requests the byte count once. The next (dst, exact_len, 0, 0)
+    /// consumes that event and copies the complete image/png or no bytes.
+    /// Returns a positive length, -1 if unavailable, -2 on size mismatch.
+    pub const VIEW_PASTE_PNG: u64 = 198;
+    /// Maximum encoded length of a desktop screenshot handed to Paint.
+    pub const VIEW_PASTE_PNG_LIMIT: usize = 6 * 1024 * 1024;
     /// Publish a packed RGB24 video frame. Arguments are address, length, width and height.
     pub const VIEW_FRAME: u64 = 175;
     /// Bind a process to its SDK workspace, with no arguments.
