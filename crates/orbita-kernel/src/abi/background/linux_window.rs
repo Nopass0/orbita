@@ -433,6 +433,12 @@ impl Session {
                 ));
             }
         }
+        #[cfg(feature = "test-sparse-tlb")]
+        if matches!(phase, "first" | "stop")
+            && let Some(tlb) = crate::scheduler::fresh_tlb()
+        {
+            report.line(format_args!("linux: {label} sparse tlb {phase} {tlb}"));
+        }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));
             if phase == "stop" && let Some(lookups) = app.child_lookups() {

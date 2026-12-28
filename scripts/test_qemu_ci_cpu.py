@@ -143,7 +143,15 @@ class GuestAccess(unittest.TestCase):
     def test_direct_reader_changes_only_the_two_experimental_boots_per_cpu(self):
         self.check_demand_series("demand-direct", "--telegram-demand-shared-window --telegram-demand-borrow")
 
-    def check_demand_series(self, mode, candidate=None):
+    def test_sparse_tlb_both_kernels_use_the_direct_reader_on_all_eight_boots(self):
+        self.check_demand_series("sparse-invlpg", "--telegram-demand-shared-window --telegram-demand-borrow",
+                                 same_reader=True)
+
+    def test_four_page_threshold_uses_the_same_offline_measurements(self):
+        self.check_demand_series("sparse-invlpg4", "--telegram-demand-shared-window --telegram-demand-borrow",
+                                 same_reader=True)
+
+    def check_demand_series(self, mode, candidate=None, *, same_reader=False):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
                              ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH=mode)
@@ -157,7 +165,7 @@ class GuestAccess(unittest.TestCase):
                                  ("baseline2", "control"), ("repeat", "efi")):
                 if expected:
                     expected.append(ACL)
-                flags = " " + (candidate or f"--telegram-{mode}") if kernel == "efi" else ""
+                flags = " " + (candidate or f"--telegram-{mode}") if kernel == "efi" or same_reader else ""
                 expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
             expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --{mode} --cpus {n}")
             self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())

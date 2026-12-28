@@ -416,6 +416,8 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||
+           contains(github.event.head_commit.message, '[telegram-sparse-invlpg]') ||
+           contains(github.event.head_commit.message, '[telegram-sparse-invlpg4]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
@@ -433,6 +435,8 @@ jobs:
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
           TELEGRAM_DEMAND_DIRECT: ${{ contains(github.event.head_commit.message, '[telegram-demand-direct]') }}
+          TELEGRAM_SPARSE_INVLPG: ${{ contains(github.event.head_commit.message, '[telegram-sparse-invlpg]') }}
+          TELEGRAM_SPARSE_INVLPG4: ${{ contains(github.event.head_commit.message, '[telegram-sparse-invlpg4]') }}
           TELEGRAM_PRIVATE_FORK: ${{ contains(github.event.head_commit.message, '[telegram-private-fork]') }}
           TELEGRAM_PRIVATE_PAIRED: ${{ contains(github.event.head_commit.message, '[telegram-private-paired]') }}
           TELEGRAM_SHARED_READ: ${{ contains(github.event.head_commit.message, '[telegram-shared-read]') }}
@@ -507,6 +511,20 @@ jobs:
             fi
             TELEGRAM_BATCH=demand-direct
           fi
+          if [[ "$TELEGRAM_SPARSE_INVLPG" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=sparse-invlpg
+          fi
+          if [[ "$TELEGRAM_SPARSE_INVLPG4" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=sparse-invlpg4
+          fi
           case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
             false,false,false,false,false,false) ;;
             true,false,false,false,false,false)
@@ -543,6 +561,22 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-demand-reuse,test-demand-window512,test-demand-borrow
+              ;;
+            false,sparse-invlpg,false,false,false,false|false,sparse-invlpg4,false,false,false,false)
+              # Same loader, primary page checks, clock and counters in both builds.
+              export ORBITA_TELEGRAM_BATCH="$TELEGRAM_BATCH"
+              accel=kvm
+              control="$features,test-demand-reuse,test-demand-window512,test-demand-borrow,test-sparse-tlb"
+              features="$control,test-sparse-invlpg"
+              if [[ "$TELEGRAM_BATCH" == sparse-invlpg4 ]]; then features+=,test-sparse-invlpg4; fi
+              policy=crates/orbita-kernel/src/scheduler/heap/fresh.rs
+              for limit in 0 4 16; do
+                options=()
+                if (( limit > 0 )); then options+=(--cfg 'feature="test-sparse-invlpg"'); fi
+                if (( limit == 4 )); then options+=(--cfg 'feature="test-sparse-invlpg4"'); fi
+                rustc --edition=2024 -Dwarnings --test "$policy" "${options[@]}" -o "$RUNNER_TEMP/sparse-tlb"
+                "$RUNNER_TEMP/sparse-tlb"
+              done
               ;;
             false,private-paired,false,false,false,false)
               # Both CPUs participate in package verification. Only the BSP enters userspace.
@@ -637,6 +671,8 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||
+           contains(github.event.head_commit.message, '[telegram-sparse-invlpg]') ||
+           contains(github.event.head_commit.message, '[telegram-sparse-invlpg4]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||

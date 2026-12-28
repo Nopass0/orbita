@@ -27,6 +27,8 @@ use orbita_process::{Pid, ProcessSlot, ProcessTable, SavedUserContext, SlotState
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
+#[cfg(feature = "test-sparse-tlb")]
+pub(crate) use heap::fresh_tlb;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::prepare_private_output;
 #[cfg(feature = "v8-runtime")]

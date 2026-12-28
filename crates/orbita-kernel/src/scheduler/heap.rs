@@ -15,9 +15,14 @@ mod script;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use script::ScriptSource;
 
+#[cfg(feature = "test-sparse-tlb")]
+mod fresh;
+
 #[derive(Default)]
 pub(super) struct PrivateHeap {
     root: u64,
+    #[cfg(feature = "test-sparse-tlb")]
+    fresh: fresh::Stats,
     #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
     pinned: Option<pinned::Mapping>,
     pages: usize,
@@ -327,6 +332,54 @@ fn flush(root: u64) {
     }
 }
 
+/// Snapshot this process family before releasing its private root.
+#[cfg(feature = "test-sparse-tlb")]
+pub(crate) fn fresh_tlb() -> Option<impl core::fmt::Display> {
+    let root = read_cr3();
+    if !owns_context(root) {
+        return None;
+    }
+    let guard = SCHEDULER.lock();
+    let heap = &guard.as_ref()?.states.first()?.heap;
+    (heap.root == root).then_some(heap.fresh)
+}
+
+#[cfg(feature = "test-sparse-tlb")]
+fn flush_fresh(
+    heap: &mut PrivateHeap,
+    root: u64,
+    at: u64,
+    len: u64,
+    source: fresh::Source,
+) {
+    const _: () = assert!(fresh::PAGE == PAGE_SIZE as u64 && fresh::CHUNK == sparse::LIMIT);
+    if root != read_cr3() {
+        // As in flush(), never invalidate translations of an unrelated root.
+        return;
+    }
+    let stamp = || {
+        // SAFETY: LFENCE is available on the x86-64 target. Bracket the
+        // same calibrated BSP clock in both the CR3 and INVLPG builds.
+        unsafe { core::arch::x86_64::_mm_lfence() };
+        let ns = crate::gui::between::now_ns();
+        unsafe { core::arch::x86_64::_mm_lfence() };
+        ns
+    };
+    heap.fresh.publish(source, at, len, sparse::BASE..sparse::END, stamp, |op| {
+        // SAFETY: the stopped BSP owner has just published previously
+        // vacant, non-global private leaves. Existing parent entries are
+        // unchanged. No AP runs this root in the INVLPG experiment.
+        unsafe {
+            match op {
+                fresh::Invalidate::Root => crate::paging_setup::switch_cr3(root),
+                fresh::Invalidate::Leaf(address) => core::arch::asm!(
+                    "invlpg [{}]", in(reg) address, options(nostack, preserves_flags)
+                ),
+            }
+        }
+    });
+}
+
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
@@ -413,6 +466,10 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     }
     heap.sparse_frames += count;
     heap.root = root;
+    // prepare_commit validated the full destination as absent.
+    #[cfg(feature = "test-sparse-tlb")]
+    flush_fresh(heap, root, at, len, fresh::Source::Image);
+    #[cfg(not(feature = "test-sparse-tlb"))]
     flush(root);
     Some(())
 }
@@ -502,6 +559,13 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
         heap.fork_stats.pages += len / PAGE_SIZE as u64;
     }
     if !fork || deferred {
+        #[cfg(feature = "test-sparse-tlb")]
+        if !fork {
+            // Only immutable Exec maps a stopped source into a fresh
+            // destination in the active root. The source retains its PTEs.
+            flush_fresh(heap, root, target, len, fresh::Source::Exec);
+            return Some(());
+        }
         // A failed later chunk can discard the child but must not leave a
         // writable parent translation cached for a still-shared frame.
         flush(root);
@@ -745,6 +809,13 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
             with_fresh_frames(count, |frames| plan.commit(frames))?;
             heap.sparse_frames += count;
             heap.root = root;
+            #[cfg(feature = "test-sparse-tlb")]
+            if isolated {
+                // Only the newly initialized sparse range changed. SDK
+                // mappings and every protection transition retain flush().
+                flush_fresh(heap, root, addr, len, fresh::Source::Anonymous);
+                return Some(());
+            }
         }
         PRIVATE_COPY if prot == 0 => {
             // Keep the root and its alias ledger pinned throughout planning,

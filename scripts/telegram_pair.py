@@ -8,9 +8,10 @@ import runpy
 from statistics import mean
 
 if __package__:
-    from . import elf_telegram
+    from . import elf_telegram, telegram_tlb
 else:
     import elf_telegram
+    import telegram_tlb
 
 
 HERE = Path(__file__).parent
@@ -614,6 +615,9 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
             private_paired=False, demand_libraries=False, cpus=None, paging=None):
+    tlb_limit = {"sparse-invlpg": 16, "sparse-invlpg4": 4}.get(paging)
+    tlb = {}
+    tlb_logs = set()
     two_cpus = parallel or shared_read or private_paired or cpus == 2
     library_series = demand_libraries or paging is not None
     same_serial = (vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
@@ -629,12 +633,24 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             report = json.loads(paths[0].read_text(encoding="utf-8"))
             if report in reports:
                 raise ValueError("duplicate boot report")
-            current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial,
+            # In a TLB comparison every boot must prove the full direct
+            # reader contract, including authenticated reuse and borrowing.
+            direct = tlb_limit is not None
+            current, runs[name] = sample(report, direct or name in ENABLED, batch=batch, serial=serial,
                                          vectors=vectors, budget=budget, quad=quad,
                                          parallel=parallel, shared_read=shared_read,
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
                                          private_paired=private_paired, demand_libraries=demand_libraries,
-                                         cpus=cpus, paging=paging)
+                                         cpus=cpus, paging="direct" if direct else paging)
+            if direct:
+                log = paths[0].with_name("serial.log").read_text(encoding="utf-8", errors="replace")
+                if log in tlb_logs:
+                    raise ValueError("duplicate sparse TLB serial log")
+                tlb_logs.add(log)
+                tlb[name] = telegram_tlb.snapshots(log, report["guest_timings"], cpus,
+                                                   tlb_limit if name in ENABLED else 0)
+                for field in ("calls", "pages", "cr3", "invlpg", "ns"):
+                    runs[name][f"guest_tlb_{field}"] = tlb[name]["first"][field]
             if library_series:
                 arm = "enabled" if name in ENABLED else "baseline"
                 transfer_start = current.pop("initial")
@@ -689,22 +705,31 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "private_paired"
     if library_series:
         comparison = "demand_" + (paging or "libraries")
+    if tlb:
+        if initial["enabled"] != initial["baseline"]:
+            raise ValueError("different initial transfers in sparse TLB builds")
+        comparison = paging.replace("-", "_")
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if two_cpus else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
+    if tlb:
+        result["sparse_tlb"] = tlb
+        result["first_tlb_costs"] = {
+            arm: telegram_tlb.costs([tlb[k] for k in BOOTS if (k in ENABLED) == on])
+            for arm, on in (("enabled", True), ("baseline", False))}
     if serial or same_serial:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if library_series:
         result["initial_transfers"] = initial
         if paging:
             result["primary_costs"] = {name: r["guest_timings"]["primary_costs"]
-                                       for name, r in zip(BOOTS, reports) if name in ENABLED}
+                                       for name, r in zip(BOOTS, reports) if tlb or name in ENABLED}
             result["primary_snapshots"] = {name: r["guest_timings"]["primary_pages"]
-                                           for name, r in zip(BOOTS, reports) if name in ENABLED}
+                                           for name, r in zip(BOOTS, reports) if tlb or name in ENABLED}
         # QMP is sampled at different endpoints for these two readers.
         # Retain the raw observations per boot, never subtract unlike windows.
         result["device_reads"] = {
-            name: dict(through="stop" if name in ENABLED else "volume",
+            name: dict(through="stop" if tlb or name in ENABLED else "volume",
                        read_bytes=r["launch_medium"]["read_bytes"],
                        metadata_bytes=r["launch_medium"]["metadata_bytes"])
             for name, r in zip(BOOTS, reports)}
@@ -731,6 +756,10 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--sparse-invlpg", dest="paging", action="store_const", const="sparse-invlpg",
+                      help="compare fresh sparse INVLPG through 16 pages with CR3 on direct boots")
+    mode.add_argument("--sparse-invlpg4", dest="paging", action="store_const", const="sparse-invlpg4",
+                      help="compare fresh sparse INVLPG through 4 pages with CR3 on direct boots")
     mode.add_argument("--demand-direct", dest="paging", action="store_const", const="direct",
                       help="compare the combined borrowed, trimmed and reused reader to full verification")
     mode.add_argument("--demand-reuse", dest="paging", action="store_const", const="reuse",

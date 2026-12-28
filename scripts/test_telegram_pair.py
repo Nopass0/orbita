@@ -681,6 +681,86 @@ class TelegramPair(unittest.TestCase):
             cost["borrow"] = dict(faults=8 * shown, pages=71 * shown, joined=2 * shown)
         return sample
 
+    def build_sparse_series(self, cpus=2, limit=16):
+        for i, (name, path) in enumerate(self.paths.items()):
+            sample = self.direct_fixture(cpus, 21 + i)
+            guest = sample["guest_timings"]
+            path.write_text(json.dumps(sample))
+            lines = ["Orbita OS: UEFI entry reached",
+                     f"Orbita OS: smp AP bring-up started_cpus={cpus} firmware_aps={cpus-1}"]
+            threshold = limit if name in pair.ENABLED else 0
+            for j, phase in enumerate(("first", "stop")):
+                info = guest if j == 0 else guest["stop"]
+                elapsed = info.get("elapsed_ms", guest["first_frame_ms"])
+                lines.append(f"linux: Telegram {phase} elapsed_ms={elapsed} calls={info['calls']} "
+                             f"timers={info['timers']} enosys=0 clients=2 protocol_errors=0 "
+                             f"frames={info['frames']} releases={info.get('releases', 0)} notices=0 last=none")
+                cr3, invlpg = {0: (15, 0), 4: (10, 11), 16: (1, 115)}[threshold]
+                extra = 4 if j else 0
+                lines.append(f"linux: Telegram sparse tlb {phase} limit={threshold} image=8 exec=2 "
+                             f"anon={5+extra} cr3={cr3+extra} invlpg={invlpg} invalid=0 "
+                             f"bins=3/3/{101+i},2/8/203,5/40/350,4/64/865,{1+extra}/{32+extra*17}/{96+extra}")
+            path.with_name("serial.log").write_text("\r\n".join(lines) + "\r\n")
+
+    def test_sparse_invalidation_comparison_preserves_both_direct_boot_series(self):
+        for cpus, limit, mode in [(1, 16, "sparse-invlpg"), (2, 16, "sparse-invlpg"),
+                                  (1, 4, "sparse-invlpg4"), (2, 4, "sparse-invlpg4")]:
+            self.build_sparse_series(cpus, limit)
+            result = self.cli("--" + mode, "--cpus", str(cpus))
+            self.assertEqual(result["comparison"], mode.replace("-", "_"))
+            self.assertEqual(set(result["primary_costs"]), set(pair.BOOTS))
+            self.assertEqual(set(result["primary_snapshots"]), set(pair.BOOTS))
+            self.assertTrue(all(obs["through"] == "stop" for obs in result["device_reads"].values()))
+            self.assertEqual(result["sparse_tlb"]["repeat"]["first"]["limit"], limit)
+            self.assertEqual(result["mean_baseline"]["guest_tlb_invlpg"], 0)
+            self.assertEqual(result["mean_enabled"]["guest_tlb_invlpg"], 115 if limit == 16 else 11)
+            bins = result["first_tlb_costs"]
+            self.assertEqual(bins["enabled"]["9-16"]["pages_per_call"], 16)
+            self.assertEqual(bins["baseline"]["1-1"]["ns_per_call"], 34.167)
+            self.assertEqual(bins["enabled"]["2-4"]["calls"], 4)
+
+    def test_sparse_invalidation_rejects_missing_mismatched_or_spliced_serial(self):
+        self.build_sparse_series()
+        path = self.paths["measure"].with_name("serial.log")
+        log = path.read_text()
+        for before, after in [
+            ("limit=16", "limit=4"), ("image=8", "image=7"), ("invlpg=115", "invlpg=114"),
+            ("cr3=1 ", "cr3=2 "), ("invalid=0", "invalid=1"),
+            ("5/40/350", "5/41/350"), ("4/64/865", "4/64/999999999"),
+            ("3/3/101", "3/3/102"), ("3/3/101", "3/3/-1"),
+            ("sparse tlb first", "sparse tlb stop"), ("sparse tlb stop", "missing"),
+            ("elapsed_ms=12", "elapsed_ms=18"), ("started_cpus=2", "started_cpus=1"),
+            ("UEFI entry reached", "PANIC: duplicate"),
+        ]:
+            self.assertIn(before, log)
+            path.write_text(log.replace(before, after, 1))
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+        for broken in (log + log, "\n".join(reversed(log.splitlines())), ""):
+            path.write_text(broken)
+            with self.assertRaises(ValueError):
+                pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+
+    def test_sparse_invalidation_never_accepts_a_full_load_or_mixed_threshold(self):
+        self.build_sparse_series()
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, cpus=2, paging="sparse-invlpg4")
+        self.paths["baseline2"].write_text(json.dumps(self.library_fixture(False, 2, 74)))
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+        self.build_sparse_series()
+        self.paths["baseline1"].write_text(self.paths["baseline2"].read_text())
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+
+    def test_sparse_tlb_rejects_replayed_serial_with_distinct_host_times(self):
+        self.build_sparse_series()
+        first = self.paths["baseline1"].with_name("serial.log")
+        second = self.paths["baseline2"].with_name("serial.log")
+        second.write_bytes(first.read_bytes())
+        with self.assertRaisesRegex(ValueError, "duplicate sparse TLB serial"):
+            pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+
     def test_direct_read_compares_all_cpu_and_firmware_pairs(self):
         for cpus in (1, 2):
             for i, (name, path) in enumerate(self.paths.items()):

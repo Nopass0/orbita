@@ -12,6 +12,7 @@ proof="$5"
 baseline=${ORBITA_TELEGRAM_BASELINE:-}
 pair_args=()
 candidate_args=()
+control_args=()
 cpus=1
 case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM_VECTORS:-0}" in
     0,0,0) ;;
@@ -21,10 +22,13 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     private-fork,0,0) pair_args=(--private-fork) ;;
     private-paired,0,0) pair_args=(--private-paired); cpus=2 ;;
     pinned-rx,0,0) pair_args=(--pinned-rx) ;;
-    demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0)
+    demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0|sparse-invlpg,0,0|sparse-invlpg4,0,0)
         pair_args=("--$ORBITA_TELEGRAM_BATCH")
-        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-direct ]]; then
+        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-direct || "$ORBITA_TELEGRAM_BATCH" == sparse-invlpg* ]]; then
             candidate_args=(--telegram-demand-shared-window --telegram-demand-borrow)
+            if [[ "$ORBITA_TELEGRAM_BATCH" == sparse-invlpg* ]]; then
+                control_args=("${candidate_args[@]}")
+            fi
         else
             candidate_args=("--telegram-$ORBITA_TELEGRAM_BATCH")
         fi
@@ -38,7 +42,7 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     shared-read,0,0) pair_args=(--shared-read); cpus=2 ;;
     0,1,0) pair_args=(--serial) ;;
     0,0,1) pair_args=(--vectors) ;;
-    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
+    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, sparse-invlpg, sparse-invlpg4, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2
@@ -92,11 +96,11 @@ for cpus in "${cpu_counts[@]}"; do
             --timeout 900 --telegram-native --telegram-launcher --telegram-settings)
     run_guest measure --require-cold "${input_args[@]}" "${candidate_args[@]}"
     if [[ -n "$baseline" && "$accel" == kvm ]]; then
-        # Keep each CPU count in its own ABBA comparison. Only the two
-        # candidate boots may use the alternate package reader.
+        # Keep each CPU count in its own ABBA comparison. TLB controls
+        # use exactly the same cold reader as the corresponding candidates.
         common[1]="$baseline"
-        run_guest baseline1 --require-cold
-        run_guest baseline2 --require-cold
+        run_guest baseline1 --require-cold "${control_args[@]}"
+        run_guest baseline2 --require-cold "${control_args[@]}"
         common[1]="$1"
         run_guest repeat --require-cold "${candidate_args[@]}"
         python3 -B scripts/telegram_pair.py "$proof" "${pair_args[@]}" > "$proof/pair.txt"

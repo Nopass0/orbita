@@ -793,12 +793,17 @@ pub(crate) fn command(
     let fixed_image = orbita_linux_abi::image::command::needs_fixed(&volume)?;
     let began = super::monotonic_ms();
     let _startup = StartupGuard;
+    #[cfg(feature = "test-sparse-tlb")]
+    let tlb;
     let output = {
         // The scheduler reserves the root here. The first enter() replaces
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
         let _slice = desktop::Slice::command(root, fixed_image).ok_or("run: private command root unavailable")?;
-        orbita_linux_abi::runtime::console::run_with_files(volume, args, stdin, FOREGROUND_MS, home)?
+        let result = orbita_linux_abi::runtime::console::run_with_files(volume, args, stdin, FOREGROUND_MS, home)?;
+        #[cfg(feature = "test-sparse-tlb")]
+        { tlb = scheduler::fresh_tlb(); }
+        result
     };
     if cfg!(feature = "test-kit") {
         let end_us = (crate::gui::now_s() * 1_000_000.) as u64;
@@ -816,6 +821,10 @@ pub(crate) fn command(
         orbita_platform::log_line_fmt(format_args!(
             "native: command finished pid={pid} end_us={end_us}"
         ));
+        #[cfg(feature = "test-sparse-tlb")]
+        if let Some(tlb) = tlb {
+            orbita_platform::log_line_fmt(format_args!("native: command sparse tlb pid={pid} {tlb}"));
+        }
         #[cfg(feature = "command-pages")]
         if let Some(pages) = output.command_pages {
             orbita_platform::log_line_fmt(format_args!(

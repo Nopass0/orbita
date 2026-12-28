@@ -16,6 +16,10 @@ test-single-read = ["test-kit"]
 test-shared-read = ["test-kit"]
 # Copy private writable anonymous pages at first write, test profiles only.
 test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
+# Same counters in both arms. Only the candidate uses bounded INVLPG.
+test-sparse-tlb = ["test-kit"]
+test-sparse-invlpg = ["test-sparse-tlb"]
+test-sparse-invlpg4 = ["test-sparse-invlpg"]
 # Measure four-block AHCI windows against two blocks on the same medium.
 test-quad = ["test-kit"]
 parallel-quantum = ["test-kit", "orbita-linux-abi/parallel-quantum", "orbita-arch-x86_64/parallel-quantum"]
