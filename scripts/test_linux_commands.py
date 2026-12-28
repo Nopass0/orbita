@@ -134,6 +134,33 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(sample, fixture, sizes, True)
 
+    def test_direct_clock_selection_includes_fine_clock_and_rejects_unrelated_cases(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        args = ["--out", "clock-test", "--require-local", "--cases"]
+        for selected in (["precision"], ["calls"], ["wall"], ["advice", "precision"]):
+            options = probe["parse_args"](args + selected)
+            self.assertEqual(options.cases, selected)
+            self.assertTrue(options.require_local)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exit_info:
+            probe["parse_args"](args + ["advice"])
+        self.assertEqual(exit_info.exception.code, 2)
+
+    def test_precision_measures_direct_replies_and_requires_real_time_preemption(self):
+        data = probe["CASES"]["precision"][3]
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "calls=84", "calls=12361").replace("stdout=14", f"stdout={len(data)}")
+        fixture = [("precision", data)]
+        sizes = {"orb-fine-clock": 12345}
+        local = "linux: command pid=8 local_calls=11990\r\n"
+        self.assertNotIn("local_calls", check(log, fixture, sizes)[0])
+        self.assertEqual(check(log + local, fixture, sizes, True)[0]["local_calls"], 11990)
+        for sample in [log, log + local.replace("11990", "11499"),
+                       log.replace("timers=2", "timers=0") + local,
+                       log.replace("12361", "12288") + local]:
+            with self.assertRaises(ValueError):
+                check(sample, fixture, sizes, True)
+
     def test_requires_matching_process_counters_and_independent_redirects(self):
         rows = check(self.log, self.runs, self.sizes)
         self.assertEqual([r["case"] for r in rows], ["hello", "streams"])

@@ -3,6 +3,7 @@
 use orbita_abi::context::linux::{Linux, Reply};
 
 const LIMIT: u16 = 64;
+const SECOND: u64 = 1_000_000_000;
 
 /// Labels and number of successful replies since the last scheduler stop.
 /// Rebuild after every full return, including a change of thread or process.
@@ -38,7 +39,8 @@ impl LocalCalls {
         self.completed
     }
 
-    /// Compute one reply. The kernel must validate the full destination
+    /// Compute one reply. The kernel supplies the monotonic clock in
+    /// nanoseconds. It must validate the full destination
     /// before writing and return false without modifying it on failure.
     pub fn reply(
         &mut self,
@@ -47,7 +49,7 @@ impl LocalCalls {
         now: impl FnOnce() -> u64,
         write: impl FnOnce(u64, &[u8]) -> bool,
     ) -> Option<u64> {
-        self.with_wall(number, args, now, || (super::services()?.wall_ms)(), write)
+        self.with_wall(number, args, now, || (super::services()?.wall_ns)(), write)
     }
 
     fn with_wall(
@@ -66,7 +68,7 @@ impl LocalCalls {
         let [a, b, _] = args;
         let reply = match number {
             201 => {
-                let seconds = wall()? / 1_000;
+                let seconds = wall()? / SECOND;
                 if a != 0 && !write(a, &seconds.to_le_bytes()) {
                     return None;
                 }
@@ -75,21 +77,29 @@ impl LocalCalls {
             }
             96 if b == 0 => {
                 let t = wall()?;
-                if !write(a, &pair(t / 1_000, t % 1_000 * 1_000)) {
+                if !write(a, &pair(t / SECOND, t % SECOND / 1_000)) {
                     return None;
                 }
                 self.completed += 1;
                 return Some(0);
             }
-            228 if matches!(a, 0 | 5) => {
-                let t = wall()?;
+            228 if a <= 7 => {
+                let t = match a {
+                    0 | 5 => wall()?,
+                    _ => self.labels.elapsed_ns(now())?,
+                };
+                let fraction = t % SECOND;
                 Reply::Time {
                     at: b,
-                    seconds: t / 1_000,
-                    nanos: t % 1_000 * 1_000_000,
+                    seconds: t / SECOND,
+                    nanos: if matches!(a, 5 | 6) {
+                        fraction / 1_000_000 * 1_000_000
+                    } else {
+                        fraction
+                    },
                 }
             }
-            _ => self.labels.reply(number, args, now)?,
+            _ => self.labels.reply(number, args, || now() / 1_000_000)?,
         };
         let result = match reply {
             Reply::Value(value) => value,
@@ -155,18 +165,28 @@ mod tests {
         m.write(at, &[0xaa; 16]).unwrap();
         m.protect(data + PAGE, PAGE, 1).unwrap();
         assert_eq!(
-            batch.reply(228, [1, at, 0], || 1645, |p, v| m.write(p, v).is_ok()),
+            batch.reply(
+                228,
+                [1, at, 0],
+                || 1_645_086_721,
+                |p, v| m.write(p, v).is_ok()
+            ),
             None
         );
         assert_eq!(m.read(at, 16).unwrap(), [0xaa; 16]);
         assert_eq!(batch.completed(), 0);
         m.protect(data + PAGE, PAGE, 3).unwrap();
         assert_eq!(
-            batch.reply(228, [1, at, 0], || 1645, |p, v| m.write(p, v).is_ok()),
+            batch.reply(
+                228,
+                [1, at, 0],
+                || 1_645_086_721,
+                |p, v| m.write(p, v).is_ok()
+            ),
             Some(0)
         );
         assert_eq!(m.word(at).unwrap(), 1);
-        assert_eq!(m.word(at + 8).unwrap(), 345_000_000);
+        assert_eq!(m.word(at + 8).unwrap(), 345_086_721);
         assert_eq!(
             batch.reply(
                 229,
@@ -185,7 +205,7 @@ mod tests {
     fn wall_seconds_use_one_sample_and_an_optional_unaligned_eight_byte_store() {
         let mut batch = LocalCalls::new(Linux::new(1, 2, 0).unwrap());
         let tick = || unreachable!();
-        let clock = || Some(4_567_890_123_456);
+        let clock = || Some(4_567_890_123_456_789_123);
         let mut m = Memory::default();
         let data = m.allocate(2 * PAGE, PAGE, 3).unwrap();
         let at = data + PAGE - 3;
@@ -213,12 +233,45 @@ mod tests {
     }
 
     #[test]
+    fn local_monotonic_and_coarse_share_origin_across_a_second() {
+        let mut batch = LocalCalls::new(Linux::new(1, 2, 314).unwrap());
+        for (sample, secs, nanos) in [
+            (314_000_001_u64, 0, 1),
+            (1_313_999_999, 0, 999_999_999),
+            (1_314_000_021, 1, 21),
+        ] {
+            for clock in [1, 4, 6, 7] {
+                let expected = if clock == 6 {
+                    nanos / 1_000_000 * 1_000_000
+                } else {
+                    nanos
+                };
+                let mut seen = false;
+                let answer = batch.reply(
+                    228,
+                    [clock, 83, 0],
+                    || sample,
+                    |at, bytes| {
+                        assert_eq!(at, 83);
+                        assert_eq!(bytes, pair(secs, expected));
+                        seen = true;
+                        true
+                    },
+                );
+                assert_eq!(answer, Some(0));
+                assert!(seen);
+            }
+        }
+        assert_eq!(batch.completed(), 12);
+    }
+
+    #[test]
     fn wall_time_distinguishes_units_falls_back_and_obeys_the_shared_budget() {
         let mut batch = LocalCalls::new(Linux::new(1, 2, 0).unwrap());
         let tick = || unreachable!();
         for (number, args, fraction) in [
-            (96, [123, 0, 0], 456_000),
-            (228, [0, 123, 0], 456_000_000),
+            (96, [123, 0, 0], 456_789),
+            (228, [0, 123, 0], 456_789_123),
             (228, [5, 123, 0], 456_000_000),
         ] {
             assert_eq!(
@@ -230,7 +283,7 @@ mod tests {
                     number,
                     args,
                     tick,
-                    || Some(23456),
+                    || Some(23_456_789_123),
                     |at, bytes| {
                         assert_eq!(at, 123);
                         assert_eq!(bytes.len(), 16);
@@ -259,7 +312,13 @@ mod tests {
         assert_eq!(batch.completed(), 3);
         for _ in 3..LIMIT {
             assert_eq!(
-                batch.with_wall(201, [0; 3], tick, || Some(999), |_, _| unreachable!()),
+                batch.with_wall(
+                    201,
+                    [0; 3],
+                    tick,
+                    || Some(999_999_999),
+                    |_, _| unreachable!()
+                ),
                 Some(0)
             );
         }
@@ -287,7 +346,7 @@ mod tests {
             );
         }
         assert_eq!(
-            batch.reply(228, [1, 0, 0], || 99, |_, _| unreachable!()),
+            batch.reply(228, [1, 0, 0], || 99_999_999, |_, _| unreachable!()),
             None
         );
         assert_eq!(batch.completed(), 0);

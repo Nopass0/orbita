@@ -34,6 +34,8 @@ pub use launch::{EntryStats, LaunchProfile, WaylandStats};
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod capabilities;
+#[cfg(test)]
+mod clock_tests;
 mod domain;
 #[cfg(feature = "tools")]
 pub mod driver;
@@ -168,6 +170,8 @@ impl<'a> Machine<'a> {
 
     fn with_root(fs: Root<'a>, trace: bool) -> Self {
         let start = Instant::now();
+        #[cfg(target_os = "uefi")]
+        let (start, origin_ms) = start.process_origin();
         Self {
             fs,
             #[cfg(feature = "tools")]
@@ -202,7 +206,7 @@ impl<'a> Machine<'a> {
             #[cfg(target_os = "orbita")]
             clock_origin: Some(orbita_sdk::sys::time::now_ms()),
             #[cfg(target_os = "uefi")]
-            clock_origin: Some(start.as_millis()),
+            clock_origin: Some(origin_ms),
             #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             clock_origin: None,
             expires: None,
@@ -474,15 +478,16 @@ impl<'a> Machine<'a> {
             1..=4 | 6 | 7 => self.start.elapsed(),
             _ => return Err(22),
         };
-        self.vm.put(addr, t.as_secs())?;
-        self.vm.put(
-            addr + 8,
-            if usecs {
-                t.subsec_micros()
-            } else {
-                t.subsec_nanos()
-            } as u64,
-        )?;
+        let fraction = match (clock, usecs) {
+            (_, true) => t.subsec_micros(),
+            (5 | 6, _) => t.subsec_millis() * 1_000_000,
+            _ => t.subsec_nanos(),
+        };
+        // Validate the complete result, including a possible second page.
+        let mut fields = [0; 16];
+        fields[..8].copy_from_slice(&t.as_secs().to_le_bytes());
+        fields[8..].copy_from_slice(&u64::from(fraction).to_le_bytes());
+        self.vm.write(addr, &fields)?;
         Ok(0)
     }
     fn utsname(&mut self, addr: u64) -> Result<u64> {

@@ -34,6 +34,8 @@ DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
     "chromium": ("chromium", " --version", 0, None, 0),
+    "precision": ("orb-fine-clock", "", 0,
+                  b"12288 precise clock queries, coarse tick and atomic writes verified\n", 0),
     "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
@@ -51,6 +53,9 @@ CASES.update({
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
     "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),
 })
+# Minimum syscall and direct reply counts. Drive the CLI guard and the
+# log assertions from the same set so a new clock case is never skipped.
+CLOCK_LIMITS = {"calls": (65542, 62000), "wall": (32770, 31000), "precision": (12289, 11500)}
 FIELDS = ("pid", "bytes", "status", "calls", "timers", "enosys", "stdout", "stderr", "elapsed_ms")
 ROW = re.compile(
     r"^native: ORBIMG command pid=(\d+) bytes=(\d+) sdk=0 network=offline exit=(-?\d+) "
@@ -99,7 +104,7 @@ def check(serial, completed, sizes, require_local=False):
         seen.add(pid)
         row["local_calls"] = count
     for row in rows:
-        limits = {"calls": (65542, 62000), "wall": (32770, 31000)}.get(row["case"])
+        limits = CLOCK_LIMITS.get(row["case"])
         if limits and (row["calls"] < limits[0] or not row["timers"]
                 or (require_local and row.get("local_calls", 0) < limits[1])):
             raise ValueError(f"missing clock calls, timer preemption or direct replies: {row!r}")
@@ -192,14 +197,19 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
     print("ORBITA_LINUX_COMMANDS_PASS", len(completed), flush=True)
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = arguments(__doc__)
     parser.add_argument("--cases", choices=CASES, nargs="+", default=DEFAULT_CASES)
     parser.add_argument("--short-names", action="store_true", help="Resolve delivered commands by name")
-    parser.add_argument("--require-local", action="store_true", help="Require direct replies for the calls and wall fixtures")
-    options = parser.parse_args()
-    if options.require_local and not {"calls", "wall"}.intersection(options.cases):
-        parser.error("--require-local needs --cases calls or wall")
+    parser.add_argument("--require-local", action="store_true", help="Require direct replies for clock fixtures")
+    options = parser.parse_args(argv)
+    if options.require_local and CLOCK_LIMITS.keys().isdisjoint(options.cases):
+        parser.error("--require-local needs --cases " + ", ".join(CLOCK_LIMITS))
+    return options
+
+
+if __name__ == "__main__":
+    options = parse_args()
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
                                       short_names=options.short_names, require_local=options.require_local),

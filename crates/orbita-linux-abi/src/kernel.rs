@@ -84,10 +84,10 @@ pub struct Services {
     pub write: fn(u64, &[u8]) -> bool,
     /// Clear a writable guest interval.
     pub clear: fn(u64, usize) -> bool,
-    /// Monotonic time since boot in milliseconds.
-    pub now_ms: fn() -> u64,
-    /// Wall time in milliseconds since 1970 if available.
-    pub wall_ms: fn() -> Option<u64>,
+    /// Monotonic nanoseconds on the kernel clock.
+    pub now_ns: fn() -> u64,
+    /// Wall time in nanoseconds since 1970 if available.
+    pub wall_ns: fn() -> Option<u64>,
     /// Fill the entire buffer using the system entropy source.
     pub random: fn(&mut [u8]) -> bool,
     /// The OS memory inventory as returned by OS_INFO.

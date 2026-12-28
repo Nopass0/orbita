@@ -4,7 +4,7 @@
 use super::{
     CloneFrames, EFER, FS_BASE, GS_BASE, NXE, RING3_EXEC, cpu, msr, random, scheduler, syscall,
 };
-use crate::abi::{context, monotonic_ms, os_info_snapshot};
+use crate::abi::{context, os_info_snapshot};
 use core::{
     arch::x86_64::__cpuid,
     ptr,
@@ -27,6 +27,12 @@ static REASON: AtomicU64 = AtomicU64::new(0);
 // The mutex is never held across a transition into user mode.
 static LOCAL: spin::Mutex<Option<LocalCalls>> = spin::Mutex::new(None);
 static EPOCH: Once<(u64, u64)> = Once::new();
+
+// Convert one calibrated sample. The fractional part must survive both
+// the short reply and a scheduler stop. RTC supplies the initial epoch only.
+fn monotonic_ns() -> u64 {
+    (crate::gui::now_s() * 1_000_000_000.) as u64
+}
 
 // Only the BSP services desktop traps. Bound the total to a single turn so
 // a foreground command or another window cannot contribute to this launch.
@@ -51,7 +57,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     }
     BSP.store(smp_ap::apic_id(), Ordering::Release);
     if let Some(seconds) = crate::gui::unix_time() {
-        EPOCH.call_once(|| (seconds.saturating_mul(1000), monotonic_ms()));
+        EPOCH.call_once(|| (seconds.saturating_mul(1_000_000_000), monotonic_ns()));
     }
     kernel::install(Services {
         enter,
@@ -61,11 +67,11 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         read,
         write,
         clear,
-        now_ms: monotonic_ms,
-        wall_ms: || {
+        now_ns: monotonic_ns,
+        wall_ns: || {
             EPOCH
                 .get()
-                .map(|(epoch, at)| epoch.saturating_add(monotonic_ms().saturating_sub(*at)))
+                .map(|(epoch, at)| epoch.saturating_add(monotonic_ns().saturating_sub(*at)))
         },
         random,
         memory_info: os_info_snapshot,
@@ -296,7 +302,7 @@ fn local_reply(number: u64) -> Option<()> {
     frame.rax = calls.reply(
         number,
         [frame.rdi, frame.rsi, frame.rdx],
-        monotonic_ms,
+        monotonic_ns,
         |at, bytes| {
             if !sparse::writable(&mem, root, at, bytes.len() as u64) {
                 return false;

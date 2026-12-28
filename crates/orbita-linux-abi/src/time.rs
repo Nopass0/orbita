@@ -8,14 +8,14 @@ pub(crate) struct Instant(Duration);
 
 impl Instant {
     pub fn now() -> Self {
-        Self(Duration::from_millis(
-            services().map_or(0, |s| (s.now_ms)()),
-        ))
+        Self(Duration::from_nanos(services().map_or(0, |s| (s.now_ns)())))
     }
     #[cfg(target_os = "uefi")]
-    pub(crate) fn as_millis(self) -> u64 {
-        // The only instant constructors are based on a u64 tick count.
-        self.0.as_millis() as u64
+    pub(crate) fn process_origin(self) -> (Self, u64) {
+        // CONTEXT_RUN carries a whole-millisecond origin. Choose it once
+        // for *both* paths, then preserve every fraction of elapsed time.
+        let ms = self.0.as_millis() as u64;
+        (Self(Duration::from_millis(ms)), ms)
     }
 
     pub fn elapsed(self) -> Duration {
@@ -43,8 +43,8 @@ impl SystemTime {
     pub fn now() -> Self {
         Self(
             services()
-                .and_then(|s| (s.wall_ms)())
-                .map(Duration::from_millis),
+                .and_then(|s| (s.wall_ns)())
+                .map(Duration::from_nanos),
         )
     }
     pub fn duration_since(self, epoch: Self) -> Result<Duration, ()> {

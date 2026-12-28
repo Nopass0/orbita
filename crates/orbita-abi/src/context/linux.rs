@@ -73,6 +73,12 @@ impl Linux {
         Self::new((tag & !FLAG) >> 32, tag & 0xffff_ffff, origin)
     }
 
+    /// Elapsed nanoseconds relative to the same start encoded in `words`.
+    /// A sample before the process origin cannot be used for a short reply.
+    pub fn elapsed_ns(self, sample_ns: u64) -> Option<u64> {
+        sample_ns.checked_sub(self.origin.checked_mul(1_000_000)?)
+    }
+
     /// Select only calls whose effects are fully local to this context.
     /// Invalid or unsupported arguments always take the ordinary path.
     pub fn reply(self, number: u64, args: [u64; 3], now: impl FnOnce() -> u64) -> Option<Reply> {
@@ -115,6 +121,20 @@ impl Linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precise_sample_keeps_submillisecond_ticks_without_changing_wire_units() {
+        let label = Linux::new(7, 8, 2_500).unwrap();
+        let (tag, start) = label.words();
+        assert_eq!(start, 2_500);
+        let restored = Linux::decode(tag, start).unwrap();
+        assert_eq!(restored.elapsed_ns(2_500_000_007), Some(7));
+        assert_eq!(restored.elapsed_ns(2_499_999_999), None);
+        assert_eq!(
+            Linux::new(1, 1, u64::MAX).unwrap().elapsed_ns(u64::MAX),
+            None
+        );
+    }
 
     #[test]
     fn only_explicit_local_labels_fit_the_request() {

@@ -83,7 +83,7 @@ impl Machine<'_> {
         #[cfg(feature = "tools")]
         let seconds = orbita_sdk::sys::time::now_ms() / 1000;
         #[cfg(not(feature = "tools"))]
-        let seconds = (crate::kernel::services().ok_or(38)?.now_ms)() / 1000;
+        let seconds = (crate::kernel::services().ok_or(38)?.now_ns)() / 1_000_000_000;
         self.vm.write(
             address,
             &memory.system(seconds, self.family.process_count()),
