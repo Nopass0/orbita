@@ -61,15 +61,33 @@ impl Plan {
         // Providers sometimes split the default route into two /1s.
         // Treat a complete union exactly like a literal /0, including DNS
         // and IPv6 policy. Profiles are sorted once while parsing.
-        let mut end = 0u64;
+        self.allows_prefix(Route {
+            address: Ipv4Address::ZERO,
+            prefix: 0,
+        })
+    }
+
+    /// Check the provider's sorted AllowedIPs before applying local rules.
+    /// Both the requested prefix and the provider routes are canonical.
+    pub(super) fn allows_prefix(&self, requested: Route) -> bool {
+        if requested.prefix > 32 {
+            return false;
+        }
+        // Exclusive ends may reach 2^32. Start at the first requested
+        // address so unrelated gaps before the prefix do not matter.
+        let mut next = u64::from(u32::from_be_bytes(requested.address.0));
+        let end = next + (1u64 << (32 - requested.prefix));
         for route in &self.routes {
             let start = u64::from(u32::from_be_bytes(route.address.0));
-            if start > end || route.prefix > 32 {
+            if start > next || route.prefix > 32 {
                 return false;
             }
-            end = end.max(start + (1u64 << (32 - route.prefix)));
+            next = next.max(start + (1u64 << (32 - route.prefix)));
+            if next >= end {
+                return true;
+            }
         }
-        end == 1u64 << 32
+        false
     }
 
     /// Check routing policy. Loopback always stays local.

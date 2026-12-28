@@ -219,11 +219,65 @@ fn protected_dns_then_an_http_get_on_the_selected_direct_path() {
 }
 
 #[test]
+fn combined_prefixes_cover_only_contiguous_ranges_and_preserve_rule_priority() {
+    // Unsorted, with a nested /27 that must not shorten the first /25.
+    let mut c = config(
+        1,
+        "192.0.2.192/26, 192.0.2.0/25, 10.19.0.0/24, 192.0.2.128/26, 192.0.2.32/27",
+    );
+    c.set_rules(Rules::parse("direct 192.0.0.0/16\nvpn 192.0.2.0/24").unwrap())
+        .unwrap();
+    for octet in [0, 31, 32, 127, 128, 191, 192, 255] {
+        assert!(c.plan().covers(Ipv4Address([192, 0, 2, octet])));
+    }
+    assert!(!c.plan().covers(Ipv4Address([192, 0, 3, 0])));
+    assert!(!c.plan().full_ipv4());
+}
+
+#[test]
+fn a_single_missing_address_rejects_the_entire_policy_update() {
+    for parts in [
+        "192.0.2.1/32, 192.0.2.2/31",
+        "192.0.2.0/31, 192.0.2.0/32, 192.0.2.3/32",
+        "192.0.2.0/31, 192.0.2.2/32",
+    ] {
+        let mut c = config(1, &format!("{LAN}, {parts}, 192.0.2.4/30"));
+        c.set_rules(Rules::parse("direct .test").unwrap()).unwrap();
+        let previous = c.plan().clone();
+        assert_eq!(
+            c.set_rules(Rules::parse("vpn 192.0.2.0/30").unwrap()),
+            Err(Error::Routes)
+        );
+        assert_eq!(*c.plan(), previous);
+    }
+}
+
+#[test]
 fn throughput_probe_uses_active_tunnel_and_excludes_all_outer_bytes() {
+    let (client, peer) = pair();
+    check_throughput(client, peer);
+}
+
+#[test]
+fn throughput_probe_honors_a_rule_covered_by_two_subnets() {
+    // The peer must be selected by the numeric rule, not as a DNS server.
+    let text = profile(1, "10.19.0.128/25, 10.19.0.0/25").replace("DNS=10.19.0.2", "");
+    let mut split = Config::parse(text.as_bytes()).unwrap();
+    split
+        .set_rules(Rules::parse("direct 10.19.0.0/16\nvpn 10.19.0.0/24").unwrap())
+        .unwrap();
+    let mut client = stack(1);
+    let mut peer = stack(2);
+    peer.vpn_connect(config(2, LAN), UTC).unwrap();
+    client.vpn_connect(split, UTC).unwrap();
+    pump(&mut client, &mut peer);
+    check_throughput(client, peer);
+}
+
+fn check_throughput(mut client: NetworkStack, mut peer: NetworkStack) {
     use orbita_web::network::MeasureProgress;
 
     // The pair drains only ARP and tunnel UDP packets on the physical link.
-    let (mut client, mut peer) = pair();
     let listener = peer.tcp_listen_at(B, 8080).unwrap();
     let started = client.tcp_now;
     let ticket = client
@@ -240,14 +294,31 @@ fn throughput_probe_uses_active_tunnel_and_excludes_all_outer_bytes() {
     let request = peer.tcp_take_rx(server);
     assert!(request.starts_with(b"GET /sample HTTP/1.1\r\nHost: 10.19.0.2:8080\r\n"));
     assert!(peer.tcp_send(server, b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n"));
-    for _ in 0..8 {
+    assert!(peer.tcp_send(server, &[0x7d; 512]));
+    pump(&mut client, &mut peer);
+    let first = client.tcp_now - started;
+    assert_eq!(
+        client.fetch_measure_poll(ticket),
+        Ok(MeasureProgress::Receiving {
+            received: 512,
+            total: Some(4096),
+            elapsed_ms: first,
+        })
+    );
+    for _ in 1..8 {
         assert!(peer.tcp_send(server, &[0x7d; 512]));
         pump(&mut client, &mut peer);
     }
+    let elapsed = client.tcp_now - started;
+    assert!(client.service_downloads());
+    // A later GUI refresh must not change throughput over either route.
+    client.tcp_tick(client.tcp_now + 1000);
     let MeasureProgress::Complete(sample) = client.fetch_measure_poll(ticket).unwrap() else {
         panic!("incomplete tunnel sample");
     };
     assert_eq!(sample.bytes, 4096);
-    assert_eq!(sample.elapsed_ms, client.tcp_now - started);
-    assert!(sample.mean_kbps().is_some());
+    assert_eq!(sample.first_body_ms, first);
+    assert_eq!(sample.elapsed_ms, elapsed);
+    let ms = u128::from(elapsed);
+    assert_eq!(sample.mean_kbps(), Some((4096 * 8 + ms / 2) / ms));
 }

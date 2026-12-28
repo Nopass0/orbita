@@ -221,13 +221,7 @@ impl Rules {
             return Err(Error::Dns);
         }
         for (r, path) in &self.nets {
-            if *path == Path::Tunnel
-                && !plan.full_ipv4()
-                && !plan
-                    .routes
-                    .iter()
-                    .any(|base| base.prefix <= r.prefix && base.contains(r.address))
-            {
+            if *path == Path::Tunnel && !plan.allows_prefix(*r) {
                 return Err(Error::Routes);
             }
         }
