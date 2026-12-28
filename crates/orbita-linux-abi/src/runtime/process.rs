@@ -122,7 +122,7 @@ struct Identity {
     initializing_maps: bool,
     proc: ProcFiles,
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-    files: super::tail::History,
+    diagnostics: super::tail::History,
     userns: Namespace,
 }
 
@@ -175,7 +175,7 @@ impl Default for Family {
                 initializing_maps: false,
                 proc: ProcFiles::default(),
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-                files: super::tail::History::default(),
+                diagnostics: super::tail::History::default(),
                 userns: Namespace::default(),
             },
             queue: VecDeque::new(),
@@ -193,7 +193,14 @@ impl Family {
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_file(&mut self, op: super::tail::Operation, path: &str) {
         if self.pid() != 1 {
-            self.active.files.observe(op, path);
+            self.active.diagnostics.observe(op, path);
+        }
+    }
+
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_capset(&mut self, denial: super::capabilities::Rejected) {
+        if self.pid() != 1 {
+            self.active.diagnostics.capset = Some(denial);
         }
     }
 
@@ -590,7 +597,7 @@ impl Machine<'_> {
                 initializing_maps: new_user.is_some(),
                 proc,
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-                files: super::tail::History::default(),
+                diagnostics: super::tail::History::default(),
                 userns: new_user.map_or_else(|| self.family.userns().clone(), |p| p.child(pid)),
             },
             parked,

@@ -13,7 +13,7 @@ impl Machine<'_> {
         // FAULT_KILL_SENTINEL has Orbita's conventional signal 11 status.
         // Keep it distinct from an application returning exit code 139.
         #[cfg(feature = "syscall-tail")]
-        self.tail.child.get_or_insert(self.family.active.files);
+        self.tail.child.get_or_insert(self.family.active.diagnostics);
         self.terminate_signal(11);
         self.flush(true);
         self.rotate(regs, false)?;

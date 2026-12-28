@@ -55,6 +55,7 @@ impl Target {
 pub(in crate::runtime) struct History {
     entries: [Option<(Operation, Target)>; 8],
     next: u8,
+    pub(in crate::runtime) capset: Option<crate::runtime::capabilities::Rejected>,
 }
 
 impl History {
@@ -77,6 +78,9 @@ impl fmt::Display for History {
         }
         if empty {
             f.write_str("none")?;
+        }
+        if let Some(reason) = self.capset {
+            write!(f, " capset_denied={reason:?}")?;
         }
         Ok(())
     }

@@ -79,6 +79,7 @@ impl Machine<'_> {
         let parent = self.family.local_parent();
         let threads = self.tasks.siblings().len() + 1;
         let nnp = u8::from(local.no_new_privs);
+        let caps = crate::runtime::capabilities::EMPTY;
         #[cfg(not(feature = "tools"))]
         let filters = local.filters.count();
         #[cfg(feature = "tools")]
@@ -104,9 +105,17 @@ impl Machine<'_> {
                 "\nTgid:\t{pid}\nPid:\t{tid}\nPPid:\t{parent}\n\
                 Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n\
                 NStgid:\t{pid}\nNSpid:\t{tid}\n\
-                Threads:\t{threads}\nNoNewPrivs:\t{nnp}\n\
+                Threads:\t{threads}\n\
+                CapInh:\t{inh:016x}\nCapPrm:\t{prm:016x}\nCapEff:\t{eff:016x}\n\
+                CapBnd:\t{bnd:016x}\nCapAmb:\t{amb:016x}\n\
+                NoNewPrivs:\t{nnp}\n\
                 Seccomp:\t{mode}\nSeccomp_filters:\t{filters}\n\
-                Cpus_allowed:\t{cpus:08x}\nCpus_allowed_list:\t{list}\n"
+                Cpus_allowed:\t{cpus:08x}\nCpus_allowed_list:\t{list}\n",
+                inh = caps.inheritable,
+                prm = caps.permitted,
+                eff = caps.effective,
+                bnd = caps.bounding,
+                amb = caps.ambient,
             )
             .as_bytes(),
         );

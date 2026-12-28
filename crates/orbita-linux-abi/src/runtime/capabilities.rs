@@ -3,9 +3,41 @@
 //! always fails, including for a UID mapped to zero in a child namespace.
 use super::{Machine, Result};
 
+mod sets;
+pub(super) use sets::{EMPTY, prctl};
+
 const V1: u32 = 0x1998_0330;
 const V2: u32 = 0x2007_1026;
 const V3: u32 = 0x2008_0522;
+
+// A child may explicitly try to retain one permission after confinement.
+// Keep only exact categories, never the masks, PID or guest addresses.
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rejected {
+    SysAdminOnly,
+    SysChrootOnly,
+    OtherBits,
+    OtherTask,
+}
+
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+impl Rejected {
+    fn classify(words: &[u8]) -> Self {
+        // Linux v1/v2/v3 start with low effective, permitted and
+        // inheritable words. A second record holds bits 32..63.
+        if words[..4] == words[4..8] && words[8..].iter().all(|&b| b == 0) {
+            let low = u32::from_le_bytes([words[0], words[1], words[2], words[3]]);
+            if low == 1 << 21 {
+                return Self::SysAdminOnly;
+            }
+            if low == 1 << 18 {
+                return Self::SysChrootOnly;
+            }
+        }
+        Self::OtherBits
+    }
+}
 
 impl Machine<'_> {
     pub(super) fn capabilities(&mut self, set: bool, header: u64, data: u64) -> Result<u64> {
@@ -25,14 +57,18 @@ impl Machine<'_> {
             .copy_out(header.checked_add(4).ok_or(14)?, &mut id)?;
         let tid = u32::from_le_bytes(id);
         let current = tid == 0 || u64::from(tid) == self.tid;
-        let mut words = [0; 24];
+        let mut words = EMPTY.record();
         let sets = &mut words[..len];
         if set {
             if !current {
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                self.family.probe_capset(Rejected::OtherTask);
                 return Err(1);
             }
             self.vm.copy_out(data, sets)?;
             if sets.iter().any(|&b| b != 0) {
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                self.family.probe_capset(Rejected::classify(sets));
                 return Err(1);
             }
         } else {
@@ -110,5 +146,54 @@ mod tests {
             .unwrap();
         assert_eq!(call(&mut m, 125, p, p + 32), Err(22));
         assert_eq!(call(&mut m, 126, p, p + 32), Err(1));
+    }
+}
+
+#[cfg(all(test, feature = "syscall-tail", not(feature = "tools")))]
+mod diagnostics {
+    use super::*;
+    use crate::{runtime::Registers, store::Store};
+    use alloc::string::ToString;
+
+    #[test]
+    fn only_a_matching_effective_and_permitted_pair_has_a_single_label() {
+        for (bit, expected) in [(21, Rejected::SysAdminOnly), (18, Rejected::SysChrootOnly)] {
+            let mut words = [0; 24];
+            for off in [0, 4] {
+                words[off..off + 4].copy_from_slice(&(1u32 << bit).to_le_bytes());
+            }
+            assert_eq!(Rejected::classify(&words[..12]), expected);
+            assert_eq!(Rejected::classify(&words), expected);
+            for byte in 0..24 {
+                words[byte] ^= 1;
+                assert_eq!(Rejected::classify(&words), Rejected::OtherBits);
+                words[byte] ^= 1;
+            }
+        }
+    }
+
+    #[test]
+    fn classification_is_local_to_the_first_fault_and_cannot_change_rights() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, u64::from(V3)).unwrap();
+        let data = p + 64;
+        for bit in [21, 18] {
+            m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+            m.rotate(&mut r, false).unwrap();
+            assert_eq!(m.capabilities(false, p, data), Ok(0));
+            m.vm.put(data, (1u64 << bit) | (1u64 << (bit + 32)))
+                .unwrap();
+            assert_eq!(m.capabilities(true, p, data), Err(1));
+            assert_eq!(m.capabilities(false, p, data), Ok(0));
+            assert_eq!(m.vm.read(data, 24).unwrap(), [0; 24]);
+            assert!(m.retire_faulted_child(&mut r).unwrap());
+            assert_eq!(
+                m.tail.child.unwrap().to_string(),
+                "none capset_denied=SysAdminOnly"
+            );
+        }
     }
 }

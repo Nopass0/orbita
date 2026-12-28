@@ -229,8 +229,13 @@ def faults(log, mapped, job):
     if previous and lookup in body and log.count(lookup) == 1:
         entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
                  r"ProcOther|Drm|Cpu|System|Device|Other)")
-        if match := re.search("^" + re.escape(lookup) + rf"({entry}(?:,{entry}){{0,7}})\r?$", body, re.M):
-            result["child_lookups"] = match[1].split(",")
+        fields = (rf"(none|{entry}(?:,{entry}){{0,7}})"
+                  r"(?: capset_denied=(SysAdminOnly|SysChrootOnly|OtherBits|OtherTask))?")
+        if match := re.search("^" + re.escape(lookup) + fields + r"\r?$", body, re.M):
+            if match[1] != "none":
+                result["child_lookups"] = match[1].split(",")
+            if match[2]:
+                result["child_capset_denied"] = match[2]
     result["child_faults"] = previous
     return result
 

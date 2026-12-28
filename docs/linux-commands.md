@@ -1210,6 +1210,43 @@ sequenceDiagram
 пространства пользователей. В сценарии `userns` проверяется повторное
 чтение после отказа.
 
+Строки `CapInh`, `CapPrm`, `CapEff`, `CapBnd` и `CapAmb` в файлах
+`/proc/self/status` и `/proc/thread-self/status` показывают наборы
+полномочий выбранного потока в шестнадцатеричной форме. Наборы,
+доступные через `capget`, читаются из того же источника.
+
+Через `prctl` можно прочитать биты от 0 до 40 включительно
+(`PR_CAPBSET_READ` и `PR_CAP_AMBIENT_IS_SET`). Снятие отсутствующего
+ambient-бита и очистка пустого набора допустимы. Попытка его
+повышения возвращает `EPERM`. Для `PR_CAPBSET_DROP` требуется
+`CAP_SETPCAP`, поэтому вызов возвращает `EPERM` даже для уже
+сброшенного бита. Ошибочный номер при чтении даёт `EINVAL`.
+
+В диагностической сборке с `syscall-tail` журнал первого аварийно
+завершившегося дочернего процесса может содержать класс отказа
+`capset_denied`. Метки `SysAdminOnly` и `SysChrootOnly` требуют
+точного совпадения единственного бита в обоих наборах effective и
+permitted при нулевых прочих полях. Остальные отклонённые наборы
+получают метку `OtherBits`, обращение к другому потоку получает
+`OtherTask`. Сами маски и аргументы гостевой программы в журнал
+не попадают.
+
+[Гостевой тест orb-caps](../scripts/fixtures/elf/capabilities.c)
+сопоставляет ответы до и после попыток повышения прав и в дочернем
+пространстве, где UID 1000 представлен как UID 0. Тест проверяет
+наследование `no_new_privs` и сохранение прав родителя.
+
+```sh
+x86_64-linux-gnu-gcc -std=c17 -O2 -Wall -Wextra -Werror -fPIE -pie \
+  -Wl,-z,now scripts/fixtures/elf/capabilities.c -o target/orb-caps
+orbita-build import-linux "$ROOT" target/orb-caps target/orb-caps.orbimg
+orbita-build verify target/orb-caps.orbimg
+```
+
+Образ размещают в `/pkg/orb-caps.orbimg`. Сценарий `--cases caps`
+в `scripts/qemu-linux-commands.py` проверяет код завершения 0,
+отсутствие неизвестных вызовов и все 67 байтов вывода на диске.
+
 ## Дочернее пространство пользователей
 
 Для отдельного пространства пользователей подходят `clone` и `clone3`

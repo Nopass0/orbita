@@ -367,6 +367,9 @@ impl Machine<'_> {
                 }
                 self.local.alt = new;
             }
+            157 if matches!(a as u32, 23 | 24 | 47) => {
+                return super::capabilities::prctl(a as u32, b, c, d, e);
+            }
             157 if a == 15 => {
                 let mut name = [0; 16];
                 for (i, byte) in name[..15].iter_mut().enumerate() {

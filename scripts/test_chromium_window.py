@@ -141,6 +141,28 @@ class ChromiumChecks(unittest.TestCase):
             self.assertNotIn("private", json.dumps(row))
             self.assertFalse(row["passed"])
 
+    def test_only_the_first_faults_fixed_capset_denial_labels_are_retained(self):
+        child = "linux: Wayland child faults stop groups=1\r\n"
+        label = "linux: Wayland first child fault lookups="
+        def result(text, count=child):
+            return check(LOG.replace("desktop job", count + label + text + "\r\ndesktop job"), PROOF)
+        for kind in ("SysAdminOnly", "SysChrootOnly", "OtherBits", "OtherTask"):
+            payload = f"Metadata/TaskList capset_denied={kind}"
+            row = result(payload)
+            self.assertEqual(row["child_capset_denied"], kind)
+            self.assertEqual(row["child_lookups"], ["Metadata/TaskList"])
+            self.assertFalse(row["passed"])
+            self.assertNotIn("child_capset_denied", result(payload, ""))
+        row = result("none capset_denied=OtherTask")
+        self.assertNotIn("child_lookups", row)
+        self.assertEqual(row["child_capset_denied"], "OtherTask")
+        for payload in ("none capset_denied=private", "none capset_denied=SysAdminOnly private",
+                        "none capset_denied=OtherTask capset_denied=OtherBits",
+                        "none capset_denied=OtherTask\r\n" + label + "none capset_denied=OtherBits"):
+            row = result(payload)
+            self.assertNotIn("child_capset_denied", row)
+            self.assertNotIn("private", json.dumps(row))
+
     def test_connection_and_protocol_failures_do_not_imply_a_visible_surface(self):
         row = check(BOOT + START + EXIT.replace("clients=0", "clients=1"), CONTROL)
         self.assertEqual(row["stage"], "connected")

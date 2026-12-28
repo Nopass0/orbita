@@ -306,3 +306,28 @@ fn directory_entries_have_the_right_kind_and_reference_the_same_inode() {
         assert_eq!(count, 1, "{path}");
     }
 }
+
+#[test]
+fn all_capability_fields_agree_with_capget_and_stay_empty_after_attempted_raises() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(8192, 4096, 3).unwrap();
+    let mut regs = Registers::default();
+    let tid = m.thread(&regs, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
+    for id in [1, tid] {
+        m.vm.put(p, 0x2008_0522 | (id << 32)).unwrap();
+        m.vm.write(p + 64, &[0; 24]).unwrap();
+        m.vm.put(p + 64, (1 << 21) | (1 << 53)).unwrap();
+        assert_eq!(call(&mut m, 126, [p, p + 64, 0, 0, 0, 0]), Err(1));
+        assert_eq!(call(&mut m, 125, [p, p + 64, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 64, 24).unwrap(), [0; 24]);
+        assert_eq!(call(&mut m, 157, [47, 2, 21, 0, 0, 0]), Err(1));
+        for path in ["/proc/self/status", "/proc/thread-self/status"] {
+            let text = status(&mut m, p, path);
+            for name in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
+                assert_eq!(field(&text, name), "0000000000000000");
+            }
+        }
+        m.rotate(&mut regs, true).unwrap();
+    }
+}
