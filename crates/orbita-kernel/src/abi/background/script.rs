@@ -147,6 +147,8 @@ pub(super) struct Worker {
     source: crate::scheduler::ScriptSource,
     quota: ScriptQuota,
     reported: bool,
+    #[cfg(feature = "web-online-trace")]
+    pub(super) trace: Option<orbita_ui::system::script::WireTrace>,
 }
 
 impl Worker {
@@ -167,7 +169,7 @@ impl Drop for Worker {
     }
 }
 
-pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
+pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     let fixture = cfg!(feature = "v8-probe") && url == TEST_DOCUMENT;
     if !fixture && !cfg!(feature = "v8-browser") {
         return None;
@@ -220,6 +222,8 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
         source,
         quota,
         reported: false,
+        #[cfg(feature = "web-online-trace")]
+        trace: Some(orbita_ui::system::script::WireTrace::new(_group)),
     };
     launch(
         NAME,
@@ -321,8 +325,16 @@ pub(in crate::abi) fn direct(
         nr::SCRIPT_READ => match q.request(len as usize, now) {
             Poll::Ready(Some(packet)) => {
                 if !memory.write(address, &packet) {
+                    #[cfg(feature = "web-online-trace")]
+                    if let Some(trace) = &mut engine.trace {
+                        trace.request_rejected();
+                    }
                     q.close();
                     return rejected;
+                }
+                #[cfg(feature = "web-online-trace")]
+                if let Some(trace) = &mut engine.trace {
+                    trace.request(&packet);
                 }
                 #[cfg(feature = "test-kit")]
                 if packet.starts_with(b"OBV1") && packet.get(8) == Some(&150) {
@@ -342,13 +354,32 @@ pub(in crate::abi) fn direct(
                 syscall::finish_ring3(0);
                 None
             }
-            _ => rejected,
+            _ => {
+                #[cfg(feature = "web-online-trace")]
+                if let Some(trace) = &mut engine.trace {
+                    trace.request_rejected();
+                }
+                rejected
+            }
         },
         nr::SCRIPT_WRITE if len <= nr::SCRIPT_REPLY_LIMIT as u64 => {
             let Some(bytes) = memory.read(address, len as usize) else {
+                #[cfg(feature = "web-online-trace")]
+                if let Some(trace) = &mut engine.trace {
+                    trace.reply_rejected();
+                }
                 return rejected;
             };
-            if !q.reply(bytes, now) {
+            let accepted = q.reply(bytes, now);
+            #[cfg(feature = "web-online-trace")]
+            if let Some(trace) = &mut engine.trace {
+                if accepted {
+                    trace.reply(bytes);
+                } else {
+                    trace.reply_rejected();
+                }
+            }
+            if !accepted {
                 return rejected;
             }
             #[cfg(feature = "test-kit")]

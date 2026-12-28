@@ -707,6 +707,7 @@ impl Tab {
         #[cfg(feature = "web-timing")]
         if starting && !self.session.starting() && self.session.paused_at().is_none() {
             if let Some(counts) = self.session.initial_v8_errors() {
+                sys.web_v8_group(self.epoch, self.resources.identity().document);
                 sys.web_script_errors(self.epoch, counts);
                 if let Some(missing) = self.session.initial_missing_scripts() {
                     sys.web_missing_scripts(self.epoch, missing);

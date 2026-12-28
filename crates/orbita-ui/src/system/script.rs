@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use core::task::Poll;
 
 mod startup;
+#[cfg(feature = "web-timing")]
+pub use startup::WireTrace;
 
 /// Check physical and heap reserves before allocating a private process.
 pub fn worker_capacity(frames: u64, heap_bytes: usize) -> bool {

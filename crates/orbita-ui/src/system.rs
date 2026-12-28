@@ -382,6 +382,10 @@ pub trait SystemPort {
     /// transport, HTTP status, body validation or other reason.
     #[cfg(feature = "web-timing")]
     fn web_missing_scripts(&self, _document: u64, _counts: [u32; 7]) {}
+    /// Bind the tab-local document epoch to its globally unique worker group.
+    /// Neither value describes a URL, process address or script.
+    #[cfg(feature = "web-timing")]
+    fn web_v8_group(&self, _document: u64, _group: u64) {}
     /// End of the first script batch in an explicitly instrumented guest.
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]

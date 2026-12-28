@@ -109,6 +109,12 @@ MEDIA_FIELDS = ("video_elements", "selected_sources", "blob_sources", "mse_opens
 MEDIA = re.compile(r"web-online: media ([0-9]{1,20})((?: [0-9]{1,10}){10})")
 V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01])")
 V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
+V8_GROUP = re.compile(r"web-online: v8-group ([0-9]{1,20}) ([1-9][0-9]{0,19})")
+V8_END = re.compile(r"web-online: v8-end ([0-3]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})")
+EXIT_CLASSES = ("returned", "exit_125", "exit_139", "other")
+WIRE_PHASES = ("waiting", "batch_delivered", "callback_pending", "callback_resumed", "done",
+               "worker_invalid", "worker_capacity", "malformed", "request_rejected", "reply_rejected")
+WIRE_CALLS = ("url", "css", "entropy", "canvas", "resolve", "load", "pause")
 V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
 JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6})")
 JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
@@ -305,6 +311,34 @@ def worker_sample(log):
     return result
 
 
+def terminal_worker(log, document):
+    """Join one published document to its own last OBV1 exchange, never a prior worker."""
+    lines = log.splitlines()
+    bindings = [V8_GROUP.fullmatch(line) for line in lines
+                if line.startswith(f"web-online: v8-group {document} ")]
+    if len(bindings) != 1 or not bindings[0] or int(bindings[0][2]) >= 1 << 64:
+        return None
+    group = bindings[0][2]
+    ends = [m for line in lines if (m := V8_END.fullmatch(line)) and m[2] == group]
+    if len(ends) != 1:
+        return None
+    end = ends[0]
+    values = [int(v) for v in end[3].split()]
+    phase, seq, flushes, scripts, largest, late, late_max, errors, service, *calls = values
+    if (max(values) > 0xffff_ffff or phase >= len(WIRE_PHASES) or not 1 <= flushes <= seq
+            or scripts > 1024 or late > 1024 * (seq - 1) or errors > late
+            or max(largest, late_max) > 8 << 20 or (not scripts and largest)
+            or (not late and late_max) or sum(calls) > 256
+            or (service == 0 and (any(calls) or phase in (2, 3)))
+            or (service != 0 and (not 16 <= service <= 22 or not calls[service - 16]))):
+        return None
+    return dict(exit=EXIT_CLASSES[int(end[1])], phase=WIRE_PHASES[phase], sequence=seq,
+                completed_flushes=flushes, frame_scripts=scripts, frame_largest=largest,
+                late_scripts_done=late, late_largest_done=late_max, late_exceptions=errors,
+                last_service=WIRE_CALLS[service - 16] if service else None,
+                callbacks=dict(zip(WIRE_CALLS, calls, strict=True)))
+
+
 def media_state(log, document):
     """Only numeric browser state for this document. Frame submissions are separate."""
     for line in reversed(log.splitlines()):
@@ -375,6 +409,11 @@ def diagnostics(log, navigation=None):
                 result["document_sample"] = row
                 break
         result["page_sample"] = rows[-1]
+        if (rows[-1]["state"] in {"timeout", "capacity", "message", "engine", "entropy"}
+                and view["scripts"] and view["scripts"][-1]["status"] == "published"
+                and view["scripts"][-1]["document"] == rows[-1]["document"]
+                and (terminal := terminal_worker(log, rows[-1]["document"]))):
+            result["v8_terminal"] = terminal
         if media := media_state(log, rows[-1]["document"]):
             result["media"] = media
         for doc, data in reversed(ASSETS.findall(log)):
@@ -459,7 +498,7 @@ def observe_after_publication(serial, offset, report, seconds):
         after["status"] = "observed"
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
-            "transport_errors", "media", "videos") if key in latest}
+            "transport_errors", "v8_terminal", "media", "videos") if key in latest}
 
 
 def scripts_published(report):

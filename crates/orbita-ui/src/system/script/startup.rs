@@ -6,6 +6,11 @@ use super::super::{
     V8_STARTUP_TIMING,
 };
 
+#[cfg(feature = "web-timing")]
+mod trace;
+#[cfg(feature = "web-timing")]
+pub use trace::WireTrace;
+
 const BATCH: u8 = 1;
 const DONE: u8 = 0;
 const PAUSE: u8 = 22;
@@ -16,6 +21,8 @@ pub(super) struct Fragment {
     last: bool,
     options: u8,
     scripts: u32,
+    #[cfg(feature = "web-timing")]
+    largest: u32,
     service: Option<u8>,
 }
 
@@ -61,6 +68,8 @@ impl Fragment {
             steps = steps.get(2 + 6 * usize::from(points)..)?;
         }
         let mut scripts = 0;
+        #[cfg(feature = "web-timing")]
+        let mut largest = 0;
         for i in 0..count {
             let (step, rest) = steps.split_at_checked(if inspected { 7 } else { 5 })?;
             let size = u32::from_le_bytes(step[1..5].try_into().ok()?) as usize;
@@ -73,6 +82,10 @@ impl Fragment {
                 return None;
             }
             scripts += u32::from(author);
+            #[cfg(feature = "web-timing")]
+            if author {
+                largest = largest.max(size as u32);
+            }
             steps = rest.get(size..)?;
         }
         steps.is_empty().then_some(Self {
@@ -80,6 +93,8 @@ impl Fragment {
             last,
             options: flags & !1,
             scripts,
+            #[cfg(feature = "web-timing")]
+            largest,
             service: None,
         })
     }

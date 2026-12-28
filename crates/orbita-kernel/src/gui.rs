@@ -180,8 +180,8 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "v8-runtime")]
-    fn open_v8(&mut self, _epoch: u64, url: &str, max_source: usize) -> Option<Box<dyn orbita_ui::system::V8Port>> {
-        crate::abi::script::open(url, max_source)
+    fn open_v8(&mut self, group: u64, url: &str, max_source: usize) -> Option<Box<dyn orbita_ui::system::V8Port>> {
+        crate::abi::script::open(group, url, max_source)
     }
 
     fn account_store(&mut self, _: accounts::Authority) -> accounts::Storage {
@@ -810,6 +810,11 @@ impl SystemPort for KernelPort {
     fn web_api_misses(&self, document: u64, codes: [u16; 4]) {
         let [a, b, c, d] = codes;
         orbita_std::println!("web-online: js-candidates {} {} {} {} {}", document, a, b, c, d);
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    fn web_v8_group(&self, document: u64, group: u64) {
+        orbita_std::println!("web-online: v8-group {} {}", document, group);
     }
 
     #[cfg(feature = "web-online-trace")]

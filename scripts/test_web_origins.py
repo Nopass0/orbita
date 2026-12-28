@@ -227,6 +227,57 @@ class OriginTests(TestCase):
         self.assertEqual(latest["videos"][0]["submitted"], 1)
         self.assertNotIn("private", repr(after))
 
+    def test_late_worker_failure_keeps_only_the_last_matching_wire_counters(self):
+        from copy import deepcopy
+        from unittest.mock import Mock, patch
+        start = BOOT + START + RESPONSE + WORKER + "web-online: v8-group 2 71\n" + PUBLICATION
+        report = dict(result="html", ticket=8)
+        serial = Mock()
+        serial.read_text.return_value = start
+        wait_for_sample(serial, len(BOOT), report, 5)
+        original = deepcopy(report)
+        end = "web-online: v8-end 0 71 5 3 2 1 5717377 1 159623 1 21 1 1 1 1 1 1 0\r\n"
+        failure = "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n"
+        serial.read_text.return_value = (start + end.replace("0 71", "2 70") + end + failure
+                                          + "desktop: v8 worker stopped exit=private\n")
+        with patch("web_origins.time.sleep"):
+            observe_after_publication(serial, len(BOOT), report, 6)
+        after = report.pop("after_publication")
+        self.assertEqual(report, original)
+        terminal = after["sample"]["v8_terminal"]
+        self.assertEqual(terminal["exit"], "returned")
+        self.assertEqual(terminal["phase"], "worker_invalid")
+        self.assertEqual(terminal["sequence"], 3)
+        self.assertEqual(terminal["completed_flushes"], 2)
+        self.assertEqual(terminal["frame_largest"], 5717377)
+        self.assertEqual(terminal["late_largest_done"], 159623)
+        self.assertEqual(terminal["late_exceptions"], 1)
+        self.assertEqual(terminal["last_service"], "load")
+        self.assertEqual(terminal["callbacks"]["pause"], 0)
+        self.assertNotIn("private", repr(after))
+        self.assertNotIn("group", repr(terminal))
+        self.assertEqual(after["sample"]["page_sample"]["state"], "engine")
+
+    def test_v8_terminal_rejects_ambiguous_private_or_invalid_observations(self):
+        binding = "web-online: v8-group 2 81\n"
+        failure = "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n"
+        end = "web-online: v8-end 2 81 3 3 2 1 5717377 1 159623 0 16 1 0 0 0 0 0 0\n"
+        start = WORKER + binding + PUBLICATION
+        seen = diagnostics(start + failure + end)["v8_terminal"]
+        self.assertEqual((seen["exit"], seen["phase"]), ("exit_139", "callback_resumed"))
+        self.assertNotIn("v8_terminal", diagnostics(start + end))
+        self.assertNotIn("v8_terminal", diagnostics(WORKER + PUBLICATION + end + failure))
+        for bad in [
+            end + end, binding + end, end.rstrip() + " private\n", end.replace("81", "82"),
+            end.replace("81 3", "81 10"), end.replace("5717377", "8388609"),
+            end.replace("3 3 2", "3 3 4"), end.replace("159623 0", "159623 2"),
+            end.replace("16 1", "17 1"), end.replace("16 1", "16 257"), end[:-3],
+            end.replace("3 3 2", "3 4294967296 2"),
+        ]:
+            sample = diagnostics(start + failure + bad)
+            self.assertNotIn("v8_terminal", sample)
+            self.assertNotIn("private", repr(sample))
+
     def test_observation_requires_publication_and_stays_with_its_document(self):
         from unittest.mock import Mock, patch
         serial = Mock()

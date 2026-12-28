@@ -649,6 +649,17 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
     if bridge.script.is_some() {
         // Private jobs never populate the terminal's last command or emit a
         // download/exit notification on navigation.
+        #[cfg(feature = "web-online-trace")]
+        if let Some(trace) = bridge.script.as_ref().and_then(|worker| worker.trace.as_ref()) {
+            // One snapshot per browser worker. No serial I/O in its hot path.
+            let exit = match status {
+                0 => 0,
+                125 => 1,
+                139 => 2,
+                _ => 3,
+            };
+            orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace}"));
+        }
         orbita_platform::log_line_fmt(format_args!("desktop: v8 worker stopped exit={status}"));
         job.tables.release();
         return None;

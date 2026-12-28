@@ -140,6 +140,8 @@ pub(in crate::abi::background) fn spawn(parent: &mut Job) -> Option<Box<Job>> {
             source,
             quota,
             reported: false,
+            #[cfg(feature = "web-online-trace")]
+            trace: None,
         };
         let job = prepare(NAME, String::new(), &[], startup, None, None, Some(worker)).ok()?;
         // A successful prepare owns this unique pending generation.
