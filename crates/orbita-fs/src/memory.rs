@@ -1099,7 +1099,17 @@ impl MemoryVolume {
             return Ok(InodeId(self.superblock.root_inode));
         }
 
-        let components = normalize_components(path)?;
+        // Keep a single root entry on the stack, including when resolving
+        // the parent of a nofollow lookup. Both forms use the same walk.
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let (single, multiple);
+        let components = if path.contains('/') {
+            multiple = normalize_components(path)?;
+            multiple.as_slice()
+        } else {
+            single = normalize_component(path)?;
+            single.as_slice()
+        };
         let mut current = InodeId(self.superblock.root_inode);
         for (index, component) in components.iter().enumerate() {
             let child = self.lookup_child(current, component)?.ok_or(FsError::NotFound)?;
@@ -1708,18 +1718,24 @@ impl FilesystemVolume for MemoryVolume {
     }
 }
 
+fn normalize_component(component: &str) -> Result<Option<&str>, FsError> {
+    let component = component.trim();
+    if component.is_empty() || component == "." {
+        return Ok(None);
+    }
+    if component == ".." {
+        return Err(FsError::Unsupported);
+    }
+    validate_name(component)?;
+    Ok(Some(component))
+}
+
 fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
     let mut components = Vec::new();
     for component in path.split('/') {
-        let component = component.trim();
-        if component.is_empty() || component == "." {
-            continue;
+        if let Some(component) = normalize_component(component)? {
+            components.push(component);
         }
-        if component == ".." {
-            return Err(FsError::Unsupported);
-        }
-        validate_name(component)?;
-        components.push(component);
     }
     Ok(components)
 }
@@ -2483,6 +2499,62 @@ mod replacement_tests {
         let dirlink = fs.resolve_path_nofollow("/work/dirlink").unwrap();
         assert_eq!((fs.node(dirlink).unwrap().metadata.uid,
                     fs.node(dirlink).unwrap().metadata.gid), (1000, 1000));
+    }
+
+    #[test]
+    fn stat_nofollow_normalizes_the_parent_and_keeps_the_final_name() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 64,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        assert_eq!(fs.stat_path_nofollow("/pkg/status"), Err(FsError::NotFound));
+        fs.create_dir_all("/pkg").unwrap();
+        assert_eq!(fs.stat_path_nofollow("/pkg/status"), Err(FsError::NotFound));
+        fs.replace_file_path("/pkg/status", b"ready").unwrap();
+        let status = fs.stat_path("/pkg/status").unwrap();
+        for path in ["/pkg/status", "pkg/status", " / pkg /status ", "//./pkg//./status"] {
+            assert_eq!(fs.stat_path_nofollow(path), Ok(status), "{path}");
+        }
+        assert_eq!(fs.stat_path_nofollow("/pkg/ status"), Err(FsError::NotFound));
+        assert_eq!(fs.stat_path_nofollow("/ .. /status"), Err(FsError::Unsupported));
+        assert_eq!(fs.stat_path_nofollow("/absent/../status"), Err(FsError::Unsupported));
+        let long = alloc::format!("/{}/status", "x".repeat(256));
+        assert_eq!(fs.stat_path_nofollow(&long), Err(FsError::NameTooLong));
+        fs.replace_file_path("/plain", b"file").unwrap();
+        assert_eq!(fs.stat_path_nofollow("/plain/status"), Err(FsError::NotDirectory));
+        assert_eq!(fs.stat_path_nofollow("/./plain"), fs.stat_path("/plain"));
+    }
+
+    #[test]
+    fn stat_nofollow_follows_nested_parent_links_but_keeps_a_dangling_leaf() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 64,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/store/data").unwrap();
+        fs.create_symlink_path("/store/data/status", "missing").unwrap();
+        fs.create_symlink_path("/store/current", "data").unwrap();
+        fs.create_symlink_path("/next", "/store/current").unwrap();
+        fs.create_symlink_path("/pkg", "next").unwrap();
+        let link = fs.stat_path_nofollow("/pkg/status").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!(link, fs.stat_path_nofollow("/store/data/status").unwrap());
+        assert_eq!(fs.stat_path("/pkg/status"), Err(FsError::NotFound));
+        fs.create_symlink_path("/loop", "loop").unwrap();
+        assert_eq!(fs.stat_path_nofollow("/loop/status"), Err(FsError::Unsupported));
+    }
+
+    #[test]
+    fn stat_nofollow_checks_the_current_session_for_root_entries() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 64,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/root").unwrap();
+        fs.replace_file_path("/root/secret", b"private").unwrap();
+        fs.create_symlink_path("/alias", "/root").unwrap();
+        fs.select_desktop_home(1000, [0; 16], true).unwrap();
+        assert_eq!(fs.stat_path_nofollow("/home/user").unwrap().uid, 1000);
+        assert!(fs.stat_path_nofollow("/root/secret").is_ok());
+        fs.select_desktop_home(1001, [1; 16], false).unwrap();
+        assert_eq!(fs.stat_path_nofollow("/home/user").unwrap().uid, 1001);
+        for path in ["/root/secret", "/alias/secret", "/home/other"] {
+            assert_eq!(fs.stat_path_nofollow(path), Err(FsError::PermissionDenied), "{path}");
+        }
     }
 
     #[test]
