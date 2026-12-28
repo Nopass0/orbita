@@ -19,6 +19,8 @@ pub struct ScriptProtocols {
     pub globals: bool,
     /// A bounded script ordinal and standard API classification of each first failure.
     pub clues: bool,
+    /// A fixed category for the receiver of the first TypeError, if applicable.
+    pub receiver: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -43,8 +45,8 @@ impl ScriptProtocols {
     // A new protocol must be considered here even if it is not mandatory
     // for boot. Link order may move its marker well past the baseline.
     fn found_all(self) -> bool {
-        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, console, client } = self;
-        modules && inspector && stepping && exception_kinds && timing && globals && clues && console && client
+        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, receiver, console, client } = self;
+        modules && inspector && stepping && exception_kinds && timing && globals && clues && receiver && console && client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -62,6 +64,7 @@ impl ScriptProtocols {
                     b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:APICLUES001" => protocols.clues = true,
+                    b"OBV1:RECEIVER001" => protocols.receiver = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -74,6 +77,7 @@ impl ScriptProtocols {
         protocols.stepping &= protocols.inspector;
         protocols.globals &= protocols.exception_kinds;
         protocols.clues &= protocols.globals;
+        protocols.receiver &= protocols.clues;
         protocols
     }
 }
@@ -164,9 +168,16 @@ mod tests {
         let all = ScriptProtocols { timing: true, ..current };
         let globals = b"OBV1:REFGLOBALS1";
         assert!(!scan(&[segment(globals, 1)]).globals);
-        assert!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
-                       segment(globals, 1), segment(b"OBV1:APICLUES001", 1)]).found_all());
         let clues = b"OBV1:APICLUES001";
+        let receiver = b"OBV1:RECEIVER001";
+        let previous = scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
+                              segment(globals, 1), segment(clues, 1)]);
+        assert!(previous.complete() && previous.clues && !previous.receiver);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(receiver, 1)]).receiver);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(receiver, 3)]).receiver);
+        assert!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
+                       segment(globals, 1), segment(clues, 1), segment(receiver, 1)]).found_all());
         assert!(!scan(&[segment(clues, 1), segment(marker, 1)]).clues);
         assert!(!scan(&[segment(clues, 1), segment(globals, 1)]).clues);
         assert!(!scan(&[segment(clues, 3), segment(marker, 1), segment(globals, 1)]).clues);

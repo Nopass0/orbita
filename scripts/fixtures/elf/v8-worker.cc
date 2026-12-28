@@ -49,13 +49,14 @@ struct Command {
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || (input[9] & 0x06)) return false;
+    if (input.size() < 12 || (input[9] & 0x02)) return false;
     const bool inspected = input[9] & 0x80;
 #ifdef ORBITA_V8_STATIC
     if ((input[9] & kReferenceGlobals) && !(input[9] & kExceptionKinds)) return false;
     if ((input[9] & kApiClues) && !(input[9] & kReferenceGlobals)) return false;
+    if ((input[9] & kApiReceiver) && !(input[9] & kApiClues)) return false;
 #else
-    if (input[9] & 0xf8) return false;
+    if (input[9] & 0xfc) return false;
 #endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
     if (count > 1024 || (!count && !(input[9] & 1))) return false;
@@ -205,7 +206,7 @@ class Page {
 #ifdef ORBITA_V8_STATIC
             bool compile_failed = false;
             if (kinds) {
-                caught.SetCaptureMessage(false);
+                caught.SetCaptureMessage(step.mode == 0 && kinds->capture_message());
                 kinds->script();
             }
             if (step.mode == 2 || step.mode == 6) {
@@ -271,12 +272,13 @@ public:
         const bool requested = input[9] & kExceptionKinds;
         const bool globals = input[9] & kReferenceGlobals;
         const bool clues = input[9] & kApiClues;
+        const bool receiver = input[9] & kApiReceiver;
         if (requested && link.seq == 1) {
-            kinds = std::make_unique<ExceptionKinds>(globals, clues);
+            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver);
             if (!kinds->capture(vm, ctx)) return false;
         }
         if (requested != bool(kinds) || (kinds && (kinds->globals_enabled() != globals ||
-            kinds->clues_enabled() != clues))) return false;
+            kinds->clues_enabled() != clues || kinds->receiver_enabled() != receiver))) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();

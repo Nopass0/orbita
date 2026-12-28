@@ -37,12 +37,12 @@ fn each_fragment_and_service_spends_the_same_startup_deadline() {
 
 #[test]
 fn timing_is_negotiated_separately_and_cannot_change_mid_batch() {
-    for flags in [0x08, 0x10, 0x18, 0x30, 0x48, 0x68, 0x90] {
+    for flags in [0x04, 0x08, 0x0c, 0x10, 0x18, 0x30, 0x48, 0x54, 0x68, 0x90] {
         let mut start = START.to_vec();
         start[9] = flags;
         assert!(Fragment::first(&start).is_none());
     }
-    for flags in [0x20, 0x60, 0x50, 0x58, 0x70, 0x78] {
+    for flags in [0x20, 0x60, 0x50, 0x58, 0x5c, 0x70, 0x78, 0x7c] {
         let mut start = START.to_vec();
         let mut next = NEXT.to_vec();
         start[9] = flags;
@@ -104,6 +104,17 @@ fn breakpoint_table_source_ordinals_and_parked_resume_keep_the_frame() {
     let first = b"OBV1\x01\0\0\0\x01\x80\x03\0\x03\x01\x01\0\x01\0\0\0\
         \x03\0\0\0\0\0\0\x05\x01\0\0\0\0\0u\0\x01\0\0\0\x01\0x";
     let last = b"OBV1\x02\0\0\0\x01\x81\x01\0\x01\0\x04\x03\0\0\0\0\0[2]";
+    let mut inspected = first.to_vec();
+    inspected[9] |= 0x5c;
+    let extended = Fragment::first(&inspected);
+    assert_eq!(extended.is_some(), cfg!(feature = "web-timing"));
+    if let Some(mut fragment) = extended {
+        let mut same = last.to_vec();
+        same[9] |= 0x5c;
+        assert!(fragment.advance(&same));
+        same[9] ^= 4;
+        assert!(!Fragment::first(&inspected).unwrap().advance(&same));
+    }
     let mut x = Exchange::new(0);
     send(&mut x, first, 1);
     reply(&mut x, b"OBV1\x01\0\0\0\x16\x01\0\x01\x01\0\0\0\x01f\0", 10);

@@ -1,0 +1,118 @@
+// Offline host test: g++ -std=c++20 -Wall -Wextra -Werror scripts/test_v8_receiver.cc -o /tmp/test-v8-receiver
+#include "fixtures/elf/v8-api-receiver.h"
+#include <cassert>
+#include <climits>
+#include <string>
+
+using Clue = orbita::ApiReceiver;
+using View = std::string_view;
+using Source = std::u16string_view;
+static_assert(Clue::count == 97);
+
+static unsigned read(Source source, View key, int position) {
+    int calls = 0;
+    auto code = Clue::classify(key, int(source.size()), position,
+        [&](int begin, int size, std::uint16_t *out) {
+            assert(++calls == 1);
+            assert(begin >= 0 && size > 0 && size <= 192);
+            assert(begin + size <= int(source.size()));
+            assert(begin <= position && position - begin <= 128);
+            assert(begin + size > position && begin + size - position <= 64);
+            std::copy_n(source.data() + begin, size, out);
+        });
+    assert(code < Clue::count);
+    return code;
+}
+
+// '#' marks GetStartPosition, never an actual character in the input.
+static unsigned at(std::u16string source, View key = "length") {
+    const auto pos = source.find(u'#');
+    assert(pos != Source::npos);
+    source.erase(pos, 1);
+    return read(source, key, int(pos));
+}
+
+int main() {
+    // Exhaust the closed vocabulary. A bare variable with the spelling of
+    // a member is still an identifier. No private name becomes a wire value.
+    unsigned code = std::size(Clue::shapes);
+    for (View name : Clue::globals) {
+        std::u16string token(name.begin(), name.end());
+        assert(at(token + u".#length") == code);
+        assert(at(u"x." + token + u"#.length;") == code++);
+    }
+    for (View name : Clue::members) {
+        std::u16string token(name.begin(), name.end());
+        assert(at(u"x." + token + u".#length") == code);
+        assert(at(u"x." + token + u"#[0]", "0") == code++);
+        assert(at(token + u".#length") == (name.size() <= 3 ? 1u : 2u));
+    }
+    assert(code == Clue::count);
+    assert(at(u"a.#q", "q") == 1);
+    assert(at(u"return $z9 . #privateName;", "privateName") == 1);
+    assert(at(u"longName.#length") == 2);
+    assert(at(u"a.privateName.#length") == 3);
+    assert(at(u"a[privateName].#length") == 4);
+    assert(at(u"a[8492].#length") == 4);
+    assert(at(u"f(a).#length") == 5);
+    assert(at(u"(a).#length") == 5);
+    assert(at(u"navigator.plugins.#length") == 37);
+    assert(at(u"navigator.plugins #. \nlength;") == 37);
+    assert(at(u"navigator.plugins#[ 'length' ]") == 37);
+    assert(at(u"navigator.plugins[#\"length\"]") == 37);
+    assert(at(u"navigator.plugins[#14]", "14") == 37);
+    assert(at(u"navigator.plugins#[0]", "0") == 37);
+    assert(at(u"navigator.plugins.#unknown", "unknown") == 37);
+    assert(at(u"navigator.plugins.length;x.#length") == 1);
+    assert(at(u"navigator.plugins.length;x.unknown.#length") == 3);
+    assert(at(u"navigator.notplugins.#length") == 3);
+    assert(at(u"navigator.Plugins.#length") == 3);
+    assert(at(u"navigator.plugins2.#length") == 3);
+    assert(at(u"x.unknown.#length; navigator.plugins.length") == 3);
+    assert(at(u"\U0001f642; \r\n navigator . plugins . #length") == 37);
+    assert(at(u"navigator.\u0170lugins.#length") == 0);
+    assert(at(u"navigator.\u00e9plugins.#length") == 0);
+    assert(at(u"navigator.plugins.#length\u00e9") == 0);
+    assert(at(u"navigator.plugins.#length\\u0061") == 0);
+    assert(at(u"navigator.plugins.#lengthy") == 0);
+    assert(at(u"navigator.plugins.#length$") == 0);
+    assert(at(u"navigator.plugins.#length", "other") == 0);
+    assert(at(u"navigator.plugins.le#ngth") == 0);
+    assert(at(u"navigator.plugins?.#length") == 0);
+    assert(at(u"navigator.plugins#[length]") == 0);
+    assert(at(u"navigator.plugins#[1]", "0") == 0);
+    assert(at(u"navigator.plugins#['lengthx']") == 0);
+    assert(at(u"navigator.plugins#['length'+suffix]") == 0);
+    assert(at(u"navigator.plugins#['length'") == 0);
+    assert(at(u"navigator.plugins#['length\"]") == 0);
+    assert(at(u"navigator.plugins#[0+1]", "0") == 0);
+    assert(at(u"navigator.plugins./*x*/#length") == 0);
+    assert(at(u"navigator.plugins./* #length */x") == 0);
+    assert(at(u"#throw new TypeError('navigator.plugins.length')") == 0);
+    assert(at(u"throw new #TypeError('navigator.plugins.length')") == 0);
+    assert(at(u"#length") == 0);
+    assert(at(u"x.length#") == 0);
+
+    // Clipping a token at either edge must not convert a suffix into an API.
+    assert(at(std::u16string(200, u'a') + u"navigator.#length") == 0);
+    assert(at(u"prefix" + std::u16string(117, u' ') + u"navigator.#length") == 10);
+    assert(at(u"prefix" + std::u16string(118, u' ') + u"navigator.#length") == 0);
+    assert(at(u"x.#" + std::u16string(63, u'x'), std::string(63, 'x')) == 1);
+    assert(at(u"x.#" + std::u16string(64, u'x'), std::string(64, 'x')) == 0);
+    assert(at(u"x#." + std::u16string(63, u'x') + u"z", std::string(63, 'x')) == 0);
+    assert(at(std::u16string(65536, u' ') + u";navigator.plugins.#length;" +
+              std::u16string(65536, u' ')) == 37);
+
+    auto never = [](int, int, std::uint16_t *) { assert(false); };
+    for (const int position : {INT_MIN, -1, 0, 10, INT_MAX})
+        assert(Clue::classify("length", 10, position, never) == 0);
+    assert(Clue::classify("length", -1, 1, never) == 0);
+    assert(Clue::classify("", 10, 1, never) == 0);
+    assert(Clue::classify(View("length\0", 7), 10, 1, never) == 0);
+    assert(Clue::classify("length')", 10, 1, never) == 0);
+    assert(Clue::classify("length", INT_MAX, INT_MAX - 1,
+        [](int first, int size, std::uint16_t *out) {
+            assert(first == INT_MAX - 129 && size == 129);
+            std::fill_n(out, size, 0);
+        }) == 0);
+}

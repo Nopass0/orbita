@@ -19,13 +19,14 @@ class ExceptionKinds {
     v8::Global<v8::Value> prototypes[Other - Reference];
     const bool globals;
     U32 mask[2]{};
-    const bool clues;
+    const bool clues, receiver;
     ApiClues api;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
     // Inspect only an inert own data string. Never call toString, follow
     // an inherited property, or export the value outside this process.
-    void observe(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error, bool reference) {
+    void observe(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error, bool reference,
+                 const v8::TryCatch &caught) {
         v8::HandleScope local(vm);
         const auto key = v8::String::NewFromUtf8Literal(vm, "message");
         Value value;
@@ -33,10 +34,11 @@ class ExceptionKinds {
             || error->HasRealNamedCallbackProperty(ctx, key).FromMaybe(true)
             || !error->TryGetWithNoSideEffects(ctx, key).ToLocal(&value)
             || !value->IsString()) {
-            if (clues) api.observe(vm, reference, {});
+            if (clues) api.observe(vm, ctx, reference, {});
             return;
         }
-        if (clues) api.observe(vm, reference, value.As<v8::String>());
+        if (clues) api.observe(vm, ctx, reference, value.As<v8::String>(),
+                               receiver && !reference ? &caught : nullptr);
         if (!reference) return;
         static constexpr const char *signatures[] = {
 #define WEB_API(name) #name " is not defined",
@@ -58,7 +60,8 @@ class ExceptionKinds {
         }
     }
 
-    unsigned classify(v8::Isolate *vm, Context ctx, Value exception) {
+    unsigned classify(v8::Isolate *vm, Context ctx, const v8::TryCatch &caught) {
+        const auto exception = caught.Exception();
         using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
         NoScript guard(vm, NoScript::THROW_ON_FAILURE);
         if (exception.IsEmpty() || exception->IsProxy() || !exception->IsNativeError())
@@ -70,14 +73,17 @@ class ExceptionKinds {
             for (unsigned i = Reference; i < Other; ++i) {
                 if (!proto->StrictEquals(prototypes[i - Reference].Get(vm))) continue;
                 if ((globals && i == Reference) || (clues && i == Type))
-                    observe(vm, ctx, exception.As<v8::Object>(), i == Reference);
+                    observe(vm, ctx, exception.As<v8::Object>(), i == Reference, caught);
                 return i;
             }
         }
         return Other;
     }
 public:
-    ExceptionKinds(bool globals, bool clues) : globals(globals), clues(clues) {}
+    ExceptionKinds(bool globals, bool clues, bool receiver)
+        : globals(globals), clues(clues), receiver(receiver) {}
+    bool receiver_enabled() const { return receiver; }
+    bool capture_message() const { return receiver && counts[Type] == 0; }
     bool clues_enabled() const { return clues; }
     void script() { if (clues) api.script(); }
     bool globals_enabled() const { return globals; }
@@ -101,7 +107,7 @@ public:
         // A rejected module evaluation need not have a synchronous exception.
         if (mode == 2 || mode == 6) ++counts[Module];
         else if (compile) ++counts[Compile];
-        else ++counts[classify(vm, ctx, caught.Exception())];
+        else ++counts[classify(vm, ctx, caught)];
     }
     bool finish(Bytes &response) const {
         // Only the final DONE gets a trailer. A valid JSON document cannot
@@ -115,7 +121,7 @@ public:
         if (!globals || response.size() + sizeof(mask) + 1 > kBody) return;
         for (auto word : mask) append(response, word);
         response.push_back(0xfe);
-        if (clues) api.finish(response);
+        if (clues) api.finish(response, receiver);
     }
 };
 } // namespace orbita

@@ -59,6 +59,7 @@ struct ScriptErrors {
     exception_kinds: Option<[u32; 7]>,
     reference_globals: Option<u64>,
     api_clues: Option<([u32; 2], [u8; 2])>,
+    api_receiver: Option<u8>,
 }
 
 // Resources accounts for received bodies. Execution also needs to account
@@ -440,6 +441,12 @@ impl Session {
     pub(super) fn initial_api_clues(&self) -> Option<([u32; 2], [u8; 2])> {
         self.initial_reference_globals()?;
         self.initial_cost.errors.api_clues
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_api_receiver(&self) -> Option<u8> {
+        self.initial_api_clues()?;
+        self.initial_cost.errors.api_receiver
     }
 
     #[cfg(feature = "web-timing")]

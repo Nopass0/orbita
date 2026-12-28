@@ -714,6 +714,9 @@ impl Tab {
                         if let Some((codes, sources)) = self.session.initial_api_clues() {
                             sys.web_api_clues(self.epoch, codes);
                             sys.web_api_sources(self.epoch, sources);
+                            if let Some(receiver) = self.session.initial_api_receiver() {
+                                sys.web_api_receiver(self.epoch, receiver);
+                            }
                         }
                     }
                 }

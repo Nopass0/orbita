@@ -386,6 +386,36 @@ class OriginTests(TestCase):
         failed = diagnostics(prefix + clues + row + end.replace("published", "failed"))
         self.assertNotIn("v8_api_clues", failed)
 
+    def test_receiver_is_optional_and_cannot_change_the_failed_property(self):
+        prefix = ("web-online: js-errors 2 0 0 0 120 0 1\n"
+                  "web-online: js-kinds 2 0 0 0 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n")
+        end = PUBLICATION.replace("published 0", "published 1")
+        source = "web-online: js-source 2 0 2\n"
+        row = "web-online: js-receiver 2 37\n"
+
+        def first(data):
+            return diagnostics(prefix + data)["v8_api_clues"]["type"]
+
+        for ordinal, ident, api in ((9, 0, None), (120, 511, "length")):
+            clue = f"web-online: js-api 2 0 {ordinal << 16 | 3 << 12 | ident}\n"
+            old = first(clue + source + end)
+            self.assertEqual(old, dict(script=ordinal, operation="read_undefined", api=api,
+                                       source_kind="external_classic"))
+            for code, receiver in [(0, "unknown"), (1, "short_identifier"), (37, "plugins"),
+                                   (96, "prototype")]:
+                self.assertEqual(first(clue + source + f"web-online: js-receiver 2 {code}\n" + end),
+                                 dict(old, receiver=receiver))
+            for invalid in (row + source + end, source + end + row, source + row * 2 + end,
+                            source + row.replace(" 2 ", " 3 ") + end,
+                            *(source + f"web-online: js-receiver 2 {value}\n" + end for value in
+                              ("97", "000", "-1", "255", "1000", "1 2", "3 private"))):
+                self.assertEqual(first(clue + invalid), old)
+            self.assertNotIn("receiver", first(clue + row + end))
+            self.assertNotIn("receiver", first(clue + source.replace("0 2", "0 4") + row + end))
+        other = f"web-online: js-api 2 0 {1 << 16 | 4 << 12}\n"
+        self.assertNotIn("receiver", first(other + source + row + end))
+
     def test_zero_source_slots_require_absent_clues_and_old_reports_keep_their_shape(self):
         prefix = ("web-online: js-errors 2 0 0 0 1 0 1\n"
                   "web-online: js-kinds 2 0 0 0 1 0 0 0\n"

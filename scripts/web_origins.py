@@ -1,5 +1,6 @@
 """Observe top-level navigation to fixed public pages without playing video."""
 
+import hashlib
 import json
 import re
 import time
@@ -84,6 +85,7 @@ JS_KINDS = re.compile(r"web-online: js-kinds ([0-9]{1,20})((?: [0-9]{1,10}){7})"
 JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){7})")
 JS_API = re.compile(r"web-online: js-api ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){2})")
 JS_SOURCE = re.compile(r"web-online: js-source ([0-9]{1,20})((?: [0-4]){2})")
+JS_RECEIVER = re.compile(r"web-online: js-receiver ([0-9]{1,20}) (0|[1-9][0-9]{0,2})")
 SOURCE_KINDS = (None, "inline_classic", "external_classic", "inline_module", "external_module")
 JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
 MISSING_FIELDS = ("request_limit", "policy", "integrity", "transport", "http", "body", "other")
@@ -146,6 +148,25 @@ def exception_kinds(log, document, total):
     return histogram(log, document, total, "kinds", JS_KINDS, KIND_FIELDS)
 
 
+def api_receiver(log, document):
+    """Decode only RECEIVER001 categories from the matching publication."""
+    record = initial_record(log, document, "receiver", JS_RECEIVER, after=JS_SOURCE)
+    if record is None:
+        return None
+    header = Path(__file__).parent / "fixtures" / "elf" / "v8-api-receiver.h"
+    try:
+        text = header.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return None
+    rows = re.findall(r"static constexpr View (?:shapes|globals|members)\[\] = \{([^}]+)\};", text)
+    names = re.findall(r'"([a-zA-Z_][a-zA-Z0-9_]{0,62})"', " ".join(rows))
+    digest = hashlib.sha256(" ".join(names).encode("ascii")).hexdigest()
+    if digest != "60dcb2c831becaf4e57d24cafca767f58a4ecfd7317ffce00b2e351b61b2c46c":
+        return None
+    code, = record
+    return names[code] if code < len(names) else None
+
+
 def api_clues(log, document, kinds, submitted):
     """Report ordinals and a closed Web vocabulary. Never use a page-provided name."""
     clues = initial_record(log, document, "api", JS_API, after=JS_GLOBALS)
@@ -185,6 +206,9 @@ def api_clues(log, document, kinds, submitted):
         result[kind] = dict(script=ordinal, operation=actions[op], api=names[name - 1] if name else None)
         if source:
             result[kind]["source_kind"] = SOURCE_KINDS[source]
+            if kind == "type" and op == 3 and source in (1, 2):
+                if receiver := api_receiver(log, document):
+                    result[kind]["receiver"] = receiver
     return result
 
 

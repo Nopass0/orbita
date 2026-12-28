@@ -25,6 +25,33 @@ pub(super) fn extract<'a>(body: &'a [u8], batch: &mut Batch) -> Result<&'a [u8],
     Ok(json)
 }
 
+/// The final two bytes are optional only when no complete clue trailer
+/// precedes them or the DOM has consumed the remaining room.
+pub(super) fn receiver(body: &[u8]) -> Result<(&[u8], Option<u8>), Fault> {
+    if body.last() != Some(&0xfc) {
+        if body.last() == Some(&0xfd) && HEADER + 4 + body.len() + 2 <= V8_REPLY_LIMIT {
+            return Err(Fault::Message);
+        }
+        return Ok((body, None));
+    }
+    let (rest, tail) = body.split_last_chunk::<2>().ok_or(Fault::Message)?;
+    if rest.last() != Some(&0xfd) || tail[0] >= 97 {
+        return Err(Fault::Message);
+    }
+    Ok((rest, Some(tail[0])))
+}
+
+pub(super) fn save_receiver(batch: &mut Batch, code: u8) -> Result<(), Fault> {
+    let errors = &mut batch.cost.errors;
+    let (clues, _) = errors.api_clues.ok_or(Fault::Message)?;
+    if (clues[1] >> 12) & 15 == 3 {
+        errors.api_receiver = Some(code);
+    } else if code != 0 {
+        return Err(Fault::Message);
+    }
+    Ok(())
+}
+
 /// The API clues follow a complete global mask. Unknown identifiers
 /// are always represented by zero and never resolved by the browser.
 pub(super) fn clues(body: &[u8]) -> Result<(&[u8], Option<[u32; 2]>), Fault> {
@@ -183,6 +210,30 @@ mod tests {
         Incoming {
             bytes,
             random: None,
+        }
+    }
+
+    #[test]
+    fn receiver_requires_an_exact_clue_and_a_matching_read() {
+        let mut batch = Batch::default();
+        assert!(save_receiver(&mut batch, 0).is_err());
+        for body in [&[0xfc][..], &[0xfd], &[0xfe, 3, 0xfc], &[0xfd, 97, 0xfc]] {
+            assert!(receiver(body).is_err());
+        }
+        assert_eq!(receiver(&[0xfd, 96, 0xfc]).unwrap(), (&[0xfd][..], Some(96)));
+        let full = alloc::vec![0xfd; V8_REPLY_LIMIT - HEADER - 4 - 1];
+        assert_eq!(receiver(&full).unwrap(), (&full[..], None));
+        assert!(receiver(&full[1..]).is_err());
+        for type_code in [0, 0x10000, 0x14001, 0x17001] {
+            batch.cost.errors.api_clues = Some(([0, type_code], [0, 2]));
+            assert!(save_receiver(&mut batch, 1).is_err());
+            save_receiver(&mut batch, 0).unwrap();
+            assert!(batch.cost.errors.api_receiver.is_none());
+        }
+        batch.cost.errors.api_clues = Some(([0, 0x13000], [0, 2]));
+        for code in [0, 1, 96] {
+            save_receiver(&mut batch, code).unwrap();
+            assert_eq!(batch.cost.errors.api_receiver, Some(code));
         }
     }
 

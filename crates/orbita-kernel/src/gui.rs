@@ -797,6 +797,10 @@ impl SystemPort for KernelPort {
     fn web_api_sources(&self, document: u64, sources: [u8; 2]) {
         orbita_std::println!("web-online: js-source {} {} {}", document, sources[0], sources[1]);
     }
+    #[cfg(feature = "web-online-trace")]
+    fn web_api_receiver(&self, document: u64, receiver: u8) {
+        orbita_std::println!("web-online: js-receiver {} {}", document, receiver);
+    }
 
     #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {

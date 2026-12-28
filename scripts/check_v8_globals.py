@@ -11,6 +11,7 @@ from check_v8_inspector import require
 from check_v8_timing import (BOOT, DOM, FLUSH, INSPECTOR, KINDS, LOOKUP, REPLY,
                              REPORT, TIMING, done, request, run)
 
+RECEIVER = 0x04
 CLUES = 0x08
 GLOBALS = 0x10
 FLAGS = GLOBALS | KINDS
@@ -83,6 +84,39 @@ def check_clues(worker):
         output = run(worker, request(1, flags | FLUSH, BOOT + steps) + REPLY)
         data = DOM + kinds(1, 1) + mask(0) + clues(2 << 16 | op_r << 12, 1 << 16 | op_t << 12)
         require(output == LOOKUP + done(1, 2, data), "callback or disclosure of unlisted data")
+
+
+def check_receiver(worker):
+    flags = FLAGS | CLUES | RECEIVER
+    # Deliberately use a synthetic alias: this is a spelling clue only.
+    tests = [
+        ("const n={}; n.plugins.length", 3, 511, 37),
+        ("const n={}; n.plugins[0]", 3, 0, 37),
+        ("void '😀'; let x; x.privateName", 3, 0, 1),
+        ("const n={}; n.privateName.length", 3, 511, 3),
+        ("const n=[]; n[495].length", 3, 511, 4),
+        ("null.length", 4, 511, 0),
+        ("throw new TypeError(`Cannot read properties of undefined (reading 'length')`)", 3, 511, 0),
+        ("""let touched = 0;
+            const test = () => { touched++; return 'length'; };
+            Error.prepareStackTrace = test;
+            throw Object.defineProperty(new TypeError(), 'message', {get:test})""", 0, 0, 0),
+    ]
+    for src, op, api, receiver in tests:
+        first = request(1, flags, BOOT + [(0, src)]) + REPLY
+        next_steps = [(0, "if (globalThis.touched || (typeof touched !== 'undefined' && touched)) throw 1"),
+                      (0, "let y; y.length")]
+        data = DOM + kinds(types=2) + mask(0) + clues(0, 1 << 16 | op << 12 | api)
+        output = run(worker, first + request(2, flags | FLUSH, next_steps))
+        require(output == LOOKUP + done(1, 1) + done(2, 1, data + bytes([receiver, 0xfc])),
+                "wrong V8 receiver, changed first clue, or user callback")
+    for previous, later in ((flags, flags ^ RECEIVER), (flags ^ RECEIVER, flags)):
+        stream = request(1, previous, BOOT) + REPLY + request(2, later | FLUSH)
+        require(run(worker, stream) == LOOKUP + done(1), "changed receiver flag accepted")
+    # The inspected source index is separate from the diagnostic flag.
+    observed = request(1, flags | INSPECTOR | FLUSH, BOOT) + REPLY
+    expected = DOM + kinds() + mask(0) + clues() + bytes([0, 0xfc])
+    require(run(worker, observed) == LOOKUP + done(1, data=expected), "receiver changed inspector frame")
 
 
 def check_fragments(worker):
@@ -168,6 +202,8 @@ def check(worker):
     with Path(worker).open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(b"OBV1:REFGLOBALS1") % 16 == 0, "missing aligned Web API capability")
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
+        if image.find(b"OBV1:RECEIVER001") % 16 == 0:
+            check_receiver(worker)
     check_order(worker)
     check_clues(worker)
     check_fragments(worker)
