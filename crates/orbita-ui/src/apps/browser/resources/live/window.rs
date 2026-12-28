@@ -80,6 +80,7 @@ impl Window {
                 }
             }
         }
+        next.list.retain_program_times(&self.list)?;
         let expected = self.list.sequence + self.index as u64;
         if expected < next.list.sequence {
             return resume.then_some(true);
@@ -148,6 +149,62 @@ mod tests {
             alloc::format!("{}#EXTINF:1,\npart0.m4s\n", FIRST),
         ] {
             assert!(read(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn live_program_dates_survive_window_slides_and_omitted_tags_until_eviction() {
+        let dated = alloc::format!(
+            "{FIRST}#EXTINF:1,\n#EXT-X-PROGRAM-DATE-TIME:2024-03-01T00:00:00.125+0200\npart1.m4s\n"
+        );
+        let mut initial = read(&dated).unwrap();
+        assert_eq!(initial.take(), Some(1.));
+        let mut middle = read(&NEXT.replace("#EXT-X-ENDLIST", "")).unwrap();
+        assert_eq!(initial.advance(&mut middle, false), Some(false));
+        assert!(middle.current().unwrap().ends_with("/part1.m4s"));
+        let final_list = NEXT.replace(
+            "#EXTINF:",
+            "#EXT-X-PROGRAM-DATE-TIME:2024-02-29T22:00:00.125Z\n#EXTINF:",
+        );
+        let mut end = read(&final_list).unwrap();
+        assert_eq!(middle.advance(&mut end, false), Some(false));
+        assert_eq!(end.take(), Some(1.));
+        assert!(end.complete());
+        for bad in [
+            final_list.replace("00.125Z", "00.126Z"),
+            final_list.replace("part1.m4s", "replaced.m4s"),
+            final_list.replace("1.000000", "0.9"),
+        ] {
+            assert_eq!(middle.advance(&mut read(&bad).unwrap(), true), None);
+        }
+        let next = final_list
+            .replace("SEQUENCE:8", "SEQUENCE:9")
+            .replace("00.125Z", "01.125Z");
+        assert_eq!(end.advance(&mut read(&next).unwrap(), false), Some(false));
+    }
+
+    #[test]
+    fn program_dates_do_not_authorize_external_or_incomplete_media() {
+        let tag = "#EXT-X-PROGRAM-DATE-TIME:2026-02-03T06:05:04Z";
+        let valid = FIRST.replace("part0.m4s", &alloc::format!("{tag}\npart0.m4s"));
+        assert!(read(&valid).is_some());
+        for bad in [
+            alloc::format!("{FIRST}{tag}\n"),
+            valid.replace("part0.m4s", "https://other.invalid/live.m4s"),
+            valid.replace("init.mp4", "//other.invalid/init.mp4"),
+            valid.replace("#EXT-X-INDEPENDENT-SEGMENTS\n", ""),
+            valid.replace("part0.m4s", "#EXT-X-BYTERANGE:10@0\npart0.m4s"),
+            valid.replace(
+                "part0.m4s",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"secret\"\npart0.m4s",
+            ),
+            alloc::format!("{valid}#EXTINF:1,\n{tag}\npart1.m4s\n"),
+            alloc::format!(
+                "{valid}#EXTINF:1,\n{}\npart1.m4s\n",
+                tag.replace("04Z", "03Z")
+            ),
+        ] {
+            assert!(read(&bad).is_none(), "{bad}");
         }
     }
 }

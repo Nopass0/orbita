@@ -3,6 +3,7 @@
 //! Parsing never performs I/O or grants access to the local filesystem.
 mod master;
 mod prefix;
+mod program;
 use alloc::{string::String, vec::Vec};
 pub(crate) use master::Variants;
 pub(crate) use prefix::Prefix;
@@ -21,6 +22,7 @@ pub(crate) struct Manifest {
     pub(crate) independent: bool,
     pub(crate) target: u32,
     pub(crate) ended: bool,
+    program: program::ProgramTimes,
 }
 
 fn reference(value: &str) -> Option<String> {
@@ -47,12 +49,22 @@ impl Manifest {
     pub(crate) fn aligned(&self, other: &Self) -> bool {
         self.mapped == other.mapped
             && self.sequence == other.sequence
+            && self.program.agrees(&other.program)
             && self.durations.len() == other.durations.len()
             && self
                 .durations
                 .iter()
                 .zip(&other.durations)
                 .all(|(a, b)| (a - b).abs() <= 0.001)
+    }
+
+    /// Carry forward program dates of overlapping segments after the
+    /// browser has matched their sequence numbers, URLs and durations.
+    pub(crate) fn retain_program_times(&mut self, previous: &Self) -> Option<()> {
+        let skip = self.sequence.checked_sub(previous.sequence)?;
+        let skip = usize::try_from(skip).ok()?;
+        self.program
+            .retain(&previous.program, skip, self.durations.len())
     }
 
     /// Accept a complete media playlist with an optional initialization
@@ -84,6 +96,7 @@ impl Manifest {
         let mut ended = false;
         let mut playlist = None;
         let mut pending = false;
+        let mut program = program::ProgramTimes::default();
         let mut mapped = false;
         let mut target = None;
         for line in lines {
@@ -99,6 +112,9 @@ impl Manifest {
                 }
                 mapped = true;
                 parts.push(reference(map.strip_suffix('"')?)?);
+            } else if let Some(value) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
+                // The tag may occur before EXTINF or between EXTINF and the URI.
+                program.attach(parts.len() - usize::from(mapped), value)?;
             } else if let Some(time) = line.strip_prefix("#EXTINF:") {
                 if pending || parts.len() >= SEGMENTS + usize::from(mapped) {
                     return None;
@@ -156,6 +172,9 @@ impl Manifest {
         }
         let independent = independent || inherited;
         let target = target?;
+        if !program.valid(durations.len()) {
+            return None;
+        }
         if rolling {
             if !independent
                 || sequence.is_none()
@@ -182,6 +201,7 @@ impl Manifest {
             parts,
             mapped,
             seconds: total,
+            program,
         })
     }
 }
@@ -270,5 +290,40 @@ mod tests {
             Manifest::parse(&(String::from(LIST) + "#" + &"x".repeat(32768)).into_bytes())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn program_dates_attach_before_or_after_extinf_without_becoming_urls_or_durations() {
+        for (playlist, name) in [
+            (LIST, "part0.m4s"),
+            (include_str!("fixtures/hls/chart-ts.m3u8"), "ts0.ts"),
+        ] {
+            let tag = "#EXT-X-PROGRAM-DATE-TIME:2026-12-28T19:00:59.125+0500\n";
+            let old = Manifest::parse(playlist.as_bytes()).unwrap();
+            let timed = playlist.replacen("#EXTINF", &alloc::format!("{tag}#EXTINF"), 1);
+            let before = Manifest::parse(timed.as_bytes()).unwrap();
+            let after = playlist.replace(name, &alloc::format!("{tag}{name}"));
+            let after = Manifest::parse(after.as_bytes()).unwrap();
+            assert!(old.aligned(&before) && before.aligned(&after));
+            assert_eq!(after.parts, old.parts);
+            assert_eq!(before.durations, old.durations);
+            assert_eq!(after.seconds, old.seconds);
+            let changed = timed.replace("59.125", "59.124");
+            let changed = Manifest::parse(changed.as_bytes()).unwrap();
+            assert!(!changed.aligned(&after));
+            for bad in [
+                timed.replace(name, &alloc::format!("{tag}{name}")),
+                timed.replace("#EXT-X-ENDLIST", &alloc::format!("{tag}#EXT-X-ENDLIST")),
+                timed.replace(name, &alloc::format!("{name}\n{tag}")),
+                timed.replace(
+                    name,
+                    &alloc::format!("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n{name}"),
+                ),
+                timed.replace(name, &alloc::format!("#EXT-X-DISCONTINUITY\n{name}")),
+                timed.replace("59.125", "60.125"),
+            ] {
+                assert!(Manifest::parse(bad.as_bytes()).is_none(), "{bad}");
+            }
+        }
     }
 }

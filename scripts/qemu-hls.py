@@ -138,11 +138,35 @@ def master_site(in_band_video=False):
     }
 
 
-def live_site():
+# The second window repeats part0, changing only the spelling of its
+# timestamp (UTC+02 to Z across leap-day midnight). A new segment follows.
+DATED_HEADER = b"""#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:1
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-MAP:URI="init.mp4"
+"""
+DATED_FIRST = DATED_HEADER + b"""#EXTINF:1.000000,
+#EXT-X-PROGRAM-DATE-TIME:2024-03-01T00:00:00.125+0200
+part0.m4s
+"""
+DATED_LAST = DATED_HEADER + b"""#EXT-X-PROGRAM-DATE-TIME:2024-02-29T22:00:00.125Z
+#EXTINF:1.000000,
+part0.m4s
+#EXT-X-PROGRAM-DATE-TIME:2024-02-29T22:00:01.125Z
+#EXTINF:1.000000,
+part1.m4s
+#EXT-X-ENDLIST
+"""
+
+
+def live_site(program_date_time=False):
     """Final segment is only published after the first HTTP body is sent."""
+    initial = DATED_FIRST if program_date_time else (FIXTURES / "live-first.m3u8").read_bytes()
     return {
         "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"live.m3u8")),
-        "/v/live.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "live-first.m3u8").read_bytes()),
+        "/v/live.m3u8": ("application/vnd.apple.mpegurl", initial),
         "/v/init.mp4": RESPONSES["/v/init.mp4"],
         "/v/part0.m4s": RESPONSES["/v/part0.m4s"],
         "/v/part1.m4s": RESPONSES["/v/part1.m4s"],
@@ -206,8 +230,12 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         mime, data = self.server.responses[self.path]
-        if self.server.live and self.path == "/v/live.m3u8" and "/v/part0.m4s" in self.server.seen:
-            data = (FIXTURES / "live-final.m3u8").read_bytes()
+        if self.server.live and self.path == "/v/live.m3u8":
+            if self.server.program_date_time:
+                if self.server.first_sent.is_set():
+                    data = DATED_LAST
+            elif "/v/part0.m4s" in self.server.seen:
+                data = (FIXTURES / "live-final.m3u8").read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -230,6 +258,23 @@ class Site(BaseHTTPRequestHandler):
                 self.wfile.write(data[:1])
                 data = data[1:]
         self.wfile.write(data)
+        if self.server.live and self.server.program_date_time:
+            if self.path == "/v/part0.m4s":
+                self.server.first_sent.set()
+            elif self.path == "/v/live.m3u8":
+                self.server.sent_playlists.append(data)
+
+
+def check_live_delivery(seen, sent):
+    """Require one GET per segment. A stale poster allows one refresh."""
+    prefix = ["/", "/v/live.m3u8"]
+    body = ["/v/init.mp4", "/v/part0.m4s", "/v/live.m3u8", "/v/part1.m4s"]
+    for repeat in (0, 1):
+        if seen == prefix + ["/v/live.m3u8"] * repeat + body:
+            if sent is not None and sent != [DATED_FIRST] * (1 + repeat) + [DATED_LAST]:
+                raise RuntimeError("missing or changed HLS program date window")
+            return
+    raise RuntimeError(f"unexpected request order {seen!r}")
 
 
 def locate(frame):
@@ -413,11 +458,10 @@ def exercise(qmp, out, root, reader, server):
     if windows < 3:
         raise RuntimeError(f"insufficient decoded audio in guest output ({windows} windows)")
     if server.live:
-        # The manifest may expire while the poster is still on screen.
-        # Only one extra refresh at the user gesture is legitimate.
-        prefix = ["/", "/v/live.m3u8"]
-        body = ["/v/init.mp4", "/v/part0.m4s", "/v/live.m3u8", "/v/part1.m4s"]
-        orders = [prefix + body, prefix + ["/v/live.m3u8"] + body]
+        check_live_delivery(server.seen, server.sent_playlists)
+        if server.program_date_time:
+            print("verified overlapping UTC dates and one GET per segment", flush=True)
+        orders = None
     elif server.captions:
         # The three requests can arrive in any order on the broker's
         # independent lanes. Reject duplicate or unexpected requests.
@@ -455,7 +499,11 @@ def main():
     source.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
     parser.add_argument("--progressive", action="store_true",
                         help="require the first frame while the final HTTP body is incomplete")
+    parser.add_argument("--program-date-time", action="store_true",
+                        help="require --live with overlapping, UTC-equivalent program dates")
     args = parser.parse_args()
+    if args.program_date_time and not args.live:
+        parser.error("--program-date-time requires --live")
     if (args.mp4 or args.webm or args.live or args.captions) and args.progressive:
         parser.error("--progressive applies to finite HLS and DASH only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
@@ -464,8 +512,11 @@ def main():
         server.live = args.live
         server.captions = args.captions
         if args.live:
-            server.kind = "live HLS"
-            server.responses = live_site()
+            server.program_date_time = args.program_date_time
+            server.kind = "dated live HLS" if args.program_date_time else "live HLS"
+            server.responses = live_site(args.program_date_time)
+            server.first_sent = threading.Event()
+            server.sent_playlists = [] if args.program_date_time else None
         elif args.captions:
             server.kind = "WebVTT"
             server.responses = caption_site()
