@@ -774,8 +774,10 @@ fn kernel_main(
         .map(boot::packages::Packages::from_boot);
     #[cfg(any(feature = "live-usb", feature = "installed"))]
     let package_device = Some(boot::packages::Packages::new(live::EmbeddedPackages::new()));
+    // Keep the result through xHCI initialization. An embedded profile
+    // must not be replaced by a second launch source on the USB drive.
+    let mut desktop_package = false;
     if let Some(source_disk) = package_device {
-        let mut desktop_package = false;
         let mut esp = source_disk.clone();
         let esp = &mut esp as &mut dyn orbita_fs::diskfs::SectorDevice;
         match orbita_fs::fat::FatVolume::mount(esp) {
