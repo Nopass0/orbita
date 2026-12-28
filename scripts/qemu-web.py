@@ -340,6 +340,8 @@ def wait_for(server, path, serial, timeout=100, *, count=1, closed_v8=0):
         if "PANIC" in log or log.count("UEFI entry reached") > 1:
             raise RuntimeError(f"guest failed while waiting for {path}")
         if getattr(server, "v8", False):
+            if getattr(server, "v8_async", False) and any(p not in server.sources for p in server.seen):
+                raise RuntimeError(f"unexpected async page requests {server.seen!r}")
             stopped = "desktop: v8 worker stopped"
             # A deliberate tab close must already have been acknowledged.
             # Count full cancellation records, including the exit status.
@@ -933,6 +935,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if getattr(server, "v8_async", False):
+        from web_v8_async import check
+        return check(tap, server, command, capture, serial, base, wait_for, button_center, require_area)
     if getattr(server, "v8", False):
         from web_v8 import check, direct_evidence, second_tab
         check(tap, server, command, capture, serial, base, wait_for, button_center, require_area)
@@ -1179,6 +1184,8 @@ def main():
     scenario.add_argument("--toolbar", action="store_true", help="phone toolbar above a scrolling site")
     scenario.add_argument("--v8", type=Path, metavar="vue.global.js",
                           help="exercise the isolated worker on the fixed local Vue document")
+    scenario.add_argument("--v8-async", action="store_true",
+                          help="test native V8 input and fetch while a parser async script downloads")
     scenario.add_argument("--canvas", action="store_true", help="paint and update a native 2D canvas")
     scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
@@ -1244,9 +1251,12 @@ def main():
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     port = 0
-    if args.v8:
+    if args.v8 or args.v8_async:
         from web_v8 import PORT
         port = PORT
+    if args.v8_async:
+        from web_v8_async import AsyncSite, sources
+        handler = AsyncSite
     with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
         server.pypi = args.pypi
@@ -1273,11 +1283,16 @@ def main():
                 "/gauge.js": ("text/javascript", (TEST_SITE / fixture).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
-        server.v8 = args.v8 is not None
+        server.v8 = args.v8 is not None or args.v8_async
+        server.v8_async = args.v8_async
         if server.v8:
+            server.v8_times = {}
+        if args.v8_async:
+            server.sources = sources(TEST_SITE)
+            server.unlocked = threading.Event()
+        elif args.v8:
             from web_v8 import ARTICLE, ROUTE, sources
             server.v8_route = ARTICLE if args.v8_browser else ROUTE
-            server.v8_times = {}
             server.v8_modules = args.v8_modules
             server.v8_messages = args.v8_messages
             server.sources = sources(args.v8, server.v8_route, args.v8_large,
@@ -1327,7 +1342,7 @@ def main():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            machine = {"cpus": 2, "memory_mib": 3072} if args.v8 or args.v8_inspector else {}
+            machine = {"cpus": 2, "memory_mib": 3072} if server.v8 or args.v8_inspector else {}
             if args.memory_mib is not None:
                 machine["memory_mib"] = args.memory_mib
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),

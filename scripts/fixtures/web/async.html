@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Северная бухта · Ветер</title>
+<style>
+  body { background:#edf3fa; color:#142d4d; margin:0; padding:32px 20px; }
+  main { max-width:526px; margin:auto; }
+  header { display:flex; align-items:center; justify-content:space-between; }
+  header, small { font-size:14px; font-weight:600; }
+  header { color:#405d80; }
+  #status { background:#dce8fe; color:#20499f; padding:7px 13px; border-radius:18px; }
+  h1 { font-size:33px; margin:9px 0 20px; }
+  section { padding:22px 24px; border-radius:22px; color:white; background:#173560; }
+  small { color:#d3e9ff; }
+  h2 { font-size:34px; margin:5px 0 12px; }
+  #chart { display:flex; height:90px; gap:7px; align-items:flex-end; }
+  #chart i { display:block; flex:1; border-radius:6px; background:#69c9ff; }
+  .forecast #chart i { background:#5ee3bd; }
+  #chart i.peak { background:#ffce77; }
+  button { display:block; width:100%; height:54px; border-radius:16px; margin-top:18px;
+           border:0; font-size:17px; font-weight:600; background:#506784; color:white; }
+  .live button { background:#254fd7; }
+  .forecast #status { background:#c8efe5; color:#075f56; }
+  .forecast section { background:#104b51; }
+  .forecast button { background:#097861; }
+  .saved button { background:#633eb9; }
+</style>
+</head>
+<body>
+<main id="panel">
+  <header><span>МЕТЕОСТАНЦИЯ 07</span><span id="status">V8</span></header>
+  <h1>Северная бухта</h1>
+  <section>
+    <small id="period">Скорость ветра</small>
+    <h2 id="speed">Получаем данные</h2>
+    <div id="chart"></div>
+  </section>
+  <button id="action" type="button">Загрузка</button>
+</main>
+<script id="late" async src="/slow.js"></script>
+<script id="delay" defer src="/defer.js"></script>
+<script id="normal" src="/classic.js"></script>
+</body>
+</html>

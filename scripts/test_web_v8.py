@@ -1,11 +1,89 @@
 """The V8 proof needs a real worker and a real page transition."""
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import runpy
+import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+import web_v8_async as parser_async
 from web_v8 import MODULE_PATHS, MODULES_PINNED, graph, message_source
 from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, direct_evidence, evidence, large_source, timings
+
+
+class V8Async(unittest.TestCase):
+    def test_async_cli_needs_no_vue_file_and_uses_the_fixed_loopback_port(self):
+        script = str(Path(__file__).with_name("qemu-web.py"))
+        args = [script, "--out", "unused", "--verifier", script, "--v8-async"]
+        with patch("gui_fixture.run") as run, patch("http.server.ThreadingHTTPServer") as http, \
+                patch("sys.argv", args):
+            runpy.run_path(script)["main"]()
+        http.assert_called_once_with(("127.0.0.1", 18167), parser_async.AsyncSite)
+        server = http.return_value.__enter__.return_value
+        self.assertTrue(server.v8 and server.v8_async)
+        self.assertEqual(set(server.sources), {"/async", *parser_async.SCRIPTS, *parser_async.RECEIPTS})
+        self.assertFalse(server.unlocked.is_set())
+        self.assertEqual(run.call_args.kwargs["cpus"], 2)
+        self.assertEqual(run.call_args.kwargs["memory_mib"], 3072)
+
+    def test_slow_http_body_requires_an_unlock_from_the_fixed_origin(self):
+        host = parser_async.BASE.removeprefix("http://")
+        with ThreadingHTTPServer(("127.0.0.1", 0), parser_async.AsyncSite) as server:
+            server.sources = parser_async.sources(Path(__file__).parent / "fixtures/web")
+            server.unlocked = threading.Event()
+            server.v8_times, server.seen = {}, []
+            worker = threading.Thread(target=server.serve_forever, args=(0.01,))
+            worker.start()
+
+            def request(path, method="GET", origin=host, status=200):
+                conn = HTTPConnection(*server.server_address, timeout=5)
+                self.addCleanup(conn.close)
+                conn.request(method, path, headers={"Host": origin})
+                reply = conn.getresponse()
+                self.assertEqual(reply.status, status)
+                return reply
+
+            try:
+                with patch.object(parser_async.AsyncSite, "log_message"):
+                    slow = request("/slow.js")
+                    self.assertEqual(slow.read(1), b" ")
+                    self.assertEqual(request("/interactive").read(), server.sources["/interactive"][1])
+                    request("/unlock", method="POST", status=400).read()
+                    request("/unlock", origin="example.test", status=400).read()
+                    request("/other", status=404).read()
+                    self.assertFalse(server.unlocked.is_set())
+                    self.assertFalse(hasattr(server, "released"))
+                    self.assertEqual(request("/unlock").read(), b"ok")
+                    self.assertEqual(b" " + slow.read(), server.sources["/slow.js"][1])
+                    self.assertLessEqual(server.v8_times["/unlock"], server.released)
+                    self.assertEqual(server.seen, ["/slow.js", "/interactive", "rejected request",
+                                                   "rejected request", "/other", "/unlock"])
+            finally:
+                server.unlocked.set()
+                server.shutdown()
+                worker.join(timeout=5)
+
+    def test_each_receipt_needs_the_right_script_gesture_and_direct_process(self):
+        log = "\n".join(["UEFI entry reached", PINNED + " (direct ORBIMG)", STARTED,
+                         "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"])
+        seen = ["/async", "/slow.js", "/defer.js", "/classic.js",
+                "/interactive", "/ready", "/unlock", "/complete", "/saved"]
+        times = {path: i * 1_000_000 for i, path in enumerate(seen)}
+        gestures = (5_500_000, 6_500_000, 7_500_000)
+        self.assertEqual(parser_async.evidence(log, seen, times, *gestures), (4, 5, .5, .5, .5))
+        for bad in (seen[1:], seen[:2] + seen[3:], seen + ["/other"], seen + ["/unlock"],
+                    seen[:5] + ["/unlock", "/ready"] + seen[7:], seen[:-1]):
+            with self.subTest(seen=bad), self.assertRaises(RuntimeError):
+                parser_async.evidence(log, bad, times, *gestures)
+        for click, release, save in ((4, 6.5, 7.5), (6.1, 6.5, 7.5), (5.5, 5.9, 7.5),
+                                     (5.5, 7.1, 7.5), (5.5, 6.5, 6.9), (5.5, 6.5, 8.1)):
+            with self.subTest(times=(click, release, save)), self.assertRaises(RuntimeError):
+                parser_async.evidence(log, seen, times, click * 1e6, release * 1e6, save * 1e6)
+        for invalid in (log + STARTED, log + FAILED, log.replace(" (direct ORBIMG)", "")):
+            with self.assertRaises(RuntimeError):
+                parser_async.evidence(invalid, seen, times, *gestures)
 
 
 class V8Tab(unittest.TestCase):
