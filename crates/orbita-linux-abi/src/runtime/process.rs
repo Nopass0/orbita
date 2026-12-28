@@ -15,6 +15,8 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use core::mem;
 
+#[cfg(not(feature = "tools"))]
+mod fault;
 pub(super) mod pidfd;
 mod priority;
 pub(super) mod scripts;

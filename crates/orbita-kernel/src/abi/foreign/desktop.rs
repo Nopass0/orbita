@@ -454,8 +454,17 @@ fn run_validated(
         fs
     };
     let completed = LOCAL.lock().take().map_or(0, |batch| batch.completed());
-    if code == syscall::FAULT_KILL_SENTINEL || cpu::read_cr3() != root {
+    if cpu::read_cr3() != root {
         return None;
+    }
+    if code == syscall::FAULT_KILL_SENTINEL {
+        // The kill trampoline did not capture a resumable register image.
+        // Only an unambiguous user kill on the same stopped root may be
+        // isolated to a child. A peer still in flight invalidates the pair.
+        return (stopped() == Some(root)
+            && !syscall::switch_pending()
+            && REASON.load(Ordering::Relaxed) == 0)
+            .then_some((Stop::UserFault, completed));
     }
     let captured = syscall::captured_frame();
     if captured.cr3 != root || captured.rip >= 1 << 47 || captured.rsp >= 1 << 47 {

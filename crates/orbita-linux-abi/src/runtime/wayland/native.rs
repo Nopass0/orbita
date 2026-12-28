@@ -46,6 +46,8 @@ pub struct Statistics {
     pub syscalls: u64,
     /// Subset of calls completed without a full stop in the scheduler.
     pub local: u64,
+    /// Child groups terminated by a confirmed ring-3 CPU fault.
+    pub child_faults: u64,
     /// Timer stops.
     pub timers: u64,
     /// Calls that returned ENOSYS.
@@ -390,6 +392,7 @@ impl<'a> Desktop<'a> {
             result.ip = m.ip;
             result.syscalls = m.calls;
             result.local = m.local;
+            result.child_faults = m.child_faults;
             result.timers = m.timers;
             result.unsupported = m.unsupported;
             result.missing = m.missing;

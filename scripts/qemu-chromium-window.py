@@ -156,9 +156,53 @@ def scanout(terminal, opened):
                 toolbar_cells=len(edges))
 
 
+def faults(log, mapped, job):
+    """Attribute only counters and fixed CPU categories to this mapped window."""
+    begin, end = mapped.end(), job.start() if job else len(log)
+    body = log[begin:end]
+    # Boot includes an intentional ring-3 fault. Do not count that self-test.
+    killed = "Orbita OS: user-mode fault - killing process, kernel continues"
+    result = {"user_faults": body.count(killed)}
+    if result["user_faults"]:
+        result["last_fault"] = "unclassified"
+        lines = body[:body.rfind(killed)].splitlines()
+        last = lines[-1] if lines else ""
+        for prefix, kind in (("#GP general protection", "general_protection"),
+                             ("#UD invalid opcode", "invalid_opcode"), ("#PF page fault", "page_fault")):
+            if last.startswith("Orbita OS FAULT: " + prefix + " "):
+                # Error 0x1a names IDT vector 3. It does not identify the
+                # check that led there, nor justify reading a user's RIP.
+                if kind == "general_protection" and " err=0x1a cs=0x2b " in last:
+                    kind = "general_protection_idt3"
+                result["last_fault"] = kind
+                break
+
+    tag = "linux: Wayland child faults "
+    previous = seen = 0
+    phase = None
+    if tag in log:
+        for line in body.splitlines():
+            if status := STATS.fullmatch(line):
+                phase = status[1]
+            if tag not in line:
+                continue
+            match = re.fullmatch(r"linux: Wayland child faults (first|running|stop) groups=([1-9][0-9]{0,18})",
+                                 line)
+            if not match or phase != match[1] or int(match[2]) < previous:
+                result["invalid_child_faults"] = True
+                break
+            previous = int(match[2])
+            seen += 1
+            phase = None
+        if seen != log.count(tag):
+            result["invalid_child_faults"] = True
+    result["child_faults"] = previous
+    return result
+
+
 def check(log, proof):
     """Keep terminal success, private mapping, accepted pixels and exit distinct."""
-    row = dict(proof, passed=False, window_shown=False)
+    row = dict(proof, passed=False, window_shown=False, stage="boot")
 
     def fail(reason):
         return dict(row, reason=reason)
@@ -192,21 +236,25 @@ def check(log, proof):
         return fail("version_not_verified")
     if proof["version"].get("case", "chromium") != browser:
         return fail("wrong_version_probe")
+    row["stage"] = "version"
     if not proof.get("launch_verified"):
         return fail("launch_not_verified")
     if (not load or load.start() <= version.start() or int(load[1]) == 0
             or log.count("desktop: load wayland ") != 1):
         return fail("job_not_admitted")
-    row["pid"] = int(load[1])
+    row.update(pid=int(load[1]), stage="admitted")
     if (log.count(EXIT) != int(bool(job)) or (job and job[4] != load[1])
             or log.count(OPEN) != int(bool(mount)) or (mount and mount[1] != load[1])):
         return fail("job_identity")
     if not mapped or load.start() >= mapped.start() or log.count("linux: Wayland mapped ") != 1:
         return fail("private_image_not_mapped")
-    row["mapped_ms"] = int(mapped[1])
-    if any(counters(m)["errors"] for m in stats):
-        return fail("wayland_protocol_error")
+    row.update(faults(log, mapped, job), mapped_ms=int(mapped[1]), stage="mapped")
+    if any(mapped.end() < m.start() and counters(m)["clients"] for m in stats):
+        row["stage"] = "connected"
+    protocol_error = any(counters(m)["errors"] for m in stats)
     if not presented:
+        if protocol_error:
+            return fail("wayland_protocol_error")
         if stopped:
             return fail("runtime_stopped_before_frame")
         if job:
@@ -225,9 +273,12 @@ def check(log, proof):
             or not 0 < first <= start["elapsed_ms"] or row["mapped_ms"] > first
             or not start["calls"] or not start["clients"] or start["frames"] != 1):
         return fail("unconfirmed_surface")
+    row["stage"] = "presented"
     if not proof.get("scanout", {}).get("visible"):
-        return fail("empty_or_unconfirmed_scanout")
-    row["window_shown"] = True
+        return fail("wayland_protocol_error" if protocol_error else "empty_or_unconfirmed_scanout")
+    row.update(window_shown=True, stage="visible")
+    if protocol_error:
+        return fail("wayland_protocol_error")
     if not proof.get("close_sent"):
         return fail("window_disappeared")
     if not job:
@@ -254,6 +305,13 @@ def check(log, proof):
         return fail("unconfirmed_frame_copy")
     if proof.get("closed_fraction", 0) <= .08:
         return fail("screen_unchanged_on_close")
+    row["stage"] = "closed"
+    if row.get("invalid_child_faults"):
+        return fail("invalid_child_faults")
+    if row["child_faults"]:
+        return fail("child_fault")
+    if row["user_faults"]:
+        return fail("user_fault")
     return dict(row, passed=True, reason="window_verified")
 
 

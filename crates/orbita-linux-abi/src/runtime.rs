@@ -873,9 +873,11 @@ impl<'a> Machine<'a> {
                 let reason = reason.map(|(stop, completed)| {
                     local_replies = completed;
                     #[cfg(feature = "launch-profile")]
-                    self.launch.entry(
-                        self.family.pid(), self.tid, stop, completed, (start_pc, regs.rip), &self.tasks,
-                    );
+                    if stop != Stop::UserFault {
+                        self.launch.entry(
+                            self.family.pid(), self.tid, stop, completed, (start_pc, regs.rip), &self.tasks,
+                        );
+                    }
                     if completed != 0 && let Some(stats) = &mut self.metrics {
                         stats.calls += u64::from(completed);
                         stats.local += u64::from(completed);
@@ -897,7 +899,11 @@ impl<'a> Machine<'a> {
                             stats.trap(regs.rax);
                         }
                     }
-                    None => {
+                    #[cfg(not(feature = "tools"))]
+                    Some(Stop::UserFault) if self.retire_faulted_child(regs)? => continue,
+                    // Invalid entries, a lost root and primary-process faults
+                    // still stop the invocation, with the usual diagnostics.
+                    _ => {
                         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                         return Err(self.tail.failure());
                         #[cfg(any(not(feature = "syscall-tail"), feature = "tools"))]

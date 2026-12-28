@@ -430,3 +430,21 @@ fn the_second_polled_slot_includes_retries_that_have_not_consumed_their_bytes() 
     assert_eq!(m.vm.read(p + 16, 1).unwrap(), b"x");
     assert!(m.tasks.next_polled.is_none());
 }
+
+#[test]
+fn a_fault_on_either_cpu_forbids_dispatch_and_replay_of_both_frames() {
+    for (current, peer) in [(Stop::UserFault, Stop::Syscall), (Stop::Timer, Stop::UserFault)] {
+        let mut fs = Store::new();
+        let (mut m, mut r, _) = desktop(&mut fs);
+        let outcome = m.with_pair(&mut r, |worker, _, leader| {
+            worker.rax = 231;
+            leader.rax = 231;
+            PairResult::Completed { current, local: 0, peer, overlap: true }
+        });
+        assert_eq!(outcome, Err(FAILED.into()));
+        assert_eq!(m.resume(&mut r), Err(FAILED.into()));
+        assert_eq!(m.exit, None);
+        let stats = m.metrics.as_ref().unwrap();
+        assert_eq!((stats.calls, stats.timers, stats.child_faults), (0, 0, 0));
+    }
+}

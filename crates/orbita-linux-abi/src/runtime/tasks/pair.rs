@@ -161,7 +161,9 @@ impl Machine<'_> {
         let started = self.launch.start();
         let (bsp, replies, ap) = match enter(worker, labels, leader) {
             PairResult::Unavailable => return Ok(false),
-            PairResult::Failed => {
+            PairResult::Failed
+            | PairResult::Completed { current: Stop::UserFault, .. }
+            | PairResult::Completed { peer: Stop::UserFault, .. } => {
                 self.parallel = Parallel::Failed;
                 return Err(FAILED.into());
             }
@@ -194,6 +196,7 @@ impl Machine<'_> {
                     #[cfg(feature = "launch-profile")]
                     self.launch.timer(1, frame.rip);
                 }
+                Stop::UserFault => return Err(FAILED.into()),
                 Stop::Syscall => {
                     if let Some(stats) = &mut self.metrics {
                         stats.trap(frame.rax);

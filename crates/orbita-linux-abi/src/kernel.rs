@@ -16,6 +16,9 @@ pub enum Stop {
     Syscall,
     /// The process exhausted its current quantum.
     Timer,
+    /// The CPU killed this user context. Registers are stale and must never
+    /// be dispatched, enqueued or resumed, even when the parent survives.
+    UserFault,
 }
 
 /// Result of a synchronous two-thread turn in one stopped, private address space.
@@ -107,6 +110,9 @@ pub enum ProgramMapping {
 /// integer addresses. The platform rechecks the full address range.
 pub struct Services {
     /// Resume the current job, restoring the host on every stop.
+    /// Only [`Stop::UserFault`] identifies a confirmed faulting user process.
+    /// A rejected entry or inconsistent kernel context returns `None` and
+    /// invalidates the whole invocation.
     /// The count includes only completed same-root calls before this stop.
     pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
     /// Can the stopped process be scheduled on two logical CPUs?

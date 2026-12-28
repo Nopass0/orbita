@@ -8,6 +8,8 @@ pub(super) struct Counters {
     pub(super) calls: u64,
     #[cfg(not(feature = "tools"))]
     pub(super) local: u64,
+    #[cfg(not(feature = "tools"))]
+    pub(super) child_faults: u64,
     // Created only when explicitly requested by a test-kit window.
     #[cfg(not(feature = "tools"))]
     scheduled: Option<alloc::boxed::Box<[u64; 512]>>,

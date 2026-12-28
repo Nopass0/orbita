@@ -81,6 +81,45 @@ class ChromiumChecks(unittest.TestCase):
         self.assertFalse(check(log, dict(PROOF, browser="yandex"))["passed"])
         self.assertFalse(check(log, dict(proof, browser="untrusted"))["passed"])
 
+    def test_user_faults_after_mapping_have_fixed_categories_without_registers(self):
+        fault = ("Orbita OS FAULT: #GP general protection rip=0xDEAD err=0x1a cs=0x2b rsp=0xCAFE\r\n"
+                 "Orbita OS: user-mode fault - killing process, kernel continues\r\n")
+        self.assertTrue(check(fault + LOG, PROOF)["passed"])
+        row = check(BOOT + START + fault + EXIT, CONTROL)
+        self.assertEqual((row["stage"], row["last_fault"], row["user_faults"]),
+                         ("mapped", "general_protection_idt3", 1))
+        self.assertNotIn("0x", json.dumps(row))
+        self.assertFalse(row["window_shown"])
+        row = check(BOOT + START + FIRST + fault + STOP, PROOF)
+        self.assertEqual((row["reason"], row["stage"]), ("user_fault", "closed"))
+        self.assertTrue(row["window_shown"])
+        self.assertFalse(row["passed"])
+
+    def test_faulted_child_cannot_be_hidden_by_a_normal_parent_exit(self):
+        first = "linux: Wayland child faults first groups=1\r\n"
+        stop = "linux: Wayland child faults stop groups=2\r\n"
+        log = LOG.replace("desktop: native window", first + "desktop: native window").replace(
+            "desktop job", stop + "desktop job")
+        row = check(log, PROOF)
+        self.assertEqual((row["child_faults"], row["stage"], row["reason"]), (2, "closed", "child_fault"))
+        self.assertTrue(row["window_shown"])
+        self.assertFalse(row["passed"])
+        self.assertEqual(check(log, CONTROL)["stage"], "presented")
+        self.assertEqual(check(log.replace("wayland exit=0", "wayland exit=139"), PROOF)["stage"], "visible")
+        for malformed in (log + stop, first + LOG, log.replace(first, first * 2),
+                          log.replace("groups=1", "groups=3"), log.replace("groups=2", "groups=0"),
+                          log.replace("faults stop", "faults running"), log.replace("groups=2", "groups=no")):
+            self.assertEqual(check(malformed, PROOF)["reason"], "invalid_child_faults")
+
+    def test_connection_and_protocol_failures_do_not_imply_a_visible_surface(self):
+        row = check(BOOT + START + EXIT.replace("clients=0", "clients=1"), CONTROL)
+        self.assertEqual(row["stage"], "connected")
+        self.assertFalse(row["window_shown"])
+        row = check(LOG.replace("protocol_errors=0", "protocol_errors=1"), PROOF)
+        self.assertEqual((row["stage"], row["reason"]), ("visible", "wayland_protocol_error"))
+        self.assertTrue(row["window_shown"])
+        self.assertFalse(row["passed"])
+
     def test_report_distinguishes_a_process_exit_from_a_wayland_error_or_timeout(self):
         log = BOOT + START + EXIT
         row = check(log, CONTROL)
