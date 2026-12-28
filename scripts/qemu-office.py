@@ -34,11 +34,17 @@ def exercise(qmp, out, root, verifier):
     key, _, capture, persisted = actions(qmp, out, root, verifier, "office")
 
     def type_text(text):
+        special = {
+            " ": ("spc",), ".": ("dot",), "\n": ("ret",), "\t": ("tab",),
+            "=": ("equal",), "(": ("shift", "9"), ")": ("shift", "0"),
+            '"': ("shift", "apostrophe"), ",": ("comma",), ":": ("shift", "semicolon"),
+            "<": ("shift", "comma"), ">": ("shift", "dot"), "/": ("slash",),
+        }
         for c in text:
             if c.isupper():
                 key("shift", c.lower())
             else:
-                key({" ": "spc", ".": "dot", "\n": "ret", "\t": "tab"}.get(c, c))
+                key(*special.get(c, (c,)))
 
     def mounted(name):
         # The launcher reserves a closable window before the application
@@ -104,7 +110,9 @@ def exercise(qmp, out, root, verifier):
     click(156, 262)
     type_text("Evening\nTotal")
     key("ret")
-    click(285, 297)
+    click(409, 229)
+    type_text('=IF(B1<B2,"OK",1/0)\n=COUNTIF(B1:B2,">=20")\n=B1<B2\n')
+    click(409, 263)
     book = saved("Workbook-001.xlsx")
     capture("workbook")
     sheet = part(book, "xl/worksheets/sheet1.xml")
@@ -112,7 +120,16 @@ def exercise(qmp, out, root, verifier):
     if (cell is None or cell.findtext("{*}f") != "SUM(B1:B2)"
             or cell.findtext("{*}v") != "42"):
         raise ValueError("formula or cached result missing from the workbook")
-    saved("Sheet-001.csv", export=True, expected=b"Morning,18\r\nEvening,24\r\nTotal,42\r\n")
+    for at, formula, value, kind in [
+            ("C1", 'IF(B1<B2,"OK",1/0)', "OK", "str"),
+            ("C2", 'COUNTIF(B1:B2,">=20")', "1", "n"),
+            ("C3", "B1<B2", "1", "b")]:
+        cell = sheet.find(f".//{{*}}c[@r='{at}']")
+        if (cell is None or cell.findtext("{*}f") != formula
+                or cell.findtext("{*}v") != value or cell.get("t", "n") != kind):
+            raise ValueError(f"wrong formula or cache at {at}: {XML.tostring(sheet)[:1300]!r}")
+    csv = b"Morning,18,OK\r\nEvening,24,1\r\nTotal,42,TRUE\r\n"
+    saved("Sheet-001.csv", export=True, expected=csv)
 
     click(450, 32)
     type_text("North Harbor\nDaily report")
@@ -145,7 +162,7 @@ def exercise(qmp, out, root, verifier):
     capture("explorer")
     key("ret")
     mounted("reopened")
-    saved("Sheet-002.csv", export=True, expected=b"Morning,18\r\nEvening,24\r\nTotal,42\r\n")
+    saved("Sheet-002.csv", export=True, expected=csv)
     if serial.read_text(errors="replace").count("native window opened office") != 2:
         raise RuntimeError("expected a fresh window from Files")
     key("alt", "f4")

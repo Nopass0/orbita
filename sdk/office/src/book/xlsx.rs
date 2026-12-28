@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     Kind,
-    package::{Input, Output},
+    package::{Input, Output, PART_BYTES},
     xml::{REL, child, esc, parse},
 };
 use roxmltree::Node;
@@ -168,6 +168,13 @@ impl Sheet {
                     let f = esc(source)?;
                     match calc.value(*addr) {
                         Value::Number(n) => write!(data, "><f>{f}</f><v>{n}</v>").unwrap(),
+                        Value::Bool(b) => {
+                            write!(data, r#" t="b"><f>{f}</f><v>{}</v>"#, u8::from(b)).unwrap();
+                        }
+                        v @ (Value::Text(_) | Value::EscapedText(_)) => {
+                            let text = v.as_text().ok_or(Error::Format)?;
+                            write!(data, r#" t="str"><f>{f}</f><v>{}</v>"#, esc(&text)?).unwrap();
+                        }
                         Value::Error(e) => {
                             let message = match e {
                                 CalcError::Cycle | CalcError::Limit => "#VALUE!",
@@ -175,11 +182,16 @@ impl Sheet {
                             };
                             write!(data, r#" t="e"><f>{f}</f><v>{message}</v>"#).unwrap();
                         }
-                        _ => return Err(Error::Format),
+                        Value::Blank => return Err(Error::Format),
                     }
                 }
             }
             data.push_str("</c>");
+            // Many formulas can point to the same long text. Stop before
+            // building a huge XML string that Output::part would reject.
+            if data.len() > PART_BYTES {
+                return Err(Error::Limit);
+            }
         }
         if row != 0 {
             data.push_str("</row>");
@@ -290,6 +302,67 @@ mod tests {
         assert!(text.contains("<v>42</v>"));
         assert!(text.contains("<v>#DIV/0!</v>"));
         assert!(text.contains(r#"t="inlineStr"><is><t xml:space="preserve">=12"#));
+    }
+
+    #[test]
+    fn typed_formula_caches_survive_xlsx_and_are_recomputed_when_sources_change() {
+        let at = |name| Address::parse(name).unwrap();
+        let mut book = Workbook::default();
+        for (address, source) in [
+            ("A1", "42"),
+            ("B1", "=A1>=40"),
+            ("C1", r#"=IF(B1,"=Север, ""утро"" & <море>","")"#),
+            ("D1", r#"=COUNTIF(A1:A2,">=40")"#),
+            ("E1", "=IF(B1,A1,1/0)"),
+        ] {
+            book.sheets[0].edit(at(address), source).unwrap();
+        }
+        let original = File::Book(book);
+        let bytes = original.save().unwrap();
+        let archive = orbita_zip::Archive::open(&bytes).unwrap();
+        let data = archive
+            .extract("xl/worksheets/sheet1.xml", 4096)
+            .unwrap()
+            .unwrap();
+        let xml = parse(std::str::from_utf8(&data).unwrap()).unwrap();
+        let cached = |address: &str| {
+            let c = xml
+                .descendants()
+                .find(|n| n.has_tag_name((S, "c")) && n.attribute("r") == Some(address))
+                .unwrap();
+            (
+                c.attribute("t").unwrap_or("n"),
+                child(c, S, "v").unwrap().text().unwrap(),
+            )
+        };
+        assert_eq!(cached("B1"), ("b", "1"));
+        assert_eq!(cached("C1"), ("str", "=Север, \"утро\" & <море>"));
+        assert_eq!(cached("D1"), ("n", "1"));
+        assert_eq!(cached("E1"), ("n", "42"));
+
+        let opened = File::open(&bytes).unwrap();
+        assert_eq!(opened, original);
+        let File::Book(mut book) = opened else {
+            unreachable!()
+        };
+        book.sheets[0].edit(at("A1"), "5").unwrap();
+        let mut c = book.sheets[0].calculate();
+        assert_eq!(c.value(at("B1")), Value::Bool(false));
+        assert_eq!(c.value(at("C1")), Value::Text(""));
+        assert_eq!(c.value(at("D1")), Value::Number(0.));
+        assert_eq!(c.value(at("E1")), Value::Error(CalcError::DivideByZero));
+    }
+
+    #[test]
+    fn repeated_text_caches_obey_the_xml_part_limit() {
+        let mut sheet = Sheet::new("One");
+        sheet
+            .edit(Address::new(1, 1).unwrap(), &"&".repeat(8192))
+            .unwrap();
+        for row in 2..=14 {
+            sheet.edit(Address::new(row, 1).unwrap(), "=A1").unwrap();
+        }
+        assert_eq!(sheet.xml(), Err(Error::Limit));
     }
 
     #[test]

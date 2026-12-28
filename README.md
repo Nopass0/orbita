@@ -23,6 +23,10 @@
 
 <img src="docs/media/orbita-dec27-office-slides.webp" width="640" alt="Редактор слайдов Orbita Office">
 
+[Проверка формул IF и COUNTIF в Orbita Office](docs/screenshots.md#dec28-office-formulas)
+
+<img src="docs/media/orbita-dec28-office-formulas.webp" width="640" alt="Таблица с формулами и значениями разного типа в Orbita Office">
+
 [Orbita Paint](docs/paint.md) входит в набор приложений рабочего стола.
 [Рисование и сохранение двух слоёв в Orbita](docs/screenshots.md#dec26-paint)
 проверены в QEMU. Открыть новый холст можно командой `bg paint`.

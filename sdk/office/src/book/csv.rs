@@ -86,7 +86,7 @@ impl Sheet {
                 }
                 let value = view.value(Address { row: r, column: c });
                 let mut field = value.to_string();
-                if matches!(value, Value::Text(_))
+                if matches!(value, Value::Text(_) | Value::EscapedText(_))
                     && (field.starts_with(['\t', '\r', '\n'])
                         || field.trim_start().starts_with(['=', '+', '-', '@']))
                 {
@@ -112,6 +112,21 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn formula_results_remain_inert_even_with_escaped_quotes() {
+        let mut s = Sheet::new("One");
+        s.edit(
+            Address::parse("A1").unwrap(),
+            r#"=IF(TRUE,"=Север, ""утро""","нет")"#,
+        )
+        .unwrap();
+        s.edit(Address::parse("B1").unwrap(), r#"=IF(0,1," @имя")"#)
+            .unwrap();
+        s.edit(Address::parse("C1").unwrap(), "=IF(TRUE,-1,0)")
+            .unwrap();
+        assert_eq!(s.csv().unwrap(), "\"'=Север, \"\"утро\"\"\",' @имя,-1\r\n");
+    }
+
     #[test]
     fn quoted_newlines_external_strings_and_calculated_values() {
         let mut s = Sheet::from_csv(

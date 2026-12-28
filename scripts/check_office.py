@@ -15,6 +15,20 @@ from openpyxl import Workbook, load_workbook
 from pptx import Presentation
 
 
+# SpreadsheetML expressions and their independently expected cached values.
+FORMULAS = {
+    "D4": ("=SUM(D2:D3)", 72),
+    "E2": ('=IF(D2>=40,"Север, ""готов""","Пауза")', 'Север, "готов"'),
+    "E3": ("=IF(D3>=40,1/0,A3)", "Юг"),
+    "E4": ('=COUNTIF(D2:D3,">=40")', 1),
+    "F2": ("=D2>D3", True),
+    "F3": ("=D2<=D3", False),
+    "F4": ('=COUNTIF(A2:A3,"север")', 1),
+    "G2": ('=IF(F2,"=Север & <вход>","")', "=Север & <вход>"),
+    "G3": ("=IF(F3,D2/0,D3)", 30),
+}
+
+
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
@@ -38,7 +52,8 @@ def sample_files(folder):
     sheet.append(["Причал", "Рейсы", "Пассажиры", "Всего"])
     sheet.append(["Север", 6, 7, "=B2*C2"])
     sheet.append(["Юг", 3, 10, "=B3*C3"])
-    sheet["D4"] = "=SUM(D2:D3)"
+    for address, (formula, _) in FORMULAS.items():
+        sheet[address] = formula
     sheet["A6"] = "=B3"
     sheet["A6"].data_type = "s"
     wb.create_sheet("Архив")["AA12"] = True
@@ -71,9 +86,15 @@ def check_table(path):
     require(wb["Архив"]["AA12"].value is True, "lost Boolean")
     s = wb.active
     require(s["A6"].value == "=B3" and s["A6"].data_type == "s", "string became a formula")
-    require(s["D4"].value == "=SUM(D2:D3)", "lost formula")
     result = load_workbook(path, data_only=True).active
-    require([result[f"D{i}"].value for i in [2, 3, 4]] == [42, 30, 72], "wrong cached values")
+    require([result[f"D{i}"].value for i in [2, 3]] == [42, 30], "wrong cached products")
+    for address, (formula, expected) in FORMULAS.items():
+        require(s[address].data_type == "f" and s[address].value == formula,
+                f"changed expression in {address}")
+        cell = result[address]
+        kind = {bool: "b", int: "n", str: "s"}[type(expected)]
+        require(cell.data_type == kind and cell.value == expected,
+                f"wrong cached {address} value {cell.value!r}, type {cell.data_type}")
 
 
 def check_slides(path):
@@ -98,11 +119,15 @@ def check_guest(folder):
     print("GUEST_DOCX_PASS 3 paragraphs, Title, bold run")
     path = folder / "Workbook-001.xlsx"
     values = load_workbook(path, data_only=True).active
-    require(list(values.values) == [("Morning", 18), ("Evening", 24), ("Total", 42)],
+    require(list(values.values) == [("Morning", 18, "OK"), ("Evening", 24, 1), ("Total", 42, True)],
             "wrong guest XLSX values")
-    formula = load_workbook(path).active["B3"].value
-    require(formula == "=SUM(B1:B2)", "guest XLSX formula missing")
-    print(f"GUEST_XLSX_PASS B3 {formula} -> {values['B3'].value}")
+    cells = load_workbook(path).active
+    for address, formula, kind in [
+            ("B3", "=SUM(B1:B2)", "n"), ("C1", '=IF(B1<B2,"OK",1/0)', "s"),
+            ("C2", '=COUNTIF(B1:B2,">=20")', "n"), ("C3", "=B1<B2", "b")]:
+        require(cells[address].value == formula, f"wrong guest formula at {address}")
+        require(values[address].data_type == kind, f"wrong guest cache type at {address}")
+        print(f"GUEST_XLSX_PASS {address} {formula} -> {values[address].value}")
     deck = Presentation(folder / "Slides-001.pptx")
     require(len(deck.slides) == 2, "wrong guest PPTX slide count")
     for slide, wanted in zip(deck.slides, [["North Harbor", "Daily report"],

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const TYPE_BASE: &str = "application/vnd.openxmlformats-officedocument.";
-const PART_BYTES: usize = 512 * 1024;
+pub(crate) const PART_BYTES: usize = 512 * 1024;
 const TOTAL_BYTES: usize = 3 * 1024 * 1024;
 
 fn rel_path(part: &str) -> String {

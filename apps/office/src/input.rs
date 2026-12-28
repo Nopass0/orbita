@@ -132,8 +132,13 @@ impl Editor {
         use CanvasInput::*;
         match event {
             Frame(f) => return self.frame(f, view, home),
-            _ if !self.idle() => return false,
-            _ => self.notice.clear(),
+            // A frame may deliver text or a shortcut before the matching
+            // pointer release. Keep keyboard focus, and cancel the pending
+            // gesture so a later release cannot act on the edited layout.
+            Text(_) | Key { .. } => {
+                self.pressed = None;
+                self.notice.clear();
+            }
         }
         let page = self.desk.edit();
         match event {
@@ -211,3 +216,6 @@ impl Editor {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;
