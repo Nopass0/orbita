@@ -29,17 +29,19 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
     if(type) {
         const el={
             __proto__:type.prototype, _key:key, nodeName:name, nodeType:1,
-            parentNode:parent, childNodes:list([]), _raw:value, localName:tag,
+            childNodes:list([]), _raw:value, localName:tag,
             tagName:name, namespaceURI:"http://www.w3.org/1999/xhtml", _attrs:new Map(attrs)
         };
+        setParent(el,parent??null);
         htmlBrands.set(el,type);
         return el;
     }
     const el={
         __proto__: text?Text.prototype:Element.prototype,
         _key:key, nodeName:name, nodeType:text?3:1,
-        parentNode:parent, childNodes:list([]), _raw:value
+        childNodes:list([]), _raw:value
     };
+    setParent(el,parent??null);
     if (!text) {
         el.localName=tag;
         el.tagName=name;

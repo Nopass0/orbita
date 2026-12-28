@@ -7,7 +7,7 @@ const shadowHosts=new Set("article aside blockquote body div footer h1 h2 h3 h4 
 // tree belonging to the active document affects native serialization.
 let focusedNode=null, hasPageShadow=false, renderedSheets;
 
-function inclusiveParent(node) { return node.parentNode || roots.get(node)?.host; }
+function inclusiveParent(node) { return parentOf(node) || roots.get(node)?.host; }
 function inclusiveContains(root,n) {
     for(;n;n=inclusiveParent(n)) if(n===root) return true;
     return false;
@@ -102,7 +102,7 @@ function distribution(root) {
     return data.current={nodes,slots};
 }
 function assigned(node) {
-    const root=shadows.get(node.parentNode);
+    const root=shadows.get(parentOf(node));
     return root && distribution(root).slots.get(node);
 }
 function assignedSlot() {
@@ -139,7 +139,7 @@ function invalidateRoot(root) {
     });
 }
 function invalidateSlots(node,attribute) {
-    if(!attribute || attribute==="slot") invalidateRoot(shadows.get(attribute?node.parentNode:node));
+    if(!attribute || attribute==="slot") invalidateRoot(shadows.get(attribute?parentOf(node):node));
     if(!attribute || (attribute==="name" && node instanceof HTMLSlotElement)) {
         const root=node.getRootNode();
         if(roots.has(root)) {

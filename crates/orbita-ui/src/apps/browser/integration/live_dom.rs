@@ -221,3 +221,19 @@ fn document_sections_and_containers_expose_distinct_html_interfaces() {
         check_body(&packed, &script);
     }
 }
+
+#[test]
+fn picture_and_source_reflect_live_image_and_media_candidates() {
+    let body = "<picture><source type='image/webp' sizes='50vw'></picture><video><source></video>";
+    let program = include_str!("../script/tests/source_interfaces.js");
+    check_body(body, program);
+    check_body(&alloc::format!("{body}{}", "<br>".repeat(128)), program);
+}
+
+#[test]
+fn parent_node_is_a_read_only_live_link_across_moves_and_snapshots() {
+    let body = "<section><article><em></em></article></section>";
+    let program = include_str!("../script/tests/parent_node.js");
+    check_body(body, program);
+    check_body(&alloc::format!("{body}{}", "<br>".repeat(128)), program);
+}

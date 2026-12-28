@@ -28,7 +28,7 @@ class TreeWalker {
     _move(node) { if(node) this.currentNode=node; return node; }
     parentNode() {
         let n=this.currentNode;
-        while(n!==this.root && (n=n.parentNode)) if(this._accept(n)===1) return this._move(n);
+        while(n!==this.root && (n=parentOf(n))) if(this._accept(n)===1) return this._move(n);
         return null;
     }
     _child(forward) {
@@ -41,7 +41,7 @@ class TreeWalker {
             for(;;) {
                 const sibling=forward?n.nextSibling:n.previousSibling;
                 if(sibling) { n=sibling;break; }
-                if(!(n=n.parentNode) || n===this.currentNode) return null;
+                if(!(n=parentOf(n)) || n===this.currentNode) return null;
             }
         }
         return null;
@@ -59,7 +59,7 @@ class TreeWalker {
                 const child=forward?n.firstChild:n.lastChild;
                 next=result!==2 && child?child:forward?n.nextSibling:n.previousSibling;
             }
-            n=n.parentNode;
+            n=parentOf(n);
             if(n && this._accept(n)===1) break;
         }
         return null;
@@ -71,7 +71,7 @@ class TreeWalker {
         while(n) {
             if(visit && n.firstChild) n=n.firstChild;
             else {
-                while(n && n!==this.root && !n.nextSibling) n=n.parentNode;
+                while(n && n!==this.root && !n.nextSibling) n=parentOf(n);
                 if(!n || n===this.root) return null;
                 n=n.nextSibling;
             }
@@ -93,7 +93,7 @@ class TreeWalker {
                 }
                 if(result===1) return this._move(n);
             } else {
-                n=n.parentNode;
+                n=parentOf(n);
                 if(n && this._accept(n)===1) return this._move(n);
             }
         }

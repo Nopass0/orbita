@@ -103,7 +103,8 @@ class HTMLTrackElement extends Element {
             t._owner=this;
         }
         const track=this._track;
-        track._media=this.parentNode instanceof HTMLMediaElement?this.parentNode:null;
+        const parent=parentOf(this);
+        track._media=parent instanceof HTMLMediaElement?parent:null;
         return track;
     }
     _reflect(name) {
@@ -193,7 +194,7 @@ function receiveCaption(stamp,owner,key,selected,state,src,offset,rows) {
     const media=handles.get(owner);
     if(!(media instanceof HTMLMediaElement)) return;
     const el=handles.get(key);
-    if(key && (!(el instanceof HTMLTrackElement) || el.parentNode!==media ||
+    if(key && (!(el instanceof HTMLTrackElement) || parentOf(el)!==media ||
         (el.getAttribute("src")??"")!==src)) return;
     if(state===0) {
         chooseTrack(media,selected?el.track:null);

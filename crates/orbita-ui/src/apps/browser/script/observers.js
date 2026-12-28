@@ -31,7 +31,7 @@ class MutationRecord {
 function mutation(type,target,attr,old,added,removed,prev,next,namespace=null) {
     if (!mutationJobs.size) return;
     let interested;
-    for (let node=target;node;node=node.parentNode) {
+    for (let node=target;node;node=parentOf(node)) {
         const watches=mutationNodes.get(node);
         if (!watches) continue;
         for (const [owner,options] of watches) {

@@ -122,16 +122,18 @@ function dataset(el) {
 // walks and invalidating the live document's base URL and ID index. Custom
 // element constructors can expose nodes, so they still use DOM insertion.
 function fragmentText(value,comment=false) {
-    return { __proto__:comment?Comment.prototype:Text.prototype, _key:nextKey++,
+    const node={ __proto__:comment?Comment.prototype:Text.prototype, _key:nextKey++,
         nodeName:comment?"#comment":"#text",nodeType:comment?8:3,
-        parentNode:null,childNodes:list([]),_raw:value };
+        childNodes:list([]),_raw:value };
+    setParent(node,null);
+    return node;
 }
 function fragmentElement(tag,ns,attrs) {
     return initialNode(nextKey++,null,tag,attrs,"",ns);
 }
 function appendNewNode(parent,node,inert) {
     if(!inert && definitions.size) return parent.appendChild(node);
-    node.parentNode=parent;
+    setParent(node,parent);
     parent.childNodes.push(node);
 }
 function parseFragment(markup,inert=false) {
@@ -858,6 +860,35 @@ htmlInterface("h1 h2 h3 h4 h5 h6",HTMLHeadingElement,[],["align"]);
 htmlInterface("meta",HTMLMetaElement,[],["name","httpEquiv","content","media","scheme"]);
 htmlInterface("base",HTMLBaseElement,["href"],["target"]);
 htmlInterface("title",HTMLTitleElement,["text"]);
+// Resource selection stays in the native picture and media loaders. Expose
+// the same attributes to scripts without fetching or trusting a candidate.
+class HTMLPictureElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+function sourceSize(value) {
+    // HTML non-negative integer parsing uses ASCII whitespace and permits
+    // a leading plus sign. Neither exponents nor decimal suffixes are read.
+    const n=Number(/^[\t\n\f\r ]*\+?([0-9]+)/.exec(value)?.[1]);
+    return n<=2147483647?n:0;
+}
+function sourceDimension(value) {
+    const n=value>>>0;
+    return n<=2147483647?n:0;
+}
+class HTMLSourceElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get src(){
+        const raw=this.getAttribute("src");
+        return raw===null?"":URL.parse(raw,this.baseURI)?.href??raw;
+    }
+    set src(value){this.setAttribute("src",`${value}`.replace(/[\uD800-\uDFFF]/gu,"\uFFFD"));}
+    get srcset(){return this.getAttribute("srcset")??"";}
+    set srcset(value){this.setAttribute("srcset",`${value}`.replace(/[\uD800-\uDFFF]/gu,"\uFFFD"));}
+    get width(){return sourceSize(this.getAttribute("width"));}
+    set width(value){this.setAttribute("width",sourceDimension(value));}
+    get height(){return sourceSize(this.getAttribute("height"));}
+    set height(value){this.setAttribute("height",sourceDimension(value));}
+}
+htmlInterface("picture",HTMLPictureElement);
+htmlInterface("source",HTMLSourceElement,["src","srcset","width","height"],["type","media","sizes"]);
 
 const inputTypes=new Set(("button checkbox color date datetime-local email file hidden image month number "+
     "password radio range reset search submit tel text time url week").split(" "));
@@ -1014,7 +1045,7 @@ class HTMLOptionsCollection extends HTMLCollection {
             throw TypeError("Expected an option or optgroup");
         if(before!=null && !(before instanceof Element)) before=this.item(before);
         if(before && !this.owner.contains(before)) throw new DOMException("Not in select","NotFoundError");
-        const parent=before?.parentNode??this.owner;
+        const parent=parentOf(before)??this.owner;
         parent.insertBefore(item,before);
         this.owner._value=undefined;
         this.owner._empty=false;

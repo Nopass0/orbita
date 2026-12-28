@@ -264,7 +264,7 @@ class EventTarget {
         if(hasShadow && receiver instanceof Node) return dispatchComposed(receiver,ev);
         ev.target = receiver;
         const path = [receiver];
-        for (let node = receiver.parentNode; node; node = node.parentNode) path.push(node);
+        for (let node = parentOf(receiver); node; node = parentOf(node)) path.push(node);
         if (path.at(-1) === doc) path.push(win);
         eventRoutes.set(ev,path);
         try {
@@ -541,7 +541,7 @@ function detached(target,node,before=null,replaced=null) {
     if(node.nodeType!==11) return [node];
     const items=node.childNodes.slice();
     node.childNodes.length=0;
-    for (const item of items) item.parentNode=null;
+    for (const item of items) setParent(item,null);
     if (items.length) mutation("childList",node,null,null,null,items);
     return items;
 }
@@ -584,13 +584,27 @@ function changedChildren(target,added,removed,prev,next) {
         if(added.length) reactions(added,true);
     }
 }
+// The public parent is a read-only Web IDL accessor. Keep the tree link
+// private even if a page replaces the accessor or shadows it on one node.
+// A compact snapshot may store a one-shot resolver until the first read.
+const nodeParents=new WeakMap();
+const readParent=nodeParents.get.bind(nodeParents), setParent=nodeParents.set.bind(nodeParents);
+function parentOf(node) {
+    const parent=readParent(node);
+    if(typeof parent!=="function") return parent;
+    const result=parent();
+    // An observable wrapper creation may move the node while resolving.
+    if(readParent(node)!==parent) return readParent(node);
+    setParent(node,result);
+    return result;
+}
 class Node extends EventTarget {
     constructor(name, type, key) {
         super();
         this._key = key ?? nextKey++;
         this.nodeName = name;
         this.nodeType = type;
-        this.parentNode = null;
+        setParent(this,null);
         this.childNodes = list([]);
         this._raw = "";
     }
@@ -601,7 +615,15 @@ class Node extends EventTarget {
         if(!(this instanceof Node)) throw TypeError("Illegal invocation");
         return true;
     }
-    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get parentNode() {
+        const parent=parentOf(this);
+        if(parent===undefined) throw TypeError("Illegal invocation");
+        return parent;
+    }
+    get parentElement() {
+        const parent=parentOf(this);
+        return parent?.nodeType===1?parent:null;
+    }
     get children() { return list(this.childNodes.filter(n => n.nodeType === 1)); }
     get childElementCount() { return this.children.length; }
     get firstChild() { return this.childNodes[0] || null; }
@@ -609,11 +631,11 @@ class Node extends EventTarget {
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { return this.children.at(-1) || null; }
     get previousSibling() {
-        const a=this.parentNode?.childNodes;
+        const a=parentOf(this)?.childNodes;
         return a?.[a.indexOf(this)-1] || null;
     }
     get nextSibling() {
-        const a=this.parentNode?.childNodes;
+        const a=parentOf(this)?.childNodes;
         return a?.[a.indexOf(this)+1] || null;
     }
     get previousElementSibling() {
@@ -630,7 +652,7 @@ class Node extends EventTarget {
         let n=this;
         const composed=hasShadow && !!options?.composed;
         for(;;) {
-            const parent=composed?inclusiveParent(n):n.parentNode;
+            const parent=composed?inclusiveParent(n):parentOf(n);
             if(!parent) return n;
             n=parent;
         }
@@ -639,7 +661,7 @@ class Node extends EventTarget {
         if(handles instanceof InitialTree && handles.originalOrder &&
                 handles.initial(node) && handles.initial(this))
             return this===doc || (node!==doc && this._key<=node._key && node._key<=handles.end(this._key));
-        for (let n=node;n;n=n.parentNode) if (n === this) return true;
+        for (let n=node;n;n=parentOf(n)) if (n === this) return true;
         return false;
     }
     hasChildNodes() { return !!this.childNodes.length; }
@@ -667,7 +689,7 @@ class Node extends EventTarget {
     appendChild(n) { return this.insertBefore(n,null); }
     insertBefore(n, before) {
         requireParent(this);
-        if (before && before.parentNode!==this) throw Error("NotFoundError");
+        if (before && parentOf(before)!==this) throw Error("NotFoundError");
         if (before===n) return n;
         const items=detached(this,n,before);
         if (!items.length) return n;
@@ -676,7 +698,7 @@ class Node extends EventTarget {
         for(const item of items) {
             if(before) this.childNodes.splice(slot++,0,item);
             else this.childNodes.push(item);
-            item.parentNode=this;
+            setParent(item,this);
         }
         changedChildren(this,items,[],prev,before);
         return n;
@@ -685,40 +707,40 @@ class Node extends EventTarget {
         const i=this.childNodes.indexOf(n);
         if (i < 0) throw Error("NotFoundError");
         this.childNodes.splice(i,1);
-        n.parentNode=null;
+        setParent(n,null);
         changedChildren(this,[],[n],this.childNodes[i-1],this.childNodes[i]);
         return n;
     }
     replaceChild(n,old) {
         requireParent(this);
-        if (old.parentNode!==this) throw Error("NotFoundError");
+        if (parentOf(old)!==this) throw Error("NotFoundError");
         if (n===old) return old;
         const items=detached(this,n,old,old);
         const prev=old.previousSibling,next=old.nextSibling;
         let i=this.childNodes.indexOf(old);
         this.childNodes.splice(i,1);
-        old.parentNode=null;
+        setParent(old,null);
         for (const item of items) {
             this.childNodes.splice(i++,0,item);
-            item.parentNode=this;
+            setParent(item,this);
         }
         changedChildren(this,items,[old],prev,next);
         return old;
     }
-    remove() { this.parentNode?.removeChild(this); }
-    replaceWith(...a) { this.parentNode?.replaceChild(converted(a,this.parentNode),this); }
+    remove() { parentOf(this)?.removeChild(this); }
+    replaceWith(...a) { parentOf(this)?.replaceChild(converted(a,parentOf(this)),this); }
     append(...a) { if (a.length) this.appendChild(converted(a,this)); }
     prepend(...a) { if (a.length) this.insertBefore(converted(a,this),this.firstChild); }
-    before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a,this.parentNode),this); }
-    after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a,this.parentNode),this.nextSibling); }
+    before(...a) { if (a.length) parentOf(this)?.insertBefore(converted(a,parentOf(this)),this); }
+    after(...a) { if (a.length) parentOf(this)?.insertBefore(converted(a,parentOf(this)),this.nextSibling); }
     replaceChildren(...a) {
         requireParent(this);
         const items=a.length?detached(this,converted(a,this),null,this):[];
         const removed=this.childNodes.slice();
-        for (const n of removed) n.parentNode=null;
+        for (const n of removed) setParent(n,null);
         this.childNodes.length=0;
         this._raw="";
-        for (const n of items) {this.childNodes.push(n);n.parentNode=this;}
+        for (const n of items) {this.childNodes.push(n);setParent(n,this);}
         changedChildren(this,items,removed);
     }
     cloneNode(deep=false) {
@@ -785,6 +807,7 @@ Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,D
 for(const target of [Node,Node.prototype])
     Object.defineProperty(target,"ATTRIBUTE_NODE",{value:2,enumerable:true});
 Object.defineProperty(Node.prototype,"DOCUMENT_TYPE_NODE",{value:10,enumerable:true});
+Object.defineProperty(Node.prototype,"parentNode",{enumerable:true});
 // Initial snapshots and fragment clones also use these prototypes. Keep
 // the same backing string and mutation path for all character data.
 function setCharacterData(node,value) {
@@ -854,13 +877,13 @@ class Text extends CharacterData {
         if(!(this instanceof Text) || !arguments.length) throw TypeError("Expected text and offset");
         offset>>>=0;
         const data=dataAt(this,offset), tail=owned(new Text(data.slice(offset)),nodeDocument(this));
-        this.parentNode?.insertBefore(tail,this.nextSibling);
+        parentOf(this)?.insertBefore(tail,this.nextSibling);
         setCharacterData(this,data.slice(0,offset));
         return tail;
     }
     get wholeText() {
         if(!(this instanceof Text)) throw TypeError("Expected text");
-        const siblings=this.parentNode?.childNodes;
+        const siblings=parentOf(this)?.childNodes;
         if(!siblings) return this._raw;
         let i=siblings.indexOf(this), text="";
         while(siblings[i-1]?.nodeType===3) i--;

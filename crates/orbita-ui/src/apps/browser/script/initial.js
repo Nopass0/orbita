@@ -122,19 +122,8 @@ class InitialTree extends Map {
         const up=rows[i], parent=super.get(up), shape=part[1][rows[i+1]];
         const el=initialNode(key,parent,shape[0],shape[1],part[2][rows[i+2]],shape[2]);
         const tree=this;
-        if(!parent) {
-            // A reparenting operation may assign before the first read.
-            // Always retire the lazy parent when writing the new one.
-            function assign(value) {
-                Object.defineProperty(el,"parentNode",{value,writable:true,configurable:true,enumerable:true});
-                return value;
-            }
-            Object.defineProperty(el,"parentNode",{
-                configurable:true,enumerable:true,
-                get(){return assign(tree.node(up));},
-                set:assign
-            });
-        }
+        // A move before the first read replaces the pending resolver.
+        if(!parent) setParent(el,()=>tree.node(up));
         this.set(key,el);
         const end=rows[i+3];
         if(key<end) {
@@ -173,7 +162,7 @@ class InitialTree extends Map {
     touch(node) {
         // Include the changed container and all its parents in the next
         // transaction. Untouched subtrees retain their stable native keys.
-        for(let p=node;p && p!==doc && !this.paths.has(p);p=p.parentNode) this.paths.add(p);
+        for(let p=node;p && p!==doc && !this.paths.has(p);p=parentOf(p)) this.paths.add(p);
     }
     modified(node,attribute) {
         if(super.get(node._key)!==node) return;
@@ -194,7 +183,7 @@ class InitialTree extends Map {
         // Keep preorder intervals on all *unmodified* branches. A single
         // removed or moved icon must not force subsequent ID lookups to
         // construct the entire document.
-        for(let p=target;p && !this.reordered.has(p);p=p.parentNode) this.reordered.add(p);
+        for(let p=target;p && !this.reordered.has(p);p=parentOf(p)) this.reordered.add(p);
         for(const n of removed) {
             if(this.initial(n)) {
                 this.originalOrder=false;
@@ -206,7 +195,7 @@ class InitialTree extends Map {
     // A copied range can be marked visible in one step only when its
     // original descendants are intact and it has never contained a host.
     expand(node) {
-        for(let n=node;n && n!==doc && !this.expanded.has(n);n=n.parentNode)
+        for(let n=node;n && n!==doc && !this.expanded.has(n);n=parentOf(n))
             this.expanded.add(n);
     }
     reusable(node) {

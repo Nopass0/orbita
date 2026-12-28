@@ -12,14 +12,15 @@ function rangePoint(n,offset) {
 }
 function rangeNeighbor(n,after) {
     if(!(n instanceof Node)) throw TypeError("Expected Node");
-    if(!n.parentNode) throw new DOMException("Node has no parent","InvalidNodeTypeError");
-    return [n.parentNode,n.parentNode.childNodes.indexOf(n)+Number(after)];
+    const parent=parentOf(n);
+    if(!parent) throw new DOMException("Node has no parent","InvalidNodeTypeError");
+    return [parent,parent.childNodes.indexOf(n)+Number(after)];
 }
 function rangeOrder([a,i],[b,j]) {
     if(a===b) return i-j;
     const left=[],right=[];
-    for(let n=a;n;n=n.parentNode) left.push(n);
-    for(let n=b;n;n=n.parentNode) right.push(n);
+    for(let n=a;n;n=parentOf(n)) left.push(n);
+    for(let n=b;n;n=parentOf(n)) right.push(n);
     if(left.at(-1)!==right.at(-1)) return null;
     let common;
     while(left.length && right.length && left.at(-1)===right.at(-1)) {
@@ -37,7 +38,7 @@ class Range {
     get endOffset() { return this._end[1]; }
     get collapsed() { return rangeOrder(this._start,this._end)===0; }
     get commonAncestorContainer() {
-        for(let n=this.startContainer;n;n=n.parentNode) if(n.contains(this.endContainer)) return n;
+        for(let n=this.startContainer;n;n=parentOf(n)) if(n.contains(this.endContainer)) return n;
         return null;
     }
     setStart(n,i) {
@@ -69,7 +70,7 @@ class Range {
     intersectsNode(n) {
         if(!(n instanceof Node)) throw TypeError("Expected Node");
         if(this.startContainer.getRootNode()!==n.getRootNode()) return false;
-        return !n.parentNode || (rangeOrder(rangeNeighbor(n,false),this._end)<0 &&
+        return !parentOf(n) || (rangeOrder(rangeNeighbor(n,false),this._end)<0 &&
             rangeOrder(rangeNeighbor(n,true),this._start)>0);
     }
     createContextualFragment(markup) {
@@ -160,7 +161,7 @@ class Selection {
     }
     containsNode(n,partial=false) {
         const range=this._range;
-        if(!range || !n?.parentNode) return false;
+        if(!range || !parentOf(n)) return false;
         return partial?range.intersectsNode(n):range.isPointInRange(...rangeNeighbor(n,false)) &&
             range.isPointInRange(...rangeNeighbor(n,true));
     }
