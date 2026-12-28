@@ -38,9 +38,23 @@ struct MemoryNode {
     capabilities: u64,
     inheritable_capabilities: u64,
     capabilities_effective: bool,
+    // Count reserved basenames on all links. Only significant immediately
+    // below an application's selected root. No paths or reverse directory
+    // indexes are stored. Rebuilt from directory entries on Live restore.
+    desktop_names: u32,
 }
 
 impl MemoryNode {
+    // Compute before touching the namespace. Two names for one inode may
+    // share a parent. Dropping either must preserve the other name's policy.
+    fn desktop_names_after(&self, from: Option<&str>, to: Option<&str>) -> Result<u32, FsError> {
+        self.desktop_names
+            .checked_sub(u32::from(from.is_some_and(desktop::reserved_name)))
+            .ok_or(FsError::Corrupted)?
+            .checked_add(u32::from(to.is_some_and(desktop::reserved_name)))
+            .ok_or(FsError::NoSpace)
+    }
+
     fn file(inode: InodeId, parent: InodeId, permissions: InodePermissions, mode: FileMode) -> Self {
         Self {
             metadata: InodeMetadata {
@@ -62,6 +76,7 @@ impl MemoryNode {
             capabilities: 0,
             inheritable_capabilities: 0,
             capabilities_effective: false,
+            desktop_names: 0,
         }
     }
 
@@ -87,6 +102,7 @@ impl MemoryNode {
             capabilities: 0,
             inheritable_capabilities: 0,
             capabilities_effective: false,
+            desktop_names: 0,
         }
     }
 
@@ -116,6 +132,7 @@ impl MemoryNode {
             capabilities: 0,
             inheritable_capabilities: 0,
             capabilities_effective: false,
+            desktop_names: 0,
         }
     }
 }
@@ -605,6 +622,7 @@ impl MemoryVolume {
         }
         let inode = self.allocate_inode();
         let mut link = MemoryNode::symlink(inode, parent, target.to_string());
+        link.desktop_names = u32::from(desktop::reserved_name(name));
         self.session_new_node(parent, &mut link)?;
         self.nodes.insert(inode, link);
         let parent_node = self.node_mut(parent)?;
@@ -623,10 +641,12 @@ impl MemoryVolume {
         let (old_parent, old_name) = self.resolve_parent_path(old_path)?;
         let inode = self.lookup_child(old_parent, old_name)?.ok_or(FsError::NotFound)?;
         self.session_access(inode, true)?;
-        if self.node(inode)?.metadata.is_directory() {
+        let linked = self.node(inode)?;
+        if linked.metadata.is_directory() {
             return Err(FsError::IsDirectory);
         }
         let (new_parent, new_name) = self.resolve_parent_path(new_path)?;
+        let names = linked.desktop_names_after(None, Some(new_name))?;
         if self.lookup_child(new_parent, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
         }
@@ -638,6 +658,7 @@ impl MemoryVolume {
             _ => return Err(FsError::NotDirectory),
         }
         self.aliases.entry(inode).or_default().push(new_parent);
+        self.nodes.get_mut(&inode).ok_or(FsError::Corrupted)?.desktop_names = names;
         Ok(())
     }
 
@@ -1428,6 +1449,7 @@ impl FilesystemVolume for MemoryVolume {
             .as_ref()
             .map(|entries| inherit_acl(entries, options.permissions.0));
         let mut file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
+        file.desktop_names = u32::from(desktop::reserved_name(name));
         file.acl = inherited;
         self.session_new_node(parent_inode, &mut file)?;
         self.nodes.insert(inode, file);
@@ -1474,6 +1496,7 @@ impl FilesystemVolume for MemoryVolume {
             directory.acl = Some(inherit_acl(entries, options.permissions.0));
             directory.default_acl = Some(entries.clone());
         }
+        directory.desktop_names = u32::from(desktop::reserved_name(name));
         self.session_new_node(parent_inode, &mut directory)?;
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
@@ -1621,6 +1644,7 @@ impl FilesystemVolume for MemoryVolume {
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
         self.session_access(child_inode, true)?;
         let child = self.node(child_inode)?;
+        let names = child.desktop_names_after(Some(name), None)?;
         if let MemoryNodeData::Directory(children) = &child.data
             && !children.is_empty()
         {
@@ -1646,6 +1670,7 @@ impl FilesystemVolume for MemoryVolume {
                 let i = aliases.iter().position(|&p| p == parent_inode).ok_or(FsError::Corrupted)?;
                 aliases.swap_remove(i);
             }
+            child.desktop_names = names;
             if aliases.is_empty() { self.aliases.remove(&child_inode); }
         } else {
             self.nodes.remove(&child_inode);
@@ -1670,7 +1695,9 @@ impl FilesystemVolume for MemoryVolume {
         self.session_access(moved_inode, true)?;
         // Detaching first would make the entire source subtree disappear.
         // Check before touching either parent, including a symlink destination.
-        if self.node(moved_inode)?.metadata.is_directory() {
+        let moved = self.node(moved_inode)?;
+        let names = moved.desktop_names_after(Some(old_name), Some(new_name))?;
+        if moved.metadata.is_directory() {
             let mut ancestor = Some(new_parent_inode);
             let mut remaining = self.nodes.len();
             while let Some(inode) = ancestor {
@@ -1700,6 +1727,7 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let moved = self.node_mut(moved_inode)?;
+        moved.desktop_names = names;
         if moved.parent == Some(old_parent_inode) {
             moved.parent = Some(new_parent_inode);
         } else {

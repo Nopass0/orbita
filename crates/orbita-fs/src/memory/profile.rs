@@ -298,15 +298,26 @@ impl Profile {
         // pre-restore alias outside the reserved tree may have disappeared.
         let mut aliases = BTreeMap::<InodeId, Vec<InodeId>>::new();
         if !fs.aliases.is_empty() {
+            // A retained factory inode can lose a reserved link outside the
+            // retained tree. Count only surviving names during the same walk.
+            let mut names = BTreeMap::<InodeId, u32>::new();
             for (&parent, node) in &nodes {
                 if let MemoryNodeData::Directory(children) = &node.data {
-                    for &id in children.values().filter(|id| fs.aliases.contains_key(id)) {
+                    for (name, &id) in children {
+                        if !fs.aliases.contains_key(&id) {
+                            continue;
+                        }
                         aliases.entry(id).or_default().push(parent);
+                        if desktop::reserved_name(name) {
+                            *names.entry(id).or_default() += 1;
+                        }
                     }
                 }
             }
             aliases.retain(|id, parents| {
-                nodes.get_mut(id).unwrap().parent = parents.pop();
+                let node = nodes.get_mut(id).unwrap();
+                node.parent = parents.pop();
+                node.desktop_names = names.get(id).copied().unwrap_or(0);
                 !parents.is_empty()
             });
         }
@@ -389,6 +400,11 @@ impl Profile {
                 nodes.insert(id, n);
                 id
             };
+            // At most MAX_ENTRIES names in a decoded tree. The wire format
+            // carries no authority over the derived protection count.
+            if desktop::reserved_name(&name) {
+                nodes.get_mut(&id).unwrap().desktop_names += 1;
+            }
             let Some(MemoryNode {
                 data: MemoryNodeData::Directory(d),
                 ..

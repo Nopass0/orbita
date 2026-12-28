@@ -391,3 +391,145 @@ fn native_preferences_are_neither_listed_nor_replaceable_by_applications() {
     }
     assert_eq!(fs.read_file_path(settings).unwrap(), b"history");
 }
+
+fn opened_seed(fs: &mut MemoryVolume) -> DesktopHandle {
+    DesktopFiles::bind(fs, 1000)
+        .unwrap()
+        .open("/home/user/seed", A::READ_WRITE, None, false, false, false)
+        .unwrap()
+}
+
+#[test]
+fn an_open_file_cannot_follow_its_inode_into_desktop_settings() {
+    let mut fs = workspace();
+    let file = opened_seed(&mut fs);
+    let settings = "/home/user/ .orbita-prefs";
+    fs.rename_path("/home/user/seed", settings).unwrap();
+    fs.create_file_path("/home/user/seed", b"replacement")
+        .unwrap();
+    let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.stat(file), Err(FsError::PermissionDenied));
+    assert_eq!(view.read(file, 0, 4), Err(FsError::PermissionDenied));
+    assert_eq!(
+        view.write(file, None, b"bad"),
+        Err(FsError::PermissionDenied)
+    );
+    assert_eq!(view.resize(file, 0), Err(FsError::PermissionDenied));
+    assert_eq!(view.chmod(file, 0o777), Err(FsError::PermissionDenied));
+    assert_eq!(view.version(file), Err(FsError::PermissionDenied));
+    assert_eq!(view.flush(file), Err(FsError::PermissionDenied));
+    assert_eq!(
+        fs.regular_file_range(file.inode, 0, 64).unwrap(),
+        b"from-shell"
+    );
+    assert_eq!(
+        fs.read_file_path("/home/user/seed").unwrap(),
+        b"replacement"
+    );
+}
+
+#[test]
+fn moving_an_ancestor_rechecks_the_boundary_for_files_and_directories() {
+    let mut fs = workspace();
+    let file = opened_seed(&mut fs);
+    fs.create_dir_all("/home/user/sub/dir").unwrap();
+    fs.rename_path("/home/user/seed", "/home/user/sub/dir/seed")
+        .unwrap();
+    let dir = DesktopFiles::bind(&mut fs, 1000)
+        .unwrap()
+        .open("/home/user/sub/dir", A::READ, None, false, false, true)
+        .unwrap();
+    fs.rename_path("/home/user/sub", "/home/user/.browser-engine")
+        .unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.entries(dir), Err(FsError::PermissionDenied));
+    assert_eq!(view.read(file, 0, 64), Err(FsError::PermissionDenied));
+    fs.rename_path("/home/user/.browser-engine", "/home/user/work")
+        .unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.entries(dir).unwrap().len(), 1);
+    assert_eq!(view.read(file, 0, 64).unwrap(), b"from-shell");
+}
+
+#[test]
+fn nested_application_names_remain_usable_after_moves() {
+    let mut fs = workspace();
+    let file = opened_seed(&mut fs);
+    fs.create_dir_all("/home/user/.browser-engine").unwrap();
+    fs.rename_path("/home/user/seed", "/home/user/.browser-engine/data")
+        .unwrap();
+    let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.write(file, None, b"x"), Err(FsError::PermissionDenied));
+    fs.rename_path(
+        "/home/user/.browser-engine",
+        "/home/user/sub/.browser-engine",
+    )
+    .unwrap();
+    let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.write(file, None, b"x"), Ok(11));
+    assert_eq!(view.read(file, 0, 64).unwrap(), b"from-shellx");
+}
+
+#[test]
+fn unlink_and_rename_preserve_the_policy_of_every_remaining_hard_link() {
+    let mut fs = workspace();
+    let file = opened_seed(&mut fs);
+    let hidden = "/home/user/.orbita-a";
+    let other = "/home/user/.orbita-b";
+    let visible = "/home/user/seed";
+    fs.create_hard_link_path(visible, hidden).unwrap();
+    fs.create_hard_link_path(visible, other).unwrap();
+    fs.remove_path(visible).unwrap();
+    fs.remove_path(hidden).unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 64), Err(FsError::PermissionDenied));
+    fs.rename_path(other, visible).unwrap();
+    fs.create_hard_link_path(visible, hidden).unwrap();
+    fs.rename_path(hidden, other).unwrap();
+    fs.remove_path(other).unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 64).unwrap(), b"from-shell");
+}
+
+#[test]
+fn live_restore_rebuilds_protection_from_the_restored_directory_entries() {
+    let mut fs = workspace();
+    fs.create_dir_all("/home/user/.browser-engine").unwrap();
+    fs.create_hard_link_path("/home/user/seed", "/home/user/.orbita-private")
+        .unwrap();
+    let profile = crate::memory::profile::Profile::capture(&fs);
+    let wire = profile.encode(&fs, b"", 8192).unwrap();
+    let mut restored = workspace();
+    let target = crate::memory::profile::Profile::capture(&restored);
+    target.restore(&mut restored, &wire, |_| Some(())).unwrap();
+    restored.remove_path("/home/user/.orbita-private").unwrap();
+    let file = opened_seed(&mut restored);
+    restored
+        .rename_path("/home/user/seed", "/home/user/.browser-engine/seed")
+        .unwrap();
+    let view = DesktopFiles::bind(&mut restored, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 64), Err(FsError::PermissionDenied));
+    restored
+        .rename_path("/home/user/.browser-engine", "/home/user/returned")
+        .unwrap();
+    let view = DesktopFiles::bind(&mut restored, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 64).unwrap(), b"from-shell");
+}
+
+#[test]
+fn live_restore_drops_discarded_links_of_retained_factory_files() {
+    let mut fs = workspace();
+    fs.create_dir_all("/system").unwrap();
+    fs.create_file_path("/system/test", b"system").unwrap();
+    let profile = crate::memory::profile::Profile::capture(&fs);
+    let wire = profile.encode(&fs, b"", 8192).unwrap();
+    fs.create_hard_link_path("/system/test", "/home/user/.orbita-link")
+        .unwrap();
+    profile.restore(&mut fs, &wire, |_| Some(())).unwrap();
+    fs.rename_path("/system/test", "/home/user/kept").unwrap();
+    let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    let handle = view
+        .open("/home/user/kept", A::READ, None, false, false, false)
+        .unwrap();
+    assert_eq!(view.read(handle, 0, 64).unwrap(), b"system");
+}

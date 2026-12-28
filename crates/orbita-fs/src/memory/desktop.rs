@@ -5,6 +5,12 @@ use super::*;
 
 const HOME: &str = "/home/user";
 
+/// Match the shell's protected names, including padded literal entries.
+pub(super) fn reserved_name(name: &str) -> bool {
+    let normalized = name.trim();
+    normalized.starts_with(".orbita-") || normalized == ".browser-engine"
+}
+
 /// An open description granted at a checked path. Duplicates may share it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DesktopHandle {
@@ -119,10 +125,7 @@ impl<'a> DesktopFiles<'a> {
         valid(name)?;
         // These are the desktop's own preferences and browser history,
         // not ordinary data of the launched application.
-        let normalized = name.trim();
-        if parent == self.root
-            && (normalized.starts_with(".orbita-") || normalized == ".browser-engine")
-        {
+        if parent == self.root && reserved_name(name) {
             return Err(FsError::PermissionDenied);
         }
         Ok(())
@@ -234,7 +237,13 @@ impl<'a> DesktopFiles<'a> {
         let mut at = file.inode;
         let mut remaining = self.fs.nodes.len();
         while at != self.root {
-            at = self.fs.node(at)?.parent.ok_or(FsError::PermissionDenied)?;
+            let child = self.fs.node(at)?;
+            at = child.parent.ok_or(FsError::PermissionDenied)?;
+            // Reuse the visited node. A rename of this file or an ancestor
+            // can cross the protected boundary after the original open.
+            if at == self.root && child.desktop_names != 0 {
+                return Err(FsError::PermissionDenied);
+            }
             remaining = remaining.checked_sub(1).ok_or(FsError::Corrupted)?;
         }
         self.metadata(file.inode)
