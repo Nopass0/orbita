@@ -19,6 +19,22 @@ pub const MAX_HEADS: usize = 4;
 /// Maximum total of physical pixels and maximum virtual surface, separately.
 /// At most 36 MiB per full 32-bit copy, including holes between monitors.
 pub const PIXEL_LIMIT: u64 = 9 * 1024 * 1024;
+/// Reset the CPU compositor's private canvas after a committed layout
+/// change. Pass zero when the band workers own their own pixel storage.
+///
+/// A regular Vec resize keeps the entire old allocation on a downsize
+/// and may double it on growth. That would retain the previous ultrawide
+/// surface against the next mode's budget. Drop it before replacing it.
+/// The scanout buffers and rollback resources are managed separately.
+pub fn reset_canvas(back: &mut Vec<u32>, pixels: usize) {
+    if back.capacity() != pixels {
+        *back = Vec::new();
+        back.reserve_exact(pixels);
+    }
+    back.clear();
+    back.resize(pixels, 0);
+}
+
 /// Per-monitor scale steps supported by the software compositor.
 pub const SCALES: [u16; 5] = [100, 125, 150, 175, 200];
 

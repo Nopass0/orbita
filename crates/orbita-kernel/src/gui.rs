@@ -1964,8 +1964,8 @@ pub(crate) fn run(
             desktop.fixed_display(width, height, false);
             soft = SoftRenderer::new(width, height);
             pipeline = raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop);
-            back.clear();
-            if pipeline.is_none() { back.resize(width as usize * height as usize, 0); }
+            let pixels = if pipeline.is_none() { width as usize * height as usize } else { 0 };
+            orbita_video::outputs::reset_canvas(&mut back, pixels);
             logged_first = false;
             pointer = None;
             #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
@@ -1999,8 +1999,8 @@ pub(crate) fn run(
                     drop(pipeline.take());
                     soft = SoftRenderer::new(width, height);
                     pipeline = raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop);
-                    back.clear();
-                    if pipeline.is_none() { back.resize(width as usize * height as usize, 0); }
+                    let pixels = if pipeline.is_none() { width as usize * height as usize } else { 0 };
+                    orbita_video::outputs::reset_canvas(&mut back, pixels);
                     pointer = None;
                     rendered = false;
                 }

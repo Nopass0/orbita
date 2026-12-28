@@ -1,6 +1,23 @@
 use super::*;
 use alloc::vec;
 
+#[test]
+fn canvas_reuses_same_size_and_releases_old_mode_storage() {
+    // Scale down 6400x1440 -> 2560x800 to exercise the same size ratio.
+    let mut back = vec![0xffff_ffff; 640 * 144];
+    let initial = back.as_ptr();
+    reset_canvas(&mut back, 640 * 144);
+    assert_eq!(back.as_ptr(), initial);
+    assert!(back.iter().all(|pixel| *pixel == 0));
+    for n in [256 * 80, 320 * 80, 640 * 144, 256 * 80, 0] {
+        back.fill(42);
+        reset_canvas(&mut back, n);
+        assert_eq!(back.len(), n);
+        assert_eq!(back.capacity(), n);
+        assert!(back.iter().all(|pixel| *pixel == 0));
+    }
+}
+
 fn pair() -> [Sink; 2] {
     [
         Sink::virtio(0, 1280, 800, None).unwrap(),
