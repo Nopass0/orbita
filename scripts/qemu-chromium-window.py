@@ -364,16 +364,32 @@ def check(log, proof):
     if any(token in log for token in FATAL) or log.count("UEFI entry reached") != 1:
         return fail("boot_or_execution_path")
     version = commands["ROW"].search(log)
-    if not version or "version" not in proof or log.count("native: ORBIMG command ") != 1:
+    verified = version and "version" in proof and log.count("native: ORBIMG command ") == 1
+    first_window = proof.get("window_first", False)
+    if not first_window and not verified:
         return fail("version_not_verified")
-    if proof["version"].get("case", "chromium") != browser:
+    if verified and proof["version"].get("case", "chromium") != browser:
         return fail("wrong_version_probe")
-    row["stage"] = "version"
+    if not first_window:
+        row["stage"] = "version"
     if not proof.get("launch_verified"):
         return fail("launch_not_verified")
-    if (not load or load.start() <= version.start() or int(load[1]) == 0
+    if (not load or (not first_window and load.start() <= version.start()) or int(load[1]) == 0
             or log.count("desktop: load wayland ") != 1):
         return fail("job_not_admitted")
+    if first_window:
+        expected = proof.get("window_bytes")
+        if type(expected) is not int or not 0 < expected <= 512 << 20:
+            return fail("window_image_not_verified")
+        if version and (not job or version.start() <= job.end() or int(version[2]) != expected):
+            return fail("window_not_first")
+        before = log[:load.start()]
+        if (any(f"packages: {kind} bytes={expected} " in before
+                for kind in ("read on demand", "acquisition", "pipeline"))
+                or "native: ORBIMG command " in before):
+            return fail("window_not_first")
+    else:
+        expected = int(version[2])
     row.update(pid=int(load[1]), stage="admitted")
     if (log.count(EXIT) != int(bool(job)) or (job and job[4] != load[1])
             or log.count(OPEN) != int(bool(mount)) or (mount and mount[1] != load[1])):
@@ -381,7 +397,7 @@ def check(log, proof):
     if not mapped or load.start() >= mapped.start() or log.count("linux: Wayland mapped ") != 1:
         return fail("private_image_not_mapped")
     try:
-        read = file_read(log, load.end(), mapped.start(), expected=int(version[2]))
+        read = file_read(log, load.end(), mapped.start(), expected=expected, required=first_window)
     except ValueError:
         return fail("invalid_window_read")
     if read:
@@ -470,6 +486,8 @@ def check(log, proof):
         return fail("child_fault")
     if row["user_faults"]:
         return fail("user_fault")
+    if not verified:
+        return fail("version_not_verified")
     return dict(row, passed=True, reason="window_verified")
 
 
@@ -514,38 +532,54 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
 
     def wait(marker, timeout):
         deadline = time.monotonic() + timeout
+        next_health = time.monotonic() + 5
         while True:
             log = serial.read_text(errors="replace")
             if (marker in log or JOB.search(log) or any(t in log for t in FATAL)
                     or time.monotonic() >= deadline):
                 return log
+            if time.monotonic() >= next_health:
+                # Report a lost test host promptly even when no frame
+                # was presented and the video recorder has already stopped.
+                qmp.call("query-status")
+                next_health = time.monotonic() + 5
             time.sleep(.25)
 
     gui["wait_ready"](serial, "software", 300)
     key("ctrl", "alt", "t")
     gui["wait_for_gui_cycles"](serial, 2)
-    # Keep the existing foreground result contract as a control. When
-    # mtools is absent, only the guest has checked the v5 directory size.
-    version = result(f"{program} --version > version", "version", timeout=240)
-    log = serial.read_text(errors="replace")
-    if not sizes:
-        command = commands["ROW"].search(log)
-        if not command or not 0 < int(command[2]) <= 512 << 20:
-            return
-        sizes = {program: int(command[2])}
-    control, = commands["check"](log, [(browser, version)], sizes)
-    number = re.search(rb"\d+(?:\.\d+){3}", version)
-    if number is None:
-        raise ValueError("missing browser version")
-    proof["version"] = dict(control, number=number[0].decode("ascii"))
-    print("Verified", browser, proof["version"]["number"], flush=True)
+    first_window = proof.get("window_first", False)
+
+    def version_control(selected):
+        # Keep the existing foreground result contract as a control. When
+        # mtools is absent, only the guest has checked the v5 directory size.
+        version = result(f"{program} --version > version", "version", timeout=240)
+        log = serial.read_text(errors="replace")
+        if not selected:
+            command = commands["ROW"].search(log)
+            if not command or not 0 < int(command[2]) <= 512 << 20:
+                raise ValueError("missing command size")
+            selected = {program: int(command[2])}
+        control, = commands["check"](log, [(browser, version)], selected)
+        number = re.search(rb"\d+(?:\.\d+){3}", version)
+        if number is None:
+            raise ValueError("missing browser version")
+        proof["version"] = dict(control, number=number[0].decode("ascii"))
+        print("Verified", browser, proof["version"]["number"], flush=True)
+
+    if first_window:
+        if not sizes or program not in sizes:
+            raise ValueError("window-first requires an inspected package disk")
+        proof["window_bytes"] = sizes[program]
+    else:
+        version_control(sizes)
 
     # Verify all arguments before the native shell runs the command. An
     # overloaded TCG guest can lose individual key presses during typing.
     if result(f"echo {launch} > launch", "launch") != launch.encode():
         return
     proof["launch_verified"] = True
-    if proof.get("record_window"):
+    if proof.get("record_window") and not first_window:
         # Only the scrubbed, one-line version was accepted by the control check.
         # Diagnostic output is never displayed in a recording.
         type_line("cat version")
@@ -577,6 +611,10 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
         hint = diagnostic(log, result("jobs > reason", "reason"), proof)
         if hint:
             proof["stderr_category"] = hint
+    if first_window and job:
+        # No foreground probe or lookup of the executable before the
+        # window. An incomplete job can never pass the post-run control.
+        version_control(sizes)
 
 
 def main(opts):
@@ -584,6 +622,8 @@ def main(opts):
     if out.exists():
         raise FileExistsError("use a new output directory")
     proof = dict(browser=getattr(opts, "browser", "chromium"), url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
+    if getattr(opts, "window_first", False):
+        proof["window_first"] = True
     try:
         sizes = None
         if shutil.which("mdir") and shutil.which("mcopy"):
@@ -619,6 +659,8 @@ def main(opts):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--browser", choices=BROWSERS, default="chromium")
+    parser.add_argument("--window-first", action="store_true",
+                        help="open the unprimed browser before running its version control (requires mtools)")
     parser.add_argument("--record-window", action="store_true",
                         help="capture the offline guest display from the terminal through window close")
     raise SystemExit(main(parser.parse_args()))

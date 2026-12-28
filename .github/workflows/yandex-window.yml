@@ -84,7 +84,7 @@ jobs:
         if: "!cancelled() && steps.kernels.outcome == 'success'"
         run: |
           accel=$(bash scripts/qemu-ci-cpu.sh)
-          python3 -B scripts/qemu-chromium-window.py --browser yandex --record-window --cpu-accelerator "$accel" \
+          python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --record-window --cpu-accelerator "$accel" \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/guest
       - name: Convert guest screenshots
         if: always()

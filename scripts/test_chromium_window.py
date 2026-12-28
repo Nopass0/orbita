@@ -42,6 +42,68 @@ PROOF = dict(CONTROL, scanout={"visible": True}, close_sent=True, closed_fractio
 
 
 class ChromiumChecks(unittest.TestCase):
+    def test_unprimed_window_must_read_the_image_before_any_control(self):
+        header, control = BOOT.split("native:", 1)
+        control = "native:" + control
+        transfer = "packages: read on demand bytes=381020499 cluster=90\r\n"
+        steps = ("linux: Wayland file bytes=381020499 max_bytes=524288 slices=727 "
+                 "read_us=46000 max_us=224\r\n")
+        start = START.replace("linux: Wayland mapped", transfer + steps + "linux: Wayland mapped")
+        cold = dict(PROOF, window_first=True, window_bytes=381020499)
+        window = start + FIRST + STOP
+        log = header + window + transfer + control
+        self.assertTrue(check(log, cold)["passed"])
+        self.assertFalse(check(log, PROOF)["passed"])
+        for wrong in (BOOT + window, header + transfer + window + control,
+                      header + start + FIRST + control + STOP,
+                      header + window + control.replace("381020499", "381020500")):
+            self.assertEqual(check(wrong, cold)["reason"], "window_not_first")
+        for bad in (log.replace(steps, ""), log.replace(transfer, ""),
+                    log.replace(steps, steps * 2), log.replace(transfer, transfer * 2)):
+            self.assertEqual(check(bad, cold)["reason"], "invalid_window_read")
+        self.assertEqual(check(log, dict(cold, window_bytes=None))["reason"], "window_image_not_verified")
+        self.assertEqual(check(header + window, cold)["reason"], "version_not_verified")
+        self.assertEqual(check(log, dict(cold, version={"case": "yandex"}))["reason"],
+                         "wrong_version_probe")
+        timeout = dict(cold)
+        del timeout["version"]
+        self.assertEqual(check(header + start, timeout)["reason"], "timeout_before_wayland")
+
+    def test_window_first_does_not_run_version_until_the_window_job_has_exited(self):
+        exercise = probe["exercise"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serial = root / "serial.log"
+            serial.write_text(BOOT.partition("native:")[0])
+            keys = []
+
+            def typed(line, send):
+                keys.append(line)
+                if line == "sh launch":
+                    serial.write_text(serial.read_text() + START + EXIT)
+                if line == "chromium --version > version":
+                    self.assertIn(FOOTER, serial.read_text())
+                    serial.write_text(serial.read_text() + "native:" + BOOT.partition("native:")[2])
+
+            def guest(path, name):
+                return {"version": b"Chromium 156.0.8078.79 \n", "launch": probe["LAUNCH"].encode(),
+                        "reason": FOOTER.encode()}[name]
+
+            def noop(*args, **kwargs):
+                pass
+
+            env = dict(wait_ready=noop, wait_for_gui_cycles=noop, type_console_text=typed,
+                       disk_sync_count=noop, wait_for_disk_sync=noop)
+            proof = {"window_first": True, "browser": "chromium", "record_window": True}
+            with patch.dict(exercise.__globals__, gui=env, redirect=guest,
+                            actions=lambda *args: (noop, None, noop, None)), contextlib.redirect_stdout(StringIO()):
+                with self.assertRaisesRegex(ValueError, "inspected package"):
+                    exercise(None, root, root, None, proof=proof, sizes={})
+                exercise(None, root, root, None, proof=proof, sizes={"chromium": 381020499})
+            self.assertEqual(keys, [f"echo {probe['LAUNCH']} > launch", "sh launch",
+                                    "jobs > reason", "chromium --version > version"])
+            self.assertEqual(proof["version"]["number"], "156.0.8078.79")
+
     def test_window_file_read_has_version_size_and_its_own_device_transfer(self):
         read = ("packages: read on demand bytes=381020499 cluster=90\r\n"
                 "linux: Wayland file bytes=381020499 max_bytes=524288 slices=727 "
