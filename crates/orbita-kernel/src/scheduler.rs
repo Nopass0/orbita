@@ -31,6 +31,7 @@ mod heap;
 pub(crate) use heap::fresh_tlb;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::prepare_private_output;
+pub(crate) use heap::commit_stack;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use heap::{ScriptSource, seal_script_image, start_script_image};
 pub(crate) use heap::{commit_image, grow_heap, isolated_pages, map_program, read_parked, user_pages};

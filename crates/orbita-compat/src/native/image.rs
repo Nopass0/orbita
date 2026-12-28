@@ -87,7 +87,7 @@ pub fn prepare<T>(source: &Arc<Vec<u8>>, run: impl FnOnce(ConsoleImage<'_>) -> T
 // Program::parse validates PE headers, relative addresses, relocation sites,
 // imports, TLS and the private TEB. Apply the same console limits as v2 to
 // the resulting typed plan without encoding and decoding all its sections.
-fn direct_pe(bytes: &[u8]) -> Result<Program<'_>> {
+pub(super) fn direct_pe(bytes: &[u8]) -> Result<Program<'_>> {
     let program = Program::parse(bytes)?;
     if program.platform != Platform::Windows || program.ia32() {
         return Err(Error::Architecture);
@@ -298,6 +298,9 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     }
     Ok(program)
 }
+
+#[cfg(test)]
+mod reviewed;
 
 #[cfg(test)]
 mod tests {

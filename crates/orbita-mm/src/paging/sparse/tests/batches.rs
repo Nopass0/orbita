@@ -62,6 +62,42 @@ impl FrameMemory for Observed {
 }
 
 #[test]
+fn one_full_stack_table_publishes_rw_nx_once_after_validating_the_last_frame() {
+    let at = BASE + 8 * LIMIT;
+    let pool = frames(3 + ENTRIES as u64);
+    let mut mem = Observed {
+        ram: Ram(vec![[0; ENTRIES]; pool.len() + 1]),
+        reads: Cell::new(0),
+        writes: 0,
+    };
+    let rw = Protection::isolated(3);
+    let mut bad = pool.clone();
+    *bad.last_mut().unwrap() += PAGE;
+    let plan = prepare_commit(&mut mem, 0, at, LIMIT, rw).unwrap();
+    assert_eq!(plan.data_frame_start(), Some(3));
+    assert!(plan.commit(&bad).is_none());
+    assert_eq!(mem.writes, 0);
+    assert!(!accessible(&mem, 0, at));
+
+    mem.reads.set(0);
+    prepare_commit(&mut mem, 0, at, LIMIT, rw)
+        .unwrap()
+        .commit(&pool)
+        .unwrap();
+    assert!(mem.reads.get() <= pool.len() + 1);
+    assert_eq!(mem.writes, 4);
+    assert!(!accessible(&mem, 0, at - 1));
+    assert!(!accessible(&mem, 0, at + LIMIT));
+    for (va, &frame) in range(at, LIMIT).unwrap().zip(&pool[3..]) {
+        let flags = leaf(&mem, 0, va).unwrap().1;
+        assert_eq!(flags & ADDR_MASK, frame);
+        assert_eq!(flags & (USER | WRITABLE | NO_EXEC), USER | WRITABLE | NO_EXEC);
+    }
+    assert_eq!(unmap(&mut mem, 0, at, LIMIT, |_| {}), Some(pool.len()));
+    assert!(!accessible(&mem, 0, at));
+}
+
+#[test]
 fn fork_and_import_check_whole_tables_at_different_offsets() {
     let src = BASE + (1 << 39) - 173 * PAGE;
     let dst = END - LIMIT - 381 * PAGE;

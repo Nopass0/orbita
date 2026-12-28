@@ -34,32 +34,74 @@ impl PersistentFrameAllocator {
         count
     }
 
-    fn allocate_initialized_batch(&mut self, output: &mut [u64], mut bytes: &[u8]) -> usize {
-        if bytes.is_empty() {
-            return self.allocate_batch(output);
+    fn allocate_initialized_batch(&mut self, output: &mut [u64], bytes: &[u8]) -> usize {
+        FrameImage::new(output.len(), 0, bytes).map_or(0, |mut image| image.take(self, output))
+    }
+}
+
+/// A checked sequence of private data pages, initialized in allocation order.
+/// Bytes outside the supplied slice are zero, even on recycled frames.
+pub struct FrameImage<'a> {
+    pages: usize,
+    skip: usize,
+    bytes: &'a [u8],
+}
+
+impl<'a> FrameImage<'a> {
+    /// Place `bytes` at byte offset `skip` within `pages` full pages.
+    /// Reject overflow and excess data before any frames can be allocated.
+    pub fn new(pages: usize, skip: usize, bytes: &'a [u8]) -> Option<Self> {
+        if skip.checked_add(bytes.len())? > pages.checked_mul(PAGE_SIZE)? {
+            return None;
         }
-        if bytes.len().div_ceil(PAGE_SIZE) > output.len() {
+        Some(Self { pages, skip, bytes })
+    }
+
+    /// Allocate the next batch. Requests past the end leave the pool and
+    /// cursor untouched. A short batch consumes only the returned prefix.
+    pub fn allocate(&mut self, output: &mut [u64]) -> usize {
+        PERSISTENT_FRAMES
+            .lock()
+            .as_mut()
+            .map_or(0, |pool| self.take(pool, output))
+    }
+
+    fn take(&mut self, pool: &mut PersistentFrameAllocator, output: &mut [u64]) -> usize {
+        if output.len() > self.pages {
             return 0;
         }
-        let count = self.take_batch(output);
+        if self.bytes.is_empty() || self.skip >= output.len() * PAGE_SIZE {
+            let count = pool.allocate_batch(output);
+            self.skip = self.skip.saturating_sub(count * PAGE_SIZE);
+            self.pages -= count;
+            return count;
+        }
+        let count = pool.take_batch(output);
         // Only ascending neighbours preserve the order of the input bytes.
         for run in output[..count].chunk_by(|&a, &b| a.checked_add(PAGE_SIZE as u64) == Some(b)) {
             let size = run.len() * PAGE_SIZE;
-            let copied = bytes.len().min(size);
+            let start = self.skip.min(size);
+            let copied = self.bytes.len().min(size - start);
+            let end = start + copied;
             let dst = run[0] as *mut u8;
             // SAFETY: this contiguous run is identity mapped, newly owned
             // and disjoint from the live input. Initialize every byte before
             // releasing the pool lock or returning any page to the caller.
             unsafe {
-                if copied != 0 {
-                    ptr::copy_nonoverlapping(bytes.as_ptr(), dst, copied);
+                if start != 0 {
+                    ptr::write_bytes(dst, 0, start);
                 }
-                if copied < size {
-                    ptr::write_bytes(dst.add(copied), 0, size - copied);
+                if copied != 0 {
+                    ptr::copy_nonoverlapping(self.bytes.as_ptr(), dst.add(start), copied);
+                }
+                if end < size {
+                    ptr::write_bytes(dst.add(end), 0, size - end);
                 }
             }
-            bytes = &bytes[copied..];
+            self.skip -= start;
+            self.bytes = &self.bytes[copied..];
         }
+        self.pages -= count;
         count
     }
 }
@@ -161,6 +203,56 @@ mod tests {
         assert!(ram.0[first + 4..3 * PAGE_SIZE].iter().all(|&b| b == 0));
         assert!(ram.0[3 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
         assert_eq!(pool.stats(), (0, 3));
+    }
+
+    #[test]
+    fn suffix_preserves_order_across_zero_batches_holes_and_short_allocations() {
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let base = ram.0.as_mut_ptr() as u64;
+        let regions = [ram.region(3, 2), ram.region(1, 1), ram.region(0, 1)];
+        let mut pool = PersistentFrameAllocator::new(&regions, 0, 0);
+        let mut input = [0; 2 * PAGE_SIZE + 7];
+        for (i, byte) in input.iter_mut().enumerate() {
+            *byte = (i % 251) as u8;
+        }
+        let mut image = FrameImage::new(4, 2 * PAGE_SIZE - 7, &input).unwrap();
+        let mut frames = [u64::MAX; 5];
+        assert_eq!(image.take(&mut pool, &mut frames), 0);
+        assert_eq!(pool.stats(), (0, 0));
+        assert_eq!(image.take(&mut pool, &mut frames[..1]), 1);
+        assert_eq!(image.take(&mut pool, &mut frames[1..3]), 2);
+        assert_eq!(image.take(&mut pool, &mut frames[3..4]), 1);
+        assert_eq!(frames[..4], [3u64, 4, 1, 0].map(|i| base + i * PAGE_SIZE as u64));
+        assert_eq!(frames[4], u64::MAX);
+        assert_eq!(image.pages, 0);
+        assert!(image.bytes.is_empty());
+        let page = PAGE_SIZE;
+        assert!(ram.0[3 * page..5 * page - 7].iter().all(|&b| b == 0));
+        assert_eq!(&ram.0[5 * page - 7..5 * page], &input[..7]);
+        assert_eq!(&ram.0[page..2 * page], &input[7..7 + page]);
+        assert_eq!(&ram.0[..page], &input[7 + page..]);
+        assert_eq!(&ram.0[2 * page..3 * page], &[0xa5; PAGE_SIZE]);
+        assert_eq!(&ram.0[5 * page..], &[0xa5; PAGE_SIZE]);
+    }
+
+    #[test]
+    fn image_rejects_overflow_and_advances_only_for_owned_pages() {
+        assert!(FrameImage::new(usize::MAX, 0, &[]).is_none());
+        assert!(FrameImage::new(1, usize::MAX, &[1]).is_none());
+        assert!(FrameImage::new(1, PAGE_SIZE, &[1]).is_none());
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let mut frames = [u64::MAX; 3];
+        let mut image = FrameImage::new(3, PAGE_SIZE - 1, b"abc").unwrap();
+        let mut pool = PersistentFrameAllocator::new(&[ram.region(0, 1)], 0, 0);
+        assert_eq!(image.take(&mut pool, &mut frames), 1);
+        assert_eq!(frames[1..], [u64::MAX; 2]);
+        assert_eq!(image.pages, 2);
+        let mut pool = PersistentFrameAllocator::new(&[ram.region(1, 2)], 0, 0);
+        assert_eq!(image.take(&mut pool, &mut frames[1..]), 2);
+        assert!(ram.0[..PAGE_SIZE - 1].iter().all(|&b| b == 0));
+        assert_eq!(&ram.0[PAGE_SIZE - 1..PAGE_SIZE + 2], b"abc");
+        assert!(ram.0[PAGE_SIZE + 2..3 * PAGE_SIZE].iter().all(|&b| b == 0));
+        assert!(ram.0[3 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
     }
 
     #[test]

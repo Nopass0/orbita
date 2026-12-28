@@ -450,7 +450,10 @@ impl Memory<'_> {
 }
 
 pub(super) fn windows_line(argv: &[String]) -> String {
-    let mut out = String::new();
+    // An unquoted command needs exactly its arguments and spaces.
+    // Quoting and escaping below may still require more space.
+    let len = argv.iter().map(String::len).sum::<usize>() + argv.len().saturating_sub(1);
+    let mut out = String::with_capacity(len);
     for s in argv {
         if !out.is_empty() {
             out.push(' ')

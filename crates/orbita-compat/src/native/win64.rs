@@ -140,15 +140,15 @@ pub(super) struct Parameters {
 }
 
 impl Parameters {
-    // Strings live above shadow space in the private stack. Keep the same
-    // stack pointer alignment as a function reached by an x86-64 CALL.
-    pub(super) fn append(
-        bytes: &mut Vec<u8>,
+    // Function entry after a call. The zero return address and 32 bytes
+    // of home space precede any strings, with the same alignment as CALL.
+    pub(super) fn encode(
         arguments: &[u8],
         imports: &[WinCall],
-    ) -> Result<Option<Self>> {
+    ) -> Result<(Vec<u8>, Option<Self>)> {
+        const START: usize = 8 + 32;
         if !imports.iter().any(|call| call.extended()) {
-            return Ok(None);
+            return Ok((alloc::vec![0; START], None));
         }
         if arguments.len() > 32768 || arguments.last() != Some(&0) {
             return Err(Error::Arguments);
@@ -162,22 +162,29 @@ impl Parameters {
             .rsplit('/')
             .next()
             .unwrap_or_default();
-        if name.is_empty() || name.len() > 255 || words.clone().count() > 1024 {
+        let count = words.clone().count();
+        if name.is_empty() || name.len() > 255 || count > 1024 {
             return Err(Error::Arguments);
         }
-        let argv: Vec<String> = core::iter::once(name)
-            .chain(words)
-            .map(String::from)
-            .collect();
+        let mut argv = Vec::new();
+        argv.try_reserve_exact(count + 1).map_err(|_| Error::Limit)?;
+        argv.extend(core::iter::once(name).chain(words).map(String::from));
         let line = windows_line(&argv);
-        let start = bytes.len();
+        // Include both terminators and preserve the original 16-byte
+        // alignment even when UTF-8 and UTF-16 have different lengths.
+        let wide = (START + line.len() + 1).next_multiple_of(2);
+        let units = line.encode_utf16().count() + 1;
+        let len = START + (wide - START + units * 2).next_multiple_of(16);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| Error::Limit)?;
+        bytes.resize(START, 0);
         bytes.extend_from_slice(line.as_bytes());
-        bytes.push(0);
-        bytes.resize(bytes.len().next_multiple_of(2), 0);
-        let wide_offset = bytes.len() as u64;
-        bytes.extend(line.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        bytes.resize(start + (bytes.len() - start).next_multiple_of(16), 0);
-        Ok(Some(Self { argv, wide_offset }))
+        bytes.resize(wide, 0);
+        for unit in line.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.resize(len, 0);
+        Ok((bytes, Some(Self { argv, wide_offset: wide as u64 })))
     }
 }
 

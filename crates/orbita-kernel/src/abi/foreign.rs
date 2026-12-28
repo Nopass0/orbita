@@ -626,14 +626,24 @@ fn install(
     if !program.imports().is_empty() {
         map(root, program.gate_base(), native::PAGE, 0, &program.gates(), 5)?;
     }
-    map(
-        root,
-        program.stack_base(),
-        STACK_SIZE,
-        stack.pointer() - program.stack_base(),
-        stack.data(),
-        3,
-    )?;
+    let base = program.stack_base();
+    if base == native::STACK_BASE {
+        // The x64 stack fits in one PT. Populate its suffix while the
+        // frames are private and publish with the final RW + NX rights.
+        const _: () = assert!(
+            STACK_SIZE == orbita_mm::paging::sparse::LIMIT
+                && native::STACK_BASE.is_multiple_of(STACK_SIZE)
+        );
+        if cpu::read_cr3() != root
+            || stack.pointer().checked_add(stack.data().len() as u64) != Some(base + STACK_SIZE)
+        {
+            return Err("run: invalid initial stack");
+        }
+        scheduler::commit_stack(base, STACK_SIZE, stack.data())
+            .ok_or("run: private memory unavailable")?;
+    } else {
+        map(root, base, STACK_SIZE, stack.pointer() - base, stack.data(), 3)?;
+    }
     let mut frame = ResumeFrame::zeroed();
     frame.cr3 = root;
     frame.rip = program.entry();
@@ -730,8 +740,7 @@ pub(crate) fn reviewed(
         let answer = task.begin_dialog::<dialog::Pause>()?;
         return run_task(task, &program, answer);
     }
-    let bytes = task.native_image().ok_or(orbita_compat::Error::Architecture)??;
-    let program = native::image::read(&bytes)?;
+    let program = task.native_program().ok_or(orbita_compat::Error::Architecture)??;
     run_task(task, &program, None)
 }
 

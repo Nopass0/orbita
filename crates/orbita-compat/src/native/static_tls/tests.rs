@@ -83,7 +83,7 @@ fn pe_and_saved_image_rebuild_private_static_data_after_relocation() {
     let original = source.clone();
     let task = Task::new("tls.exe", source.clone(), &[]).unwrap();
     assert_eq!(task.inspect().unwrap().regions, 5);
-    assert_eq!(task.run_inline().unwrap_err(), Error::Subsystem);
+    assert_eq!(task.clone().run_inline().unwrap_err(), Error::Subsystem);
     let pe = Program::parse(&source).unwrap();
     let mut encoded = image::import(&source).unwrap();
     assert_eq!(source, original);
@@ -100,7 +100,8 @@ fn pe_and_saved_image_rebuild_private_static_data_after_relocation() {
     );
     let saved = image::read(&encoded).unwrap();
     let mut another = image::read(&encoded).unwrap();
-    for program in [&pe, &saved, &another] {
+    let reviewed = task.native_program().unwrap().unwrap();
+    for program in [&pe, &saved, &another, &reviewed] {
         assert_eq!(program.thread_environment(), Some(TEB));
         assert_eq!(program.regions().len(), 5);
         let user = &program.regions()[4];
@@ -151,6 +152,8 @@ fn never_skip_an_initializer_or_admit_a_missing_or_writable_directory() {
     set64(&mut callback, 0x728, IMAGE + 0x1000);
     assert!(matches!(Plan::read(&callback), Err(Error::Subsystem)));
     assert!(matches!(image::import(&callback), Err(Error::Subsystem)));
+    let task = Task::new("tls.exe", callback, &[]).unwrap();
+    assert!(matches!(task.native_program(), Some(Err(Error::Subsystem))));
     let mut bad32 = include_bytes!("../../../tests/examples/hello32.exe").to_vec();
     set32(&mut bad32, 0x138, 0x2000);
     set32(&mut bad32, 0x13c, 24);

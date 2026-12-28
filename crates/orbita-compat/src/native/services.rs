@@ -22,21 +22,36 @@ impl Task {
     /// Prepare an immutable console image. Already imported files are
     /// borrowed directly. An incompatible format has no firmware fallback.
     pub fn native_image(&self) -> Option<Result<Cow<'_, [u8]>>> {
+        self.console_source(|bytes| Ok(Cow::Borrowed(bytes)), |bytes| {
+            image::import(bytes).map(Cow::Owned)
+        })
+    }
+
+    /// Build the checked console launch plan for this immutable task.
+    /// A direct PE launch needs no serialized copy of the section payloads.
+    pub fn native_program(&self) -> Option<Result<super::Program<'_>>> {
+        self.console_source(image::read, image::direct_pe)
+    }
+
+    fn console_source<'a, T>(
+        &'a self,
+        stored: impl FnOnce(&'a [u8]) -> Result<T>,
+        pe: impl FnOnce(&'a [u8]) -> Result<T>,
+    ) -> Option<Result<T>> {
         if self.window.is_some() {
             return None;
         }
         if self.source.starts_with(b"ORBIMG") {
-            return Some(Ok(Cow::Borrowed(self.source.as_slice())));
+            return Some(stored(&self.source));
         }
         if !self.source.starts_with(b"MZ") {
             return Some(Err(Error::Format));
         }
-        match image::import(&self.source) {
-            Ok(bytes) => Some(Ok(Cow::Owned(bytes))),
+        match pe(&self.source) {
             Err(Error::Architecture | Error::Layout | Error::WindowRequired | Error::Import) => {
                 None
             }
-            Err(error) => Some(Err(error)),
+            result => Some(result),
         }
     }
 
