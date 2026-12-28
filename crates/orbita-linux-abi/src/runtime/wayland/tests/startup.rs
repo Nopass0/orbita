@@ -3,6 +3,12 @@ use super::*;
 use crate::context::Registers;
 
 mod batch;
+#[cfg(all(
+    feature = "batch-turn",
+    not(any(feature = "parallel-quantum", feature = "baseline-rotation",
+        feature = "baseline-batch", feature = "extended-batch"))
+))]
+mod batch_turn;
 
 fn launch(fs: &mut Store) -> (Machine<'_>, Local, Registers, u64) {
     let (mut m, stream, p) = connected(fs);

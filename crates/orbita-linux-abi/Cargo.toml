@@ -27,6 +27,8 @@ baseline-rotation = ["launch-profile"]
 baseline-batch = ["launch-profile"]
 # Paired experiment. Double only the number of voluntary worker handoffs.
 extended-batch = ["launch-profile"]
+# Test a third leader interval after a single busy worker returned to the queue.
+batch-turn = ["launch-profile"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

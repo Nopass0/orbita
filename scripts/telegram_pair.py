@@ -113,6 +113,21 @@ def batch_handoffs(guest, cfg, expected, budget=None):
     return count
 
 
+def batch_turns(guest, enabled, leader, handoffs):
+    """A third interval takes a full handoff and two extensions of the same leader."""
+    rows = (guest, guest["stop"])
+    if any(counter(row, "batch_limit") != 128 for row in rows):
+        raise ValueError("expected the ordinary worker handoff limit")
+    if any(("batch_turns" in row) != enabled for row in rows):
+        raise ValueError("wrong batch turn profile")
+    if not enabled:
+        return 0
+    count = counter(guest, "batch_turns")
+    if count != counter(guest["stop"], "batch_turns") or count > min(handoffs, leader // 2):
+        raise ValueError("invalid third leader intervals")
+    return count
+
+
 def serial_logs(guest, expected=None):
     """Measure the two log intervals within admission on the guest clock."""
     mode = guest["serial_mode"]
@@ -243,10 +258,8 @@ def private_metrics(guest, enabled):
                 guest_fork_promoted_pages=promotes, guest_fork_copied_bytes=copies * 4096)
 
 
-def parallel_metrics(guest, enabled):
-    """A real overlap before the first surface is required on both test boots."""
-    if counter(guest, "online_cpus") != 2:
-        raise ValueError("two live CPUs are required")
+def submission_metrics(guest):
+    """Separate CPU work through the first surface from the desktop scene wait."""
     submission = guest["submission_ns"]
     surface = counter(submission, "to_surface")
     waiting = counter(submission, "wait_scene")
@@ -254,6 +267,15 @@ def parallel_metrics(guest, enabled):
     total = counter(submission, "total")
     if total != surface + waiting + scene or surface < counter(guest["admission_ns"], "request"):
         raise ValueError("invalid desktop submission intervals")
+    return dict(guest_to_surface_ns=surface, guest_wait_scene_ns=waiting, guest_scene_ns=scene,
+                guest_submission_ns=total)
+
+
+def parallel_metrics(guest, enabled):
+    """A real overlap before the first surface is required on both test boots."""
+    if counter(guest, "online_cpus") != 2:
+        raise ValueError("two live CPUs are required")
+    result = submission_metrics(guest)
     pairs = guest.get("parallel")
     if enabled:
         if not pairs:
@@ -262,8 +284,6 @@ def parallel_metrics(guest, enabled):
         counter(pairs["first"], "overlap")
     elif "parallel" in guest:
         raise ValueError("unexpected paired kernel on a control boot")
-    result = dict(guest_to_surface_ns=surface, guest_wait_scene_ns=waiting, guest_scene_ns=scene,
-                  guest_submission_ns=total)
     for phase in ("first", "stop"):
         for field in elf_telegram.PAIR_KEYS:
             result[f"guest_pair_{phase}_{field}"] = pairs[phase][field] if enabled else 0
@@ -271,10 +291,10 @@ def parallel_metrics(guest, enabled):
 
 
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
-           parallel=False, shared_read=False, private_fork=False, pinned_rx=False):
-    if sum((batch, serial, vectors, budget, quad, parallel, shared_read, private_fork, pinned_rx)) > 1:
+           parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False):
+    if sum((batch, serial, vectors, budget, quad, parallel, shared_read, private_fork, pinned_rx, batch_turn)) > 1:
         raise ValueError("select one comparison")
-    memory = private_fork or pinned_rx
+    single = private_fork or pinned_rx or batch_turn
     cold = cold_launch(report, parallel=parallel or shared_read)
     guest = report["guest_timings"]
     stop = guest["stop"]
@@ -284,7 +304,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    if ((not (parallel or shared_read) and (leader > 0) != (enabled or batch or serial or vectors or budget or quad or memory))
+    if ((not (parallel or shared_read) and (leader > 0) != (enabled or batch or serial or vectors or budget or quad or single))
             or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
@@ -319,17 +339,24 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
     # Earlier rotation reports predate the handoff counter.
-    if (parallel or shared_read or batch or serial or vectors or budget or quad or memory or "batch_handoffs" in guest or "batch_handoffs" in stop
+    if (parallel or shared_read or batch or serial or vectors or budget or quad or single or "batch_handoffs" in guest or "batch_handoffs" in stop
             or "batch_limit" in guest or "batch_limit" in stop):
         limit = (256 if enabled else 128) if budget else None
         observed = counter(guest, "batch_handoffs", 0)
-        expected = observed > 0 if parallel or shared_read else serial or vectors or budget or quad or memory or (batch and enabled)
+        # A control with no completed handoffs is valid in this comparison.
+        expected = (observed > 0 if parallel or shared_read or batch_turn
+                    else serial or vectors or budget or quad or single or (batch and enabled))
         metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
+    if batch_turn:
+        metrics["guest_batch_turns"] = batch_turns(guest, enabled, leader, metrics["guest_batch_handoffs"])
+        metrics.update(submission_metrics(guest))
+    elif "batch_turns" in guest or "batch_turns" in stop:
+        raise ValueError("unexpected third leader interval profile")
     if vectors or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx:
+    if vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx or batch_turn:
         metrics.update(serial_logs(guest))
     if parallel:
         metrics.update(parallel_metrics(guest, enabled))
@@ -338,7 +365,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         metrics.update(quad_metrics(report["launch_medium"], guest, geometry, enabled))
     if shared_read:
         metrics.update(shared_read_metrics(report["launch_medium"], guest, geometry, enabled))
-    if memory:
+    if single:
         metrics.update(single_cpu_metrics(report["launch_medium"], guest, geometry))
     if private_fork:
         metrics.update(private_metrics(guest, enabled))
@@ -356,7 +383,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
-            parallel=False, shared_read=False, private_fork=False, pinned_rx=False):
+            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False):
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -370,14 +397,14 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial,
                                          vectors=vectors, budget=budget, quad=quad,
                                          parallel=parallel, shared_read=shared_read,
-                                         private_fork=private_fork, pinned_rx=pinned_rx)
+                                         private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn)
             if reports:
                 if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
                     raise ValueError("different first click modes")
                 if reports[0]["checks"] != report["checks"]:
                     raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
-                if (vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx) and first["serial_mode"] != guest["serial_mode"]:
+                if (vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx or batch_turn) and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
                 if (not vectors or name in ENABLED) and first.get("vectors") != guest.get("vectors"):
                     raise ValueError("different vector modes")
@@ -396,6 +423,8 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
     enabled, baseline = averages(ENABLED), averages(("baseline1", "baseline2"))
     delta = {key: round(enabled[key] - baseline[key], 4) for key in enabled}
     comparison = "vectors" if vectors else "serial" if serial else "batch" if batch else "rotation"
+    if batch_turn:
+        comparison = "batch_turn"
     if budget:
         comparison = "worker_budget"
     if quad:
@@ -411,7 +440,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if parallel or shared_read else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
-    if serial or vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx:
+    if serial or vectors or budget or quad or parallel or shared_read or private_fork or pinned_rx or batch_turn:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if vectors:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
@@ -424,6 +453,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--batch", action="store_true",
                       help="compare worker handoffs with leader extensions in both kernels")
+    mode.add_argument("--batch-turn", action="store_true",
+                      help="compare one additional leader interval after a full worker handoff")
     mode.add_argument("--budget", action="store_true",
                       help="compare 256 vs 128 worker handoffs with the same leader policy")
     mode.add_argument("--parallel", action="store_true",
@@ -444,7 +475,7 @@ if __name__ == "__main__":
     try:
         result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors,
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
-                         private_fork=args.private_fork, pinned_rx=args.pinned_rx)
+                         private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

@@ -1206,7 +1206,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
             raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
         if "linux: Telegram leader " in log:
             tag = f"linux: Telegram leader {phase} "
-            fields = r"turns=(\d+)(?: batches=(\d+)(?: limit=(128|256))?)?\r?$"
+            fields = (r"turns=(\d+)(?: batches=(\d+)"
+                      r"(?: limit=(128|256)(?: batch_turns=(\d+))?)?)?\r?$")
             markers = list(re.finditer("^" + tag + fields, log, re.M))
             if (len(markers) != 1 or log.count(tag) != 1 or markers[0].start() <= records[0].start()
                     or int(markers[0][1]) > min(512, row["timers"])):
@@ -1219,6 +1220,13 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                 if handoffs > min(row.get("batch_limit", 128), row["calls"] // 65):
                     raise ValueError(f"invalid Telegram {phase} batch handoffs")
                 row["batch_handoffs"] = handoffs
+                if markers[0][4] is not None:
+                    extra = int(markers[0][4])
+                    # Each extra turn follows one ordinary extension and
+                    # consumes a distinct completed worker handoff.
+                    if row["batch_limit"] != 128 or extra > min(handoffs, row["leader_turns"] // 2):
+                        raise ValueError(f"invalid Telegram {phase} batch turns")
+                    row["batch_turns"] = extra
         if (counts := scheduled(log, phase, row["calls"])) is not None:
             row["scheduled"] = counts
         if (cost := surface_costs(log, phase, row["frames"])) is not None:
@@ -1310,6 +1318,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                 first["leader_turns"] != final["leader_turns"]
                 or first.get("batch_handoffs") != final.get("batch_handoffs")
                 or first.get("batch_limit") != final.get("batch_limit")
+                or first.get("batch_turns") != final.get("batch_turns")
                 or log.count("linux: Telegram leader ") != 2
                 or log.index("linux: Telegram leader first ") >= stop
                 or log.index("linux: Telegram leader stop ") >= log.find("desktop job telegram exit=")):

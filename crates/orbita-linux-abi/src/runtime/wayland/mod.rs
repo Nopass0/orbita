@@ -96,7 +96,7 @@ impl Display {
 
     /// Give an interactive client's leader a bounded chance to build its
     /// first top-level. Never restart this budget on reconnect or unmap.
-    pub(super) fn take_startup_turn(&mut self) -> bool {
+    pub(super) fn take_startup_turn(&mut self, _after_batch: bool) -> bool {
         if !self.interactive || self.clients.is_empty() {
             return false;
         }
@@ -105,6 +105,10 @@ impl Display {
             return false;
         }
         stats.leader_turns += 1;
+        #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+        if _after_batch {
+            stats.batch_turns += 1;
+        }
         true
     }
 

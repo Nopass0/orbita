@@ -61,6 +61,9 @@ pub struct Statistics {
     pub leader_turns: u16,
     /// Completed worker handoffs at full local batches before initial configure.
     pub batch_handoffs: u16,
+    /// Subset of leader turns granted after a handoff from the sole ready
+    /// worker. Present only when the single-CPU experiment is active.
+    pub batch_turns: Option<u16>,
     /// Non-empty shared-memory buffers committed by clients.
     pub commits: u64,
     /// Total bytes of committed shared-memory buffers, including padding.
@@ -403,6 +406,10 @@ impl<'a> Desktop<'a> {
             result.clients = m.connected;
             result.leader_turns = m.leader_turns;
             result.batch_handoffs = m.batch_handoffs;
+            #[cfg(feature = "batch-turn")]
+            if crate::runtime::tasks::BATCH_TURN {
+                result.batch_turns = Some(m.batch_turns);
+            }
             result.commits = m.commits;
             result.bytes = m.bytes;
             result.replaced = m.replaced;

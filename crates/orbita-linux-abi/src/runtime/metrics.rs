@@ -187,6 +187,8 @@ pub(super) struct Frames {
     pub(super) leader_turns: u16,
     #[cfg(not(feature = "tools"))]
     pub(super) batch_handoffs: u16,
+    #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+    pub(super) batch_turns: u16,
     pub(super) requests: u64,
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,

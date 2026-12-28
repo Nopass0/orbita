@@ -6,6 +6,13 @@ use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use alloc::collections::VecDeque;
 use crate::time::Duration;
 
+// Keep the paired controls and the parallel scheduler independent.
+#[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+pub(super) const BATCH_TURN: bool = !cfg!(any(
+    feature = "parallel-quantum", feature = "baseline-rotation",
+    feature = "baseline-batch", feature = "extended-batch"
+));
+
 mod clone3;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 pub(super) mod launch;
@@ -63,8 +70,12 @@ pub(super) struct Tasks {
     pending: VecDeque<Paused>,
     // The next runnable TID from this same poll. Valid only up to the
     // first entry attempt, dispatch or return to the desktop.
-    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+    #[cfg(all(any(feature = "parallel-quantum", feature = "batch-turn"), not(feature = "tools")))]
     next_polled: Option<u64>,
+    // Only the worker that just handed execution to the leader can
+    // qualify. Consume this on the next selection, even if it fails.
+    #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+    after_batch: Option<u64>,
     reschedule: bool,
     extended: bool,
     exiting: Option<i32>,
@@ -116,6 +127,11 @@ impl Tasks {
                 t.wait
             );
         }
+    }
+
+    #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+    pub(super) fn cancel_batch_turn(&mut self) {
+        self.after_batch = None;
     }
 
     pub(super) fn take_io_retry(&mut self) -> bool {
@@ -247,7 +263,7 @@ impl Tasks {
         fds: &alloc::collections::BTreeMap<i32, super::Descriptor>,
     ) -> Option<usize> {
         let mut first = None;
-        #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+        #[cfg(all(any(feature = "parallel-quantum", feature = "batch-turn"), not(feature = "tools")))]
         {
             self.next_polled = None;
         }
@@ -340,7 +356,7 @@ impl Tasks {
                 }
                 // A ready retry also occupies the next position. It must
                 // never be bypassed in favour of a later ordinary frame.
-                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
+                #[cfg(all(any(feature = "parallel-quantum", feature = "batch-turn"), not(feature = "tools")))]
                 self.next_polled.get_or_insert(t.tid);
             }
         }
@@ -595,8 +611,10 @@ impl Machine<'_> {
             && !self.should_pause()
             && self.expires.is_none_or(|limit| Instant::now() < limit)
             && self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
-            && self.tasks.pending.iter().any(|t| t.tid == 1 && t.wait.is_none())
+            && let Some(_main) = self.tasks.pending.iter().find(|t| t.tid == 1 && t.wait.is_none())
         {
+            #[cfg(feature = "batch-turn")]
+            let eligible = BATCH_TURN && !_main.was_blocked && _main.local.ready_signals() == 0;
             self.preempt_thread(r)?;
             let worker = self.tid;
             self.schedule(r, true, false)?;
@@ -606,6 +624,12 @@ impl Machine<'_> {
                 && let Some(display) = self.display.as_deref_mut()
             {
                 display.record_batch_handoff();
+                // No bypass of an earlier peer or of an already ready
+                // second thread, including a partially retried I/O call.
+                #[cfg(feature = "batch-turn")]
+                if eligible && self.tid == 1 && self.tasks.next_polled.is_none() {
+                    self.tasks.after_batch = Some(worker);
+                }
             }
             return Ok(());
         }
@@ -675,14 +699,16 @@ impl Machine<'_> {
                 // Leave it in place until a peer is actually selected.
                 // The leader may keep one additional timer turn while
                 // constructing a window. An explicit yield, a child root,
-                // or an already extended turn always uses the normal queue.
+                // or a paired quantum always uses the normal queue.
                 let can_extend = !cfg!(any(feature = "tools", feature = "baseline-rotation"))
-                    && timer && !paired && !requested && !forced && !self.tasks.extended
+                    && timer && !paired && !requested && !forced
                     && self.tid == 1 && self.family.pid() == 1 && self.display.is_some();
                 return self.schedule(r, true, can_extend);
             }
             self.enqueue_current(r);
         }
+        #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+        self.tasks.cancel_batch_turn();
         if dead.is_some() || swap && self.family.count() != 0 {
             self.switch_process(dead)?;
         }
@@ -729,6 +755,9 @@ impl Machine<'_> {
         can_extend: bool,
     ) -> core::result::Result<(), String> {
         self.scheduler_parked = false;
+        let standard = can_extend && !self.tasks.extended;
+        #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+        let worker = self.tasks.after_batch.take();
         self.tasks.extended = false;
         let mut checked = 0;
         loop {
@@ -757,13 +786,25 @@ impl Machine<'_> {
             ) {
                 // The selected peer may have become ready before or during
                 // poll. In either case it must run before another extension.
-                if can_extend
+                // The experiment requires the same sole runnable peer on
+                // both ticks. Use this poll, including I/O retry readiness.
+                #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+                let same_worker = can_extend && worker == Some(self.tasks.pending[i].tid)
+                    && self.tasks.next_polled.is_none() && self.local.ready_signals() == 0;
+                #[cfg(not(all(feature = "batch-turn", not(feature = "tools"))))]
+                let same_worker = false;
+                if (standard || same_worker)
                     && !self.tasks.pending[i].was_blocked
                     && self.tasks.pending[i].local.ready_signals() == 0
-                    && self.display.as_deref_mut().is_some_and(super::wayland::Display::take_startup_turn)
+                    && self.display.as_deref_mut().is_some_and(|d| d.take_startup_turn(!standard))
                 {
-                    // Same registers and queue order. No I/O was consumed
-                    // for this peer. The next timer must perform a handoff.
+                    // Preserve this worker for one more decision only
+                    // after an ordinary extension. A third extension is
+                    // impossible, even while both threads remain ready.
+                    #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+                    if standard && same_worker {
+                        self.tasks.after_batch = worker;
+                    }
                     self.tasks.retry_io = false;
                     #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
                     {

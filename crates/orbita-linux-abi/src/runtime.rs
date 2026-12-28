@@ -768,6 +768,9 @@ impl<'a> Machine<'a> {
         #[cfg(not(feature = "tools"))]
         {
             self.waiting_for_events = false;
+            // Never carry a candidate across a return to the desktop.
+            #[cfg(feature = "batch-turn")]
+            self.tasks.cancel_batch_turn();
         }
         #[cfg(not(feature = "tools"))]
         let mut remaining = 4096u32;
@@ -803,6 +806,10 @@ impl<'a> Machine<'a> {
             #[cfg(not(feature = "tools"))]
             let mut local_replies = 0;
             if !self.tasks.take_io_retry() {
+                #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
+                if self.local.ready_signals() != 0 {
+                    self.tasks.cancel_batch_turn();
+                }
                 self.deliver(regs)
                     .map_err(|e| format!("invalid signal frame errno={e}"))?;
                 if let Some(code) = self.exit {

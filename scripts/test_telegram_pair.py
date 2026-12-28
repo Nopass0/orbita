@@ -488,6 +488,67 @@ class TelegramPair(unittest.TestCase):
         g["phases_ms"].update(to_volume=2, verify_and_mount=1, open_process=1)
         return r
 
+    def turn_fixture(self, enabled, visible=20):
+        report = self.single_cpu_fixture(visible)
+        guest = report["guest_timings"]
+        guest["submission_ns"] = dict(to_surface=6000000, wait_scene=500, scene=100, total=6000600)
+        for row in (guest, guest["stop"]):
+            row.update(leader_turns=8, batch_limit=128)
+            if enabled:
+                row["batch_turns"] = 3
+            else:
+                row["batch_handoffs"] = 0
+        return report
+
+    def test_batch_turn_uses_two_exercised_boots_and_unmodified_controls(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            report = self.turn_fixture(name in pair.ENABLED, 24 + i)
+            if name == "baseline2":
+                guest = report["guest_timings"]
+                guest["batch_handoffs"] = guest["stop"]["batch_handoffs"] = 4
+            path.write_text(json.dumps(report))
+        result = self.cli("--batch-turn")
+        self.assertEqual((result["comparison"], result["cpus"]), ("batch_turn", 1))
+        self.assertEqual(result["mean_enabled"]["guest_batch_turns"], 3)
+        self.assertEqual(result["mean_baseline"]["guest_batch_turns"], 0)
+        self.assertEqual(result["mean_baseline"]["guest_batch_handoffs"], 2)
+        self.assertEqual(result["mean_baseline"]["guest_leader_turns"], 8)
+        self.assertEqual(result["mean_enabled"]["guest_submission_ns"], 6000600)
+        with self.assertRaisesRegex(ValueError, "select one comparison"):
+            pair.compare(self.root, batch_turn=True, batch=True)
+        for name in pair.BOOTS:
+            path = self.paths[name]
+            original = path.read_text()
+            broken = json.loads(original)
+            broken["guest_timings"]["stop"]["batch_turns"] = 0
+            path.write_text(json.dumps(broken))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                pair.compare(self.root, batch_turn=True)
+            path.write_text(original)
+
+    def test_batch_turn_requires_distinct_handoffs_ordinary_turns_and_complete_markers(self):
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.turn_fixture(not enabled), enabled, batch_turn=True)
+            with self.assertRaisesRegex(ValueError, "leader turns"):
+                report = self.turn_fixture(enabled)
+                guest = report["guest_timings"]
+                guest["leader_turns"] = guest["stop"]["leader_turns"] = 0
+                pair.sample(report, enabled, batch_turn=True)
+        for key, value in (("batch_turns", 0), ("batch_turns", True), ("batch_turns", 5),
+                           ("batch_handoffs", 2), ("batch_limit", 256), ("leader_turns", 5)):
+            report = self.turn_fixture(True)
+            guest = report["guest_timings"]
+            guest[key] = guest["stop"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                pair.sample(report, True, batch_turn=True)
+        report = self.turn_fixture(True)
+        with self.assertRaisesRegex(ValueError, "unexpected third"):
+            pair.sample(report, True, batch=True)
+        report["guest_timings"]["submission_ns"]["total"] += 1
+        with self.assertRaisesRegex(ValueError, "submission"):
+            pair.sample(report, True, batch_turn=True)
+
     def private_fixture(self, enabled, visible=20):
         r = self.single_cpu_fixture(visible)
         if enabled:

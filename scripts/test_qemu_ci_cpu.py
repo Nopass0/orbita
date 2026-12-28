@@ -107,6 +107,9 @@ class GuestAccess(unittest.TestCase):
     def test_batch_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
         self.assert_paired_launch(" --batch", ORBITA_TELEGRAM_BATCH="1")
 
+    def test_batch_turn_keeps_the_same_single_cpu_order_and_explicit_parser(self):
+        self.assert_paired_launch(" --batch-turn", ORBITA_TELEGRAM_BATCH="batch-turn")
+
     def test_serial_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
         self.assert_paired_launch(" --serial", ORBITA_TELEGRAM_SERIAL="1")
 
@@ -131,6 +134,8 @@ class GuestAccess(unittest.TestCase):
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("batch-turn", "0", "0", ""), ("batch-turn", "1", "0", "control"),
+                ("batch-turn", "0", "1", "control"),
                 ("1", "0", "0", ""), ("0", "1", "0", ""), ("0", "0", "1", ""),
                 ("1", "1", "0", "control"), ("1", "0", "1", "control"), ("0", "1", "1", "control"),
                 ("yes", "0", "0", "control"), ("2", "0", "0", "control"),
@@ -158,6 +163,9 @@ class GuestAccess(unittest.TestCase):
 
     def test_serial_never_compares_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_SERIAL="1")
+
+    def test_batch_turn_never_compares_tcg_timings(self):
+        self.assert_functional_only(ORBITA_TELEGRAM_BATCH="batch-turn")
 
     def test_vectors_never_compare_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_VECTORS="1")

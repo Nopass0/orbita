@@ -112,6 +112,20 @@ class Prepared(unittest.TestCase):
         self.assertEqual((report["leader_turns"], report["stop"]["leader_turns"]), (12, 12))
         self.assertNotIn("leader_turns", collect(cold, True, True))
         self.assertNotIn("batch_handoffs", report)
+        self.assertNotIn("batch_turns", report)
+        variant = leader.replace("turns=12", "turns=12 batches=6 limit=128 batch_turns=6")
+        for extra in (0, 1, 6):
+            result = collect(variant.replace("batch_turns=6", f"batch_turns={extra}"), True, True)
+            self.assertEqual((result["batch_turns"], result["stop"]["batch_turns"]), (extra, extra))
+        for bad in (variant.replace("turns=12", "turns=11"),
+                    variant.replace("batches=6", "batches=5"),
+                    variant.replace("limit=128", "limit=256"),
+                    variant.replace(" limit=128", ""),
+                    variant.replace(" batch_turns=6", "", 1),
+                    variant.replace("batch_turns=6", "batch_turns=5", 1),
+                    variant.replace("batch_turns=6", "batch_turns=6 batch_turns=0")):
+            with self.assertRaises(ValueError):
+                collect(bad, True, True)
         for count in (0, 1, 24):
             marked = leader.replace("turns=12", f"turns=12 batches={count}")
             with self.subTest(count=count):
