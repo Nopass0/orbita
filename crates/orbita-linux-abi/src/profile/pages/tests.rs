@@ -508,7 +508,8 @@ fn inventory_from_resident_blocks_matches_a_separate_pass_in_physical_order() {
             ..f.end
                 .min(f.start + TelegramDirectory::<fs::File>::LIBRARY_PREFIX);
         let bytes = separate.window.span(p).unwrap();
-        match TelegramDirectory::<fs::File>::classify(&bytes, f.len()).unwrap() {
+        match TelegramDirectory::<fs::File>::classify(&bytes, &f, &mut Default::default()).unwrap()
+        {
             Kind::Program => {
                 separate.window.program(f).unwrap();
                 old.0 += 1;
@@ -532,3 +533,6 @@ fn inventory_from_resident_blocks_matches_a_separate_pass_in_physical_order() {
 }
 
 mod executable;
+
+mod library;
+mod retained;

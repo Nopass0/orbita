@@ -99,15 +99,41 @@ fn valid(rows: &[Record], length: u32, entry: u32) -> bool {
 /// Verify a complete ORBIMG v4 module, including the ranges of auxiliary
 /// records used for linking, before sealing the desktop package.
 pub fn validate_library(file: &[u8]) -> Result<(), &'static str> {
-    validate_directory(file, file.len())
+    validate_directory(file, file.len(), |_| {})
 }
 
 #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
 impl<R: crate::profile::TelegramSectors> crate::profile::TelegramDirectory<R> {
     pub(crate) const LIBRARY_PREFIX: usize = HEADER + LIMIT * WIDTH;
 
-    pub(crate) fn library_prefix(bytes: &[u8], size: usize) -> Result<(), &'static str> {
-        validate_directory(bytes, size)
+    // Expose read-only file extents only after checking *all* records, including
+    // the auxiliary linker tables. A rejected suffix never leaves a usable plan.
+    pub(crate) fn library_prefix(
+        bytes: &[u8],
+        size: usize,
+        mut region: impl FnMut(u32, u32, u32, u32, bool),
+    ) -> Result<(), &'static str> {
+        validate_directory(bytes, size, |rows| {
+            for (i, &[tag, rights, offset, address, n, _, _]) in rows.iter().enumerate() {
+                if tag == LOAD && matches!(rights, RO | RX) && n >= 4096 {
+                    // Virtual ranges cannot overlap. File ranges may, even
+                    // for a writable load too short to supply a full page.
+                    // Test against the entire checked table before filtering.
+                    let unique =
+                        !rows
+                            .iter()
+                            .enumerate()
+                            .any(|(j, &[other, _, off, _, len, _, _])| {
+                                j != i
+                                    && other == LOAD
+                                    && len != 0
+                                    && off < offset + n
+                                    && offset < off + len
+                            });
+                    region(address, offset, n, rights, unique);
+                }
+            }
+        })
     }
 
     /// Check the complete ORBIMG4 record directory against the actual file
@@ -115,13 +141,17 @@ impl<R: crate::profile::TelegramSectors> crate::profile::TelegramDirectory<R> {
     pub fn check_library(&mut self, path: &str) -> Result<(), &'static str> {
         let size = self.size(path)?;
         let prefix = size.min(Self::LIBRARY_PREFIX);
-        Self::library_prefix(&self.span(path, 0..prefix)?, size)
+        Self::library_prefix(&self.span(path, 0..prefix)?, size, |_, _, _, _, _| {})
     }
 }
 
 // The bounded range caller supplies a checked size from the same pinned
 // member. Never infer that size from an unvalidated ORBIMG prefix.
-fn validate_directory(file: &[u8], size: usize) -> Result<(), &'static str> {
+fn validate_directory(
+    file: &[u8],
+    size: usize,
+    accept: impl FnOnce(&[Record]),
+) -> Result<(), &'static str> {
     let h = file.get(..HEADER).ok_or(BAD)?;
     let word = |at| u32::from_le_bytes(h[at..at + 4].try_into().unwrap());
     let count = word(16) as usize;
@@ -147,6 +177,7 @@ fn validate_directory(file: &[u8], size: usize) -> Result<(), &'static str> {
     if !valid(&rows[..count], word(12), word(8)) {
         return Err(BAD);
     }
+    accept(&rows[..count]);
     Ok(())
 }
 

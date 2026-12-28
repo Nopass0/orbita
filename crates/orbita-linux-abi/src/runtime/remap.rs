@@ -505,3 +505,6 @@ fn excluded_file_page_is_neither_copied_nor_aliased_and_a_replacement_resets_it(
     assert_eq!(child.read(hole + PAGE, 1).unwrap(), [3]);
     assert_eq!(fresh.read(hole + PAGE, 1).unwrap(), [3]);
 }
+
+#[cfg(all(feature = "desktop-profile", not(target_os = "orbita")))]
+mod telegram;

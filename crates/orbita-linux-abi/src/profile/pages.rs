@@ -8,6 +8,8 @@ use core::ops::Range;
 use sha2::{Digest, Sha256};
 
 mod inventory;
+mod library;
+mod retained;
 
 const SECTOR: usize = 512;
 type Result<T> = core::result::Result<T, &'static str>;
@@ -37,6 +39,7 @@ fn buffer(len: usize) -> Result<Vec<u8>> {
 pub struct TelegramDirectory<R> {
     window: Window<R>,
     index: Directory,
+    libraries: library::Libraries,
 }
 
 impl<R: TelegramSectors> TelegramDirectory<R> {
@@ -71,7 +74,11 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
             }
             Record::Extent(range) => inspect(&window, range),
         })?;
-        Ok(Self { window, index })
+        Ok(Self {
+            window,
+            index,
+            libraries: library::Libraries::default(),
+        })
     }
 
     /// Check the complete ORBIMG3 segment plan and recover the interpreter
@@ -95,7 +102,7 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
             .program(file)?
             .text_entry()
             .ok_or("not executable pages")?;
-        Ok((entry, self.window.text(base, range)?))
+        Ok((entry, self.window.pages(base, range)?))
     }
 
     /// Return complete read-only executable pages belonging to one PIE
@@ -119,7 +126,7 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
             .program(file)?
             .text_range(pages)
             .ok_or("not executable pages")?;
-        self.window.text(member, range)
+        self.window.pages(member, range)
     }
 
     // Keep the simulator separate from the public, member-relative API.
@@ -146,13 +153,6 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
     }
 }
 
-// An optional second slot for executable lookups spanning neighbouring
-// blocks. Only the exact authenticated interval is readable in each slot.
-struct Slot {
-    bytes: Vec<u8>,
-    ready: Option<(usize, usize)>,
-}
-
 /// Each request covers one or two pinned blocks. Any sector fragments
 /// outside those blocks remain untrusted, including after a cache hit.
 pub(crate) struct Window<R> {
@@ -164,7 +164,7 @@ pub(crate) struct Window<R> {
     // Body offset and corresponding in-buffer start. Keep an unaligned
     // block in place instead of shifting up to 256 KiB per random read.
     ready: Option<(usize, usize)>,
-    spare: Option<Slot>,
+    spare: Option<retained::Recent>,
     plans: Vec<(Range<usize>, Image)>,
     failed: Option<&'static str>,
     #[cfg(test)]
@@ -237,12 +237,10 @@ impl<R: TelegramSectors> Window<R> {
 
     // A miss is still safe with the original one-block window when
     // allocation fails. Never issue a sector request just to fill a slot.
-    fn text(&mut self, member: usize, range: Range<usize>) -> Result<Cow<'_, [u8]>> {
-        if self.spare.is_none()
-            && let Ok(bytes) = buffer(BLOCK + SECTOR)
-        {
-            self.spare = Some(Slot { bytes, ready: None });
-        }
+    fn pages(&mut self, member: usize, range: Range<usize>) -> Result<Cow<'_, [u8]>> {
+        // The ordinary page lookup keeps at most two blocks. A caller
+        // selecting a different explicit budget retains that limit.
+        self.spare.get_or_insert_with(|| retained::Recent::new(2));
         self.span(member + range.start..member + range.end)
     }
 
@@ -253,21 +251,13 @@ impl<R: TelegramSectors> Window<R> {
         {
             return Ok(origin);
         }
-        let previous = if let Some(slot) = &mut self.spare {
-            // Swap the two owners, never copy a block or share a slot
-            // outside this Window. A miss reuses the least recent block.
-            core::mem::swap(&mut self.block, &mut slot.bytes);
-            core::mem::swap(&mut self.ready, &mut slot.ready);
-            if let Some((at, origin)) = self.ready
-                && at == start
-            {
-                return Ok(origin);
-            }
-            self.ready = None;
-            slot.ready
-        } else {
-            self.ready.take()
-        };
+        let previous = self.ready.take();
+        if let (Some(cache), Some(current)) = (&mut self.spare, previous)
+            && let Some(hit) = cache.rotate(start, current, &mut self.block)
+        {
+            self.ready = Some(hit);
+            return Ok(hit.1);
+        }
         let len = BLOCK.min(self.size - start);
         let skew = self.first % SECTOR;
         let prefix = match previous {
@@ -279,8 +269,8 @@ impl<R: TelegramSectors> Window<R> {
             Some((at, origin)) if at + BLOCK == start && skew != 0 => {
                 let tail = SECTOR - skew;
                 let from = origin + BLOCK;
-                if let Some(slot) = &self.spare {
-                    self.block[..tail].copy_from_slice(&slot.bytes[from..from + tail]);
+                if let Some(bytes) = self.spare.as_ref().and_then(retained::Recent::previous) {
+                    self.block[..tail].copy_from_slice(&bytes[from..from + tail]);
                 } else {
                     self.block.copy_within(from..from + tail, 0);
                 }

@@ -1,7 +1,7 @@
 //! An explicit inventory may already have seen a file's prefix while
-//! reading a tar header. Keep just its classification and validation
-//! result until the last record has settled any replacements or aliases.
-use super::{Result, Telegram, TelegramDirectory, TelegramSectors, Window};
+//! reading a tar header. Keep its classification and any immutable library
+//! extents, without holding reference to the temporary block.
+use super::{Result, Telegram, TelegramDirectory, TelegramSectors, Window, library::Libraries};
 use crate::profile::Kind;
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
@@ -33,10 +33,16 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
         Ok((dir.required_files()?, counts))
     }
 
-    pub(super) fn classify(bytes: &[u8], len: usize) -> Result<Kind> {
+    pub(super) fn classify(
+        bytes: &[u8],
+        file: &Range<usize>,
+        libraries: &mut Libraries,
+    ) -> Result<Kind> {
         let kind = Telegram::kind(bytes)?;
         if let Kind::Library = kind {
-            Self::library_prefix(bytes, len)?;
+            Self::library_prefix(bytes, file.len(), |addr, off, n, prot, unique| {
+                libraries.remember(file.start, addr, off, n, prot, unique)
+            })?;
         }
         Ok(kind)
     }
@@ -47,12 +53,13 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
         let prefix =
             |file: &Range<usize>| file.start..file.end.min(file.start + Self::LIBRARY_PREFIX);
         let mut seen = Vec::new();
+        let mut plans = Libraries::inventory();
         let mut dir = Self::scan_with(window, |window, file| {
             if let Some(bytes) = window.resident(prefix(&file)) {
                 seen.try_reserve(1).map_err(|_| "profile memory")?;
                 // Only non-empty bodies are reported, in strictly increasing
                 // order. An overwritten record must not count, even on error.
-                seen.push((file.start, Self::classify(bytes, file.len())));
+                seen.push((file.start, Self::classify(bytes, &file, &mut plans)));
             }
             Ok(())
         })?;
@@ -61,7 +68,7 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
         for file in dir.index.extents() {
             let kind = match seen.binary_search_by_key(&file.start, |pair| pair.0) {
                 Ok(i) => seen[i].1?,
-                Err(_) => Self::classify(&dir.window.span(prefix(&file))?, file.len())?,
+                Err(_) => Self::classify(&dir.window.span(prefix(&file))?, &file, &mut plans)?,
             };
             match kind {
                 Kind::Program => {
@@ -72,6 +79,8 @@ impl<R: TelegramSectors> TelegramDirectory<R> {
                 Kind::Data => {}
             }
         }
+        plans.finish();
+        dir.libraries = plans;
         Ok((dir, (programs, libraries)))
     }
 }
