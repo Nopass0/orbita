@@ -32,7 +32,7 @@ pub enum CaptureError {
     Coordinates,
     /// The drag encloses no pixels within the source frame.
     Empty,
-    /// The RGB result exceeds the working limit.
+    /// The RGB crop or encoded output exceeds its byte limit.
     TooLarge,
     /// The allocator could not reserve space for the bounded result.
     Allocation,
@@ -180,4 +180,4 @@ fn axis(a: f32, b: f32, scale: f32, size: usize) -> Result<(usize, usize), Captu
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

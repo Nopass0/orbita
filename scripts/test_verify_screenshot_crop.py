@@ -66,7 +66,15 @@ class ComparisonTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "trailing"):
             verify.png(data + b"x")
         with self.assertRaisesRegex(ValueError, "filter 0"):
-            verify.png(fixture(b"\1" + bytes(13)))
+            verify.png(fixture(b"\2" + bytes(13)))
+
+    def test_sub_filter_wraps_channels_and_resets_each_row(self):
+        first = bytes([1, 240, 200, 40, 33, 55, 250])
+        second = bytes([1, 10, 11, 12, 1, 2, 3])
+        expected = bytes([240, 200, 40, 17, 255, 34, 10, 11, 12, 11, 13, 15])
+        self.assertEqual(verify.png(fixture(first + second)), (2, 2, expected))
+        plain = bytes([0]) + expected[6:]
+        self.assertEqual(verify.png(fixture(first + plain)), (2, 2, expected))
 
     def test_rejects_excess_scanlines(self):
         with self.assertRaisesRegex(ValueError, "excess"):

@@ -3,10 +3,10 @@
 use orbita_fs::{FsError, MemoryVolume};
 
 use super::{CaptureError, RegionImage};
+use crate::clipboard::MAX_PNG_BYTES;
 use crate::shell::Desktop;
 
 const DIR: &str = "/home/user/Screenshots";
-const MAX_PNG: usize = 1024 * 1024;
 const SLOTS: [&str; 8] = [
     "/home/user/Screenshots/screenshot-01.png",
     "/home/user/Screenshots/screenshot-02.png",
@@ -21,7 +21,7 @@ const SLOTS: [&str; 8] = [
 /// Why an already captured region could not be saved.
 #[derive(Debug, Eq, PartialEq)]
 pub enum RegionSaveError {
-    /// The uncompressed PNG would exceed the 1 MiB pilot limit.
+    /// The encoded PNG would exceed [MAX_PNG_BYTES].
     TooLarge,
     /// All eight reserved names are already in use.
     SlotsFull,
@@ -44,7 +44,7 @@ pub enum NoticeSaveError {
 
 /// Save `image` as RGB8 PNG at the first free fixed name, returning that path.
 ///
-/// The pilot limits each PNG to 1 MiB. Existing files and directories are
+/// Each PNG is limited to [MAX_PNG_BYTES]. Existing files and directories are
 /// skipped, never replaced. A single exclusive volume borrow covers lookup
 /// and write. Success describes the RAM volume only, not disk sync. This
 /// function does not touch the clipboard or publish a notification.
@@ -63,13 +63,11 @@ pub fn save_region(
     volume: &mut MemoryVolume,
     image: &RegionImage,
 ) -> Result<&'static str, RegionSaveError> {
-    let png_bytes = image.encoded_png_len();
-    if png_bytes > MAX_PNG {
-        return Err(RegionSaveError::TooLarge);
-    }
     let path = next_slot(volume)?;
-    let png = image.encode_png().map_err(RegionSaveError::Encode)?;
-    debug_assert_eq!(png.len(), png_bytes);
+    let png = image.encode_bounded_png(MAX_PNG_BYTES).map_err(|error| match error {
+        CaptureError::TooLarge => RegionSaveError::TooLarge,
+        error => RegionSaveError::Encode(error),
+    })?;
     write_png(volume, path, &png)
 }
 
@@ -89,7 +87,7 @@ pub fn save_notice(
     let volume = volume.ok_or(NoticeSaveError::SaveDisabled)?;
     let png = desktop.screenshot_png_for_notice(notice_id)
         .ok_or(NoticeSaveError::MissingCapture)?;
-    if png.len() > MAX_PNG {
+    if png.len() > MAX_PNG_BYTES {
         return Err(NoticeSaveError::Save(RegionSaveError::TooLarge));
     }
     let path = next_slot(volume).map_err(NoticeSaveError::Save)?;
@@ -150,13 +148,28 @@ mod tests {
     }
 
     #[test]
+    fn large_flat_selection_fits_small_volume_without_losing_pixels() {
+        let mut v = volume(256);
+        let pixels = vec![0xaabbcc; 861 * 660];
+        let image = SoftwareFrame::new(&pixels, 861, 660, 861).unwrap()
+            .capture((0.0, 0.0), (861.0, 660.0), 1.0).unwrap();
+        assert!(image.rgb().len() > 1024 * 1024);
+        let path = save_region(&mut v, &image).unwrap();
+        let bytes = v.read_file_path(path).unwrap();
+        let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
+        let mut rgb = vec![0; reader.output_buffer_size()];
+        reader.next_frame(&mut rgb).unwrap();
+        assert_eq!(rgb.as_slice(), image.rgb());
+    }
+
+    #[test]
     fn oversize_and_full_volume_do_not_publish_a_partial_file() {
         let mut v = volume(32);
-        let pixels = vec![0u32; 1024*1024];
-        let frame = SoftwareFrame::new(&pixels, 1024, 1024, 1024).unwrap();
-        let large = frame.capture((0.0, 0.0), (1024.0, 1024.0), 1.0).unwrap();
+        let large = crate::screenshot::tests::noisy_crop();
         assert_eq!(save_region(&mut v, &large), Err(RegionSaveError::TooLarge));
         assert!(!v.try_exists(DIR).unwrap());
+        let pixels = vec![0u32; 160 * 160];
+        let frame = SoftwareFrame::new(&pixels, 160, 160, 160).unwrap();
         let smaller = frame.capture((0.0, 0.0), (160.0, 160.0), 1.0).unwrap();
         assert_eq!(save_region(&mut v, &smaller), Err(RegionSaveError::Volume(FsError::NoSpace)));
         for path in SLOTS { assert!(!v.try_exists(path).unwrap()); }

@@ -82,3 +82,29 @@ fn capture_bounds_reject_areas_that_cannot_fit_in_the_crop_budget() {
     assert_eq!(CaptureBounds::between((0.0, 0.0), (3000.0, 3000.0), 1.0, (3000, 3000)), Err(CaptureError::TooLarge));
     assert_eq!(CaptureBounds::between((0.0, 0.0), (1.0, 1.0), -1.0, (2, 2)), Err(CaptureError::Coordinates));
 }
+
+/// A valid 6.4 MiB crop, too noisy to fit a 6 MiB encoded slot.
+pub(crate) fn noisy_crop() -> super::RegionImage {
+    let mut state = 0x2143_6587_u32;
+    let mut rgb = alloc::vec![0; 1600 * 1400 * 3];
+    for word in rgb.chunks_exact_mut(4) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        word.copy_from_slice(&state.to_le_bytes());
+    }
+    super::RegionImage { width: 1600, height: 1400, rgb }
+}
+
+#[test]
+fn compressed_selection_budget_includes_header_checksum_and_end_chunk() {
+    let image = super::RegionImage { width: 1, height: 2048, rgb: alloc::vec![19; 3 * 2048] };
+    let encoded = image.encode_bounded_png(1024).unwrap();
+    assert_eq!(image.encode_bounded_png(encoded.len()).unwrap(), encoded);
+    assert_eq!(image.encode_bounded_png(encoded.len() - 1), Err(CaptureError::TooLarge));
+    assert_eq!(image.encode_bounded_png(0), Err(CaptureError::TooLarge));
+    let mut reader = ::png::Decoder::new(encoded.as_slice()).read_info().unwrap();
+    let mut rgb = alloc::vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut rgb).unwrap();
+    assert_eq!(rgb.as_slice(), image.rgb());
+}

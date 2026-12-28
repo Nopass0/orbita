@@ -13,8 +13,8 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextTooLarge;
 
-/// Maximum encoded bytes in the screenshot clipboard slot.
-pub const MAX_PNG_BYTES: usize = 1024 * 1024;
+/// Shared clipboard and file limit. A 1920×1080 RGB8 PNG fits even without compression.
+pub const MAX_PNG_BYTES: usize = 6 * 1024 * 1024;
 
 /// Why a trusted captured PNG was not accepted by the clipboard.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,8 +73,8 @@ impl Clipboard {
 
     /// Encode and replace the image slot with a trusted software capture.
     ///
-    /// Rejects oversize data before allocation. Failure preserves both
-    /// slots. Success changes only the image, not the existing text.
+    /// Bounds the encoded PNG to [MAX_PNG_BYTES]. Failure preserves both
+    /// slots. A successful replacement keeps the existing text.
     /// This does not grant any process permission to inspect the clipboard.
     ///
     /// ```
@@ -109,16 +109,16 @@ impl Clipboard {
         image: &RegionImage,
         viewport: Option<(usize, usize)>,
     ) -> Result<(), PngClipboardError> {
-        if image.encoded_png_len() > MAX_PNG_BYTES {
-            return Err(PngClipboardError::TooLarge);
-        }
         let next = self
             .generation
             .checked_add(1)
             .ok_or(PngClipboardError::IdentifierExhausted)?;
         let preview = viewport.map(|bounds| CapturePreview::from_region(image, bounds))
             .transpose().map_err(PngClipboardError::Preview)?;
-        let encoded = image.encode_png().map_err(PngClipboardError::Encode)?;
+        let encoded = image.encode_bounded_png(MAX_PNG_BYTES).map_err(|error| match error {
+            CaptureError::TooLarge => PngClipboardError::TooLarge,
+            error => PngClipboardError::Encode(error),
+        })?;
         self.generation = next;
         self.png = Some(encoded);
         self.preview = preview;
@@ -212,9 +212,32 @@ mod tests {
     }
 
     #[test]
+    fn full_hd_clipboard_keeps_original_pixels_and_independent_thumbnail() {
+        use crate::screenshot::SoftwareFrame;
+
+        let pixels: Vec<_> = (0..1920 * 1080)
+            .map(|i| ((i % 1920) * 255) ^ ((i / 1920) << 16))
+            .collect();
+        let image = SoftwareFrame::new(&pixels, 1920, 1080, 1920)
+            .unwrap()
+            .capture((1920.0, 1080.0), (0.0, 0.0), 1.0)
+            .unwrap();
+        let mut clipboard = Clipboard::default();
+        clipboard.set_capture_png_with_preview(&image, (1920, 1080)).unwrap();
+        let key = clipboard.capture_key().unwrap();
+        assert_eq!(clipboard.preview_for(key).unwrap().size(), (512, 288));
+        let png = clipboard.png_for(key).unwrap();
+        assert!(png.len() < 1024 * 1024);
+        let mut reader = png::Decoder::new(png).read_info().unwrap();
+        let mut rgb = alloc::vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut rgb).unwrap();
+        assert_eq!((info.width, info.height), (1920, 1080));
+        assert_eq!(rgb.as_slice(), image.rgb());
+    }
+
+    #[test]
     fn typed_image_keeps_text_and_rejected_crop_preserves_both_slots() {
         use crate::screenshot::SoftwareFrame;
-        use alloc::vec;
 
         let mut clipboard = Clipboard::default();
         clipboard.set_text("старый текст").unwrap();
@@ -222,7 +245,8 @@ mod tests {
             .unwrap()
             .capture((0.0, 0.0), (2.0, 1.0), 1.0)
             .unwrap();
-        clipboard.set_capture_png(&tiny).unwrap();
+        clipboard.set_capture_png_with_preview(&tiny, (2, 1)).unwrap();
+        let key = clipboard.capture_key().unwrap();
         let exact = tiny.encode_png().unwrap();
         assert_eq!(clipboard.png(), Some(exact.as_slice()));
         let mut decoder = png::Decoder::new(exact.as_slice()).read_info().unwrap();
@@ -231,15 +255,14 @@ mod tests {
         assert_eq!(pixels, [0x12, 0x34, 0x56, 0xa0, 0xb1, 0xc2]);
         assert_eq!(clipboard.text(), "старый текст");
 
-        let large = vec![0u32; 600 * 600];
-        let oversize = SoftwareFrame::new(&large, 600, 600, 600)
-            .unwrap()
-            .capture((0.0, 0.0), (600.0, 600.0), 1.0)
-            .unwrap();
+        let oversize = crate::screenshot::tests::noisy_crop();
         assert_eq!(
-            clipboard.set_capture_png(&oversize),
+            clipboard.set_capture_png_with_preview(&oversize, (512, 288)),
             Err(PngClipboardError::TooLarge)
         );
+        assert_eq!(clipboard.capture_key(), Some(key));
+        assert_eq!(clipboard.preview_for(key).unwrap().pixels(), &[0x12_3456, 0xa0_b1c2]);
+        assert_eq!(clipboard.text(), "старый текст");
         clipboard.set_text("new text").unwrap();
         assert_eq!(clipboard.png(), Some(exact.as_slice()));
         clipboard.clear_png();

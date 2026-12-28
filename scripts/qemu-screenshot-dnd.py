@@ -6,8 +6,6 @@ import re
 import runpy
 import subprocess
 import time
-import struct
-import zlib
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("--gui-smoke", required=True)
@@ -16,10 +14,13 @@ p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verif
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
+p.add_argument("--large", action="store_true", help="save a 960×540 selection larger than 1 MiB in RGB")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
+if a.large and not a.save_verifier:
+    p.error("--large requires --save-verifier and --save-disk")
 if a.save_verifier and a.assert_live_readonly:
     p.error("normal save verification and Live read-only verification are separate modes")
 a.out.mkdir(parents=True, exist_ok=True)
@@ -108,8 +109,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                 shot("frozen-second")
             mouse(True)
             time.sleep(.55)
-            move(762, 575)
+            large = a.large and number == 2
+            end = (1415, 908) if large else (762, 575)
+            move(*end)
             time.sleep(.55)
+            if large:
+                shot("large-selection")
             mouse(False)
             until(lambda: log().count("screenshot pilot clipboard notice queued")==number,
                   "successful clipboard selection and notice")
@@ -150,6 +155,14 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "copied":2,
             "require_manual_history_check":True,
         }
+        selected = re.findall(r"screenshot preview selected (\d+)x(\d+)", log())
+        assert len(selected) == 2, selected
+        sw, sh = map(int, selected[-1])
+        if a.large:
+            assert 950 <= sw <= 970 and 530 <= sh <= 550, (sw, sh)
+        else:
+            assert 300 <= sw <= 315 and 200 <= sh <= 215, (sw, sh)
+        result["source_size"] = [sw, sh]
         paired_actions = bool(a.assert_preview and a.save_verifier)
         action_y = 422 if paired_actions else 369
         if a.assert_preview:
@@ -162,13 +175,26 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             viewed = shot("viewer-open")
             size = re.findall(r"screenshot viewer opened (\d+)x(\d+)", log())[-1]
             w, height = map(int, size)
-            assert 290 <= w <= 325 and 190 <= height <= 225, size
+            expected = (sw, sh)
+            if a.large:
+                expected = (512, sh * 512 // sw) if 512 * sh <= 288 * sw else (sw * 288 // sh, 288)
+            assert (w, height) == expected, (size, expected)
             left, top = (1920 - w)//2, (1080 - (height + 44))//2 + 36
             frozen_w, frozen_h, frozen = h["read_ppm"](a.out / "frozen-second.ppm")
             assert (frozen_w, frozen_h) == (1920, 1080)
             photo = roi(viewed, left + 12, top + 12, w - 24, height - 24, step=6)
-            best = max(sum(x == y for x,y in zip(photo, roi(frozen, x0 + 12, y0 + 12, w - 24, height - 24, step=6))) / len(photo)
-                       for x0 in range(451, 461) for y0 in range(364, 374))
+            # The thumbnail samples the centre of each destination pixel.
+            cols = [(2*x + 1) * sw // (2*w) for x in range(12, w - 12, 6)]
+            rows = [(2*y + 1) * sh // (2*height) for y in range(12, height - 12, 6)]
+            offsets = [(y * frozen_w + x) * 3 for y in rows for x in cols]
+
+            def preview_match(x0, y0):
+                base = (y0 * frozen_w + x0) * 3
+                samples = b"".join(frozen[base+i:base+i+3] for i in offsets)
+                assert len(samples) == len(photo)
+                return sum(x == y for x, y in zip(photo, samples)) / len(photo)
+
+            best = max(preview_match(x0, y0) for x0 in range(451, 461) for y0 in range(364, 374))
             assert best >= .97, best
             assert delta(roi(before_open, left, top, w, height), roi(viewed, left, top, w, height)) > .1
             q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("alt","shift")], **{"hold-time":140})
@@ -274,28 +300,20 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
 
 if a.save_verifier:
     png = subprocess.check_output([str(a.save_verifier), "read-screenshot-notice-proof", str(a.save_disk)])
-    width, height = struct.unpack_from(">II", png, 16)
-    assert png[24:29] == bytes([8, 2, 0, 0, 0]), "expected RGB8, filter method 0"
-    at, blocks = 8, []
-    while at < len(png):
-        size, kind = struct.unpack_from(">I4s", png, at)
-        data = png[at + 8:at + 8 + size]
-        assert zlib.crc32(kind + data) == struct.unpack_from(">I", png, at + 8 + size)[0]
-        if kind == b"IDAT":
-            blocks.append(data)
-        at += size + 12
-    assert at == len(png)
-    payload = zlib.decompress(b"".join(blocks))
-    stride = 3 * width + 1
-    assert len(payload) == height * stride and all(payload[i] == 0 for i in range(0, len(payload), stride))
-    assert 300 <= width <= 315 and 200 <= height <= 215, (width, height)
+    decode = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-screenshot-crop.py")))["png"]
+    width, height, payload = decode(png)
+    assert (width, height) == (sw, sh), "save must preserve the full selection"
+    assert len(png) <= 6 * 1024 * 1024
+    if a.large:
+        assert len(payload) > 1024 * 1024 and len(png) < len(payload), "expected compressed desktop"
+    stride = 3 * width
     frame_w, frame_h, frozen = h["read_ppm"](a.out / "frozen-second.ppm")
     assert (frame_w, frame_h) == (1920, 1080)
     # QMP absolute pointer positions are rounded. Crosshair overlay touches
     # only the top-left edge of the frame; compare every interior RGB byte.
     def matches(left, top):
         for y in range(12, height - 12):
-            start = y * stride + 1 + 12 * 3
+            start = y * stride + 12 * 3
             other = ((y + top) * frame_w + left + 12) * 3
             length = (width - 24) * 3
             if payload[start:start + length] != frozen[other:other + length]:
@@ -303,4 +321,7 @@ if a.save_verifier:
         return True
     assert any(matches(x, y) for x in range(452, 458) for y in range(365, 371)), "saved crop differs"
     (a.out / "notice-saved.png").write_bytes(png)
+    result["saved_png_bytes"] = len(png)
+    result["saved_rgb_bytes"] = len(payload)
+    (a.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print("SCREENSHOT_NOTICE_SAVE_QEMU_PASS")

@@ -61,17 +61,23 @@ def png(data):
     if (depth, colour, comp, filt, interlace) != (8, 2, 0, 0, 0) or not w or not h:
         raise ValueError("expected opaque non-interlaced RGB8")
     row = w * 3
-    if row * h > MAX_CAPTURE or h > 65535:
+    if row * h > MAX_CAPTURE or max(w, h) > 65535:
         raise ValueError("PNG exceeds the guest RGB bounds")
     expected = (row + 1) * h
     decoder = zlib.decompressobj()
     scanlines = decoder.decompress(idat, expected + 1)
     if len(scanlines) != expected or not decoder.eof or decoder.unused_data:
         raise ValueError("invalid zlib stream or excess decoded data")
-    if any(scanlines[::row + 1]):
-        raise ValueError("guest RGB8 encoder uses filter 0 only")
-    view = memoryview(scanlines)
-    return w, h, b"".join(view[i + 1:i + 1 + row] for i in range(0, expected, row + 1))
+    decoded = bytearray()
+    for i in range(0, expected, row + 1):
+        pixels = bytearray(scanlines[i + 1:i + 1 + row])
+        if scanlines[i] == 1:  # Sub predicts from the previous pixel on this row.
+            for j in range(3, row):
+                pixels[j] = (pixels[j] + pixels[j - 3]) & 255
+        elif scanlines[i] != 0:
+            raise ValueError("expected RGB8 filter 0 or 1")
+        decoded.extend(pixels)
+    return w, h, bytes(decoded)
 
 
 def compare(frame, capture, x, y):
