@@ -115,6 +115,8 @@ def yandex_entry(index):
 # Only reviewed, non-executable, private files next to the pinned program.
 YANDEX_DATA = frozenset((
     "icudtl.dat", "resources.pak", "snapshot_blob.bin", "v8_context_snapshot.bin",
+    "browser_100_percent.pak", "browser_200_percent.pak",
+    "yandex_100_percent.pak", "yandex_200_percent.pak",
     "chrome_100_percent.pak", "chrome_200_percent.pak", "locales/en-US.pak", "locales/ru.pak",
 ))
 
@@ -123,6 +125,7 @@ def inventory(path):
     """List executable candidates by header. Never resolve links or run launcher scripts."""
     rows = []
     data = []
+    other_packs = []
     counts = {"regular": 0, "links": 0, "candidates": 0}
 
     def visit(key, item, stream):
@@ -138,6 +141,10 @@ def inventory(path):
         if (not item.mode & 0o6111 and not item.issparse() and 0 < item.size <= deb.MAX_DATA
                 and key.is_relative_to("opt/yandex/browser")):
             relative = key.relative_to("opt/yandex/browser").as_posix()
+            if (relative not in YANDEX_DATA and len(other_packs) < 16
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.pak", relative)):
+                # Diagnostic names only. Never add unreviewed packs to a guest.
+                other_packs.append(dict(name=relative, bytes=item.size))
             if relative in YANDEX_DATA:
                 if any(row["name"] == relative for row in data):
                     raise ValueError("ambiguous Yandex resource")
@@ -162,7 +169,7 @@ def inventory(path):
                              privileged=bool(item.mode & 0o6000)))
 
     deb.archive_members(path, visit)
-    return dict(counts, entries=rows, yandex_data=data)
+    return dict(counts, entries=rows, yandex_data=data, other_packs=other_packs)
 
 
 def unique_program(catalog, package):

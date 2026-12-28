@@ -23,10 +23,11 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg
-          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_chromium_window test_upstream_apps test_deb_command
+          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_command_pair test_chromium_window test_upstream_apps test_deb_command
       - name: Build the Orbita import tools
         run: |
           cargo build --release --locked -p orbita-build
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
           mkdir -p target/orbita-rtld
           docker run --rm --workdir /orbita \
             -v "$PWD/scripts:/orbita/scripts:ro" \
@@ -47,9 +48,24 @@ jobs:
             --report target/yandex-proof/input.json --output target/yandex-commands/yandex_browser.orbimg
           test -s target/yandex-commands/yandex_browser.orbimg
           target/release/orbita-build pack-all --commands target/yandex-commands
-      - name: Build native guest and start the browser without a network device
+      - name: Build two guest kernels from the same source
+        id: kernels
         run: |
-          RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit,orbita-linux-abi/syscall-tail
+          features=v8-browser,desktop-screenshots,test-kit,orbita-linux-abi/syscall-tail
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+          cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/eager.efi"
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features,command-pages"
+          accel=$(bash scripts/qemu-ci-cpu.sh)
+          echo "accelerator=$accel" >> "$GITHUB_OUTPUT"
+      - name: Compare cold version commands across four fresh guests
+        if: steps.kernels.outputs.accelerator == 'kvm'
+        run: |
+          python3 -B scripts/command_pair.py --case yandex --eager "$RUNNER_TEMP/eager.efi" \
+            --paged target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+            --pkg target/orbita-commands-pkg.img --out target/yandex-proof/cold
+      - name: Start the browser in a fresh guest without a network device
+        if: "!cancelled() && steps.kernels.outcome == 'success'"
+        run: |
           accel=$(bash scripts/qemu-ci-cpu.sh)
           python3 -B scripts/qemu-chromium-window.py --browser yandex --record-window --cpu-accelerator "$accel" \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/guest
@@ -72,6 +88,8 @@ jobs:
           if-no-files-found: warn
           path: |
             target/yandex-proof/input.json
+            target/yandex-proof/cold/summary.json
+            target/yandex-proof/cold/*/results.json
             target/yandex-proof/guest/results.json
             target/yandex-proof/guest/navigation.mp4
             target/yandex-proof/guest/yandex-*.png

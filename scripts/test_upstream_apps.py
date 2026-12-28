@@ -195,6 +195,9 @@ class Release(unittest.TestCase):
                                ("opt/yandex/browser/locales/ru.pak", 0o4755),
                                ("opt/yandex/browser/resources.pak", 0o755),
                                ("opt/yandex/browser/custom.pak", 0o644),
+                               ("opt/yandex/browser/yandex_100_percent.pak", 0o644),
+                               ("opt/yandex/browser/browser_200_percent.pak", 0o644),
+                               ("opt/yandex/browser/private/code.pak", 0o644),
                                ("other/opt/yandex/browser/chrome_100_percent.pak", 0o644)):
                 item = tarfile.TarInfo(name)
                 item.mode, item.size = mode, 1
@@ -204,9 +207,13 @@ class Release(unittest.TestCase):
             accept(apps.deb.relative(item.name), item, None)
 
         with patch.object(apps.deb, "archive_members", scan):
-            rows = apps.inventory("ignored")["yandex_data"]
+            catalog = apps.inventory("ignored")
+            rows = catalog["yandex_data"]
+            self.assertEqual(catalog["other_packs"], [{"name": "custom.pak", "bytes": 1}])
         self.assertEqual(rows, [{"name": "icudtl.dat", "bytes": 1},
-                                {"name": "locales/en-US.pak", "bytes": 1}])
+                                {"name": "locales/en-US.pak", "bytes": 1},
+                                {"name": "yandex_100_percent.pak", "bytes": 1},
+                                {"name": "browser_200_percent.pak", "bytes": 1}])
 
         def twice(path, accept):
             scan(path, accept)
