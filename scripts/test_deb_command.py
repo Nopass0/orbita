@@ -155,6 +155,71 @@ class TestSelection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "data size"):
             self.feed(record(ENTRY.parent / "photo", b"t"))
 
+    def test_dlopen_rejects_paths_reserved_names_and_duplicate_roots(self):
+        for name in ("", "..", ".", "a.so.", "/usr/lib/a.so", dc.LINKER, "a..so.0",
+                     r"dir\a.so", "$ORIGIN/a.so", "token.some", "z" * 253 + ".so"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "dlopen"):
+                dc.Selection(self.root, ENTRY, [], [], [name])
+        for names in (["a.so"] * 2, [f"lib{i}.so" for i in range(513)]):
+            with self.assertRaisesRegex(ValueError, "dlopen"):
+                dc.Selection(self.root, ENTRY, [], [], names)
+
+    def test_dlopen_requires_the_matching_unique_soname(self):
+        self.deb.write_bytes(CODE)
+        header = b"Dynamic section at offset 1\n(NEEDED) Shared library: [libffi.so.8]\n"
+        tag = b"(SONAME) Library soname: [libinput.so.1]\n"
+        for data in (b"", tag * 2, tag.replace(b".1", b".2"), b"(SONAME) malformed\n"):
+            result = subprocess.CompletedProcess([], 0, header + data, b"")
+            with patch.object(subprocess, "run", return_value=result), self.assertRaisesRegex(
+                    ValueError, "DT_SONAME"):
+                dc.needed(self.deb, "libinput.so.1", role="dlopen")
+        result = subprocess.CompletedProcess([], 0, header + tag, b"")
+        with patch.object(subprocess, "run", return_value=result):
+            self.assertEqual(dc.needed(self.deb, "libinput.so.1", role="dlopen"), {"libffi.so.8"})
+
+    def test_dlopen_resolves_local_aliases_cycles_and_missing_transitive_modules(self):
+        self.picked = dc.Selection(self.root, ENTRY, [], [], ["extra.so", "absent.so"])
+        self.feed(record(ENTRY, CODE, 0o755), record("usr/lib/extra.so", link="extra.so.0"),
+                  record("usr/lib/extra.so.0", CODE), record("usr/lib/dep.so", CODE),
+                  record("usr/lib/unused.so", CODE))
+        report = {"missing_files": [], "missing_libraries": []}
+        calls = {}
+
+        def scan(path, key, *, role="library"):
+            self.assertNotIn(key, calls)
+            calls[key] = role
+            return {ENTRY: set(), "extra.so": {"dep.so"}, "dep.so": {"other.so", "extra.so"}}[key]
+
+        with patch.object(dc, "needed", side_effect=scan):
+            files = dc.closure(self.picked, report)
+        self.assertEqual(calls, {ENTRY: "program", "extra.so": "dlopen", "dep.so": "library"})
+        self.assertEqual(report["missing_libraries"], ["absent.so", "other.so"])
+        self.assertEqual(report["libraries"], ["dep.so", "extra.so"])
+        self.assertEqual(files["extra.so"], self.picked.members[PurePosixPath("usr/lib/extra.so.0")])
+
+    def test_convert_forwards_explicit_roots_and_preserves_helpers_and_resources(self):
+        builder = self.root / "builder"
+        builder.write_bytes(b"test")
+        output = self.root / "out" / "Discord.orbimg"
+        output.parent.mkdir()
+        self.picked = dc.Selection(self.root, ENTRY, ["side"], ["logo"], ["b.so.0", "a.so"])
+        self.feed(record(ENTRY, CODE, 0o755), record(ENTRY.parent / "side", CODE, 0o755),
+                  record(ENTRY.parent / "logo", b"logo"))
+        commands = []
+
+        def build(cmd, **kw):
+            commands.append(cmd)
+            if cmd[1] == "import-linux":
+                cmd[4].write_bytes(b"ORBIMG\x05\x01")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(subprocess, "run", side_effect=build):
+            dc.convert(self.picked, {}, builder, output)
+        self.assertEqual(commands[0][5:], ["--dlopen", "b.so.0", "--dlopen", "a.so",
+                                          "--helper", "/opt/Discord/side",
+                                          "--resources", "/opt/Discord/logo"])
+        self.assertEqual([cmd[1] for cmd in commands], ["import-linux", "verify"])
+
     def test_existing_output_is_never_replaced(self):
         previous = self.root / "Discord.orbimg"
         previous.write_bytes(b"existing")

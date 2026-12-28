@@ -21,6 +21,12 @@ fn malformed(e: object::read::Error) -> Error {
 /// Read only PT_DYNAMIC and the file-backed PT_LOAD containing its
 /// strings. Section headers are neither required nor authoritative.
 fn needed(source: &[u8], primary: bool) -> io::Result<Vec<String>> {
+    dependencies(source, primary, None)
+}
+
+// Only explicitly requested dlopen roots must declare a matching SONAME.
+// Ordinary DT_NEEDED entries retain their existing alias semantics.
+fn dependencies(source: &[u8], primary: bool, expected: Option<&str>) -> io::Result<Vec<String>> {
     let h = elf::FileHeader64::<Le>::parse(source).map_err(malformed)?;
     let kind = h.e_type(Le);
     if !h.is_little_endian()
@@ -48,6 +54,7 @@ fn needed(source: &[u8], primary: bool) -> io::Result<Vec<String>> {
         .ok_or_else(|| Error::other("empty dynamic segment"))?;
     let (mut addr, mut len, mut terminated) = (None, None, false);
     let mut offsets = Vec::new();
+    let mut soname = None;
     for d in entries {
         let v = d.d_val(Le);
         match d.d_tag(Le) {
@@ -61,6 +68,11 @@ fn needed(source: &[u8], primary: bool) -> io::Result<Vec<String>> {
                 return Err(Error::other("duplicate dynamic string table"));
             }
             elf::DT_NEEDED => offsets.push(v),
+            elf::DT_SONAME if expected.is_some() => {
+                if soname.replace(v).is_some() {
+                    return Err(Error::other("duplicate DT_SONAME"));
+                }
+            }
             elf::DT_CONFIG
             | elf::DT_AUDIT
             | elf::DT_DEPAUDIT
@@ -93,17 +105,25 @@ fn needed(source: &[u8], primary: bool) -> io::Result<Vec<String>> {
         }
     }
     let strings = strings.ok_or_else(|| Error::other("unmapped dependency table"))?;
+    let basename = |pos: u64| {
+        usize::try_from(pos)
+            .ok()
+            .and_then(|i| strings.get(i..))
+            .and_then(|s| s.iter().take(256).position(|b| *b == 0).map(|n| &s[..n]))
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .filter(|s| valid_name(s) && s.contains(".so"))
+    };
+    if let Some(name) = expected
+        && soname.and_then(basename) != Some(name)
+    {
+        return Err(Error::other("missing or mismatched DT_SONAME"));
+    }
     offsets
         .into_iter()
         .map(|pos| {
-            let name = usize::try_from(pos)
-                .ok()
-                .and_then(|i| strings.get(i..))
-                .and_then(|s| s.iter().take(256).position(|b| *b == 0).map(|n| &s[..n]))
-                .and_then(|s| std::str::from_utf8(s).ok())
-                .filter(|s| valid_name(s) && s.contains(".so"))
-                .ok_or_else(|| Error::other("invalid dependency basename"))?;
-            Ok(name.to_owned())
+            basename(pos)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::other("invalid dependency basename"))
         })
         .collect()
 }
@@ -141,6 +161,7 @@ fn collect(
     root: &Path,
     program: &[u8],
     helpers: &[(String, Vec<u8>)],
+    dlopen: &[&str],
     mut budget: usize,
 ) -> io::Result<Vec<(String, Vec<u8>)>> {
     let limit = (MAX_FILES - 2)
@@ -149,6 +170,7 @@ fn collect(
     let mut modules = BTreeMap::new();
     let mut pending = BTreeSet::new();
     pending.extend(needed(program, true)?);
+    pending.extend(dlopen.iter().map(|name| (*name).to_owned()));
     for (name, helper) in helpers {
         pending.extend(needed(helper, false).map_err(|e| Error::other(format!("{name}: {e}")))?);
     }
@@ -162,7 +184,9 @@ fn collect(
         }
         let source = bounded(&find(root, &name)?, budget as u64)?;
         budget -= source.len();
-        let children = needed(&source, false).map_err(|e| Error::other(format!("{name}: {e}")))?;
+        let expected = dlopen.contains(&name.as_str()).then_some(name.as_str());
+        let children = dependencies(&source, false, expected)
+            .map_err(|e| Error::other(format!("{name}: {e}")))?;
         modules.insert(name, source);
         pending.extend(
             children
@@ -190,11 +214,40 @@ fn private_path(root: &Path, guest: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn options(mut args: &[String]) -> io::Result<(Vec<&str>, &[String])> {
+fn soname(name: &str) -> bool {
+    name != LINKER
+        && valid_name(name)
+        && !name.contains("..")
+        && !name.ends_with('.')
+        && (name.ends_with(".so") || name.contains(".so."))
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    helpers: Vec<&'a str>,
+    dlopen: Vec<&'a str>,
+    data: &'a [String],
+}
+
+fn options(mut args: &[String]) -> io::Result<Options<'_>> {
     let mut helpers = Vec::new();
+    let mut dlopen = Vec::new();
     let mut data = &args[..0];
     while let Some((key, tail)) = args.split_first() {
         match key.as_str() {
+            "--dlopen" => {
+                let Some((name, rest)) = tail.split_first() else {
+                    return Err(Error::other("expected --dlopen SONAME"));
+                };
+                if !soname(name) || dlopen.len() >= MAX_FILES - 2 || dlopen.contains(&name.as_str())
+                {
+                    return Err(Error::other(
+                        "invalid, duplicate or excessive dlopen SONAME",
+                    ));
+                }
+                dlopen.push(name.as_str());
+                args = rest;
+            }
             "--helper"
                 if helpers.len() < command::MAX_HELPERS
                     && tail.first().is_some_and(|s| s.starts_with('/')) =>
@@ -210,12 +263,16 @@ fn options(mut args: &[String]) -> io::Result<(Vec<&str>, &[String])> {
             }
             _ => {
                 return Err(Error::other(
-                    "expected --helper /opt/NAME/FILE or --resources /path ...",
+                    "expected --helper /opt/NAME/FILE, --dlopen SONAME or --resources /path ...",
                 ));
             }
         }
     }
-    Ok((helpers, data))
+    Ok(Options {
+        helpers,
+        dlopen,
+        data,
+    })
 }
 
 fn read_helpers(
@@ -256,7 +313,7 @@ fn read_helpers(
 }
 
 pub(super) fn prepare(root: &Path, file: &Path, output: &Path, args: &[String]) -> io::Result<()> {
-    let (paths, data) = options(args)?;
+    let options = options(args)?;
     let root = root.canonicalize()?;
     if !root.is_dir() || !file.is_file() {
         return Err(Error::other(
@@ -271,10 +328,10 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, args: &[String]) 
     let linker = ready::read_editor(&workspace_root())?;
     let program = bounded(file, (MAX_BYTES - linker.len()) as u64)?;
     let mut budget = MAX_BYTES - linker.len() - program.len();
-    let helpers = read_helpers(&root, name, &paths, &mut budget)?;
-    let modules = collect(&root, &program, &helpers, budget)?;
+    let helpers = read_helpers(&root, name, &options.helpers, &mut budget)?;
+    let modules = collect(&root, &program, &helpers, &options.dlopen, budget)?;
     let count = modules.len();
-    let files = resources::collect(&root, name, data)?;
+    let files = resources::collect(&root, name, options.data)?;
     let resources = files.len();
     let image = command::import_with_helpers(name, program, linker, modules, helpers, files)
         .map_err(Error::other)?;
@@ -288,7 +345,7 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, args: &[String]) 
         "{} -> {} (ORBIMG v5, {count} libraries, {} helpers, {resources} resources, {} bytes)",
         file.display(),
         output.display(),
-        paths.len(),
+        options.helpers.len(),
         image.len()
     );
     Ok(())
@@ -310,11 +367,15 @@ mod tests {
             "/opt/test/check",
         ]
         .map(String::from);
-        let (helpers, data) = options(&args).unwrap();
+        let Options { helpers, data, .. } = options(&args).unwrap();
         assert_eq!(helpers, ["/opt/test/report", "/opt/test/check"]);
         assert_eq!(data, &args[3..5]);
-        let (helpers, data) = options(&[]).unwrap();
-        assert!(helpers.is_empty() && data.is_empty());
+        let Options {
+            helpers,
+            dlopen,
+            data,
+        } = options(&[]).unwrap();
+        assert!(helpers.is_empty() && dlopen.is_empty() && data.is_empty());
         for raw in [
             &["--helper"][..],
             &["--resources"],
@@ -456,6 +517,91 @@ mod tests {
     }
 
     #[test]
+    fn dlopen_takes_unique_basenames_and_never_interprets_a_host_path() {
+        let args = [
+            "--dlopen",
+            "liba.so.0",
+            "--resources",
+            "/opt/test/x",
+            "--dlopen",
+            "libb.so",
+            "--helper",
+            "/opt/test/check",
+        ]
+        .map(String::from);
+        let selected = options(&args).unwrap();
+        assert_eq!(selected.dlopen, ["liba.so.0", "libb.so"]);
+        assert_eq!(selected.helpers, ["/opt/test/check"]);
+        assert_eq!(selected.data, &args[3..4]);
+        for bad in [
+            "",
+            ".",
+            "../a.so",
+            "/a.so",
+            "a\\b.so",
+            "$ORIGIN/a.so",
+            "a.some",
+            "a.so.",
+            ".bad.so",
+            "a..so",
+            "a.so.1/other",
+            LINKER,
+            "--helper",
+        ] {
+            assert!(options(&["--dlopen".into(), bad.into()]).is_err(), "{bad}");
+        }
+        assert!(options(&["--dlopen".into()]).is_err());
+        assert!(options(&["--dlopen", "a.so", "--dlopen", "a.so"].map(String::from)).is_err());
+        let too_many = (0..MAX_FILES)
+            .flat_map(|i| ["--dlopen".into(), format!("lib{i}.so")])
+            .collect::<Vec<_>>();
+        assert!(options(&too_many).is_err());
+    }
+
+    #[test]
+    fn explicit_modules_require_their_own_soname_and_transitive_closure() {
+        let base = std::env::temp_dir().join(format!("orbita-dlopen-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let root = base.canonicalize().unwrap();
+        let lib = root.join("usr/lib");
+        fs::create_dir_all(&lib).unwrap();
+        let command = metadata(&["a.so"]);
+        fs::write(lib.join("a.so"), metadata(&[LINKER])).unwrap();
+        let fetch = |budget| collect(&root, &command, &[], &["plugin.so.0"], budget);
+        assert!(fetch(3072).is_err());
+        let path = lib.join("plugin.so.0");
+        let mut plugin = metadata(&["plugin.so.0", "b.so"]);
+        fs::write(&path, &plugin).unwrap();
+        assert!(fetch(3072).unwrap_err().to_string().contains("DT_SONAME"));
+        plugin[288] = 14; // DT_SONAME
+        let mut double = plugin.clone();
+        double[304] = 14; // DT_SONAME
+        fs::write(&path, double).unwrap();
+        assert!(
+            fetch(3072)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate DT_SONAME")
+        );
+        let mut wrong = plugin.clone();
+        wrong[513] = b'x';
+        fs::write(&path, wrong).unwrap();
+        assert!(fetch(3072).unwrap_err().to_string().contains("DT_SONAME"));
+        fs::write(&path, plugin).unwrap();
+        assert!(fetch(3072).unwrap_err().to_string().contains("b.so"));
+        fs::write(lib.join("b.so"), metadata(&["plugin.so.0", "a.so"])).unwrap();
+        assert!(fetch(3071).is_err());
+        let names = fetch(3072)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.0)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a.so", "b.so", "plugin.so.0"]);
+        assert_eq!(collect(&root, &command, &[], &[], 1024).unwrap().len(), 1);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn closure_deduplicates_cycles_and_limits_reads_to_root_and_total_budget() {
         let base = std::env::temp_dir().join(format!("orbita-closure-{}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
@@ -464,11 +610,11 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let command = metadata(&["b.so", "a.so", "a.so"]);
         std::fs::write(lib.join("a.so"), metadata(&["b.so", LINKER])).unwrap();
-        assert!(collect(&root, &command, &[], 2048).is_err());
+        assert!(collect(&root, &command, &[], &[], 2048).is_err());
         std::fs::write(lib.join("b.so"), metadata(&["a.so"])).unwrap();
-        assert!(collect(&root, &command, &[], 2047).is_err());
+        assert!(collect(&root, &command, &[], &[], 2047).is_err());
         assert_eq!(
-            collect(&root, &command, &[], 2048)
+            collect(&root, &command, &[], &[], 2048)
                 .unwrap()
                 .iter()
                 .map(|(k, _)| k.as_str())
@@ -477,10 +623,10 @@ mod tests {
         );
         assert!(find(&root, "../a.so").is_err());
         let helpers = [("report".to_owned(), metadata(&["a.so", "c.so"]))];
-        assert!(collect(&root, &command, &helpers, 3072).is_err());
+        assert!(collect(&root, &command, &helpers, &[], 3072).is_err());
         fs::write(lib.join("c.so"), metadata(&["a.so", LINKER])).unwrap();
-        assert!(collect(&root, &command, &helpers, 3071).is_err());
-        let combined = collect(&root, &command, &helpers, 3072).unwrap();
+        assert!(collect(&root, &command, &helpers, &[], 3071).is_err());
+        let combined = collect(&root, &command, &helpers, &[], 3072).unwrap();
         assert_eq!(combined.len(), 3);
         assert_eq!(combined[2].0, "c.so");
         fs::remove_file(lib.join("c.so")).unwrap();
@@ -488,7 +634,7 @@ mod tests {
         {
             std::fs::write(base.join("external"), metadata(&[])).unwrap();
             std::os::unix::fs::symlink(base.join("external"), lib.join("c.so")).unwrap();
-            assert!(collect(&root, &metadata(&["c.so"]), &[], 1024).is_err());
+            assert!(collect(&root, &metadata(&["c.so"]), &[], &[], 1024).is_err());
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

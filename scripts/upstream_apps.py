@@ -44,6 +44,10 @@ DISCORD_SIZE = 4_646_180
 DISCORD_PROGRAM = "/usr/share/discord/discord"
 DISCORD_HELPER = "updater_bootstrap"
 DISCORD_DATA = "launcher.conf"
+# This release opens the Wayland client by name, outside DT_NEEDED.
+# libc and libgcc cover the launcher pair. The client also needs libffi.
+DISCORD_DLOPEN = ("libwayland-client.so.0",)
+DISCORD_PACKAGES = frozenset({"deb-libc6", "deb-libgcc-s1", "deb-libwayland-client0", "deb-libffi8"})
 DISCORD_FILES = {"discord": 398_448, DISCORD_HELPER: 9_678_384}
 
 LIMIT = 512 << 20
@@ -202,14 +206,19 @@ def unique_program(catalog, package):
     return found[0] if len(found) == 1 else None
 
 
-def pinned_libraries(lock):
+def pinned_libraries(lock, only=None):
     """Reuse the existing SHA-256 pins without fetching the Chrome package or SDK."""
-    seen = set()
+    seen, selected = set(), set()
     for line in lock.read_text(encoding="utf-8").splitlines():
         if not line.startswith("deb-"):
             continue
         key, profiles, length, digest, url = line.split()
-        if "chrome" not in profiles.split(",") and key != "deb-libstdc++6":
+        if only is not None:
+            if key not in only:
+                continue
+            if key in selected:
+                raise ValueError("duplicate dependency pin")
+        elif "chrome" not in profiles.split(",") and key != "deb-libstdc++6":
             continue
         if not url.endswith("_amd64.deb"):
             continue
@@ -219,19 +228,23 @@ def pinned_libraries(lock):
                 or ".." in url.split("/") or name in seen
                 or not 0 < int(length) <= (64 << 20) or not re.fullmatch("[0-9a-f]{64}", digest)):
             raise ValueError("invalid dependency pin")
+        selected.add(key)
         seen.add(name)
         yield int(length), digest, url
+    if only is not None and selected != set(only):
+        raise ValueError("missing required dependency pin")
     if not seen:
         raise ValueError("no pinned desktop libraries")
 
 
-def libraries(cache):
+def libraries(cache, only=None):
     from concurrent.futures import ThreadPoolExecutor
     from locked_download import download as pinned_download
     lock = Path(__file__).resolve().parents[1] / "tests/linux-packages/ports.lock"
     cache.mkdir(parents=True, exist_ok=True)
+    pins = list(pinned_libraries(lock, only))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        items = list(pool.map(lambda row: pinned_download(cache, *row), pinned_libraries(lock)))
+        items = list(pool.map(lambda row: pinned_download(cache, *row), pins))
     return items
 
 
@@ -287,9 +300,11 @@ def inspect_deb(path, name, cache=None, output=None, builder=None):
             raise ValueError("unexpected browser program path")
         resources = sorted(row["name"] for row in catalog["yandex_data"])
         helpers = browser_helpers(catalog)
-    inputs = libraries(cache) if cache else []
-    args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers, output=output,
-                              builder=builder, library_deb=inputs)
+    launcher = output is not None and name == "discord"
+    inputs = libraries(cache, DISCORD_PACKAGES if launcher else None) if cache else []
+    args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers,
+                              dlopen=DISCORD_DLOPEN if launcher else (),
+                              output=output, builder=builder, library_deb=inputs)
     try:
         deb.run(args, report)
     except ValueError as error:

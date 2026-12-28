@@ -101,7 +101,12 @@ def archive_members(path, accept):
 class Selection:
     """Index SONAME links in memory. Host paths are generated independently."""
 
-    def __init__(self, folder, entry, helpers, resources):
+    def __init__(self, folder, entry, helpers, resources, dlopen=()):
+        if (len(dlopen) > 512 or len(set(dlopen)) != len(dlopen)
+                or any(not label(name) or name == LINKER or ".." in name or name.endswith(".")
+                       or not (name.endswith(".so") or ".so." in name) for name in dlopen)):
+            raise ValueError("invalid, duplicate or excessive dlopen SONAME")
+        self.dlopen = tuple(dlopen)
         self.folder = folder
         self.entry = entry
         self.wanted = {entry: "program"}
@@ -194,7 +199,12 @@ def needed(path, key, *, role="library"):
         raise ValueError(f"{key}: expected x86-64 dynamic code")
     result = subprocess.run(["readelf", "-Wld", path], env=TOOLS_ENV, capture_output=True,
                             timeout=30, check=True)
-    if role != "library":
+    if role == "dlopen":
+        # The Rust importer verifies the tag independently from PT_DYNAMIC.
+        sonames = re.findall(rb"\(SONAME\)\s+Library soname: \[([^\]]+)\]", result.stdout)
+        if sonames != [key.encode("ascii")] or result.stdout.count(b"(SONAME)") != 1:
+            raise ValueError(f"{key}: missing or mismatched DT_SONAME")
+    elif role != "library":
         names = re.findall(rb"\[Requesting program interpreter: ([^\]]+)\]", result.stdout)
         if names != [b"/lib64/ld-linux-x86-64.so.2"]:
             raise ValueError(f"{key}: expected the x86-64 glibc interpreter")
@@ -209,7 +219,9 @@ def needed(path, key, *, role="library"):
 
 
 def closure(selection, report):
-    pending = set()
+    # Explicit dlopen roots participate in the same bounded closure as the
+    # executable, helpers and their transitive DT_NEEDED dependencies.
+    pending = set(selection.dlopen)
     libraries = {}
     for key, role in selection.wanted.items():
         path = selection.members.get(key)
@@ -233,7 +245,8 @@ def closure(selection, report):
         if source is None:
             report["missing_libraries"].append(name)
         else:
-            pending.update(needed(source, name))
+            role = "dlopen" if name in selection.dlopen else "library"
+            pending.update(needed(source, name, role=role))
             libraries[name] = source
     report["missing_libraries"].sort()
     report["libraries"] = sorted(libraries)
@@ -252,7 +265,8 @@ def convert(selection, libraries, builder, output):
         os.link(source, lib / name)
     program = root / "opt" / selection.entry.name
     program.mkdir(parents=True)
-    args, resources = [], []
+    args = [part for name in selection.dlopen for part in ("--dlopen", name)]
+    resources = []
     for key, role in selection.wanted.items():
         dest = program / key.relative_to(selection.entry.parent)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -293,9 +307,11 @@ def run(args, report):
     report["program"] = entry
     report["requested_helpers"] = args.helper
     report["requested_resources"] = args.resource
+    report["requested_dlopen"] = list(getattr(args, "dlopen", ()))
     work = args.output.parent if args.output else None
     with tempfile.TemporaryDirectory(dir=work) as folder:
-        selection = Selection(Path(folder), relative(entry[1:]), args.helper, args.resource)
+        selection = Selection(Path(folder), relative(entry[1:]), args.helper, args.resource,
+                              report["requested_dlopen"])
         for i, path in enumerate([package, *args.library_deb]):
             if i:
                 path = regular(path)
@@ -317,6 +333,8 @@ def main(argv=None):
     parser.add_argument("--program", help="absolute package path, never a host binary")
     parser.add_argument("--library-deb", type=Path, action="append", default=[])
     parser.add_argument("--helper", action="append", default=[], help="adjacent executable basename")
+    parser.add_argument("--dlopen", action="append", default=[], metavar="SONAME",
+                        help="additional private library and its linked dependencies (repeatable)")
     parser.add_argument("--resource", action="append", default=[], help="relative adjacent file")
     parser.add_argument("--output", type=Path, help="new NAME.orbimg (default: inspect only)")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
