@@ -416,6 +416,57 @@ class OriginTests(TestCase):
         other = f"web-online: js-api 2 0 {1 << 16 | 4 << 12}\n"
         self.assertNotIn("receiver", first(other + source + row + end))
 
+    def test_missing_globals_need_the_exact_prototype_read_and_own_publication(self):
+        prefix = ("web-online: js-errors 2 0 0 0 9 0 1\n"
+                  "web-online: js-kinds 2 0 0 0 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n")
+        end = PUBLICATION.replace("published 0", "published 1")
+        word = 9 << 16 | 3 << 12 | 573
+        clue = f"web-online: js-api 2 0 {word}\nweb-online: js-source 2 0 2\n"
+        receiver = "web-online: js-receiver 2 1\n"
+        row = "web-online: js-candidates 2 320 11 0 0\r\n"
+
+        def first(data):
+            return diagnostics(prefix + data)["v8_api_clues"]["type"]
+
+        old = first(clue + receiver + end)
+        self.assertEqual(old, dict(script=9, operation="read_undefined", api="prototype",
+                                   source_kind="external_classic", receiver="short_identifier"))
+        self.assertEqual(first(clue + receiver + row + end),
+                         dict(old, nearby_missing_globals=["XPathResult", "AudioContext"]))
+        empty = row.replace("320 11", "0 0")
+        self.assertEqual(first(clue + receiver + empty + end), dict(old, nearby_missing_globals=[]))
+        full = row.replace("320 11 0 0", "1 11 91 320")
+        self.assertEqual(first(clue + receiver.replace("2 1", "2 2") + full + end),
+                         dict(old, receiver="identifier", nearby_missing_globals=[
+                             "AbortController", "AudioContext", "HTMLButtonElement", "XPathResult"]))
+        for data in (row + receiver + end, receiver + end + row, receiver + row * 2 + end,
+                     receiver + row.replace(" 2 ", " 3 ") + end,
+                     *(receiver + f"web-online: js-candidates 2 {bad}\n" + end for bad in (
+                         "321 0 0 0", "1 11 1 0", "11 0 1 0", "0 0 0 1", "320 0",
+                         "320 0 0 0 0", "1 2 3 -1", "1 0 00 0", "1 0 0 private"))):
+            self.assertEqual(first(clue + data), old)
+        for data in (clue, clue + receiver.replace("2 1", "2 0"),
+                     clue + receiver.replace("2 1", "2 3"),
+                     clue.replace("0 2\n", "0 3\n") + receiver,
+                     clue.replace(str(word), str(word - 1)) + receiver,
+                     clue.replace(str(word), str(word + 4096)) + receiver):
+            self.assertNotIn("nearby_missing_globals", first(data + row + end))
+        failed = prefix + clue + receiver + row + end.replace("published", "failed")
+        self.assertNotIn("v8_api_clues", diagnostics(failed))
+
+    def test_changed_api_vocabulary_does_not_rename_a_missing_interface(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from web_origins import api_clues
+        log = ("web-online: js-globals 2 0\nweb-online: js-api 2 0 78397\n"
+               "web-online: js-source 2 0 2\nweb-online: js-receiver 2 1\n"
+               "web-online: js-candidates 2 320 0 0 0\n" + PUBLICATION)
+        names = (Path(__file__).parent / "fixtures/elf/v8-api-names.inc").read_text("ascii")
+        modified = names.replace('"XPathResult"', '"XPrivate"')
+        with patch.object(Path, "read_text", return_value=modified):
+            self.assertIsNone(api_clues(log, 2, {"type": 1, "reference": 0}, 1))
+
     def test_zero_source_slots_require_absent_clues_and_old_reports_keep_their_shape(self):
         prefix = ("web-online: js-errors 2 0 0 0 1 0 1\n"
                   "web-online: js-kinds 2 0 0 0 1 0 0 0\n"

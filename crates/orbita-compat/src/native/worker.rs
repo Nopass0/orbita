@@ -21,6 +21,8 @@ pub struct ScriptProtocols {
     pub clues: bool,
     /// A fixed category for the receiver of the first TypeError, if applicable.
     pub receiver: bool,
+    /// Optional standard interfaces missing near a failed prototype read.
+    pub misses: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -45,8 +47,8 @@ impl ScriptProtocols {
     // A new protocol must be considered here even if it is not mandatory
     // for boot. Link order may move its marker well past the baseline.
     fn found_all(self) -> bool {
-        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, receiver, console, client } = self;
-        modules && inspector && stepping && exception_kinds && timing && globals && clues && receiver && console && client
+        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, receiver, misses, console, client } = self;
+        modules && inspector && stepping && exception_kinds && timing && globals && clues && receiver && misses && console && client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -65,6 +67,7 @@ impl ScriptProtocols {
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:APICLUES001" => protocols.clues = true,
                     b"OBV1:RECEIVER001" => protocols.receiver = true,
+                    b"OBV1:APIMISS0001" => protocols.misses = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -78,6 +81,7 @@ impl ScriptProtocols {
         protocols.globals &= protocols.exception_kinds;
         protocols.clues &= protocols.globals;
         protocols.receiver &= protocols.clues;
+        protocols.misses &= protocols.receiver;
         protocols
     }
 }
@@ -176,8 +180,18 @@ mod tests {
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(receiver, 1)]).receiver);
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
                         segment(receiver, 3)]).receiver);
-        assert!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
-                       segment(globals, 1), segment(clues, 1), segment(receiver, 1)]).found_all());
+        let misses = b"OBV1:APIMISS0001";
+        let before = [segment(old, 1), segment(marker, 1), segment(timing, 1),
+                      segment(globals, 1), segment(clues, 1), segment(receiver, 1)];
+        assert!(scan(&before).receiver && !scan(&before).misses);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(misses, 1)]).misses);
+        for flags in [0, 1, 3, 5, 7] {
+            let current = scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
+                                 segment(globals, 1), segment(clues, 1), segment(receiver, 1),
+                                 segment(misses, flags)]);
+            assert_eq!(current.found_all(), flags == 1);
+        }
         assert!(!scan(&[segment(clues, 1), segment(marker, 1)]).clues);
         assert!(!scan(&[segment(clues, 1), segment(globals, 1)]).clues);
         assert!(!scan(&[segment(clues, 3), segment(marker, 1), segment(globals, 1)]).clues);

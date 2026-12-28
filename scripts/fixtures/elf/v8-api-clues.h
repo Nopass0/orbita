@@ -3,6 +3,7 @@
 #pragma once
 #include "v8-values.h"
 #include "v8-api-receiver.h"
+#include "v8-api-misses.h"
 #include <string_view>
 
 namespace orbita {
@@ -20,18 +21,7 @@ class ApiClues {
     U32 ordinal = 0;
     U32 first[2]{};
     Byte receiver = 0;
-
-    // Wire values 1..683, zero for names outside the fixed vocabulary.
-    static U32 id(View name) {
-        static constexpr const char *names[] = {
-#include "v8-api-names.inc"
-        };
-        constexpr unsigned size = sizeof(names) / sizeof(*names);
-        static_assert(size == 683);
-        for (unsigned i = 0; i < size; ++i)
-            if (name == names[i]) return i + 1;
-        return 0;
-    }
+    ApiMisses misses;
 
     static bool strip(View &s, View prefix, View suffix) {
         if (s.size() < prefix.size() + suffix.size() ||
@@ -66,10 +56,11 @@ class ApiClues {
                 if (dot != View::npos) s.remove_prefix(dot + 1);
             }
         }
-        return (operation << 12) | id(s);
+        return (operation << 12) | api_id(s);
     }
 
 public:
+    void installed(v8::Isolate *vm, Context ctx) { misses.installed(vm, ctx); }
     void script() {
         if (ordinal != 0xffff) ++ordinal;
     }
@@ -89,15 +80,20 @@ public:
         out |= clue;
         // Keep the historical property ID intact. Only an exact read of
         // undefined can yield a separate receiver hint, even for ID zero.
-        if (caught && (clue >> 12) == 3) receiver = ApiReceiver::observe(vm, ctx, *caught, key);
+        if (caught && (clue >> 12) == 3) {
+            receiver = ApiReceiver::observe(vm, ctx, *caught, key);
+            if (key == "prototype" && (receiver == 1 || receiver == 2))
+                misses.observe(vm, ctx, *caught);
+        }
     }
-    void finish(Bytes &response, bool with_receiver) const {
+    void finish(Bytes &response, bool with_receiver, bool with_misses) const {
         if (response.size() + sizeof(first) + 1 > kBody) return;
         for (auto word : first) append(response, word);
         response.push_back(0xfd);
         if (with_receiver && response.size() + 2 <= kBody) {
             response.push_back(receiver);
             response.push_back(0xfc);
+            if (with_misses) misses.finish(response);
         }
     }
 };

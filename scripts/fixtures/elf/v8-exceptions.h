@@ -19,7 +19,7 @@ class ExceptionKinds {
     v8::Global<v8::Value> prototypes[Other - Reference];
     const bool globals;
     U32 mask[2]{};
-    const bool clues, receiver;
+    const bool clues, receiver, misses;
     ApiClues api;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
@@ -80,8 +80,10 @@ class ExceptionKinds {
         return Other;
     }
 public:
-    ExceptionKinds(bool globals, bool clues, bool receiver)
-        : globals(globals), clues(clues), receiver(receiver) {}
+    ExceptionKinds(bool globals, bool clues, bool receiver, bool misses)
+        : globals(globals), clues(clues), receiver(receiver), misses(misses) {}
+    bool misses_enabled() const { return misses; }
+    void installed(v8::Isolate *vm, Context ctx) { if (misses) api.installed(vm, ctx); }
     bool receiver_enabled() const { return receiver; }
     bool capture_message() const { return receiver && counts[Type] == 0; }
     bool clues_enabled() const { return clues; }
@@ -121,7 +123,7 @@ public:
         if (!globals || response.size() + sizeof(mask) + 1 > kBody) return;
         for (auto word : mask) append(response, word);
         response.push_back(0xfe);
-        if (clues) api.finish(response, receiver);
+        if (clues) api.finish(response, receiver, misses);
     }
 };
 } // namespace orbita

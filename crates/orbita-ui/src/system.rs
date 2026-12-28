@@ -260,6 +260,7 @@ pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
+pub(crate) const V8_API_MISSES: u8 = if cfg!(feature = "web-timing") { 2 } else { 0 };
 pub(crate) const V8_API_RECEIVER: u8 = if cfg!(feature = "web-timing") { 4 } else { 0 };
 pub(crate) const V8_API_CLUES: u8 = if cfg!(feature = "web-timing") { 8 } else { 0 };
 pub(crate) const V8_REFERENCE_GLOBALS: u8 = if cfg!(feature = "web-timing") {
@@ -307,6 +308,9 @@ pub trait V8Port: Send {
     /// One optional category of receiver syntax after complete API clues.
     #[cfg(feature = "web-timing")]
     fn api_receiver(&self) -> bool { false }
+    /// Optional nearby standard interface IDs. Requires receiver diagnostics.
+    #[cfg(feature = "web-timing")]
+    fn api_misses(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -364,6 +368,9 @@ pub trait SystemPort {
     /// Lexical receiver hint only. No token, location or subscript value.
     #[cfg(feature = "web-timing")]
     fn web_api_receiver(&self, _document: u64, _receiver: u8) {}
+    /// Up to four nearby missing interface IDs. Zero is trailing padding.
+    #[cfg(feature = "web-timing")]
+    fn web_api_misses(&self, _document: u64, _codes: [u16; 4]) {}
     /// Missing initial script bodies by admission, policy, integrity,
     /// transport, HTTP status, body validation or other reason.
     #[cfg(feature = "web-timing")]

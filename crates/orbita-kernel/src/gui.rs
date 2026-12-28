@@ -801,6 +801,11 @@ impl SystemPort for KernelPort {
     fn web_api_receiver(&self, document: u64, receiver: u8) {
         orbita_std::println!("web-online: js-receiver {} {}", document, receiver);
     }
+    #[cfg(feature = "web-online-trace")]
+    fn web_api_misses(&self, document: u64, codes: [u16; 4]) {
+        let [a, b, c, d] = codes;
+        orbita_std::println!("web-online: js-candidates {} {} {} {} {}", document, a, b, c, d);
+    }
 
     #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {

@@ -11,6 +11,7 @@ from check_v8_inspector import require
 from check_v8_timing import (BOOT, DOM, FLUSH, INSPECTOR, KINDS, LOOKUP, REPLY,
                              REPORT, TIMING, done, request, run)
 
+MISSES = 0x02
 RECEIVER = 0x04
 CLUES = 0x08
 GLOBALS = 0x10
@@ -120,6 +121,98 @@ def check_receiver(worker):
     require(run(worker, observed) == LOOKUP + done(1, data=expected), "receiver changed inspector frame")
 
 
+def check_misses(worker):
+    plain = FLAGS | CLUES | RECEIVER
+    flags = plain | MISSES
+
+    def tail(*ids):
+        return struct.pack("<4HB", *ids, *([0] * (4 - len(ids))), 0xfb)
+
+    # Fixed offline DOM fixture. XPathResult is intentionally absent.
+    # Distinguish an actual missing own/inherited property from an accessor,
+    # explicit undefined, a deleted built-in, and text in a comment.
+    tests = [
+        ("const a=window.XPathResult;a.prototype", 1, [320]),
+        ("const alias=globalThis['XPathResult'];alias.prototype", 2, [320]),
+        ("function f(a){return a.prototype} f(globalThis.XPathResult)", 1, [320]),
+        ("function f(a){a.prototype}function g(b){f(b)}g(self.XPathResult)", 1, [320]),
+        ("function f(a){a.prototype}function g(b){f(b)}function h(c){g(c)}h(self.XPathResult)", 1, []),
+        ("function f(a){a.prototype} Error.stackTraceLimit=0; f(self.XPathResult)", 1, [320]),
+        ("let a=window.AudioWorklet; void window.AudioData;void window.RTCDataChannel;"
+         "void window.WebGLTexture;void window.XPathResult;a.prototype", 1, [320, 302, 230, 12]),
+        ("void window.AudioContext; void window.XPathResult; let a=self.AudioContext;a.prototype",
+         1, [11, 320]),
+        ("delete window.HTMLElement;const a=window.HTMLElement;a.prototype", 1, []),
+        ("window.XPathResult=undefined;const a=window.XPathResult;a.prototype", 1, []),
+        ("Object.getPrototypeOf(window).XPathResult=undefined; const a=window.XPathResult;a.prototype",
+         1, []),
+        ("const a=window.privateFixtureName;a.prototype", 1, []),
+        ("const a=window.XPathResultX;a.prototype", 1, []),
+        ("const a=window['XPathResult'+'x'];a.prototype", 1, []),
+        ("const a=window['XPathResult\\x00'];a.prototype", 1, []),
+        ("let a;void 'window.XPathResult '; /* window.XPathResult */ a.prototype", 1, []),
+        ("let a; // window.XPathResult\na.prototype", 1, []),
+        ("let a; a.prototype; window.XPathResult", 1, []),
+        ("throw new TypeError(\"Cannot read properties of undefined (reading 'prototype')\")", 0, []),
+        ("""let touched=0;
+            const trap=()=>{touched++;};
+            Object.defineProperty(window, 'XPathResult',{get:trap});
+            Error.prepareStackTrace=trap;
+            let a=window.XPathResult; touched--; a.prototype""", 1, []),
+        ("""let touched=0; const trap=()=>{touched++;};
+            const handler={getOwnPropertyDescriptor:trap,has:trap,getPrototypeOf:trap};
+            Object.setPrototypeOf(globalThis,new Proxy({},handler));
+            let a; 0&&window.XPathResult; a.prototype""", 1, []),
+    ]
+    for index, (src, receiver, ids) in enumerate(tests):
+        first = request(1, flags, BOOT + [(0, "1")] * 8) + REPLY
+        second = request(2, flags, [(0, src)])
+        after = [(0, "if (typeof touched !== 'undefined' && touched) throw 1"),
+                 (0, "let later=window.WebGLTexture;later.prototype")]
+        data = DOM + kinds(types=2) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+        data += bytes([receiver, 0xfc]) + tail(*ids)
+        output = run(worker, first + second + request(3, flags | FLUSH, after))
+        require(output == LOOKUP + done(1) + done(2, 1) + done(3, 1, data),
+                f"wrong fixed interface hints or callback in offline case {index}")
+
+    for initial, final in ((plain, flags), (flags, plain)):
+        stream = request(1, initial, BOOT) + REPLY + request(2, final | FLUSH)
+        require(run(worker, stream) == LOOKUP + done(1), "candidate flag changed mid-batch")
+    for invalid in (MISSES, FLAGS | CLUES | MISSES):
+        require(not run(worker, request(1, invalid | FLUSH, BOOT)), "unguarded candidate request")
+
+    # A global interceptor would change Object.preventExtensions/seal/freeze.
+    # Compare the page-visible outcomes byte-for-byte with tracing disabled.
+    for expression in (
+        "Reflect.ownKeys(window).map(String).sort().join(',')",
+        "JSON.stringify([typeof XPathResult,'XPathResult' in window,Object.hasOwn(window,'XPathResult'),"
+        "Reflect.getOwnPropertyDescriptor(window,'XPathResult')])",
+        "Reflect.preventExtensions(window)", "Object.seal(window)===window",
+        "Object.freeze(window)===window",
+        "(()=>{Error.stackTraceLimit=0;return new Error().stack})()",
+    ):
+        steps = BOOT + [(0, "document.body.textContent=String(" + expression + ")")]
+        regular = run(worker, request(1, FLUSH, steps) + REPLY)
+        probed = run(worker, request(1, flags | FLUSH, steps) + REPLY)
+        trailer = kinds() + mask(0) + clues() + bytes([0, 0xfc]) + tail()
+        skip = len(LOOKUP) + 4
+        require(regular.startswith(LOOKUP) and probed.startswith(LOOKUP)
+                and probed[skip:] == regular[skip:] + trailer,
+                "opt-in diagnostics changed visible global properties or stack behavior")
+
+    # Later batches, a different failed property, and a preceding failed
+    # module must not supply extra hints for the original script.
+    first = request(1, flags | FLUSH, BOOT + [(0, "let a=window.XPathResult;a.length")]) + REPLY
+    later = request(2, FLUSH, [(0, "let b=window.XPathResult;b.prototype")])
+    data = DOM + kinds(types=1) + mask(0) + clues(0, 1 << 16 | 3 << 12 | 511)
+    data += bytes([1, 0xfc]) + tail()
+    require(run(worker, first + later) == LOOKUP + done(1, 1, data) + done(2, 1, DOM),
+            "wrong property or hints outside the first batch")
+    first = request(1, flags | INSPECTOR | FLUSH, BOOT + [(6, "throw new TypeError()")]) + REPLY
+    expected = DOM + kinds(modules=1) + mask(0) + clues() + bytes([0, 0xfc]) + tail()
+    require(run(worker, first) == LOOKUP + done(1, 1, expected), "module confused with classic script")
+
+
 def check_fragments(worker):
     flags = FLAGS | INSPECTOR | TIMING
     # Force ordinary V8 lookup failures even after these globals are implemented.
@@ -181,18 +274,25 @@ def check_untrusted(worker):
             "unexpected Web API hint, callback or error count")
 
 
-def check_capacity(worker):
+def check_capacity(worker, misses=False):
     flat = (b'[[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],'
             b'[4,3,"#text",[],"!"]],[],[],null,false,null,null,0]')
     for timing, boundaries in ((0, (0, 9, 28, 29, 37, 38, 46, 47)), (TIMING, (38, 85, 86, 94, 95, 103, 104))):
+        extra = RECEIVER | MISSES if misses else 0
+        if misses:
+            boundaries = (105, 106, 114, 115) if timing else (48, 49, 57, 58)
         for free in boundaries:
             size = (512 << 10) - 13 - len(flat) + 1 - free
             steps = BOOT + [(0, f'document.body.textContent="x".repeat({size})')]
-            output = run(worker, request(1, FLAGS | CLUES | timing | FLUSH, steps) + REPLY)
+            output = run(worker, request(1, FLAGS | CLUES | extra | timing | FLUSH, steps) + REPLY)
             data = flat.replace(b"!", b"x" * size) + (kinds() if free >= 29 else b"")
             trailer = mask(0) if free >= (95 if timing else 38) else b""
             if free >= (104 if timing else 47):
                 trailer += clues()
+            if misses and free >= (106 if timing else 49):
+                trailer += bytes([0, 0xfc])
+            if misses and free >= (115 if timing else 58):
+                trailer += bytes(8) + bytes([0xfb])
             if timing and free >= 86:
                 expect_timed(output, LOOKUP, (1, 1, 2, 1, 0, 0, 1), data=data, trailer=trailer)
             else:
@@ -205,6 +305,9 @@ def check(worker):
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
         if image.find(b"OBV1:RECEIVER001") % 16 == 0:
             check_receiver(worker)
+        if image.find(b"OBV1:APIMISS0001") % 16 == 0:
+            check_misses(worker)
+            check_capacity(worker, misses=True)
     check_order(worker)
     check_clues(worker)
     check_fragments(worker)

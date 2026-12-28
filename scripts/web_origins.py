@@ -86,6 +86,7 @@ JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){
 JS_API = re.compile(r"web-online: js-api ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){2})")
 JS_SOURCE = re.compile(r"web-online: js-source ([0-9]{1,20})((?: [0-4]){2})")
 JS_RECEIVER = re.compile(r"web-online: js-receiver ([0-9]{1,20}) (0|[1-9][0-9]{0,2})")
+JS_CANDIDATES = re.compile(r"web-online: js-candidates ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,2})){4})")
 SOURCE_KINDS = (None, "inline_classic", "external_classic", "inline_module", "external_module")
 JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
 MISSING_FIELDS = ("request_limit", "policy", "integrity", "transport", "http", "body", "other")
@@ -167,6 +168,17 @@ def api_receiver(log, document):
     return names[code] if code < len(names) else None
 
 
+def api_candidates(log, document, names):
+    """Only decode distinct APIMISS0001 interface IDs, with zero tail padding."""
+    row = initial_record(log, document, "candidates", JS_CANDIDATES, after=JS_RECEIVER)
+    if row is None:
+        return None
+    ids = [i for i in row if i]
+    if ids != row[:len(ids)] or len(set(ids)) != len(ids) or any(i > 320 for i in ids):
+        return None
+    return [names[i - 1] for i in ids]
+
+
 def api_clues(log, document, kinds, submitted):
     """Report ordinals and a closed Web vocabulary. Never use a page-provided name."""
     clues = initial_record(log, document, "api", JS_API, after=JS_GLOBALS)
@@ -183,7 +195,8 @@ def api_clues(log, document, kinds, submitted):
         names = re.findall(r'"([A-Za-z][A-Za-z0-9]{0,63})"', table.read_text(encoding="ascii"))
     except (OSError, UnicodeError):
         return None
-    if len(names) != 683 or names != sorted(set(names)):
+    digest = hashlib.sha256(" ".join(names).encode("ascii")).hexdigest()
+    if digest != "2bf57fd543bd4668c26432f1c00a7b30825dd4df8e2050092a34d974077039a8":
         return None
     actions = ("unknown", "undefined", "uninitialized", "read_undefined", "read_null",
                "write_undefined", "write_null", "call", "construct", "extends",
@@ -209,6 +222,10 @@ def api_clues(log, document, kinds, submitted):
             if kind == "type" and op == 3 and source in (1, 2):
                 if receiver := api_receiver(log, document):
                     result[kind]["receiver"] = receiver
+                    if name == 573 and receiver in ("short_identifier", "identifier"):
+                        candidates = api_candidates(log, document, names)
+                        if candidates is not None:
+                            result[kind]["nearby_missing_globals"] = candidates
     return result
 
 

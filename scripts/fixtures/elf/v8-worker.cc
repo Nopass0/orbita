@@ -49,14 +49,15 @@ struct Command {
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || (input[9] & 0x02)) return false;
+    if (input.size() < 12) return false;
     const bool inspected = input[9] & 0x80;
 #ifdef ORBITA_V8_STATIC
     if ((input[9] & kReferenceGlobals) && !(input[9] & kExceptionKinds)) return false;
     if ((input[9] & kApiClues) && !(input[9] & kReferenceGlobals)) return false;
     if ((input[9] & kApiReceiver) && !(input[9] & kApiClues)) return false;
+    if ((input[9] & kApiMisses) && !(input[9] & kApiReceiver)) return false;
 #else
-    if (input[9] & 0xfc) return false;
+    if (input[9] & 0xfe) return false;
 #endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
     if (count > 1024 || (!count && !(input[9] & 1))) return false;
@@ -178,7 +179,13 @@ class Page {
     bool run(Command step, U32 &errors) {
         v8::HandleScope scope(vm);
         v8::TryCatch caught(vm);
-        if (step.mode == 3) return install();
+        if (step.mode == 3) {
+            if (!install()) return false;
+#ifdef ORBITA_V8_STATIC
+            if (kinds) kinds->installed(vm, ctx);
+#endif
+            return true;
+        }
         Text value;
         if (bridge.IsEmpty() || !text(vm, step.data, step.length, value)) return false;
         if (step.mode == 5) {
@@ -224,7 +231,16 @@ class Page {
                 if (!failed && step.source && !inspector.bind(step.source,
                         script->GetUnboundScript()->GetId())) return false;
 #endif
-                if (!failed) failed = script->Run(ctx).IsEmpty();
+                if (!failed) {
+#ifdef ORBITA_V8_STATIC
+                    const bool capture = kinds && kinds->misses_enabled() && kinds->capture_message();
+                    if (capture) vm->SetCaptureStackTraceForUncaughtExceptions(true, 3);
+#endif
+                    failed = script->Run(ctx).IsEmpty();
+#ifdef ORBITA_V8_STATIC
+                    if (capture) vm->SetCaptureStackTraceForUncaughtExceptions(false);
+#endif
+                }
             }
             if (failed) {
                 if (!caught.CanContinue() || caught.HasTerminated()) return false;
@@ -273,12 +289,14 @@ public:
         const bool globals = input[9] & kReferenceGlobals;
         const bool clues = input[9] & kApiClues;
         const bool receiver = input[9] & kApiReceiver;
+        const bool misses = input[9] & kApiMisses;
         if (requested && link.seq == 1) {
-            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver);
+            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver, misses);
             if (!kinds->capture(vm, ctx)) return false;
         }
         if (requested != bool(kinds) || (kinds && (kinds->globals_enabled() != globals ||
-            kinds->clues_enabled() != clues || kinds->receiver_enabled() != receiver))) return false;
+            kinds->clues_enabled() != clues || kinds->receiver_enabled() != receiver ||
+            kinds->misses_enabled() != misses))) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();

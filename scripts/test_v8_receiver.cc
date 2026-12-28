@@ -1,8 +1,10 @@
 // Offline host test: g++ -std=c++20 -Wall -Wextra -Werror scripts/test_v8_receiver.cc -o /tmp/test-v8-receiver
 #include "fixtures/elf/v8-api-receiver.h"
+#include "fixtures/elf/v8-api-misses.h"
 #include <cassert>
 #include <climits>
 #include <string>
+#include <vector>
 
 using Clue = orbita::ApiReceiver;
 using View = std::string_view;
@@ -32,7 +34,69 @@ static unsigned at(std::u16string source, View key = "length") {
     return read(source, key, int(pos));
 }
 
+using Ids = std::vector<unsigned>;
+static Ids nearby(std::u16string source, bool caller = false) {
+    const auto pos = source.find(u'#');
+    assert(pos != Source::npos);
+    source.erase(pos, 1);
+    Ids ids;
+    int calls = 0;
+    orbita::ApiMisses::scan(int(source.size()), int(pos), caller,
+        [&](int start, int size, std::uint16_t *out) {
+            assert(++calls == 1 && start >= 0 && size > 0);
+            assert(start + size <= int(source.size()));
+            assert(start <= int(pos) && int(pos) - start <= 256);
+            assert(start + size - int(pos) <= (caller ? 192 : 0));
+            std::copy_n(source.data() + start, size, out);
+        }, [&](unsigned id) {
+            assert(id >= 1 && id <= 320);
+            ids.push_back(id);
+        });
+    return ids;
+}
+
+static void test_nearby() {
+    unsigned code = 0;
+    for (View name : orbita::api_names) {
+        ++code;
+        assert(orbita::api_id(name) == code);
+        const std::u16string token(name.begin(), name.end());
+        const Ids expected = code <= 320 ? Ids{code} : Ids{};
+        assert(nearby(u"x=w." + token + u";x.#prototype") == expected);
+        assert(nearby(u"#f(g[ '" + token + u"' ])", true) == expected);
+    }
+    assert(nearby(u"let x; x.#prototype;w.XPathResult").empty());
+    assert(nearby(u"let a=w.AudioContext,b=w.XPathResult;a.#prototype") == Ids({320, 11}));
+    assert(nearby(u"let a=w.XPathResult; #f(w.AudioContext,a); w.AudioData", true)
+           == Ids({11, 320}));
+    assert(nearby(u"let a=w.XPathResult;{x.#prototype").empty());
+    assert(nearby(u"'😀';let a=w . XPathResult ;a.#prototype") == Ids{320});
+    assert(nearby(u"let a=w.XPathResult\u00e9;a.#prototype").empty());
+    assert(nearby(u"let a=w.\u0158PathResult;a.#prototype").empty());
+    assert(nearby(u"let a=w.XPathResult\\u0061;a.#prototype").empty());
+    assert(nearby(u"let a=w['XPathResult'+suffix];a.#prototype").empty());
+    assert(nearby(u"let a=w[XPathResult];a.#prototype").empty());
+    assert(nearby(u"let a=w.private.XPathResultX;a.#prototype").empty());
+    assert(nearby(u"let a=w['XPathResult'];a.#prototype") == Ids{320});
+    assert(nearby(u"// w.XPathResult\n /* w.AudioContext */ a.#prototype").empty());
+    assert(nearby(u"'w.XPathResult '; `w.AudioContext `;a.#prototype").empty());
+    assert(nearby(u"#f('w.XPathResult ',/* w.AudioContext */w.HTMLButtonElement)", true)
+           == Ids{91});
+    assert(nearby(u"let a=w.XPathResult;" + std::u16string(256, u' ') + u"a.#prototype").empty());
+    assert(nearby(u"#f(" + std::u16string(177, u' ') + u"w.XPathResultX)", true).empty());
+    auto never = [](int, int, std::uint16_t *) { assert(false); };
+    auto unknown = [](unsigned) { assert(false); };
+    for (const int pos : {INT_MIN, -1, 10, INT_MAX})
+        orbita::ApiMisses::scan(10, pos, true, never, unknown);
+    orbita::ApiMisses::scan(INT_MAX, INT_MAX - 1, true,
+        [](int start, int size, std::uint16_t *out) {
+            assert(start == INT_MAX - 257 && size == 257);
+            std::fill_n(out, size, 0);
+        }, unknown);
+}
+
 int main() {
+    test_nearby();
     // Exhaust the closed vocabulary. A bare variable with the spelling of
     // a member is still an identifier. No private name becomes a wire value.
     unsigned code = std::size(Clue::shapes);

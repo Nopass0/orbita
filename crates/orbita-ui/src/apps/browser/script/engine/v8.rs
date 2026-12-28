@@ -297,6 +297,9 @@ impl Remote {
                         data[HEADER] |= crate::system::V8_API_CLUES;
                         if self.port.api_receiver() {
                             data[HEADER] |= crate::system::V8_API_RECEIVER;
+                            if self.port.api_misses() {
+                                data[HEADER] |= crate::system::V8_API_MISSES;
+                            }
                         }
                     }
                 }
@@ -372,7 +375,15 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 let expect_clues = self.exception_kinds && self.port.reference_globals() && self.port.api_clues();
                 #[cfg(feature = "web-timing")]
-                let (body, receiver) = if expect_clues && self.port.api_receiver() {
+                let expect_receiver = expect_clues && self.port.api_receiver();
+                #[cfg(feature = "web-timing")]
+                let (body, misses) = if expect_receiver && self.port.api_misses() {
+                    kinds::misses(body)?
+                } else {
+                    (body, None)
+                };
+                #[cfg(feature = "web-timing")]
+                let (body, receiver) = if expect_receiver {
                     kinds::receiver(body)?
                 } else {
                     (body, None)
@@ -412,6 +423,10 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 if let Some(code) = receiver {
                     kinds::save_receiver(batch, code)?;
+                }
+                #[cfg(feature = "web-timing")]
+                if let Some(ids) = misses {
+                    kinds::save_misses(batch, ids)?;
                 }
                 #[cfg(feature = "web-timing")]
                 let began = batch.cost.begin();
