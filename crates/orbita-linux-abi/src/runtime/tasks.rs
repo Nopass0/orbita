@@ -67,6 +67,9 @@ struct Paused {
     local: super::signals::Local,
     tid: u64,
     clear_tid: u64,
+    // Preserve this until the first handoff, even if a futex wake, PI
+    // transfer, or an earlier poll already cleared the wait condition.
+    was_blocked: bool,
     wait: Option<Block>,
 }
 
@@ -100,6 +103,7 @@ impl Tasks {
             local,
             tid,
             clear_tid,
+            was_blocked: false,
             wait: None,
         });
         tasks
@@ -384,6 +388,7 @@ impl Machine<'_> {
             tid: id as u64,
             local: self.local.child(),
             clear_tid: if flags & CHILD_CLEAR != 0 { child } else { 0 },
+            was_blocked: false,
             wait: None,
         });
         Ok(id as u64)
@@ -557,6 +562,7 @@ impl Machine<'_> {
             tid: self.tid,
             local: core::mem::take(&mut self.local),
             clear_tid: self.clear_tid,
+            was_blocked: self.tasks.wait.is_some(),
             wait: self.tasks.wait.take(),
         });
     }
@@ -582,13 +588,6 @@ impl Machine<'_> {
     ) -> core::result::Result<(), String> {
         self.scheduler_parked = false;
         self.tasks.extended = false;
-        // Only a previously runnable thread can be deferred. A waiter
-        // selected by the regular poll below always takes its turn now.
-        let peer = if can_extend {
-            self.tasks.pending.iter().position(|t| t.wait.is_none())
-        } else {
-            None
-        };
         let mut checked = 0;
         loop {
             if self.should_pause() {
@@ -614,7 +613,10 @@ impl Machine<'_> {
                 &mut self.family,
                 &self.fds,
             ) {
-                if peer == Some(i)
+                // The selected peer may have become ready before or during
+                // poll. In either case it must run before another extension.
+                if can_extend
+                    && !self.tasks.pending[i].was_blocked
                     && self.tasks.pending[i].local.ready_signals() == 0
                     && self.display.as_deref_mut().is_some_and(super::wayland::Display::take_startup_turn)
                 {

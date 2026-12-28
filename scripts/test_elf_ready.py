@@ -103,7 +103,8 @@ class Prepared(unittest.TestCase):
         report = collect(leader, True, True)
         self.assertEqual((report["leader_turns"], report["stop"]["leader_turns"]), (12, 12))
         self.assertNotIn("leader_turns", collect(cold, True, True))
-        for bad in (leader.replace(first_turns, ""), leader.replace(last_turns, ""),
+        for bad in (leader.replace(last_turns, "") + last_turns,
+                    leader.replace(first_turns, ""), leader.replace(last_turns, ""),
                     leader + last_turns, leader + first_turns, first_turns + leader.replace(first_turns, ""),
                     leader.replace("turns=12", "turns=21"), leader.replace("turns=12", "turns=?"),
                     leader.replace("turns=12", "turns=11", 1),
@@ -292,6 +293,18 @@ class Prepared(unittest.TestCase):
         self.assertEqual([row["enter_us"] for row in report.values()], [18, 0, 28, 14])
         self.assertEqual(report["snapshot"]["local"], 69)
         self.assertEqual(report["connect"]["client"], 2)
+        marker = "linux: Telegram leader first turns={ord}\n"
+        marked = legacy + marker.format(ord=1)
+        with self.assertRaises(ValueError):
+            collect(marked + phases, False)
+        # Reassign all three connection timers to configure. Only two
+        # of those stops belong to the main thread.
+        reordered = (rows[1].replace("first configure ", "first connect ")
+                     + rows[0].replace("first connect ", "first configure ")
+                     + "".join(rows[2:]))
+        self.assertEqual(collect(marked + reordered, False)["leader_turns"], 1)
+        with self.assertRaises(ValueError):
+            collect(legacy + marker.format(ord=3) + reordered, False)
         lf_report = collect(legacy + phases.replace("\r", ""), False)
         self.assertEqual(report, lf_report["runtime_us"]["by_wayland"])
         peers = [

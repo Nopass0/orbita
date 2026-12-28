@@ -657,6 +657,12 @@ def wayland_profile(log, first, runtime):
     expected["enter_us"] = runtime["enter"]
     if any(sum(row[key] for row in result.values()) != n for key, n in expected.items()):
         raise ValueError("Wayland phases differ from first-frame execution totals")
+    # Only the main thread may extend its timer, and only between the
+    # first accepted connection and the first top-level configure.
+    main = runtime["by_stop"]["timer"]["main"]
+    turns = first.get("leader_turns", 0)
+    if turns > min(result["configure"]["timers"], sum(main[k] for k in ("zero", "partial", "full"))):
+        raise ValueError("leader turns exceed preconfigure or main-thread timers")
     worker_wait_profile(log, result, runtime)
     return result
 
@@ -913,7 +919,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if "leader_turns" in first and (
                 first["leader_turns"] != final["leader_turns"]
                 or log.count("linux: Telegram leader ") != 2
-                or log.index("linux: Telegram leader first ") >= stop):
+                or log.index("linux: Telegram leader first ") >= stop
+                or log.index("linux: Telegram leader stop ") >= log.find("desktop job telegram exit=")):
             raise ValueError("the Telegram leader budget changed after first frame")
         jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
         if jobs != ["0"] or log.find("desktop job telegram exit=0 ") < stop:

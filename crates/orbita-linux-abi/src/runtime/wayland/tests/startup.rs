@@ -51,6 +51,27 @@ fn only_a_connected_interactive_leader_gets_two_consecutive_turns() {
 }
 
 #[test]
+fn a_second_connection_cannot_restart_the_display_budget() {
+    let mut fs = Store::new();
+    let (mut m, first, mut r, tid) = launch(&mut fs);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let second = connect(&mut m, p).unwrap();
+    m.service_display();
+    assert_eq!(m.display.as_ref().unwrap().clients.len(), 2);
+    begin(&mut m, &first);
+    drop(first);
+    m.service_display();
+    assert_eq!(m.display.as_ref().unwrap().clients.len(), 1);
+    // The configured client left without presenting any content. A live
+    // connection still exists, but scheduling is already back to normal.
+    for expected in [tid, 1, tid] {
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.tid, turns(&m)), (expected, 0));
+    }
+    begin(&mut m, &second);
+}
+
+#[test]
 fn voluntary_yields_signals_and_expired_slices_preempt_an_extra_turn() {
     let mut fs = Store::new();
     let (mut m, _stream, mut r, tid) = launch(&mut fs);
@@ -89,6 +110,41 @@ fn never_extend_a_hidden_or_stalled_start_forever() {
         assert_eq!(m.tid, selected);
     }
     assert_eq!(turns(&m), 512);
+}
+
+#[test]
+fn a_futex_wake_or_pi_handoff_preempts_an_extra_turn() {
+    for pi in [false, true] {
+        let mut fs = Store::new();
+        let (mut m, _stream, mut r, tid) = launch(&mut fs);
+        m.service_display();
+        let key = m.vm.allocate(4096, 4096, 3).unwrap();
+        if pi {
+            assert_eq!(m.futex([key, 6, 0, 0, 0, 0]), Ok(0));
+        }
+        m.yield_thread();
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.tid, tid);
+        let lock = if pi { 6 } else { 0 };
+        assert_eq!(m.futex([key, lock, 0, 0, 0, 0]), Ok(0));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.tid, 1);
+        if pi {
+            assert_eq!(m.futex([key, 7, 0, 0, 0, 0]), Ok(0));
+        } else {
+            assert_eq!(m.futex([key, 1, 1, 0, 0, 0]), Ok(1));
+        }
+        // Both operations cleared wait before the timer fired.
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.tid, r.rax, turns(&m)), (tid, 0, 0));
+        if pi {
+            assert_eq!(m.futex([key, 7, 0, 0, 0, 0]), Ok(0));
+        }
+        // A regular runnable peer can once more share a turn.
+        m.rotate(&mut r, true).unwrap();
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.tid, turns(&m)), (1, 1));
+    }
 }
 
 #[test]
