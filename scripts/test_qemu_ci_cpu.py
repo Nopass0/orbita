@@ -107,6 +107,9 @@ class GuestAccess(unittest.TestCase):
     def test_batch_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
         self.assert_paired_launch(" --batch", ORBITA_TELEGRAM_BATCH="1")
 
+    def test_serial_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
+        self.assert_paired_launch(" --serial", ORBITA_TELEGRAM_SERIAL="1")
+
     def assert_paired_launch(self, flags, **env):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control", **env)
@@ -122,14 +125,18 @@ class GuestAccess(unittest.TestCase):
             "-B scripts/telegram_pair.py proof" + flags,
             ACL, "open", command.format("efi") + "interaction --record-click"])
 
-    def test_batch_requires_a_control_and_rejects_unknown_modes_before_boot(self):
+    def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
-        for mode, control in (("1", ""), ("yes", "control"), ("2", "control")):
-            result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BATCH=mode,
-                                 ORBITA_TELEGRAM_BASELINE=control)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertEqual(self.events, [])
-            self.assertFalse((self.root / "proof").exists())
+        for batch, serial, control in (
+                ("1", "0", ""), ("0", "1", ""), ("1", "1", "control"),
+                ("yes", "0", "control"), ("2", "0", "control"),
+                ("0", "yes", "control"), ("0", "2", "control")):
+            with self.subTest(batch=batch, serial=serial, control=control):
+                result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BATCH=batch,
+                                     ORBITA_TELEGRAM_SERIAL=serial, ORBITA_TELEGRAM_BASELINE=control)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(self.events, [])
+                self.assertFalse((self.root / "proof").exists())
 
     def test_paired_control_must_exist_and_be_distinct(self):
         for file in ("efi", "missing"):
@@ -142,6 +149,9 @@ class GuestAccess(unittest.TestCase):
 
     def test_batch_never_compares_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_BATCH="1")
+
+    def test_serial_never_compares_tcg_timings(self):
+        self.assert_functional_only(ORBITA_TELEGRAM_SERIAL="1")
 
     def assert_functional_only(self, **env):
         (self.root / "control").touch()

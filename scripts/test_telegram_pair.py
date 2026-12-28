@@ -12,7 +12,7 @@ else:
     import telegram_pair as pair
 
 
-def fixture(visible, leader, handoffs=None):
+def fixture(visible, leader, handoffs=None, *, mode=None, request_log=600, load_log=1092):
     keys = ("load", "first_read", "first_transfer", "open", "volume", "mapped", "frame")
     host = {"launch_to_" + key: i for i, key in enumerate(keys, 1)}
     host.update(launch_to_visible=visible, launch_to_stable_controls=visible + 2,
@@ -37,6 +37,11 @@ def fixture(visible, leader, handoffs=None):
                  enosys=0, protocol_errors=0)
     if handoffs is not None:
         guest["batch_handoffs"] = stop["batch_handoffs"] = handoffs
+    if mode is not None:
+        parts = dict(identity=10, request_log=request_log, session=100, root=300,
+                     job=150, load_log=load_log, publish=48, grant_log=0)
+        guest.update(serial_mode=mode, admission_parts_ns=parts,
+                     admission_ns=dict(request=sum(parts.values())))
     return dict(suite="telegram-desktop", accelerator="kvm", cpus=1, memory_mib=3072,
                 telegram_native=True, telegram_direct=True, telegram_settings_closed=True,
                 telegram_launcher="launcher.ppm", telegram_confirm="enter", elf_stats=False,
@@ -122,6 +127,66 @@ class TelegramPair(unittest.TestCase):
             row[parts[-1]] = value
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 pair.sample(report, True, batch=True)
+
+    def test_serial_preserves_guest_ns_and_reports_a_slower_visible_window_independently(self):
+        for name, mode, visible, request, load in (
+                ("measure", "kvm-out", 15.125, 10000, 80001),
+                ("baseline1", "rep", 10, 300000, 2000000),
+                ("baseline2", "rep", 16, 300002, 2000004),
+                ("repeat", "kvm-out", 14, 10001, 80003)):
+            report = fixture(visible, 4, 3, mode=mode, request_log=request, load_log=load)
+            self.paths[name].write_text(json.dumps(report))
+        result = self.cli("--serial")
+        self.assertEqual(result["comparison"], "serial")
+        self.assertEqual(result["serial_modes"], dict(measure="kvm-out", baseline1="rep",
+                                                     baseline2="rep", repeat="kvm-out"))
+        self.assertEqual(result["runs"]["measure"]["guest_request_load_log_ns"], 90001)
+        mean = result["mean_enabled"]
+        self.assertEqual(mean["guest_request_log_ns"], 10000.5)
+        self.assertEqual(mean["guest_load_log_ns"], 80002)
+        self.assertEqual(mean["guest_request_load_log_ns"], 90002.5)
+        self.assertEqual(mean["guest_admission_ns"], 90610.5)
+        self.assertEqual(mean["host_launch_to_stable_controls_ms"], 16.5625)
+        self.assertEqual(mean["host_launch_to_input_repaint_ms"], 18.5625)
+        self.assertEqual(result["mean_baseline"]["guest_request_load_log_ns"], 2300003)
+        delta = result["mean_enabled_minus_baseline"]
+        self.assertEqual(delta["guest_request_load_log_ns"], -2210000.5)
+        self.assertEqual(delta["host_launch_to_visible_ms"], 1.5625)
+
+    def test_serial_requires_the_observed_uart_mode_and_both_policies_on_each_kernel(self):
+        for enabled, expected, other in ((True, "kvm-out", "rep"), (False, "rep", "kvm-out")):
+            for mode, leader, handoffs in ((other, 4, 3), ("byte", 4, 3), ("?", 4, 3),
+                                           (expected, 0, 3), (expected, 4, 0)):
+                with self.subTest(enabled=enabled, mode=mode, leader=leader, handoffs=handoffs):
+                    with self.assertRaises(ValueError):
+                        pair.sample(fixture(12, leader, handoffs, mode=mode), enabled, serial=True)
+        for key in ("serial_mode", "admission_parts_ns", "batch_handoffs"):
+            report = fixture(12, 4, 3, mode="kvm-out")
+            del report["guest_timings"][key]
+            self.paths["measure"].write_text(json.dumps(report))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "measure"):
+                pair.compare(self.root, serial=True)
+
+    def test_serial_checks_the_complete_offline_admission_partition(self):
+        for edits in (dict(request_log=601), dict(load_log=1092.0), dict(grant_log=False),
+                      dict(grant_log=1, publish=47), dict(session=-1, root=401), dict(extra=0), {}):
+            report = fixture(12, 4, 3, mode="kvm-out")
+            parts = report["guest_timings"]["admission_parts_ns"]
+            if edits:
+                parts.update(edits)
+            else:
+                del parts["grant_log"]
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                pair.sample(report, True, serial=True)
+
+    def test_comparisons_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError, "one comparison"):
+            pair.compare(self.root, batch=True, serial=True)
+        result = subprocess.run([sys.executable, "-B", pair.__file__, self.root, "--batch", "--serial"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--serial", result.stderr)
 
     def test_missing_or_mixed_handoff_counters_are_not_an_implicit_control(self):
         for missing in ("first", "stop"):

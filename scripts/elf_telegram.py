@@ -802,6 +802,24 @@ def body_transfers(log):
     return {"ahci": dict(commands=commands, paired=pairs, bytes=count)}
 
 
+ADMISSION_FIELDS = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")
+
+
+def serial_mode(log):
+    """Accept older logs without a mode, but never infer a path from the CPU model."""
+    prefix = "Orbita OS: COM1 tx_batch="
+    if prefix not in log:
+        return None
+    row = re.search("^" + prefix + r"(1|16)(?: tx_mode=(byte|rep|kvm-out))?\r?$", log, re.M)
+    if not row or log.count(prefix) != 1:
+        raise ValueError("malformed or duplicate COM1 mode")
+    size, mode = row.groups()
+    if (mode is not None and ((size == "1") != (mode == "byte"))
+            or 0 <= log.find("desktop: launcher requested telegram") < row.start()):
+        raise ValueError("inconsistent COM1 mode")
+    return mode
+
+
 def admission_timings(log, launcher, tcp):
     """Split the launcher request only. Input polling may have begun earlier."""
     stamp = "desktop: admitted telegram "
@@ -819,7 +837,7 @@ def admission_timings(log, launcher, tcp):
     result = dict(admission_ns=dict(request=request, input=trigger or None))
     if detail not in log:
         return result
-    fields = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")
+    fields = ADMISSION_FIELDS
     pattern = r"pid=(\d+) ns" + "".join(rf" {field}=(\d+)" for field in fields)
     row = re.search("^" + detail + pattern + r"\r?$", log, re.M)
     later = ("linux: Telegram progress visible", "linux: Telegram package read ",
@@ -958,6 +976,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                                         "linux: Telegram left standby")):
         raise ValueError("the launch must not use background preparation")
     result.update(admission_timings(log, launcher, tcp))
+    if (mode := serial_mode(log)) is not None:
+        result["serial_mode"] = mode
     if closed:
         stop, final = snapshot("stop")
         if "leader_turns" in first and (

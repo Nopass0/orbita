@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# Paired boot control. Keep the original REP OUTSB path on KVM.
+baseline-serial = []
+
 [dependencies]
 spin.workspace = true

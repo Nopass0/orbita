@@ -402,17 +402,34 @@ jobs:
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
-           contains(github.event.head_commit.message, '[telegram-batch]'))
+           contains(github.event.head_commit.message, '[telegram-batch]') ||
+           contains(github.event.head_commit.message, '[telegram-serial]'))
         timeout-minutes: 45
         env:
           TELEGRAM_PAIR: ${{ contains(github.event.head_commit.message, '[telegram-pair]') }}
           TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
+          TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
         run: |
           set -euo pipefail
-          if [[ "$TELEGRAM_PAIR" == true && "$TELEGRAM_BATCH" == true ]]; then
-            echo "Select one Telegram comparison per run" >&2
-            exit 2
-          fi
+          features=test-kit
+          control=""
+          case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL" in
+            false,false,false) ;;
+            true,false,false)
+              # Isolate the original timer policy with batch handoffs off in both kernels.
+              features+=,orbita-linux-abi/baseline-batch
+              control=orbita-linux-abi/baseline-rotation
+              ;;
+            false,true,false)
+              export ORBITA_TELEGRAM_BATCH=1
+              control=orbita-linux-abi/baseline-batch
+              ;;
+            false,false,true)
+              export ORBITA_TELEGRAM_SERIAL=1
+              control=orbita-arch-x86_64/baseline-serial
+              ;;
+            *) echo "Select one Telegram comparison per run" >&2; exit 2 ;;
+          esac
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
           # Only the host link editor is built with the pinned Debian toolchain.
           # The guest boots Orbita firmware, with no network or other OS.
@@ -431,16 +448,6 @@ jobs:
             '
           python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
           target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
-          features=test-kit
-          control=""
-          if [[ "$TELEGRAM_BATCH" == true ]]; then
-            export ORBITA_TELEGRAM_BATCH=1
-            control=orbita-linux-abi/baseline-batch
-          elif [[ "$TELEGRAM_PAIR" == true ]]; then
-            # Isolate the original timer policy with batch handoffs off in both kernels.
-            features+=,orbita-linux-abi/baseline-batch
-            control=orbita-linux-abi/baseline-rotation
-          fi
           if [[ -n "$control" ]]; then
             RUSTFLAGS="-D warnings" cargo kernel --locked --features "$features,$control"
             export ORBITA_TELEGRAM_BASELINE="$PWD/target/telegram-control.efi"
@@ -455,7 +462,8 @@ jobs:
         if: >-
           always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
-           contains(github.event.head_commit.message, '[telegram-batch]'))
+           contains(github.event.head_commit.message, '[telegram-batch]') ||
+           contains(github.event.head_commit.message, '[telegram-serial]'))
         with:
           name: telegram-offline-proof
           retention-days: 7

@@ -394,6 +394,7 @@ pub mod cpu {
 
 pub mod serial {
     use core::arch::asm;
+    use core::arch::x86_64::{__cpuid, CpuidResult};
     use core::fmt::{self, Write};
 
     const COM1_BASE: u16 = 0x3F8;
@@ -482,23 +483,18 @@ pub mod serial {
     }
 
     #[inline]
-    unsafe fn out_bytes(port: u16, bytes: &[u8]) {
-        if let [byte] = bytes {
-            // Includes unprobed fault consoles, byte echo and non-FIFO UARTs.
-            unsafe { out8(port, *byte) };
-        } else {
-            // OUTSB reads the live slice in order (DF is clear on entry to
-            // Rust inline asm). Account for both modified registers, including
-            // Win64's nonvolatile RSI. This block reads memory, unlike out8.
-            unsafe {
-                asm!(
-                    "rep outsb",
-                    in("dx") port,
-                    inout("rsi") bytes.as_ptr() => _,
-                    inout("rcx") bytes.len() => _,
-                    options(readonly, nostack, preserves_flags),
-                );
-            }
+    unsafe fn rep_outsb(port: u16, bytes: &[u8]) {
+        // OUTSB reads the live slice in order (DF is clear on entry to
+        // Rust inline asm). Account for both modified registers, including
+        // Win64's nonvolatile RSI. This block reads memory, unlike out8.
+        unsafe {
+            asm!(
+                "rep outsb",
+                in("dx") port,
+                inout("rsi") bytes.as_ptr() => _,
+                inout("rcx") bytes.len() => _,
+                options(readonly, nostack, preserves_flags),
+            );
         }
     }
 
@@ -532,6 +528,7 @@ pub mod serial {
     pub struct SerialPort {
         base: u16,
         limit: u8,
+        kvm_out: bool,
     }
 
     /// Data was lost or damaged in the UART receive FIFO.
@@ -540,11 +537,11 @@ pub mod serial {
 
     impl SerialPort {
         pub const fn com1() -> Self {
-            Self { base: COM1_BASE, limit: 1 }
+            Self { base: COM1_BASE, limit: 1, kvm_out: false }
         }
 
         pub fn init(&mut self) {
-            unsafe {
+            let iir = unsafe {
                 out8(INTERRUPT_ENABLE, 0x00);
                 out8(LINE_CONTROL, 0x80);
                 out8(DATA, 0x03);
@@ -552,12 +549,44 @@ pub mod serial {
                 out8(LINE_CONTROL, 0x03);
                 out8(FIFO_CONTROL, 0xC7);
                 out8(MODEM_CONTROL, 0x0B);
-                self.limit = tx_limit(in8(INTERRUPT_ID));
-            }
+                in8(INTERRUPT_ID)
+            };
+            self.configure_tx(iir, __cpuid);
+        }
+
+        fn configure_tx(&mut self, iir: u8, mut cpuid: impl FnMut(u32) -> CpuidResult) {
+            self.limit = tx_limit(iir);
+            // KVM's fast PIO path handles scalar OUT. String I/O goes
+            // through the instruction emulator, even with a working FIFO.
+            // The hypervisor signature uses EBX, ECX, EDX in that order.
+            self.kvm_out = self.limit == 16
+                && !cfg!(feature = "baseline-serial")
+                && cpuid(1).ecx & (1 << 31) != 0
+                && {
+                    let id = cpuid(0x4000_0000);
+                    id.ebx.to_le_bytes() == *b"KVMK"
+                        && id.ecx.to_le_bytes() == *b"VMKV"
+                        && id.edx.to_le_bytes() == *b"M\0\0\0"
+                };
         }
 
         /// Number of bytes allowed after each empty-transmitter indication.
         pub const fn tx_limit(&self) -> u8 { self.limit }
+
+        /// Selected transmit path. Single bytes always use scalar OUT,
+        /// including echo and writes to an unprobed fault console.
+        pub const fn tx_mode(&self) -> &'static str {
+            if self.limit == 1 { "byte" } else if self.kvm_out { "kvm-out" } else { "rep" }
+        }
+
+        #[inline]
+        fn write_batch(&self, bytes: &[u8], mut out: impl FnMut(u8), rep: impl FnOnce(&[u8])) {
+            if self.kvm_out || bytes.len() == 1 {
+                for &byte in bytes { out(byte); }
+            } else {
+                rep(bytes);
+            }
+        }
 
         #[inline]
         fn send(&self, poll: bool, bytes: &[u8]) {
@@ -568,7 +597,11 @@ pub mod serial {
                     core::hint::spin_loop();
                 }
             }
-            unsafe { out_bytes(self.base, bytes) };
+            self.write_batch(
+                bytes,
+                |byte| unsafe { out8(self.base, byte) },
+                |batch| unsafe { rep_outsb(self.base, batch) },
+            );
         }
 
         fn transmission(&mut self) -> Transmission<impl FnMut(bool, &[u8]) + '_> {
@@ -633,6 +666,92 @@ pub mod serial {
             }
             for status in [0xc0, 0xc1, 0xc2, 0xc4, 0xc6, 0xcc] {
                 assert_eq!(tx_limit(status), 16);
+            }
+        }
+
+        const KVM: &[u8; 12] = b"KVMKVMKVM\0\0\0";
+
+        fn hypervisor(leaf: u32, signature: &[u8; 12]) -> CpuidResult {
+            match leaf {
+                1 => CpuidResult { eax: 0, ebx: 0, ecx: 1 << 31, edx: 0 },
+                0x4000_0000 => CpuidResult {
+                    eax: 0x4000_0001,
+                    ebx: u32::from_le_bytes(signature[..4].try_into().unwrap()),
+                    ecx: u32::from_le_bytes(signature[4..8].try_into().unwrap()),
+                    edx: u32::from_le_bytes(signature[8..].try_into().unwrap()),
+                },
+                _ => panic!("unexpected CPUID leaf"),
+            }
+        }
+
+        #[test]
+        fn kvm_probe_requires_a_verified_fifo_and_respects_the_control_build() {
+            let mut port = SerialPort::com1();
+            assert_eq!(port.tx_mode(), "byte");
+            for status in 0..=u8::MAX {
+                let fifo = matches!(status, 0xc0 | 0xc1 | 0xc2 | 0xc4 | 0xc6 | 0xcc);
+                let enabled = fifo && !cfg!(feature = "baseline-serial");
+                let mut calls = 0;
+                port.configure_tx(status, |leaf| {
+                    assert_eq!(leaf, [1, 0x4000_0000][calls]);
+                    calls += 1;
+                    hypervisor(leaf, KVM)
+                });
+                assert_eq!(calls, if enabled { 2 } else { 0 });
+                assert_eq!(port.tx_limit(), if fifo { 16 } else { 1 });
+                assert_eq!(port.tx_mode(), if enabled { "kvm-out" } else if fifo { "rep" } else { "byte" });
+            }
+        }
+
+        #[test]
+        fn bare_metal_tcg_and_partial_kvm_signatures_keep_string_io() {
+            let mut port = SerialPort::com1();
+            port.configure_tx(0xc1, |leaf| {
+                assert_eq!(leaf, 1);
+                CpuidResult { ecx: 0x7fff_ffff, ..hypervisor(leaf, KVM) }
+            });
+            assert_eq!(port.tx_mode(), "rep");
+            for id in [b"TCGTCGTCGTCG", b"Microsoft Hv", b"KVMKVMKVM123"] {
+                port.configure_tx(0xc1, |leaf| hypervisor(leaf, id));
+                assert_eq!(port.tx_mode(), "rep");
+            }
+            for i in 0..KVM.len() {
+                let mut id = *KVM;
+                id[i] ^= 1;
+                port.configure_tx(0xc1, |leaf| hypervisor(leaf, &id));
+                assert_eq!(port.tx_mode(), "rep");
+            }
+        }
+
+        #[test]
+        fn pio_selection_preserves_fifo_polls_and_byte_order_including_a_single_byte_tail() {
+            // UTF-8 crosses the first boundary and the final CRLF crosses the second.
+            let expected = "0123456789abcdeГ\r\n0123456789ab\r\n".as_bytes();
+            for (status, id) in [(0xff, KVM), (0xc1, KVM), (0xc1, b"TCGTCGTCGTCG")] {
+                let mut port = SerialPort::com1();
+                port.configure_tx(status, |leaf| hypervisor(leaf, id));
+                let mut batches = expected.chunks(usize::from(port.tx_limit()));
+                let mut tx = Transmission {
+                    limit: port.tx_limit(), room: 0,
+                    send: |poll: bool, bytes: &[u8]| {
+                        assert!(poll);
+                        assert_eq!(Some(bytes), batches.next());
+                        let mut scalar = 0;
+                        let mut string = false;
+                        port.write_batch(bytes, |byte| {
+                            assert_eq!(byte, bytes[scalar]);
+                            scalar += 1;
+                        }, |batch| {
+                            assert_eq!(batch, bytes);
+                            string = true;
+                        });
+                        let rep = port.tx_mode() == "rep" && bytes.len() > 1;
+                        assert_eq!(string, rep);
+                        assert_eq!(scalar, if rep { 0 } else { bytes.len() });
+                    },
+                };
+                tx.record(format_args!("0123456789abcdeГ\n0123456789ab"));
+                assert!(batches.next().is_none());
             }
         }
 

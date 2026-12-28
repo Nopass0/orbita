@@ -193,6 +193,22 @@ class Prepared(unittest.TestCase):
         expected = dict(identity=10, request_log=600, session=100, root=300,
                         job=150, load_log=1092, publish=48, grant_log=0)
         self.assertEqual(report["admission_parts_ns"], expected)
+        self.assertNotIn("serial_mode", report)
+        header = "Orbita OS: COM1 tx_batch="
+        for size, mode in ((1, "byte"), (16, "kvm-out"), (16, "rep")):
+            stamp_uart = f"{header}{size} tx_mode={mode}\r\n"
+            sample = module["native_measurements"](stamp_uart + full, False, launcher=True)
+            self.assertEqual(sample["serial_mode"], mode)
+            self.assertEqual(sample["admission_parts_ns"], expected)
+        detect = module["serial_mode"]
+        self.assertIsNone(detect(header + "16\r\n" + full))
+        for batch in ("0", "16 tx_mode=byte", "1 tx_mode=kvm-out", "1 tx_mode=rep",
+                      "16 tx_mode=unknown", "16 tx_mode=rep tx_mode=rep"):
+            with self.assertRaises(ValueError):
+                detect(header + batch + "\n" + full)
+        for invalid in (full + stamp_uart, stamp_uart * 2 + full):
+            with self.assertRaises(ValueError):
+                detect(invalid)
         self.assertEqual(report["admission_ns"], dict(request=2300, input=30001))
         self.assertEqual(parse(log.replace("30001", "0"), True, False)["admission_parts_ns"], expected)
         self.assertNotIn("admission_parts_ns", parse(log.replace(parts, ""), True, False))

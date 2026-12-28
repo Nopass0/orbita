@@ -17,7 +17,8 @@ pub fn init_early_console() {
     let mut serial = SERIAL.lock();
     serial.init();
     let limit = serial.tx_limit();
-    serial.write_line_fmt(format_args!("Orbita OS: COM1 tx_batch={limit}"));
+    let mode = serial.tx_mode();
+    serial.write_line_fmt(format_args!("Orbita OS: COM1 tx_batch={limit} tx_mode={mode}"));
 }
 
 /// Poll the local serial console without waiting. A UART error indicates
