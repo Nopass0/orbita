@@ -332,13 +332,23 @@ class ChromiumChecks(unittest.TestCase):
             def noop(*args, **kwargs):
                 pass
 
+            ready = False
+
+            def desktop(*args):
+                nonlocal ready
+                ready = True
+
+            def recording(*args):
+                self.assertTrue(ready, "the display must be in its final mode before recording")
+                return contextlib.nullcontext(None)
+
             fake = dict(actions=lambda *args: (noop, None, noop, None), run=fixture,
-                        redirect=guest, gui=dict(wait_ready=noop, wait_for_gui_cycles=noop, read_ppm=noop,
+                        redirect=guest, gui=dict(wait_ready=desktop, wait_for_gui_cycles=noop, read_ppm=noop,
                                                 type_console_text=typed, disk_sync_count=noop,
                                                 wait_for_disk_sync=noop))
             log = StringIO()
             with patch.dict(main.__globals__, fake), patch("shutil.which", return_value=None), \
-                    patch("web_recording.recording", return_value=contextlib.nullcontext(None)) as recorder, \
+                    patch("web_recording.recording", side_effect=recording) as recorder, \
                     contextlib.redirect_stdout(log):
                 self.assertEqual(main(opts), 1)
             self.assertEqual(recorder.call_count, int(record))

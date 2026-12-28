@@ -466,6 +466,8 @@ def main(opts):
             if not getattr(opts, "record_window", False):
                 return exercise(qmp, out, root, verifier, proof=proof, sizes=sizes)
             from web_recording import recording
+            # The encoder has a fixed size. UEFI may still be displaying a smaller mode.
+            gui["wait_ready"](root / "serial.log", "software", 300)
             proof["record_window"] = True
             with recording(qmp, out, gui["read_ppm"]) as channel:
                 exercise(channel, out, root, verifier, proof=proof, sizes=sizes)
