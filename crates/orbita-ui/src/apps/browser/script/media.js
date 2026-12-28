@@ -87,13 +87,15 @@ class HTMLMediaElement extends Element {
     set currentTime(n) {
         n=Number(n);
         if(!Number.isFinite(n)) throw TypeError("Invalid media time");
-        this._position=Math.max(0,Math.min(this.duration||4294967,n));
+        // The native command carries milliseconds in a u32, even when
+        // the document advertises an unbounded live presentation.
+        this._position=Math.max(0,Math.min(this.duration||4294967,4294967,n));
         if(!this.readyState) return;
         mediaWrite(this)[2]=Math.round(this._position*1000);
         if(!this._seeking) { this._seeking=true;this._event("seeking"); }
     }
     fastSeek(n) { this.currentTime=n; }
-    get duration() { return this._duration || NaN; }
+    get duration() { return liveSource(this)?Infinity:this._duration || NaN; }
     get paused() { return !this._playing; }
     get seeking() { return !!this._seeking; }
     get ended() { return this.paused && this.currentTime>=this.duration; }
@@ -132,7 +134,16 @@ class HTMLMediaElement extends Element {
         this._defaultRate=this.playbackRate;
     }
     get buffered() { return new TimeRanges(this._buffer,this._base); }
-    get seekable() { return new TimeRanges(this.duration,this._base); }
+    get seekable() {
+        const source=liveSource(this);
+        if(!source) return new TimeRanges(this.duration,this._base);
+        const range=source._liveRange;
+        if(!range) return new TimeRanges(source._end,source._base);
+        // The manifest's seek window can extend beyond the actual data.
+        // Only native acknowledgements may advance buffered or readyState.
+        if(source._end<=source._base) return new TimeRanges(range[1],range[0]);
+        return new TimeRanges(Math.max(source._end,range[1]),Math.min(source._base,range[0]));
+    }
     get played() { return new TimeRanges(this._played); }
     canPlayType(type) {
         const raw=string(type);

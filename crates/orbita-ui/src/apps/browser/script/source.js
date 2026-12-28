@@ -8,6 +8,12 @@ const sourceInvalid=()=>new DOMException("Media source is not ready","InvalidSta
 const sourceType=()=>new DOMException("Unsupported stream or operation","NotSupportedError");
 const sourceQuota=()=>new DOMException("Media buffer is full","QuotaExceededError");
 
+function liveSource(element) {
+    const s=activeSource;
+    return s && s._element===element && s._duration===Infinity &&
+        element.getAttribute("src")===s._url && nodeDocument(element)===doc?s:null;
+}
+
 function streamFormat(type) {
     const s=string(type).trim().toLowerCase();
     if(s.length>256) return null;
@@ -95,6 +101,20 @@ class SourceBuffer extends EventTarget {
             if(this._pending===op) this.dispatchEvent(new Event("updatestart"));
         });
     }
+    changeType(type) {
+        type=arguments.length?`${type}`:"";
+        if(!type) throw TypeError("A media type is required");
+        const source=this._check();
+        source._idle();
+        // Binding::run can replace an empty native parser on the first
+        // append. Once bytes are accepted a real parser reset is required.
+        const format=streamFormat(type);
+        if(!format || format.id!==this._format.id || source._started || source._held)
+            throw sourceType();
+        const peer=(format.id?source._video:source._audio)?._format;
+        if(peer && (!!peer.webm!==!!format.webm || peer.muxed || format.muxed)) throw sourceType();
+        this._format=format;
+    }
     appendBuffer(input) {
         const source=this._check(), bytes=webView(input);
         const n=bytes.byteLength;
@@ -151,11 +171,25 @@ class MediaSource extends EventTarget {
     get activeSourceBuffers(){return this._buffers;}
     get duration(){return this._duration ?? (this._end || NaN);}
     set duration(v) {
-        v=Number(v);
-        if(!Number.isFinite(v) || v<0 || v>4294967) throw TypeError("Invalid duration");
+        v=+v;
+        if(v!==Infinity && (!Number.isFinite(v) || v<0 || v>4294967))
+            throw TypeError("Invalid duration");
         this._idle();
         if(v<this._end) throw sourceType();
+        const changed=(v===Infinity)!==(this._duration===Infinity);
         this._duration=v;
+        if(changed) this._element._event("durationchange");
+    }
+    setLiveSeekableRange(start,end) {
+        start=+start;end=+end;
+        if(!Number.isFinite(start) || !Number.isFinite(end)) throw TypeError("Invalid time");
+        if(this._state!=="open") throw sourceInvalid();
+        if(start<0 || end<start || end>4294967) throw TypeError("Invalid time interval");
+        this._liveRange=[start,end];
+    }
+    clearLiveSeekableRange() {
+        if(this._state!=="open") throw sourceInvalid();
+        this._liveRange=null;
     }
     _idle() {
         if(this._state!=="open" || this._inflight || this._queue.length) throw sourceInvalid();
@@ -190,6 +224,8 @@ class MediaSource extends EventTarget {
         this._state="closed";
         this._element=this._audio=this._video=this._duration=this._inflight=null;
         this._reserved=this._held=this._base=this._end=this._sequence=0;
+        this._started=false;
+        this._liveRange=null;
         this._queue=[];
     }
     _close() {
@@ -244,7 +280,9 @@ function sourcePacket(packet,media) {
         }
     }
     s._inflight=s._queue.shift();
-    const duration=s._duration?Math.max(1,Math.round(s._duration*1000)):null;
+    // Infinity describes the JS timeline. Never send it as a duration
+    // or grow the decoder's buffer according to a document-supplied range.
+    const duration=s._duration && Number.isFinite(s._duration)?Math.max(1,Math.round(s._duration*1000)):null;
     let data=op.data;
     if(op.kind===1 && typeof data!=="string") {
         data=codec(6,op.data.subarray(0,sourceBlock));
@@ -269,6 +307,7 @@ function sourceReply([generation,sequence,status,held,base,end]) {
     const op=s._inflight;
     s._inflight=null;
     s._held=held;
+    if(held || (!status && op.kind===1 && op.n)) s._started=true;
     s._base=s._element._base=base/1000;
     s._end=end/1000;
     if(!status && op.kind===1 && op.n>sourceBlock && op.buffer._pending===op) {
@@ -287,6 +326,8 @@ function sourceReply([generation,sequence,status,held,base,end]) {
             return;
         }
         s._state="ended";
+        s._liveRange=null;
+        if(s._duration===Infinity) s._duration=null;
         if(op.buffer) op.buffer._finish(op,"error");
         const rest=s._queue.splice(0);
         s._reserved=0;
@@ -300,7 +341,10 @@ function sourceReply([generation,sequence,status,held,base,end]) {
         s._element._event("loadstart");
         s.dispatchEvent(new Event("sourceopen"));
     } else if(op.kind===2) {
-        s._duration=s._end || s._duration;
+        const live=s._duration===Infinity;
+        s._duration=s._end || (live?null:s._duration);
+        s._liveRange=null;
+        if(live) s._element._event("durationchange");
         s.dispatchEvent(new Event("sourceended"));
     } else if(op.buffer) op.buffer._finish(op,"update");
 }

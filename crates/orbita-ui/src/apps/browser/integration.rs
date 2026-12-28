@@ -12,6 +12,8 @@ mod disclosure;
 mod downloads;
 mod late_scripts;
 mod live_dom;
+#[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+mod media_recording;
 mod overlay;
 #[cfg(feature = "web-timing")]
 mod script_profile;
@@ -3537,6 +3539,54 @@ fn media_source_abort_drops_unsent_tail_and_preserves_a_new_append() {
     let (_, _, clip) = tab.resources.loaded_movie().unwrap();
     assert!(!clip.playing() && !clip.loading() && clip.has_audio());
     assert_eq!(clip.buffered(), 2.);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_playback_finishes_a_local_vp9_after_empty_buffer_type_change() {
+    use base64ct::{Base64, Encoding};
+
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let data = Base64::encode_string(include_bytes!("../video/fixtures/webm/paired-vp9.webm"));
+    let program = include_str!("script/tests/media_source_live.js");
+    let html = alloc::format!(
+        r#"<button id="run">Play</button><video id="clip" muted></video>
+        <script>const sample=Uint8Array.from(atob("{data}"),c=>c.charCodeAt(0));
+        {program}</script>"#
+    );
+    let mut tab = start(&html);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.document.title, "sealed");
+    assert_eq!(tab.session.errors, 0);
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert!(!clip.loading() && !clip.playing() && !clip.has_audio());
+    assert!((1.9..2.1).contains(&clip.duration()));
+    assert_eq!(clip.buffered(), clip.duration());
+
+    // Use a real native input event. Appending data grants no autoplay.
+    let mut ui = Ui::new();
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    let point = button(&tab, &ui, "run").center();
+    click(&mut tab, &mut sys, &mut ui, 390, point);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.title, "started");
+    assert!(tab.resources.loaded_movie().unwrap().2.playing());
+    for _ in 0..60 {
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        drain(&mut tab, &mut sys);
+        if tab.document.title == "complete" {
+            break;
+        }
+    }
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert!(!clip.playing() && !clip.loading());
+    assert!((clip.position() - clip.duration()).abs() < 0.001);
+    assert_eq!(tab.document.title, "complete");
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert!(sys.requests.is_empty());
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
