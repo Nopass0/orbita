@@ -2036,7 +2036,7 @@ impl BackdropRows {
             return false;
         }
         let whole = fully_covered_rect(inst, area);
-        let core = if whole { Some(area) } else { rounded_coverage_core(inst, area, 0.0) };
+        let core = if whole { Some(area) } else { coverage_core(inst, area, 0., Margin::Backdrop) };
         let Some(core) = core.filter(|c| (32.0..=4096.0).contains(&c.w) && c.h >= 16.0)
         else { return false; };
         if !whole {
@@ -2439,7 +2439,7 @@ fn highlight_clear_core(inst: &Instance, area: Rect) -> Option<Rect> {
     shifted.rect[1] += shift;
     // The same conservative margin as the ordinary rectangle core covers
     // half-pixel centres and the bounded difference in subtraction order.
-    coverage_core(&shifted, area, 0.0, true)
+    coverage_core(&shifted, area, 0.0, Margin::Solid)
 }
 
 /// Return an integer subregion of `area` where a rectangle `inst` has
@@ -2449,7 +2449,8 @@ fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
     if inst.extra[3] != 0.0 || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v)) {
         return None;
     }
-    coverage_core(inst, area, inst.params[1], inst.grad0[0] == 0.)
+    let margin = if inst.grad0[0] == 0. { Margin::Solid } else { Margin::Radius };
+    coverage_core(inst, area, inst.params[1], margin)
 }
 
 /// Find a conservative integer region in `area` with both shape and clip
@@ -2460,10 +2461,16 @@ fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
 fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Option<Rect> {
     // Shadow exclusion also extends whole rows through the straight sides.
     // Those spans need the original full-radius margin on the opposite axis.
-    coverage_core(inst, area, inset_extra, false)
+    coverage_core(inst, area, inset_extra, Margin::Radius)
 }
 
-fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, diagonal: bool) -> Option<Rect> {
+enum Margin {
+    Radius,
+    Solid,
+    Backdrop,
+}
+
+fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, margin: Margin) -> Option<Rect> {
     let bounded = |v: f32| math::abs(v) <= 65_536.0;
     if !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
         || !inst.radii.iter().copied().chain([inst.extra[0], inset_extra]).all(|v| bounded(v) && v >= 0.0)
@@ -2478,7 +2485,7 @@ fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, diagonal: bool) 
     // a 0.30r inset both SDF components are at most 0.70r. Their length
     // is below r (0.70 * sqrt(2) < 1). Then apply the border and the same
     // two-pixel allowance on both axes, including on the straight runs.
-    let factor = if diagonal && area.w * area.h >= 32_768.
+    let factor = if matches!(margin, Margin::Solid) && area.w * area.h >= 32_768.
         && 2. * r <= w.min(h) && 2. * inst.extra[0] <= (cx1 - cx0).min(cy1 - cy0)
     {
         0.30
@@ -2487,10 +2494,21 @@ fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, diagonal: bool) 
     };
     let inset = r * factor + inset_extra + 2.0;
     let clip_inset = inst.extra[0] * factor + 2.0;
+    // A title strip already clears the full radius at both horizontal
+    // ends of the shape AND clip. For both SDFs qx <= 0, so no corner
+    // distance is needed and a two-pixel vertical inset proves coverage.
+    // Keep the full margins for shadow exclusion and ordinary pane fills.
+    let (vertical, clip_vertical) = if matches!(margin, Margin::Backdrop)
+        && area.w >= 128. && area.w >= 2. * area.h
+    {
+        (inset_extra + 2., 2.)
+    } else {
+        (inset, clip_inset)
+    };
     let left = math::ceil(math::max(area.x, math::max(x + inset, cx0 + clip_inset)));
-    let top = math::ceil(math::max(area.y, math::max(y + inset, cy0 + clip_inset)));
+    let top = math::ceil(math::max(area.y, math::max(y + vertical, cy0 + clip_vertical)));
     let right = math::floor(math::min(area.right(), math::min(x + w - inset, cx1 - clip_inset)));
-    let bottom = math::floor(math::min(area.bottom(), math::min(y + h - inset, cy1 - clip_inset)));
+    let bottom = math::floor(math::min(area.bottom(), math::min(y + h - vertical, cy1 - clip_vertical)));
     (right - left >= 8.0 && bottom - top >= 8.0)
         .then(|| Rect::new(left, top, right - left, bottom - top))
 }
@@ -4401,6 +4419,42 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn title_backdrop_reuses_rows_up_to_the_rounded_clip_without_changing_edges() {
+        let atlas = &Painter::new().fonts.atlas;
+        let mut scratch = BackdropRows::default();
+        let rows = Rows { first: 17, stride: 751 };
+        let area = Rect::new(5., 21., 720., 46.);
+        let blur: Vec<_> = (0..192u32 * 28).map(|i| i.wrapping_mul(0x5a19_0073)).collect();
+        let seed: Vec<_> = (0..rows.stride * 56).map(|i| (i as u32).wrapping_mul(0x7103_b569)).collect();
+        let sample = |x, y| sample_blur(&blur, 192, 28, x, y);
+        let mut inst = Instance {
+            rect: [5., 21., 720., 46.],
+            clip: [5., 21., 725., 621.],
+            params: [Kind::Backdrop as u32 as f32, 0., 0., 0.],
+            extra: [20., 1.16, 0., 0.],
+            ..Default::default()
+        };
+        assert_eq!(coverage_core(&inst, area, 0., Margin::Backdrop), Some(Rect::new(27., 23., 676., 42.)));
+        for (radius, edge) in [(0., 20.), (16.75, 4.25), (24., 29.375)] {
+            inst.radii = [radius, 0., radius * 0.5, radius];
+            inst.extra[0] = edge;
+            inst.rect = [5.25, 21.125, 719.5, 45.75];
+            inst.clip = [8.125, 21.75, 721.25, 66.875];
+            for alpha in [0.0004, 0.41, 1.] {
+                inst.color0[3] = alpha;
+                let mut expected = seed.clone();
+                let mut actual = seed.clone();
+                draw_sampled(&inst, &[], atlas, area, &mut expected, rows, &sample);
+                for region in [Rect::new(5., 21., 720., 23.), Rect::new(5., 44., 720., 23.)] {
+                    assert!(scratch.try_draw(&inst, region, &mut actual, rows,
+                        (&blur, 192, 28), &sample, &[], atlas));
+                }
+                assert!(actual == expected, "radius={radius} clip={edge} alpha={alpha}");
             }
         }
     }
