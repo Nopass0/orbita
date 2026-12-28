@@ -1,0 +1,200 @@
+"""Host-only DEB checks. No package program or maintainer script is run."""
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import deb_command as dc
+
+
+ENTRY = PurePosixPath("usr/share/discord/Discord")
+CODE = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x3e\x00"
+
+
+def record(key, data=b"", mode=0o644, link=None):
+    item = tarfile.TarInfo(str(key))
+    item.size = len(data)
+    item.mode = mode
+    if link is not None:
+        item.type = tarfile.SYMTYPE
+        item.linkname = link
+    return item, BytesIO(data)
+
+
+def tar(*files):
+    raw = BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
+        for item, reader in files:
+            archive.addfile(item, reader)
+    return raw.getvalue()
+
+
+def deb(path, *files, arch="amd64", name="discord"):
+    """Create a tiny uncompressed local Debian archive for dpkg-deb."""
+    control = (f"Package: {name}\nVersion: 1.2.3\nArchitecture: {arch}\n"
+               "Maintainer: Test <test@example.invalid>\nDescription: Test\n"
+               "Depends: liba | libb,\n libc\n")
+    meta = tar(record("./control", control.encode()), record("./postinst", b"not executable"))
+    with path.open("xb") as f:
+        f.write(b"!<arch>\n")
+        for part, blob in (("debian-binary", b"2.0\n"), ("control.tar", meta), ("data.tar", tar(*files))):
+            f.write(f"{part:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(blob):<10}\x60\n".encode())
+            f.write(blob)
+
+
+class TestSelection(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.picked = dc.Selection(self.root, ENTRY, [], [])
+        self.deb = self.root / "sample.deb"
+
+    def feed(self, *files):
+        with tarfile.open(fileobj=BytesIO(tar(*files))) as source:
+            for item in source:
+                self.picked.accept(PurePosixPath(item.name), item, source, primary=True)
+
+    def test_unsafe_and_ambiguous_names(self):
+        for path in ("", "a/b/", "../out", "/usr", "./file", "a//b", "x/../q", r"x\y"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                dc.relative(path)
+        for name in ("elf", "v8-ENGINE", "Telegram", ".x", "a" * 249, "-bad"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                dc.Selection(self.root, ENTRY.parent / name, [], [])
+        for helper in ("x/y", "lib.so.1", "discord", "a b", "telegram"):
+            with self.subTest(helper=helper), self.assertRaises(ValueError):
+                dc.Selection(self.root, ENTRY, [helper], [])
+        for name in ("Discord", "Discord/x", "locales/../a", "x/", "a.", "nested" + "/a" * 32):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                dc.Selection(self.root, ENTRY, [], [name])
+        with self.assertRaises(ValueError):
+            dc.Selection(self.root, ENTRY, ["side"], ["side/x"])
+
+    def test_only_requested_payloads_and_ordinary_inert_files(self):
+        self.picked = dc.Selection(self.root, ENTRY, ["side"], ["locales/ru.pak"])
+        self.feed(record(ENTRY, CODE, 0o755), record(ENTRY.parent / "side", CODE, 0o755),
+                  record(ENTRY.parent / "locales/ru.pak", b"data"), record("etc/not-requested"),
+                  record("usr/bin/discord", link="/some/other/file"))
+        self.assertEqual(set(self.picked.members), set(self.picked.wanted))
+        self.assertTrue(all(not p.is_symlink() and p.is_file() and not p.stat().st_mode & 0o111
+                            for p in self.picked.members.values()))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.feed(record(ENTRY, CODE, 0o755))
+
+    def test_no_links_privilege_or_executable_as_data(self):
+        for entry in (record(ENTRY, link="/usr/bin/true"), record(ENTRY, CODE, 0o4755),
+                      record(ENTRY, CODE, 0o2755), record(ENTRY, CODE, 0o644)):
+            with self.assertRaisesRegex(ValueError, "unprivileged"):
+                self.feed(entry)
+        self.picked = dc.Selection(self.root, ENTRY, [], ["image.pak"])
+        with self.assertRaisesRegex(ValueError, "unprivileged"):
+            self.feed(record(ENTRY.parent / "image.pak", b"hello", 0o755))
+        self.feed(record(ENTRY.parent / "image.pak", CODE))
+        with self.assertRaisesRegex(ValueError, "not a resource"):
+            dc.closure(self.picked, {"missing_files": []})
+
+    def test_aliases_are_local_ordinary_names_only(self):
+        d = Path(dc.LIBDIRS[0])
+        for link in ("/usr/lib/lib.so", "../lib.so", "not-a-library"):
+            with self.assertRaisesRegex(ValueError, "alias"):
+                self.feed(record(d / "a.so", link=link))
+        self.feed(record(d / "a.so", link="a.so.2"), record(d / "a.so.2", CODE),
+                  record(d / "x.so", link="y.so"), record(d / "y.so", link="x.so"))
+        self.assertEqual(self.picked.library("a.so").read_bytes(), CODE)
+        self.assertIsNone(self.picked.library("absent.so"))
+        with self.assertRaisesRegex(ValueError, "cyclic"):
+            self.picked.library("y.so")
+
+    def test_all_missing_libraries_and_resources(self):
+        self.picked = dc.Selection(self.root, ENTRY, ["report"], ["icon.png"])
+        self.feed(record(ENTRY, CODE, 0o755), record("usr/lib/a.so", CODE))
+        report = {"missing_files": [], "missing_libraries": []}
+        with patch.object(dc, "needed", side_effect=[{"a.so", "c.so"}, {"a.so", "missing.so"}]):
+            dc.closure(self.picked, report)
+        self.assertEqual(report["libraries"], ["a.so"])
+        self.assertEqual(report["missing_libraries"], ["c.so", "missing.so"])
+        self.assertEqual(report["missing_files"], ["/usr/share/discord/report", "/usr/share/discord/icon.png"])
+
+    def test_incompatible_objects_and_names_are_rejected(self):
+        for head in (CODE[:18] + b"\xb7\0", CODE[:4] + b"\x01" + CODE[5:], CODE[:9]):
+            self.deb.write_bytes(head)
+            with self.assertRaisesRegex(ValueError, "x86-64"):
+                dc.needed(self.deb, "test")
+        self.deb.write_bytes(CODE)
+        sample = b"Dynamic section at offset 1\n(NEEDED) Shared library: [/usr/lib/a.so]\n"
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, sample, b"")):
+            with self.assertRaisesRegex(ValueError, "dependency name"):
+                dc.needed(self.deb, "test")
+
+    def test_only_the_standard_interpreter_is_eligible(self):
+        self.deb.write_bytes(CODE)
+        sample = b"Dynamic section at offset 1\n[Requesting program interpreter: /opt/loader]\n"
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, sample, b"")):
+            for role in ("program", "helper"):
+                with self.assertRaisesRegex(ValueError, "glibc interpreter"):
+                    dc.needed(self.deb, "test", role=role)
+
+    def test_normal_glibc_interpreter_and_direct_dependencies(self):
+        self.deb.write_bytes(CODE)
+        sample = (b"[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n"
+                  b"Dynamic section at offset 300 contains 2 entries:\n"
+                  b"0x1 (NEEDED) Shared library: [libc.so.6]\n")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, sample, b"")):
+            self.assertEqual(dc.needed(self.deb, "test", role="program"), {"libc.so.6"})
+
+    def test_data_budget_includes_the_private_name_and_record(self):
+        self.picked = dc.Selection(self.root, ENTRY, [], ["photo"])
+        self.picked.data_left = 8 + len("/opt/Discord/photo")
+        with self.assertRaisesRegex(ValueError, "data size"):
+            self.feed(record(ENTRY.parent / "photo", b"t"))
+
+    def test_existing_output_is_never_replaced(self):
+        previous = self.root / "Discord.orbimg"
+        previous.write_bytes(b"existing")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            dc.convert(self.picked, {}, self.root / "builder", previous)
+        self.assertEqual(previous.read_bytes(), b"existing")
+
+    def invoke(self, *more):
+        output = StringIO()
+        with redirect_stdout(output):
+            status = dc.main([str(self.deb), *more])
+        result = json.loads(output.getvalue())
+        self.assertEqual(status, 1)
+        self.assertFalse(result["launched"])
+        self.assertEqual(result["status"], "blocked")
+        return result
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_steam_deb_launcher_is_never_a_native_client(self):
+        deb(self.deb, record("./usr/games/steam", b"#!/bin/sh\nexit 0\n", 0o755), name="steam-installer")
+        report = self.invoke()
+        self.assertEqual(report["package"]["Depends"], "liba | libb, libc")
+        self.assertIn("launcher", report["reason"])
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_wrong_package_architecture(self):
+        deb(self.deb, record(ENTRY, CODE, 0o755), arch="i386")
+        self.assertIn("expected amd64", self.invoke()["reason"])
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_no_fallback_to_host_files(self):
+        deb(self.deb, record("./usr/bin/discord", link="/usr/bin/true"))
+        self.assertEqual(self.invoke()["missing_files"], ["/usr/share/discord/Discord"])
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_noncanonical_deb_member_fails_closed(self):
+        deb(self.deb, record("./x/../file", b"data"))
+        self.assertIn("invalid relative name", self.invoke()["reason"])
+        self.assertEqual(list(self.root.iterdir()), [self.deb])
+
+
+if __name__ == "__main__":
+    unittest.main()
