@@ -9,10 +9,7 @@ const _: () = assert!(SIZES[0] as usize == SCENE_BYTES && SIZES[1] as usize == I
 
 pub(super) fn start(w: u32, h: u32) -> Option<Canvas> {
     if !vm::active()
-        || cfg!(any(
-            feature = "screenshot-preview",
-            feature = "wallpaper-timing"
-        ))
+        || cfg!(feature = "wallpaper-timing")
         || vm::input(VERSION_PORT) != VERSION
     {
         return None;

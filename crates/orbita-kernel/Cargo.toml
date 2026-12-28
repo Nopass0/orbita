@@ -7,7 +7,7 @@ authors.workspace = true
 
 [features]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
-default = ["v8-browser"]
+default = ["v8-browser", "desktop-screenshots"]
 # Compare vector state on identical cold boots before selecting a release default.
 test-avx = ["test-kit"]
 # Measure paired AHCI reads with both a helper and the boot CPU verifying blocks.
@@ -41,14 +41,16 @@ desktop-settings-smoke = []
 desktop-images-smoke = []
 native-lifecycle-trace = []
 # Standalone system installed by Orbita Setup, bound to the actual boot ESP.
-installed = []
-live-usb = []
-# Read the pinned optional desktop file from the boot FAT before leaving UEFI.
+installed = ["desktop-screenshots"]
+live-usb = ["screenshot-notice-open-pilot"]
+# Bind the optional desktop volume at boot. Read it only after activation.
 live-telegram = ["live-usb"]
 live-usb-ram-only = ["live-usb"]
 # Exercise narrow DMA on wide QEMU xHCI hardware.
 xhci-dma32 = ["live-usb"]
 wallpaper-timing = []
+# Capture is explicit. Do not enable the automatic screenshot-file-pilot.
+desktop-screenshots = ["screenshot-notice-open-pilot", "screenshot-notice-save-pilot"]
 screenshot-preview = []
 screenshot-file-pilot = ["screenshot-preview"]
 screenshot-clipboard-pilot = ["screenshot-preview"]

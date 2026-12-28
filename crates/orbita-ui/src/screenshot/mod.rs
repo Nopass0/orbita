@@ -1,10 +1,12 @@
 //! Bounded region capture from an already-rendered, explicitly supplied software frame.
 //!
 //! This has no framebuffer access, global shortcut, clipboard or filesystem
-//! effects. The future caller owns permission and whether a frame is capturable.
+//! effects. The caller owns permission and whether a frame is capturable.
 
 use alloc::vec::Vec;
 use crate::math::{ceil, floor};
+mod bands;
+pub use bands::collect_bands;
 #[cfg(feature = "system")]
 pub mod export;
 mod interaction;

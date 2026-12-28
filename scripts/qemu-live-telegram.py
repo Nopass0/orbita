@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import time
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -24,6 +25,29 @@ COMMANDS = runpy.run_path(str(SCRIPTS / "usb_commands.py"))
 def digest(path):
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def check_media(hashes):
+    changed = [str(path) for path, expected in hashes.items() if digest(path) != expected]
+    if changed:
+        raise RuntimeError(f"files changed: {', '.join(changed)}")
+
+
+def screenshot_proof(cmd, out, timeout, hashes):
+    """Use the Live boot hardware, leaving QMP ownership to the desktop test."""
+    try:
+        subprocess.run([
+            sys.executable, "-B", str(SCRIPTS / "qemu-screenshot-dnd.py"),
+            "--gui-smoke", str(SCRIPTS / "gui-smoke.py"), "--out", str(out),
+            "--large", "--assert-preview", "--assert-live-readonly",
+            "--boot-timeout", str(timeout), "--qemu", *cmd,
+        ], check=True)
+    finally:
+        check_media(hashes)
+    result = json.loads((out / "result.json").read_text(encoding="ascii"))
+    if not result.get("live_click_dismissed_without_save") or result.get("explicit_save"):
+        raise RuntimeError("missing Live read-only proof")
+    return result
 
 
 def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
@@ -99,7 +123,11 @@ def main():
                         help="also check a Windows to Linux binary pipe using xxd-win, xxd and hello")
     parser.add_argument("--low-memory", action="store_true",
                         help="force the 1.5 GiB fallback, check the desktop and missing launcher")
+    parser.add_argument("--screenshots", action="store_true",
+                        help="test read-only capture, history and preview in a separate Live boot")
     args = parser.parse_args()
+    if args.screenshots and (args.low_memory or args.expect_v8 or args.expect_commands):
+        parser.error("run --screenshots separately from the Telegram and low-memory checks")
     image, code, variables, out = [p.resolve() for p in (args.image, args.code, args.variables, args.output)]
     if not all(p.is_file() and "," not in str(p) for p in (image, code, variables)) or "," in str(out):
         parser.error("use local regular files and paths without commas")
@@ -129,10 +157,17 @@ def main():
         "-device", "virtio-blk-pci,drive=vblk,disable-legacy=on",
         "-nic", "none", "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci",
         "-display", "none", "-serial", f"file:{out/'serial.log'}",
-        "-boot", "strict=on", "-no-reboot", "-qmp", "stdio",
+        "-boot", "strict=on", "-no-reboot",
     ]
     start = time.monotonic()
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    if args.screenshots:
+        result = screenshot_proof(cmd, out, args.timeout, hashes)
+        result.update(elapsed_s=round(time.monotonic()-start, 3), memory_mib=memory, cpus=1,
+                      sha256=hashes[image], guards_unchanged=True)
+        (out / "result.json").write_text(json.dumps(result, indent=2)+"\n", encoding="ascii")
+        print("LIVE_SCREENSHOTS_PASS")
+        return
+    with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             q = VM["Qmp"](proc.stdout, proc.stdin)
             try:
@@ -151,9 +186,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-            for path, expected in hashes.items():
-                if digest(path) != expected:
-                    raise RuntimeError(f"file changed: {path}")
+            check_media(hashes)
     result.update(elapsed_s=round(time.monotonic()-start, 3), memory_mib=memory, cpus=1,
                   sha256=hashes[image], guards_unchanged=True)
     (out / "result.json").write_text(json.dumps(result, indent=2)+"\n", encoding="ascii")

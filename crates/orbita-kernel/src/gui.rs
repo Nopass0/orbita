@@ -1562,7 +1562,7 @@ fn init_virgl(pci: &PciInventory, software: &mut Option<VirtioGpu>) -> Option<(V
         }
     }
     if !gpu.virgl {
-        if cfg!(any(feature = "screenshot-preview", feature = "wallpaper-timing")) {
+        if cfg!(feature = "wallpaper-timing") {
             println!("Orbita OS: GOP capture requested");
             gpu.shutdown();
         } else {
@@ -1836,10 +1836,6 @@ pub(crate) fn run(
         },
         None => None,
     };
-    #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
-    desktop.enable_screenshot_notice_save(gpu.is_none());
-    #[cfg(feature = "screenshot-notice-open-pilot")]
-    desktop.enable_screenshot_notice_open(gpu.is_none());
     let mut outputs = software_device.and_then(|dev| monitors::Monitors::start(dev, &mut desktop, panels));
     if outputs.is_none() && !direct && gpu.is_none() && !cfg!(feature = "phone") {
         outputs=monitors::Monitors::start_firmware(firmware_outputs,&mut desktop);
@@ -1879,6 +1875,8 @@ pub(crate) fn run(
     let mut viewer = screenshot_viewer::GopViewer::default();
     #[cfg(feature = "screenshot-preview")]
     let mut screenshot = screenshot_preview::GopSelection::default();
+    #[cfg(feature = "screenshot-preview")]
+    let mut queued_viewer: Option<u64> = None;
     #[cfg(feature = "screenshot-notice-pilot")]
     let mut screenshot_notice_pending = None;
     let mut fps = 0.0f32;
@@ -1995,10 +1993,6 @@ pub(crate) fn run(
             orbita_video::outputs::reset_canvas(&mut back, pixels);
             logged_first = false;
             pointer = None;
-            #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
-            desktop.enable_screenshot_notice_save(true);
-            #[cfg(feature = "screenshot-notice-open-pilot")]
-            desktop.enable_screenshot_notice_open(true);
             println!("Orbita OS: gpu retired reset={reset} fallback=GOP {width}x{height}");
         }
         if logged_first {
@@ -2007,9 +2001,48 @@ pub(crate) fn run(
             link_clock.service(&mut desktop, stamp);
         }
         present_ready!();
+        // Freeze the GOP layout until a selection or viewer releases its
+        // backing pixels. Do not read a band while it belongs to an AP.
+        #[cfg(feature = "screenshot-preview")]
+        if (screenshot.submitted() || queued_viewer.is_some())
+            && let Some(pipe) = &mut pipeline
+        {
+            if !pipe.ready() {
+                pipe.flush_pending(&mut desktop.ui.p);
+                core::hint::spin_loop();
+                continue;
+            }
+            let request = queued_viewer.take();
+            if !desktop.sign_in_active() && let Some(scene) = pipe.capture(width, height) {
+                back = scene;
+                if screenshot.submitted() {
+                    screenshot.arm();
+                } else {
+                    #[cfg(feature = "screenshot-notice-open-pilot")]
+                    if let Some(preview) = request.and_then(|id| desktop.screenshot_preview_for_notice(id))
+                        && viewer.show(preview, framebuffer, &mut back, width, height)
+                    {
+                        continue;
+                    }
+                    #[cfg(not(feature = "screenshot-notice-open-pilot"))]
+                    let _ = request;
+                    back = Vec::new();
+                }
+            } else {
+                screenshot = screenshot_preview::GopSelection::default();
+                back = Vec::new();
+                pacer.invalidate();
+                println!("Orbita OS: screenshot scene unavailable");
+            }
+        }
+        let modal = false;
+        #[cfg(feature = "screenshot-preview")]
+        let modal = modal || screenshot.busy();
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        let modal = modal || viewer.active();
         if let Some(host) = &mut outputs {
             host.flush(now());
-            if pipeline.as_ref().is_none_or(raster::Pipeline::ready) {
+            if !modal && pipeline.as_ref().is_none_or(raster::Pipeline::ready) {
                 let configured = !host.lost() && host.poll(&mut desktop, now());
                 if configured || host.lost() {
                     (width, height) = if host.lost() {
@@ -2262,18 +2295,42 @@ pub(crate) fn run(
         } else {
             usb_cursor = None;
         }
-        #[cfg(feature = "screenshot-notice-open-pilot")]
-        if !desktop.sign_in_active() && viewer.route(&input, framebuffer, &mut back) { continue; }
+        // This overlay draws directly into one GOP. Do not change the
+        // selected renderer or retire additional displays to enable it.
         #[cfg(feature = "screenshot-preview")]
-        if !desktop.sign_in_active() && gpu.is_none() && logged_first && screenshot.route(
+        let can_capture = !direct && gpu.is_none() && native.is_none()
+            && outputs.as_ref().is_none_or(monitors::Monitors::direct_gop);
+        #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+        desktop.enable_screenshot_notice_save(can_capture);
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        desktop.enable_screenshot_notice_open(can_capture);
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        if !desktop.sign_in_active() && viewer.route(&input, framebuffer, &mut back) {
+            if !viewer.active() && pipeline.is_some() {
+                back = Vec::new();
+                pacer.invalidate();
+            }
+            continue;
+        }
+        #[cfg(feature = "screenshot-preview")]
+        if !desktop.sign_in_active() && can_capture && logged_first && screenshot.route(
             &mut input, framebuffer, &mut back,
             |clean_input, fb, scene| {
                 desktop.frame_without_cursor(clean_input);
+                if let Some(pipe) = &mut pipeline {
+                    pipe.submit(&mut desktop, FrameStamp::new(clean_input.time, None));
+                    return false;
+                }
                 let frame = desktop.ui.p.frame();
                 let damage = soft.render(frame, &desktop.ui.p.fonts.atlas, scene, clean_input.width as usize);
                 present_gop(fb, scene, clean_input.width, &damage);
+                true
             },
         ) {
+            if !screenshot.busy() && pipeline.is_some() {
+                back = Vec::new();
+                pacer.invalidate();
+            }
             #[cfg(any(
                 feature = "screenshot-clipboard-pilot",
                 all(feature = "screenshot-file-pilot", not(feature = "live-usb"))
@@ -2536,6 +2593,10 @@ pub(crate) fn run(
             None if pipeline.is_some() => {
                 present_ready!();
                 pipeline.as_mut().unwrap().submit(&mut desktop, stamp);
+                #[cfg(feature = "screenshot-notice-open-pilot")]
+                if can_capture {
+                    queued_viewer = desktop.take_screenshot_notice_open();
+                }
                 core::mem::take(&mut rendered)
             }
             None => {

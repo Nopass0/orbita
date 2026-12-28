@@ -424,12 +424,7 @@ pub(super) struct Pipeline {
 impl Pipeline {
     pub(super) fn start(renderer: &mut SoftRenderer, width: usize, height: usize, desktop: &Desktop) -> Option<Self> {
         let workers = smp_ap::online_workers();
-        if workers == 0
-            || cfg!(any(
-                feature = "screenshot-preview",
-                feature = "wallpaper-timing"
-            ))
-        {
+        if workers == 0 || cfg!(feature = "wallpaper-timing") {
             return None;
         }
         let plan = Bands::new(height, workers as usize);
@@ -569,6 +564,20 @@ impl Pipeline {
 
     pub(super) fn ready(&self) -> bool {
         self.idle.is_some() && self.pending.is_none()
+    }
+
+    // present() restores every pointer band before returning ownership
+    // to idle. Never sample an older frame ahead of a queued recording.
+    #[cfg(feature = "screenshot-preview")]
+    pub(super) fn capture(&mut self, width: u32, height: u32) -> Option<Vec<u32>> {
+        if !self.ready() { return None; }
+        let work = self.idle.as_mut()?;
+        if work.frame.width != width || work.frame.height != height { return None; }
+        let plan = &work.plan;
+        let strips = work.bands.iter_mut().enumerate().map(|(i, band)| {
+            (plan.rows(i), band.get_mut().pixels.as_slice())
+        });
+        orbita_ui::screenshot::collect_bands(width as usize, height as usize, strips).ok()
     }
 
     pub(super) fn present(&mut self, fb: &mut super::Framebuffer,

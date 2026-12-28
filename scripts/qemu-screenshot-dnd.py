@@ -1,4 +1,4 @@
-"""Manual QEMU proof: DND retains the screenshot in history but hides its toast."""
+"""QEMU proof that DND retains a captured region in history and hides the toast."""
 import argparse
 import json
 import pathlib
@@ -14,13 +14,14 @@ p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verif
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
-p.add_argument("--large", action="store_true", help="save a 960×540 selection larger than 1 MiB in RGB")
+p.add_argument("--large", action="store_true", help="capture a region near 960×540 larger than 1 MiB in RGB")
+p.add_argument("--boot-timeout", type=int, default=90, help="boot deadline in seconds")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
-if a.large and not a.save_verifier:
-    p.error("--large requires --save-verifier and --save-disk")
+if a.large and not (a.save_verifier or (a.assert_live_readonly and a.assert_preview)):
+    p.error("--large requires save verification or a Live read-only preview")
 if a.save_verifier and a.assert_live_readonly:
     p.error("normal save verification and Live read-only verification are separate modes")
 a.out.mkdir(parents=True, exist_ok=True)
@@ -43,7 +44,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                       stdout=subprocess.PIPE, stderr=stderr) as proc:
     try:
         q = h["Qmp"](proc.stdout, proc.stdin)
-        h["wait_ready"](serial, "software", 90)
+        h["wait_ready"](serial, "software", a.boot_timeout)
         assert "pointer = virtio-tablet" in log()
         if a.assert_live_readonly:
             assert "live USB (internal storage disabled; verified USB profile only)" in log()
@@ -99,6 +100,37 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         def toast(frame):
             return roi(frame, 1580, 55, 310, 60)
 
+        def anchor(frame):
+            # The left tile on the second row stays visible through history
+            # changes and is below the welcome toast on a fresh boot.
+            return roi(frame, 1590, 175, 122, 59)
+
+        def quiet_tile(frame):
+            # Exclude the pointer at (1822, 130) from the comparison.
+            return roi(frame, 1748, 118, 53, 35)
+
+        def history(frame):
+            return roi(frame, 1590, 344, 290, 67)
+
+        def settled(label, ready, timeout=35):
+            # Two consecutive screendumps may capture the same half-painted
+            # panel under TCG. Wait for the guest's own compositor first.
+            move(1410, 846)
+            h["wait_for_gui_cycles"](serial, count=2, timeout=80)
+            previous = None
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                frame = shot(label)
+                if ready(frame):
+                    sample = anchor(frame) + quiet_tile(frame) + history(frame)
+                    if previous is not None and delta(previous, sample) < .005:
+                        return frame
+                    previous = sample
+                else:
+                    previous = None
+                time.sleep(.22)
+            raise TimeoutError(f"interrupted transition or stale frame: {label}")
+
         def capture(number):
             move(455, 368)
             step()
@@ -124,27 +156,37 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                 time.sleep(.12)
             return frames
 
+        closed = settled("closed", lambda _: True)
         click(1888, 21)  # open center
-        center_before = shot("center-before")
+        center_before = settled("center-before", lambda f: delta(anchor(f), anchor(closed)) > .25
+                                and delta(history(f), history(closed)) > .25)
+
+        def is_open(frame):
+            return delta(anchor(frame), anchor(center_before)) < .035
+
+        def is_closed(frame):
+            return delta(anchor(frame), anchor(closed)) < .035
+
         click(1822, 130) # enable DND, tile at upper right
-        center_dnd = shot("center-dnd")
-        assert delta(roi(center_before, 1748, 106, 130, 46),
-                     roi(center_dnd, 1748, 106, 130, 46)) > .1, "DND tile did not change"
+        center_dnd = settled("center-dnd", lambda f: is_open(f)
+                             and delta(quiet_tile(center_before), quiet_tile(f)) > .1)
         click(1100, 250) # close center
         move(455, 368)
         step()
-        quiet_before = toast(shot("quiet-before"))
+        quiet_before = toast(settled("quiet-before", is_closed))
         quiet_delta = max(delta(quiet_before, toast(f)) for f in capture(1))
         assert quiet_delta < .01, quiet_delta
         click(1888, 21)
-        quiet_history = shot("quiet-history")
-        assert delta(roi(center_dnd, 1590, 344, 290, 67),
-                     roi(quiet_history, 1590, 344, 290, 67)) > .04, "no history change"
+        quiet_history = settled("quiet-history", lambda f: is_open(f)
+                                and delta(quiet_tile(f), quiet_tile(center_dnd)) < .08
+                                and delta(history(center_dnd), history(f)) > .04)
         click(1822, 130) # disable DND
+        settled("center-normal", lambda f: is_open(f)
+                and delta(quiet_tile(f), quiet_tile(center_before)) < .08)
         click(1100, 250)
         move(455, 368)
         step()
-        ordinary_before = toast(shot("ordinary-before"))
+        ordinary_before = toast(settled("ordinary-before", is_closed))
         ordinary_delta = max(delta(ordinary_before, toast(f)) for f in capture(2))
         assert ordinary_delta > .07, ordinary_delta
         assert log().count("screenshot pilot copied PNG to memory") == 2
@@ -153,7 +195,8 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "quiet_toast_region_change":quiet_delta,
             "regular_toast_region_change":ordinary_delta,
             "copied":2,
-            "require_manual_history_check":True,
+            "history_row_change": delta(history(center_dnd), history(quiet_history)),
+            "history_tile_change": delta(anchor(center_dnd), anchor(quiet_history)),
         }
         selected = re.findall(r"screenshot preview selected (\d+)x(\d+)", log())
         assert len(selected) == 2, selected
@@ -169,7 +212,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             click(1888, 21)
             # With both pilots, Open is the left action and Save the right.
             open_x = 1760 if a.save_verifier else 1868
-            before_open = shot("before-open")
+            before_open = settled("before-open", is_open)
             click(open_x, action_y)
             until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
             viewed = shot("viewer-open")
@@ -258,7 +301,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert marker not in log(), "a crop must not save automatically"
             if not a.assert_preview:
                 click(1888, 21)
-            shot("save-action")
+            settled("save-action", is_open)
             # The second row refers to the replaced clipboard entry.
             click(1868, 473 if paired_actions else 441)
             assert marker not in log(), "old notice saved another capture"
@@ -271,12 +314,15 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                 assert log().count("screenshot viewer opened") == 3, "Save reopened the viewer"
                 result["open_then_save_separate_actions"] = True
         if a.assert_live_readonly:
-            click(1888, 21)
-            before = shot("live-history")
-            # The same coordinate activates Save in the ordinary pilot. In
-            # Live USB it is part of the ordinary dismissible notice row.
-            click(1868, 369)
-            after = shot("live-dismissed")
+            if not a.assert_preview:
+                click(1888, 21)
+            before = settled("live-history", is_open)
+            # Preview already checked that the only right-hand action is
+            # Open. Dismiss through the body, never click Open a fourth time.
+            click(1650 if a.assert_preview else 1868, 369)
+            after = settled("live-dismissed", lambda f: is_open(f) and
+                            delta(roi(before, 1594, 428, 171, 42),
+                                  roi(f, 1594, 428, 171, 42)) > .08)
             # Both screenshot notices have the same first-row text. Check
             # the second row, which becomes the older welcome notification.
             assert delta(roi(before, 1594, 428, 171, 42),

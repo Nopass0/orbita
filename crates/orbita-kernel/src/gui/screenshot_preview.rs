@@ -1,4 +1,5 @@
-//! Opt-in Software/GOP selection preview with a separate file pilot.
+//! Software/GOP selection from a completed scene, without a persistent
+//! second copy of the parallel renderer's pixel buffers.
 
 use orbita_std::println;
 use orbita_ui::input::FrameInput;
@@ -13,9 +14,19 @@ pub(super) struct GopSelection {
     cursor: Option<[Rect; 2]>,
     last_capture: Option<RegionImage>,
     active: bool,
+    submitted: bool,
 }
 
 impl GopSelection {
+    pub(super) fn busy(&self) -> bool { self.submitted || self.active }
+    pub(super) fn submitted(&self) -> bool { self.submitted }
+
+    pub(super) fn arm(&mut self) {
+        self.submitted = false;
+        self.active = true;
+        println!("Orbita OS: screenshot preview armed");
+    }
+
     /// Consume one completed crop for the enabled destinations. Cancel queues none.
     #[cfg(any(
         feature = "screenshot-clipboard-pilot",
@@ -30,7 +41,7 @@ impl GopSelection {
     // updates restore both old overlays before drawing either new overlay.
     pub(super) fn route(
         &mut self, input: &mut FrameInput, fb: &mut Framebuffer, back: &mut [u32],
-        clean_scene: impl FnOnce(&FrameInput, &mut Framebuffer, &mut [u32]),
+        clean_scene: impl FnOnce(&FrameInput, &mut Framebuffer, &mut [u32]) -> bool,
     ) -> bool {
         let pointer = input.mouse;
         let event = self.interaction.route(input);
@@ -42,8 +53,14 @@ impl GopSelection {
             // Coordinate is used for hover only; modal buttons, keys and
             // wheel have already been consumed by CaptureInteraction.
             input.mouse = pointer;
-            clean_scene(input, fb, back);
+            let ready = clean_scene(input, fb, back);
             input.mouse = None;
+            // The next poll must not consume a pointer gesture until all
+            // APs have returned the clean, cursor-free recording to the BSP.
+            if !ready {
+                self.submitted = true;
+                return true;
+            }
         }
         let next = self.interaction.preview().and_then(|(a, b)| outline(a, b, input));
         let cursor = if selecting {
@@ -73,8 +90,7 @@ impl GopSelection {
         match event {
             SelectionEvent::Selecting => {
                 if !self.active && self.interaction.is_active() {
-                    self.active = true;
-                    println!("Orbita OS: screenshot preview armed");
+                    self.arm();
                 }
             }
             SelectionEvent::Selected { start, end } => {
