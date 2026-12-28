@@ -8,7 +8,7 @@ use crate::{
 
 fn record(m: &mut Machine<'_>, pid: u64, tid: u64, stop: Stop, replies: u16, us: u64) {
     m.launch.record(100 - us, Part::Enter);
-    m.launch.entry(pid, tid, stop, replies, PAGE);
+    m.launch.entry(pid, tid, stop, replies, PAGE, &m.tasks);
     if stop == Stop::Timer {
         m.launch.timer(pid, PAGE);
     }
@@ -80,6 +80,61 @@ fn display_milestones_split_entries_without_sampling_the_clock_again() {
     assert_eq!(phases.map(|p| p.syscalls), [1, 0, 1, 0]);
     assert_eq!(phases.map(|p| p.local), [4, 3, 65, 0]);
     assert_eq!(phases.map(|p| p.client), [0, 1, 1, 2]);
+    // The synthetic entries above have no corresponding queued leader.
+    assert_eq!(phases.map(|p| p.worker_wait_us[6]), [0, 7, 4, 0]);
+    assert!(phases.iter().all(|p| p.queued_full_us == 0));
+}
+
+#[test]
+fn worker_intervals_follow_the_queued_leader_across_wayland_milestones() {
+    use crate::context::Registers;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let mut fs = Store::new();
+    let (mut m, stream, p) = connected(&mut fs);
+    let mut regs = Registers::default();
+    m.display.as_mut().unwrap().frame.metrics = Some(Box::default());
+    m.launch.begin(|| {
+        READS.fetch_add(1, Ordering::Relaxed);
+        100
+    });
+    record(&mut m, 1, 1, Stop::Syscall, 0, 1);
+    let worker = m.thread(&regs, [0x10100, p + PAGE, 0, 0, 0, 0]).unwrap();
+    record(&mut m, 1, 1, Stop::Timer, 0, 2);
+    m.rotate(&mut regs, true).unwrap();
+    assert_eq!(m.tid, worker);
+    record(&mut m, 1, worker, Stop::Syscall, 64, 3);
+    m.service_display();
+    m.rotate(&mut regs, true).unwrap();
+    assert_eq!(m.tid, 1);
+    let key = p + 512;
+    m.futex([key, 128, 0, 0, 0, 0]).unwrap();
+    m.rotate(&mut regs, false).unwrap();
+    assert_eq!(m.tid, worker);
+    record(&mut m, 1, worker, Stop::Syscall, 64, 5);
+    assert_eq!(m.futex([key, 129, 1, 0, 0, 0]), Ok(1));
+    record(&mut m, 1, worker, Stop::Timer, 63, 7);
+    begin(&mut m, &stream);
+    m.service_display();
+    record(&mut m, 1, worker, Stop::Timer, 64, 11);
+    m.rotate(&mut regs, true).unwrap();
+    assert_eq!(m.tid, 1);
+    record(&mut m, 1, 1, Stop::Timer, 0, 13);
+    let profile = m.launch.finish().unwrap();
+    assert_eq!(READS.load(Ordering::Relaxed), 7);
+    let phases = profile.by_wayland;
+    assert_eq!(phases.map(|p| p.worker_wait_us[0]), [3, 7, 11, 0]);
+    assert_eq!(phases.map(|p| p.worker_wait_us[1]), [0, 5, 0, 0]);
+    assert_eq!(phases.map(|p| p.queued_full_us), [3, 0, 11, 0]);
+    assert_eq!(phases.map(|p| p.main_with_ready_peer_us), [2, 0, 13, 0]);
+    for row in phases {
+        assert_eq!(row.worker_wait_us.iter().sum::<u64>(), row.role_us[1]);
+        assert!(row.queued_full_us <= row.worker_wait_us[0]);
+        assert!(row.main_with_ready_peer_us <= row.role_us[0]);
+    }
+    let full = profile.entries[0][1].full_us + profile.entries[1][1].full_us;
+    assert_eq!(full, 19);
+    assert!(phases.iter().map(|p| p.queued_full_us).sum::<u64>() <= full);
 }
 
 #[test]

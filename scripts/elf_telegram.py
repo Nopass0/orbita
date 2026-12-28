@@ -586,10 +586,45 @@ def enter_profile(log, timers, scheduled_row, runtime):
     return groups
 
 
+def worker_wait_profile(log, result, runtime):
+    """Attribute worker time to the leader state at entry, without double-counting it."""
+    tag = "linux: Telegram peer first "
+    if tag not in log:
+        return
+    prefix = "linux: Telegram Wayland phase first "
+    kinds = ("queued", "futex", "poll", "io", "sleep", "other", "missing")
+    fields = kinds + ("queued_full", "main_ready")
+    pattern = " ".join(key + r"=(0|[1-9][0-9]{0,19})" for key in fields)
+    if log.count(tag) != len(result):
+        raise ValueError("incomplete Telegram peer profile")
+    lines = iter(log.splitlines())
+    full = 0
+    for phase, row in result.items():
+        # Keep each row paired with its phase, including empty phases.
+        if not any(line.startswith(prefix + phase + " ") for line in lines):
+            raise ValueError("misplaced Telegram peer profile")
+        match = re.fullmatch(f"{tag}{phase} {pattern}", next(lines, ""))
+        if not match:
+            raise ValueError("invalid Telegram peer counters")
+        counts = dict(zip(fields, map(int, match.groups())))
+        main_ready = counts.pop("main_ready")
+        queued_full = counts.pop("queued_full")
+        if (sum(counts.values()) != row["worker_us"] or queued_full > counts["queued"]
+                or main_ready > row["main_us"]):
+            raise ValueError("inconsistent Telegram peer counters")
+        full += queued_full
+        row.update(worker_wait_us=counts, queued_full_us=queued_full,
+                   main_with_ready_peer_us=main_ready)
+    if full > sum(group["worker"]["full_us"] for group in runtime["by_stop"].values()):
+        raise ValueError("Telegram queued batches exceed worker time in full batches")
+
+
 def wayland_profile(log, first, runtime):
     """Split the same execution stops at milestones of the private display."""
     tag = "linux: Telegram Wayland phase "
     if tag not in log:
+        if "linux: Telegram peer first " in log:
+            raise ValueError("Telegram peer rows without execution phases")
         return None  # Older profiles ended after the execution breakdown.
     phases = ("connect", "configure", "snapshot", "accept")
     last_entry = log.rfind("linux: Telegram enter first ")
@@ -622,6 +657,7 @@ def wayland_profile(log, first, runtime):
     expected["enter_us"] = runtime["enter"]
     if any(sum(row[key] for row in result.values()) != n for key, n in expected.items()):
         raise ValueError("Wayland phases differ from first-frame execution totals")
+    worker_wait_profile(log, result, runtime)
     return result
 
 

@@ -81,6 +81,13 @@ impl Launch {
                 "linux: Telegram Wayland phase first {phase} main_us={main} worker_us={worker} child_us={child} timers={} syscalls={} local={} client={}",
                 row.timers, row.syscalls, row.local, row.client
             ));
+            // These counters partition existing worker time. No user
+            // addresses, thread names, descriptors or extra clock reads.
+            let [queued, futex, poll, io, sleep, other, missing] = row.worker_wait_us;
+            log_line_fmt(format_args!(
+                "linux: Telegram peer first {phase} queued={queued} futex={futex} poll={poll} io={io} sleep={sleep} other={other} missing={missing} queued_full={} main_ready={}",
+                row.queued_full_us, row.main_with_ready_peer_us
+            ));
         }
     }
 

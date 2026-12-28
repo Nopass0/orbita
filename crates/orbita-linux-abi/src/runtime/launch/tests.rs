@@ -1,6 +1,7 @@
 use super::*;
 use crate::context::Stop;
 use crate::memory::PAGE;
+use crate::runtime::tasks::Tasks;
 
 #[test]
 fn disjoint_elapsed_times_stop_at_finish_and_rank_by_cost() {
@@ -140,7 +141,7 @@ fn all_six_entry_groups_partition_the_same_clock_intervals_and_replies() {
                 (64, 10, PAGE + 3),
             ] {
                 m.record(1_000 - us, Part::Enter);
-                m.entry(pid, tid, stop, completed, pc);
+                m.entry(pid, tid, stop, completed, pc, &Tasks::default());
                 if stop == Stop::Timer {
                     m.timer(pid, pc);
                 }
@@ -201,7 +202,7 @@ fn sampling_is_per_thread_and_collisions_only_drop_comparisons() {
         (3, 2, 3 * PAGE),
     ] {
         m.record(96, Part::Enter);
-        m.entry(pid, tid, Stop::Timer, 0, pc);
+        m.entry(pid, tid, Stop::Timer, 0, pc, &Tasks::default());
     }
     let p = m.finish().unwrap();
     assert_eq!(
@@ -217,7 +218,7 @@ fn replacing_or_removing_a_sampled_page_restarts_the_comparison() {
     let at = 16 * PAGE;
     let sample = |m: &mut Monitor| {
         m.record(99, Part::Enter);
-        m.entry(1, 1, Stop::Timer, 0, at + 42);
+        m.entry(1, 1, Stop::Timer, 0, at + 42, &Tasks::default());
     };
     m.begin(|| 100);
     sample(&mut m);
@@ -249,14 +250,14 @@ fn classifying_a_stop_consumes_one_entry_without_additional_clock_reads() {
     m.begin(|| READS.fetch_add(1, Ordering::Relaxed) * 7);
     let start = m.start().unwrap();
     m.record(start, Part::Enter);
-    m.entry(1, 1, Stop::Syscall, 64, PAGE);
-    m.entry(1, 2, Stop::Timer, 5, PAGE);
+    m.entry(1, 1, Stop::Syscall, 64, PAGE, &Tasks::default());
+    m.entry(1, 2, Stop::Timer, 5, PAGE, &Tasks::default());
     let p = m.finish().unwrap();
-    m.entry(1, 1, Stop::Timer, 0, PAGE);
+    m.entry(1, 1, Stop::Timer, 0, PAGE, &Tasks::default());
     assert_eq!(READS.load(Ordering::Relaxed), 2);
     assert_eq!((p.enter, p.entries[1][0].full_us), (7, 7));
     assert_eq!(p.entries[0], [EntryStats::default(); 3]);
     m.begin(|| 10);
-    m.entry(1, 1, Stop::Timer, 0, PAGE);
+    m.entry(1, 1, Stop::Timer, 0, PAGE, &Tasks::default());
     assert_eq!(m.finish().unwrap().entries, [[EntryStats::default(); 3]; 2]);
 }

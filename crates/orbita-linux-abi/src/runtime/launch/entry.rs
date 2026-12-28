@@ -5,6 +5,7 @@ use super::Monitor;
 use crate::{
     context::Stop,
     memory::{down, up},
+    runtime::tasks::{Tasks, launch::MainWait},
 };
 use alloc::boxed::Box;
 
@@ -58,6 +59,9 @@ struct Sample {
 pub(super) struct Tracker {
     // Consumed once after launch_time! returns the stop. No extra clock read.
     pub(super) elapsed: Option<u64>,
+    pub(super) worker_wait_us: [u64; 7],
+    pub(super) queued_full_us: u64,
+    pub(super) main_with_ready_peer_us: u64,
     samples: Box<[Option<Sample>; SLOTS]>,
 }
 
@@ -65,6 +69,9 @@ impl Default for Tracker {
     fn default() -> Self {
         Self {
             elapsed: None,
+            worker_wait_us: [0; 7],
+            queued_full_us: 0,
+            main_with_ready_peer_us: 0,
             samples: Box::new([None; SLOTS]),
         }
     }
@@ -111,15 +118,34 @@ impl Monitor {
         stop: Stop,
         completed: u16,
         pc: u64,
+        tasks: &Tasks,
     ) {
         let Some(p) = &mut self.active else { return };
         let Some(elapsed) = p.entries.elapsed.take() else {
             return;
         };
         let cause = usize::from(stop == Stop::Syscall);
+        // Local replies cannot rotate or wake peers. The queue here is the
+        // one this entry ran alongside, before the stopping syscall or IRQ
+        // is serviced. An inactive monitor never scans the queue.
         let role = match (pid, tid) {
-            (1, 1) => 0,
-            (1, _) => 1,
+            (1, 1) => {
+                if tasks.has_ready_peer() {
+                    let total = &mut p.entries.main_with_ready_peer_us;
+                    *total = total.saturating_add(elapsed);
+                }
+                0
+            }
+            (1, _) => {
+                let state = tasks.main_wait();
+                let total = &mut p.entries.worker_wait_us[state as usize];
+                *total = total.saturating_add(elapsed);
+                if state == MainWait::Queued && completed == 64 {
+                    let full = &mut p.entries.queued_full_us;
+                    *full = full.saturating_add(elapsed);
+                }
+                1
+            }
             _ => 2,
         };
         let row = &mut p.report.entries[cause][role];

@@ -280,6 +280,25 @@ class Prepared(unittest.TestCase):
         self.assertEqual(report["connect"]["client"], 2)
         lf_report = collect(legacy + phases.replace("\r", ""), False)
         self.assertEqual(report, lf_report["runtime_us"]["by_wayland"])
+        peers = [
+            f"linux: Telegram peer first {phase} queued={queued} futex={futex} poll=0 "
+            f"io=0 sleep=0 other=0 missing=0 queued_full={full} main_ready={ready}\r\n"
+            for phase, queued, futex, full, ready in (
+                ("connect", 0, 0, 0, 16), ("configure", 0, 0, 0, 0),
+                ("snapshot", 20, 0, 20, 7), ("accept", 1, 12, 0, 0))]
+        both = "".join(a + b for a, b in zip(rows, peers))
+        annotated = collect(legacy + both, False)["runtime_us"]["by_wayland"]
+        self.assertEqual(annotated["snapshot"]["queued_full_us"], 20)
+        self.assertEqual(annotated["accept"]["worker_wait_us"]["futex"], 12)
+        self.assertEqual(annotated["connect"]["main_with_ready_peer_us"], 16)
+        for bad in (peers[0], both + peers[-1], both.replace(peers[1], ""),
+                    phases + "".join(peers), both.replace("peer first accept", "peer first connect"),
+                    both.replace("futex=12", "futex=13"), both.replace("main_ready=16", "main_ready=17"),
+                    both.replace("queued=20", "queued=020"), both.replace("queued_full=20", "queued_full=21"),
+                    both.replace("missing=0", "missing=18446744073709551616"),
+                    both.replace(peers[-1], peers[-1].replace("queued_full=0", "queued_full=1"))):
+            with self.subTest(peer=bad[-200:]), self.assertRaises(ValueError):
+                collect(legacy + bad, False)
         for bad in (log + phases, log + phases + entries, legacy + phases + rows[0],
                     legacy + "".join(rows[1:]), legacy + "".join(rows[::-1]),
                     legacy + "linux: Telegram stop elapsed_ms=1500\n" + phases):

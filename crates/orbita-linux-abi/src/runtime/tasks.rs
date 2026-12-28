@@ -7,6 +7,8 @@ use alloc::collections::VecDeque;
 use crate::time::Duration;
 
 mod clone3;
+#[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+pub(super) mod launch;
 mod pi;
 mod robust;
 mod rseq;
