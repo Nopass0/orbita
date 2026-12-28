@@ -443,15 +443,29 @@ impl AhciDisk {
         true
     }
 
+    /// Maximum sectors in an ordinary batch without a reserved paired window.
+    pub const BATCH_SECTORS: usize = BATCH_BYTES / SECTOR_BYTES;
+
     /// Read up to 256 KiB from a consecutive range of 512-byte sectors.
     /// Only large requests allocate a separate DMA window. If that fails,
     /// use normal requests. Never retry a failed or incomplete DMA command.
     pub fn read_batch(&mut self, lba: u32, buf: &mut [u8]) -> bool {
+        self.read_batch_with_work(lba, buf, &mut || {})
+    }
+
+    /// The callback can run during the first DMA transfer. The previous
+    /// input it owns must be independent of this destination and the disk.
+    pub fn read_batch_with_work(
+        &mut self,
+        lba: u32,
+        buf: &mut [u8],
+        work: &mut dyn FnMut(),
+    ) -> bool {
         if buf.len() > BATCH_BYTES {
             return false;
         }
         let mut filled = 0;
-        self.stream_batch(lba, buf.len(), &mut || {}, &mut |chunk| {
+        self.stream_batch(lba, buf.len(), work, &mut |chunk| {
             let end = filled + chunk.len();
             buf[filled..end].copy_from_slice(chunk);
             filled = end;
@@ -816,6 +830,18 @@ mod dma_layout_tests {
         check_stream_command(QUAD_BYTES);
     }
 
+    #[test]
+    fn copied_batch_runs_work_once_and_publishes_only_a_complete_transfer() {
+        check_stream_command(BATCH_BYTES);
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        for len in [0, 511, BATCH_BYTES + SECTOR_BYTES] {
+            let mut buf = vec![0x9d; len];
+            assert_eq!(disk.read_batch_with_work(0, &mut buf, &mut || panic!()), len == 0);
+            assert!(buf.iter().all(|b| *b == 0x9d));
+        }
+    }
+
     fn check_stream_command(bytes: usize) {
         let sectors = (bytes / SECTOR_BYTES) as u32;
         for (reported, status, accept) in [
@@ -830,7 +856,9 @@ mod dma_layout_tests {
             let mut disk = memory_disk(&mut registers);
             disk.batch = None;
             disk.sectors = u64::from(sectors);
-            if bytes == QUAD_BYTES {
+            if bytes == BATCH_BYTES {
+                disk.batch = Some(vec![0x4a4a; BATCH_BYTES / 2]);
+            } else if bytes == QUAD_BYTES {
                 assert!(disk.prepare_quad_reads());
             } else {
                 assert!(disk.prepare_paired_reads());
@@ -840,8 +868,7 @@ mod dma_layout_tests {
             let header = disk.cmd_list.cast::<u32>();
             let table = disk.cmd_table.cast::<u32>();
             let mut work = 0;
-            let mut received = 0;
-            let result = disk.stream_batch(0, bytes, &mut || {
+            let mut complete_dma = || {
                 work += 1;
                 // SAFETY: the mock register and command memory remain live.
                 unsafe {
@@ -852,16 +879,25 @@ mod dma_layout_tests {
                     port.add(REG_PXTFD_OFF / 4).write_volatile(status);
                     port.add(REG_PXIS_OFF / 4).write_volatile(1);
                 }
-            }, &mut |data| {
-                received += 1;
-                assert_eq!(data.as_ptr(), base);
-                assert_eq!(data.len(), bytes);
-                accept
-            });
+            };
             let complete = reported == bytes && status == 0;
+            if bytes == BATCH_BYTES {
+                let mut buf = vec![0x9d; bytes];
+                assert_eq!(disk.read_batch_with_work(0, &mut buf, &mut complete_dma), complete);
+                let expected = if complete { 0x4a } else { 0x9d };
+                assert!(buf.iter().all(|b| *b == expected));
+            } else {
+                let mut received = 0;
+                let result = disk.stream_batch(0, bytes, &mut complete_dma, &mut |data| {
+                    received += 1;
+                    assert_eq!(data.as_ptr(), base);
+                    assert_eq!(data.len(), bytes);
+                    accept
+                });
+                assert_eq!(received, usize::from(complete));
+                assert_eq!(result, complete && accept);
+            }
             assert_eq!(work, 1);
-            assert_eq!(received, usize::from(complete));
-            assert_eq!(result, complete && accept);
             assert_eq!(disk.batch.as_ref().unwrap().as_ptr().cast::<u8>(), base);
             // SAFETY: any fallback command would have used a smaller count.
             assert_eq!(unsafe { table.add(3).read_volatile() }, sectors);

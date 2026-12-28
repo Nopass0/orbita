@@ -18,6 +18,11 @@ use crate::diskfs::SectorDevice;
 
 mod extent;
 
+#[cfg(test)]
+mod observed;
+
+type Observer<'a> = dyn FnMut(&[u8], bool) + 'a;
+
 const SECTOR: usize = 512;
 const ATTR_LFN: u8 = 0x0F;
 const ATTR_DIRECTORY: u8 = 0x10;
@@ -451,7 +456,7 @@ impl<'d> FatVolume<'d> {
 
     /// Read a whole file by absolute path.
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, FatError> {
-        self.read_matching(path, None)
+        self.read_matching(path, None, None)
     }
 
     /// Reopen a file from a read-only boot device. Require the exact name,
@@ -463,13 +468,28 @@ impl<'d> FatVolume<'d> {
         path: &str,
         expected: &FatDirEntry,
     ) -> Result<Vec<u8>, FatError> {
-        self.read_matching(path, Some(expected))
+        self.read_matching(path, Some(expected), None)
+    }
+
+    /// Reopen exactly as in [Self::read_file_matching] and observe completed
+    /// bytes in order, once each, excluding sector padding. A true second
+    /// argument means the driver invoked the callback on the next request.
+    /// Never access the same device from the callback. Discard all partial
+    /// results on error, including work completed during a failed request.
+    pub fn read_file_matching_observed(
+        &mut self,
+        path: &str,
+        expected: &FatDirEntry,
+        observe: &mut dyn FnMut(&[u8], bool),
+    ) -> Result<Vec<u8>, FatError> {
+        self.read_matching(path, Some(expected), Some(observe))
     }
 
     fn read_matching(
         &mut self,
         path: &str,
         expected: Option<&FatDirEntry>,
+        mut observer: Option<&mut Observer<'_>>,
     ) -> Result<Vec<u8>, FatError> {
         let (parent, file_name) = match path.rsplit_once('/') {
             Some((parent, name)) if !name.is_empty() => (parent, name),
@@ -499,12 +519,16 @@ impl<'d> FatVolume<'d> {
 
         // Read a maximal run of consecutive clusters directly into the
         // destination. Even the final partial sector uses initialized bytes.
-        const BATCH: usize = 64 * 1024;
-        let max_run = (BATCH / cluster_bytes).max(1);
-        let padded = size.div_ceil(SECTOR) * SECTOR;
+        let batch = if observer.is_some() {
+            self.device.preferred_read_sectors().clamp(1, 512) * SECTOR
+        } else {
+            64 * 1024
+        };
+        let max_run = (batch / cluster_bytes).max(1);
+        let padded = size.checked_next_multiple_of(SECTOR).ok_or(FatError::Io)?;
         let mut out = Vec::new();
         out.try_reserve_exact(padded).map_err(|_| FatError::Io)?;
-        out.resize(padded, 0);
+        let mut observed = 0;
         let mut cursor = 0;
         let mut cluster = found.first_cluster;
         while remaining > 0 {
@@ -522,15 +546,36 @@ impl<'d> FatVolume<'d> {
                 if count == max_run || next != first + count as u32 { break; }
                 count += 1;
             }
-            let end = (cursor + count * cluster_bytes).min(padded);
+            let end = cursor + (count * cluster_bytes).min(padded - cursor);
             let lba = u32::try_from(self.cluster_lba(first)).map_err(|_| FatError::BadClusterChain)?;
-            if !self.device.read_sectors(lba, &mut out[cursor..end]) {
+            // Initialize only the next destination. A driver can finish
+            // hashing the *previous* prefix while this one is in flight.
+            out.resize(end, 0);
+            if let Some(visit) = &mut observer {
+                let (prefix, target) = out.split_at_mut(cursor);
+                let mut pending = (observed < cursor).then_some(&prefix[observed..]);
+                let ok = self.device.read_sectors_with_work(lba, target, &mut || {
+                    if let Some(bytes) = pending.take() {
+                        visit(bytes, true);
+                    }
+                });
+                if !ok {
+                    return Err(FatError::Io);
+                }
+                if let Some(bytes) = pending {
+                    visit(bytes, false);
+                }
+                observed = cursor;
+            } else if !self.device.read_sectors(lba, &mut out[cursor..]) {
                 return Err(FatError::Io);
             }
             cursor = end;
             remaining -= count;
         }
         out.truncate(size);
+        if let Some(visit) = observer {
+            visit(&out[observed..], false);
+        }
         Ok(out)
     }
 
@@ -542,12 +587,12 @@ mod geometry_tests {
 
     // One 512-sector FAT supports 65534 data clusters. Only the boot
     // sector, first table block and first root sector exist in this fake.
-    struct SparseDisk {
+    pub(super) struct SparseDisk {
         header: [u8; SECTOR],
         next: u32,
     }
 
-    fn disk() -> SparseDisk {
+    pub(super) fn disk() -> SparseDisk {
         let mut header = [0; SECTOR];
         header[11..13].copy_from_slice(&512u16.to_le_bytes());
         header[13] = 1;

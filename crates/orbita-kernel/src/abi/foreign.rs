@@ -761,6 +761,7 @@ pub(crate) fn command(
         orbita_linux_abi::runtime::console::run(volume, args, stdin, FOREGROUND_MS)?
     };
     if cfg!(feature = "test-kit") {
+        let end_us = (crate::gui::now_s() * 1_000_000.) as u64;
         orbita_platform::log_line_fmt(format_args!(
             "native: ORBIMG command pid={pid} bytes={size} sdk=0 network=offline exit={} calls={} timers={} enosys={} stdout={} stderr={} elapsed_ms={}",
             output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
@@ -771,6 +772,9 @@ pub(crate) fn command(
         ));
         orbita_platform::log_line_fmt(format_args!(
             "native: command mapped pid={pid} prepare_us={}", output.prepare_us
+        ));
+        orbita_platform::log_line_fmt(format_args!(
+            "native: command finished pid={pid} end_us={end_us}"
         ));
         #[cfg(feature = "command-pages")]
         if let Some(pages) = output.command_pages {

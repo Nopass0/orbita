@@ -32,6 +32,26 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(wrong + self.log, self.runs, self.sizes)
 
+    def test_cold_command_uses_one_guest_clock_and_binds_verified_bytes(self):
+        io = ("packages: pipeline bytes=12345 cluster=45 callback_bytes=12288\r\n"
+              "packages: acquisition bytes=12345 cluster=45 read_us=15227 finish_us=54 begin_us=11000\r\n"
+              "packages: read on demand bytes=12345 cluster=45\r\n")
+        ends = ("native: command finished pid=8 end_us=59320\r\n"
+                "native: command finished pid=9 end_us=149001\r\n")
+        serial = io + self.log + ends
+        rows = check(serial, self.runs, self.sizes)
+        self.assertEqual(rows[0]["open_to_exit_us"], 48320)
+        self.assertEqual(rows[0]["acquisition"]["callback_bytes"], 12288)
+        self.assertEqual(rows[0]["acquisition"]["total_us"], 15281)
+        self.assertNotIn("open_to_exit_us", rows[1])
+        for bad in (serial.replace("12288", "12289"), serial.replace("12288", "12800"),
+                    serial.replace("cluster=45", "cluster=5", 1), serial.replace("59320", "49410"),
+                    serial.replace("59320", "11000"), serial.replace("11000", "0"),
+                    serial.replace("finished pid=9", "finished pid=8"), serial + ends,
+                    serial.replace(" begin_us=11000", ""), io + self.log):
+            with self.assertRaises(ValueError):
+                check(bad, self.runs, self.sizes)
+
     def test_deferred_command_counters_are_ordered_complete_and_separate_from_elapsed(self):
         log = (self.log + "linux: command pid=8 prepare_ms=2 run_ms=24\n"
                "linux: command pid=9 prepare_ms=0 run_ms=40\n"

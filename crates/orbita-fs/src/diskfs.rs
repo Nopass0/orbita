@@ -155,6 +155,12 @@ pub trait SectorDevice {
         true
     }
 
+    /// Suggested number of consecutive 512-byte sectors for a file scan.
+    /// The reader can use smaller transfers and still checks every boundary.
+    fn preferred_read_sectors(&self) -> usize {
+        128
+    }
+
     /// Read the same sectors as [Self::read_sectors]. A DMA driver may
     /// invoke `work` once during the request, even if the transfer fails.
     /// The caller must tolerate a skipped callback and avoid device access

@@ -113,19 +113,30 @@ def acquisition(log, size):
     if marker not in log:
         return None
     records = re.findall(rf"^packages: acquisition bytes={size} cluster=([1-9][0-9]{{0,9}}) "
-                         r"read_us=([0-9]{1,18}) finish_us=([0-9]{1,18})\r?\n"
+                         r"read_us=([0-9]{1,18}) finish_us=([0-9]{1,18})(?: begin_us=([0-9]{1,18}))?\r?\n"
                          rf"packages: read on demand bytes={size} cluster=\1\r?$", log, re.M)
     if log.count(f"{marker}bytes={size} ") != len(records) or len(records) > 1:
         raise ValueError("ambiguous package acquisition")
     if not records:
         return None
-    cluster, read, finish = map(int, records[0])
-    return dict(cluster=cluster, read_us=read, finish_us=finish, total_us=read+finish)
+    cluster, read, finish = map(int, records[0][:3])
+    result = dict(cluster=cluster, read_us=read, finish_us=finish, total_us=read+finish)
+    if records[0][3]:
+        result["begin_us"] = int(records[0][3])
+    prefix = f"packages: pipeline bytes={size} "
+    if prefix in log:
+        work = re.findall(rf"^{prefix}cluster={cluster} callback_bytes=([0-9]{{1,18}})\r?\n"
+                          rf"packages: acquisition bytes={size} cluster={cluster} ", log, re.M)
+        if len(work) != 1 or log.count(prefix) != 1 or int(work[0]) >= size or int(work[0]) % 512:
+            raise ValueError("inconsistent package verification")
+        result["callback_bytes"] = int(work[0])
+    return result
 
 
 def load_metrics(serial, rows):
     """Accept old firmware, but never incomplete, foreign or duplicate telemetry."""
     for key, name, fields in (("mapped", "prepare_us", r" prepare_us=([0-9]{1,18})"),
+                              ("finished", "end_us", r" end_us=([0-9]{1,18})"),
                               ("pages", "command_pages", PAGE_FIELDS)):
         marker = f"native: command {key} "
         if marker not in serial:
@@ -137,7 +148,9 @@ def load_metrics(serial, rows):
         for row, (pid, *values) in zip(rows, samples):
             if int(pid) != row["pid"]:
                 raise ValueError("wrong command owner for load measurements")
-            if key == "mapped":
+            if key == "finished":
+                row[name] = int(values[0])
+            elif key == "mapped":
                 micros = int(values[0])
                 if micros // 1000 != row.get("prepare_ms"):
                     raise ValueError("command mapping duration mismatch")
@@ -197,7 +210,17 @@ def check(serial, completed, sizes, require_local=False):
     for i, row in enumerate(rows):
         start = matches[i - 1].end() if i else 0
         load = acquisition(serial[start:matches[i].start()], row["bytes"])
+        end = row.pop("end_us", None)
         if load is not None:
+            begin = load.pop("begin_us", None)
+            if (end is None) != (begin is None):
+                raise ValueError("incomplete cold command interval")
+            if begin is not None:
+                # elapsed_ms uses a millisecond clock with rounded boundaries.
+                duration = end - begin
+                if not begin or duration < load["total_us"] + max(0, row["elapsed_ms"] - 1) * 1000:
+                    raise ValueError("invalid cold command interval")
+                row["open_to_exit_us"] = duration
             row["acquisition"] = load
         if row["case"] == "child-fault":
             child_fault(serial[start:matches[i].start()], row["bytes"])

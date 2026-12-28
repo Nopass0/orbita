@@ -1,6 +1,15 @@
 name: Yandex Browser on Orbita
 on:
   workflow_dispatch:
+    inputs:
+      comparison:
+        description: Change measured during the four cold command boots
+        required: true
+        type: choice
+        default: pages
+        options:
+          - pages
+          - pipeline
 
 permissions:
   contents: read
@@ -9,6 +18,8 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
+    env:
+      COMPARISON: ${{ inputs.comparison }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -52,16 +63,22 @@ jobs:
         id: kernels
         run: |
           features=v8-browser,desktop-screenshots,test-kit,orbita-linux-abi/syscall-tail
+          case "$COMPARISON" in
+            pages) change=command-pages ;;
+            pipeline) features+=,command-pages; change=package-pipeline ;;
+            *) exit 2 ;;
+          esac
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
-          cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/eager.efi"
-          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features,command-pages"
+          cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/control.efi"
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features,$change"
           accel=$(bash scripts/qemu-ci-cpu.sh)
           echo "accelerator=$accel" >> "$GITHUB_OUTPUT"
       - name: Compare cold version commands across four fresh guests
         if: steps.kernels.outputs.accelerator == 'kvm'
         run: |
-          python3 -B scripts/command_pair.py --case yandex --eager "$RUNNER_TEMP/eager.efi" \
-            --paged target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+          python3 -B scripts/command_pair.py --case yandex --comparison "$COMPARISON" \
+            --control "$RUNNER_TEMP/control.efi" \
+            --candidate target/x86_64-orbita-uefi/release/orbita-kernel.efi \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/cold
       - name: Start the browser in a fresh guest without a network device
         if: "!cancelled() && steps.kernels.outcome == 'success'"

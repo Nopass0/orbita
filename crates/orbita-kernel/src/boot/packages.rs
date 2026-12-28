@@ -147,13 +147,21 @@ impl SectorDevice for Packages {
         }
     }
 
+    #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+    fn preferred_read_sectors(&self) -> usize {
+        match &*self.0.lock() {
+            Reader::Regular(device) => device.preferred_read_sectors(),
+            Reader::Ahci(_) => orbita_hw::AhciDisk::BATCH_SECTORS,
+        }
+    }
+
     fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
         match &mut *self.0.lock() {
             Reader::Regular(device) => device.read_sectors_with_work(lba, out, work),
             #[cfg(feature = "live-telegram")]
             Reader::Usb(device) => device.read_sectors_with_work(lba, out, work),
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
-            Reader::Ahci(port) => port.read_batch(lba, out),
+            Reader::Ahci(port) => port.read_batch_with_work(lba, out, work),
         }
     }
 
@@ -182,9 +190,39 @@ impl FileSource for Package {
         let started_us = (crate::gui::now_s() * 1_000_000.) as u64;
         let mut disk = self.disk.clone();
         let mut fat = FatVolume::mount(&mut disk).map_err(|_| FsError::Corrupted)?;
+        #[cfg(any(not(feature = "package-pipeline"), feature = "live-usb", feature = "installed"))]
         let bytes = fat
             .read_file_matching(&self.path, &self.entry)
             .map_err(|_| FsError::Corrupted)?;
+        #[cfg(all(feature = "package-pipeline", feature = "test-kit",
+                  not(any(feature = "live-usb", feature = "installed"))))]
+        let mut monitor = (0usize, 0usize);
+        #[cfg(all(feature = "package-pipeline", not(any(feature = "live-usb", feature = "installed"))))]
+        let (bytes, hasher) = {
+            use sha2::{Digest, Sha256};
+            let mut digest = Sha256::new();
+            let bytes = fat
+                .read_file_matching_observed(&self.path, &self.entry, &mut |part, _active| {
+                    // Only previously completed file bytes. No allocation,
+                    // storage access or publication while the port is locked.
+                    digest.update(part);
+                    #[cfg(feature = "test-kit")]
+                    {
+                        monitor.0 += part.len();
+                        if _active {
+                            monitor.1 += part.len();
+                        }
+                    }
+                })
+                .map_err(|_| FsError::Corrupted)?;
+            #[cfg(feature = "test-kit")]
+            {
+                if monitor.0 != bytes.len() {
+                    return Err(FsError::Corrupted);
+                }
+            }
+            (bytes, digest)
+        };
         #[cfg(feature = "test-kit")]
         let fetched_us = (crate::gui::now_s() * 1_000_000.) as u64;
         // The embedded Live/Setup payload is immutable. A removable or
@@ -193,8 +231,11 @@ impl FileSource for Package {
         // never authority to bypass the package loader or signature checks.
         #[cfg(not(any(feature = "live-usb", feature = "installed")))]
         {
-            use sha2::{Digest, Sha256};
-            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            use sha2::Digest;
+            #[cfg(not(feature = "package-pipeline"))]
+            let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+            #[cfg(feature = "package-pipeline")]
+            let digest: [u8; 32] = hasher.finalize().into();
             if *self.digest.call_once(|| digest) != digest {
                 return Err(FsError::Corrupted);
             }
@@ -202,10 +243,15 @@ impl FileSource for Package {
         #[cfg(feature = "test-kit")]
         {
             let checked_us = (crate::gui::now_s() * 1_000_000.) as u64;
+            #[cfg(all(feature = "package-pipeline", not(any(feature = "live-usb", feature = "installed"))))]
             orbita_platform::log_line_fmt(format_args!(
-                "packages: acquisition bytes={} cluster={} read_us={} finish_us={}",
+                "packages: pipeline bytes={} cluster={} callback_bytes={}",
+                monitor.0, self.entry.first_cluster, monitor.1
+            ));
+            orbita_platform::log_line_fmt(format_args!(
+                "packages: acquisition bytes={} cluster={} read_us={} finish_us={} begin_us={}",
                 bytes.len(), self.entry.first_cluster,
-                fetched_us.saturating_sub(started_us), checked_us.saturating_sub(fetched_us)
+                fetched_us.saturating_sub(started_us), checked_us.saturating_sub(fetched_us), started_us
             ));
         }
         #[cfg(feature = "test-kit")]

@@ -48,6 +48,8 @@ test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
 test-demand-borrow = ["test-demand-cluster", "orbita-linux-abi/demand-borrow"]
 # Sparse checked v5 commands, independent of the Telegram medium and its test profile.
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
+# Update the existing per-source digest while the next FAT batch is in flight.
+package-pipeline = []
 # Borrow verified desktop text only during a stopped BSP launch.
 test-pinned-rx = ["test-kit", "orbita-linux-abi/pinned-rx"]
 # Diagnostic firmware boot that requires the PCI entropy source.

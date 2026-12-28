@@ -1,4 +1,4 @@
-"""Measure immutable app pages in four separate boots on one KVM runner."""
+"""Compare command loading in four separate boots on one KVM runner."""
 import argparse
 from hashlib import sha256
 import json
@@ -9,7 +9,8 @@ import sys
 
 # Outer and inner pairs use opposite order. No guest or package cache is reused.
 BOOTS = (("first", "paged"), ("second", "eager"), ("third", "eager"), ("fourth", "paged"))
-FIELDS = ("read_us", "finish_us", "acquire_us", "prepare_us", "run_ms", "elapsed_ms")
+FIELDS = ("read_us", "finish_us", "acquire_us", "prepare_us", "run_ms", "elapsed_ms", "open_to_exit_us")
+MODES = {"pages": ("eager", "paged"), "pipeline": ("serial", "pipelined")}
 
 
 def count(d, key, *, positive=False):
@@ -19,8 +20,9 @@ def count(d, key, *, positive=False):
     return v
 
 
-def compare(root, case):
+def compare(root, case, comparison="pages"):
     """Use only complete reports from individual, successful guest probes."""
+    control, candidate = MODES[comparison]
     samples = []
     identity = None
     pages = None
@@ -42,15 +44,25 @@ def compare(root, case):
             identity = command
         if command != identity:
             raise ValueError("command or package changed")
-        sample = dict(boot=name, mode=mode, read_us=count(acq, "read_us", positive=True),
+        sample = dict(boot=name, mode=candidate if mode == "paged" else control,
+                      read_us=count(acq, "read_us", positive=True),
                       finish_us=count(acq, "finish_us"), acquire_us=count(acq, "total_us"),
                       prepare_us=count(row, "prepare_us", positive=True), run_ms=count(row, "run_ms"),
-                      elapsed_ms=count(row, "elapsed_ms", positive=True))
+                      elapsed_ms=count(row, "elapsed_ms", positive=True),
+                      open_to_exit_us=count(row, "open_to_exit_us", positive=True))
         if (sample["acquire_us"] != sample["read_us"] + sample["finish_us"]
                 or sample["prepare_us"] // 1000 != count(row, "prepare_ms")
-                or row["prepare_ms"] + row["run_ms"] > row["elapsed_ms"]):
+                or row["prepare_ms"] + row["run_ms"] > row["elapsed_ms"]
+                or sample["open_to_exit_us"] < sample["acquire_us"] + (row["elapsed_ms"] - 1) * 1000):
             raise ValueError("inconsistent guest timing")
-        if mode == "paged":
+        if comparison == "pipeline" and mode == "paged":
+            callbacks = count(acq, "callback_bytes", positive=True)
+            if callbacks % 512 or callbacks >= command[0]:
+                raise ValueError("invalid callback byte count")
+            sample["callback_bytes"] = callbacks
+        elif "callback_bytes" in acq:
+            raise ValueError("unexpected I/O pipeline activity")
+        if mode == "paged" or comparison == "pipeline":
             p = row.get("command_pages")
             if not isinstance(p, dict) or count(p, "images") != 1:
                 raise ValueError("expected one large paged program")
@@ -66,10 +78,11 @@ def compare(root, case):
             raise ValueError("unexpected page measurements on baseline")
         samples.append(sample)
     centers = {mode: {k: median(s[k] for s in samples if s["mode"] == mode)
-                       for k in FIELDS} for mode in ("eager", "paged")}
-    return dict(suite="command-version", case=case, bytes=identity[0], version_sha256=sha256(identity[2]).hexdigest(),
-                boots=samples, medians=centers, paged_minus_eager={
-                    k: centers["paged"][k] - centers["eager"][k] for k in FIELDS})
+                       for k in FIELDS} for mode in (control, candidate)}
+    delta = {k: centers[candidate][k] - centers[control][k] for k in FIELDS}
+    return dict(suite="command-version", comparison=comparison, case=case, bytes=identity[0],
+                version_sha256=sha256(identity[2]).hexdigest(), boots=samples, medians=centers,
+                **{f"{candidate}_minus_{control}": delta})
 
 
 def digest(path):
@@ -83,22 +96,26 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=("yandex", "chromium"), required=True)
-    for key in ("eager", "paged", "pkg", "out"):
+    parser.add_argument("--comparison", choices=MODES, default="pages")
+    parser.add_argument("--control", "--eager", required=True, type=Path)
+    parser.add_argument("--candidate", "--paged", required=True, type=Path)
+    for key in ("pkg", "out"):
         parser.add_argument(f"--{key}", required=True, type=Path)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    inputs = {k: getattr(args, k) for k in ("eager", "paged", "pkg")}
+    inputs = {k: getattr(args, k) for k in ("control", "candidate", "pkg")}
     fingerprints = {k: digest(v) for k, v in inputs.items()}
-    if fingerprints["eager"] == fingerprints["paged"]:
+    if fingerprints["control"] == fingerprints["candidate"]:
         raise ValueError("both guest builds are identical")
     for name, mode in BOOTS:
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("qemu-linux-commands.py"),
                         "--short-names", "--cases", args.case, "--cpu-accelerator", "kvm",
-                        "--efi", inputs[mode], "--pkg", args.pkg, "--out", args.out / name],
+                        "--efi", args.candidate if mode == "paged" else args.control,
+                        "--pkg", args.pkg, "--out", args.out / name],
                        check=True, timeout=720)
     if {k: digest(v) for k, v in inputs.items()} != fingerprints:
         raise ValueError("builds or disk changed during comparison")
-    report = compare(args.out, args.case)
+    report = compare(args.out, args.case, args.comparison)
     report.update(accelerator="kvm", cpus=1, memory_mib=4096, sha256=fingerprints)
     (args.out / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print("COMMAND_PAIR_JSON", json.dumps(report, sort_keys=True), flush=True)
