@@ -1,7 +1,168 @@
-//! A timer still rotates runnable threads. The only avoided work is a
-//! round trip through private address spaces with no possible wakeup.
+//! Timer rotation keeps runnable threads in order. A sleeping peer need
+//! not force a round trip through another root or the local thread queue.
 use super::*;
 use crate::store::Store;
+
+#[test]
+fn ticking_with_only_a_futex_waiter_needs_no_spare_queue_entry() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let sibling = m.thread(&r, [0x90100, p + 4096, 0, 0, p + 64, 0]).unwrap();
+    m.futex([p, 128, 0, 0, 0, 0]).unwrap();
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.tid, sibling);
+
+    m.tasks.pending.shrink_to_fit();
+    assert_eq!(m.tasks.pending.capacity(), 1);
+    m.local.set_name(b"worker");
+    m.clear_tid = p + 128;
+    r.rax = 42;
+    r.fpu[48] = 123;
+    for _ in 0..100 {
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!(m.tasks.pending.capacity(), 1);
+        assert_eq!(m.tasks.pending[0].tid, 1);
+        assert_eq!(
+            (m.tid, r.rax, r.fs_base, r.fpu[48]),
+            (sibling, 42, p + 64, 123)
+        );
+        assert_eq!(&m.local.name[..6], b"worker");
+        assert_eq!(m.clear_tid, p + 128);
+        assert!(!m.scheduler_parked && !m.tasks.take_io_retry());
+    }
+
+    assert_eq!(m.futex([p, 129, 1, 0, 0, 0]), Ok(1));
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!((m.tid, r.rax, r.fs_base, m.clear_tid), (1, 0, 0, 0));
+    assert_eq!(m.tasks.pending.capacity(), 1);
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(
+        (m.tid, r.rax, r.fs_base, r.fpu[48]),
+        (sibling, 42, p + 64, 123)
+    );
+    assert_eq!(&m.local.name[..6], b"worker");
+    assert_eq!(m.clear_tid, p + 128);
+}
+
+#[test]
+fn rotation_polls_every_waiter_and_places_the_interrupted_thread_last() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let mut spawn = |offset| m.thread(&r, [0x10100, p + offset, 0, 0, 0, 0]).unwrap();
+    let (a, b, c) = (spawn(1024), spawn(2048), spawn(3072));
+    m.tasks.pending[0].wait = Some(Block::Sleep(Instant::now() + Duration::from_secs(60)));
+    m.tasks.pending[2].wait = Some(Block::Sleep(Instant::now()));
+    m.tasks.pending.shrink_to_fit();
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(m.tid, b);
+    assert_eq!(m.tasks.pending.capacity(), 3);
+    assert_eq!(m.tasks.pending[0].tid, a);
+    assert!(m.tasks.pending[1].wait.is_none());
+    assert_eq!(m.tasks.pending[1].tid, c);
+    assert_eq!(m.tasks.pending[2].tid, 1);
+
+    m.tasks.notify(a, 1 << 9);
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!((m.tid, r.rax as i64), (a, -4));
+    for expected in [c, 1, b, a].into_iter().cycle().take(40) {
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!(m.tid, expected);
+    }
+}
+
+#[test]
+fn signal_wait_wakes_for_the_requested_signal_and_preserves_a_masked_one() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let sibling = m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+    m.vm.put(p, (1 << 9) | (1 << 11)).unwrap();
+    r.rax = 14;
+    m.signal_call(&mut r, [0, p, 0, 8, 0, 0]).unwrap();
+    m.wait_signal(1 << 9, p + 64, None);
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.tid, sibling);
+    m.tasks.notify(1, 1 << 11);
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(m.tid, sibling);
+    m.tasks.notify(1, 1 << 9);
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!((m.tid, r.rax), (1, 10));
+    assert_eq!(m.u32_at(p + 64), Ok(10));
+    assert_eq!(m.local.consume(1 << 11, 0, 1, &mut m.vm), Ok(Some(12)));
+}
+
+#[test]
+fn retaining_a_thread_checks_rseq_poll_permissions_and_the_execution_deadline() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(8192, 4096, 3).unwrap();
+    let sibling = m.thread(&r, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
+    let fd = m.event_syscall(290, [0; 6]).unwrap();
+    m.vm.put(p, fd | (1 << 32)).unwrap();
+    assert_eq!(m.event_syscall(271, [p, 1, 0, 0, 0, 0]), Ok(0));
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.tid, sibling);
+
+    let at = p + 4096;
+    m.rseq(at, 32, 0, 0x5305_3053).unwrap();
+    m.vm.put(at + 8, at + 128).unwrap();
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(m.tid, sibling);
+    assert_eq!(m.vm.word(at + 8), Ok(0));
+
+    // A cached result for this ppoll would hide the loss of write access.
+    m.vm.protect(p, 4096, 1).unwrap();
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!((m.tid, r.rax as i64), (1, -14));
+    assert!(!m.tasks.take_io_retry());
+    m.expires = Some(Instant::now());
+    assert_eq!(
+        m.rotate(&mut r, true),
+        Err(super::super::EXECUTION_TIMEOUT.into())
+    );
+    assert_eq!(m.tasks.pending.len(), 2);
+}
+
+#[test]
+fn yielding_to_a_ready_reader_retries_its_syscall_exactly_once() {
+    let mut store = Store::new();
+    let mut m = Machine::new(&mut store, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.event_syscall(22, [p, 0, 0, 0, 0, 0]).unwrap();
+    let pair = m.vm.word(p).unwrap();
+    let sibling = m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+    r.rdi = pair & u64::from(u32::MAX);
+    r.rsi = p + 16;
+    r.rdx = 1;
+    let args = [r.rdi, r.rsi, r.rdx, 0, 0, 0];
+    assert_eq!(m.files(0, args), Err(11));
+    assert!(m.defer_local_io(0, args));
+    m.rotate(&mut r, false).unwrap();
+    m.yield_thread();
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.tid, sibling);
+    assert!(!m.tasks.take_io_retry());
+
+    assert_eq!(m.events.write((pair >> 32) as i32, b"x", 1), Ok(1));
+    m.yield_thread();
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(
+        (m.tid, r.rax, r.rdi, r.rsi, r.rdx),
+        (1, 0, args[0], p + 16, 1)
+    );
+    assert!(m.tasks.take_io_retry());
+    assert!(!m.tasks.take_io_retry());
+    assert_eq!(m.files(0, args), Ok(1));
+    assert_eq!(m.vm.read(p + 16, 1).unwrap(), b"x");
+}
 
 fn park_reader(m: &mut Machine<'_>, r: &mut Registers, socket: bool) -> (u64, i32, u64) {
     let p = m.vm.allocate(4096, 4096, 3).unwrap();

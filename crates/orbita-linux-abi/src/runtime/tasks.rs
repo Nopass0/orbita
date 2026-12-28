@@ -530,18 +530,27 @@ impl Machine<'_> {
                     swap = false;
                 }
             }
-            self.tasks.pending.push_back(Paused {
-                regs: *r,
-                tid: self.tid,
-                local: core::mem::take(&mut self.local),
-                clear_tid: self.clear_tid,
-                wait: self.tasks.wait.take(),
-            });
+            if !swap && self.tasks.wait.is_none() {
+                // The live thread would be the last runnable candidate.
+                // Leave it in place until a peer is actually selected.
+                return self.schedule(r, true);
+            }
+            self.enqueue_current(r);
         }
         if dead.is_some() || swap && self.family.count() != 0 {
             self.switch_process(dead)?;
         }
         self.poll_runnable(r)
+    }
+
+    fn enqueue_current(&mut self, r: &Registers) {
+        self.tasks.pending.push_back(Paused {
+            regs: *r,
+            tid: self.tid,
+            local: core::mem::take(&mut self.local),
+            clear_tid: self.clear_tid,
+            wait: self.tasks.wait.take(),
+        });
     }
 
     #[cfg(not(feature = "tools"))]
@@ -554,17 +563,31 @@ impl Machine<'_> {
     // syscall. Keep its wait record in the queue. Re-entering stale CPU
     // registers at this point would skip the pending operation.
     pub(super) fn poll_runnable(&mut self, r: &mut Registers) -> core::result::Result<(), String> {
+        self.schedule(r, false)
+    }
+
+    fn schedule(
+        &mut self,
+        r: &mut Registers,
+        current_ready: bool,
+    ) -> core::result::Result<(), String> {
         self.scheduler_parked = false;
         let mut checked = 0;
         loop {
             if self.should_pause() {
                 // The selection is incomplete. A runnable task may already
                 // be queued, so no idle delay is justified.
+                if current_ready {
+                    self.enqueue_current(r);
+                }
                 self.scheduler_parked = true;
                 return Ok(());
             }
             let now = Instant::now();
             if self.expires.is_some_and(|limit| now >= limit) {
+                if current_ready {
+                    self.enqueue_current(r);
+                }
                 return Err(super::EXECUTION_TIMEOUT.into());
             }
             if let Some(i) = self.tasks.poll(
@@ -575,12 +598,21 @@ impl Machine<'_> {
                 &self.fds,
             ) {
                 let t = self.tasks.pending.remove(i).unwrap();
+                if current_ready {
+                    // Reuse the slot freed by the selected peer, preserving
+                    // the order of every remaining waiter.
+                    self.enqueue_current(r);
+                }
                 self.tasks.retry_io =
                     matches!(t.wait, Some(Block::LocalIo { .. } | Block::Audio { .. }));
                 self.tid = t.tid;
                 self.local = t.local;
                 self.clear_tid = t.clear_tid;
                 *r = t.regs;
+                return Ok(());
+            }
+            if current_ready {
+                self.tasks.retry_io = false;
                 return Ok(());
             }
             if self.family.count() != 0 {
