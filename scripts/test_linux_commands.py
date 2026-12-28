@@ -19,6 +19,32 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_child_fault_needs_its_own_protection_fault_and_two_distinct_wait_statuses(self):
+        output = b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n"
+        read = "packages: read on demand bytes=12345 cluster=3\r\n"
+        fault = ("Orbita OS FAULT: #PF page fault rip=0x1010 cr2=0x2000 err=0x7 cs=0x2b rsp=0xffff\r\n"
+                 "Orbita OS: user-mode fault - killing process, kernel continues\r\n")
+        boot = "Orbita OS: UEFI entry reached\n" + fault.replace("err=0x7", "err=0x5")
+        record = self.log.partition("\n")[2].partition("native: ORBIMG command pid=9")[0]
+        record = record.replace("stdout=14", f"stdout={len(output)}")
+        sizes = {"orb-child": 12345}
+        proof = [("child-fault", output)]
+        good = boot + read + fault + record
+        self.assertEqual(check(good, proof, sizes)[0]["fault"], "user_write_protection")
+        again = read + fault + record.replace("pid=8", "pid=9")
+        self.assertEqual(len(check(good + again, proof * 2, sizes)), 2)
+        with self.assertRaises(ValueError):
+            check(good + again.replace(fault, ""), proof * 2, sizes)
+        for bad in (boot + fault + read + record, boot + read + record + fault,
+                    good.replace(read, ""), good.replace(read, read + read),
+                    good.replace("err=0x7", "err=0x5"), good.replace("cs=0x2b", "cs=0x8"),
+                    good.replace(fault, fault * 2), good.replace("exit=0", "exit=139"),
+                    good.replace("killing process", "ignored")):
+            with self.assertRaises(ValueError):
+                check(bad, proof, sizes)
+        with self.assertRaises(ValueError):
+            check(good, [("child-fault", output.replace(b"139", b"011"))], sizes)
+
     def test_seccomp_requires_denials_and_a_real_signal_with_protected_calls(self):
         data = b"seccomp 4096 denials, clock unchanged, fork SIGSYS, parent intact, TRAP ucontext\n"
         log = self.log.partition("native: ORBIMG command pid=9")[0]

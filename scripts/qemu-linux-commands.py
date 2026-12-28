@@ -46,6 +46,8 @@ CASES.update({
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "child-fault": ("orb-child", "", 0,
+                    b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n", 0),
     "proc-status": ("orb-status", "", 0,
                     b"status 37:42 child, 1000:1000 parent, 2 threads, isolated policy, snapshot after join\n", 0),
     "proc-tasks": ("orb-threads", "", 0, b"proc task 1 2 1 links 3 4 3 joined\n", 0),
@@ -67,9 +69,26 @@ ROW = re.compile(
     r"calls=(\d+) timers=(\d+) enosys=(\d+) stdout=(\d+) stderr=(\d+) elapsed_ms=(\d+)\r?$", re.M)
 
 
+def child_fault(serial, size):
+    """Require one CPL3 write-protection fault while this particular image ran."""
+    marker = rf"^packages: read on demand bytes={size} cluster=[1-9][0-9]*\r?$"
+    reads = list(re.finditer(marker, serial, re.M))
+    if len(reads) != 1:
+        raise ValueError("missing unique child-fault image read")
+    # Exclude the intentional boot-time fault and faults from earlier calls.
+    active = serial[reads[0].end():]
+    killed = "Orbita OS: user-mode fault - killing process, kernel continues"
+    expected = (r"^Orbita OS FAULT: #PF page fault rip=0x[0-9a-f]+ cr2=0x[0-9a-f]+ "
+                r"err=0x7 cs=0x2b rsp=0x[0-9a-f]+\r?\n" + re.escape(killed) + r"\r?$")
+    if (active.count("Orbita OS FAULT:") != 1 or active.count(killed) != 1
+            or not re.search(expected, active, re.M)):
+        raise ValueError("expected one user-mode write to a protected page")
+
+
 def check(serial, completed, sizes, require_local=False):
     """Match output, process status and image size on each completed call."""
-    rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in ROW.finditer(serial)]
+    matches = list(ROW.finditer(serial))
+    rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in matches]
     if (serial.count("UEFI entry reached") != 1
             or serial.count("native: ORBIMG command ") != len(completed)
             or len(rows) != len(completed) or len({r["pid"] for r in rows}) != len(rows)
@@ -111,7 +130,11 @@ def check(serial, completed, sizes, require_local=False):
             raise ValueError(f"invalid local reply count for pid {pid}")
         seen.add(pid)
         row["local_calls"] = count
-    for row in rows:
+    for i, row in enumerate(rows):
+        if row["case"] == "child-fault":
+            start = matches[i - 1].end() if i else 0
+            child_fault(serial[start:matches[i].start()], row["bytes"])
+            row["fault"] = "user_write_protection"
         if row["case"] == "seccomp" and row["calls"] - row.get("local_calls", 0) < 4096 + 20:
             raise ValueError(f"missing protected calls on the regular path: {row!r}")
         limits = CLOCK_LIMITS.get(row["case"])
