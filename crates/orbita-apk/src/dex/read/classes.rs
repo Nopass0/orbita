@@ -145,6 +145,15 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
         .or_else(|| catalog::field(owner, name, ty))
 }
 
+// DEX may supply an encoded null when the field precedes a constant.
+// There is no context value in the file and no static code is executed.
+fn context_field(access: usize, initial: Option<u8>) -> Result<Field> {
+    if !matches!(access, 8 | 9 | 10 | 12) || !matches!(initial, None | Some(0x1e)) {
+        return Err(Error::Framework);
+    }
+    Ok(Field::AppContext)
+}
+
 fn resource_class(name: &str, root: &str) -> bool {
     if name.starts_with("Landroid/") || name.starts_with("Ljava/") {
         return false;
@@ -236,7 +245,18 @@ pub(super) fn read(
         {
             return Err(Error::Framework);
         }
-        if !base && !application && flags & 0x600 != 0 {
+        // An abstract static utility class may own Context slots. It
+        // cannot be instantiated, define interfaces or supply an instance
+        // hierarchy. Check all its fields and methods below.
+        let abstract_holder = !base
+            && !screen
+            && !application
+            && flags & 0x400 != 0
+            && flags & !(0x1000 | 0x400 | 1) == 0
+            && parent == "Ljava/lang/Object;"
+            && d.word(def + 12)? == 0
+            && d.word(def + 24)? != 0;
+        if !base && !application && !abstract_holder && flags & 0x600 != 0 {
             return Err(Bad);
         }
         let client = !screen && parent == web::CHROME;
@@ -360,6 +380,10 @@ pub(super) fn read(
             return Err(Error::Framework);
         }
         let resource_only = resource_only || ids;
+        let helper = !screen && !base && !client && !application && !listener && !resource_only;
+        if abstract_holder && (!helper || statics == 0 || direct == 0) {
+            return Err(Error::Framework);
+        }
         if resource_only && ((!ids && direct > 1) || instances != 0 || virtuals != 0) {
             return Err(Error::Framework);
         }
@@ -401,6 +425,9 @@ pub(super) fn read(
                 {
                     return Err(Bad);
                 }
+                if abstract_holder && (!is_static || member.ty != CONTEXT) {
+                    return Err(Error::Framework);
+                }
                 if resource_only
                     && (!is_static
                         || member.ty != "I"
@@ -420,6 +447,16 @@ pub(super) fn read(
                     _ if client => return Err(Error::Framework),
                     (false, web::CALLBACK) if entry => Field::WebCallback,
                     (false, web::WEB | camera::IMAGE) if screen => Field::View,
+                    (true, CONTEXT) if helper && inheritance::valid_base(name) => {
+                        let initial = if i < supplied {
+                            let tag = d.at(values, 1)?[0];
+                            values += 1;
+                            Some(tag)
+                        } else {
+                            None
+                        };
+                        context_field(access, initial)?
+                    }
                     (true, "I") => Field::Static(if i < supplied {
                         integer(d, &mut values)?
                     } else {
@@ -573,20 +610,14 @@ pub(super) fn read(
                 }
                 // An Application may dispatch to an ordinary static helper.
                 // No screen, callback, generated resource or base is eligible.
-                let bootstrap = if direct_method
-                    && !screen
-                    && !base
-                    && !application
-                    && !client
-                    && !listener
-                    && !resource_only
-                {
+                let bootstrap = if direct_method && helper {
                     application::Scope::helper(
                         name,
                         flags,
                         string(method.name)?,
                         access,
                         &unit.protos[method.signature],
+                        abstract_holder,
                     )
                 } else {
                     None
@@ -621,6 +652,21 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_fields_require_a_mutable_static_declaration_and_null_initializer() {
+        for access in [8, 9, 10, 12] {
+            for initial in [None, Some(0x1e)] {
+                assert_eq!(context_field(access, initial), Ok(Field::AppContext));
+            }
+        }
+        for access in [1, 11, 0x19, 0x49, 0x409, 0x1009] {
+            assert_eq!(context_field(access, None), Err(Error::Framework));
+        }
+        for tag in [0, 4, 0x17, 0x1f, 0x3e] {
+            assert_eq!(context_field(9, Some(tag)), Err(Error::Framework));
+        }
+    }
 
     #[test]
     fn only_the_declared_resource_namespace_can_supply_generated_ids() {

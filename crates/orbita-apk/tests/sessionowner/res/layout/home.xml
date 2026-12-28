@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <TextView android:id="@+id/status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="21sp" android:gravity="center" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="inspect" android:text="Session details" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="refresh" android:text="Refresh" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="open" android:text="Open session" />
+</LinearLayout>

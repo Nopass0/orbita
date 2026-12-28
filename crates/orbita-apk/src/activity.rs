@@ -13,6 +13,7 @@ use alloc::{
 };
 
 mod archives;
+mod contexts;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 mod bytes;
@@ -183,7 +184,7 @@ impl Activity {
     }
 
     fn open(program: Program, preferences: Preferences, intent: intents::Intent) -> Result<Self> {
-        let state = State::begin(&program, intent, preferences, None, true)?;
+        let state = State::begin(&program, intent, preferences, None, None)?;
         if state.intent.incoming_text && state.pending.is_some() {
             return Err(Error::Framework);
         }
@@ -556,6 +557,7 @@ struct State {
     preferences: Preferences,
     stores: Vec<String>,
     fields: Vec<Value>,
+    contexts: contexts::Slots,
     objects: Vec<Object>,
     inputs: Vec<Arc<str>>,
     private_clip: Option<String>,
@@ -1315,6 +1317,20 @@ impl State {
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::StaticContext {
+                    store,
+                    register,
+                    field,
+                } => {
+                    if p.fields.get(usize::from(field)) != Some(&Field::AppContext) {
+                        return Err(Bad);
+                    }
+                    if store {
+                        self.contexts.store(field, frame.get(register)?)?;
+                    } else {
+                        frame.put(register, self.contexts.load(field)?);
+                    }
+                }
                 Op::GetObject(dst, array, index) => {
                     let value = match (frame.get(array)?, frame.get(index)?) {
                         (Value::PermissionNames, Value::Int(0)) => {

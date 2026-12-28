@@ -106,7 +106,7 @@ impl Activity {
 
     pub(crate) fn send_text(p: &Program, text: &str) -> Result<crate::TextReply> {
         let intent = Intent::shared(p, text)?;
-        let state = State::begin(p, intent, Preferences::default(), None, true)?;
+        let state = State::begin(p, intent, Preferences::default(), None, None)?;
         // Headless handlers must complete synchronously without redirecting
         // to another application, opening a UI or mutating persistent state.
         if !matches!(state.pending, Some(Action::Finish)) || state.content.is_some() {
@@ -144,17 +144,24 @@ impl Activity {
         self.resume(
             self.state.preferences.clone(),
             self.state.private_clip.clone(),
+            self.state.contexts,
         )?;
         Ok(true)
     }
 
-    fn resume(&mut self, prefs: Preferences, clip: Option<String>) -> Result<()> {
+    fn resume(
+        &mut self,
+        prefs: Preferences,
+        clip: Option<String>,
+        contexts: contexts::Slots,
+    ) -> Result<()> {
         let parent = self.history.last().ok_or(Bad)?;
         let (views, title) = parent.visible(&self.program)?;
         let mut state = self.history.pop().ok_or(Bad)?;
         state.revoke_archive();
         state.preferences = prefs;
         state.private_clip = clip;
+        state.contexts = contexts;
         self.state = state;
         self.views = views;
         self.title = title;
@@ -184,7 +191,7 @@ impl Activity {
                 return Err(Bad);
             }
             Some(Action::Finish) if !self.history.is_empty() => {
-                return self.resume(state.preferences, state.private_clip);
+                return self.resume(state.preferences, state.private_clip, state.contexts);
             }
             Some(Action::Finish) => {
                 self.closed = true;
@@ -199,13 +206,14 @@ impl Activity {
                 }
                 // Parent fields are local. Preferences and private clipboard
                 // move to the foreground Activity, including the save stamp.
+                // Only the foreground copy of the context slots is live.
                 state.visible(&self.program)?;
                 let next = State::begin(
                     &self.program,
                     intent,
                     core::mem::take(&mut state.preferences),
                     state.private_clip.take(),
-                    false,
+                    Some(state.contexts),
                 )?;
                 let (views, title) = next.visible(&self.program)?;
                 state.toast = None;
@@ -279,7 +287,7 @@ impl State {
         intent: Intent,
         preferences: Preferences,
         private_clip: Option<String>,
-        first: bool,
+        running: Option<contexts::Slots>,
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
@@ -295,6 +303,7 @@ impl State {
             intent,
             pending: None,
             fields: vec![Value::Int(0); p.fields.len()],
+            contexts: running.unwrap_or_default(),
             preferences,
             stores: Vec::new(),
             objects: Vec::new(),
@@ -309,7 +318,9 @@ impl State {
         };
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
-        if first && let Some(app) = &p.application {
+        if running.is_none()
+            && let Some(app) = &p.application
+        {
             let mut budget = Budget::new(&state)?;
             let init = Frame::new(p, app.init, &[Value::Application])?;
             state.run(p, init, &mut budget)?;

@@ -262,7 +262,7 @@ sequenceDiagram
 инициализаторов. Доступны прямолинейные вычисления, имя пакета,
 приватные `SharedPreferences` и `getApplicationContext` в `onCreate`.
 Базовый контекст не даёт разрешений на устройства, сеть и файлы.
-Для запуска Application загрузчик заранее подсчитывает число операций.
+Для запуска Application загрузчик заранее определяет верхнюю границу числа операций.
 Если вся последовательность помещается в 4096 шагов, три фазы используют
 одно защищённое адресное пространство с убывающим остатком шагов.
 Редакторы, временные строки и права жеста между фазами не переходят.
@@ -360,6 +360,108 @@ cargo test --locked -p orbita-apk --features storage --lib application
 Для новой сборки укажите `--launch-count` без `--verify-only`
 и новый путь в `--out`. Оба DEX создаются из исходных классов.
 Тестовый ключ для подписи создаётся заново.
+
+### Статический Context между экранами
+
+В [SessionOwner](../crates/orbita-apk/tests/sessionowner/SessionApplication.java)
+приложение передаёт `getApplicationContext()` в [Session.open](../crates/orbita-apk/tests/sessionowner/Session.java)
+из второго DEX. Метод запоминает контекст, если поле пусто и аргумент
+отличен от `null`. [Первый экран](../crates/orbita-apk/tests/sessionowner/HomeActivity.java)
+показывает имя пакета, а [второй](../crates/orbita-apk/tests/sessionowner/SessionActivity.java)
+сравнивает сохранённое значение с контекстом того же приложения.
+
+```mermaid
+sequenceDiagram
+    participant A as SessionApplication
+    participant S as Session
+    participant H as Первый экран
+    participant D as Второй экран
+    A->>S: open(getApplicationContext())
+    S-->>H: current() возвращает Application
+    H->>D: открыть сведения о сеансе
+    D->>S: close() записывает null
+    D->>H: finish() или системная кнопка назад
+    H->>S: Refresh вызывает current()
+    S-->>H: null
+```
+
+[Поле](../crates/orbita-apk/src/dex/read/classes.rs) должно быть
+статическим, изменяемым, типа `Landroid/content/Context;`. Разрешено
+только исходное значение `null`. Вспомогательный класс в пакете Activity
+может быть абстрактным, если он наследует `Object`, не реализует
+интерфейсы, не имеет полей экземпляра и виртуальных методов, а все
+его поля имеют этот тип. Произвольный статический инициализатор запрещён.
+
+Команды `sget-object` и `sput-object` доступны только внутри
+класса, объявившего поле. Для доступа из другого DEX вызывается
+проверенный статический метод. Смещение поля вычисляется при связывании
+всего пакета. [Состояние](../crates/orbita-apk/src/activity/contexts.rs)
+занимает один бит на индекс поля, всего 32 байта на копию состояния
+при лимите 256 полей. Установленный бит обозначает текущую Application.
+Записать Activity, параметр `attachBaseContext` или посторонний
+идентификатор нельзя. При ошибке изменения события отбрасываются.
+
+На переходе между экранами и при возврате через `finish()` или «Назад»
+передаётся последнее состояние. После закрытия оно не сохраняется
+на диск. У другого запуска собственные значения полей.
+В примере нажмите Session details, затем Close and return и Refresh.
+На первом экране появится No session. Кнопка Open session возвращает
+имя пакета.
+
+В статическом методе, вызванном из `Application.onCreate`, допускается
+пара проверок на `null` перед записью исходного аргумента. Оба перехода
+могут вести только на завершающий `return-void`. На x86-64 и AArch64
+проверки выполняются машинными командами. Чтение и запись проходят
+через проверенные обращения к ядру. При пустом поле и корректном
+аргументе метод занимает пять операций. При пустом аргументе — четыре,
+при уже установленном поле — три. Для общей оценки запуска учитывается
+самый длинный путь. Во время выполнения учитывается пройденный путь.
+Включая конструктор и `onCreate`, первый запуск Application примера
+требует 12 операций, среди них 10 обращений к службам.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --session-owner --verify-only \
+  --out crates/orbita-apk/tests/sessionowner/SessionOwner.apk
+cargo test --locked -p orbita-apk --features storage --lib context
+```
+
+#### Две Activity на телефоне
+
+Для теста нужен `gui_workflow_disk`, собранный с командой `seed-android-sessionowner`, и образ Orbita Phone с журналом нативных обращений. Сценарий берёт проверенный `SessionOwner.apk` из `crates/orbita-apk/tests/sessionowner` и создаёт временный том OrbitaFS. Укажите свободный каталог вывода для каждого запуска.
+
+```bash
+python3 -B scripts/test_qemu_apk_sessionowner.py -v
+python3 -B scripts/qemu-apk-sessionowner.py --arm --cpus 2 --ram 384 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/sessionowner-arm64
+python3 -B scripts/qemu-apk-sessionowner.py --efi "$PHONE_EFI" --pkg "$PKG" \
+  --verifier "$VERIFIER" --out target/sessionowner-x86
+```
+
+Независимая проверка подписи и новая сборка с одноразовым ключом выполняются локально. Переменная `TOOLS` задаёт каталог Android SDK для примеров. У нового APK другой ключ. Сценарий проверяет SHA-256 подписанного файла из репозитория.
+
+```bash
+python3 -B scripts/build-android-example.py --tools "$TOOLS" --session-owner \
+  --verify-only --out crates/orbita-apk/tests/sessionowner/SessionOwner.apk
+python3 -B scripts/build-android-example.py --tools "$TOOLS" --session-owner \
+  --out target/SessionOwner-new.apk
+```
+
+На каждой строке таблицы стенд проверяет содержимое обеих копий APK, видимую надпись, кнопки и все предыдущие события. Каждая пара означает число обращений к службам и число выполненных операций. До нажатия «Открыть» оба счётчика равны нулю.
+
+| Кадр | Действие | Ожидаемая надпись | События |
+|---|---|---|---|
+| owner | Открыть | dev.orbita.sessionowner | 10/12, 2/2, 17/21 |
+| shared | Session details | Same application | 5/5, 2/2, 16/20 |
+| closed | Close session | Session closed | 7/8 |
+| returned | Close and return | dev.orbita.sessionowner | 5/6 |
+| refreshed | Refresh | No session | 8/10 |
+| empty-detail | Session details | No session | 5/5, 2/2, 16/19 |
+| empty-return | Close and return | No session | 5/6 |
+| reopened | Open session | dev.orbita.sessionowner | 17/20 |
+| already-open | Open session | dev.orbita.sessionowner | 16/18 |
+| shared-again | Session details | Same application | 5/5, 2/2, 16/20 |
+
+После `finish()` домашний экран восстанавливает прежнее представление. Обработчик `Refresh` затем читает поле и показывает новое состояние. Стенд сравнивает ширину и контрастные маски надписей в стандартном режиме 480×1040, включая совпадение «No session» между экранами с разным числом кнопок. Во время повторного открытия он ждёт завершения обработчика по журналу. Кадры сохраняются в PPM. Файл `result.json` содержит архитектуру, хеш APK, размер нативного кода, список кадров и счётчики. Успешная проверка заканчивается сообщением `ARM64_APK_ANDROID_SESSIONOWNER_PASS` либо `X86_64_APK_ANDROID_SESSIONOWNER_PASS`.
 
 ## Наследуемые поля Activity
 

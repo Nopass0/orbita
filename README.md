@@ -337,6 +337,10 @@ Win64. Linux-программа устанавливается в формате
 На обеих архитектурах [ShareOut передаёт строку в CopyText](docs/apk-share.md#из-shareout-в-copytext)
 после выбора адресата. [Снимки отправки, копирования и сохранения](docs/screenshots.md#dec28-share)
 сделаны после загрузки без сети.
+В [SessionOwner](docs/screenshots.md#dec28-session-owner) две Activity
+разделяют состояние приложения. На ARM64 и x86-64 проверены переходы
+между экранами, закрытие сеанса и повторное открытие.
+
 В [LaunchCount](docs/screenshots.md#dec28-launch-count) метод из второго DEX
 принимает контекст приложения и меняет счётчик до появления окна.
 

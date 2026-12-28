@@ -493,6 +493,43 @@ fn comparison_cases() -> Vec<Case> {
             });
         }
     }
+    // Resume after the static Context read, with either null or an
+    // opaque identity whose LOW 32 bits are zero. Only an empty slot
+    // and a non-null argument may reach the write service.
+    let application = 1u64 << 32;
+    for (owner, input, request, cost) in [
+        (application, application, 4, 2),
+        (application, 0, 4, 2),
+        (0, 0, 4, 3),
+        (0, application, 3, 3),
+    ] {
+        tests.push(Case {
+            ops: vec![
+                Op::If {
+                    condition: 1,
+                    left: 0,
+                    right: None,
+                    target: 3,
+                },
+                Op::If {
+                    condition: 0,
+                    left: 1,
+                    right: None,
+                    target: 3,
+                },
+                Op::StaticContext {
+                    store: true,
+                    register: 1,
+                    field: 0,
+                },
+                Op::Return(None),
+            ],
+            initial: [owner, input],
+            result: owner,
+            request,
+            cost,
+        });
+    }
     // Both switch encodings lower to this same sequence. Count each
     // comparison, reject tagged references even for a matching low word.
     for (value, result, request, cost) in [

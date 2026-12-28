@@ -182,7 +182,9 @@ impl Bases {
             match op {
                 Op::Label(_, text) => *text += self.strings,
                 Op::Field { field, .. } => *field = inherited.slot(*field, self.fields),
-                Op::ReadListener { field, .. } => *field += self.fields,
+                Op::ReadListener { field, .. } | Op::StaticContext { field, .. } => {
+                    *field += self.fields
+                }
                 Op::StaticArray(_, slot) => *slot += self.arrays,
                 _ => {}
             }

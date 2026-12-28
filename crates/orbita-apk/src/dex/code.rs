@@ -222,9 +222,21 @@ impl Compiler<'_> {
                     let pair = take()?;
                     Op::PutObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
-                0x60 | 0x62 | 0x63 => {
-                    let field = self.fields.get(usize::from(take()?)).ok_or(Bad)?;
+                0x60 | 0x62 | 0x63 | 0x69 => {
+                    let index = take()?;
+                    let field = self.fields.get(usize::from(index)).ok_or(Bad)?;
                     match (code, field) {
+                        // Only the defining class can read or write its
+                        // slot. Other DEX files call a checked static method.
+                        (0x62 | 0x69, Field::AppContext)
+                            if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
+                        {
+                            Op::StaticContext {
+                                store: code == 0x69,
+                                register: a()?,
+                                field: index,
+                            }
+                        }
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
                         (0x63, Field::StaticBoolean(n)) => Op::Const(a()?, i32::from(*n)),
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
@@ -320,6 +332,7 @@ impl Compiler<'_> {
                                 ty,
                                 Field::Static(_)
                                     | Field::StaticBoolean(_)
+                                    | Field::AppContext
                                     | Field::Utf8
                                     | Field::Device(_)
                                     | Field::Label(_)
@@ -549,6 +562,16 @@ mod tests {
         methods: &[Ref],
         targets: &[Target],
     ) -> Result<Vec<Op>> {
+        decode_with_owners(code, fields, methods, targets, &[])
+    }
+
+    fn decode_with_owners(
+        code: &[u16],
+        fields: &[Field],
+        methods: &[Ref],
+        targets: &[Target],
+        owners: &[usize],
+    ) -> Result<Vec<Op>> {
         let bytes = code
             .iter()
             .flat_map(|word| word.to_le_bytes())
@@ -563,7 +586,7 @@ mod tests {
             file_callback: false,
             screens: &Default::default(),
             methods,
-            field_owners: &[],
+            field_owners: owners,
             inherited: None,
             words: &bytes,
             registers: 4,
@@ -576,6 +599,29 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn static_context_accepts_only_typed_object_access_in_the_owning_class() {
+        let read =
+            |op, field, owner| decode_with_owners(&[op, 0, 0x0e], &[field], &[], &[], &[owner]);
+        for op in [0x362, 0x369] {
+            assert!(matches!(&read(op, Field::AppContext, 0).unwrap()[..],
+                [Op::StaticContext { register: 3, field: 0, store }, Op::Return(None)] if *store == (op == 0x369)));
+            assert_eq!(read(op, Field::AppContext, 1).err(), Some(Bad));
+            assert_eq!(read(op, Field::Int, 0).err(), Some(Bad));
+        }
+        for op in [0x60, 0x63, 0x54, 0x5b, 0x462, 0x469] {
+            assert_eq!(read(op, Field::AppContext, 0).err(), Some(Bad));
+        }
+        for field in [
+            Field::Static(0),
+            Field::Literal(0),
+            Field::View,
+            Field::Utf8,
+        ] {
+            assert_eq!(read(0x69, field, 0).err(), Some(Bad));
+        }
     }
 
     #[test]

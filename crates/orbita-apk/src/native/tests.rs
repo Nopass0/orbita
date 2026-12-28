@@ -582,3 +582,123 @@ fn application_context_helpers_run_in_the_original_native_event() {
         assert_eq!(straight_event_counts(program, &sites, method, 1), expected);
     }
 }
+
+#[test]
+fn static_context_services_and_forward_guards_match_on_both_native_targets() {
+    use crate::dex::{Call, Field};
+    let bytes = include_bytes!("../../tests/sessionowner/SessionOwner.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let application = program.application.as_ref().unwrap();
+    let create = application.create.unwrap();
+    let body = program.methods[create].as_ref().unwrap();
+    let Op::Invoke {
+        target: Call::Local(helper),
+        ..
+    } = body.ops[3]
+    else {
+        panic!()
+    };
+    // Only register comparisons run without a gate. Visiting all five
+    // instructions is the longest path through the guarded assignment.
+    assert_eq!(sites[helper], [true, false, false, true, true]);
+    let phases = [application.init, create, helper];
+    let cost = phases.iter().map(|&id| sites[id].len()).sum::<usize>();
+    let calls = phases
+        .iter()
+        .flat_map(|&id| &sites[id])
+        .filter(|&&s| s)
+        .count();
+    assert_eq!((calls, cost), (10, 12));
+    assert_eq!(application.steps, cost);
+    let mut fields = [0; 2];
+    let slot = program
+        .fields
+        .iter()
+        .position(|&f| f == Field::AppContext)
+        .unwrap();
+    assert!(slot > 0); // D8 uses local field 0 in the second DEX.
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        for (index, op) in method.ops.iter().enumerate() {
+            if let Op::StaticContext { store, field, .. } = *op {
+                assert_eq!(usize::from(field), slot);
+                assert!(sites[id][index]);
+                fields[usize::from(store)] += 1;
+            }
+        }
+    }
+    assert_eq!(fields, [2, 2]);
+}
+
+#[test]
+fn session_owner_click_paths_match_the_guest_trace_on_both_targets() {
+    use crate::dex::Call;
+    let bytes = include_bytes!("../../tests/sessionowner/SessionOwner.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    // Sum gate sites on the specified D8 paths. A local call and its
+    // callee's return both belong to the event that invoked the helper.
+    let count = |entry: usize, branches: &[bool]| {
+        let mut turns = branches.iter().copied();
+        let mut pending = vec![(entry, 0)];
+        let (mut calls, mut steps) = (0, 0);
+        while let Some((id, pc)) = pending.pop() {
+            assert!(steps < 64);
+            steps += 1;
+            calls += usize::from(sites[id][pc]);
+            let op = &program.methods[id].as_ref().unwrap().ops[pc];
+            match *op {
+                Op::Return(_) => {}
+                Op::Goto(dest) => pending.push((id, usize::from(dest))),
+                Op::If { target, .. } if turns.next().unwrap() => {
+                    pending.push((id, usize::from(target)));
+                }
+                Op::Invoke {
+                    target: Call::Local(next),
+                    ..
+                } => {
+                    pending.push((id, pc + 1));
+                    pending.push((next, 0));
+                }
+                Op::Case { .. } => panic!(),
+                _ => pending.push((id, pc + 1)),
+            }
+        }
+        assert_eq!(turns.next(), None);
+        (calls, steps)
+    };
+    let app = program.application.as_ref().unwrap();
+    assert!(app.attach.is_none());
+    let constructor = count(app.init, &[]);
+    let create = count(app.create.unwrap(), &[false, false]);
+    assert_eq!(
+        (constructor.0 + create.0, constructor.1 + create.1),
+        (10, 12)
+    );
+
+    assert_eq!(program.screens.len(), 2);
+    let home = &program.screens[&program.entry];
+    let child = program
+        .screens
+        .values()
+        .find(|s| s.init != home.init)
+        .unwrap();
+    let primary = &program.xml_clicks[&home.init];
+    let secondary = &program.xml_clicks[&child.init];
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[true]), (17, 21));
+    assert_eq!(count(primary["inspect"], &[]), (5, 5));
+    assert_eq!(count(child.init, &[]), (2, 2));
+    assert_eq!(count(child.create, &[false]), (16, 20));
+    assert_eq!(count(child.create, &[true]), (16, 19));
+    assert_eq!(count(secondary["close"], &[]), (7, 8));
+    assert_eq!(count(secondary["closeAndReturn"], &[]), (5, 6));
+    assert_eq!(count(primary["refresh"], &[false]), (8, 10));
+    assert_eq!(count(primary["open"], &[false, false, true]), (17, 20));
+    assert_eq!(count(primary["open"], &[true, true]), (16, 18));
+}

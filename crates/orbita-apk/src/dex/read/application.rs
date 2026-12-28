@@ -8,7 +8,8 @@ pub(crate) struct Application {
     pub init: usize,
     pub attach: Option<usize>,
     pub create: Option<usize>,
-    // Exact event cost, including every invocation of a shared helper.
+    // Maximum event cost, including every invocation of a shared
+    // helper. A forward null guard can only shorten the executed path.
     pub steps: usize,
     terminal: Methods,
 }
@@ -265,7 +266,11 @@ impl<'a> Chain<'a> {
                             if helper.guard.is_some() || helper.params != 1 {
                                 return Err(Error::Framework);
                             }
-                            body_ops(kind, usize::from(helper.registers), 1, body, no_helpers)?;
+                            let registers = usize::from(helper.registers);
+                            if !(kind == Call::AppCreate && guarded_context_store(registers, body))
+                            {
+                                body_ops(kind, registers, 1, body, no_helpers)?;
+                            }
                         }
                         steps = steps.checked_add(helper.ops.len()).ok_or(Error::Limit)?;
                         Ok(())
@@ -395,13 +400,15 @@ impl Scope {
         name: &str,
         access: usize,
         proto: &Proto,
+        abstract_holder: bool,
     ) -> Option<Self> {
-        // Require a direct, static void method on an ordinary local class.
+        // Only classes with validated Context slots may use the abstract form.
+        let allowed = 0x1000 | 1 | if abstract_holder { 0x400 } else { 0x10 };
         if proto.descriptor != "(Landroid/content/Context;)V"
             || proto.count != 1
             || !inheritance::valid_base(owner)
             || !callback_name(name)
-            || class & !(0x1000 | 0x10 | 1) != 0
+            || class & !allowed != 0
             || access & !(0x1000 | 0x10 | 8 | 7) != 0
             || access & 8 == 0
             || !matches!(access & 7, 0 | 1 | 4)
@@ -418,6 +425,46 @@ impl Scope {
     fn visible(self, owner: &str, caller: &str) -> bool {
         self == Self::Public || inheritance::namespace(owner) == inheritance::namespace(caller)
     }
+}
+
+// D8 lowers "if (owner == null && app != null) owner = app" to
+// two forward skips to the final return. No instruction can clobber
+// the parameter, skip a lifecycle call or extend the phase step bound.
+fn guarded_context_store(registers: usize, body: &[Op]) -> bool {
+    let [
+        Op::StaticContext {
+            store: false,
+            register: temp,
+            field: source,
+        },
+        Op::If {
+            condition: 1,
+            left,
+            right: None,
+            target: first,
+        },
+        Op::If {
+            condition: 0,
+            left: input,
+            right: None,
+            target: second,
+        },
+        Op::StaticContext {
+            store: true,
+            register,
+            field: destination,
+        },
+    ] = body
+    else {
+        return false;
+    };
+    *temp == *left
+        && *temp != *input
+        && usize::from(*input) + 1 == registers
+        && *register == *input
+        && source == destination
+        && first == second
+        && usize::from(*first) == body.len()
 }
 
 fn no_helpers(_: usize) -> Result<()> {
@@ -449,6 +496,11 @@ fn body_ops(
             Op::Move(dst, src) => context[usize::from(dst)] = context[usize::from(src)],
             Op::Result(dst) => context[usize::from(dst)] = previous,
             Op::Nop => {}
+            Op::StaticContext {
+                store: true,
+                register,
+                ..
+            } if kind == AppCreate && context[usize::from(register)] => {}
             Op::Invoke {
                 target: GetPackageName | Preferences(Access::Open),
                 args,
@@ -755,6 +807,7 @@ mod tests {
                     descriptor: descriptor.into(),
                     count: 1,
                 },
+                false,
             )
         };
         let signature = "(Landroid/content/Context;)V";
@@ -1059,7 +1112,7 @@ mod tests {
                     count: 1,
                 };
                 assert_eq!(
-                    Scope::helper(owner, class.access, name, access, &proto),
+                    Scope::helper(owner, class.access, name, access, &proto, false),
                     None
                 );
                 std::println!(
@@ -1067,6 +1120,137 @@ mod tests {
                     class.static_fields
                 );
             }
+        }
+    }
+
+    #[test]
+    fn context_null_checks_must_skip_exactly_the_store_and_reach_the_final_return() {
+        let read = Op::StaticContext {
+            store: false,
+            register: 0,
+            field: 9,
+        };
+        let write = Op::StaticContext {
+            store: true,
+            register: 1,
+            field: 9,
+        };
+        let branch = |condition, left, target| Op::If {
+            condition,
+            left,
+            right: None,
+            target,
+        };
+        let good = [read, branch(1, 0, 4), branch(0, 1, 4), write];
+        assert!(guarded_context_store(2, &good));
+        assert!(!guarded_context_store(3, &good));
+        for (index, wrong) in [
+            (
+                0,
+                Op::StaticContext {
+                    store: false,
+                    register: 1,
+                    field: 9,
+                },
+            ),
+            (
+                0,
+                Op::StaticContext {
+                    store: false,
+                    register: 0,
+                    field: 8,
+                },
+            ),
+            (1, branch(0, 0, 4)),
+            (1, branch(1, 0, 0)),
+            (1, branch(1, 1, 4)),
+            (2, branch(0, 1, 3)),
+            (2, branch(1, 1, 4)),
+            (2, branch(0, 0, 4)),
+            (
+                2,
+                Op::If {
+                    condition: 0,
+                    left: 1,
+                    right: Some(0),
+                    target: 4,
+                },
+            ),
+            (
+                3,
+                Op::StaticContext {
+                    store: true,
+                    register: 0,
+                    field: 9,
+                },
+            ),
+            (
+                3,
+                Op::StaticContext {
+                    store: true,
+                    register: 1,
+                    field: 10,
+                },
+            ),
+            (3, call(Call::Local(3), 1)),
+        ] {
+            let mut bad = good;
+            bad[index] = wrong;
+            assert!(!guarded_context_store(2, &bad));
+        }
+        assert_eq!(
+            body_ops(Call::AppCreate, 2, 1, &[write], no_helpers),
+            Ok(())
+        );
+        for (kind, params, body) in [
+            (Call::AppAttach, 2, &[write][..]),
+            (Call::AppCreate, 1, &[Op::Const(1, 0), write][..]),
+            (Call::AppCreate, 1, &[read, write][..]),
+        ] {
+            assert_eq!(
+                body_ops(kind, 2, params, body, no_helpers),
+                Err(Error::Framework)
+            );
+        }
+    }
+
+    #[test]
+    fn static_context_survives_relocation_in_either_dex_order() {
+        let zip = crate::Archive::open(include_bytes!(
+            "../../../tests/sessionowner/SessionOwner.apk"
+        ))
+        .unwrap();
+        let [main, helper] =
+            ["classes.dex", "classes2.dex"].map(|n| zip.extract(n, 65_536).unwrap().unwrap());
+        for files in [[&main, &helper], [&helper, &main]] {
+            let program = Program::parse_package(
+                &files,
+                "dev.orbita.sessionowner.HomeActivity",
+                &["dev.orbita.sessionowner.SessionActivity".into()],
+                &[],
+                "dev.orbita.sessionowner",
+                Some("dev.orbita.sessionowner.SessionApplication"),
+            )
+            .unwrap();
+            let slots: Vec<_> = program
+                .fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| (*f == Field::AppContext).then_some(i))
+                .collect();
+            assert_eq!(slots.len(), 1);
+            let operations = program
+                .methods
+                .iter()
+                .flatten()
+                .flat_map(|m| &m.ops)
+                .filter_map(|op| match op {
+                    Op::StaticContext { field, .. } => Some(usize::from(*field)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(operations, [slots[0]; 4]);
+            assert_eq!(program.application.unwrap().steps, 12);
         }
     }
 }

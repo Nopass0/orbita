@@ -454,3 +454,64 @@ fn next_id(d: &File<'_>, p: &mut usize, id: usize, i: usize) -> Result<usize> {
     }
     id.checked_add(delta).ok_or(Bad)
 }
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_static_context_fields_match_the_original_dex_without_execution() {
+    extern crate std;
+    for (source, owner, name, field_name, slot, reads) in [
+        ("ORBITA_TELEGRAM_X_APK", "Lia0;", "b", "b", 0x413c, [3, 11]),
+        (
+            "ORBITA_TELEGRAM_X_1752_APK",
+            "LX7/T;",
+            "M",
+            "a",
+            0x20e5,
+            [0, 9],
+        ),
+    ] {
+        let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+        let index = DexIndex::inspect(&bytes).unwrap();
+        let class = index.class(owner).unwrap().unwrap();
+        let d = File(&index.parts[class.file - 1]);
+        let method = class.method(name, "(Landroid/content/Context;)V").unwrap();
+        let code = method.code_offset.unwrap();
+        // Both helpers also need a class initializer and exception handling.
+        assert!(class.method("<clinit>", "()V").is_some());
+        assert!(d.u16(code + 6).unwrap() > 0);
+        for (offset, opcode) in [(reads[0], 0x62), (reads[1], 0x62), (17, 0x69)] {
+            assert!(offset + 1 < method.code_units);
+            let at = code + 16 + offset * 2;
+            assert_eq!(d.u16(at).unwrap() & 255, opcode);
+            assert_eq!(d.u16(at + 2).unwrap(), slot);
+        }
+        let declaration = index.find(owner).unwrap().offset(&d).unwrap();
+        let mut fields = d.word(declaration + 24).unwrap();
+        for _ in 0..4 {
+            d.leb(&mut fields).unwrap();
+        }
+        let mut id = 0;
+        let mut flags = None;
+        for i in 0..class.static_fields {
+            id = next_id(&d, &mut fields, id, i).unwrap();
+            let access = d.leb(&mut fields).unwrap();
+            if id == slot {
+                flags = Some(access);
+            }
+        }
+        assert_eq!(flags, Some(9));
+        let row = d.word(84).unwrap() + slot * 8;
+        let mut work = TEXT;
+        let mut symbols = Symbols::checked(&d, &mut work).unwrap();
+        assert_eq!(symbols.ty(d.u16(row).unwrap()).unwrap(), owner);
+        assert_eq!(symbols.ty(d.u16(row + 2).unwrap()).unwrap(), CONTEXT);
+        assert_eq!(
+            symbols.symbol(d.word(row + 4).unwrap()).unwrap(),
+            field_name
+        );
+        std::println!(
+            "{source} {owner}->{field_name} Context field={slot:#x} sget={reads:?} sput=17"
+        );
+    }
+}

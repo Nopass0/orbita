@@ -139,3 +139,46 @@ fn launch_count_reads_the_result_of_both_context_helpers_before_showing_the_ui()
     );
     assert!(matches!(package().launch_with(wrong), Err(Error::State)));
 }
+
+#[test]
+fn static_application_context_follows_navigation_without_escaping_the_launch() {
+    const APK: &[u8] = include_bytes!("../../tests/sessionowner/SessionOwner.apk");
+    const OWNER: &str = "dev.orbita.sessionowner";
+    let start = || {
+        let package = Package::inspect(APK.to_vec()).unwrap();
+        assert!(matches!(package.signature(), Signature::V2(_)));
+        assert_eq!(package.info().dex_files, 2);
+        assert!(package.info().custom_application);
+        assert!(!package.uses_preferences());
+        package.installable().unwrap();
+        package.launch().unwrap()
+    };
+    let mut primary = start();
+    let mut other = start();
+    for back in [false, true] {
+        assert_eq!(primary.views()[0].text, OWNER);
+        primary.click(1).unwrap();
+        assert_eq!(primary.depth(), 2);
+        assert_eq!(primary.views()[0].text, "Same application");
+        if back {
+            primary.click(1).unwrap();
+            assert_eq!(primary.views()[0].text, "Session closed");
+            assert!(primary.back().unwrap());
+        } else {
+            primary.click(2).unwrap();
+        }
+        assert_eq!(primary.depth(), 1);
+        primary.click(2).unwrap();
+        assert_eq!(primary.views()[0].text, "No session");
+        primary.click(1).unwrap();
+        assert_eq!(primary.views()[0].text, "No session");
+        assert!(primary.back().unwrap());
+        other.click(2).unwrap();
+        assert_eq!(other.views()[0].text, OWNER);
+        assert_eq!(start().views()[0].text, OWNER);
+        primary.click(3).unwrap();
+        primary.click(3).unwrap();
+        assert_eq!(primary.views()[0].text, OWNER);
+        assert!(!primary.needs_save());
+    }
+}
