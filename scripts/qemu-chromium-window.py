@@ -33,6 +33,21 @@ JOB = re.compile(r"^desktop job (wayland exit=(-?\d+) slices=(\d+) pid=(\d+) "
 STATS = re.compile(r"^linux: Wayland (first|running|stop) elapsed_ms=(\d+) calls=(\d+) "
                    r"timers=(\d+) enosys=(\d+) clients=(\d+) protocol_errors=(\d+) "
                    r"frames=(\d+) releases=(\d+) notices=\d+ last=[^\r\n]*\r?$", re.M)
+# Never export arbitrary Wayland diagnostics. Only map literal, constant
+# rejection reasons of the private display to public test categories.
+DISPLAY_ERRORS = {
+    "missing shared file": "shm_file",
+    "invalid shared pool extent": "shm_pool_extent",
+    "unsupported shared buffer geometry or format": "shm_geometry",
+    "shared buffer crosses pool": "shm_pool_bounds",
+    "shared buffer no longer backed": "shm_backing",
+    "buffer has no readable shared mapping": "shm_local_range",
+    "buffer still mapped by another process": "shm_peer_required",
+    "buffer has no complete readable shared mapping": "shm_peer_range",
+    "missing committed shared file": "shm_missing_data",
+    "invalid xdg window bounds": "xdg_bounds",
+    "invalid damage span": "damage",
+}
 RUNTIME_ERRORS = {
     "cannot resume ": "context_resume",
     "invalid signal frame ": "signal_frame",
@@ -322,7 +337,11 @@ def check(log, proof):
     row.update(faults(log, mapped, job), mapped_ms=int(mapped[1]), stage="mapped")
     if any(mapped.end() < m.start() and counters(m)["clients"] for m in stats):
         row["stage"] = "connected"
-    protocol_error = any(counters(m)["errors"] for m in stats)
+    rejected = [m for m in stats if counters(m)["errors"]]
+    protocol_error = bool(rejected)
+    if rejected:
+        reason = rejected[-1][0].partition(" last=")[2].rstrip("\r")
+        row["protocol_category"] = DISPLAY_ERRORS.get(reason, "unclassified")
     if not presented:
         if protocol_error:
             return fail("wayland_protocol_error")
@@ -368,6 +387,22 @@ def check(log, proof):
         return fail("incomplete_window_counters")
     cost = {k: int(v) for k, v in zip(wayland["COST_FIELDS"], costs[0].groups()) if v is not None}
     row["render"] = cost
+    peer = "linux: Wayland peer snapshots "
+    if peer in log:
+        matches = list(re.finditer("^" + peer + r"(first|running|stop) commits=([1-9]\d{0,18})\r?$",
+                                   log, re.M))
+        values = [int(m[2]) for m in matches]
+        if (len(matches) != log.count(peer) or not matches or values != sorted(values)
+                or values[-1] > cost["commits"] or matches[-1][1] != "stop"
+                or sum(m[1] == "stop" for m in matches) != 1
+                or sum(m[1] == "first" for m in matches) > 1
+                or not costs[0].end() < matches[-1].start() < job.start()
+                or any(not initial[0].end() < m.start() < mount.start()
+                       for m in matches if m[1] == "first")
+                or any(not mount.end() < m.start() < final[0].start()
+                       for m in matches if m[1] == "running")):
+            return fail("invalid_peer_snapshots")
+        row["peer_commits"] = values[-1]
     if (not cost["turns"] or cost["commits"] < row["frames"] or cost["bytes"] < 4 * width * height
             or cost["reused"] > row["frames"] or cost["replaced"] > cost["commits"]
             or not 0 < cost.get("copied_bytes", 0) <= cost["bytes"]

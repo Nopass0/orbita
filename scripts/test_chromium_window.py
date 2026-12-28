@@ -42,6 +42,35 @@ PROOF = dict(CONTROL, scanout={"visible": True}, close_sent=True, closed_fractio
 
 
 class ChromiumChecks(unittest.TestCase):
+    def test_display_errors_are_classified_without_publishing_diagnostic_text(self):
+        log = LOG.replace("protocol_errors=0", "protocol_errors=1")
+        for reason, expected in [
+            ("buffer has no complete readable shared mapping", "shm_peer_range"),
+            ("buffer still mapped by another process", "shm_peer_required"),
+            ("unsupported shared buffer geometry or format", "shm_geometry"),
+            ("arbitrary /private/file", "unclassified"),
+        ]:
+            row = check(log.replace("last=none", f"last={reason}"), PROOF)
+            self.assertEqual(row["reason"], "wayland_protocol_error")
+            self.assertEqual(row["protocol_category"], expected)
+            self.assertNotIn(reason, str(row))
+            self.assertFalse(row["passed"])
+
+    def test_peer_snapshots_are_bounded_and_belong_to_this_window(self):
+        first = "linux: Wayland peer snapshots first commits=1\r\n"
+        last = "linux: Wayland peer snapshots stop commits=3\r\n"
+        run = "linux: Wayland peer snapshots running commits=2\r\n"
+        log = LOG.replace("desktop: native window", first + "desktop: native window")
+        log = log.replace("desktop job wayland", last + "desktop job wayland").replace(
+            "linux: Wayland stop ", run + "linux: Wayland stop ")
+        self.assertEqual(check(log, PROOF)["peer_commits"], 3)
+        self.assertTrue(check(log, PROOF)["passed"])
+        for broken in [log.replace(last, ""), log.replace(last, 2 * last),
+                       log.replace(last, last + run), log.replace(last, last.replace("=3", "=5")),
+                       log.replace(run, run.replace("=2", "=xyz")), log.replace(first, 2 * first),
+                       log.replace(run, run.replace("=2", "=4"))]:
+            self.assertEqual(check(broken, PROOF)["reason"], "invalid_peer_snapshots")
+
     def test_checked_window_pages_keep_initial_and_faulted_counts_separate(self):
         first = "linux: Wayland pages mapped images=1 deferred=4194304 populated=8192 reads=0 fetches=0\r\n"
         later = "linux: Wayland pages stop images=2 deferred=8388608 populated=262144 reads=4 fetches=1\n"
