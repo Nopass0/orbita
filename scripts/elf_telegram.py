@@ -1160,16 +1160,23 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["verification"] = dict(blocks=blocks, main=main, offloaded=other, workers=workers)
     prefix_tag = "linux: Telegram read verification "
     if prefix_tag in log:
-        matches = list(re.finditer("^" + prefix_tag + r"prefix=(\d+) blocks=(\d+)\r?$", log, re.M))
+        matches = list(re.finditer(
+            "^" + prefix_tag + r"prefix=(\d+) blocks=(\d+)(?: main=(\d+))?\r?$", log, re.M))
         finish = log.find("linux: Telegram verification blocks=")
         if (len(matches) != 1 or log.count(prefix_tag) != 1 or "verification" not in result
                 or not matches[0].end() < finish < loaded.start()):
             raise ValueError("invalid ordering of verification during disk read")
-        early, count = map(int, matches[0].groups())
+        early, count, inline = map(int, matches[0].groups(default="0"))
         proof = result["verification"]
-        if count != proof["blocks"] or not 0 < early <= proof["offloaded"]:
+        # The last block always remains for the post-read verifier. Only
+        # contiguous successes count, including any inline checks.
+        if (count != proof["blocks"] or not 0 < early < count
+                or not 0 <= early - inline <= proof["offloaded"]
+                or inline >= proof["main"] or (matches[0][3] and not inline)):
             raise ValueError("inconsistent read verification prefix")
         proof["during_read"] = early
+        if inline:
+            proof["main_during_read"] = inline
     if transfers := body_transfers(log):
         if repeat:
             raise ValueError("unexpected application transfer on relaunch")

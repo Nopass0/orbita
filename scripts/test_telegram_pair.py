@@ -481,6 +481,59 @@ class TelegramPair(unittest.TestCase):
                                   receive=22, transport=8)
         return report
 
+    def shared_fixture(self, enabled, visible):
+        report = self.quad_fixture(False, visible)
+        report["cpus"] = 2
+        guest = report["guest_timings"]
+        guest.update(online_cpus=2, mount_ms=4 if enabled else 6)
+        guest["phases_ms"].update(to_volume=3, verify_and_mount=1 if enabled else 3)
+        proof = dict(workers=1, blocks=1354, main=677, offloaded=677, during_read=375)
+        guest["verification"] = proof
+        if enabled:
+            proof.update(during_read=1353, main_during_read=676)
+        else:
+            for row in (report["launch_medium"], guest):
+                row["ahci"].update(commands=1354, paired=0)
+                row["body_us"].update(requests=1354, work_calls=1354, receive_calls=1354)
+        return report
+
+    def test_shared_read_uses_both_processors_and_reports_the_unverified_suffix(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            path.write_text(json.dumps(self.shared_fixture(name in pair.ENABLED, 20 + i)))
+        report = self.cli("--shared-read")
+        self.assertEqual((report["comparison"], report["cpus"]), ("ahci_shared_read", 2))
+        self.assertEqual(report["mean_baseline"]["guest_ahci_commands"], 1354)
+        self.assertEqual(report["mean_enabled"]["guest_checked_inline"], 676)
+        self.assertEqual(report["mean_enabled"]["guest_checked_helper"], 677)
+        self.assertEqual(report["mean_enabled"]["guest_checked_after_read"], 1)
+        delta = report["mean_enabled_minus_baseline"]
+        self.assertEqual((delta["guest_ahci_commands"], delta["guest_mount_ms"]), (-676, -2))
+        self.assertNotIn("ahci", report["launch_medium"])
+        with self.assertRaisesRegex(ValueError, "one comparison"):
+            pair.compare(self.root, shared_read=True, parallel=True)
+
+    def test_shared_read_rejects_fallback_missing_helper_and_inconsistent_prefix(self):
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.shared_fixture(not enabled, 20), enabled, shared_read=True)
+        for change in [
+                lambda g, p: g.update(online_cpus=1),
+                lambda g, p: g.update(parallel={}),
+                lambda g, p: g.update(dma_verified_blocks=676),
+                lambda g, p: g.update(mount_ms=3),
+                lambda g, p: p.update(workers=2),
+                lambda g, p: p.update(during_read=676),
+                lambda g, p: p.update(main_during_read=True),
+                lambda g, p: p.update(main_during_read=675),
+                lambda g, p: p.update(main_during_read=677),
+                lambda g, p: p.update(blocks=1353),
+                lambda g, p: p.update(offloaded=676)]:
+            report = self.shared_fixture(True, 20)
+            guest = report["guest_timings"]
+            change(guest, guest["verification"])
+            with self.assertRaises(ValueError):
+                pair.sample(report, True, shared_read=True)
+
     def test_quad_comparison_isolates_ahci_and_counts_intervals(self):
         for i, (name, path) in enumerate(self.paths.items()):
             path.write_text(json.dumps(self.quad_fixture(name in pair.ENABLED, 20 + i)))

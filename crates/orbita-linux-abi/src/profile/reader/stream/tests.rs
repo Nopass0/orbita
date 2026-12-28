@@ -374,16 +374,22 @@ fn paired_transport_failure_or_short_delivery_never_commits_a_proof_or_retries()
 #[test]
 #[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
 fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check() {
-    read_original(2);
+    read_original(2, false);
 }
 
 #[test]
 #[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
 fn original_telegram_quad_stream_verifies_the_same_volume_with_one_tail_check() {
-    read_original(4);
+    read_original(4, false);
 }
 
-fn read_original(group: usize) {
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
+fn original_telegram_shared_reader_checks_one_copy_per_pair_and_the_full_inventory() {
+    read_original(2, true);
+}
+
+fn read_original(group: usize, shared: bool) {
     use std::io::Read;
     let mut file = std::fs::File::open(std::env::var_os("ORBITA_TELEGRAM_READY").unwrap()).unwrap();
     let len = file.metadata().unwrap().len() as usize;
@@ -396,11 +402,17 @@ fn read_original(group: usize) {
     let header = reader.offset;
     let base = reader.bytes.as_ptr();
     let blocks = (len - reader.first).div_ceil(BLOCK);
-    if group == 4 {
-        assert!(reader.enable_quad_stream(|| true));
+    let helper = if shared {
+        Some(reader.enable_paired_overlap(1, || true).unwrap().upgrade().unwrap())
     } else {
-        assert!(reader.enable_paired_stream(|| true));
-    }
+        if group == 4 {
+            assert!(reader.enable_quad_stream(|| true));
+        } else {
+            assert!(reader.enable_paired_stream(|| true));
+        }
+        None
+    };
+    let mut copied = 0;
     let mut buffer = alloc::vec![0; group * BLOCK];
     let (mut commands, mut paired, mut quads, mut bytes) = (0, 0, 0, 0);
     let mut image = loop {
@@ -417,7 +429,21 @@ fn read_original(group: usize) {
         if let Some(image) = result {
             break image;
         }
+        if let Some(job) = &helper {
+            // Repeatable ownership schedule, not a timing measurement.
+            assert_eq!(reader.pending_checks(), 1);
+            assert!(job.check_one());
+            copied += 1;
+        }
     };
+    if shared {
+        assert_eq!(copied, (blocks - 1).div_ceil(2));
+        assert_eq!(reader.inline_overlap_blocks(), (blocks - 1) / 2);
+        std::println!(
+            "AHCI shared helper={copied} copied_bytes={} main={}",
+            copied * BLOCK, reader.inline_overlap_blocks()
+        );
+    }
     assert_eq!(header + bytes, len.next_multiple_of(SECTOR));
     let expected_quads = if group == 4 { (blocks - 1) / 4 } else { 0 };
     let remaining = blocks - 1 - 4 * expected_quads;

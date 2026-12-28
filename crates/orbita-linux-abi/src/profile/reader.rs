@@ -30,6 +30,7 @@ pub struct TelegramReader {
     body_reads: BodyReads,
     overlap: Option<Arc<ReadVerification>>,
     sealed_blocks: usize,
+    sealed_inline: usize,
     partial: Option<usb::Partial>,
     stopped: Option<&'static str>,
 }
@@ -45,6 +46,7 @@ impl TelegramReader {
             body_reads: BodyReads::Chunk,
             overlap: None,
             sealed_blocks: 0,
+            sealed_inline: 0,
             partial: None,
             stopped: None,
         }
@@ -161,7 +163,7 @@ impl TelegramReader {
             if self.bytes.len() >= self.len {
                 // Seal before publishing this allocation. Even a full final
                 // block is left to the ordinary immutable check.
-                self.sealed_blocks = work.seal()?;
+                (self.sealed_blocks, self.sealed_inline) = work.seal()?;
                 self.overlap = None;
             } else {
                 work.offer(&self.bytes, self.first)?;

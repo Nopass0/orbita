@@ -270,7 +270,7 @@ unsafe impl Send for Session {}
 impl Session {
     fn new(source: Source, tcp: bool) -> Self {
         let check = match &source {
-            Source::Telegram(profile) => check::Check::start(profile, 0, false),
+            Source::Telegram(profile) => check::Check::start(profile, 0, None),
             Source::Reading(_) | Source::Window(..) => None,
         };
         Self {

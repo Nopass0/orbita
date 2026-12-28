@@ -411,6 +411,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
+           contains(github.event.head_commit.message, '[telegram-shared-read]') ||
            contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))
@@ -420,6 +421,7 @@ jobs:
           TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
+          TELEGRAM_SHARED_READ: ${{ contains(github.event.head_commit.message, '[telegram-shared-read]') }}
           TELEGRAM_PARALLEL: ${{ contains(github.event.head_commit.message, '[telegram-parallel]') }}
           TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
           TELEGRAM_VECTORS: ${{ contains(github.event.head_commit.message, '[telegram-vectors]') }}
@@ -435,12 +437,25 @@ jobs:
             fi
             TELEGRAM_BATCH=parallel
           fi
+          if [[ "$TELEGRAM_SHARED_READ" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=shared-read
+          fi
           case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
             false,false,false,false,false,false) ;;
             true,false,false,false,false,false)
               # Isolate the original timer policy with batch handoffs off in both kernels.
               features+=,orbita-linux-abi/baseline-batch
               control="$features,orbita-linux-abi/baseline-rotation"
+              ;;
+            false,shared-read,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=shared-read
+              accel=kvm
+              control="$features"
+              features+=,test-shared-read
               ;;
             false,parallel,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=parallel
@@ -512,6 +527,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
+           contains(github.event.head_commit.message, '[telegram-shared-read]') ||
            contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))

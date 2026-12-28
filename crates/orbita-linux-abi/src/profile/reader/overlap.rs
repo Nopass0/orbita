@@ -1,7 +1,7 @@
 //! A reader may lend workers copies of complete blocks after pinning the
 //! table. The growing volume stays private to the reader. A short lock
 //! protects the slots, never a device request, a block copy or a digest.
-use super::{BLOCK, SECTOR, TelegramReader};
+use super::{BLOCK, BodyReads, SECTOR, Telegram, TelegramReader};
 use crate::profile::HEADER;
 use alloc::{
     sync::{Arc, Weak},
@@ -22,9 +22,9 @@ struct Block {
 
 enum Slot {
     Free(Vec<u8>),
-    Busy, // Exclusively held by the reader during a copy, or by a worker.
+    Busy, // An exclusive copy, inline check or worker claim.
     Ready(Block),
-    Done(Vec<u8>),
+    Done { bytes: Vec<u8>, inline: bool },
 }
 
 struct Queue {
@@ -32,6 +32,7 @@ struct Queue {
     // until the front is done. All free slots form a suffix.
     slots: Vec<Slot>,
     verified: usize,
+    inline: usize, // Only the inline portion of the *contiguous* prefix.
     failed: bool,
     sealed: bool,
 }
@@ -53,6 +54,35 @@ impl TelegramReader {
             bytes.try_reserve_exact(BLOCK).ok()?;
             Some(bytes)
         })
+    }
+
+    /// Opt in at the same point as [Self::enable_overlap] on a transport
+    /// that can reserve a 512 KiB window. Up to three slots cover one
+    /// outstanding worker, one inline check and a queued successor.
+    /// Failure leaves ordinary block reads or a smaller overlap possible.
+    pub fn enable_paired_overlap(
+        &mut self,
+        workers: usize,
+        prepare: impl FnOnce() -> bool,
+    ) -> Option<Weak<ReadVerification>> {
+        if workers == 0 || self.offset + 2 * BLOCK >= self.len {
+            return None;
+        }
+        let work = self.enable_overlap(SLOTS)?;
+        if !prepare() {
+            self.cancel_overlap();
+            return None;
+        }
+        self.body_reads = BodyReads::GroupedStream(2);
+        Some(work)
+    }
+
+    /// Inline checks credited to the verified prefix by the paired
+    /// overlap reader. Ordinary single-CPU DMA checks are not included.
+    pub fn inline_overlap_blocks(&self) -> usize {
+        self.overlap
+            .as_ref()
+            .map_or(self.sealed_inline, |work| work.queue.lock().inline)
     }
 
     fn enable_with(
@@ -82,6 +112,7 @@ impl TelegramReader {
             queue: Mutex::new(Queue {
                 slots,
                 verified: 0,
+                inline: 0,
                 failed: false,
                 sealed: false,
             }),
@@ -196,6 +227,10 @@ impl ReadVerification {
 
     fn verify(&self, block: Block) -> bool {
         let valid = Sha256::digest(&block.bytes)[..] == block.expected;
+        self.finish(block.number, block.bytes, valid, false)
+    }
+
+    fn finish(&self, number: usize, bytes: Vec<u8>, valid: bool, inline: bool) -> bool {
         let mut queue = self.queue.lock();
         if queue.sealed || queue.failed {
             return false;
@@ -204,15 +239,58 @@ impl ReadVerification {
             queue.failed = true;
             return false;
         }
-        let i = block.number - queue.verified;
-        queue.slots[i] = Slot::Done(block.bytes);
-        while let Slot::Done(bytes) = &mut queue.slots[0] {
+        let i = number - queue.verified;
+        queue.slots[i] = Slot::Done { bytes, inline };
+        while let Slot::Done { bytes, inline } = &mut queue.slots[0] {
             let bytes = mem::take(bytes);
+            let local = *inline;
             queue.slots[0] = Slot::Free(bytes);
             queue.slots.rotate_left(1);
             queue.verified += 1;
+            queue.inline += usize::from(local);
         }
         true
+    }
+
+    // Only the owner of the growing Vec calls this. Prefer an unassigned
+    // block so that a dispatched helper can still claim its copy. A delayed
+    // callback can lose an unclaimed Ready slot, never a Busy one. Always
+    // read the owner's immutable prefix, even when reclaiming a slot.
+    fn inline_claim(&self, full: usize) -> Result<Option<(usize, Vec<u8>)>, &'static str> {
+        let mut queue = self.queue.lock();
+        if queue.sealed || queue.failed {
+            return Err(FAILED);
+        }
+        let available = full.saturating_sub(queue.verified).min(queue.slots.len());
+        let slots = &mut queue.slots[..available];
+        let Some(i) = slots
+            .iter()
+            .position(|s| matches!(s, Slot::Free(_)))
+            .or_else(|| slots.iter().position(|s| matches!(s, Slot::Ready(_))))
+        else {
+            return Ok(None);
+        };
+        let bytes = match mem::replace(&mut slots[i], Slot::Busy) {
+            Slot::Free(bytes) | Slot::Ready(Block { bytes, .. }) => bytes,
+            _ => unreachable!(),
+        };
+        Ok(Some((queue.verified + i, bytes)))
+    }
+
+    pub(super) fn during_pair(&self, prefix: &[u8], first: usize) -> Result<(), &'static str> {
+        let full = (prefix.len() - first) / BLOCK;
+        // One ordinary check per pair. A second is allowed for an older
+        // backlog or a helper that never started. Never spin on a claim.
+        for _ in 0..2 {
+            let Some((number, bytes)) = self.inline_claim(full)? else {
+                break;
+            };
+            let valid = Telegram::check_bytes(prefix, first, number * BLOCK) == Ok(BLOCK);
+            if !self.finish(number, bytes, valid, true) {
+                return Err(FAILED);
+            }
+        }
+        Ok(())
     }
 
     /// Claim and hash at most one block. A false result means the worker
@@ -223,16 +301,18 @@ impl ReadVerification {
 
     // Completion and sealing linearize under one lock. Any unfinished
     // range, plus all ranges beyond it, will be checked on the final Arc.
-    pub(super) fn seal(&self) -> Result<usize, &'static str> {
+    pub(super) fn seal(&self) -> Result<(usize, usize), &'static str> {
         let mut queue = self.queue.lock();
         queue.sealed = true;
         if queue.failed {
             Err(FAILED)
         } else {
-            Ok(queue.verified)
+            Ok((queue.verified, queue.inline))
         }
     }
 }
 
+#[cfg(test)]
+mod paired;
 #[cfg(test)]
 mod tests;

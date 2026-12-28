@@ -39,9 +39,6 @@ impl TelegramReader {
     // previous group. No data received by this request is eligible.
     fn stream_plan(&self) -> Result<(usize, usize), &'static str> {
         let mut end = self.body_end()?;
-        if self.overlap.is_some() {
-            return Ok((end, 0));
-        }
         let mut limit = 1;
         if let BodyReads::GroupedStream(blocks) = self.body_reads {
             limit = blocks;
@@ -50,6 +47,9 @@ impl TelegramReader {
             } else if self.offset + 2 * BLOCK < self.len {
                 end = self.offset + 2 * BLOCK;
             }
+        }
+        if self.overlap.is_some() {
+            return Ok((end, 0));
         }
         let full = (self.offset.min(self.len - 1) - self.first) / BLOCK;
         let checks = (full - self.sealed_blocks).min(limit);
@@ -64,7 +64,9 @@ impl TelegramReader {
     /// Work verifies at most one complete, previously received block,
     /// two with [Self::enable_paired_stream], or four with
     /// [Self::enable_quad_stream]. The parallel verifier retains
-    /// exclusive ownership when enabled. Skipping the callback is safe,
+    /// exclusive ownership when enabled. With [Self::enable_paired_overlap]
+    /// its queue can also grant the reader up to two blocks to verify
+    /// directly from the previous prefix. Skipping the callback is safe,
     /// as any unverified suffix must pass the normal checks before mounting.
     /// The driver must finish the DMA operation even if the check fails.
     pub fn push_stream(
@@ -83,7 +85,16 @@ impl TelegramReader {
                 // or borrowing from the vector across an append.
                 let bytes = RefCell::new(&mut reader.bytes);
                 let mut work = || {
-                    if checks != 0 && proof.is_none() {
+                    if proof.is_some() {
+                        return;
+                    }
+                    if let Some(job) = &reader.overlap
+                        && reader.body_reads == BodyReads::GroupedStream(2)
+                    {
+                        // A transport may call work late. Even after a receive
+                        // the current DMA bytes are ineligible for this check.
+                        proof = Some(job.during_pair(&bytes.borrow()[..reader.offset], first));
+                    } else if checks != 0 {
                         let prefix = bytes.borrow();
                         proof = Some((0..checks).try_for_each(|index| {
                             if Telegram::check_bytes(&prefix, first, at + index * BLOCK)? != BLOCK {

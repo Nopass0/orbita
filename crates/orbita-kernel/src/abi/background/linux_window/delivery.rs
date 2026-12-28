@@ -163,11 +163,21 @@ impl Reading {
                     if !quad {
                         self.reader.enable_paired_stream(|| self.medium.disk.prepare_paired_reads());
                     }
-                } else if workers != 0 && free >= (102 << 20)
-                    && let Some(source) = self.reader.enable_overlap(workers)
-                {
-                    self.parallel = true;
-                    check::share(source);
+                } else if workers != 0 && free >= (102 << 20) {
+                    // The test path needs a paired DMA window plus three
+                    // slots. Keep the ordinary overlap as a fallback only
+                    // before any body command has been issued.
+                    let shared = if cfg!(feature = "test-shared-read") && free >= (103 << 20) {
+                        self.reader.enable_paired_overlap(workers, || {
+                            self.medium.disk.prepare_paired_reads()
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(source) = shared.or_else(|| self.reader.enable_overlap(workers)) {
+                        self.parallel = true;
+                        check::share(source);
+                    }
                 }
             } else {
                 check::dispatch(self.reader.pending_checks());
@@ -199,6 +209,7 @@ impl Session {
                 let received = read.reader.bytes_read();
                 let early = read.reader.verified_blocks();
                 let parallel = read.parallel;
+                let inline = parallel.then(|| read.reader.inline_overlap_blocks());
                 #[cfg(feature = "test-kit")]
                 if let Some(stream) = read.medium.stream {
                     match stream {
@@ -229,7 +240,7 @@ impl Session {
                     .ok_or("invalid original Telegram icon")?;
                 *ART.lock() = Some(icon);
                 self.progress = 0;
-                self.check = check::Check::start(&profile, early, parallel);
+                self.check = check::Check::start(&profile, early, inline);
                 preparing(&profile, self.tcp, self.seconds)?;
                 self.source = Source::Telegram(profile);
                 return Ok(());

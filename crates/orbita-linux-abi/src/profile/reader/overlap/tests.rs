@@ -239,3 +239,44 @@ fn failure_racing_the_final_read_cannot_be_credited() {
         Ok(None) => panic!("missing final sector"),
     }
 }
+
+#[test]
+fn a_helper_result_racing_an_inline_check_can_never_credit_a_failed_first_block() {
+    for damage in [None, Some(0)] {
+        let (file, pin) = sample(6 * BLOCK + SECTOR, damage);
+        let mut reader = TelegramReader::with_block_reads();
+        assert!(next(&mut reader, &file, &pin).unwrap().is_none());
+        let job = reader.enable_paired_overlap(1, || true).unwrap().upgrade().unwrap();
+        let pair = |reader: &mut TelegramReader| {
+            let at = reader.bytes_read() as usize;
+            reader.push_stream(|len, work, receive| {
+                work();
+                receive(&file[at..at + len])
+            })
+        };
+        assert!(pair(&mut reader).unwrap().is_none());
+        let held = job.claim().unwrap();
+        let start = std::sync::Barrier::new(2);
+        let result = std::thread::scope(|threads| {
+            let ap = threads.spawn(|| {
+                start.wait();
+                job.verify(held)
+            });
+            start.wait();
+            let result = pair(&mut reader);
+            assert_eq!(ap.join().unwrap(), damage.is_none());
+            result
+        });
+        if damage.is_some() {
+            assert!(matches!(result, Ok(None) | Err(FAILED)));
+            assert_eq!(reader.push_stream(|_, _, _| panic!()).err(), Some(FAILED));
+            assert_eq!(reader.inline_overlap_blocks(), 0);
+        } else {
+            assert!(result.unwrap().is_none());
+            assert_eq!(reader.verified_blocks(), 2);
+            assert_eq!(reader.inline_overlap_blocks(), 1);
+            assert!(job.check_one());
+            assert_eq!(reader.verified_blocks(), 3);
+        }
+    }
+}

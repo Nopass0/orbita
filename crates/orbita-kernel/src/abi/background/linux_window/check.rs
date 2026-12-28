@@ -59,7 +59,7 @@ pub(super) struct Check {
 }
 
 impl Check {
-    pub(super) fn start(source: &Telegram, early: usize, parallel: bool) -> Option<Self> {
+    pub(super) fn start(source: &Telegram, early: usize, overlap_inline: Option<usize>) -> Option<Self> {
         let workers = smp_ap::online_workers() as usize;
         if workers == 0 || source.complete() {
             return None;
@@ -67,16 +67,22 @@ impl Check {
         let proof = Arc::new(Verification::new(source));
         let total = proof.unclaimed() + early;
         #[cfg(feature = "test-kit")]
-        if parallel && early != 0 {
-            log_line_fmt(format_args!(
-                "linux: Telegram read verification prefix={} blocks={}", early, total
-            ));
+        if let Some(inline) = overlap_inline && early != 0 {
+            if inline == 0 {
+                log_line_fmt(format_args!(
+                    "linux: Telegram read verification prefix={} blocks={}", early, total
+                ));
+            } else {
+                log_line_fmt(format_args!(
+                    "linux: Telegram read verification prefix={} blocks={} main={}", early, total, inline
+                ));
+            }
         }
         *CURRENT.lock() = Arc::downgrade(&proof);
         Some(Self {
             proof,
             workers,
-            local: if parallel { 0 } else { early },
+            local: overlap_inline.unwrap_or(early),
             total,
         })
     }
