@@ -15,7 +15,7 @@ pub(super) unsafe fn enter_primary(
     regs: &mut Registers,
     labels: Option<Linux>,
     span: core::ops::Range<u64>,
-    resolve: &mut dyn FnMut(u64, u64) -> bool,
+    resolve: &mut dyn FnMut(u64, u64) -> crate::kernel::PrimaryFault,
 ) -> Option<(Stop, u16)> {
     (services()?.enter_primary)(regs, labels, span, resolve)
 }

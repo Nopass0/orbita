@@ -103,6 +103,13 @@ impl Counters {
                 "linux: Telegram paging {phase} blocks={blocks} repeated={repeated} reread_bytes={bytes} read_us={io} verify_us={verify} publish_us={publish} fault_us={fault} peak_fault_us={peak}"
             ));
         }
+        #[cfg(feature = "test-demand-window512")]
+        {
+            let (active, peak, released, elapsed) = self.logical.window();
+            output.line(format_args!(
+                "linux: Telegram window {phase} active_blocks={active} peak_blocks={peak} released_blocks={released} trim_us={elapsed}"
+            ));
+        }
         #[cfg(feature = "test-demand-cluster")]
         {
             let (batches, pages, maximum) = self.logical.clusters();
@@ -141,7 +148,9 @@ impl Session {
                 transfers: state.transfers.clone(),
             };
             self.launch.begin_reading(desktop::now_us());
-            #[cfg(feature = "test-demand-cluster")]
+            #[cfg(feature = "test-demand-window512")]
+            let open = LibraryLaunch::open_window512(disk);
+            #[cfg(all(feature = "test-demand-cluster", not(feature = "test-demand-window512")))]
             let open = LibraryLaunch::open_cluster(disk);
             #[cfg(all(feature = "test-demand-readonly", not(feature = "test-demand-cluster")))]
             let open = LibraryLaunch::open_readonly(disk);

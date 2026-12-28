@@ -931,7 +931,7 @@ linux: Telegram stop elapsed_ms=1800 calls=990 timers=100 enosys=0 clients=2 pro
 desktop job telegram exit=0 slices=310 pid=1
 """
 
-    def test_cluster_and_reuse_counters_follow_each_sector_milestone(self):
+    def clustered_log(self):
         history = {"loading": (0, 0, 0, 0, 0), "mapped": (2, 0, 0, 262656, 0),
                    "running": (20, 3, 2, 787968, 12), "first": (30, 4, 5, 1050624, 14),
                    "stop": (30, 4, 5, 1050624, 14)}
@@ -954,6 +954,55 @@ desktop job telegram exit=0 slices=310 pid=1
                 f"linux: Telegram cluster {phase} batches={live * 2} pages={live * 14} max_pages={live * 9}",
                 f"linux: Telegram reuse {phase} faults={live} pages={live * 5}"))
         log = "\r\n".join(lines) + "\r\n"
+        return log
+
+    def test_cold_window_returns_only_excess_blocks_at_first_frame(self):
+        lines = []
+        for line in self.clustered_log().splitlines():
+            if line.startswith("linux: Telegram cluster "):
+                phase = line.split()[3]
+                shown = phase in ("first", "stop")
+                peak = {"loading": 142, "mapped": 143}.get(phase, 512)
+                active = 256 if shown else peak
+                lines.append(f"linux: Telegram window {phase} active_blocks={active} peak_blocks={peak} "
+                             f"released_blocks={peak - active} trim_us={553 * shown}")
+            lines.append(line)
+        log = "\r\n".join(lines) + "\r\n"
+        check = self.guest["native_measurements"]
+        medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True,
+                      demand_reuse=True, demand_window512=True)
+        result = check(log, True, True, demand_medium=medium.copy())["primary_costs"]
+        self.assertEqual(result["first"]["window"]["released_blocks"], 256)
+        self.assertEqual(result["first"]["reuse"]["pages"], 5)
+        standalone = "\n".join(s for s in lines if "Telegram reuse " not in s)
+        result = check(standalone, True, True, demand_medium=dict(medium, demand_reuse=False))
+        self.assertEqual(result["primary_costs"]["stop"]["window"]["trim_us"], 553)
+        small = log.replace("blocks=512", "blocks=192").replace("active_blocks=256", "active_blocks=192")
+        small = small.replace("released_blocks=256", "released_blocks=0")
+        check(small, True, True, demand_medium=medium.copy())
+        for before, after in (("window first", "window running"),
+                              ("window mapped", "misplaced mapped"),
+                              ("window first active_blocks=256", "window first active_blocks=257"),
+                              ("window running active_blocks=512", "window running active_blocks=256"),
+                              ("peak_blocks=512", "peak_blocks=513"),
+                              ("peak_blocks=143", "peak_blocks=140"),
+                              ("released_blocks=0 trim_us=0", "released_blocks=1 trim_us=1"),
+                              ("released_blocks=256", "released_blocks=255"),
+                              ("released_blocks=256", "released_blocks=0")):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                self.assertIn(before, log)
+                check(log.replace(before, after), True, True, demand_medium=medium.copy())
+        for wrong in (log.replace("trim_us=553", "trim_us=400", 1), self.clustered_log(),
+                      log + next(l for l in lines if "window stop" in l) + "\n"):
+            with self.assertRaises(ValueError):
+                check(wrong, True, True, demand_medium=medium.copy())
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=dict(medium, demand_window512=False))
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=dict(medium, demand_cluster=False))
+
+    def test_cluster_and_reuse_counters_follow_each_sector_milestone(self):
+        log = self.clustered_log()
         medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True, demand_reuse=True)
         check = self.guest["native_measurements"]
         result = check(log, True, True, demand_medium=medium.copy())

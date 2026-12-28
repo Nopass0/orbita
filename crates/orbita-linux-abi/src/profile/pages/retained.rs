@@ -7,6 +7,9 @@ use alloc::{collections::VecDeque, string::String, vec::Vec};
 // the sector-aligned read buffer. The neighbouring fragments stay private.
 type Position = (usize, usize);
 
+#[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+mod budget;
+
 struct Slot {
     bytes: Vec<u8>,
     position: Position,
@@ -39,6 +42,7 @@ impl Recent {
             let slot = self.slots.remove(i)?;
             (slot.bytes, Some(slot.position))
         } else if self.slots.len() < self.limit
+            && self.can_grow()
             && self.slots.try_reserve(1).is_ok()
             && let Ok(bytes) = buffer(BLOCK + SECTOR)
         {
@@ -51,6 +55,14 @@ impl Recent {
             bytes: core::mem::replace(block, next),
         });
         hit
+    }
+
+    fn can_grow(&self) -> bool {
+        #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+        if self.limit > 255 && self.slots.len() >= 255 {
+            return crate::kernel::services().is_none_or(|s| self.has_space((s.free_heap)()));
+        }
+        true
     }
 
     pub(super) fn previous(&self) -> Option<&[u8]> {

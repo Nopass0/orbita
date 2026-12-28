@@ -742,6 +742,10 @@ impl Session {
                     if self.source.prepared_telegram() {
                         crate::gui::between::SUBMISSION.accept(crate::gui::between::now_ns());
                     }
+                    #[cfg(feature = "test-demand-window512")]
+                    if matches!(&self.source, Source::Libraries(_)) && !app.finish_demand_window() {
+                        return Err("failed to return launch buffers".into());
+                    }
                     log_line_fmt(format_args!(
                         "linux: Wayland view presented {w}x{h} elapsed_ms={}",
                         self.elapsed()

@@ -174,6 +174,21 @@ struct Machine<'a> {
     limits: [(u64, u64); 16],
 }
 impl<'a> Machine<'a> {
+    #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+    fn primary_fault(&mut self, address: u64, error: u64) -> crate::kernel::PrimaryFault {
+        use crate::kernel::PrimaryFault;
+        // Classify a user violation before touching the device. No failed
+        // resolution can be reinterpreted as a recoverable child exit.
+        if self.vm.primary_denied(address, error) {
+            return PrimaryFault::Denied;
+        }
+        #[cfg(feature = "demand-reuse")]
+        let ok = self.vm.fault_primary_from(address, error, self.family.parked_memory());
+        #[cfg(not(feature = "demand-reuse"))]
+        let ok = self.vm.fault_primary(address, error);
+        if ok { PrimaryFault::Resolved } else { PrimaryFault::Failed }
+    }
+
     fn new(fs: &'a mut Store, trace: bool) -> Self {
         Self::with_root(Root::Borrowed(fs), trace)
     }
@@ -890,10 +905,7 @@ impl<'a> Machine<'a> {
                         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
                         _ if let Some(span) = self.vm.primary_range() => {
                             context::enter_primary(regs, local, span, &mut |addr, error| {
-                                #[cfg(feature = "demand-reuse")]
-                                return self.vm.fault_primary_from(addr, error, self.family.parked_memory());
-                                #[cfg(not(feature = "demand-reuse"))]
-                                self.vm.fault_primary(addr, error)
+                                self.primary_fault(addr, error)
                             })
                         }
                         #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]

@@ -442,8 +442,10 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
-    reuse = getattr(args, "telegram_demand_reuse", False)
-    cluster = reuse or getattr(args, "telegram_demand_cluster", False)
+    shared = getattr(args, "telegram_demand_shared_window", False)
+    window = shared or getattr(args, "telegram_demand_window512", False)
+    reuse = shared or getattr(args, "telegram_demand_reuse", False)
+    cluster = window or reuse or getattr(args, "telegram_demand_cluster", False)
     readonly = cluster or getattr(args, "telegram_demand_readonly", False)
     primary = readonly or getattr(args, "telegram_demand_primary", False)
     demand = primary or getattr(args, "telegram_demand_libraries", False)
@@ -519,6 +521,8 @@ def boot(args):
                             medium["demand_readonly"] = True
                         if cluster:
                             medium["demand_cluster"] = True
+                        if window:
+                            medium["demand_window512"] = True
                         if reuse:
                             medium["demand_reuse"] = True
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
@@ -640,6 +644,10 @@ def main():
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
     lazy = parser.add_mutually_exclusive_group()
+    lazy.add_argument("--telegram-demand-shared-window", action="store_true",
+                      help="verify both immutable leaf reuse and return of the larger block window")
+    lazy.add_argument("--telegram-demand-window512", action="store_true",
+                      help="verify that the larger cold window is trimmed at the first frame")
     lazy.add_argument("--telegram-demand-reuse", action="store_true",
                       help="also require the counts of shared, immutable executable or read-only leaves")
     lazy.add_argument("--telegram-demand-cluster", action="store_true",

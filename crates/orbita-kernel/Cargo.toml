@@ -38,6 +38,8 @@ test-demand-libraries = ["test-kit", "orbita-linux-abi/demand-libraries"]
 test-demand-primary = ["test-demand-libraries", "orbita-linux-abi/demand-primary", "orbita-arch-x86_64/primary-stop"]
 # Optionally defer complete non-executable pages of the second segment.
 test-demand-readonly = ["test-demand-primary", "orbita-linux-abi/demand-readonly"]
+# A larger on-demand window can spend only the saved read-only segment budget.
+test-demand-window512 = ["test-demand-cluster", "orbita-linux-abi/demand-window512"]
 # No additional sectors. Publish at most one verified 64 KiB group per fault.
 test-demand-cluster = ["test-demand-readonly", "orbita-linux-abi/demand-cluster"]
 # Share verified, unchanged leaves with a stopped relative on an actual miss.

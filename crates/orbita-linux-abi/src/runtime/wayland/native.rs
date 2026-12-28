@@ -150,6 +150,13 @@ impl Desktop<'static> {
 }
 
 impl<'a> Desktop<'a> {
+    /// Release temporary Telegram block buffers as soon as the compositor
+    /// accepts its first client frame, while the direct owner is stopped.
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    pub fn finish_demand_window(&self) -> bool {
+        self.machine.fs.pending.owner.as_ref().is_some_and(|r| r.finish_window())
+    }
+
     /// Borrow an existing private tree for the duration of a command.
     /// No guest mapping survives the end of the session.
     pub fn attach(root: &'a mut Store, args: &[String]) -> Result<Self, String> {

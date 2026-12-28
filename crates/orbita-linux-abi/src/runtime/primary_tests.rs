@@ -164,6 +164,81 @@ fn compare(launch: LibraryLaunch<fs::File>, readonly: bool) {
     );
 }
 
+#[cfg(feature = "demand-readonly")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn denied_instruction_and_unmapped_read_retire_only_the_faulting_child() {
+    use crate::kernel::PrimaryFault;
+    let launch = read_data();
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.metrics = Some(Box::default());
+    let mut regs = m.load(&[COMMAND.into()], &[]).unwrap();
+    let status = m.vm.allocate(PAGE, PAGE, 3).unwrap();
+    let entry = regs.rip;
+    let text = m.vm.primary_base() + (64 << 20);
+    let data = m.vm.primary_base() + (192 << 20);
+    let before = traffic.reads();
+    for (addr, error) in [(data, 20), (text, 4)] {
+        let id = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+        regs.rax = id;
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!((m.family.pid(), regs.rax), (id, 0));
+        if error == 4 {
+            m.vm.release(addr, PAGE).unwrap();
+        }
+        assert_eq!(m.primary_fault(addr, error), PrimaryFault::Denied);
+        regs.rip = addr;
+        regs.rax = 231;
+        assert_eq!(m.retire_faulted_child(&mut regs), Ok(true));
+        assert_eq!((m.family.pid(), regs.rip, regs.rax), (1, entry, id));
+        assert_eq!(m.wait4([id, status, 0, 0, 0, 0]), Ok(id));
+        assert_eq!(m.vm.word(status), Ok(11));
+        assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Err(10));
+        assert_eq!(traffic.reads(), before);
+        assert!(m.vm.executable_at(entry));
+    }
+    assert_eq!(m.metrics.as_ref().unwrap().child_faults, 2);
+    assert_eq!(m.primary_fault(data, 20), PrimaryFault::Denied);
+    assert_eq!(m.retire_faulted_child(&mut regs), Ok(false));
+    assert_eq!(m.primary_fault(text, 20), PrimaryFault::Resolved);
+    assert_eq!(m.primary_fault(data, 4), PrimaryFault::Resolved);
+    assert!(m.vm.executable_at(text) && !m.vm.executable_at(data));
+    assert_eq!(m.primary_fault(text, 20), PrimaryFault::Failed);
+    assert_eq!(m.primary_fault(data, 20), PrimaryFault::Failed);
+    assert_eq!(m.primary_fault(data, 21), PrimaryFault::Failed);
+}
+
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn failed_child_digest_cannot_turn_into_a_waitable_signal_even_on_a_later_hole() {
+    use crate::kernel::PrimaryFault;
+    let count = Arc::new(AtomicUsize::new(0));
+    let launch = read(Fault {
+        file: fs::File::open(medium()).unwrap(),
+        count: count.clone(),
+    });
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.metrics = Some(Box::default());
+    let mut regs = m.load(&[COMMAND.into()], &[]).unwrap();
+    let at = m.vm.primary_base() + (32 << 20);
+    let id = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+    regs.rax = id;
+    m.rotate(&mut regs, false).unwrap();
+    let before = traffic.reads();
+    count.store(1, Ordering::Relaxed);
+    assert_eq!(m.primary_fault(at, 20), PrimaryFault::Failed);
+    assert!(m.fs.pending.failed() && !m.vm.executable_at(at));
+    m.vm.release(at, PAGE).unwrap();
+    assert_eq!(m.primary_fault(at, 4), PrimaryFault::Failed);
+    assert_eq!(traffic.reads().0, before.0 + 1);
+    assert_eq!(m.metrics.as_ref().unwrap().child_faults, 0);
+    assert_eq!((m.family.pid(), m.family.count(), m.exit), (id, 1, None));
+}
+
 struct Fault {
     file: fs::File,
     count: Arc<AtomicUsize>,
@@ -520,4 +595,78 @@ fn reuse_after_child_exec_requires_no_reread_even_after_window_eviction() {
         traffic.reuse(),
         traffic.reads()
     );
+}
+
+#[cfg(feature = "demand-window512")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn window512_keeps_only_requested_blocks_until_the_first_accepted_frame() {
+    let launch = finish(
+        LibraryLaunch::open_window512(fs::File::open(medium()).unwrap()).unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.load(&[COMMAND.into()], &[]).unwrap();
+    assert_eq!(traffic.reads(), (204, 53_228_544));
+    let (live, peak, returned, _) = traffic.window();
+    assert!(live <= 204 && live == peak && returned == 0);
+    let file = m.fs.primary_plan(COMMAND).unwrap().unwrap().file.clone();
+    let scan = || {
+        for i in 0..384 {
+            let offset = (16 << 20) + i * (256 << 10);
+            assert_eq!(file.read(offset, 1).unwrap().len(), 1);
+        }
+    };
+    scan();
+    let cold = traffic.reads();
+    let (live, peak, returned, _) = traffic.window();
+    assert_eq!((live, peak, returned), (512, 512, 0));
+    scan();
+    assert_eq!(traffic.reads(), cold);
+    let owner = m.fs.pending.owner.as_ref().unwrap();
+    assert!(owner.finish_window());
+    let (live, peak, returned, _) = traffic.window();
+    assert_eq!((live, peak, returned), (256, 512, 256));
+    assert_eq!(traffic.reads(), cold);
+    assert!(owner.finish_window());
+    assert_eq!(traffic.window().2, 256);
+    scan();
+    assert_eq!(traffic.reads().0, cold.0 + 384);
+    assert_eq!(traffic.window().0, 256);
+    std::println!(
+        "window512={:?} first_scan={cold:?} second_scan={cold:?} after_trim={:?} paging={:?}",
+        traffic.window(),
+        traffic.reads(),
+        traffic.paging()
+    );
+}
+
+#[cfg(feature = "demand-window512")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn window512_checks_the_original_digest_on_a_late_failed_transfer() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let launch = finish(
+        LibraryLaunch::open_window512(Fault {
+            file: fs::File::open(medium()).unwrap(),
+            count: count.clone(),
+        })
+        .unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let fs = launch.test_mount().unwrap();
+    let file = fs.primary_plan(COMMAND).unwrap().unwrap().file.clone();
+    for i in 0..160 {
+        file.read((16 << 20) + i * (256 << 10), 1).unwrap();
+    }
+    assert!(traffic.window().0 > 256);
+    count.store(1, Ordering::Relaxed);
+    assert_eq!(file.read(80 << 20, 1), Err(5));
+    let failed = traffic.reads();
+    assert_eq!(file.read(16 << 20, 1), Err(5));
+    assert_eq!(traffic.reads(), failed);
+    assert!(fs.pending.failed());
 }

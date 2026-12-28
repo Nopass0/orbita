@@ -35,9 +35,25 @@ pub struct LibraryTraffic(
     Rc<cost::Meter>,
     #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
     Rc<Cell<(u64, u64)>>,
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    Rc<Cell<(u64, u64, u64, u64)>>,
 );
 
 impl LibraryTraffic {
+    /// Current and peak block buffers, number returned at the first
+    /// accepted frame and cumulative release time in microseconds.
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    pub fn window(&self) -> (u64, u64, u64, u64) {
+        self.4.get()
+    }
+
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    fn observe_window(&self, blocks: usize) {
+        let (_, peak, released, elapsed) = self.window();
+        let count = blocks as u64;
+        self.4.set((count, peak.max(count), released, elapsed));
+    }
+
     /// Committed primary pages, successful read and fetch faults, and
     /// sector bytes requested for the primary file after the eager suffix.
     /// The last value includes repeat reads and excludes hits in the window.
@@ -119,6 +135,28 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         let end = end - end % page;
         // A page split across two digest blocks remains a single-page read.
         (offset >= start && offset.checked_add(page)? <= end).then_some(start..end)
+    }
+
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    fn finish_window(&self) -> bool {
+        if !self.authorized() {
+            return false;
+        }
+        let Ok(mut dir) = self.0.try_borrow_mut() else { return false };
+        let Some(window) = dir.window.spare.as_mut() else { return false };
+        let started = crate::time::Instant::now();
+        let before = window.blocks();
+        window.finish_first();
+        let now = window.blocks();
+        let traffic = &dir.window.disk.1;
+        let (_, peak, released, elapsed) = traffic.window();
+        traffic.4.set((
+            now as u64,
+            peak.max(before as u64),
+            released.saturating_add((before - now) as u64),
+            elapsed.saturating_add(started.elapsed().as_micros() as u64),
+        ));
+        true
     }
 
     fn failed(&self) -> bool {
@@ -204,6 +242,10 @@ impl<R: TelegramSectors> Reader for Owner<R> {
             let (pages, reads, fetches, bytes) = traffic.primary();
             let issued = traffic.reads().1.saturating_sub(before);
             traffic.1.set((pages, reads, fetches, bytes.saturating_add(issued)));
+        }
+        #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+        if let Some(window) = &dir.window.spare {
+            dir.window.disk.1.observe_window(window.blocks());
         }
         Ok(Some(bytes))
     }
@@ -335,6 +377,27 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
         Ok(launch)
     }
 
+    /// Allow an expanded window only within the memory released by
+    /// deferring the R segment. Open the same source without any extra I/O.
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    pub fn open_window512(disk: R) -> Checked<Self> {
+        let mut launch = Self::open_cluster(disk)?;
+        let (image, origin, _) = launch.primary.as_ref().ok_or("missing primary")?;
+        let (tail, data) = image.primary_data().ok_or("primary data")?;
+        if data.end != *origin || launch.extra.is_none() {
+            return Err("invalid cold window profile".into());
+        }
+        let saved = origin.checked_sub(tail.end)
+            .and_then(|n| n.checked_sub(Telegram::icon_range().len()))
+            .ok_or("cold window allowance")?;
+        let used = launch.total.checked_add(launch.dir.window.table.len()).ok_or("cold window size")?;
+        let window = launch.dir.window.spare.as_mut().ok_or("missing block window")?;
+        if !window.extend_cold(saved, used) {
+            return Err("cold window budget exceeded".into());
+        }
+        Ok(launch)
+    }
+
     /// Percentage of the bytes required before mapping the main executable.
     /// It does not include future library requests.
     pub fn progress(&self) -> u8 {
@@ -405,6 +468,10 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
 
     /// Observe the same file-relative sector counters before and after entry.
     pub fn traffic(&self) -> LibraryTraffic {
+        #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+        if let Some(window) = self.dir.window.spare.as_ref().or(self.saved.as_ref()) {
+            self.traffic.observe_window(window.blocks());
+        }
         self.traffic.clone()
     }
 

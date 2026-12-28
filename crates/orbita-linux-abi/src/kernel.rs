@@ -21,6 +21,19 @@ pub enum Stop {
     UserFault,
 }
 
+/// Result of one captured, non-present user read or instruction fetch.
+#[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimaryFault {
+    /// The requested page was installed with its final rights.
+    Resolved,
+    /// The active process has no mapping or lacks the requested rights.
+    Denied,
+    /// Invalid state, failed I/O, bad digest or a failed publication.
+    /// Abort the invocation without retrying or signaling just one process.
+    Failed,
+}
+
 /// Result of a synchronous two-thread turn in one stopped, private address space.
 /// Only an unavailable turn permits retrying the original register images.
 #[cfg(feature = "parallel-quantum")]
@@ -115,14 +128,14 @@ pub struct Services {
     /// invalidates the whole invocation.
     /// The count includes only completed same-root calls before this stop.
     pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
-    /// The checked direct owner may resolve an RX miss only after a complete
+    /// The checked direct owner may resolve an image miss only after a complete
     /// return to kernel context, without changing root or retaining buffers.
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
     pub enter_primary: fn(
         &mut Registers,
         Option<Linux>,
         core::ops::Range<u64>,
-        &mut dyn FnMut(u64, u64) -> bool,
+        &mut dyn FnMut(u64, u64) -> PrimaryFault,
     ) -> Option<(Stop, u16)>,
     /// Can the stopped process be scheduled on two logical CPUs?
     #[cfg(feature = "parallel-quantum")]

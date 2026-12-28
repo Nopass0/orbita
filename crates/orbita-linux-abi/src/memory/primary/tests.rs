@@ -58,6 +58,38 @@ fn fresh() -> (Memory, u64, Rc<Medium>) {
 }
 
 #[test]
+fn denied_requires_an_explicit_violation_in_a_live_active_image() {
+    let (mut vm, at, source) = fresh();
+    let hole = at + PAGE;
+    vm.release(hole, PAGE).unwrap();
+    for code in 0..256 {
+        assert_eq!(vm.primary_denied(hole + 7, code), matches!(code, 4 | 20));
+        assert!(!vm.primary_denied(at, code));
+    }
+    for outside in [0, at - 1, at + N, u64::MAX] {
+        assert!(!vm.primary_denied(outside, 4));
+    }
+    vm.parked = 1;
+    assert!(!vm.primary_denied(hole, 4));
+    vm.parked = 0;
+    assert_eq!(source.calls.get(), 0);
+    vm.map(hole, PAGE, 0).unwrap();
+    assert!(vm.primary_denied(hole, 20));
+    vm.protect(hole, PAGE, 1).unwrap();
+    assert!(!vm.primary_denied(hole, 4));
+    // A resident NX violation should have P=1 and cannot be this request.
+    assert!(!vm.primary_denied(hole, 20));
+    vm.resolve_primary(at, 20).unwrap();
+    assert!(!vm.primary_denied(at, 20));
+    vm.protect(at, PAGE, 0).unwrap();
+    assert!(vm.primary_denied(at, 4));
+    vm.release(hole, PAGE).unwrap();
+    source.dead.set(true);
+    assert!(!vm.primary_denied(at, 4));
+    assert!(!vm.primary_denied(hole, 20));
+}
+
+#[test]
 fn rejects_unrelated_or_illegal_faults_before_accessing_the_medium() {
     let (mut vm, at, source) = fresh();
     for error in (0..128).chain([u64::MAX]) {

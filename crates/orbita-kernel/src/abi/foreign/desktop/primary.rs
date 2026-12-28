@@ -1,4 +1,4 @@
-//! A recoverable RX miss first stops the BSP's current direct process.
+//! A recoverable image miss first stops the BSP's current direct process.
 //! Only the stopped owner on the normal kernel stack can read a sector.
 use super::*;
 use core::ops::Range;
@@ -33,7 +33,7 @@ pub(super) fn enter(
     regs: &mut abi::Registers,
     mut labels: Option<abi::linux::Linux>,
     span: Range<u64>,
-    resolve: &mut dyn FnMut(u64, u64) -> bool,
+    resolve: &mut dyn FnMut(u64, u64) -> kernel::PrimaryFault,
 ) -> Option<(Stop, u16)> {
     if cfg!(feature = "parallel-quantum") || span.start < sparse::BASE || span.end > sparse::END {
         return None;
@@ -64,9 +64,16 @@ pub(super) fn enter(
             || !(sparse::BASE..=sparse::END).contains(&regs.rsp)
             || ((error == 4 || regs.rip >> 12 != address >> 12)
                 && !sparse::executable(&CloneFrames::new(), root, regs.rip))
-            || !resolve(address, error)
         {
             return None;
+        }
+        match resolve(address, error) {
+            kernel::PrimaryFault::Resolved => {}
+            kernel::PrimaryFault::Denied if library_root() == Some(root) => {
+                // Never replay the denied instruction or dispatch its registers.
+                return Some((Stop::UserFault, completed));
+            }
+            kernel::PrimaryFault::Denied | kernel::PrimaryFault::Failed => return None,
         }
         // Revalidate the selected root and actual executable PTE before retry.
     }

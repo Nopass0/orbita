@@ -175,6 +175,29 @@ impl Memory {
         Ok((page, mapping.read(page, PAGE as usize)?))
     }
 
+    // A captured address lies inside the original envelope, which may now
+    // contain holes or replacement VMAs. Only explicit denials qualify.
+    // An accessible resident VMA with a missing PTE is an internal failure.
+    pub(crate) fn primary_denied(&self, address: u64, error: u64) -> bool {
+        let Some(mapping) = &self.primary else {
+            return false;
+        };
+        if self.parked != 0
+            || !matches!(error, 4 | 20)
+            || !(mapping.base..mapping.end).contains(&address)
+        {
+            return false;
+        }
+        let area = self
+            .areas
+            .get(self.first(address))
+            .filter(|a| a.lo <= address);
+        let denied = area.is_none_or(|a| {
+            a.prot == 0 || (error == 20 && a.prot == 1 && a.deferred_primary())
+        });
+        denied && mapping.file.primary_authorized()
+    }
+
     fn request_rights(&self, address: u64, error: u64) -> Result<u32> {
         if self.parked != 0 || !matches!(error, 4 | 20) || !self.pending_at(address) {
             return Err(EFAULT);

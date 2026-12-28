@@ -17,6 +17,7 @@ demand-libraries = ["desktop-profile"]
 # Explicit direct desktop experiment. Defer complete ORBIMG3 RX pages only.
 demand-primary = ["demand-libraries"]
 demand-readonly = ["demand-primary"]
+demand-window512 = ["demand-cluster"]
 demand-cluster = ["demand-readonly"]
 demand-reuse = ["demand-cluster"]
 desktop-network = ["dep:orbita-net"]

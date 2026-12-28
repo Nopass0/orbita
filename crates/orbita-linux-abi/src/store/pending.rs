@@ -18,6 +18,8 @@ pub(crate) struct Installed {
 
 pub(crate) trait Reader {
     fn failed(&self) -> bool;
+    #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
+    fn finish_window(&self) -> bool { false }
     // A single digest block containing this complete page. No sector access.
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
     fn primary_block(&self, _name: &str, _offset: usize) -> Option<Range<usize>> {
@@ -63,7 +65,7 @@ impl Member {
         self.reader.primary_block(&self.name, offset)
     }
 
-    #[cfg(all(feature = "demand-reuse", not(target_os = "orbita")))]
+    #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     pub(crate) fn primary_authorized(&self) -> bool {
         self.reader.authorized()
     }
