@@ -261,12 +261,13 @@ def task_activity(body, expected):
             status = sample
         if not line.startswith(prefix):
             continue
-        if not status or not int(status[8]) or len(line) > 4096:
+        if not status or not int(status[8]) or len(line) > 12288:
             return None
         header, *parts = line[len(prefix):].split(" group=")
-        info = re.fullmatch(r"(first|running) groups=([1-9][0-9]{0,2})", header)
+        info = re.fullmatch(r"(first|running) groups=([1-9][0-9]{0,2})( limit=24)?", header)
         if (not info or info[1] != status[1] or info[1] != ("running" if seen else "first")
-                or int(info[2]) > 128 or len(parts) != min(int(info[2]), 8)
+                or int(info[2]) > 128 or (not info[3] and len(line) > 4096)
+                or len(parts) != min(int(info[2]), 24 if info[3] else 8)
                 or rows and int(status[2]) < rows[-1]["elapsed_ms"]):
             return None
         groups = [task_group(part, i == 0) for i, part in enumerate(parts)]

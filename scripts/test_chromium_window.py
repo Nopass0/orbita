@@ -319,6 +319,20 @@ class ChromiumChecks(unittest.TestCase):
                   " child=0 signal=0 sleep=0 other=0 timed=1\r\n")
         first = FIRST.replace("desktop: native window", sample + "desktop: native window")
         running = FIRST.splitlines(keepends=True)[2].replace("Wayland first", "Wayland running")
+        # Keep old eight-group recordings readable. A truncated long
+        # record must never fall back to the old sample limit.
+        lead, last = sample.rstrip().split(" group=PrivateInit")
+        child_record = " group=PrivateInit" + last
+
+        def expand(groups, count, suffix=" limit=24"):
+            line = lead.replace("groups=2", f"groups={groups}{suffix}") + child_record * (count - 1)
+            return check(BOOT + START + first.replace(sample, line + "\r\n") + STOP, PROOF)
+        for groups, count, suffix in [(15, 15, " limit=24"), (15, 8, ""), (128, 24, " limit=24")]:
+            data = expand(groups, count, suffix)["task_activity"][0]
+            self.assertEqual((data["groups"], len(data["samples"])), (groups, count))
+        for groups, count, suffix in [(15, 8, " limit=24"), (15, 15, ""), (129, 24, " limit=24"),
+                                      (128, 25, " limit=24"), (15, 15, " limit=15")]:
+            self.assertNotIn("task_activity", expand(groups, count, suffix))
         series = "".join(running.replace("5432", str(t)) + sample.replace("tasks first", "tasks running")
                          for t in range(6000, 6006))
         row = check(BOOT + START + first + series + STOP, PROOF)

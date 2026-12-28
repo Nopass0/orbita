@@ -3,14 +3,17 @@
 use super::*;
 use core::fmt::Write;
 
-const SAMPLES: usize = 8;
+// Chromium can create the first visible window before its document
+// renderer starts. Keep later service and renderer groups observable,
+// without letting a fork storm expand a serial record without bound.
+const SAMPLES: usize = 24;
 
 impl Machine<'_> {
     pub(in crate::runtime) fn task_activity(&self) -> Option<String> {
         let mut text = String::new();
         let count = self.family.queue.len() + 1;
         text.try_reserve(32 + 400 * count.min(SAMPLES)).ok()?;
-        write!(text, "groups={count}").ok()?;
+        write!(text, "groups={count} limit={SAMPLES}").ok()?;
         // The active group rotates at every handoff. Select the oldest
         // groups in creation order, including the primary, without sorting
         // or modifying the real scheduler queue.
@@ -79,7 +82,7 @@ mod tests {
         m.record_call(47, None);
         let sample = m.task_activity().unwrap();
         assert_eq!(sample, concat!(
-            "groups=1 group=Primary calls=4 main_calls=1 recent W444/38 W46/11 W47",
+            "groups=1 limit=24 group=Primary calls=4 main_calls=1 recent W444/38 W46/11 W47",
             " errors W444/38 W46/11 main=Futex deadline=0 ready=1 futex=1",
             " poll=0 epoll=0 read=0 write=0 child=0 signal=0 sleep=0 other=0 timed=0"
         ));
@@ -95,7 +98,7 @@ mod tests {
         m.record_call(56, None);
         m.fork_process(&r, [NEWUSER | NEWPID | SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
         let before = m.task_activity().unwrap();
-        assert!(before.starts_with("groups=2 group=Primary calls=1 main_calls=1 recent M56 errors main=Ready"));
+        assert!(before.starts_with("groups=2 limit=24 group=Primary calls=1 main_calls=1 recent M56 errors main=Ready"));
         assert!(before.contains(" group=PrivateInit calls=0 main_calls=0 recent errors main=Ready"));
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.family.local_pid(), 1);
@@ -115,7 +118,7 @@ mod tests {
             m.fork_process(&r, [SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
         }
         let sample = m.task_activity().unwrap();
-        assert!(sample.starts_with("groups=9 group=Primary "));
+        assert!(sample.starts_with("groups=25 limit=24 group=Primary "));
         assert_eq!(sample.matches(" group=").count(), SAMPLES);
         assert_eq!(sample.matches(" group=Outer ").count(), SAMPLES - 1);
     }
