@@ -442,11 +442,12 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
-    shared = getattr(args, "telegram_demand_shared_window", False)
+    sector = getattr(args, "telegram_demand_sector", False)
+    shared = sector or getattr(args, "telegram_demand_shared_window", False)
     window = shared or getattr(args, "telegram_demand_window512", False)
     reuse = shared or getattr(args, "telegram_demand_reuse", False)
     cluster = window or reuse or getattr(args, "telegram_demand_cluster", False)
-    borrow = getattr(args, "telegram_demand_borrow", False)
+    borrow = sector or getattr(args, "telegram_demand_borrow", False)
     if borrow and not cluster:
         raise ValueError("--telegram-demand-borrow requires a clustered demand profile")
     readonly = cluster or getattr(args, "telegram_demand_readonly", False)
@@ -528,6 +529,8 @@ def boot(args):
                             medium["demand_window512"] = True
                         if borrow:
                             medium["demand_borrow"] = True
+                        if sector:
+                            medium["demand_sector"] = True
                         if reuse:
                             medium["demand_reuse"] = True
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
@@ -651,6 +654,8 @@ def main():
     parser.add_argument("--telegram-demand-borrow", action="store_true",
                         help="also check direct publication from a verified block in a clustered profile")
     lazy = parser.add_mutually_exclusive_group()
+    lazy.add_argument("--telegram-demand-sector", action="store_true",
+                      help="check the direct reader with one completed AHCI command per sector span")
     lazy.add_argument("--telegram-demand-shared-window", action="store_true",
                       help="verify both immutable leaf reuse and return of the larger block window")
     lazy.add_argument("--telegram-demand-window512", action="store_true",

@@ -1001,6 +1001,60 @@ desktop job telegram exit=0 slices=310 pid=1
         with self.assertRaises(ValueError):
             check(log, True, True, demand_medium=dict(medium, demand_cluster=False))
 
+    def sector_log(self):
+        # Initial data and final byte counters from a direct cold launch.
+        # Keep the same request sizes, combine each final sector into its command.
+        phases = {"inventory": (136, 35_425_280, 32), "loading": (203, 52_965_888, 35),
+                  "mapped": (204, 53_228_544, 36), "running": (798, 209_143_296, 429),
+                  "first": (798, 209_143_296, 429), "stop": (907, 237_767_680, 528)}
+        medium = dict(self.medium, demand_primary=True, demand_readonly=True, demand_cluster=True,
+                      demand_reuse=True, demand_window512=True, demand_borrow=True, demand_sector=True,
+                      after_loading=52_966_912, after_read=237_768_704)
+        lines = []
+        for line in self.clustered_log().splitlines():
+            if line.startswith("linux: Telegram demand "):
+                phase = line.split()[3]
+                count, size, wide = phases[phase]
+                fields = "" if phase == "inventory" else f"requests={count} requested_bytes={size} "
+                lines.append(f"linux: Telegram sector {phase} extended={wide}")
+                line = f"linux: Telegram demand {phase} {fields}packages_reads={count} completed_bytes={size}"
+            elif line.startswith("linux: Telegram paging "):
+                line = line.replace(line.split()[4], f"blocks={count-1}")
+            elif line.startswith("linux: Telegram cluster "):
+                shown = phase in ("first", "stop")
+                peak = min(count-1, 512)
+                active = 256 if shown else peak
+                lines.append(f"linux: Telegram window {phase} active_blocks={active} peak_blocks={peak} "
+                             f"released_blocks={peak-active} trim_us={int(shown)}")
+            lines.append(line)
+            if line.startswith("linux: Telegram reuse "):
+                live = int(phase in ("running", "first", "stop"))
+                lines.append(f"linux: Telegram borrow {phase} faults={live*3} pages={live*12} joined={live}")
+        return "\r\n".join(lines) + "\r\n", medium
+
+    def test_one_command_per_requested_block_keeps_the_full_direct_profile(self):
+        log, medium = self.sector_log()
+        check = self.guest["native_measurements"]
+        data = check(log, True, True, demand_medium=medium.copy())
+        first = data["library_reads"]["first"]
+        self.assertEqual((first["requests"], first["packages_reads"], first["extended"]), (798, 798, 429))
+        self.assertEqual(data["primary_costs"]["first"]["borrow"]["joined"], 1)
+        for mode in ("sector", "window512", "borrow", "cluster", "reuse", "primary", "readonly"):
+            with self.assertRaises(ValueError):
+                check(log, True, True, demand_medium=dict(medium, **{"demand_" + mode: False}))
+        for old, new in (("sector inventory", "missing inventory"),
+                         ("sector loading", "sector mapped"), ("sector running", "sector first"),
+                         ("sector first", "sector first\r\nlinux: Telegram sector first"),
+                         ("extended=32", "extended=31"), ("extended=36", "extended=036"),
+                         ("extended=429", "extended=428"), ("extended=429", "extended=430"),
+                         ("extended=528", "extended=529"), ("packages_reads=798", "packages_reads=799"),
+                         ("requests=798", "requests=797"), ("209143296", "209143808"),
+                         ("primary first", "primary mapped"), ("borrow first", "absent first")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check(log.replace(old, new), True, True, demand_medium=medium.copy())
+        with self.assertRaises(ValueError):
+            check(log, True, True, demand_medium=dict(medium, before_enter=1024))
+
     def test_direct_install_and_crossing_pages_are_never_counted_as_reuse(self):
         lines = []
         for line in self.clustered_log().splitlines():

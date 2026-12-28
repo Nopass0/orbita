@@ -19,7 +19,7 @@ impl Read {
             feature = "parallel-quantum",
             feature = "test-pinned-rx"
         )) || medium.stream != Some(Stream::Ahci)
-            || spare < 170 << 20
+            || spare < (if cfg!(feature = "test-demand-sector") { 171 } else { 170 }) << 20
         {
             return None;
         }
@@ -31,7 +31,15 @@ impl Read {
 }
 
 #[derive(Default, Clone)]
-struct Counts(alloc::sync::Arc<spin::Mutex<(u64, u64)>>);
+struct Counts(alloc::sync::Arc<spin::Mutex<Completed>>);
+
+#[derive(Clone, Copy, Default)]
+struct Completed {
+    commands: u64,
+    bytes: u64,
+    #[cfg(feature = "test-demand-sector")]
+    extended: u64,
+}
 
 struct Sectors {
     medium: Medium,
@@ -39,6 +47,16 @@ struct Sectors {
     first: u64,
     len: u64,
     transfers: Counts,
+}
+
+impl Sectors {
+    fn issue(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+        #[cfg(feature = "test-demand-sector")]
+        if dst.len() == transfer::SECTOR_BLOCK {
+            return self.medium.disk.read_sector_block(lba, dst);
+        }
+        self.medium.disk.read_sectors(lba, dst)
+    }
 }
 
 impl TelegramSectors for Sectors {
@@ -53,13 +71,20 @@ impl TelegramSectors for Sectors {
     }
 
     fn read_sectors(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, &'static str> {
-        transfer::read(self.first, self.len, offset, dst, |lba, part| {
-            if !self.active() || (self.medium.busy)() || !self.medium.disk.read_sectors(lba, part) {
+        let extended = cfg!(feature = "test-demand-sector");
+        transfer::read(self.first, self.len, offset, dst, extended, |lba, part| {
+            if !self.active() || (self.medium.busy)() || !self.issue(lba, part)
+                || (extended && !self.active())
+            {
                 return Err("library medium failed");
             }
             let mut counters = self.transfers.0.lock();
-            counters.0 = counters.0.saturating_add(1);
-            counters.1 = counters.1.saturating_add(part.len() as u64);
+            counters.commands = counters.commands.saturating_add(1);
+            counters.bytes = counters.bytes.saturating_add(part.len() as u64);
+            #[cfg(feature = "test-demand-sector")]
+            if part.len() == transfer::SECTOR_BLOCK {
+                counters.extended = counters.extended.saturating_add(1);
+            }
             Ok(())
         })
     }
@@ -78,7 +103,10 @@ impl Counters {
         output: &mut Report,
     ) {
         let (requests, requested) = self.logical.reads();
-        let (commands, bytes) = *self.transfers.0.lock();
+        let totals = *self.transfers.0.lock();
+        let (commands, bytes) = (totals.commands, totals.bytes);
+        #[cfg(feature = "test-demand-sector")]
+        output.line(format_args!("linux: Telegram sector {phase} extended={}", totals.extended));
         output.line(format_args!(
             "linux: Telegram demand {phase} requests={requests} requested_bytes={requested} packages_reads={commands} completed_bytes={bytes}"
         ));
@@ -144,6 +172,12 @@ impl Session {
             return Ok(());
         }
         let root = desktop::library_root().ok_or("unexpected library root")?;
+        // Allocate on this foreground request, before any large disk operation.
+        // Do not silently change policies in a measurement if reservation fails.
+        #[cfg(feature = "test-demand-sector")]
+        if read.first.is_none() && !read.medium.disk.prepare_paired_reads() {
+            return Err("missing extended sector window");
+        }
         let first = read.locate()?;
         let state = read.demand.as_mut().ok_or("missing library launch")?;
         if state.launch.is_none() {
@@ -169,7 +203,10 @@ impl Session {
                 log_line_fmt(format_args!("linux: library inventory failed: {e}"));
                 "library inventory failed"
             })?;
-            let (commands, bytes) = *state.transfers.0.lock();
+            let totals = *state.transfers.0.lock();
+            let (commands, bytes) = (totals.commands, totals.bytes);
+            #[cfg(feature = "test-demand-sector")]
+            log_line_fmt(format_args!("linux: Telegram sector inventory extended={}", totals.extended));
             log_line_fmt(format_args!(
                 "linux: Telegram demand inventory packages_reads={commands} completed_bytes={bytes}"
             ));

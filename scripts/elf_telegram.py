@@ -477,6 +477,7 @@ BORROW_TAG = "linux: Telegram borrow "
 READONLY_TAG = "linux: Telegram readonly "
 PRIMARY_TAG = "linux: Telegram primary "
 DEMAND_TAG = "linux: Telegram demand "
+SECTOR_TAG = "linux: Telegram sector "
 DEMAND_CHECKS = [LOAD, *(DEMAND_TAG + phase + " " for phase in
                         ("inventory", "loading", "mapped", "first", "stop")), *NATIVE_CHECKS[4:]]
 
@@ -654,6 +655,32 @@ def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False,
     return result
 
 
+def verify_sector(phase, row, prior):
+    """One hardware completion per requested span, without changing profile traffic."""
+    commands, size, wide = (row[k] for k in ("packages_reads", "completed_bytes", "extended"))
+    if (phase != "inventory" and row.get("requests") != commands
+            or any(type(value) is not int for value in (commands, size, wide))):
+        raise ValueError("inconsistent 513-sector command counts")
+    # The pinned table, initial files and entry pages are deterministic.
+    fixed = {"inventory": (136, 35_425_280, 32), "loading": (203, 52_965_888, 35),
+             "mapped": (204, 53_228_544, 36)}
+    if phase in fixed and (commands, size, wide) != fixed[phase]:
+        raise ValueError("unexpected initial 513-sector transfer")
+    if phase in fixed:
+        return
+    n = commands - prior.get("packages_reads", 0)
+    extra = wide - prior.get("extended", 0)
+    # After mapping, every ordinary command is a full block or the last
+    # block, whose first sector may already belong to the preceding read.
+    block = 256 << 10
+    short = block - profile_geometry()[0] % block
+    missing = n * block + extra * 512 - (size - prior.get("completed_bytes", 0))
+    tails = (missing + short - 1) // short
+    if (not 0 <= extra <= n or missing < 0 or tails > n - extra or tails * (short - 512) > missing
+            or (phase in ("first", "stop") and wide <= fixed["mapped"][2])):
+        raise ValueError("inconsistent extended and ordinary sector completions")
+
+
 def library_reads(log, medium):
     """Reconcile guest file sectors with QMP before and after the first client surface."""
     if medium.get("device") != "p" or medium.get("mode") != "demand-libraries":
@@ -680,13 +707,20 @@ def library_reads(log, medium):
                 "usb: reading TELEGRAM.ORB"))):
         raise ValueError("mixed or out-of-order library demand launch")
 
-    lines = [s.removeprefix(DEMAND_TAG) for s in log.splitlines() if s.startswith(DEMAND_TAG)]
-    if len(lines) != log.count(DEMAND_TAG):
+    sector = medium.get("demand_sector", False)
+    if type(sector) is not bool or (sector and not all(medium.get(k) is True for k in (
+            "demand_primary", "demand_readonly", "demand_cluster", "demand_reuse",
+            "demand_window512", "demand_borrow"))):
+        raise ValueError("extended sectors require the direct reader")
+    raw = log.splitlines()
+    lines = [(i, s.removeprefix(DEMAND_TAG)) for i, s in enumerate(raw) if s.startswith(DEMAND_TAG)]
+    if len(lines) != log.count(DEMAND_TAG) or log.count(SECTOR_TAG) != (len(lines) if sector else 0):
         raise ValueError("invalid library demand records")
     rows = {}
     phases = []
     previous = (0, 0, 0)
-    for line in lines:
+    prior = {}
+    for index, line in lines:
         match = re.fullmatch(
             r"(inventory|loading|mapped|first|running|stop) "
             r"(?:requests=([1-9]\d{0,18}) requested_bytes=([1-9]\d{0,18}) )?"
@@ -695,7 +729,17 @@ def library_reads(log, medium):
             raise ValueError("invalid library sector record")
         phase = match[1]
         requests, requested, commands, done = map(int, match.groups(default="0")[1:])
-        if (done % 512 or not commands * 512 <= done <= commands * (256 << 10)
+        row = dict(packages_reads=commands, completed_bytes=done)
+        if requests:
+            row.update(requests=requests, requested_bytes=requested)
+        if sector:
+            proof = re.fullmatch(re.escape(SECTOR_TAG + phase) + r" extended=([1-9][0-9]{0,17})", raw[index-1])
+            if not index or not proof:
+                raise ValueError("missing extended sectors for the matching launch phase")
+            row["extended"] = int(proof[1])
+            verify_sector(phase, row, prior)
+            prior = row
+        if (done % 512 or (not sector and not commands * 512 <= done <= commands * (256 << 10))
                 or (requests and (not requests <= commands <= requests * 2
                                   or requested != done or done > requests * ((256 << 10) + 512)))
                 or any(a < b for a, b in zip((requests, commands, done), previous))):
@@ -703,9 +747,7 @@ def library_reads(log, medium):
         previous = (requests, commands, done)
         phases.append(phase)
         if phase != "running":
-            rows[phase] = dict(packages_reads=commands, completed_bytes=done)
-            if requests:
-                rows[phase].update(requests=requests, requested_bytes=requested)
+            rows[phase] = row
     if (phases[:3] != ["inventory", "loading", "mapped"] or phases[-1:] != ["stop"]
             or [phase for phase in phases[3:-1] if phase != "running"] != ["first"]):
         raise ValueError("unexpected phase for library sectors")
@@ -1455,7 +1497,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not (closed and launcher and not tcp and not repeat):
             raise ValueError("library demand requires one cold offline session")
         library_reads(log, demand_medium)
-    elif any(tag in log for tag in (DEMAND_TAG, PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG, BORROW_TAG)):
+    elif any(tag in log for tag in (SECTOR_TAG, DEMAND_TAG, PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG, BORROW_TAG)):
         raise ValueError("unexpected library demand firmware")
     checks = native_checks(tcp, compact=load == TG_LOAD, demand=demand)
     if repeat:

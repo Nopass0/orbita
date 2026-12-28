@@ -100,6 +100,18 @@ impl Packages {
         false
     }
 
+    /// Copy a completed 513-sector disk command. Never substitute another
+    /// transport or retry part of a failed command.
+    #[cfg(feature = "test-demand-sector")]
+    pub(crate) fn read_sector_block(&self, lba: u32, out: &mut [u8]) -> bool {
+        #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+        if let Reader::Ahci(port) = &mut *self.0.lock() {
+            return port.read_sector_block(lba, out);
+        }
+        let _ = (lba, out);
+        false
+    }
+
     /// Try the largest window before the first body read. No command is
     /// issued and a failed allocation does not consume the smaller option.
     pub(crate) fn prepare_quad_reads(&self) -> bool {
