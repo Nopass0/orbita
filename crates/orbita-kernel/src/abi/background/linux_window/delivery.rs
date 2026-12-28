@@ -164,18 +164,17 @@ impl Reading {
                     if !quad {
                         self.reader.enable_paired_stream(|| self.medium.disk.prepare_paired_reads());
                     }
-                } else if workers != 0 && free >= (102 << 20) {
-                    // The test path needs a paired DMA window plus three
-                    // slots. Keep the ordinary overlap as a fallback only
-                    // before any body command has been issued.
-                    let shared = if cfg!(feature = "test-shared-read") && free >= (103 << 20) {
-                        self.reader.enable_paired_overlap(workers, || {
-                            self.medium.disk.prepare_paired_reads()
-                        })
+                } else if workers != 0 {
+                    let paired = if cfg!(feature = "test-single-read") {
+                        Some(false)
+                    } else if cfg!(feature = "test-shared-read") {
+                        Some(true)
                     } else {
                         None
                     };
-                    if let Some(source) = shared.or_else(|| self.reader.enable_overlap(workers)) {
+                    if let Some(source) = self.reader.enable_ahci_overlap(
+                        workers, free, paired, || self.medium.disk.prepare_paired_reads(),
+                    ) {
                         self.parallel = true;
                         check::share(source);
                     }

@@ -56,6 +56,28 @@ impl TelegramReader {
         })
     }
 
+    /// Select overlap once, after reserving the verified table and destination.
+    /// With one helper, try 512 KiB DMA before falling back to single blocks.
+    /// A test override can force either preference, never the memory budget.
+    /// No device command is issued by this method.
+    pub fn enable_ahci_overlap(
+        &mut self,
+        workers: usize,
+        free_bytes: usize,
+        paired_override: Option<bool>,
+        prepare: impl FnOnce() -> bool,
+    ) -> Option<Weak<ReadVerification>> {
+        if workers == 0 || free_bytes < (102 << 20) {
+            return None;
+        }
+        if paired_override.unwrap_or(workers == 1) && free_bytes >= (103 << 20) {
+            if let Some(source) = self.enable_paired_overlap(workers, prepare) {
+                return Some(source);
+            }
+        }
+        self.enable_overlap(workers)
+    }
+
     /// Opt in at the same point as [Self::enable_overlap] on a transport
     /// that can reserve a 512 KiB window. Up to three slots cover one
     /// outstanding worker, one inline check and a queued successor.

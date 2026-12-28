@@ -35,6 +35,39 @@ fn next(reader: &mut TelegramReader, file: &[u8]) -> Result<Option<Telegram>, &'
 }
 
 #[test]
+fn default_ahci_overlap_widens_only_for_one_helper_with_headroom() {
+    let mib = 1 << 20;
+    for (workers, free, preference, dma, requested, blocks) in [
+        (0, 104 * mib, Some(true), true, false, 0),
+        (1, 102 * mib - 1, None, true, false, 0),
+        (1, 102 * mib, None, true, false, 1),
+        (1, 103 * mib - 1, Some(true), true, false, 1),
+        (1, 103 * mib, None, true, true, 2),
+        (1, 103 * mib, None, false, true, 1),
+        (1, 104 * mib, Some(false), true, false, 1),
+        (2, 104 * mib, None, true, false, 1),
+        (2, 104 * mib, Some(true), true, true, 2),
+    ] {
+        let (mut reader, file) = opened(5 * BLOCK, None);
+        let before = reader.offset;
+        let mut called = false;
+        let source = reader.enable_ahci_overlap(workers, free, preference, || {
+            called = true;
+            dma
+        });
+        assert_eq!(called, requested);
+        assert_eq!(reader.offset, before);
+        assert_eq!(source.is_some(), blocks != 0);
+        if let Some(source) = source {
+            assert!(source.upgrade().is_some());
+            assert!(next(&mut reader, &file).unwrap().is_none());
+            assert_eq!(reader.offset - before, blocks * BLOCK);
+            assert!(reader.enable_ahci_overlap(1, 104 * mib, None, || panic!()).is_none());
+        }
+    }
+}
+
+#[test]
 fn window_reservation_requires_a_helper_and_a_pair_before_the_tail() {
     let mut reader = TelegramReader::with_block_reads();
     assert!(reader.enable_paired_overlap(1, || panic!()).is_none());

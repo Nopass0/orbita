@@ -469,8 +469,7 @@ jobs:
             false,shared-read,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=shared-read
               accel=kvm
-              control="$features"
-              features+=,test-shared-read
+              control="$features,test-single-read"
               ;;
             false,parallel,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=parallel
