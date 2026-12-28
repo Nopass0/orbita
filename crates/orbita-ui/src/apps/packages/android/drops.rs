@@ -253,6 +253,7 @@ impl Android {
                     path: offer.path.clone(),
                     work: Work::Ready(Arc::new(core::mem::take(data))),
                     sent_text: None,
+                    target: None,
                     remove: false,
                     candidate: None,
                 };
@@ -288,7 +289,13 @@ impl Android {
                 sys.android_save(activity)?;
             }
             self.archive = activity.retains_archive().then(|| {
-                archive::Selection::new(offer.path.clone(), offer.stamp, owner.clone(), package)
+                archive::Selection::new(
+                    offer.path.clone(),
+                    offer.stamp,
+                    owner.clone(),
+                    package,
+                    job.target,
+                )
             });
             self.attachment = None;
             return Ok(Some(true));

@@ -8,6 +8,9 @@ pub struct FileSnapshot {
     inode: u64,
     generation: u64,
     len: u64,
+    // A grant must not become valid again after leaving and re-entering
+    // the same home, even if neither the path nor the bytes changed.
+    session: Option<(usize, u64)>,
 }
 
 impl FileSnapshot {
@@ -17,6 +20,7 @@ impl FileSnapshot {
             inode,
             generation,
             len,
+            session: None,
         }
     }
 
@@ -34,15 +38,20 @@ impl FileSnapshot {
             inode: meta.inode.0,
             generation: meta.generation,
             len: meta.size_bytes,
+            session: None,
         })
     }
 
     /// Select a literal path for an explicit, read-only external transfer.
-    /// This reads only metadata. An alias in any component invalidates the offer.
+    /// This reads only metadata. A new login or an alias in any component
+    /// invalidates the offer.
     #[cfg(feature = "system")]
     pub fn share(fs: &orbita_fs::MemoryVolume, path: &str) -> Option<Self> {
         let meta = fs.metadata_literal_file(path).ok()?;
-        Some(Self::new(meta.inode.0, meta.generation, meta.size_bytes))
+        Some(Self {
+            session: Some(fs.desktop_epoch()),
+            ..Self::new(meta.inode.0, meta.generation, meta.size_bytes)
+        })
     }
 
     /// Append the next bounded range. On a renamed, removed or modified
@@ -55,7 +64,12 @@ impl FileSnapshot {
         dest: &mut Vec<u8>,
         maximum: usize,
     ) -> bool {
-        if Self::select(fs, path) != Some(self) || maximum == 0 {
+        let selected = if self.session.is_some() {
+            Self::share(fs, path)
+        } else {
+            Self::select(fs, path)
+        };
+        if selected != Some(self) || maximum == 0 {
             return false;
         }
         let Some(remaining) = self.len.checked_sub(dest.len() as u64) else {
@@ -123,6 +137,31 @@ impl FileSnapshot {
             Err(ReadFault::Changed)
         }
     }
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn android_share_cannot_resume_after_returning_to_the_same_home() {
+    use crate::system::ShellPort;
+    let mut port = ShellPort::demo("VM", "CPU");
+    let fs = &mut port.fs;
+    let path = "/home/user/selected.txt";
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    fs.replace_file_path(path, b"abcdef").unwrap();
+    let offer = FileSnapshot::share(fs, path).unwrap();
+    let mut data = Vec::new();
+    assert!(offer.append(fs, path, &mut data, 3));
+    fs.select_desktop_home(1001, [1; 16], false).unwrap();
+    fs.replace_file_path(path, b"second").unwrap();
+    assert!(!offer.append(fs, path, &mut data, 3));
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert!(!offer.append(fs, path, &mut data, 3));
+    assert_eq!(data, b"abc");
+    let fresh = FileSnapshot::share(fs, path).unwrap();
+    assert_ne!(offer, fresh);
+    data.clear();
+    assert!(fresh.append(fs, path, &mut data, 6));
+    assert_eq!(data, b"abcdef");
 }
 
 #[cfg(all(test, feature = "system"))]

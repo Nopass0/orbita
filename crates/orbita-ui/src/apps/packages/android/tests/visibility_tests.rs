@@ -1,6 +1,8 @@
 use super::*;
 use crate::input::MouseButtons;
 
+mod profiles;
+
 const PACKAGE: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/catalog/Catalog.apk");
 const CATALOG: &str = "/home/user/Загрузки/Catalog.apk";
 const OWNER: &str = "/home/user/Android/dev.orbita.catalog.apk";

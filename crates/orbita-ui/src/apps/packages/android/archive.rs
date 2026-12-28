@@ -7,6 +7,7 @@ pub(super) struct Selection {
     source: String,
     stamp: FileSnapshot,
     owner: drops::Recipient,
+    target: Option<FileSnapshot>,
     // None while the exact same snapshot is shown in Page::Review.
     file: Option<Box<Package>>,
 }
@@ -17,11 +18,13 @@ impl Selection {
         stamp: FileSnapshot,
         owner: drops::Recipient,
         file: Package,
+        target: Option<FileSnapshot>,
     ) -> Self {
         Self {
             source,
             stamp,
             owner,
+            target,
             file: Some(Box::new(file)),
         }
     }
@@ -93,6 +96,7 @@ impl Android {
             logo,
             installed: false,
             deleting: false,
+            target: bound.target,
         });
         self.archive = Some(bound);
         self.armed_at = cx.ui.now + 0.55;

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     Color, Vec2,
     apps::{AppKind, ShellDesign, icon_pack},
-    system::{ThumbnailRequest, ThumbnailTicket},
+    system::{FileSnapshot, ThumbnailRequest, ThumbnailTicket},
     tokens::TextStyle,
     ui::Ui,
 };
@@ -37,7 +37,10 @@ enum Work {
 }
 
 struct Job {
-    sent_text: Option<(crate::apps::SharedText, crate::system::FileSnapshot)>,
+    sent_text: Option<(crate::apps::SharedText, FileSnapshot)>,
+    // Pin the installation before handing its bytes to a review worker.
+    // Equal bytes can belong to a new installation or a different home.
+    target: Option<FileSnapshot>,
     path: String,
     work: Work,
     remove: bool,
@@ -72,6 +75,7 @@ enum Page {
         logo: Option<icon_pack::Tile>,
         installed: bool,
         deleting: bool,
+        target: Option<FileSnapshot>,
     },
     Running {
         label: String,
@@ -153,6 +157,7 @@ impl Job {
             && sys.android_catalog()?.contains(&package.info().id)
         {
             self.candidate = Some(Box::new(package));
+            self.target = sys.share_snapshot(&dest);
             self.work = Work::Ready(sys.android_snapshot(&dest)?);
             return Poll::Pending;
         }
@@ -161,6 +166,9 @@ impl Job {
 
     fn review(&mut self, sys: &mut dyn SystemPort) -> Poll<Review> {
         if matches!(self.work, Work::Read) {
+            if self.path.starts_with(orbita_apk::DIRECTORY) {
+                self.target = sys.share_snapshot(&self.path);
+            }
             let bytes = sys.android_snapshot(&self.path)?;
             self.work = Work::Ready(bytes);
         }
@@ -270,6 +278,7 @@ impl Android {
         }
         self.set(Page::Loading(Job {
             sent_text: None,
+            target: None,
             path,
             work: Work::Read,
             remove,
@@ -450,6 +459,7 @@ impl Android {
                         logo,
                         installed,
                         deleting: job.remove,
+                        target: job.target,
                     }
                 }
             }
@@ -477,6 +487,7 @@ impl Android {
             source,
             installed,
             deleting,
+            target,
             ..
         } = &mut self.page
         else {
@@ -486,6 +497,11 @@ impl Android {
             package.installable()?;
         }
         let path = installed_path(&package.info().id).ok_or(Error::Storage)?;
+        if (*installed || package.update_from().is_some())
+            && (target.is_none() || cx.sys.share_snapshot(&path) != *target)
+        {
+            return Err(Error::Changed);
+        }
         let name = package.info().label.clone();
         match (*installed, *deleting) {
             (false, false) => {
@@ -499,6 +515,7 @@ impl Android {
                 };
                 self.archive = None;
                 *installed = true;
+                *target = cx.sys.share_snapshot(&path);
                 source.clone_from(&path);
                 self.sequence = self.sequence.wrapping_add(1);
                 self.scroll = 0.;
@@ -990,6 +1007,7 @@ impl Android {
                 logo,
                 installed,
                 deleting,
+                ..
             } => view::review(
                 cx,
                 main,
