@@ -121,7 +121,7 @@ pub(in crate::abi::background) fn spawn(parent: &mut Job) -> Option<Box<Job>> {
     let result = (|| {
         if JOBS.lock().len() >= MAX_JOBS - 1
             || !orbita_ui::system::script::worker_capacity(
-                orbita_mm::available_persistent_frames(),
+                crate::scheduler::available_frames(),
                 crate::ALLOCATOR.stats().free_bytes,
             )
         {

@@ -150,7 +150,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
         )
     };
     if !fixture {
-        let frames = orbita_mm::available_persistent_frames();
+        let frames = crate::scheduler::available_frames();
         let heap = crate::ALLOCATOR.stats().free_bytes;
         // Use the same snapshot as the admission check. Never expose the URL.
         #[cfg(feature = "web-online-trace")]

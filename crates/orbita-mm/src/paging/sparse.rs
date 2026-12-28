@@ -128,6 +128,30 @@ pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Optio
     Some(count)
 }
 
+/// Split one checked, page-aligned image region into consecutive parts.
+/// Each part fits in a single leaf table and is a valid input for
+/// [prepare_commit] and [CommitPlan::data_frame_start]. The final byte
+/// slice may be shorter than its extent. Initialize the remainder to zero
+/// before publishing any page. The caller must own the complete destination.
+pub fn image_chunks(
+    start: u64,
+    len: u64,
+    mut data: &[u8],
+) -> Option<impl Iterator<Item = (u64, u64, &[u8])>> {
+    let end = start.checked_add(len)?;
+    if start < BASE || start >= end || end > END
+        || (start | len) & (PAGE - 1) != 0 || data.len() as u64 > len
+    {
+        return None;
+    }
+    Some(Runs::covering(start, end).map(move |(at, slots)| {
+        let span = slots.len() * PAGE as usize;
+        let (part, rest) = data.split_at(data.len().min(span));
+        data = rest;
+        (at, span as u64, part)
+    }))
+}
+
 /// A checked interval in a stopped root. The exclusive borrow spans frame
 /// allocation and publication. Dropping the plan leaves the root unchanged.
 pub struct CommitPlan<'a> {

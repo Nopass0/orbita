@@ -509,6 +509,21 @@ fn map(
     {
         return Err("run: invalid initial mapping");
     }
+    if offset == 0 && address >= native::BASE {
+        // These roots already have NXE enabled. Populate the physical
+        // frames once, then publish the final rights directly. Splitting
+        // at PT boundaries keeps table frames out of the image batch.
+        if cpu::read_cr3() != root {
+            return Err("run: unexpected process root");
+        }
+        let chunks = orbita_mm::paging::sparse::image_chunks(address, len, data)
+            .ok_or("run: invalid sparse region")?;
+        for (at, bytes, part) in chunks {
+            scheduler::commit_image(at, bytes, prot as u32, part)
+                .ok_or("run: private memory unavailable")?;
+        }
+        return Ok(());
+    }
     let pages = |op, rights| {
         let mut done = 0;
         while done < len {

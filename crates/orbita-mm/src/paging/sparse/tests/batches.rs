@@ -3,6 +3,44 @@ use core::cell::Cell;
 
 mod program;
 
+#[test]
+fn initialized_image_chunks_stop_at_every_table_even_across_a_root_slot() {
+    let ram = Ram(vec![[0; ENTRIES]; 2]);
+    let start = BASE + (1 << 39) - PAGE;
+    let data: Vec<u8> = (0..PAGE + LIMIT + 51).map(|i| (i % 251) as u8).collect();
+    let len = 3 * LIMIT;
+    let mut at = start;
+    let mut offset = 0;
+    let mut seen = Vec::new();
+    for (address, span, part) in image_chunks(start, len, &data).unwrap() {
+        assert_eq!(address, at);
+        assert!(span > 0 && span <= LIMIT);
+        assert_eq!(address / LIMIT, (address + span - 1) / LIMIT);
+        assert!(required(&ram, PAGE, address, span).is_some());
+        assert_eq!(part, &data[offset..(offset + span as usize).min(data.len())]);
+        seen.push((span, part.len()));
+        at += span;
+        offset += part.len();
+    }
+    assert_eq!(at, start + len);
+    assert_eq!(offset, data.len());
+    assert_eq!(seen, [(PAGE, PAGE as usize), (LIMIT, LIMIT as usize),
+                      (LIMIT, 51), (LIMIT - PAGE, 0)]);
+}
+
+#[test]
+fn image_chunks_validate_the_whole_mapping_before_the_first_commit() {
+    for (start, len) in [
+        (BASE - PAGE, PAGE), (BASE + 1, PAGE), (BASE, PAGE - 1),
+        (BASE, 0), (END - PAGE, 2 * PAGE), (END, PAGE), (BASE, u64::MAX - PAGE + 1),
+    ] {
+        assert!(image_chunks(start, len, &[]).is_none());
+    }
+    assert!(image_chunks(BASE, PAGE, &[1; PAGE as usize + 1]).is_none());
+    let last = image_chunks(END - PAGE, PAGE, &[]).unwrap().collect::<Vec<_>>();
+    assert_eq!(last, [(END - PAGE, PAGE, &[][..])]);
+}
+
 struct Observed {
     ram: Ram,
     reads: Cell<usize>,
