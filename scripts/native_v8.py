@@ -8,6 +8,7 @@ on the build host.
 """
 import argparse
 import hashlib
+import mmap
 import os
 from pathlib import Path
 import platform
@@ -23,10 +24,15 @@ STATIC = runpy.run_path(str(SCRIPTS / "v8_static.py"))
 download = runpy.run_path(str(SCRIPTS / "locked_download.py"))["download"]
 
 
-def bootstrap():
+def browser_source():
     source = runpy.run_path(str(SCRIPTS / "build-js.py"))["browser_source"]()
     if not source or len(source) > 1 << 20 or b"\x00" in source or b')orbitaV8"' in source:
         raise ValueError("invalid V8 browser bootstrap")
+    return source
+
+
+def bootstrap():
+    source = browser_source()
     return b'constexpr char bootstrap[] = R"orbitaV8(' + source + b')orbitaV8";\n'
 
 
@@ -50,9 +56,25 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def check_browser_source(path):
+    """Compare the full embedded DOM with this checkout without starting V8.
+
+    This catches a stale but otherwise valid worker, including a supplied
+    offline build. The ORBIMG verifier and trusted provenance are still needed.
+    """
+    expected = browser_source() + b"\0"
+    with path.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size >= len(expected):
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                if image.find(expected) >= 0:
+                    return
+    raise ValueError(f"V8 browser source mismatch for {path}. Rebuild the worker from this checkout.")
+
+
 def local(path):
     if path.suffix != ".orbimg" or path.is_symlink() or not path.is_file():
         raise ValueError("--v8-native needs an ordinary local .orbimg file")
+    check_browser_source(path)
     return path.resolve()
 
 
@@ -79,7 +101,7 @@ def select(path=None, *, cache=None, builder=None):
         if (image.is_symlink() or checksum.is_symlink() or checksum.stat().st_size != 65
                 or digest(image) + "\n" != checksum.read_text(encoding="ascii")):
             raise ValueError(f"V8 cache mismatch for {image}. Supply a trusted --v8-native image.")
-        return image
+        return local(image)
     if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64"):
         raise ValueError("supply --v8-native WORKER.orbimg or ORBITA_V8_NATIVE from a Linux x86-64 build")
     CACHE.mkdir(parents=True, exist_ok=True)

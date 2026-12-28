@@ -19,6 +19,7 @@ def build(path, cache):
     with TemporaryDirectory(dir=path.parent) as tmp:
         worker = v8.STATIC["compile_worker"](Path(tmp), cache, v8.download, v8.SOURCES,
                                                v8.bootstrap(), native=True, test_pipe=True)
+        v8.check_browser_source(worker)
         # A concurrent build cannot overwrite the selected destination.
         os.link(worker, path)
 
@@ -98,12 +99,19 @@ def check(worker):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", type=Path, help="static test executable with host transport")
+    parser.add_argument("--browser", action="store_true",
+                        help="require this checkout's DOM in an existing host test worker")
     parser.add_argument("--build", action="store_true", help="build a new test executable first")
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get(
         "ORBITA_V8_CACHE", v8.CACHE / "downloads")))
     args = parser.parse_args()
     if args.build:
         build(args.worker, args.cache)
+    elif args.browser:
+        try:
+            v8.check_browser_source(args.worker.resolve())
+        except ValueError as error:
+            parser.error(str(error))
     check(args.worker.resolve())
     if args.build:
         # A freshly built test worker also carries the optional browser

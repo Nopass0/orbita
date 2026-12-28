@@ -8,6 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+if __package__:
+    from . import native_v8
+else:
+    import native_v8
+
 try:
     from .test_make_live_usb import sample_efi
 except ImportError:
@@ -199,7 +204,7 @@ class TelegramUsb(unittest.TestCase):
         main = runpy.run_path(str(Path(__file__).with_name("build-live.py")))["main"]
         with tempfile.TemporaryDirectory() as td:
             worker = Path(td).resolve() / "native.orbimg"
-            worker.write_bytes(b"worker")
+            worker.write_bytes(b"worker" + native_v8.browser_source() + b"\0")
             telegram = worker.with_name("source.tgz")
             telegram.write_bytes(b"local")
             argv = ["build-live.py", "--telegram-native", str(telegram), "--v8-native", str(worker)]

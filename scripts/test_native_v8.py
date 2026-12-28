@@ -57,8 +57,9 @@ class NativeV8(unittest.TestCase):
     def test_explicit_worker_then_environment_precede_build_on_all_platforms(self):
         manual = self.root / "one.orbimg"
         second = self.root / "two.orbimg"
-        manual.write_bytes(b"manual")
-        second.write_bytes(b"second")
+        expected = v8.browser_source() + b"\0"
+        manual.write_bytes(b"manual" + expected)
+        second.write_bytes(b"second" + expected)
         os.environ["ORBITA_V8_NATIVE"] = str(second)
         with patch.object(v8, "bootstrap", side_effect=AssertionError):
             self.assertEqual(v8.select(manual), manual.resolve())
@@ -74,6 +75,36 @@ class NativeV8(unittest.TestCase):
         with self.assertRaises(ValueError):
             v8.select(link)
 
+    def test_explicit_and_cached_workers_must_match_the_whole_dom(self):
+        source = v8.browser_source()
+        changed = bytearray(source)
+        changed[len(source) // 2] ^= 1
+        path = self.root / "standalone.orbimg"
+        with patch.object(v8, "compile_worker", side_effect=AssertionError):
+            for contents in (b"", source, source + b"x\0", changed + b"\0", source[1:] + b"\0"):
+                path.write_bytes(contents)
+                with self.assertRaisesRegex(ValueError, "browser source mismatch"):
+                    v8.select(path)
+                with patch.dict(os.environ, {"ORBITA_V8_NATIVE": str(path)}):
+                    with self.assertRaisesRegex(ValueError, "browser source mismatch"):
+                        v8.select()
+
+            self.cache.mkdir()
+            cached = self.cache / (v8.key(v8.bootstrap()) + ".orbimg")
+            cached.write_bytes(changed + b"\0")
+            cached.with_suffix(".sha256").write_text(v8.digest(cached) + "\n", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "browser source mismatch"):
+                v8.select()
+
+    def test_stale_new_build_is_never_published_or_executed(self):
+        def stale(output, *_):
+            output.write_bytes(b"ORBIMG" + b"old DOM\0")
+        with patch.object(v8, "compile_worker", side_effect=stale), patch("subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "browser source mismatch"):
+                v8.select()
+            self.assertEqual(list(self.cache.iterdir()), [])
+            run.assert_not_called()
+
     def test_automatic_compile_reuses_only_an_intact_worker_and_receipt(self):
         downloads = self.root / "downloads"
         os.environ["ORBITA_V8_CACHE"] = str(downloads)
@@ -82,7 +113,7 @@ class NativeV8(unittest.TestCase):
             self.assertEqual(cache, downloads)
             self.assertEqual(builder, ["builder"])
             self.assertEqual(header, v8.bootstrap())
-            output.write_bytes(b"worker")
+            output.write_bytes(b"worker" + v8.browser_source() + b"\0")
 
         with patch.object(v8, "compile_worker", side_effect=compile_worker) as build:
             image = v8.select(builder=["builder"])
@@ -93,7 +124,7 @@ class NativeV8(unittest.TestCase):
             image.write_bytes(b"edited")
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 v8.select()
-            image.write_bytes(b"worker")
+            image.write_bytes(b"worker" + v8.browser_source() + b"\0")
             receipt.write_bytes(b"0" * 64 + b"\n")
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 v8.select()

@@ -10,6 +10,11 @@ import unittest
 import zlib
 from pathlib import Path
 
+if __package__:
+    from . import native_v8
+else:
+    import native_v8
+
 spec = importlib.util.spec_from_file_location("live", Path(__file__).with_name("make-live-usb.py"))
 live = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(live)
@@ -68,7 +73,7 @@ class BuildProfile(unittest.TestCase):
         main = build["main"]
         with tempfile.TemporaryDirectory() as td:
             worker = Path(td).resolve() / "standalone.orbimg"
-            worker.write_bytes(b"worker")
+            worker.write_bytes(b"worker" + native_v8.browser_source() + b"\0")
             for kit in (True, False):
                 for native, commands in product((True, False), repeat=2):
                     argv = ["build-live.py"] + (["--test-kit"] if kit else [])

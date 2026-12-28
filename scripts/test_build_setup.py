@@ -8,6 +8,11 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+if __package__:
+    from . import native_v8
+else:
+    import native_v8
+
 spec = importlib.util.spec_from_file_location("setup_build", Path(__file__).with_name("build-setup.py"))
 setup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup)
@@ -101,7 +106,7 @@ class TestBuild(unittest.TestCase):
 
     def test_trace_has_distinct_build_flags(self):
         native = self.root / "engine.orbimg"
-        native.write_bytes(b"worker")
+        native.write_bytes(b"worker" + native_v8.browser_source() + b"\0")
         for trace, test_kit, standalone, commands in product((False, True), repeat=4):
             suffix = b",test-kit" if test_kit else b""
             suffix += b",v8-browser"
