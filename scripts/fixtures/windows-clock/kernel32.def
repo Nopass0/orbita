@@ -1,0 +1,12 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+    QueryPerformanceCounter
+    QueryPerformanceFrequency
+    GetTickCount
+    GetTickCount64
+    GetSystemTimeAsFileTime
+    GetLastError
+    SetLastError
+    GetStdHandle
+    WriteFile
+    ExitProcess

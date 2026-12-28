@@ -769,6 +769,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSizeEx`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
+| `KERNEL32.dll`, [время](#время-в-программах-windows) | `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetTickCount`, `GetTickCount64`, `GetSystemTimeAsFileTime` |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
@@ -909,6 +910,59 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 и `%c` без модификаторов, до восьми подстановок. У строки не более 4096
 байт, общий лимит просмотра строк составляет 256 КиБ. Ошибки вне профиля
 завершают запуск. Восстановление системных ошибок через errno недоступно.
+
+### Время в программах Windows
+
+[Обработчики KERNEL32](../crates/orbita-compat/src/platform/clock.rs)
+работают при прямом запуске x64, через `compat run` для x86 и x64 и
+при вызове из уже разрешённого диалога. Программе достаточно обычных
+импортов по имени. Показания берутся из часов Orbita.
+
+| Функция | Результат |
+|---|---|
+| `QueryPerformanceCounter` | Значение монотонного счётчика в `LARGE_INTEGER` |
+| `QueryPerformanceFrequency` | 10 000 000 отсчётов в секунду в `LARGE_INTEGER` |
+| `GetTickCount` | Младшие 32 бита числа прошедших миллисекунд |
+| `GetTickCount64` | Полное число миллисекунд с того же начала отсчёта |
+| `GetSystemTimeAsFileTime` | Число интервалов по 100 нс с 1 января 1601 года по UTC |
+
+У счётчика и миллисекунд общая точка отсчёта для всех процессов.
+Для длительности кадра вычтите два значения `QueryPerformanceCounter`
+и разделите разность на частоту. Первые четыре функции не обращаются
+к календарным часам. Значение `GetTickCount` переходит через ноль
+примерно раз в 49,7 суток. На x86 младшую половину `GetTickCount64`
+возвращает регистр EAX, старшую возвращает EDX. На x64 используется RAX.
+
+`GetSystemTimeAsFileTime` использует общую с рабочим столом начальную
+метку RTC и монотонное время, прошедшее с её получения. Без этой метки
+ядро читает RTC с разрешением в секунду. Точность даты определяется
+календарными часами. Обе структуры занимают 8 байт даже на x86. Если
+дата недоступна или программа передала недоступный для записи буфер,
+вызов останавливает задачу до записи результата. Успешные вызовы
+сохраняют `GetLastError`. Эти операции доступны в нативном процессе.
+Эталонный интерпретатор на машине сборки отклоняет запросы времени.
+
+[Проверочную программу](../scripts/fixtures/windows-clock/clock.rs)
+можно собрать на Linux x86-64 с закреплённым Rust и его целями
+`x86_64-pc-windows-msvc` и `i686-pc-windows-msvc`. Для одного x64
+достаточно первой цели и сборки без `--win32`. Сценарий проверки
+требует свежей настольной сборки Orbita с `test-kit` в `DESKTOP_EFI`.
+
+```sh
+python3 -B scripts/fixtures/windows-clock/build.py --out target/clock-input --win32
+cargo build --release --locked -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-win-clock.py --fixture target/clock-input --efi "$DESKTOP_EFI" --out target/clock-win64
+python3 -B scripts/qemu-win-clock.py --fixture target/clock-input --efi "$DESKTOP_EFI" --out target/clock-image --import-files
+python3 -B scripts/qemu-win-clock.py --fixture target/clock-input --efi "$DESKTOP_EFI" --out target/clock-win32 --x86
+```
+
+Внутри Orbita команды `./clock.exe`, `compat run clock.exe`
+и `compat run clock32.exe` при успехе печатают `CLOCK_OK`.
+Проверка требует отдельный PID, 13 обращений в ring 3, код выхода 0
+и отсутствие неизвестных вызовов для каждого запуска. Для PE32
+также сверяются число импортов и идентификатор процесса. Вариант
+с `--import-files` проверяет сохранённый `clock.orbimg` для x64.
+Итоговая метка сценария — `WINDOWS_NATIVE_CLOCK_PASS`.
 
 ### Диалог Windows
 

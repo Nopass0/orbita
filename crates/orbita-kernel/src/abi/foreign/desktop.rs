@@ -37,6 +37,13 @@ fn monotonic_ns() -> u64 {
     (crate::gui::now_s() * 1_000_000_000.) as u64
 }
 
+/// Reuse the same RTC anchor in the Windows and desktop Linux ABIs.
+/// None leaves the caller free to consult the RTC before desktop setup.
+pub(super) fn wall_ns() -> Option<u64> {
+    let &(epoch, at) = EPOCH.get()?;
+    Some(epoch.saturating_add(monotonic_ns().saturating_sub(at)))
+}
+
 // Only the BSP services desktop traps. Bound the total to a single turn so
 // a foreground command or another window cannot contribute to this launch.
 #[cfg(feature = "test-kit")]
@@ -77,11 +84,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         write,
         clear,
         now_ns: monotonic_ns,
-        wall_ns: || {
-            EPOCH
-                .get()
-                .map(|(epoch, at)| epoch.saturating_add(monotonic_ns().saturating_sub(*at)))
-        },
+        wall_ns,
         random,
         memory_info: os_info_snapshot,
         heap_bytes,

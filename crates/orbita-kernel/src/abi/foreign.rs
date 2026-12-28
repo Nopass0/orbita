@@ -210,6 +210,10 @@ impl Host for Memory {
         crate::gui::unix_time()
     }
 
+    fn unix_nanos(&self) -> Option<u64> {
+        desktop::wall_ns().or_else(|| self.unix()?.checked_mul(1_000_000_000))
+    }
+
     fn random(&mut self, bytes: &mut [u8]) -> bool {
         random(bytes)
     }
@@ -441,7 +445,7 @@ pub(super) fn dispatch(number: u64) -> bool {
         }
         Action::Exit(status) => stop(process, status),
         Action::Resume(value) => {
-            frame.rax = value;
+            (frame.rax, frame.rdx) = process.console.result_registers(frame.rax, value, frame.rdx);
             // SAFETY: same pinned private root on the BSP, interrupts off.
             // All changes to user pages are now visible in this root.
             unsafe { syscall::request_context_switch(&frame) };

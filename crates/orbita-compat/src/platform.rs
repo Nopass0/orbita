@@ -1,5 +1,7 @@
 //! Bounded API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
+mod clock;
+pub(super) use clock::Call as ClockCall;
 mod crt;
 pub(super) use crt::Call as RuntimeCall;
 mod document;
@@ -16,6 +18,7 @@ const INPUT_HANDLE: u64 = 0x100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
+    Clock(ClockCall),
     MessageBoxW,
     UnDecorateSymbolName,
     Window(crate::wizard::Call),
@@ -66,6 +69,7 @@ impl Api {
         use crate::wizard::Call as W;
         use process::Call as P;
         let words = match self {
+            Self::Clock(call) => call.arguments(),
             Self::GetLastError
             | Self::GetCommandLineA
             | Self::GetCommandLineW
@@ -192,6 +196,11 @@ impl Api {
             return Err(Error::Import);
         }
         Ok(match name {
+            b"QueryPerformanceCounter" => Self::Clock(ClockCall::Counter),
+            b"QueryPerformanceFrequency" => Self::Clock(ClockCall::Frequency),
+            b"GetTickCount" => Self::Clock(ClockCall::Ticks),
+            b"GetTickCount64" => Self::Clock(ClockCall::Ticks64),
+            b"GetSystemTimeAsFileTime" => Self::Clock(ClockCall::FileTime),
             b"GetFileType" => Self::GetFileType,
             b"GetFileSizeEx" => Self::GetFileSizeEx,
             b"CreateFileW" => Self::CreateFileW,
@@ -232,6 +241,7 @@ impl Api {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::Clock(call) => call.name(),
             Self::MessageBoxW => "MessageBoxW",
             Self::UnDecorateSymbolName => "UnDecorateSymbolName",
             Self::Window(call) => call.name(),
@@ -418,6 +428,7 @@ impl Console {
     ) -> Result<Reply> {
         let [a, b, c, d] = args;
         match api {
+            Api::Clock(call) => call.invoke(mem, a),
             Api::Window(_) => Err(Error::Service),
             Api::MessageBoxW => {
                 self.message = Some(super::Message::read(mem, args)?);

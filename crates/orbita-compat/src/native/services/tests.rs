@@ -1,3 +1,5 @@
+mod clock;
+
 use super::*;
 use crate::native::{LOW, PAGE};
 use alloc::vec;
@@ -7,6 +9,8 @@ use alloc::vec;
 struct User {
     data: Vec<u8>,
     allocations: usize,
+    now: u64,
+    utc: Option<u64>,
 }
 
 impl User {
@@ -14,6 +18,8 @@ impl User {
         Self {
             data: vec![0; 4 * PAGE as usize],
             allocations: 0,
+            now: 0,
+            utc: None,
         }
     }
 }
@@ -43,7 +49,10 @@ impl Host for User {
         true
     }
     fn nanos(&self) -> u64 {
-        0
+        self.now
+    }
+    fn unix_nanos(&self) -> Option<u64> {
+        self.utc
     }
     fn unix(&self) -> Option<u64> {
         None

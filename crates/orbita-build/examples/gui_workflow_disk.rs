@@ -151,6 +151,9 @@ fn main() {
             || action.starts_with("import-xxd=")
             || action.starts_with("import-nroff=")
             || action.starts_with("seed-nroff=")
+            || action.starts_with("seed-clock=")
+            || action.starts_with("seed-clock32=")
+            || action.starts_with("import-clock=")
             || action.starts_with("import-filt=")
             || action.starts_with("seed-filt=")
             || action.starts_with("import-w64=")
@@ -183,6 +186,10 @@ fn main() {
                 &[("nsis.exe", b"MZ")]
             } else if kind == "seed-launcher" {
                 &[("w64devkit.exe", b"MZ")]
+            } else if kind == "seed-clock" {
+                &[("clock.exe", b"MZ")]
+            } else if kind == "seed-clock32" {
+                &[("clock32.exe", b"MZ")]
             } else if kind == "seed-finfo" {
                 &[("finfo.exe", b"MZ"), ("source.txt", b"Orbita"), ("hidden.txt", b"Hidden")]
             } else if kind == "seed-project" {

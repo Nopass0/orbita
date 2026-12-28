@@ -34,6 +34,11 @@ pub trait Host: Send {
     fn nanos(&self) -> u64;
     /// UTC seconds from a valid RTC.
     fn unix(&self) -> Option<u64>;
+    /// UTC nanoseconds since 1970. A host with only whole seconds may
+    /// return its RTC reading. Missing or unrepresentable dates fail.
+    fn unix_nanos(&self) -> Option<u64> {
+        self.unix()?.checked_mul(1_000_000_000)
+    }
     /// Obtain random data from the operating system.
     fn random(&mut self, bytes: &mut [u8]) -> bool;
 }
@@ -41,7 +46,8 @@ pub trait Host: Send {
 /// Result returned to the kernel trap handler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    /// Return the supplied value in RAX, preserving other syscall registers.
+    /// Return the supplied value through [Console::result_registers].
+    /// On PE32, a wide integer uses both EAX and EDX.
     Resume(u64),
     /// Stop the process without returning to user code.
     Exit(i32),
@@ -174,6 +180,17 @@ impl Console {
     /// Whether successful Windows imports return in IA-32 user mode.
     pub fn ia32(&self) -> bool {
         self.ia32
+    }
+
+    /// Complete an accepted import. Only a 64-bit integer returned to a
+    /// PE32 caller uses EDX:EAX. Preserve RDX for every other result.
+    #[inline]
+    pub fn result_registers(&self, index: u64, value: u64, rdx: u64) -> (u64, u64) {
+        if self.ia32 && self.imports.get(index as usize) == Some(&WinCall::TickCount64) {
+            (u64::from(value as u32), value >> 32)
+        } else {
+            (value, rdx)
+        }
     }
 
     /// Bind Windows process parameters and, for reviewed commands, only the

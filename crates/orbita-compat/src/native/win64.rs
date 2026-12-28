@@ -6,7 +6,7 @@ use super::{Error, Result};
 use crate::wizard::Call as Dialog;
 use crate::{
     memory::windows_line,
-    platform::{Api, ProcessCall, RuntimeCall},
+    platform::{Api, ClockCall, ProcessCall, RuntimeCall},
 };
 use alloc::{string::String, vec::Vec};
 
@@ -113,6 +113,11 @@ table! {
     Information => GetFileInformationByHandle,
     FinalPathA => GetFinalPathNameByHandleA,
     FinalPathW => GetFinalPathNameByHandleW,
+    PerformanceCounter => Clock(ClockCall::Counter),
+    PerformanceFrequency => Clock(ClockCall::Frequency),
+    TickCount => Clock(ClockCall::Ticks),
+    TickCount64 => Clock(ClockCall::Ticks64),
+    SystemFileTime => Clock(ClockCall::FileTime),
 }
 
 impl WinCall {
