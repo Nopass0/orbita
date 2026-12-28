@@ -7,6 +7,9 @@ use orbita_fs::{FsError, diskfs::SectorDevice, fat::FatVolume};
 use orbita_linux_abi::profile::TelegramReader;
 use spin::Mutex;
 
+#[cfg(feature = "test-kit")]
+mod body;
+
 #[derive(Clone)]
 struct Medium {
     disk: Packages,
@@ -65,7 +68,7 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
     Ok(Source::Reading(Reading {
         medium, len, first: None, reader, parallel: false,
         #[cfg(feature = "test-kit")]
-        body: BodyTransfers::default(),
+        body: body::Transfers::default(),
     }))
 }
 
@@ -81,15 +84,7 @@ pub(super) struct Reading {
     reader: TelegramReader,
     parallel: bool,
     #[cfg(feature = "test-kit")]
-    body: BodyTransfers,
-}
-
-#[cfg(feature = "test-kit")]
-#[derive(Default)]
-struct BodyTransfers {
-    commands: usize,
-    paired: usize,
-    bytes: usize,
+    body: body::Transfers,
 }
 
 impl Reading {
@@ -125,18 +120,16 @@ impl Reading {
             })?
         } else if let Some(stream) = self.medium.stream {
             let transfer = |bytes, work: &mut dyn FnMut(), receive: &mut dyn FnMut(&[u8]) -> bool| {
-                // One callback per completed hardware command, including
-                // each piece when the driver uses its smaller DMA buffer.
                 #[cfg(feature = "test-kit")]
-                let mut counted = |chunk: &[u8]| {
-                    self.body.commands += 1;
-                    self.body.paired += usize::from(chunk.len() == 512 << 10);
-                    self.body.bytes += chunk.len();
-                    receive(chunk)
-                };
-                #[cfg(feature = "test-kit")]
-                let receive = &mut counted;
-                self.medium.disk.stream(lba, bytes, work, receive)
+                {
+                    self.body.measure(super::desktop::now_us, work, receive, |work, receive| {
+                        self.medium.disk.stream(lba, bytes, work, receive)
+                    })
+                }
+                #[cfg(not(feature = "test-kit"))]
+                {
+                    self.medium.disk.stream(lba, bytes, work, receive)
+                }
             };
             // Only the verified boot partition can select USB. A failed
             // command is terminal, with no second read or fallback.
@@ -198,17 +191,19 @@ impl Session {
                 let early = read.reader.verified_blocks();
                 let parallel = read.parallel;
                 #[cfg(feature = "test-kit")]
-                match read.medium.stream {
-                    Some(Stream::Ahci) => log_line_fmt(format_args!(
-                        "linux: Telegram AHCI body commands={} paired={} bytes={}",
-                        read.body.commands, read.body.paired, read.body.bytes
-                    )),
-                    #[cfg(feature = "live-telegram")]
-                    Some(Stream::Usb) => log_line_fmt(format_args!(
-                        "linux: Telegram USB body commands={} bytes={}",
-                        read.body.commands, read.body.bytes
-                    )),
-                    None => {}
+                if let Some(stream) = read.medium.stream {
+                    match stream {
+                        Stream::Ahci => log_line_fmt(format_args!(
+                            "linux: Telegram AHCI body commands={} paired={} bytes={}",
+                            read.body.commands, read.body.paired, read.body.bytes
+                        )),
+                        #[cfg(feature = "live-telegram")]
+                        Stream::Usb => log_line_fmt(format_args!(
+                            "linux: Telegram USB body commands={} bytes={}",
+                            read.body.commands, read.body.bytes
+                        )),
+                    }
+                    log_line_fmt(format_args!("linux: Telegram body us {}", read.body));
                 }
                 #[cfg(feature = "test-kit")]
                 if early != 0 && !parallel {

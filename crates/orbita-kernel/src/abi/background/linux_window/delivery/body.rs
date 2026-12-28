@@ -1,0 +1,145 @@
+//! Test-kit timing for one foreground reader. The header, final checks and
+//! worker CPU time are outside these synchronous body transfer intervals.
+use core::fmt;
+
+#[derive(Default)]
+pub(crate) struct Transfers {
+    pub commands: usize,
+    pub paired: usize,
+    pub bytes: usize,
+    requests: usize,
+    work_calls: usize,
+    first: u64,
+    last: u64,
+    stream: u64,
+    work: u64,
+    receive: u64,
+}
+
+impl Transfers {
+    // One request may be split into several commands. Count work invocations
+    // even when no preceding block is ready. A skipped callback costs zero.
+    pub(crate) fn measure(
+        &mut self,
+        now: impl Fn() -> u64,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&[u8]) -> bool,
+        stream: impl FnOnce(&mut dyn FnMut(), &mut dyn FnMut(&[u8]) -> bool) -> bool,
+    ) -> bool {
+        let start = now();
+        if self.requests == 0 {
+            self.first = start;
+        }
+        self.requests += 1;
+        let ok = stream(
+            &mut || {
+                let began = now();
+                work();
+                self.work += now().saturating_sub(began);
+                self.work_calls += 1;
+            },
+            &mut |chunk| {
+                let began = now();
+                let accepted = receive(chunk);
+                self.receive += now().saturating_sub(began);
+                self.commands += 1;
+                self.paired += usize::from(chunk.len() == 512 << 10);
+                self.bytes += chunk.len();
+                accepted
+            },
+        );
+        self.last = now();
+        self.stream += self.last.saturating_sub(start);
+        ok
+    }
+}
+
+impl fmt::Display for Transfers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // DMA can proceed during work. The remainder includes locking,
+        // command submission, polling and status checks, not device latency.
+        let transport = self
+            .stream
+            .saturating_sub(self.work)
+            .saturating_sub(self.receive);
+        write!(
+            f,
+            "requests={} work_calls={} receive_calls={} elapsed={} stream={} work={} receive={} transport={}",
+            self.requests,
+            self.work_calls,
+            self.commands,
+            self.last.saturating_sub(self.first),
+            self.stream,
+            self.work,
+            self.receive,
+            transport
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+    use super::Transfers;
+    use alloc::format;
+    use core::cell::Cell;
+
+    #[test]
+    fn split_commands_count_each_copy_and_exclude_gaps_from_stream_time() {
+        static PIECE: [u8; 64 << 10] = [0; 64 << 10];
+        static PAIR: [u8; 512 << 10] = [0; 512 << 10];
+        let mut body = Transfers::default();
+        let clock = Cell::new(0_u64);
+        let now = || clock.get();
+        let advance = |us| clock.set(now() + us);
+        let mut sink = |_: &[u8]| {
+            advance(5);
+            true
+        };
+        assert!(
+            body.measure(now, &mut || advance(3), &mut sink, |work, receive| {
+                advance(4);
+                work();
+                advance(2);
+                assert!(receive(&PIECE));
+                advance(1);
+                receive(&PIECE)
+            })
+        );
+        advance(13);
+        assert!(
+            body.measure(now, &mut || panic!(), &mut sink, |_, receive| {
+                advance(3);
+                receive(&PAIR)
+            })
+        );
+        assert_eq!((body.commands, body.paired, body.bytes), (3, 1, 640 << 10));
+        assert_eq!(
+            format!("{body}"),
+            "requests=2 work_calls=1 receive_calls=3 elapsed=41 stream=28 work=3 receive=15 transport=10"
+        );
+    }
+
+    #[test]
+    fn receiver_rejection_and_device_failure_propagate_without_retry() {
+        for accept in [true, false] {
+            let mut body = Transfers::default();
+            let mut calls = 0;
+            let mut sink = |_: &[u8]| {
+                calls += 1;
+                accept
+            };
+            assert!(!body.measure(
+                || 7,
+                &mut || {},
+                &mut sink,
+                |work, receive| {
+                    work();
+                    assert_eq!(receive(&[0; 512]), accept);
+                    false
+                }
+            ));
+            assert_eq!((body.requests, body.work_calls, calls), (1, 1, 1));
+        }
+    }
+}

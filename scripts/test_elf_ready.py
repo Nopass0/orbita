@@ -713,6 +713,43 @@ class ColdDelivery(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure(invalid)
 
+    def test_body_times_partition_work_receive_transport_and_gaps(self):
+        parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["body_transfers"]
+        start = "linux: Telegram first sectors bytes=43520\r\n"
+        end = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=440\r\n"
+        verify = "linux: Telegram DMA verification prefix=1353\r\n"
+        ahci = "linux: Telegram AHCI body commands=678 paired=676 bytes=354918400\r\n"
+        usb = "linux: Telegram USB body commands=5416 bytes=354918400\n"
+        detail = ("linux: Telegram body us requests=678 work_calls=676 receive_calls=678 "
+                  "elapsed=439950 stream=430000 work=231000 receive=87123 transport=111877\r\n")
+        row = parse(start + ahci + detail + verify + end)
+        self.assertEqual(row["ahci"]["commands"], 678)
+        self.assertEqual(row["body_us"], dict(requests=678, work_calls=676, receive_calls=678,
+                                              elapsed=439950, stream=430000, work=231000,
+                                              receive=87123, transport=111877, between=9950))
+        fallback = (detail.replace("678", "5416").replace("work_calls=676", "work_calls=0")
+                    .replace("work=231000", "work=0").replace("111877", "342877"))
+        sample = parse((start + usb + fallback + end).replace("\r", ""))
+        self.assertEqual(sample["body_us"]["work_calls"], 0)
+        self.assertEqual(sample["body_us"]["receive_calls"], 5416)
+        self.assertNotIn("body_us", parse(start + usb + end))
+        for invalid in (detail, detail + ahci, ahci + detail * 2, ahci + verify + detail,
+                        ahci + detail.replace("requests=678", "requests=679"),
+                        ahci + detail.replace("requests=678", "requests=0"),
+                        ahci + detail.replace("work_calls=676", "work_calls=679"),
+                        ahci + detail.replace("work_calls=676", "work_calls=0"),
+                        ahci + detail.replace("receive_calls=678", "receive_calls=677"),
+                        ahci + detail.replace("111877", "111878"),
+                        ahci + detail.replace("439950", "429999"),
+                        ahci + detail.replace("439950", "441500"),
+                        ahci + detail.replace("231000", "-1"),
+                        ahci + detail.replace("87123", str(1 << 64)),
+                        ahci + detail.replace(" transport=111877", "")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse(start + invalid + end)
+        with self.assertRaises(ValueError):
+            parse(start + ahci + end + detail)
+
     def test_process_phases_preserve_the_clock_domain_and_the_last_complete_stage(self):
         phases = runpy.run_path(str(ROOT / "elf_telegram.py"))["process_phases"]
         source = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=12137\r\n"

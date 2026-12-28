@@ -764,6 +764,31 @@ def profile_geometry():
     return body, length, ((length + 511) // 512) * 512
 
 
+BODY_US = "linux: Telegram body us "
+
+
+def body_times(log, commands, after, pinned):
+    """Partition all stream calls, from the first request to the last return."""
+    if BODY_US not in log:
+        return {}
+    names = ("requests", "work_calls", "receive_calls", "elapsed",
+             "stream", "work", "receive", "transport")
+    fields = " ".join(name + r"=(0|[1-9][0-9]{0,19})" for name in names)
+    row = re.search("^" + BODY_US + fields + r"\r?$", log, re.M)
+    checked = log.find("linux: Telegram DMA verification ")
+    if (not row or log.count(BODY_US) != 1 or row.start() <= after
+            or row.end() >= pinned.start() or 0 <= checked < row.end()):
+        raise ValueError("invalid Telegram body timing order")
+    v = dict(zip(names, map(int, row.groups())))
+    if (any(n >= 1 << 64 for n in v.values())
+            or v["receive_calls"] != commands or not 0 < v["requests"] <= commands
+            or v["work_calls"] > v["requests"] or (not v["work_calls"] and v["work"])
+            or v["work"] + v["receive"] + v["transport"] != v["stream"]
+            or v["stream"] > v["elapsed"] or v["elapsed"] > (int(pinned[1]) + 1) * 1000):
+        raise ValueError("inconsistent Telegram body timing counters")
+    return {"body_us": dict(v, between=v["elapsed"] - v["stream"])}
+
+
 def body_transfers(log):
     """Count hardware completions, excluding the initial table sectors."""
     ahci, usb = "linux: Telegram AHCI body ", "linux: Telegram USB body "
@@ -771,6 +796,8 @@ def body_transfers(log):
         raise ValueError("conflicting Telegram transfer devices")
     tag = usb if usb in log else ahci
     if tag not in log:
+        if BODY_US in log:
+            raise ValueError("Telegram body timings without a device")
         return {}
     body, length, physical = profile_geometry()
     first = ((length - body + 511) // 512) * 512
@@ -779,7 +806,7 @@ def body_transfers(log):
     middle = r" paired=(\d+)" if tag == ahci else ""
     hits = list(re.finditer("^" + tag + r"commands=(\d+)" + middle + r" bytes=(\d+)\r?$", log, re.M))
     start = re.search("^" + sector + rf"bytes={first}\r?$", log, re.M)
-    end = re.search("^" + pinned + rf"bytes={length} elapsed_ms=\d+\r?$", log, re.M)
+    end = re.search("^" + pinned + rf"bytes={length} elapsed_ms=(\d+)\r?$", log, re.M)
     if (len(hits) != 1 or any(log.count(key) != 1 for key in (sector, tag, pinned))
             or not start or not end or not start.end() < hits[0].start() < end.start()):
         raise ValueError("invalid Telegram body transfer order")
@@ -789,7 +816,8 @@ def body_transfers(log):
         commands, count = map(int, hits[0].groups())
         if count != total or commands != small:
             raise ValueError("inconsistent USB command or sector totals")
-        return {"usb": dict(commands=commands, bytes=count)}
+        return {"usb": dict(commands=commands, bytes=count),
+                **body_times(log, commands, hits[0].end(), end)}
     commands, pairs, count = map(int, hits[0].groups())
     # The driver commits to one optional DMA window for the entire transfer.
     # A missing window falls back to the normal 64 KiB data buffer.
@@ -799,7 +827,8 @@ def body_transfers(log):
     if count != total or (commands, pairs) not in (
             (singles - complete, complete), (singles, 0), (small, 0)):
         raise ValueError("inconsistent AHCI command or sector totals")
-    return {"ahci": dict(commands=commands, paired=pairs, bytes=count)}
+    return {"ahci": dict(commands=commands, paired=pairs, bytes=count),
+            **body_times(log, commands, hits[0].end(), end)}
 
 
 ADMISSION_FIELDS = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")
