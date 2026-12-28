@@ -1240,7 +1240,10 @@ def main():
                         help="also close the original tab and verify final page retirement in test-kit")
     parser.add_argument("--v8-tabs", action="store_true",
                         help="verify two independent native desktop V8 documents")
-    parser.add_argument("--v8-large", action="store_true",
+    scripts = parser.add_mutually_exclusive_group()
+    scripts.add_argument("--v8-extended", action="store_true",
+                         help="verify a gzip-compressed 8 MiB classic source through direct V8 dispatch")
+    scripts.add_argument("--v8-large", action="store_true",
                         help="exercise the ordinary browser with a 3.5 MiB decompressed script")
     parser.add_argument("--v8-browser", action="store_true",
                         help="with --v8, exercise ordinary web dispatch outside the probe URL")
@@ -1264,6 +1267,10 @@ def main():
         args.v8_direct = True
         if args.phone:
             parser.error("--v8-tabs uses desktop keyboard shortcuts")
+    if args.v8_extended:
+        args.v8_direct = True
+        if args.v8_modules or args.v8_tabs:
+            parser.error("--v8-extended requires its own classic document")
     if args.v8_modules:
         args.v8_direct = True
         if args.v8_large or args.v8_tabs:
@@ -1331,7 +1338,12 @@ def main():
             server.v8_modules = args.v8_modules
             server.v8_messages = args.v8_messages
             server.sources = sources(args.v8, server.v8_route, args.v8_large,
-                                     args.v8_modules, args.v8_messages)
+                                     args.v8_modules, args.v8_messages, extended=args.v8_extended)
+            if args.v8_extended:
+                source = server.sources["/counter.js"][1]
+                if len(source) != 8 << 20:
+                    raise RuntimeError("expected an 8 MiB classic source")
+                print("Testing gzip classic script, decoded bytes:", len(source), flush=True)
             server.v8_direct, server.v8_tabs = args.v8_direct, args.v8_tabs
             server.v8_shared = args.v8_shared
             if args.v8_tabs:

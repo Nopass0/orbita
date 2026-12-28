@@ -259,6 +259,11 @@ class V8Tab(unittest.TestCase):
         self.assertTrue(script.startswith(b"/*") and script.endswith(b"*/\nf()"))
         with self.assertRaises(ValueError):
             large_source(b"")
+        extended = large_source(b"f()", extended=True)
+        self.assertEqual(len(extended), 8 << 20)
+        self.assertTrue(extended.startswith(b"/*") and extended.endswith(b"*/\nf()"))
+        with self.assertRaises(ValueError):
+            large_source(bytes((8 << 20) - 5), extended=True)
 
     def test_ordinary_browser_check_cannot_succeed_on_the_probe_url(self):
         seen = [ARTICLE, "/vue.js", "/counter.js", FIRST, SECOND]

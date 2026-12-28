@@ -27,9 +27,9 @@ PAGE = b"""<!doctype html><html lang="ru">
 </html>"""
 
 
-def large_source(code):
+def large_source(code, *, extended=False):
     """Exercise a large script. Its visible effects require the final source."""
-    size = 3584 * 1024
+    size = 8 * 1024 * 1024 if extended else 3584 * 1024
     if not 0 < len(code) < size - 5:
         raise ValueError("unexpected counter size")
     return b"/*" + b"." * (size - len(code) - 5) + b"*/\n" + code
@@ -91,17 +91,17 @@ def message_source(code):
     """)
 
 
-def sources(path, route=ROUTE, large=False, modules=False, messages=False):
+def sources(path, route=ROUTE, large=False, modules=False, messages=False, *, extended=False):
     builder = runpy.run_path(str(Path(__file__).with_name("v8-fixture.py")))
     # Only the pinned local UMD script and the reviewed component are served.
     code = builder["dom_sources"](path)
     if messages:
         code["counter"] = message_source(code["counter"])
-    if large:
-        code["counter"] = large_source(code["counter"])
+    if large or extended:
+        code["counter"] = large_source(code["counter"], extended=extended)
     page, extra = PAGE, {}
     if modules:
-        if large:
+        if large or extended:
             raise ValueError("the module fixture cannot contain a large classic script")
         page, code["counter"], components = graph(code["counter"])
         extra = {key: ("text/javascript; charset=utf-8", body)
