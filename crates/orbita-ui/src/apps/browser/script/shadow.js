@@ -75,6 +75,7 @@ function dispatchComposed(start,event) {
         event.eventPhase=0;
         event.target=targets.at(-1);
         eventRoutes.delete(event);
+        event.cancelBubble=event.immediate=false;
     }
 }
 

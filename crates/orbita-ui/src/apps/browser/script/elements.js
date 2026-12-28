@@ -700,6 +700,57 @@ class HTMLIFrameElement extends Element {
     get contentWindow(){return null;}
     get contentDocument(){return null;}
 }
+function setEventModifiers(event,ctrl,alt,shift,meta) {
+    event.ctrlKey=!!ctrl;
+    event.altKey=!!alt;
+    event.shiftKey=!!shift;
+    event.metaKey=!!meta;
+}
+MouseEvent.prototype.getModifierState=KeyboardEvent.prototype.getModifierState;
+Object.defineProperty(MouseEvent.prototype,"which",{configurable:true,get(){return this.button+1;}});
+MouseEvent.prototype.initMouseEvent=function initMouseEvent(type,bubbles=false,cancelable=false,
+        view=null,detail=0,screenX=0,screenY=0,clientX=0,clientY=0,
+        ctrl=false,alt=false,shift=false,meta=false,button=0,relatedTarget=null) {
+    if(!(this instanceof MouseEvent) || !arguments.length) throw TypeError("Expected mouse event and type");
+    // Finish Web IDL conversions first. A failed conversion must leave a new
+    // event uninitialized and an existing event unchanged.
+    type=`${type}`;
+    if(view!==null && view!==win) throw TypeError("Expected a window");
+    detail|=0;
+    screenX|=0;
+    screenY|=0;
+    clientX|=0;
+    clientY|=0;
+    button=button<<16>>16;
+    if(relatedTarget!==null && relatedTarget!==win && !(relatedTarget instanceof EventTarget))
+        throw TypeError("Expected an event target");
+    if(eventRoutes.has(this)) return;
+    UIEvent.prototype.initUIEvent.call(this,type,bubbles,cancelable,view,detail);
+    this.screenX=screenX;
+    this.screenY=screenY;
+    this.clientX=this.x=clientX;
+    this.clientY=this.y=clientY;
+    this.pageX=clientX+(view?.scrollX||0);
+    this.pageY=clientY+(view?.scrollY||0);
+    this.button=button;
+    this.buttons=0;
+    this.relatedTarget=relatedTarget;
+    setEventModifiers(this,ctrl,alt,shift,meta);
+};
+KeyboardEvent.prototype.initKeyboardEvent=function initKeyboardEvent(type,bubbles=false,cancelable=false,
+        view=null,keyIdentifier="",location=0,ctrl=false,alt=false,shift=false,meta=false) {
+    if(!(this instanceof KeyboardEvent) || !arguments.length) throw TypeError("Expected keyboard event and type");
+    type=`${type}`;
+    if(view!==null && view!==win) throw TypeError("Expected a window");
+    // Convert the obsolete identifier without changing the modern key or code.
+    void `${keyIdentifier}`;
+    location>>>=0;
+    if(eventRoutes.has(this)) return;
+    UIEvent.prototype.initUIEvent.call(this,type,bubbles,cancelable,view,0);
+    this.location=location;
+    this.repeat=false;
+    setEventModifiers(this,ctrl,alt,shift,meta);
+};
 class Document extends Node {
     constructor() {
         super("#document",9,0);
@@ -758,7 +809,28 @@ class Document extends Node {
     createTextNode(value) { return new Text(value); }
     createComment(value) { return new Comment(value); }
     createDocumentFragment() { return new DocumentFragment(); }
-    createEvent(type) { return new Event(type); }
+    createEvent(type) {
+        if(!(this instanceof Document) || !arguments.length) throw TypeError("Expected document and event interface");
+        // The argument names an interface. The event type is set by init*Event.
+        // Use the realm's constructors even when a page replaces a window property.
+        const name=`${type}`;
+        let Ctor;
+        switch(/^[A-Za-z]+$/.test(name)?name.toLowerCase():"") {
+            case "event": case "events": case "htmlevents": Ctor=Event; break;
+            case "customevent": Ctor=CustomEvent; break;
+            case "uievent": case "uievents": Ctor=UIEvent; break;
+            case "mouseevent": case "mouseevents": Ctor=MouseEvent; break;
+            case "keyboardevent": case "keyboardevents": Ctor=KeyboardEvent; break;
+            case "focusevent": Ctor=FocusEvent; break;
+            case "hashchangeevent": Ctor=HashChangeEvent; break;
+            case "messageevent": Ctor=MessageEvent; break;
+            case "storageevent": Ctor=StorageEvent; break;
+            default: throw new DOMException("Unsupported event interface","NotSupportedError");
+        }
+        const event=new Ctor("");
+        uninitializedEvents.add(event);
+        return event;
+    }
     elementsFromPoint(x,y) {
         const result=[];
         if (!Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 ||
@@ -787,6 +859,6 @@ Object.assign(win, {
     HTMLAnchorElement, HTMLAreaElement, HTMLDetailsElement, HTMLSelectElement, HTMLCollection,
     HTMLOptionsCollection, HTMLOptionElement, Option:HTMLOptionElement,
     Text, Comment, Document, DocumentFragment,
-    Event, NodeList, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
+    Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

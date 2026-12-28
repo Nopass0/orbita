@@ -10,6 +10,7 @@ mod compat;
 mod disclosure;
 mod downloads;
 mod late_scripts;
+mod live_dom;
 mod overlay;
 #[cfg(feature = "web-timing")]
 mod script_profile;

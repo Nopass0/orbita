@@ -61,6 +61,16 @@ class StorageEvent extends Event {
         for (const k of ["key","oldValue","newValue","storageArea"]) this[k]=init[k]??null;
         this.url=init.url||"";
     }
+    initStorageEvent(type,bubbles=false,cancelable=false,key=null,oldValue=null,newValue=null,
+                     url="",storageArea=null) {
+        if(!(this instanceof StorageEvent) || !arguments.length) throw TypeError("Expected storage event and type");
+        if(storageArea!==null && !storeMaps.has(storageArea)) throw TypeError("Expected a storage area");
+        if(eventRoutes.has(this)) return;
+        const nullable=value=>value===null?null:string(value);
+        const fields=[nullable(key),nullable(oldValue),nullable(newValue),string(url),storageArea];
+        Event.prototype.initEvent.call(this,type,bubbles,cancelable);
+        [this.key,this.oldValue,this.newValue,this.url,this.storageArea]=fields;
+    }
 }
 function hydrateStorage(snapshot,notify=false) {
     for (let i=0;i<2;++i) {

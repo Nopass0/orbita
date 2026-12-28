@@ -1,4 +1,4 @@
-// This code runs inside an unprivileged QuickJS realm. Its URL parser is
+// This code runs inside an unprivileged document realm. Its URL parser is
 // pure. Native code treats even the bridge's own replies as page data.
 (() => {
 "use strict";
@@ -88,9 +88,14 @@ function safe(fn) {
     catch (error) { errors++; recordConsole(4,[error]); }
 }
 
+// The factory creates uninitialized events. Track the state privately so a
+// script cannot enable dispatch by assigning to a public property.
+const uninitializedEvents = new WeakSet();
 class Event {
     constructor(type, init = {}) {
-        this.type = string(type);
+        init ??= {};
+        if (!arguments.length) throw TypeError("Expected an event type");
+        this.type = `${type}`;
         this.bubbles = !!init.bubbles;
         this.composed = !!init.composed;
         this.cancelable = !!init.cancelable;
@@ -99,33 +104,68 @@ class Event {
         this.target = this.currentTarget = null;
         this.eventPhase = 0;
         this.isTrusted = false;
-        this.detail = init.detail ?? 0;
+        this.cancelBubble = this.immediate = false;
     }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     stopPropagation() { this.cancelBubble = true; }
     stopImmediatePropagation() { this.stopPropagation(); this.immediate = true; }
     composedPath() { return route(this); }
     initEvent(name, bubbles, cancelable) {
-        this.type = string(name); this.bubbles = !!bubbles; this.cancelable = !!cancelable;
+        if (!(this instanceof Event) || !arguments.length) throw TypeError("Expected event and type");
+        name = `${name}`;
+        if (eventRoutes.has(this)) return;
+        this.type = name;
+        this.bubbles = !!bubbles;
+        this.cancelable = !!cancelable;
+        this.defaultPrevented = this.cancelBubble = this.immediate = false;
+        this.target = this.currentTarget = null;
+        this.eventPhase = 0;
+        this.isTrusted = false;
+        uninitializedEvents.delete(this);
     }
     get returnValue() { return !this.defaultPrevented; }
     set returnValue(v) { if (!v) this.preventDefault(); }
 }
 class CustomEvent extends Event {
-    initCustomEvent(name,bubbles,cancelable,detail) {
-        this.initEvent(name,bubbles,cancelable);
-        this.detail=detail;
+    constructor(type, init = {}) {
+        super(type, init);
+        this.detail = init?.detail ?? null;
+    }
+    initCustomEvent(name, bubbles = false, cancelable = false, detail = null) {
+        if (!(this instanceof CustomEvent) || !arguments.length) throw TypeError("Expected custom event and type");
+        name = `${name}`;
+        if (eventRoutes.has(this)) return;
+        Event.prototype.initEvent.call(this, name, bubbles, cancelable);
+        this.detail = detail;
     }
 }
-class FocusEvent extends Event {
-    constructor(type,options={}) {
-        super(type,options);
-        this.relatedTarget=options.relatedTarget || null;
+class UIEvent extends Event {
+    constructor(type, init = {}) {
+        super(type, init);
+        this.detail = Number(init?.detail) | 0;
+        this.view = init?.view ?? null;
+    }
+    initUIEvent(name, bubbles = false, cancelable = false, view = null, detail = 0) {
+        if (!(this instanceof UIEvent) || !arguments.length) throw TypeError("Expected UI event and type");
+        name = `${name}`;
+        if (view !== null && view !== win) throw TypeError("Expected a window");
+        const count = detail | 0;
+        if (eventRoutes.has(this)) return;
+        Event.prototype.initEvent.call(this, name, bubbles, cancelable);
+        this.view = view;
+        this.detail = count;
     }
 }
-class KeyboardEvent extends Event {
+class FocusEvent extends UIEvent {
     constructor(type,options={}) {
         super(type,options);
+        this.relatedTarget=options?.relatedTarget ?? null;
+    }
+}
+class KeyboardEvent extends UIEvent {
+    constructor(type,options={}) {
+        super(type,options);
+        options ??= {};
         this.key=string(options.key||"");
         this.code=string(options.code||"");
         this.keyCode=this.which=Number(options.keyCode)||0;
@@ -138,11 +178,17 @@ class KeyboardEvent extends Event {
             key==="Alt" ? this.altKey : key==="Meta" ? this.metaKey : false;
     }
 }
-class MouseEvent extends Event {
+class MouseEvent extends UIEvent {
     constructor(type, init = {}) {
         super(type, init);
-        this.clientX = this.x = init.clientX || 0;
-        this.clientY = this.y = init.clientY || 0;
+        init ??= {};
+        this.clientX = this.x = Number(init.clientX) || 0;
+        this.clientY = this.y = Number(init.clientY) || 0;
+        this.pageX = this.clientX + (this.view?.scrollX || 0);
+        this.pageY = this.clientY + (this.view?.scrollY || 0);
+        this.screenX = Number(init.screenX) || 0;
+        this.screenY = Number(init.screenY) || 0;
+        this.relatedTarget = init.relatedTarget ?? null;
         for (const k of ["shiftKey","altKey","ctrlKey","metaKey"]) this[k]=!!init[k];
         this.button = init.button || 0;
         this.buttons = init.buttons || 0;
@@ -168,24 +214,30 @@ class EventTarget {
         this._listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
     }
     dispatchEvent(ev) {
-        if(eventRoutes.has(ev)) throw new DOMException("Event in progress","InvalidStateError");
+        if (eventRoutes.has(ev) || uninitializedEvents.has(ev))
+            throw new DOMException("Event in progress or not initialized", "InvalidStateError");
         if(hasShadow && this instanceof Node) return dispatchComposed(this,ev);
         ev.target = this;
         const path = [this];
         for (let node = this.parentNode; node; node = node.parentNode) path.push(node);
         if (path.at(-1) === doc) path.push(win);
         eventRoutes.set(ev,path);
-        for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
-            notify(path[i], ev, true, 1);
-        if (!ev.cancelBubble) {
-            notify(this, ev, true, 2);
-            if (!ev.immediate) notify(this, ev, false, 2);
+        try {
+            for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
+                notify(path[i], ev, true, 1);
+            if (!ev.cancelBubble) {
+                notify(this, ev, true, 2);
+                if (!ev.immediate) notify(this, ev, false, 2);
+            }
+            if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
+                notify(path[i], ev, false, 3);
+            return !ev.defaultPrevented;
+        } finally {
+            eventRoutes.delete(ev);
+            ev.currentTarget = null;
+            ev.eventPhase = 0;
+            ev.cancelBubble = ev.immediate = false;
         }
-        if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
-            notify(path[i], ev, false, 3);
-        eventRoutes.delete(ev);
-        ev.currentTarget = null; ev.eventPhase = 0;
-        return !ev.defaultPrevented;
     }
 }
 function notify(node, ev, capture, phase) {
@@ -401,8 +453,14 @@ function selectorPlan(source) {
 }
 function matches(el,selector) { return !!selectorPlan(selector)(el); }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
-function converted(values) {
+function requireParent(node) {
+    if(node instanceof CharacterData)
+        throw new DOMException("Character data cannot have children","HierarchyRequestError");
+}
+function converted(values,parent) {
     if (values.length===1) return asNode(values[0]);
+    // Building the fragment moves existing nodes out of their parents.
+    if(parent) requireParent(parent);
     const fragment=new DocumentFragment();
     for(const v of values) fragment.appendChild(asNode(v));
     return fragment;
@@ -504,8 +562,30 @@ class Node extends EventTarget {
         return false;
     }
     hasChildNodes() { return !!this.childNodes.length; }
+    normalize() {
+        // Walk in tree order. Keep the first nonempty text node of each
+        // run and let ordinary removals report sibling and observer changes.
+        const stack=[[this,0]];
+        while(stack.length) {
+            const frame=stack.at(-1), children=frame[0].childNodes, i=frame[1];
+            const node=children[i];
+            if(!node) { stack.pop(); continue; }
+            if(node.nodeType!==3) {
+                frame[1]++;
+                if(node.childNodes.length) stack.push([node,0]);
+                continue;
+            }
+            if(!node._raw) { node.remove(); continue; }
+            let end=i+1, extra="";
+            while(children[end]?.nodeType===3) extra+=children[end++]._raw;
+            if(extra) node.appendData(extra);
+            while(--end>i) children[i+1].remove();
+            frame[1]++;
+        }
+    }
     appendChild(n) { return this.insertBefore(n,null); }
     insertBefore(n, before) {
+        requireParent(this);
         if (before && before.parentNode!==this) throw Error("NotFoundError");
         if (before===n) return n;
         const items=detached(this,n);
@@ -529,6 +609,7 @@ class Node extends EventTarget {
         return n;
     }
     replaceChild(n,old) {
+        requireParent(this);
         if (old.parentNode!==this) throw Error("NotFoundError");
         if (n===old) return old;
         const items=detached(this,n);
@@ -545,11 +626,12 @@ class Node extends EventTarget {
     }
     remove() { this.parentNode?.removeChild(this); }
     replaceWith(...a) { this.parentNode?.replaceChild(converted(a),this); }
-    append(...a) { if (a.length) this.appendChild(converted(a)); }
-    prepend(...a) { if (a.length) this.insertBefore(converted(a),this.firstChild); }
+    append(...a) { if (a.length) this.appendChild(converted(a,this)); }
+    prepend(...a) { if (a.length) this.insertBefore(converted(a,this),this.firstChild); }
     before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this); }
     after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this.nextSibling); }
     replaceChildren(...a) {
+        requireParent(this);
         const items=a.length?detached(this,converted(a)):[];
         const removed=this.childNodes.slice();
         for (const n of removed) n.parentNode=null;
@@ -564,12 +646,9 @@ class Node extends EventTarget {
         return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
     }
     set textContent(value) {
-        const s=string(value ?? "");
+        const s=`${value ?? ""}`;
         if (this.nodeType===3 || this.nodeType===8) {
-            const old=this._raw;
-            this._raw=s;
-            if (old!==s) mark(this);
-            mutation("characterData",this,null,old);
+            setCharacterData(this,s);
         } else if (s) this.replaceChildren(new Text(s));
         else this.replaceChildren();
     }
@@ -612,15 +691,92 @@ class Node extends EventTarget {
     }
 }
 Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
-class Text extends Node {
-    constructor(value = "", key) { super("#text",3,key); this._raw = string(value); }
-    get data() { return this._raw; }
-    set data(s) { this.textContent=s; }
-    get length() { return this._raw.length; }
-    appendData(s) { this.data+=s; }
+// Initial snapshots and fragment clones also use these prototypes. Keep
+// the same backing string and mutation path for all character data.
+function setCharacterData(node,value) {
+    const old=node._raw;
+    node._raw=value;
+    if(old!==value && node.nodeType===3) mark(node);
+    mutation("characterData",node,null,old);
 }
-class Comment extends Text {
-    constructor(value = "") { super(value); this.nodeName="#comment"; this.nodeType=8; }
+function dataAt(node,offset=0) {
+    if(!(node instanceof CharacterData)) throw TypeError("Expected character data");
+    if(offset>node._raw.length) throw new DOMException("Offset outside node","IndexSizeError");
+    return node._raw;
+}
+function replaceCharacters(node,offset,count,value) {
+    const data=dataAt(node,offset);
+    setCharacterData(node,data.slice(0,offset)+value+data.slice(offset+count));
+}
+const characterToken={};
+class CharacterData extends Node {
+    constructor(token=null,type,value) {
+        if(token!==characterToken) throw TypeError("Illegal constructor");
+        super(type===3?"#text":"#comment",type);
+        this._raw=`${value}`;
+    }
+    get [Symbol.toStringTag]() { return "CharacterData"; }
+    get data() { return dataAt(this); }
+    set data(value) {
+        if(!(this instanceof CharacterData)) throw TypeError("Expected character data");
+        setCharacterData(this,value===null?"":`${value}`);
+    }
+    get length() { return dataAt(this).length; }
+    // Web IDL unsigned long offsets count UTF-16 code units. Convert all
+    // arguments before reading the string, since conversion can run script.
+    substringData(offset,count) {
+        if(arguments.length<2) throw TypeError("Expected offset and count");
+        offset>>>=0;
+        count>>>=0;
+        return dataAt(this,offset).slice(offset,offset+count);
+    }
+    appendData(value) {
+        if(!arguments.length) throw TypeError("Expected data");
+        value=`${value}`;
+        setCharacterData(this,dataAt(this)+value);
+    }
+    insertData(offset,value) {
+        if(arguments.length<2) throw TypeError("Expected offset and data");
+        replaceCharacters(this,offset>>>0,0,`${value}`);
+    }
+    deleteData(offset,count) {
+        if(arguments.length<2) throw TypeError("Expected offset and count");
+        replaceCharacters(this,offset>>>0,count>>>0,"");
+    }
+    replaceData(offset,count,value) {
+        if(arguments.length<3) throw TypeError("Expected offset, count and data");
+        replaceCharacters(this,offset>>>0,count>>>0,`${value}`);
+    }
+}
+// ChildNode and NonDocumentTypeChildNode are mixed into CharacterData.
+// Expose their own descriptors while sharing the tree operations with Node.
+for(const name of ["before","after","replaceWith","remove","previousElementSibling","nextElementSibling"])
+    Object.defineProperty(CharacterData.prototype,name,Object.getOwnPropertyDescriptor(Node.prototype,name));
+Object.assign(win,{CharacterData});
+class Text extends CharacterData {
+    constructor(value="") { super(characterToken,3,value); }
+    get [Symbol.toStringTag]() { return "Text"; }
+    splitText(offset) {
+        if(!(this instanceof Text) || !arguments.length) throw TypeError("Expected text and offset");
+        offset>>>=0;
+        const data=dataAt(this,offset), tail=new Text(data.slice(offset));
+        this.parentNode?.insertBefore(tail,this.nextSibling);
+        setCharacterData(this,data.slice(0,offset));
+        return tail;
+    }
+    get wholeText() {
+        if(!(this instanceof Text)) throw TypeError("Expected text");
+        const siblings=this.parentNode?.childNodes;
+        if(!siblings) return this._raw;
+        let i=siblings.indexOf(this), text="";
+        while(siblings[i-1]?.nodeType===3) i--;
+        while(siblings[i]?.nodeType===3) text+=siblings[i++]._raw;
+        return text;
+    }
+}
+class Comment extends CharacterData {
+    constructor(value="") { super(characterToken,8,value); }
+    get [Symbol.toStringTag]() { return "Comment"; }
 }
 class DocumentFragment extends Node {
     constructor() { super("#document-fragment",11); }
