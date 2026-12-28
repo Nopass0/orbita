@@ -1,4 +1,4 @@
-use super::{FatDirEntry, FatError, FatKind, FatVolume, SECTOR};
+use super::{FatError, FatKind, FatVolume, SECTOR};
 use alloc::vec::Vec;
 
 // Stay inside the ordinary 64 KiB transport limit. A metadata lookup
@@ -19,19 +19,19 @@ impl FatVolume<'_> {
         path: &str,
         expected_bytes: u64,
     ) -> Result<(u64, u64), FatError> {
-        if self.kind == FatKind::Fat12 {
+        if self.media.kind == FatKind::Fat12 {
             return Err(FatError::UnsupportedGeometry);
         }
         if expected_bytes == 0 || expected_bytes > u64::from(u32::MAX) {
             return Err(FatError::BadClusterChain);
         }
-        let file = self.extent_file(path)?;
+        let file = self.find_file(path, None)?;
         if u64::from(file.size) != expected_bytes {
             return Err(FatError::BadClusterChain);
         }
 
         let first = file.first_cluster;
-        let cluster_bytes = self.sectors_per_cluster * SECTOR as u64;
+        let cluster_bytes = self.media.sectors_per_cluster * SECTOR as u64;
         let count = expected_bytes.div_ceil(cluster_bytes);
         let last =
             u32::try_from(u64::from(first) + count - 1).map_err(|_| FatError::BadClusterChain)?;
@@ -49,7 +49,7 @@ impl FatVolume<'_> {
     }
 
     fn check_extent_chain(&mut self, first: u32, last: u32) -> Result<(), FatError> {
-        let per_sector = match self.kind {
+        let per_sector = match self.media.kind {
             FatKind::Fat16 => 256,
             FatKind::Fat32 => 128,
             FatKind::Fat12 => return Err(FatError::UnsupportedGeometry),
@@ -57,8 +57,8 @@ impl FatVolume<'_> {
         // Mount proved the active FAT covers every data cluster. Both
         // endpoints are valid, so even the last batch stays in that copy.
         let final_sector = last / per_sector;
-        let end = self.fat_start_lba.checked_add(u64::from(final_sector))
-            .filter(|&lba| lba < self.root_dir_lba)
+        let end = self.media.fat_start_lba.checked_add(u64::from(final_sector))
+            .filter(|&lba| lba < self.media.root_dir_lba)
             .ok_or(FatError::BadClusterChain)?;
         u32::try_from(end).map_err(|_| FatError::BadClusterChain)?;
 
@@ -80,8 +80,8 @@ impl FatVolume<'_> {
         }
         while cluster <= last {
             let sector = cluster / per_sector;
-            let lba = self.fat_start_lba + u64::from(sector);
-            let count = if self.cache_lba == lba || batch.is_empty() {
+            let lba = self.media.fat_start_lba + u64::from(sector);
+            let count = if self.media.cache_lba == lba || batch.is_empty() {
                 1
             } else {
                 (final_sector - sector + 1).min(sectors)
@@ -95,8 +95,8 @@ impl FatVolume<'_> {
             for index in 0..count {
                 if count > 1 {
                     let start = index as usize * SECTOR;
-                    self.cache.copy_from_slice(&batch[start..start + SECTOR]);
-                    self.cache_lba = lba + u64::from(index);
+                    self.media.cache.copy_from_slice(&batch[start..start + SECTOR]);
+                    self.media.cache_lba = lba + u64::from(index);
                 }
                 let until = ((sector + index + 1) * per_sector).min(last + 1);
                 for current in cluster..until {
@@ -108,32 +108,6 @@ impl FatVolume<'_> {
             }
         }
         Ok(())
-    }
-
-    fn extent_file(&mut self, path: &str) -> Result<FatDirEntry, FatError> {
-        if path.ends_with('/') {
-            return Err(FatError::NotFound);
-        }
-        let mut directory = None;
-        let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
-        while let Some(name) = parts.next() {
-            let want_dir = parts.peek().is_some();
-            let mut found = None;
-            self.visit_directory(directory, |entry| {
-                if found.is_none()
-                    && entry.is_dir == want_dir
-                    && entry.name.eq_ignore_ascii_case(name)
-                {
-                    found = Some(entry);
-                }
-            })?;
-            let entry = found.ok_or(FatError::NotFound)?;
-            if !want_dir {
-                return Ok(entry);
-            }
-            directory = Some(entry.first_cluster);
-        }
-        Err(FatError::NotFound)
     }
 }
 

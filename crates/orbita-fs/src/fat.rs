@@ -11,12 +11,14 @@
 use alloc::format;
 use alloc::string::ToString;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::diskfs::SectorDevice;
 
 mod extent;
+mod reader;
+
+pub use reader::FatReader;
 
 #[cfg(test)]
 mod observed;
@@ -54,6 +56,10 @@ pub enum FatError {
     NotADirectory,
     /// Cluster chain corruption (loop or invalid index).
     BadClusterChain,
+    /// The reader has finished or already failed.
+    ReaderClosed,
+    /// A nonempty read needs space for at least one sector.
+    InvalidBudget,
 }
 
 /// One directory entry.
@@ -77,6 +83,12 @@ pub enum FatKind {
 /// A mounted read-only FAT volume.
 pub struct FatVolume<'d> {
     device: &'d mut dyn SectorDevice,
+    media: Media,
+}
+
+// Keep the mounted geometry and FAT cache independent of the borrow of
+// the device. An owned reader can reborrow it for each bounded step.
+struct Media {
     kind: FatKind,
     fat_start_lba: u64,
     root_dir_lba: u64,
@@ -105,7 +117,10 @@ fn read_sector_of(device: &mut dyn SectorDevice, lba: u64, out: &mut [u8]) -> Re
 impl<'d> FatVolume<'d> {
     /// Mount the FAT volume on `device` (reads the boot sector + BPB).
     pub fn mount(device: &'d mut dyn SectorDevice) -> Result<Self, FatError> {
-        let mut boot = vec![0u8; SECTOR];
+        // Reuse this allocation for the FAT cache after decoding the BPB.
+        let mut boot = Vec::new();
+        boot.try_reserve_exact(SECTOR).map_err(|_| FatError::Io)?;
+        boot.resize(SECTOR, 0);
         read_sector_of(device, 0, &mut boot)?;
 
         if boot[510] != 0x55 || boot[511] != 0xAA {
@@ -178,22 +193,24 @@ impl<'d> FatVolume<'d> {
 
         Ok(Self {
             device,
-            kind,
-            fat_start_lba,
-            root_dir_lba,
-            root_entries,
-            root_cluster,
-            data_start_lba,
-            sectors_per_cluster,
-            total_clusters,
-            cache_lba: u64::MAX,
-            cache: vec![0u8; SECTOR],
+            media: Media {
+                kind,
+                fat_start_lba,
+                root_dir_lba,
+                root_entries,
+                root_cluster,
+                data_start_lba,
+                sectors_per_cluster,
+                total_clusters,
+                cache_lba: u64::MAX,
+                cache: boot,
+            },
         })
     }
 
     /// Detected FAT flavor (diagnostics).
     pub const fn kind(&self) -> FatKind {
-        self.kind
+        self.media.kind
     }
 
     fn read_sector(&mut self, lba: u64, out: &mut [u8]) -> Result<(), FatError> {
@@ -201,20 +218,20 @@ impl<'d> FatVolume<'d> {
     }
 
     fn cluster_lba(&self, cluster: u32) -> u64 {
-        self.data_start_lba + (cluster as u64 - 2) * self.sectors_per_cluster
+        self.media.data_start_lba + (cluster as u64 - 2) * self.media.sectors_per_cluster
     }
 
     fn is_data_cluster(&self, cluster: u32) -> bool {
-        let reserved = match self.kind {
+        let reserved = match self.media.kind {
             FatKind::Fat12 => 0xff0,
             FatKind::Fat16 => 0xfff0,
             FatKind::Fat32 => 0x0fff_fff0,
         };
-        cluster >= 2 && cluster < reserved && cluster - 2 < self.total_clusters
+        cluster >= 2 && cluster < reserved && cluster - 2 < self.media.total_clusters
     }
 
     fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, FatError> {
-        let (fat_offset, entry_bytes): (u64, usize) = match self.kind {
+        let (fat_offset, entry_bytes): (u64, usize) = match self.media.kind {
             FatKind::Fat12 => ((cluster as u64 * 3) / 2, 2),
             FatKind::Fat16 => (cluster as u64 * 2, 2),
             FatKind::Fat32 => (cluster as u64 * 4, 4),
@@ -222,32 +239,28 @@ impl<'d> FatVolume<'d> {
         if !self.is_data_cluster(cluster) {
             return Err(FatError::BadClusterChain);
         }
-        let sector = self.fat_start_lba + fat_offset / SECTOR as u64;
+        let sector = self.media.fat_start_lba + fat_offset / SECTOR as u64;
         let offset = (fat_offset % SECTOR as u64) as usize;
         // FAT12 entries straddling a sector boundary read both bytes from
         // two adjacent sectors; read the second lazily.
-        if self.cache_lba != sector {
-            read_sector_of(self.device, sector, &mut self.cache)?;
-            self.cache_lba = sector;
+        if self.media.cache_lba != sector {
+            read_sector_of(self.device, sector, &mut self.media.cache)?;
+            self.media.cache_lba = sector;
         }
         let value: u64 = if offset + entry_bytes <= SECTOR {
             match entry_bytes {
-                2 => u16::from_le_bytes([self.cache[offset], self.cache[offset + 1]]) as u64,
-                _ => u32::from_le_bytes(self.cache[offset..offset + 4].try_into().unwrap()) as u64,
+                2 => u16::from_le_bytes([self.media.cache[offset], self.media.cache[offset + 1]]) as u64,
+                _ => u32::from_le_bytes(self.media.cache[offset..offset + 4].try_into().unwrap()) as u64,
             }
         } else {
-            let mut next = [0u8; SECTOR];
-            self.read_sector(sector + 1, &mut next)?;
-            match entry_bytes {
-                2 => u16::from_le_bytes([self.cache[offset], next[0]]) as u64,
-                _ => {
-                    let mut bytes = [self.cache[offset], 0, 0, 0];
-                    bytes[1..].copy_from_slice(&next[..3]);
-                    u32::from_le_bytes(bytes) as u64
-                }
-            }
+            // Only packed FAT12 entries can cross a sector boundary.
+            // Retain the second sector for the next link in the run.
+            let low = self.media.cache[offset];
+            read_sector_of(self.device, sector + 1, &mut self.media.cache)?;
+            self.media.cache_lba = sector + 1;
+            u16::from_le_bytes([low, self.media.cache[0]]) as u64
         };
-        let next = match self.kind {
+        let next = match self.media.kind {
             FatKind::Fat12 => {
                 let raw = if cluster & 1 == 1 { value >> 4 } else { value & 0x0FFF };
                 match raw {
@@ -282,10 +295,10 @@ impl<'d> FatVolume<'d> {
         let mut checkpoint = first;
         let mut hops = 0;
         loop {
-            if !self.is_data_cluster(cluster) || hops >= self.total_clusters {
+            if !self.is_data_cluster(cluster) || hops >= self.media.total_clusters {
                 return Err(FatError::BadClusterChain);
             }
-            f(self, self.cluster_lba(cluster), self.sectors_per_cluster)?;
+            f(self, self.cluster_lba(cluster), self.media.sectors_per_cluster)?;
             hops += 1;
             match self.next_cluster(cluster)? {
                 Some(next) if next == checkpoint => return Err(FatError::BadClusterChain),
@@ -422,13 +435,13 @@ impl<'d> FatVolume<'d> {
         &mut self, cluster: Option<u32>, mut visit: impl FnMut(FatDirEntry),
     ) -> Result<(), FatError> {
         let mut scan = DirectoryScan::default();
-        if cluster.is_some() || self.kind == FatKind::Fat32 {
-            self.for_each_cluster(cluster.unwrap_or(self.root_cluster), |volume, lba, sectors| {
+        if cluster.is_some() || self.media.kind == FatKind::Fat32 {
+            self.for_each_cluster(cluster.unwrap_or(self.media.root_cluster), |volume, lba, sectors| {
                 volume.read_dir_sectors(lba, sectors, &mut visit, &mut scan)
             })
         } else {
-            let sectors = (self.root_entries * 32).div_ceil(SECTOR);
-            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut visit, &mut scan)
+            let sectors = (self.media.root_entries * 32).div_ceil(SECTOR);
+            self.read_dir_sectors(self.media.root_dir_lba, sectors as u64, &mut visit, &mut scan)
         }
     }
 
@@ -485,100 +498,45 @@ impl<'d> FatVolume<'d> {
         self.read_matching(path, Some(expected), Some(observe))
     }
 
-    fn read_matching(
+    // Stream each directory and retain only the requested component.
+    // A checked reopen rejects ambiguous parent names as well as leaves.
+    fn find_file(
         &mut self,
         path: &str,
         expected: Option<&FatDirEntry>,
-        mut observer: Option<&mut Observer<'_>>,
-    ) -> Result<Vec<u8>, FatError> {
-        let (parent, file_name) = match path.rsplit_once('/') {
-            Some((parent, name)) if !name.is_empty() => (parent, name),
-            _ => ("", path.trim_start_matches('/')),
-        };
-        let entries = self.list_dir(parent)?;
-        let mut matches = entries
-            .iter()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(file_name));
-        let found = if let Some(expected) = expected {
-            let found = matches.next().ok_or(FatError::NotFound)?;
-            if found.is_dir || found != expected || matches.next().is_some() {
+    ) -> Result<FatDirEntry, FatError> {
+        if path.ends_with('/') {
+            return Err(FatError::NotFound);
+        }
+        let mut directory = None;
+        let mut parts = path.split('/').filter(|part| !part.is_empty()).peekable();
+        while let Some(name) = parts.next() {
+            let want_dir = parts.peek().is_some();
+            let mut found = None;
+            let mut ambiguous = false;
+            self.visit_directory(directory, |entry| {
+                if entry.name.eq_ignore_ascii_case(name) {
+                    if expected.is_some() && (found.is_some() || entry.is_dir != want_dir) {
+                        ambiguous = true;
+                    } else if found.is_none() && entry.is_dir == want_dir {
+                        found = Some(entry);
+                    }
+                }
+            })?;
+            let entry = found.filter(|_| !ambiguous).ok_or(FatError::NotFound)?;
+            if !want_dir {
+                if expected.is_some_and(|original| original != &entry) {
+                    return Err(FatError::NotFound);
+                }
+                return Ok(entry);
+            }
+            if entry.first_cluster == 0 {
                 return Err(FatError::NotFound);
             }
-            found
-        } else {
-            matches.find(|entry| !entry.is_dir).ok_or(FatError::NotFound)?
-        };
-
-        let cluster_bytes = self.sectors_per_cluster as usize * SECTOR;
-        let size = found.size as usize;
-        if size == 0 { return Ok(Vec::new()); }
-        let mut remaining = size.div_ceil(cluster_bytes);
-        if remaining > self.total_clusters as usize {
-            return Err(FatError::BadClusterChain);
+            directory = Some(entry.first_cluster);
         }
-
-        // Read a maximal run of consecutive clusters directly into the
-        // destination. Even the final partial sector uses initialized bytes.
-        let batch = if observer.is_some() {
-            self.device.preferred_read_sectors().clamp(1, 512) * SECTOR
-        } else {
-            64 * 1024
-        };
-        let max_run = (batch / cluster_bytes).max(1);
-        let padded = size.checked_next_multiple_of(SECTOR).ok_or(FatError::Io)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(padded).map_err(|_| FatError::Io)?;
-        let mut observed = 0;
-        let mut cursor = 0;
-        let mut cluster = found.first_cluster;
-        while remaining > 0 {
-            if cluster < 2 || cluster - 2 >= self.total_clusters {
-                return Err(FatError::BadClusterChain);
-            }
-            let first = cluster;
-            let mut count = 1;
-            while count < remaining {
-                let next = self.next_cluster(cluster)?.ok_or(FatError::BadClusterChain)?;
-                if next < 2 || next - 2 >= self.total_clusters {
-                    return Err(FatError::BadClusterChain);
-                }
-                cluster = next;
-                if count == max_run || next != first + count as u32 { break; }
-                count += 1;
-            }
-            let end = cursor + (count * cluster_bytes).min(padded - cursor);
-            let lba = u32::try_from(self.cluster_lba(first)).map_err(|_| FatError::BadClusterChain)?;
-            // Initialize only the next destination. A driver can finish
-            // hashing the *previous* prefix while this one is in flight.
-            out.resize(end, 0);
-            if let Some(visit) = &mut observer {
-                let (prefix, target) = out.split_at_mut(cursor);
-                let mut pending = (observed < cursor).then_some(&prefix[observed..]);
-                let ok = self.device.read_sectors_with_work(lba, target, &mut || {
-                    if let Some(bytes) = pending.take() {
-                        visit(bytes, true);
-                    }
-                });
-                if !ok {
-                    return Err(FatError::Io);
-                }
-                if let Some(bytes) = pending {
-                    visit(bytes, false);
-                }
-                observed = cursor;
-            } else if !self.device.read_sectors(lba, &mut out[cursor..]) {
-                return Err(FatError::Io);
-            }
-            cursor = end;
-            remaining -= count;
-        }
-        out.truncate(size);
-        if let Some(visit) = observer {
-            visit(&out[observed..], false);
-        }
-        Ok(out)
+        Err(FatError::NotFound)
     }
-
 }
 
 #[cfg(test)]
