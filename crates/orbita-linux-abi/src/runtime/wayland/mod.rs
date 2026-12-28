@@ -188,6 +188,10 @@ impl Machine<'_> {
                 memory: &self.vm,
             };
             display.pump(&mut cx, self.trace || display.diagnostic);
+            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+            if let Some(frames) = &display.frame.metrics {
+                self.launch.wayland(frames);
+            }
         }
     }
 }

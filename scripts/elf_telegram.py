@@ -586,6 +586,45 @@ def enter_profile(log, timers, scheduled_row, runtime):
     return groups
 
 
+def wayland_profile(log, first, runtime):
+    """Split the same execution stops at milestones of the private display."""
+    tag = "linux: Telegram Wayland phase "
+    if tag not in log:
+        return None  # Older profiles ended after the execution breakdown.
+    phases = ("connect", "configure", "snapshot", "accept")
+    last_entry = log.rfind("linux: Telegram enter first ")
+    stop = log.find("linux: Telegram stop elapsed_ms=")
+    if (runtime is None or "by_stop" not in runtime or "scheduled" not in first
+            or log.count(tag) != len(phases) or not 0 <= last_entry < log.index(tag)
+            or (stop != -1 and stop <= log.rindex(tag))):
+        raise ValueError("incomplete or misplaced Wayland execution phases")
+    expected = {}
+    for role in ("main", "worker", "child"):
+        expected[role + "_us"] = sum(
+            group[role][key] for group in runtime["by_stop"].values()
+            for key in ("zero_us", "partial_us", "full_us"))
+    expected.update(timers=first["timers"], syscalls=first["scheduled"]["stops"],
+                    local=first["scheduled"]["local"], client=runtime["timer_samples"]["client"])
+    fields = " ".join(key + r"=(0|[1-9][0-9]{0,19})" for key in expected)
+    lines = iter(line for line in log.splitlines() if line.startswith(tag))
+    result = {}
+    for phase in phases:
+        match = re.fullmatch(f"{tag}first {phase} {fields}", next(lines, ""))
+        if not match:
+            raise ValueError("invalid or out-of-order Wayland execution phase")
+        row = dict(zip(expected, map(int, match.groups())))
+        stops = row["timers"] + row["syscalls"]
+        times = (row["main_us"], row["worker_us"], row["child_us"])
+        if (any(n >= 1 << 64 for n in row.values()) or row["client"] > row["timers"]
+                or row["local"] > 64 * stops or sum(t > 0 for t in times) > stops):
+            raise ValueError("inconsistent Wayland phase counters")
+        result[phase] = dict(row, enter_us=sum(times))
+    expected["enter_us"] = runtime["enter"]
+    if any(sum(row[key] for row in result.values()) != n for key, n in expected.items()):
+        raise ValueError("Wayland phases differ from first-frame execution totals")
+    return result
+
+
 def runtime_profile(log, intervals, when, timers):
     """Read the optional test-kit profile of the first accepted surface."""
     tags = tuple("linux: Telegram " + name for name in ("runtime", "dispatch", "timer samples"))
@@ -734,6 +773,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["runtime_us"] = profile
     if (entries := enter_profile(log, first["timers"], first.get("scheduled"), profile)) is not None:
         result["runtime_us"]["by_stop"] = entries
+    if (wayland := wayland_profile(log, first, profile)) is not None:
+        result["runtime_us"]["by_wayland"] = wayland
     if (gaps := desktop_intervals(log, intervals)) is not None:
         result["desktop_gaps_us"] = gaps
     if (frames := draw_intervals(log, gaps)) is not None:

@@ -243,6 +243,65 @@ class Prepared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read(report, timers, stops, times)
 
+    def test_wayland_phases_partition_entries_replies_and_timer_samples(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        collect = module["native_measurements"]
+        log = "\n".join(module["NATIVE_CHECKS"]).replace(
+            "verified profile=telegram ", "verified profile=telegram files=1019 mount_ms=305") + "\n"
+        top = [(1, 4)] + [(0, 0)] * 7
+        log += ("linux: Telegram launch us=75 turns=1 outside=2 enter=2 inside=70 leave=1 max_gap=2\n"
+                "linux: Telegram first elapsed_ms=1390 calls=73 timers=4 enosys=0 "
+                "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n"
+                f"linux: Telegram scheduled first local=69 top={top}\n"
+                "linux: Telegram runtime us first enter=60 dispatch=5 service=3 "
+                "rotate_timer=1 rotate_syscall=1 parked=0 local_reply=2\n"
+                f"linux: Telegram dispatch us first top={top}\n"
+                "linux: Telegram timer samples first client=3 linker=0 libc=0 "
+                "qt=0 text=0 wayland=0 other=1\n")
+        entries = ""
+        for label, zero, us, partial, full in (
+                ("timer main", 2, 16, 0, 0), ("timer worker", 0, 0, 0, 1),
+                ("timer child", 1, 2, 0, 0), ("syscall main", 1, 1, 1, 0),
+                ("syscall worker", 2, 13, 0, 0), ("syscall child", 0, 0, 0, 0)):
+            entries += (f"linux: Telegram enter first {label} zero={zero} zero_us={us} "
+                        f"partial={partial} partial_us={partial * 8} full={full} full_us={full * 20} "
+                        f"local={full * 64 + partial * 5} compared=0 same=0\n")
+        rows = [f"linux: Telegram Wayland phase first {phase} main_us={main} worker_us={worker} "
+                f"child_us={child} timers={timers} syscalls={syscalls} local={local} client={client}\r\n"
+                for phase, main, worker, child, timers, syscalls, local, client in (
+                    ("connect", 16, 0, 2, 3, 0, 0, 2), ("configure", 0, 0, 0, 0, 0, 0, 0),
+                    ("snapshot", 8, 20, 0, 1, 1, 69, 1), ("accept", 1, 13, 0, 0, 3, 0, 0))]
+        phases = "".join(rows)
+        legacy = log + entries
+        self.assertNotIn("by_wayland", collect(legacy, False)["runtime_us"])
+        report = collect(legacy + phases, False)["runtime_us"]["by_wayland"]
+        self.assertEqual([row["enter_us"] for row in report.values()], [18, 0, 28, 14])
+        self.assertEqual(report["snapshot"]["local"], 69)
+        self.assertEqual(report["connect"]["client"], 2)
+        lf_report = collect(legacy + phases.replace("\r", ""), False)
+        self.assertEqual(report, lf_report["runtime_us"]["by_wayland"])
+        for bad in (log + phases, log + phases + entries, legacy + phases + rows[0],
+                    legacy + "".join(rows[1:]), legacy + "".join(rows[::-1]),
+                    legacy + "linux: Telegram stop elapsed_ms=1500\n" + phases):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                collect(bad, False)
+        for old, new in (("configure", "connect"), ("first accept", "stop accept"),
+                         ("main_us=8 worker_us=20", "main_us=9 worker_us=19"),
+                         ("child_us=2", "child_us=0"), ("timers=3", "timers=4"),
+                         ("client=2", "client=4"), ("client=1", "client=0"),
+                         ("syscalls=3", "syscalls=1"), ("local=69", "local=68"),
+                         ("local=69", "local=18446744073709551616"),
+                         ("client=0", "client=00"), ("timers=0", "timers=0 extra=1")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                collect(legacy + phases.replace(old, new), False)
+        # Totals alone cannot catch execution moved into a phase with no stops.
+        for field in ("client", "local", "main_us"):
+            empty = rows[1].replace(f"{field}=0", f"{field}=1")
+            value = report["snapshot"][field]
+            shorter = rows[2].replace(f"{field}={value}", f"{field}={value - 1}")
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                collect(legacy + rows[0] + empty + shorter + rows[3], False)
+
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         collect = module["native_measurements"]

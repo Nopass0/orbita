@@ -6,6 +6,8 @@ mod native;
 mod damage;
 #[cfg(not(feature = "tools"))]
 mod keyboard;
+#[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+mod launch;
 #[cfg(not(feature = "tools"))]
 mod refresh;
 

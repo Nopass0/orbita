@@ -30,7 +30,7 @@ macro_rules! launch_time {
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 mod launch;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
-pub use launch::{EntryStats, LaunchProfile};
+pub use launch::{EntryStats, LaunchProfile, WaylandStats};
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod domain;

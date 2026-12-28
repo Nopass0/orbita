@@ -7,7 +7,9 @@ use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 mod entry;
+mod wayland;
 pub use entry::EntryStats;
+pub use wayland::WaylandStats;
 
 /// Elapsed microseconds and timer sample counts from mapping to the first
 /// accepted window. The desktop's own work between turns is excluded.
@@ -18,6 +20,10 @@ pub struct LaunchProfile {
     /// Breakdown of `enter` by stop (timer, syscall), then by thread
     /// (primary leader, primary worker, any descendant). No IDs are retained.
     pub entries: [[EntryStats; 3]; 2],
+    /// Entry costs up to the first accepted connection, initial top-level
+    /// configure, buffer snapshot and acceptance by the window owner.
+    /// Each row excludes the preceding rows.
+    pub by_wayland: [WaylandStats; 4],
     /// Linux syscall handlers, including retries of deferred operations.
     pub dispatch: u64,
     /// Wayland service and the notification pump, outside syscall handlers.
@@ -156,6 +162,7 @@ struct Active {
     now: fn() -> u64,
     totals: Box<[u64; 512]>,
     entries: entry::Tracker,
+    closed_phases: usize,
     code: Code,
     report: LaunchProfile,
 }
@@ -194,6 +201,7 @@ impl Monitor {
             now,
             totals: Box::new([0; 512]),
             entries: entry::Tracker::default(),
+            closed_phases: 0,
             code,
             report: LaunchProfile::default(),
         }));
@@ -201,6 +209,7 @@ impl Monitor {
 
     pub(super) fn finish(&mut self) -> Option<LaunchProfile> {
         let mut p = self.active.take()?;
+        p.finish_phases();
         p.report.top = Counters::ranking(&p.totals);
         Some(p.report)
     }

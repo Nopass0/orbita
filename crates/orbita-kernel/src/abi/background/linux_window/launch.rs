@@ -74,6 +74,14 @@ impl Launch {
                 ));
             }
         }
+        let phases = ["connect", "configure", "snapshot", "accept"];
+        for (phase, row) in phases.into_iter().zip(&p.by_wayland) {
+            let [main, worker, child] = row.role_us;
+            log_line_fmt(format_args!(
+                "linux: Telegram Wayland phase first {phase} main_us={main} worker_us={worker} child_us={child} timers={} syscalls={} local={} client={}",
+                row.timers, row.syscalls, row.local, row.client
+            ));
+        }
     }
 
     pub(in crate::abi::background) fn yielded(&mut self) {

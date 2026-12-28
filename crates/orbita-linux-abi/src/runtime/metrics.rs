@@ -181,6 +181,9 @@ pub(super) struct Frames {
     #[cfg(feature = "tools")]
     pub(super) unmapped: u64,
     pub(super) connected: u64,
+    // At least one initial xdg_surface.configure was queued for a top-level.
+    #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+    pub(super) initial_configure: bool,
     pub(super) requests: u64,
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,
