@@ -403,9 +403,15 @@ impl Family {
     }
 
     fn slot(&self) -> Result<u32> {
-        (1..EXEC_SLOT)
-            .find(|slot| self.parked_memory().all(|vm| vm.slot() != *slot))
-            .ok_or(11)
+        // Each stopped root occupies one slot even if its image is
+        // shared by vfork. Visit each owner once. Zero is the active
+        // root and EXEC_SLOT must remain free for atomic image exchange.
+        let mut used = [false; EXEC_SLOT as usize];
+        used[0] = true;
+        for vm in self.parked_memory() {
+            *used.get_mut(vm.slot() as usize).ok_or(11)? = true;
+        }
+        used.iter().position(|&taken| !taken).map(|v| v as u32).ok_or(11)
     }
 
     fn peer(&self, space: &Rc<()>) -> Option<usize> {

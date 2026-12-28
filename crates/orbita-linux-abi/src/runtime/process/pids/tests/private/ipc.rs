@@ -148,7 +148,10 @@ fn exhausting_private_child_slots_is_reversible_and_never_consumes_an_id() {
     let mut r = Registers::default();
     let p = m.vm.allocate(16384, 4096, 3).unwrap();
     let init = enter(&mut m, &mut r, p);
-    let cap = crate::context::PARKED_SPACES as usize - 1;
+    let cap = crate::context::PARKED_SPACES - 1;
+    // Test the table ceiling separately from the default RLIMIT_NPROC.
+    // Production callers cannot raise the hard limit this way.
+    m.limits[6] = (cap as u64 + 2, cap as u64 + 2);
     let mut children = Vec::new();
     while m.family.count() < cap {
         let id = spawn(&mut m, &mut r, NEXT);
@@ -159,6 +162,7 @@ fn exhausting_private_child_slots_is_reversible_and_never_consumes_an_id() {
     assert_eq!(call(&mut m, 56, [NEXT, 0, 0, 0, 0, 0]), Err(11));
     assert_eq!(m.family.next, next);
     assert_eq!(m.family.count(), cap);
+    assert_eq!(m.family.slot(), Err(11));
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     assert!(format!("{}", m.family.active.diagnostics).contains("clone_eagain=PrivatePidLimit"));
     let (id, raw) = children.pop().unwrap();
@@ -167,6 +171,8 @@ fn exhausting_private_child_slots_is_reversible_and_never_consumes_an_id() {
     switch(&mut m, &mut r, init);
     assert_eq!(m.wait4([id, p, 0, 0, 0, 0]), Ok(id));
     assert_eq!(m.vm.word(p).unwrap() as u32, 12 << 8);
+    let free = m.family.slot().unwrap();
+    assert!(free > 0 && free < crate::context::PARKED_SPACES as u32);
     let replacement = spawn(&mut m, &mut r, NEXT);
     assert_ne!(replacement, id);
     assert_eq!(m.family.count(), cap);

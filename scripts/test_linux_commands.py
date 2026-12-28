@@ -71,6 +71,21 @@ class DynamicCommands(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(log + "native: command mapped pid=8 prepare_us=2912\n", self.runs, self.sizes)
 
+    def test_family_requires_two_complete_batches_and_limit_check(self):
+        data = b"10 live forks, 10 PID scopes, isolated pages, NPROC limit and slot reuse verified\n"
+        record = self.log.partition("native: ORBIMG command pid=9")[0]
+        record = record.replace("stdout=14", f"stdout={len(data)}")
+        proof = [("process-family", data)]
+        sizes = {"orb-many": 12345}
+        self.assertEqual(check(record, proof, sizes)[0]["status"], 0)
+        self.assertNotIn("process-family", probe["DEFAULT_CASES"])
+        for text in [b"10 live forks", b"10 PID scopes", b"NPROC", b"isolated pages", b"slot reuse"]:
+            with self.assertRaises(ValueError):
+                check(record, [("process-family", data.replace(text, b"-" * len(text)))], sizes)
+        for wrong in [record.replace("exit=0", "exit=12"), record.replace("enosys=0", "enosys=2")]:
+            with self.assertRaises(ValueError):
+                check(wrong, proof, sizes)
+
     def test_ipc_poll_requires_both_control_messages_and_reap(self):
         output = b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n"
         record = self.log.partition("native: ORBIMG command pid=9")[0]

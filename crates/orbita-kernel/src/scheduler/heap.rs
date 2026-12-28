@@ -35,7 +35,7 @@ pub(super) struct PrivateHeap {
     aliases: Arc<Mutex<sparse::Aliases>>,
     #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
     fork_stats: private::Stats,
-    parked: [Option<Parked>; orbita_abi::context::PARKED_SPACES],
+    parked: orbita_mm::paging::parked::Slots<Parked, { orbita_abi::context::PARKED_SPACES }>,
     fixed: Option<fixed::Overlay>,
     // The lease outlives every active or parked low mapping in this runtime.
     lease: Option<fixed::Lease>,
@@ -176,7 +176,7 @@ impl Drop for PrivateHeap {
                 free_frame(frame)
             }
         }
-        for space in &mut self.parked {
+        for space in self.parked.iter_mut() {
             drop(space.take());
         }
         drop(self.lease.take());
@@ -503,7 +503,13 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     if heap.root != root || heap.shared().is_some() {
         return None;
     }
-    let slot = heap.parked.get_mut(slot.checked_sub(1)? as usize)?;
+    let index = slot.checked_sub(1)? as usize;
+    if !fork {
+        // An exec mapping must already have a stopped source. A read
+        // from an empty position must never grow the child table.
+        heap.parked.get(index)?.as_ref()?;
+    }
+    let slot = heap.parked.get_mut(index)?;
     // Keep an empty root unpublished until the first mapping succeeds.
     let mut pending = if fork && slot.is_none() {
         Some(Parked::empty(&heap.aliases)?)
@@ -602,7 +608,7 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
             && orbita_abi::context::MAP_CHUNK == sparse::LIMIT
     );
     let root = read_cr3();
-    if !owns_context(root) || (!matches!(req.a1, ALIAS | ALIAS_FROM) && req.a4 > 7) {
+    if !owns_context(root) || !orbita_abi::context::valid_page_argument(req.a1, req.a4) {
         return None;
     }
     let mut guard = SCHEDULER.lock();
@@ -681,14 +687,13 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     }
     if matches!(req.a1, COPY_RANGE | EXCHANGE | DISCARD) {
         let position = req.a4.checked_sub(1)? as usize;
-        let slot = heap.parked.get_mut(position)?;
         if req.a1 != COPY_RANGE && (addr != 0 || len != 0) {
             return None;
         }
         if req.a1 == DISCARD {
-            drop(slot.take());
-            return Some(());
+            return heap.parked.discard(position);
         }
+        let slot = heap.parked.get_mut(position)?;
         if slot.is_none() {
             *slot = Some(Parked::empty(&heap.aliases)?);
         }

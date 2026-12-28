@@ -1489,7 +1489,11 @@ mod tests {
         live.exchange(&mut child).unwrap();
         drop(child);
         assert_eq!(live.word(base), Ok(42));
-        assert!(live.fork(0).is_err() && live.fork(8).is_err());
+        assert!(live.fork(0).is_err());
+        assert_eq!(live.fork(8).unwrap().slot(), 8);
+        let last = crate::context::PARKED_SPACES as u32;
+        assert_eq!(live.fork(last).unwrap().slot(), last);
+        assert!(live.fork(last + 1).is_err());
     }
 
     #[test]

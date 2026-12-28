@@ -52,7 +52,48 @@ pub const ALIAS_FROM: u64 = 8;
 /// bits and bytes. A failed request leaves all mappings unchanged.
 pub const PRIVATE_COPY: u64 = 9;
 /// Per-process inactive slots, numbered 1 through this inclusive bound.
-pub const PARKED_SPACES: usize = 7;
+/// The Linux ABI reserves the last position for image replacement.
+/// Child positions are allocated only as needed, up to the process limit.
+pub const PARKED_SPACES: usize = 128;
+const _: () = assert!(PARKED_SPACES < 4096);
+
+/// Validate the last page-operation argument according to the operation.
+/// Only memory protection flags have a three-bit representation. Numbered
+/// private copies and the reserved exec slot use the full slot range.
+pub fn valid_page_argument(operation: u64, value: u64) -> bool {
+    match operation {
+        COMMIT | PROTECT => value <= 7,
+        RELEASE | PRIVATE_COPY => value == 0,
+        COPY_RANGE | EXCHANGE | DISCARD => (1..=PARKED_SPACES as u64).contains(&value),
+        ALIAS => alias_source(value).is_some(),
+        ALIAS_FROM => parked_alias_source(value).is_some(),
+        _ => false,
+    }
+}
+
+#[test]
+fn slot_numbers_are_independent_of_page_protection_flags() {
+    for op in [COPY_RANGE, EXCHANGE, DISCARD] {
+        assert!(!valid_page_argument(op, 0));
+        for slot in 1..=PARKED_SPACES as u64 {
+            assert!(valid_page_argument(op, slot));
+        }
+        assert!(!valid_page_argument(op, PARKED_SPACES as u64 + 1));
+        assert!(!valid_page_argument(op, u64::MAX));
+    }
+    for op in [COMMIT, PROTECT] {
+        assert!(valid_page_argument(op, 7));
+        assert!(!valid_page_argument(op, 8));
+    }
+    for op in [RELEASE, PRIVATE_COPY] {
+        assert!(valid_page_argument(op, 0));
+        assert!(!valid_page_argument(op, 1));
+    }
+    assert!(valid_page_argument(ALIAS, MAP_BASE));
+    assert!(!valid_page_argument(ALIAS_FROM, MAP_BASE));
+    assert!(valid_page_argument(ALIAS_FROM, MAP_BASE | PARKED_SPACES as u64));
+    assert!(!valid_page_argument(u64::MAX, 0));
+}
 
 /// Pack an aligned user source and destination slot for [ALIAS].
 /// Slot 0 means the currently stopped address space.
@@ -95,7 +136,9 @@ fn aliases_only_name_sparse_memory_and_existing_slot_numbers() {
         assert!(alias_argument(address, 0).is_none());
     }
     assert!(alias_argument(MAP_BASE, PARKED_SPACES as u32 + 1).is_none());
-    assert!(alias_source(MAP_BASE | 8).is_none());
+    assert_eq!(parked_alias_source(MAP_BASE | 8), Some((MAP_BASE, 8)));
+    assert_eq!(alias_source(MAP_BASE | 128), Some((MAP_BASE, 128)));
+    assert!(alias_source(MAP_BASE | 129).is_none());
     assert!(alias_source(MAP_BASE | 0x800).is_none());
 }
 
