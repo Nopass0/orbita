@@ -219,6 +219,56 @@ python3 -B scripts/upstream_apps.py yandex --report yandex.json
 должен существовать. Перед импортом дополнительно сверяется закреплённый
 хеш выпуска. Пакет другого выпуска можно проверить без `--output`.
 
+### Проверка загрузчика Discord без сети
+
+В проверенном DEB для amd64 версии 1.0.177 первичная программа находится
+по пути `/usr/share/discord/discord` с маленькой буквы. При ручном разборе
+через `deb_command.py` укажите этот путь в `--program`.
+[По описанию Discord](https://discord.com/blog/discord-linux-a-year-of-upgrades),
+настольный клиент загружается отдельно при первом запуске. Офлайн-проверка
+ограничена загрузчиком, в отчёте всегда стоит `full_client_verified=false`.
+
+[Ручной сценарий](../.github/workflows/discord-window.yml) сверяет размер
+DEB (4 646 180 байт) и SHA-256 с закреплённым выпуском. В образе ожидаются
+программа, соседний помощник `updater_bootstrap`, файл `launcher.conf`
+и проверенные библиотеки. Ссылки на исполняемые файлы и установочные
+сценарии из DEB не запускаются. При смене выпуска сценарий отдельно
+пытается получить отчёт статической проверки `audit.json`.
+
+Для повтора подготовьте редактор связей Orbita, `orbita-build` и
+`gui_workflow_disk`, как в сценарии. Используйте новые каталоги для
+результатов и диска с единственной командой.
+
+```sh
+mkdir target/discord-proof target/discord-commands
+python3 -B scripts/upstream_apps.py discord --libraries target/vendor-debs \
+  --report target/discord-proof/input.json --output target/discord-commands/discord.orbimg
+target/release/orbita-build pack-all --commands target/discord-commands
+cargo kernel --locked --no-default-features \
+  --features v8-browser,desktop-screenshots,test-kit,command-pages,orbita-linux-abi/syscall-tail
+python3 -B scripts/qemu-discord-window.py --report target/discord-proof/input.json \
+  --pkg target/orbita-commands-pkg.img --record-window --out target/discord-proof/guest
+```
+
+```mermaid
+flowchart TD
+    A["Официальный DEB"] --> B{"Совпадают версия, размер и SHA-256?"}
+    B -->|Нет| C["Статический отчёт о другой версии"]
+    B -->|Да| D["Проверить программу, помощник и launcher.conf"]
+    D --> E["Собрать ORBIMG и сверить весь файл на FAT"]
+    E --> F["Запустить в Orbita без сетевого устройства"]
+    F --> G["Сравнить снимки, счётчики кадров, завершение и ошибки"]
+```
+
+Сценарий сверяет хеш всего файла на диске с `input.json`, загружает
+Orbita без сетевого адаптера и запускает `bg --window discord` без
+аргументов приложения. Для успеха требуются кадр Wayland, видимое
+содержимое экрана и штатный выход после Alt+F4 без сбоев процессов
+и неподдержанных вызовов. Последний подтверждённый этап остаётся в
+`guest/results.json` и при неудаче. В архив `discord-window` входят
+отчёты, доступные снимки экрана и запись `guest/navigation.mp4`.
+Пакет, гостевой диск и журнал последовательного порта в архив не входят.
+
 ### Запуск Яндекс Браузера в отдельной загрузке
 
 [Ручной сценарий](../.github/workflows/yandex-window.yml) запускает

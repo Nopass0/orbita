@@ -1,0 +1,88 @@
+name: Discord launcher on Orbita
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launcher:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Install guest tools
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl mtools dosfstools ffmpeg
+          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_chromium_window test_upstream_apps test_deb_command test_discord_release test_discord_window
+      - name: Build the Orbita import tools
+        run: |
+          cargo build --release --locked -p orbita-build
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          mkdir -p target/orbita-rtld
+          docker run --rm --workdir /orbita \
+            -v "$PWD/scripts:/orbita/scripts:ro" \
+            -v "$PWD/crates/orbita-linux-abi/profiles:/orbita/crates/orbita-linux-abi/profiles:ro" \
+            -v "$PWD/target/orbita-rtld:/orbita/target/orbita-rtld" \
+            debian:13-slim bash -euc '
+              apt-get -o Acquire::Retries=2 update
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                python3 build-essential linux-libc-dev dpkg-dev bison gawk xz-utils ca-certificates
+              gcc -dumpfullversion
+              ld --version | head -n1
+              python3 -B scripts/build-orbita-rtld.py
+            '
+      - name: Verify the pinned DEB and import only the bootstrap
+        id: package
+        run: |
+          mkdir target/discord-proof target/discord-commands
+          python3 -B scripts/upstream_apps.py discord --libraries "$RUNNER_TEMP/debs" \
+            --report target/discord-proof/input.json --output target/discord-commands/discord.orbimg
+          target/release/orbita-build verify target/discord-commands/discord.orbimg
+          target/release/orbita-build pack-all --commands target/discord-commands
+      - name: Inspect a changed release without importing or running it
+        if: failure() && steps.package.outcome == 'failure'
+        run: |
+          python3 -B scripts/upstream_apps.py discord --report target/discord-proof/audit.json
+      - name: Build the diagnostic Orbita kernel
+        run: |
+          features=v8-browser,desktop-screenshots,test-kit,command-pages,orbita-linux-abi/syscall-tail
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+      - name: Check the unmodified launcher in a fresh guest without a network adapter
+        run: |
+          accel=$(bash scripts/qemu-ci-cpu.sh)
+          python3 -B scripts/qemu-discord-window.py --report target/discord-proof/input.json \
+            --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
+            --out target/discord-proof/guest
+      - name: Convert guest screenshots
+        if: always()
+        run: |
+          shopt -s nullglob
+          for frame in target/discord-proof/guest/discord-*.ppm; do
+            ffmpeg -nostdin -loglevel error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
+          done
+          if test -s target/discord-proof/guest/navigation.mp4; then
+            ffmpeg -nostdin -loglevel error -xerror -threads 1 -i target/discord-proof/guest/navigation.mp4 -f null -
+          fi
+      - name: Keep only measurements and guest captures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: discord-window
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/discord-proof/input.json
+            target/discord-proof/audit.json
+            target/discord-proof/guest/results.json
+            target/discord-proof/guest/navigation.mp4
+            target/discord-proof/guest/discord-*.png

@@ -36,6 +36,16 @@ OFFICIAL = {
                          ("telegram.org", "t.me", "telegram-cdn.org", "cdn4.telesco.pe"), None),
 }
 YANDEX_SHA256 = "049a39a5e23f7203ffc3065bad5cad2d5565ad9431ad3b589da1c279d9c0c545"
+# Reviewed amd64 bootstrap release. A subsequent client download is not
+# part of this package. Never run its maintainer scripts on the host.
+DISCORD_VERSION = "1.0.177"
+DISCORD_SHA256 = "fa63dab2d34a6c45060930816adb97d32d224f6d02c0e3900231fa6352b60e71"
+DISCORD_SIZE = 4_646_180
+DISCORD_PROGRAM = "/usr/share/discord/discord"
+DISCORD_HELPER = "updater_bootstrap"
+DISCORD_DATA = "launcher.conf"
+DISCORD_FILES = {"discord": 398_448, DISCORD_HELPER: 9_678_384}
+
 LIMIT = 512 << 20
 INDEX = 8 << 20
 
@@ -126,9 +136,15 @@ def inventory(path):
     rows = []
     data = []
     other_packs = []
+    launcher = []
     counts = {"regular": 0, "links": 0, "candidates": 0}
 
     def visit(key, item, stream):
+        if key.as_posix() == "usr/share/discord/" + DISCORD_DATA:
+            if (launcher or not item.isreg() or item.issparse() or item.mode & 0o6111
+                    or not 0 < item.size <= 64 << 10):
+                raise ValueError("invalid or duplicate Discord launcher configuration")
+            launcher.append(dict(name=DISCORD_DATA, bytes=item.size))
         if item.issym() or item.islnk():
             counts["links"] += 1
             if (len(rows) < 96 and (key.parent.as_posix() == "usr/bin" or key.name in
@@ -169,7 +185,7 @@ def inventory(path):
                              privileged=bool(item.mode & 0o6000)))
 
     deb.archive_members(path, visit)
-    return dict(counts, entries=rows, yandex_data=data, other_packs=other_packs)
+    return dict(counts, entries=rows, yandex_data=data, other_packs=other_packs, discord_data=launcher)
 
 
 def unique_program(catalog, package):
@@ -229,18 +245,49 @@ def browser_helpers(catalog):
     return [name]
 
 
+def discord_release(path):
+    """Pin the bytes on disk before inspecting any Debian metadata."""
+    path = deb.regular(path)
+    if path.stat().st_size != DISCORD_SIZE or deb.digest(path) != DISCORD_SHA256:
+        raise ValueError("review this Discord package version before importing its code")
+    info = deb.control(path)
+    if (info.get("Package"), info.get("Version"), info.get("Architecture"), info.get("sha256")) != (
+            "discord", DISCORD_VERSION, "amd64", DISCORD_SHA256):
+        raise ValueError("unexpected Discord release metadata")
+
+
+def discord_selection(catalog):
+    """Only the adjacent configuration and updater are in this image."""
+    if unique_program(catalog, "discord") != DISCORD_PROGRAM:
+        raise ValueError("unexpected Discord launcher path")
+    for name, size in DISCORD_FILES.items():
+        path = "/usr/share/discord/" + name
+        hits = [entry for entry in catalog["entries"] if entry["path"] == path]
+        if (len(hits) != 1 or hits[0]["format"] != "x86-64"
+                or hits[0].get("privileged") is not False or hits[0].get("bytes") != size):
+            raise ValueError("unexpected Discord executable " + name)
+    if [row["name"] for row in catalog["discord_data"]] != [DISCORD_DATA]:
+        raise ValueError("missing Discord launcher configuration")
+    return [DISCORD_DATA], [DISCORD_HELPER]
+
+
 def inspect_deb(path, name, cache=None, output=None, builder=None):
+    if output and name == "discord":
+        discord_release(path)
     catalog = inventory(path)
     alternative = unique_program(catalog, name)
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
-    inputs = libraries(cache) if cache else []
     resources, helpers = [], []
-    if output:
+    if output and name == "discord":
+        resources, helpers = discord_selection(catalog)
+        report["scope"] = "launcher"
+    elif output:
         if name != "yandex-browser-stable" or alternative != "/opt/yandex/browser/yandex_browser":
             raise ValueError("unexpected browser program path")
         resources = sorted(row["name"] for row in catalog["yandex_data"])
         helpers = browser_helpers(catalog)
+    inputs = libraries(cache) if cache else []
     args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers, output=output,
                               builder=builder, library_deb=inputs)
     try:
@@ -367,16 +414,20 @@ def inspect(app, report, reader, cache=None, output=None, builder=None, apksigne
             report["index"] = download(url, hosts, index, INDEX)
             url, size, digest = yandex_entry(index)
         path = root / "release"
-        result = report["download"] = download(url, hosts, path, LIMIT)
+        limit = DISCORD_SIZE if output and app == "discord" else LIMIT
+        result = report["download"] = download(url, hosts, path, limit)
         if app == "yandex":
             if result["bytes"] != size or result["sha256"] != digest:
                 raise ValueError("vendor index and package disagree")
             report["index_match"] = True
         if package:
-            if output and (app != "yandex" or not cache or output.name != "yandex_browser.orbimg"):
-                raise ValueError("only the reviewed Yandex executable has an image profile")
-            if output and result["sha256"] != YANDEX_SHA256:
-                raise ValueError("review this package version before importing its code")
+            if output:
+                profiles = {"yandex": ("yandex_browser.orbimg", YANDEX_SHA256),
+                            "discord": ("discord.orbimg", DISCORD_SHA256)}
+                if app not in profiles or not cache or output.name != profiles[app][0]:
+                    raise ValueError("invalid private image profile")
+                if result["sha256"] != profiles[app][1] or (app == "discord" and result["bytes"] != DISCORD_SIZE):
+                    raise ValueError("review this package version before importing its code")
             return inspect_deb(path, package, cache, output, builder)
         if app == "telegram-linux":
             return desktop(path)
@@ -403,15 +454,15 @@ def main(argv=None):
     parser.add_argument("--apksigner", type=Path,
                         help="absolute path to Android SDK apksigner for independent verification")
     parser.add_argument("--libraries", type=Path, help="folder for pinned amd64 desktop libraries")
-    parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg for a private test disk")
+    parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg or discord.orbimg for a private test disk")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
     args = parser.parse_args(argv)
     if args.apksigner is not None and (args.app != "telegram-android" or not args.apksigner.is_absolute()):
         parser.error("--apksigner requires telegram-android and an absolute path")
     if args.libraries and args.app not in ("yandex", "discord"):
         parser.error("--libraries requires yandex or discord")
-    if args.output and (args.app != "yandex" or not args.libraries):
-        parser.error("--output requires yandex and --libraries")
+    if args.output and (args.app not in ("yandex", "discord") or not args.libraries):
+        parser.error("--output requires yandex or discord with --libraries")
     report = dict(app=args.app, launched=False)
     try:
         report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output,

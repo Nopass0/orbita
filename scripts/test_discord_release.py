@@ -1,0 +1,132 @@
+"""Offline checks of the Discord launcher profile. No vendor binaries are used."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_deb_command import CODE, deb, record
+import upstream_apps as apps
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.output = self.root / "discord.orbimg"
+        self.package = self.root / "launcher.deb"
+        self.result = dict(host="stable.dl2.discordapp.net", bytes=apps.DISCORD_SIZE,
+                           sha256=apps.DISCORD_SHA256)
+
+    def test_changed_release_or_destination_is_rejected_before_parsing(self):
+        with patch.object(apps, "inspect_deb") as inspect:
+            for result, cache, output in [
+                (dict(self.result, sha256="0" * 64), self.root, self.output),
+                (dict(self.result, bytes=apps.DISCORD_SIZE - 1), self.root, self.output),
+                (self.result, self.root, self.root / "yandex_browser.orbimg"),
+                (self.result, self.root, self.root / "Discord.orbimg"),
+                (self.result, None, self.output),
+            ]:
+                with patch.object(apps, "download", return_value=result), self.assertRaises(ValueError):
+                    apps.inspect("discord", {}, None, cache, output)
+            inspect.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_changed_disk_bytes_stop_before_debian_tools_or_dependencies(self):
+        def download(url, hosts, destination, limit):
+            self.assertEqual((url, hosts), apps.OFFICIAL["discord"][:2])
+            self.assertEqual(limit, apps.DISCORD_SIZE)
+            with destination.open("xb") as dest:
+                dest.truncate(limit)
+            return self.result
+
+        with patch.object(apps, "download", download), patch.object(apps.deb, "control") as metadata, \
+                patch.object(apps, "libraries") as libraries, self.assertRaisesRegex(ValueError, "Discord package"):
+            apps.inspect("discord", {}, None, self.root, self.output)
+        metadata.assert_not_called()
+        libraries.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_installer_script_links_aliases_and_other_executables_are_never_selected(self):
+        def catalog():
+            rows = [dict(path="/usr/share/discord/" + name, format="x86-64", privileged=False,
+                         bytes=size) for name, size in apps.DISCORD_FILES.items()]
+            rows += [dict(path="/usr/bin/discord", format="link"),
+                     dict(path="/usr/share/discord/postinst.sh", format="script", privileged=False)]
+            return dict(entries=rows, candidates=3, discord_data=[dict(name="launcher.conf", bytes=20)])
+
+        self.assertEqual(apps.discord_selection(catalog()), (["launcher.conf"], ["updater_bootstrap"]))
+        for index in (0, 1):
+            for update in [dict(privileged=True), dict(bytes=1), dict(format="script"),
+                           dict(format="link"), dict(path="/other/file")]:
+                sample = catalog()
+                sample["entries"][index].update(update)
+                with self.assertRaises(ValueError):
+                    apps.discord_selection(sample)
+            sample = catalog()
+            sample["entries"].append(sample["entries"][index])
+            with self.assertRaises(ValueError):
+                apps.discord_selection(sample)
+        sample = catalog()
+        sample["discord_data"] = []
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            apps.discord_selection(sample)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_configuration_must_be_a_single_small_non_executable_regular_file(self):
+        name = "./usr/share/discord/launcher.conf"
+        for i, items in enumerate(([record(name, link="postinst.sh")],
+                                   [record(name, b"content", 0o755)],
+                                   [record(name, b"")], [record(name, bytes(65537))],
+                                   [record(name, b"one"), record(name, b"two")])):
+            sample = self.root / f"bad{i}.deb"
+            deb(sample, *items)
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                apps.inventory(sample)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_pinned_deb_chooses_only_the_reviewed_inputs(self):
+        root = "./usr/share/discord/"
+        deb(self.package, record(root + "discord", CODE, 0o755),
+            record(root + "updater_bootstrap", CODE, 0o755),
+            record(root + "launcher.conf", b"sample config"),
+            record(root + "postinst.sh", b"#!/bin/sh\nexit 1\n", 0o755),
+            record("./usr/bin/discord", link="/usr/share/discord/discord"))
+        size, digest = self.package.stat().st_size, apps.deb.digest(self.package)
+        files = {name: len(CODE) for name in apps.DISCORD_FILES}
+
+        def download(url, hosts, destination, limit):
+            self.assertEqual(limit, size)
+            shutil.copyfile(self.package, destination)
+            return dict(self.result, bytes=size, sha256=digest)
+
+        def verify(selection, libraries, builder, output):
+            self.assertEqual(selection.entry.as_posix(), "usr/share/discord/discord")
+            self.assertEqual({key.name: value for key, value in selection.wanted.items()},
+                             {"discord": "program", "updater_bootstrap": "helper", "launcher.conf": "data"})
+            self.assertEqual(set(selection.members), set(selection.wanted))
+            self.assertEqual(output, self.output)
+            return dict(file=str(output))
+
+        with patch.multiple(apps, DISCORD_SIZE=size, DISCORD_SHA256=digest, DISCORD_FILES=files), \
+                patch.object(apps, "download", download), patch.object(apps, "libraries", return_value=[]), \
+                patch.object(apps.deb, "needed", return_value=set()), \
+                patch.object(apps.deb, "convert", side_effect=verify) as convert:
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                apps.inspect("discord", {}, None, self.root, self.output)
+            convert.assert_not_called()
+            with patch.object(apps, "DISCORD_VERSION", "1.2.3"):
+                report = self.root / "result.json"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(apps.main(["discord", "--report", str(report), "--libraries",
+                                                str(self.root), "--output", str(self.output)]), 0)
+                row = json.loads(report.read_text())
+                self.assertIs(row["launched"], False)
+                self.assertEqual(row["inspection"]["scope"], "launcher")
+                self.assertEqual(row["inspection"]["requested_helpers"], ["updater_bootstrap"])
+                self.assertEqual(row["inspection"]["requested_resources"], ["launcher.conf"])
+                convert.assert_called_once()
