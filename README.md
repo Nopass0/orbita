@@ -333,6 +333,9 @@ Win64. Linux-программа устанавливается в формате
 На обеих архитектурах [ShareOut передаёт строку в CopyText](docs/apk-share.md#из-shareout-в-copytext)
 после выбора адресата. [Снимки отправки, копирования и сохранения](docs/screenshots.md#dec28-share)
 сделаны после загрузки без сети.
+В [LaunchCount](docs/screenshots.md#dec28-launch-count) метод из второго DEX
+принимает контекст приложения и меняет счётчик до появления окна.
+
 В [LaunchBase](docs/screenshots.md#dec28-launchbase) обе версии телефона
 запускают унаследованные методы `Application` до первого экрана.
 Два нажатия на кнопку меняют счётчик прочитанных страниц.

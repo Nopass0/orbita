@@ -301,7 +301,86 @@ class InheritedActivity(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.events(arm, bad, launch=True)
 
-    def events(self, arm, records, count=None, *, application=False, base=False, launch=False):
+    def test_count_helpers_run_once_before_activity_and_the_only_reset(self):
+        records = [(34, 37), (2, 2), (22, 26), (13, 14)]
+        for arm in (False, True):
+            self.events(arm, records[:3], 3, launch_count=True)
+            self.events(arm, records, launch_count=True)
+            for bad in (records[1:], [(10, 10), *records[1:]],
+                        [(2, 2), (15, 16), (17, 19), *records[1:]],
+                        [*records, records[3]], records[:-1]):
+                with self.assertRaises(RuntimeError):
+                    self.events(arm, bad, launch_count=True)
+
+    def test_count_resets_to_zero_after_open_and_checks_both_files(self):
+        source, saved = "/home/user/Загрузки/LaunchCount.apk", steps["COUNT_SAVED"]
+        apk = steps["COUNT_APK"].read_bytes()
+        for arm in (False, True):
+            phone = Mock()
+            taps, frames = [], []
+            phone.log.read_text.return_value = (READY if arm else
+                                                "UEFI entry reached\nandroid offloaded to AP worker")
+
+            def read(path):
+                self.assertIn(path, (source, saved))
+                return apk if path == source or taps else None
+
+            def frame(name, ready):
+                if name == "reset":
+                    self.assertFalse(ready("one"))
+                self.assertTrue(ready(name))
+                frames.append(name)
+                return name
+
+            def matches(name, number, *, application, reset):
+                self.assertTrue(application and reset)
+                return {"one": 1, "reset": 0}[name] == number
+
+            def fraction(_, __, area, *args):
+                return 1 if area == steps["SHEET"] else 0
+
+            checks = Mock()
+            phone.frame.side_effect = frame
+            run = steps["exercise"]
+            with patch.dict(steps["android"], review=lambda *_: "review"), patch.dict(
+                    run.__globals__, fraction=fraction, counter=matches, check_steps=checks,
+                    tap=lambda _, x, y, n: taps.append((x, y, n))):
+                run(phone, read, lambda: None, apk, arm=arm, source=source, launch_count=True)
+            self.assertEqual(taps, [(340, 944, 2), (340, 944, 2), (367, 582, 2)])
+            self.assertEqual(frames, ["installed", "one", "reset"])
+            self.assertEqual([c.args[2] for c in checks.call_args_list], [3, 4])
+            self.assertTrue(all(c.kwargs["launch_count"] for c in checks.call_args_list))
+
+    def test_count_helpers_use_the_ledger_dex_and_a_fresh_disk(self):
+        with ZipFile(steps["COUNT_APK"]) as apk:
+            self.assertIn(("Ldev/orbita/launchcount/CountApplication;", "Landroid/app/Application;"),
+                          definitions(apk.read("classes.dex")))
+            self.assertEqual(list(definitions(apk.read("classes2.dex"))),
+                             [("Ldev/orbita/launchcount/Ledger;", "Ljava/lang/Object;")])
+        for arm in (False, True):
+            argv = ["steps", "--launch-count", "--out", "target/test"]
+            if arm:
+                argv.append("--arm")
+            run = Mock()
+            with patch.object(sys, "argv", argv), patch.dict(steps["release"], check=run):
+                steps["main"]()
+                run.assert_called_once()
+                (args, _, apk), options = run.call_args
+                self.assertEqual(args.arm, arm)
+                self.assertEqual(apk.name, "LaunchCount.apk")
+                self.assertEqual(options["source"], "/home/user/Загрузки/LaunchCount.apk")
+                self.assertEqual(options["saved"], "/home/user/Android/dev.orbita.launchcount.apk")
+                self.assertEqual(options["seed"], "seed-android-launchcount")
+                self.assertEqual(options["name"], "android_launchcount")
+                self.assertEqual(options["runner"].keywords,
+                                 dict(arm=arm, source=options["source"], launch_count=True))
+            for extra in ["--launch-base", "--multidex", "--steps-app", "--steps-base"]:
+                with patch.object(sys, "argv", argv + [extra]), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        steps["main"]()
+
+    def events(self, arm, records, count=None, *, application=False, base=False, launch=False,
+               launch_count=False):
         lines = [READY] if arm else ["UEFI entry reached", "android offloaded to AP worker"]
         for pid, (calls, cost) in enumerate(records, 1):
             if arm:
@@ -310,7 +389,8 @@ class InheritedActivity(unittest.TestCase):
                 lines.append(f"native: Android ring3 pid={pid} code=840 calls={calls}"
                              f" steps={cost} elapsed_ms=2")
         with redirect_stdout(io.StringIO()) as output:
-            steps["check_steps"]("\r\n".join(lines), arm, count, application=application, base=base, launch=launch)
+            steps["check_steps"]("\r\n".join(lines), arm, count, application=application,
+                                 base=base, launch=launch, launch_count=launch_count)
         return output.getvalue()
 
     def test_no_early_clicks_or_missing_parent_calls(self):

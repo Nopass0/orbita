@@ -571,9 +571,36 @@ pub(super) fn read(
                         return Err(Error::Framework);
                     }
                 }
+                // An Application may dispatch to an ordinary static helper.
+                // No screen, callback, generated resource or base is eligible.
+                let bootstrap = if direct_method
+                    && !screen
+                    && !base
+                    && !application
+                    && !client
+                    && !listener
+                    && !resource_only
+                {
+                    application::Scope::helper(
+                        name,
+                        flags,
+                        string(method.name)?,
+                        access,
+                        &unit.protos[method.signature],
+                    )
+                } else {
+                    None
+                };
                 if symbols
                     .bodies
-                    .insert(index, Body { code, access })
+                    .insert(
+                        index,
+                        Body {
+                            code,
+                            access,
+                            bootstrap,
+                        },
+                    )
                     .is_some()
                 {
                     return Err(Bad);

@@ -170,6 +170,7 @@ impl<'a> File<'a> {
 struct Body {
     code: usize,
     access: usize,
+    bootstrap: Option<application::Scope>,
 }
 
 struct Tables<'a> {
@@ -256,7 +257,7 @@ impl Program {
             unit.compile(syms, &links, &mut out, string_base, &mut budget, &mut app)?;
             string_base += unit.strings.len();
         }
-        out.application = app.finish(&mut out.methods)?;
+        out.application = app.finish(&mut out.methods, &links)?;
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
             return Err(Error::Framework);
         }
@@ -508,6 +509,10 @@ impl<'a> Tables<'a> {
                     continue;
                 }
                 if let Some(&id) = links.helpers.get(&key) {
+                    // Only references from another DEX may borrow a body.
+                    if (method_base..method_base + methods.len()).contains(&id) {
+                        return Err(Bad);
+                    }
                     targets.push(Target {
                         call: Call::Local(id),
                         argc: proto.count,
@@ -799,7 +804,7 @@ impl<'a> Tables<'a> {
                 return Err(Error::Version);
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
-            app.validate(self, i, method_base + i, code, registers, &ops)?;
+            app.check_super(self, i, method_base + i, code, &ops)?;
             bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;

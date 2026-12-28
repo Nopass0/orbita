@@ -536,3 +536,49 @@ fn atomic_fields_and_calls_are_verified_service_sites_on_both_targets() {
         assert_eq!((calls, steps), observed);
     }
 }
+
+#[test]
+fn application_context_helpers_run_in_the_original_native_event() {
+    use crate::dex::Call;
+    let source = include_bytes!("../../tests/launchcount/LaunchCount.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    assert_eq!(package.installable(), Ok(()));
+    let program = package.program.as_ref().unwrap();
+    let sites = inherited_services(program);
+    let app = program.application.as_ref().unwrap();
+    let mut calls = 0;
+    let mut services = 0;
+    let mut steps = 0;
+    for id in [app.init, app.attach.unwrap(), app.create.unwrap()] {
+        services += sites[id].iter().filter(|&&site| site).count();
+        let body = program.methods[id].as_ref().unwrap();
+        steps += body.ops.len();
+        for (i, op) in body.ops.iter().enumerate() {
+            if let Op::Invoke {
+                target: Call::Local(helper),
+                argc: 1,
+                ..
+            } = *op
+            {
+                assert!(sites[id][i]);
+                let callee = program.methods[helper].as_ref().unwrap();
+                assert_eq!(callee.params, 1);
+                steps += callee.ops.len();
+                services += sites[helper].iter().filter(|&&site| site).count();
+                calls += 1;
+            }
+        }
+    }
+    assert_eq!(calls, 2);
+    assert_eq!(app.steps, steps);
+    assert_eq!((services, steps), (34, 37));
+    let screen = &program.screens[&program.entry];
+    let reset = program.xml_clicks[&screen.init]["reset"];
+    for (method, expected) in [
+        (screen.init, (2, 2)),
+        (screen.create, (22, 26)),
+        (reset, (13, 14)),
+    ] {
+        assert_eq!(straight_event_counts(program, &sites, method, 1), expected);
+    }
+}

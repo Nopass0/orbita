@@ -35,6 +35,7 @@ impl Budget {
 pub(super) struct Links<'a> {
     pub screens: BTreeMap<&'a str, usize>,
     pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
+    pub bootstrap: BTreeMap<usize, (&'a str, application::Scope)>,
     pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     base_ids: BTreeSet<usize>,
     pub inherited: fields::Catalog<'a>,
@@ -123,9 +124,13 @@ impl<'a> Links<'a> {
             } else if body.access & (8 | 2) == 8
                 && !symbols.screens.contains_key(&m.class)
                 && !matches!(method, "<init>" | "<clinit>")
-                && self.helpers.insert(key, id).is_some()
             {
-                return Err(Bad);
+                if self.helpers.insert(key, id).is_some() {
+                    return Err(Bad);
+                }
+                if let Some(scope) = body.bootstrap {
+                    self.bootstrap.insert(id, (key.0, scope));
+                }
             }
         }
         self.inherited.declare(unit, symbols, self.fields)?;

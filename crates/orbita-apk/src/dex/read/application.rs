@@ -8,7 +8,7 @@ pub(crate) struct Application {
     pub init: usize,
     pub attach: Option<usize>,
     pub create: Option<usize>,
-    // Exact event cost. Each verified body is straight-line and runs once.
+    // Exact event cost, including every invocation of a shared helper.
     pub steps: usize,
     terminal: Methods,
 }
@@ -33,6 +33,8 @@ struct Level<'a> {
     public: bool,
     public_attach: bool,
     bridge_create: bool,
+    final_create: bool,
+    framework_create: bool,
     methods: Methods,
 }
 
@@ -64,6 +66,8 @@ impl<'a> Chain<'a> {
                 public,
                 public_attach: false,
                 bridge_create: false,
+                final_create: false,
+                framework_create: false,
                 methods: Methods::default(),
             });
             if parent == APPLICATION {
@@ -95,7 +99,7 @@ impl<'a> Chain<'a> {
         let Some(level) = self.0.iter().find(|l| l.name == owner) else {
             return false;
         };
-        // No static, private, native, abstract or final callbacks. Only the
+        // No static, private, native or abstract callbacks. Only the
         // manifest class must have a public parameterless constructor.
         let access = flags & 7;
         if direct {
@@ -113,12 +117,11 @@ impl<'a> Chain<'a> {
         if flags & 0x40 != 0 {
             return flags == 0x1041 && name == "onCreate";
         }
-        flags & !(0x1000 | 7) == 0
-            && match name {
-                "attachBaseContext" => matches!(access, 1 | 4),
-                "onCreate" => access == 1,
-                _ => false,
-            }
+        match name {
+            "attachBaseContext" => flags & !(0x1000 | 7) == 0 && matches!(access, 1 | 4),
+            "onCreate" => flags & !(0x1000 | 0x10 | 7) == 0 && access == 1,
+            _ => false,
+        }
     }
 
     pub fn declare(
@@ -139,6 +142,7 @@ impl<'a> Chain<'a> {
             }
             Call::AppCreate => {
                 level.bridge_create = flags & 0x40 != 0;
+                level.final_create = flags & 0x10 != 0;
                 &mut level.methods.create
             }
             _ => return Err(Error::Framework),
@@ -149,18 +153,17 @@ impl<'a> Chain<'a> {
         Ok(target)
     }
 
-    pub fn validate(
-        &self,
+    pub fn check_super(
+        &mut self,
         unit: &Tables<'_>,
         index: usize,
         global: usize,
         code: &[u8],
-        registers: usize,
         ops: &[Op],
     ) -> Result<()> {
         let current = &unit.methods[index];
         let name = unit.class(current.class)?;
-        let Some(level) = self.0.iter().find(|l| l.name == name) else {
+        let Some(level) = self.0.iter_mut().find(|l| l.name == name) else {
             // No foreign body, including an Activity or helper in a second
             // DEX, may call the bootstrap. This includes framework methods.
             return Methods::ordinary(ops);
@@ -169,7 +172,6 @@ impl<'a> Chain<'a> {
         let slot = u16::from_le_bytes(code.get(2..4).ok_or(Bad)?.try_into().unwrap()) as usize;
         let callee = unit.methods.get(slot).ok_or(Bad)?;
         if (kind == Call::AppCreate && level.bridge_create && ops.len() != 2)
-            || unit.class(callee.class)? != level.parent
             || current.name != callee.name
             || current.signature != callee.signature
             || if kind == Call::AppInit {
@@ -180,10 +182,24 @@ impl<'a> Chain<'a> {
         {
             return Err(Error::Framework);
         }
-        level.methods.validate(global, registers, ops)
+        let owner = unit.class(callee.class)?;
+        if owner != level.parent {
+            // R8 can name Application directly through a passive parent.
+            // Some parents are in later files. Reject a skipped override
+            // in finish, when the whole chain has been decoded.
+            if kind != Call::AppCreate || level.bridge_create || owner != APPLICATION {
+                return Err(Error::Framework);
+            }
+            level.framework_create = true;
+        }
+        Ok(())
     }
 
-    pub fn finish(self, methods: &mut [Option<Method>]) -> Result<Option<Application>> {
+    pub fn finish(
+        self,
+        methods: &mut [Option<Method>],
+        links: &link::Links<'_>,
+    ) -> Result<Option<Application>> {
         let Some(first) = self.0.first() else {
             return Ok(None);
         };
@@ -191,12 +207,20 @@ impl<'a> Chain<'a> {
         let mut entry = Methods::default();
         let mut public_attach = false;
         let mut steps = 0usize;
+        let mut verified = BTreeSet::new();
+        let mut final_create = false;
         // Work from the framework towards the manifest class. An absent
         // override simply inherits the nearest verified parent callback.
         for level in self.0.iter().rev() {
             let m = &level.methods;
             if m.init.is_none() {
                 return Err(Bad);
+            }
+            if m.create.is_some() {
+                if final_create || (level.framework_create && entry.create.is_some()) {
+                    return Err(Error::Framework);
+                }
+                final_create = level.final_create;
             }
             // Once a superclass exposes attach publicly, an override may
             // not narrow that visibility, even through a passive parent.
@@ -222,8 +246,31 @@ impl<'a> Chain<'a> {
                 ),
             ] {
                 if let Some(id) = body {
-                    let method = methods.get_mut(id).and_then(Option::as_mut).ok_or(Bad)?;
+                    // A helper body can occur in a later DEX. Check it only
+                    // after relocation and before rewriting any super edge
+                    // of this method to an ordinary local dispatch.
+                    let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
+                    m.validate(id, usize::from(method.registers), &method.ops, |callee| {
+                        let &(owner, scope) =
+                            links.bootstrap.get(&callee).ok_or(Error::Framework)?;
+                        if !scope.visible(owner, level.name) {
+                            return Err(Error::Framework);
+                        }
+                        let helper = methods.get(callee).and_then(Option::as_ref).ok_or(Bad)?;
+                        if verified.insert((callee, kind == Call::AppCreate)) {
+                            let [body @ .., Op::Return(None)] = helper.ops.as_slice() else {
+                                return Err(Error::Framework);
+                            };
+                            if helper.guard.is_some() || helper.params != 1 {
+                                return Err(Error::Framework);
+                            }
+                            body_ops(kind, usize::from(helper.registers), 1, body, no_helpers)?;
+                        }
+                        steps = steps.checked_add(helper.ops.len()).ok_or(Error::Limit)?;
+                        Ok(())
+                    })?;
+                    let method = methods[id].as_mut().ok_or(Bad)?;
                     let Some(Op::Invoke { target, .. }) = method.ops.first_mut() else {
                         return Err(Bad);
                     };
@@ -301,7 +348,13 @@ impl Methods {
         }
     }
 
-    fn validate(&self, id: usize, registers: usize, ops: &[Op]) -> Result<()> {
+    fn validate(
+        &self,
+        id: usize,
+        registers: usize,
+        ops: &[Op],
+        helper: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
         use Call::*;
         let Some(expected) = self.role(id) else {
             return Self::ordinary(ops);
@@ -325,33 +378,110 @@ impl Methods {
         {
             return Err(Error::Framework);
         }
-        for op in body {
-            match op {
-                Op::Const(..)
-                | Op::Label(..)
-                | Op::Move(..)
-                | Op::Result(..)
-                | Op::Literal { .. }
-                | Op::Math { .. }
-                | Op::Nop
-                | Op::Invoke {
-                    target: Preferences(_) | GetPackageName,
-                    ..
-                } => {}
-                Op::Invoke {
-                    target: ApplicationContext,
-                    ..
-                } if expected == AppCreate => {}
-                _ => return Err(Error::Framework),
-            }
-        }
-        Ok(())
+        body_ops(expected, registers, params, body, helper)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Scope {
+    Public,
+    Package,
+}
+
+impl Scope {
+    pub fn helper(
+        owner: &str,
+        class: usize,
+        name: &str,
+        access: usize,
+        proto: &Proto,
+    ) -> Option<Self> {
+        // Require a direct, static void method on an ordinary local class.
+        if proto.descriptor != "(Landroid/content/Context;)V"
+            || proto.count != 1
+            || !inheritance::valid_base(owner)
+            || !callback_name(name)
+            || class & !(0x1000 | 0x10 | 1) != 0
+            || access & !(0x1000 | 0x10 | 8 | 7) != 0
+            || access & 8 == 0
+            || !matches!(access & 7, 0 | 1 | 4)
+        {
+            return None;
+        }
+        Some(if class & access & 1 != 0 {
+            Self::Public
+        } else {
+            Self::Package
+        })
+    }
+
+    fn visible(self, owner: &str, caller: &str) -> bool {
+        self == Self::Public || inheritance::namespace(owner) == inheritance::namespace(caller)
+    }
+}
+
+fn no_helpers(_: usize) -> Result<()> {
+    Err(Error::Framework)
+}
+
+/// Straight-line bootstrap code has no merging paths. Track only the
+/// registers proven to hold this Application or its base Context. A
+/// method descriptor alone cannot turn a zero or a String into a Context.
+fn body_ops(
+    kind: Call,
+    registers: usize,
+    params: usize,
+    body: &[Op],
+    mut helper: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    use Call::*;
+    let mut context = [false; MAX_REGISTERS];
+    let first = registers.checked_sub(params).ok_or(Bad)?;
+    context.get_mut(first..registers).ok_or(Bad)?.fill(true);
+    let mut result = false;
+    for &op in body {
+        let previous = core::mem::take(&mut result);
+        match op {
+            Op::Const(dst, _)
+            | Op::Label(dst, _)
+            | Op::Literal { dst, .. }
+            | Op::Math { dst, .. } => context[usize::from(dst)] = false,
+            Op::Move(dst, src) => context[usize::from(dst)] = context[usize::from(src)],
+            Op::Result(dst) => context[usize::from(dst)] = previous,
+            Op::Nop => {}
+            Op::Invoke {
+                target: GetPackageName | Preferences(Access::Open),
+                args,
+                ..
+            } if context[usize::from(args[0])] => {}
+            Op::Invoke {
+                target: Preferences(Access::Open),
+                ..
+            } => return Err(Error::Framework),
+            Op::Invoke {
+                target: Preferences(_),
+                ..
+            } => {}
+            Op::Invoke {
+                target: ApplicationContext,
+                args,
+                ..
+            } if kind == AppCreate && context[usize::from(args[0])] => result = true,
+            Op::Invoke {
+                target: Local(id),
+                argc: 1,
+                args,
+            } if context[usize::from(args[0])] => helper(id)?,
+            _ => return Err(Error::Framework),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn call(target: Call, receiver: u8) -> Op {
         Op::Invoke {
@@ -369,9 +499,12 @@ mod tests {
             create: Some(4),
         };
         let end = || Op::Return(None);
-        assert!(app.validate(1, 1, &[call(Call::AppInit, 0), end()]).is_ok());
         assert!(
-            app.validate(4, 3, &[call(Call::AppCreate, 2), end()])
+            app.validate(1, 1, &[call(Call::AppInit, 0), end()], no_helpers)
+                .is_ok()
+        );
+        assert!(
+            app.validate(4, 3, &[call(Call::AppCreate, 2), end()], no_helpers)
                 .is_ok()
         );
         for (method, receiver, target) in [
@@ -381,7 +514,7 @@ mod tests {
             (4, 0, Call::AppCreate),
         ] {
             assert!(
-                app.validate(method, 2, &[call(target, receiver), end()])
+                app.validate(method, 2, &[call(target, receiver), end()], no_helpers)
                     .is_err()
             );
         }
@@ -393,7 +526,12 @@ mod tests {
             call(Call::SetContent, 0),
         ] {
             assert_eq!(
-                app.validate(4, 1, &[call(Call::AppCreate, 0), side_effect, end()]),
+                app.validate(
+                    4,
+                    1,
+                    &[call(Call::AppCreate, 0), side_effect, end()],
+                    no_helpers
+                ),
                 Err(Error::Framework)
             );
         }
@@ -526,14 +664,20 @@ mod tests {
             ..Methods::default()
         };
         let end = Op::Return(None);
-        assert_eq!(methods.validate(1, 3, &[attach(1, 2), end]), Ok(()));
+        assert_eq!(
+            methods.validate(1, 3, &[attach(1, 2), end], no_helpers),
+            Ok(())
+        );
         for wrong in [
             attach(0, 2),
             attach(1, 0),
             attach(2, 1),
             call(Call::AppAttach, 1),
         ] {
-            assert_eq!(methods.validate(1, 3, &[wrong, end]), Err(Error::Framework));
+            assert_eq!(
+                methods.validate(1, 3, &[wrong, end], no_helpers),
+                Err(Error::Framework)
+            );
         }
         for op in [
             attach(1, 2),
@@ -542,12 +686,12 @@ mod tests {
             call(Call::Local(1), 1),
         ] {
             assert_eq!(
-                methods.validate(1, 3, &[attach(1, 2), op, end]),
+                methods.validate(1, 3, &[attach(1, 2), op, end], no_helpers),
                 Err(Error::Framework)
             );
         }
         assert_eq!(
-            methods.validate(2, 3, &[attach(1, 2), end]),
+            methods.validate(2, 3, &[attach(1, 2), end], no_helpers),
             Err(Error::Framework)
         );
     }
@@ -582,8 +726,8 @@ mod tests {
         let original = unit.d.at(body.code + 16, 8).unwrap();
         let forward = call(Call::AppCreate, (regs - 1) as u8);
         let ops = [forward, Op::Return(None)];
-        let validate =
-            |code: &[u8], ops: &[Op]| tree.application.validate(unit, index, id, code, regs, ops);
+        let mut validate =
+            |code: &[u8], ops: &[Op]| tree.application.check_super(unit, index, id, code, ops);
         assert_eq!(validate(original, &ops), Ok(()));
         assert_eq!(
             validate(original, &[forward, Op::Nop, Op::Return(None)]),
@@ -596,6 +740,333 @@ mod tests {
             let mut code = original.to_vec();
             code[2..4].copy_from_slice(&(on_create(owner) as u16).to_le_bytes());
             assert_eq!(validate(&code, &ops), Err(Error::Framework));
+        }
+    }
+
+    #[test]
+    fn context_helpers_require_a_visible_static_declaration_with_the_exact_signature() {
+        let helper = |owner, class, name, access, descriptor: &str| {
+            Scope::helper(
+                owner,
+                class,
+                name,
+                access,
+                &Proto {
+                    descriptor: descriptor.into(),
+                    count: 1,
+                },
+            )
+        };
+        let signature = "(Landroid/content/Context;)V";
+        assert_eq!(
+            helper(READING, 0x11, "M", 0x19, signature),
+            Some(Scope::Public)
+        );
+        for (class, access) in [(0x10, 9), (1, 8), (1, 12)] {
+            assert_eq!(
+                helper(READING, class, "M", access, signature),
+                Some(Scope::Package)
+            );
+        }
+        assert!(Scope::Package.visible(READING, LEAF));
+        assert!(!Scope::Package.visible(READING, SESSION));
+        assert!(Scope::Public.visible(READING, SESSION));
+        for access in [0, 1, 10, 11, 0x29, 0x109, 0x409, 0x10009] {
+            assert_eq!(helper(READING, 1, "M", access, signature), None);
+        }
+        for descriptor in [
+            "(I)V",
+            "(Ljava/lang/String;)V",
+            "(Landroid/content/Context;)I",
+            "()V",
+        ] {
+            assert_eq!(helper(READING, 1, "M", 9, descriptor), None);
+        }
+        for (owner, class, name) in [
+            (APPLICATION, 1, "M"),
+            (LEAF, 0x201, "M"),
+            (LEAF, 1, "<init>"),
+        ] {
+            assert_eq!(helper(owner, class, name, 9, signature), None);
+        }
+    }
+
+    #[test]
+    fn only_a_live_context_can_be_passed_to_a_bootstrap_helper() {
+        let invoke = call(Call::Local(7), 0);
+        let test = |body: &[Op]| {
+            body_ops(Call::AppCreate, 3, 1, body, |id| {
+                assert_eq!(id, 7);
+                Ok(())
+            })
+        };
+        assert_eq!(
+            test(&[
+                Op::Move(1, 2),
+                call(Call::ApplicationContext, 1),
+                Op::Result(0),
+                invoke
+            ]),
+            Ok(())
+        );
+        let deny = Err(Error::Framework);
+        assert_eq!(test(&[invoke]), deny);
+        assert_eq!(
+            test(&[
+                Op::Const(2, 0),
+                call(Call::ApplicationContext, 2),
+                Op::Result(0),
+                invoke
+            ]),
+            deny
+        );
+        assert_eq!(
+            test(&[call(Call::GetPackageName, 2), Op::Result(0), invoke]),
+            deny
+        );
+        for overwrite in [
+            Op::Move(0, 1),
+            Op::Const(0, 0),
+            Op::Label(0, 0),
+            Op::Math {
+                operation: 0,
+                dst: 0,
+                left: 1,
+                right: 1,
+            },
+            Op::Literal {
+                operation: 0,
+                dst: 0,
+                left: 1,
+                right: 0,
+            },
+        ] {
+            assert_eq!(test(&[Op::Move(0, 2), overwrite, invoke]), deny);
+        }
+        let each = |arg| {
+            body_ops(Call::AppAttach, 3, 2, &[call(Call::Local(7), arg)], |_| {
+                Ok(())
+            })
+        };
+        assert_eq!(each(1), Ok(()));
+        assert_eq!(each(2), Ok(()));
+        assert_eq!(each(0), deny);
+    }
+
+    fn method(ops: Vec<Op>) -> Option<Method> {
+        Some(Method {
+            guard: None,
+            registers: 1,
+            params: 1,
+            ops,
+        })
+    }
+
+    #[test]
+    fn context_helper_body_is_checked_once_but_charged_on_every_call() {
+        let check = |helper: Option<Method>, bind: bool| {
+            let tree = inheritance::Hierarchy::read(&[], LAUNCHER, &[]).unwrap();
+            let edges = BTreeMap::from([(LEAF, APPLICATION)]);
+            let mut chain = Chain::read(&edges, &tree, LEAF).unwrap();
+            chain.0[0].methods.init = Some(0);
+            chain.0[0].methods.create = Some(1);
+            let mut links = link::Links::default();
+            if bind {
+                links.bootstrap.insert(2, (READING, Scope::Package));
+            }
+            let invoke = call(Call::Local(2), 0);
+            let mut methods = [
+                method(vec![call(Call::AppInit, 0), Op::Return(None)]),
+                method(vec![
+                    call(Call::AppCreate, 0),
+                    invoke,
+                    invoke,
+                    Op::Return(None),
+                ]),
+                helper,
+            ];
+            chain
+                .finish(&mut methods, &links)
+                .map(|app| app.unwrap().steps)
+        };
+        let good = || method(vec![call(Call::GetPackageName, 0), Op::Return(None)]);
+        assert_eq!(check(good(), true), Ok(2 + 4 + 2 * 2));
+        assert_eq!(check(good(), false), Err(Error::Framework));
+        assert_eq!(check(None, true), Err(Bad));
+        for forbidden in [
+            Op::Goto(0),
+            Op::Return(None),
+            call(Call::Local(2), 0),
+            call(Call::Local(1), 0),
+            call(Call::GetService, 0),
+            call(Call::SetContent, 0),
+            call(Call::AppCreate, 0),
+        ] {
+            assert_eq!(
+                check(method(vec![forbidden, Op::Return(None)]), true),
+                Err(Error::Framework)
+            );
+        }
+        let mut bad = good().unwrap();
+        bad.params = 0;
+        assert_eq!(check(Some(bad), true), Err(Error::Framework));
+    }
+
+    #[test]
+    fn final_on_create_can_be_inherited_but_cannot_be_overridden() {
+        let tree = inheritance::Hierarchy::read(&[], LAUNCHER, &[]).unwrap();
+        let edges = BTreeMap::from([(LEAF, READING), (READING, JOURNAL), (JOURNAL, APPLICATION)]);
+        for override_it in [false, true] {
+            let mut chain = Chain::read(&edges, &tree, LEAF).unwrap();
+            assert!(chain.allows_method(JOURNAL, "onCreate", false, 0x11));
+            assert!(!chain.allows_method(JOURNAL, "onCreate", false, 0x14));
+            let mut methods = Vec::new();
+            for level in &mut chain.0 {
+                level.methods.init = Some(methods.len());
+                methods.push(method(vec![call(Call::AppInit, 0), Op::Return(None)]));
+            }
+            for (owner, flags) in [(JOURNAL, 0x11), (LEAF, 1)] {
+                if !override_it && owner == LEAF {
+                    continue;
+                }
+                let proto = Proto {
+                    descriptor: "()V".into(),
+                    count: 0,
+                };
+                chain
+                    .declare(owner, methods.len(), "onCreate", &proto, flags)
+                    .unwrap();
+                methods.push(method(vec![call(Call::AppCreate, 0), Op::Return(None)]));
+            }
+            let result = chain.finish(&mut methods, &link::Links::default());
+            assert_eq!(result.err(), override_it.then_some(Error::Framework));
+        }
+    }
+
+    #[test]
+    fn context_helpers_resolve_in_both_dex_orders_and_require_the_second_dex() {
+        let archive =
+            crate::Archive::open(include_bytes!("../../../tests/launchcount/LaunchCount.apk"))
+                .unwrap();
+        let [app, helpers] =
+            ["classes.dex", "classes2.dex"].map(|n| archive.extract(n, 65_536).unwrap().unwrap());
+        let parse = |files: &[&[u8]]| {
+            Program::parse_package(
+                files,
+                "dev.orbita.launchcount.CountActivity",
+                &[],
+                &[],
+                "dev.orbita.launchcount",
+                Some("dev.orbita.launchcount.CountApplication"),
+            )
+        };
+        for files in [[app.as_slice(), helpers.as_slice()], [&helpers, &app]] {
+            let program = parse(&files).unwrap();
+            assert_eq!(program.application.as_ref().unwrap().steps, 37);
+        }
+        assert_eq!(parse(&[&app]).err(), Some(Error::Framework));
+        assert_eq!(
+            parse(&[&app, &helpers, &helpers]).err(),
+            Some(Error::Multidex)
+        );
+    }
+
+    #[test]
+    fn framework_on_create_can_only_resolve_through_passive_parents() {
+        let [_, second] = dex();
+        let unit = Tables::read(&second, &mut link::Budget::default()).unwrap();
+        let at = |owner: &str| {
+            unit.methods
+                .iter()
+                .position(|m| {
+                    unit.class(m.class).unwrap() == owner && unit.strings[m.name] == "onCreate"
+                })
+                .unwrap()
+        };
+        let caller = at(SESSION);
+        let framework = at(APPLICATION) as u16;
+        let proto = &unit.protos[unit.methods[caller].signature];
+        let code = [
+            0x6f,
+            0x10,
+            framework as u8,
+            (framework >> 8) as u8,
+            0,
+            0,
+            0x0e,
+            0,
+        ];
+        let tree = inheritance::Hierarchy::read(&[], LAUNCHER, &[]).unwrap();
+        let edges = BTreeMap::from([(SESSION, JOURNAL), (JOURNAL, APPLICATION)]);
+        for parent_override in [false, true] {
+            let mut chain = Chain::read(&edges, &tree, SESSION).unwrap();
+            let mut methods = Vec::new();
+            for level in &mut chain.0 {
+                level.methods.init = Some(methods.len());
+                methods.push(method(vec![call(Call::AppInit, 0), Op::Return(None)]));
+            }
+            chain.declare(SESSION, 2, "onCreate", proto, 1).unwrap();
+            let ops = vec![call(Call::AppCreate, 0), Op::Return(None)];
+            chain.check_super(&unit, caller, 2, &code, &ops).unwrap();
+            methods.push(method(ops.clone()));
+            if parent_override {
+                // Simulate a parent declaration encountered in a later DEX.
+                chain.declare(JOURNAL, 3, "onCreate", proto, 1).unwrap();
+                methods.push(method(ops));
+            }
+            let result = chain.finish(&mut methods, &link::Links::default());
+            assert_eq!(result.err(), parent_override.then_some(Error::Framework));
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+    fn telegram_x_application_context_declarations_without_execution() {
+        extern crate std;
+        let base = "Lorg/thunderdog/challegram/BaseApplication;";
+        let context = "(Landroid/content/Context;)V";
+        for (source, flags, units, descriptors) in [
+            (
+                "ORBITA_TELEGRAM_X_APK",
+                0x11,
+                50,
+                &[("Lia0;", "b", 0x19, 78)][..],
+            ),
+            (
+                "ORBITA_TELEGRAM_X_1752_APK",
+                1,
+                11,
+                &[("Ll2/a;", "l", 9, 98), ("LX7/T;", "M", 9, 43)][..],
+            ),
+        ] {
+            let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+            let index = crate::DexIndex::inspect(&bytes).unwrap();
+            let application = index.class(base).unwrap().unwrap();
+            let create = application.method("onCreate", "()V").unwrap();
+            assert_eq!((create.access, create.code_units), (flags, units));
+            for &(owner, name, access, words) in descriptors {
+                let class = index.class(owner).unwrap().unwrap();
+                let method = class.method(name, context).unwrap();
+                assert!(method.direct);
+                assert_eq!((method.access, method.code_units), (access, words));
+                // Real helpers are abstract classes with shared static state.
+                // A matching method shape cannot make the classes executable.
+                assert_eq!(class.access, 0x401);
+                assert!(class.static_fields > 0);
+                let proto = Proto {
+                    descriptor: context.into(),
+                    count: 1,
+                };
+                assert_eq!(
+                    Scope::helper(owner, class.access, name, access, &proto),
+                    None
+                );
+                std::println!(
+                    "{source} {owner}->{name}{context} units={words} static_fields={}",
+                    class.static_fields
+                );
+            }
         }
     }
 }

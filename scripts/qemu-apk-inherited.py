@@ -11,6 +11,8 @@ With --steps-base the screen inherits its XML layout from a superclass
 and supplies only the click callback. Its title comes from another DEX.
 With --launch-base the screen checks that a four-level Application chain
 attached the base context before onCreate across two DEX files.
+With --launch-count the ledger is updated by static methods in classes2.dex
+and the first screen can reset the count.
 """
 from functools import partial
 from pathlib import Path
@@ -32,6 +34,8 @@ BASE_APK = APK.parent.parent / "stepsbase/StepsBase.apk"
 BASE_SAVED = "/home/user/Android/dev.orbita.stepsbase.apk"
 LAUNCH_APK = APK.parent.parent / "launchbase/LaunchBase.apk"
 LAUNCH_SAVED = "/home/user/Android/dev.orbita.launchbase.apk"
+COUNT_APK = APK.parent.parent / "launchcount/LaunchCount.apk"
+COUNT_SAVED = "/home/user/Android/dev.orbita.launchcount.apk"
 APP_TITLE = (56, 60, 305, 119)
 TITLE = (56, 60, 205, 119)
 HEADING = (90, 439, 390, 480)
@@ -51,9 +55,11 @@ BASE_EVENTS = ((9, 10), (16, 18), (8, 9), (8, 9))
 # Application init + attach + onCreate share one protected root. Activity
 # init, Activity onCreate and both taps still require separate events.
 LAUNCH_EVENTS = ((72, 84), (2, 2), (27, 34), (8, 9), (8, 9))
+# Both static helpers execute inside the single Application event.
+COUNT_EVENTS = ((34, 37), (2, 2), (22, 26), (13, 14))
 
 
-def counter(frame, number, *, application=False):
+def counter(frame, number, *, application=False, reset=False):
     """Check the parent title, child content and each distinct numeral.
 
     The same 480x1040 font rasterizer is used on both targets. Also check
@@ -61,7 +67,7 @@ def counter(frame, number, *, application=False):
     or a changed status clock must never count as a click.
     """
     if any(contrast(frame, area, 72) < pixels for area, pixels in
-           ((TITLE, 520), (HEADING, 970), (BUTTON, 540))):
+           ((TITLE, 520), (HEADING, 970), (BUTTON, 150 if reset else 540))):
         return False
     if application:
         # Compare from the same left margin so each scanline has the
@@ -75,7 +81,7 @@ def counter(frame, number, *, application=False):
             and (contrast(frame, (210, 525, 270, 529), 72) >= 64) == (number == 2))
 
 
-def check_steps(log, arm, count=None, *, application=False, base=False, launch=False):
+def check_steps(log, arm, count=None, *, application=False, base=False, launch=False, launch_count=False):
     """Check that each input has produced only its own native events."""
     if arm:
         records = [tuple(map(int, m.groups())) for line in log.splitlines()
@@ -83,7 +89,7 @@ def check_steps(log, arm, count=None, *, application=False, base=False, launch=F
     else:
         events, calls, compute, ms = check_android_native.check(log)
         records = [tuple(map(int, m.groups()[1:4])) for m in check_android_native.ENTRY.finditer(log)]
-    expected = (LAUNCH_EVENTS if launch else BASE_EVENTS if base else
+    expected = (COUNT_EVENTS if launch_count else LAUNCH_EVENTS if launch else BASE_EVENTS if base else
                 APP_EVENTS if application else EVENTS)
     if count is None:
         count = len(expected)
@@ -98,11 +104,14 @@ def check_steps(log, arm, count=None, *, application=False, base=False, launch=F
                   f" code={records[0][0]}")
 
 
-def exercise(phone, read, wait, expected, *, arm, source, application=False, base=False, launch=False):
-    saved = LAUNCH_SAVED if launch else BASE_SAVED if base else APP_SAVED if application else SAVED
-    title = APP_TITLE if application or launch else TITLE
-    start = 3 if launch else 2
-    mode = dict(application=application, base=base, launch=launch)
+def exercise(phone, read, wait, expected, *, arm, source, application=False, base=False, launch=False,
+             launch_count=False):
+    saved = (COUNT_SAVED if launch_count else LAUNCH_SAVED if launch else BASE_SAVED if base else
+             APP_SAVED if application else SAVED)
+    show_package = application or launch or launch_count
+    title = APP_TITLE if show_package else TITLE
+    start = 3 if launch or launch_count else 2
+    mode = dict(application=application, base=base, launch=launch, launch_count=launch_count)
     require(read(source) == expected, "different input file")
     before = android["review"](phone, False)
     require(read(saved) is None, "installed before approval")
@@ -113,16 +122,18 @@ def exercise(phone, read, wait, expected, *, arm, source, application=False, bas
     check_native = arm_fixture.check_native if arm else check_android_native.check
     check_native(phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 2)
-    zero = phone.frame("zero", lambda f: fraction(f, installed, SHEET) > 0.07
-                       and counter(f, 0, application=application or launch))
+    name, first = ("one", 1) if launch_count else ("zero", 0)
+    opened = phone.frame(name, lambda f: fraction(f, installed, SHEET) > 0.07
+                         and counter(f, first, application=show_package, reset=launch_count))
     check_steps(phone.log.read_text(errors="replace"), arm, start, **mode)
-    for label, number in (("one", 1), ("two", 2)):
-        tap(phone, 238, 582, 2)
-        frame = phone.frame(label, lambda f: counter(f, number, application=application or launch))
-        require(all(fraction(frame, zero, area, 38) < 0.01 for area in (title, HEADING, BUTTON)),
+    taps = (("reset", 0),) if launch_count else (("one", 1), ("two", 2))
+    for index, (label, number) in enumerate(taps, 1):
+        tap(phone, 367 if launch_count else 238, 582, 2)
+        frame = phone.frame(label, lambda f: counter(f, number, application=show_package, reset=launch_count))
+        require(all(fraction(frame, opened, area, 38) < 0.01 for area in (title, HEADING, BUTTON)),
                 "unexpected layout change")
         require(read(saved) == read(source) == expected, "package changed while open")
-        check_steps(phone.log.read_text(errors="replace"), arm, start + number, **mode)
+        check_steps(phone.log.read_text(errors="replace"), arm, start + index, **mode)
 
 
 def main():
@@ -135,12 +146,18 @@ def main():
                         help="check inherited onCreate and the leaf XML handler in StepsBase")
     parser.add_argument("--launch-base", action="store_true",
                         help="check inherited Application startup and the launch ledger")
+    parser.add_argument("--launch-count", action="store_true",
+                        help="check static Application helpers in a second DEX and reset the counter")
     args = release["parse"](parser)
+    if args.launch_count and (args.launch_base or args.steps_base or args.steps_app or args.multidex):
+        parser.error("--launch-count selects its own two-DEX fixture")
     if args.launch_base and (args.steps_base or args.steps_app or args.multidex):
         parser.error("--launch-base selects its own two-DEX fixture")
     if args.steps_base and (args.steps_app or args.multidex):
         parser.error("--steps-base selects its own two-DEX fixture")
-    if args.launch_base:
+    if args.launch_count:
+        apk, name, saved = COUNT_APK, "android_launchcount", COUNT_SAVED
+    elif args.launch_base:
         apk, name, saved = LAUNCH_APK, "android_launchbase", LAUNCH_SAVED
     elif args.steps_base:
         apk, name, saved = BASE_APK, "inherited_base", BASE_SAVED
@@ -152,11 +169,11 @@ def main():
         apk, name, saved = APK, "inherited", SAVED
     source = "/home/user/Загрузки/" + apk.name
     seed = "seed-" + name.replace("_", "-")
+    variant = (dict(launch_count=True) if args.launch_count else
+               dict(application=args.steps_app, base=args.steps_base, launch=args.launch_base))
     with tempfile.TemporaryDirectory(prefix="orbita-steps-") as temp:
         release["check"](args, Path(temp).resolve(), apk, name=name, seed=seed,
-                         runner=partial(exercise, arm=args.arm, source=source,
-                                        application=args.steps_app, base=args.steps_base,
-                                        launch=args.launch_base),
+                         runner=partial(exercise, arm=args.arm, source=source, **variant),
                          source=source, saved=saved)
 
 

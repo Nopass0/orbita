@@ -296,6 +296,71 @@ python3 -B scripts/qemu-apk-inherited.py --launch-base --arm --cpus 2 \
 без `--verify-only` и новое имя файла в `--out`. Каждый раз создаётся
 временный тестовый ключ, поэтому подписи пересобранных APK отличаются.
 
+## Передача Context в статический метод при запуске
+
+[LaunchCount](../crates/orbita-apk/tests/launchcount/CountApplication.java)
+хранит число открытий приложения. На этапе подключения контекста
+`Ledger.open(this)` сохраняет имя пакета. Затем
+`Ledger.record(getApplicationContext())` увеличивает счётчик.
+Оба [метода](../crates/orbita-apk/tests/launchcount/Ledger.java)
+находятся в `classes2.dex`. [Первый экран](../crates/orbita-apk/tests/launchcount/CountActivity.java)
+сразу показывает имя пакета и текущее значение. После сброса кнопкой
+Reset следующее открытие снова показывает 1.
+
+```mermaid
+sequenceDiagram
+    participant OS as Orbita
+    participant App as CountApplication
+    participant Log as Ledger
+    participant UI as CountActivity
+    OS->>App: конструктор и attachBaseContext
+    App->>Log: open(this)
+    Log-->>App: имя сохранено
+    OS->>App: onCreate
+    App->>Log: record(getApplicationContext())
+    Log-->>App: счётчик увеличен
+    OS->>UI: конструктор и onCreate
+    UI-->>OS: заголовок и число запусков
+```
+
+[Загрузчик](../crates/orbita-apk/src/dex/read/application.rs)
+связывает `invoke-static` и его форму `/range` по полному имени класса,
+имени метода и сигнатуре `(Landroid/content/Context;)V`.
+Метод должен быть объявлен в обычном вспомогательном классе пакета
+запускающей Activity. Для вызова из другого Java-пакета у метода
+и класса требуется доступ `public`. Приватный метод недоступен.
+Входной аргумент может поступить из `this`, исходного параметра
+`attachBaseContext` или результата `getApplicationContext` в `onCreate`.
+Копирование регистра сохраняет происхождение значения. Перезапись
+константой, строкой или результатом вычисления сбрасывает его.
+
+Обе фазы по-прежнему начинаются с вызова родителя. В обычном
+`onCreate` допустима ссылка прямо на `android.app.Application`,
+если ни один промежуточный класс не переопределяет метод. Проверка
+охватывает все DEX независимо от их порядка. Явный `final onCreate`
+можно унаследовать. Его переопределение отклоняется. Конструкторы
+и синтетические переходники обязаны обращаться к прямому родителю.
+
+У вызываемого метода те же ограничения, что у вызывающей фазы.
+Недоступны вложенные вызовы локальных методов, циклы, обработчики
+исключений, интерфейс и службы устройств. Для каждой фазы проверка
+тела выполняется один раз. Каждое обращение учитывается в общем
+лимите шагов. У подписанного примера на конструктор уходит 2 операции,
+на подключение контекста 3 + 13, на создание 5 + 14. Всего 37 операций
+до создания Activity. Это число команд, время запуска по нему
+определить нельзя.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --launch-count --verify-only \
+  --out crates/orbita-apk/tests/launchcount/LaunchCount.apk
+cargo test --locked -p orbita-apk --features storage --lib context_helper
+cargo test --locked -p orbita-apk --features storage --lib application
+```
+
+Для новой сборки укажите `--launch-count` без `--verify-only`
+и новый путь в `--out`. Оба DEX создаются из исходных классов.
+Тестовый ключ для подписи создаётся заново.
+
 ## Наследуемые поля Activity
 
 В [StepsApp](../crates/orbita-apk/tests/stepsapp/) родитель из пакета
@@ -400,3 +465,28 @@ Jot со вторым DEX загружен через браузер. После
 включает восстановление строки на экране.
 
 ![Записка после холодного запуска](media/orbita-dec24-65-apk-note.webp)
+
+### Гостевая проверка LaunchCount
+
+Соберите образ Orbita Phone с поддержкой вызовов из Application,
+а также тестовую утилиту с командой `seed-android-launchcount`.
+Используйте новые каталоги для кадров и журнала.
+
+```sh
+python3 -B scripts/test_qemu_arm_apps.py
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-apk-inherited.py --launch-count --efi "$PHONE_EFI" \
+  --pkg "$PKG" --verifier "$VERIFIER" --out target/launchcount-x86
+python3 -B scripts/qemu-apk-inherited.py --launch-count --arm --cpus 2 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/launchcount-arm64
+```
+
+Сценарий проверяет исходные байты APK в Загрузках, отдельное подтверждение
+установки и отсутствие событий до нажатия «Открыть». На кадре `one`
+ожидается число 1. После кнопки Reset на кадре `reset` должен появиться
+0. Четыре события должны иметь те же счётчики, что и проверенные на хосте
+образы машинного кода для обеих архитектур.
+
+На обеих архитектурах [снимки](screenshots.md#dec28-launch-count) и журнал
+подтвердили четыре события и 71 вызов служб. ARM64 работал в EL0 с двумя
+CPU и 384 МиБ, x86‑64 в пользовательском режиме. Оба запуска без сети.

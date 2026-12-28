@@ -102,3 +102,40 @@ fn inherited_application_aborts_before_activity_on_failed_attach_or_create() {
         Err(Error::State)
     ));
 }
+
+#[test]
+fn launch_count_reads_the_result_of_both_context_helpers_before_showing_the_ui() {
+    const SOURCE: &[u8] = include_bytes!("../../tests/launchcount/LaunchCount.apk");
+    let package = || Package::inspect(SOURCE.to_vec()).unwrap();
+    let first = package();
+    assert!(matches!(first.signature(), Signature::V2(_)));
+    assert!(first.info().custom_application);
+    assert_eq!(first.info().dex_files, 2);
+    first.installable().unwrap();
+    let mut activity = first.launch().unwrap();
+    assert_eq!(activity.title(), "dev.orbita.launchcount");
+    assert_eq!(activity.views()[1].text, "1");
+    assert!(activity.needs_save());
+    #[cfg(feature = "storage")]
+    {
+        activity = package()
+            .launch_with(activity.private_values().clone())
+            .unwrap();
+        assert_eq!(activity.views()[1].text, "2");
+    }
+    activity.click(2).unwrap();
+    assert_eq!(activity.views()[1].text, "0");
+    #[cfg(feature = "storage")]
+    {
+        activity = package()
+            .launch_with(activity.private_values().clone())
+            .unwrap();
+        assert_eq!(activity.views()[1].text, "1");
+    }
+    let mut wrong = Preferences::default();
+    wrong.data.insert(
+        ("log".into(), "count".into()),
+        crate::activity::preferences::Scalar::Flag(true),
+    );
+    assert!(matches!(package().launch_with(wrong), Err(Error::State)));
+}
