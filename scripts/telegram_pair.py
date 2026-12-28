@@ -8,9 +8,10 @@ import runpy
 from statistics import mean
 
 if __package__:
-    from . import elf_telegram, telegram_tlb
+    from . import elf_telegram, telegram_stack, telegram_tlb
 else:
     import elf_telegram
+    import telegram_stack
     import telegram_tlb
 
 
@@ -499,17 +500,17 @@ def library_metrics(report, enabled, cpus, *, primary=None):
 
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-           private_paired=False, demand_libraries=False, cpus=None, paging=None):
+           private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False):
     if paging is not None:
         if paging not in ("primary", "readonly", "cluster", "reuse", "direct") or demand_libraries:
             raise ValueError("select one primary paging experiment")
         demand_libraries = True
     if sum((batch, serial, vectors, budget, quad, parallel, shared_read,
-            private_fork, pinned_rx, batch_turn, private_paired, demand_libraries)) > 1:
+            private_fork, pinned_rx, batch_turn, private_paired, demand_libraries, demand_stack)) > 1:
         raise ValueError("select one comparison")
-    if demand_libraries:
+    if demand_libraries or demand_stack:
         if type(cpus) is not int or cpus not in (1, 2):
-            raise ValueError("the library comparison requires --cpus 1 or 2")
+            raise ValueError("the cold comparison requires --cpus 1 or 2")
     elif cpus is not None:
         raise ValueError("--cpus only applies to demand comparisons")
     single = private_fork or pinned_rx or batch_turn
@@ -523,7 +524,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    ordinary_leader = batch or serial or vectors or budget or quad or single or demand_libraries
+    ordinary_leader = batch or serial or vectors or budget or quad or single or demand_libraries or demand_stack
     if ((not two_cpus and (leader > 0) != (enabled or ordinary_leader))
             or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
@@ -557,7 +558,13 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_snapshot_enter_us=counter(phases["snapshot"], "enter_us", 0),
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
-    if demand_libraries:
+    if demand_stack:
+        # Apply every ordinary-reader check to both sides, including DMA
+        # integrity and matched AHCI worker policy for this CPU count.
+        geometry, full = library_metrics(report, False, cpus)
+        metrics.update(full)
+        metrics["guest_open_process_ms"] = counter(guest["phases_ms"], "open_process", 0)
+    elif demand_libraries:
         geometry, library = library_metrics(report, enabled, cpus,
                                             primary=paging if enabled else None)
         metrics.update(library)
@@ -570,7 +577,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         limit = (256 if enabled else 128) if budget else None
         observed = counter(guest, "batch_handoffs", 0)
         # A control with no completed handoffs is valid in this comparison.
-        expected = (observed > 0 if two_cpus or batch_turn or demand_libraries
+        expected = (observed > 0 if two_cpus or batch_turn or demand_libraries or demand_stack
                     else serial or vectors or budget or quad or single or (batch and enabled))
         metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
     if batch_turn:
@@ -578,11 +585,13 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         metrics.update(submission_metrics(guest))
     elif "batch_turns" in guest or "batch_turns" in stop:
         raise ValueError("unexpected third leader interval profile")
-    if vectors or private_paired or demand_libraries or "vectors" in guest:
+    if demand_stack:
+        check_vectors(guest["vectors"], False)
+    elif vectors or private_paired or demand_libraries or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad or two_cpus or single or demand_libraries:
+    if vectors or budget or quad or two_cpus or single or demand_libraries or demand_stack:
         metrics.update(serial_logs(guest))
     if parallel:
         metrics.update(parallel_metrics(guest, enabled))
@@ -614,14 +623,14 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-            private_paired=False, demand_libraries=False, cpus=None, paging=None):
+            private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False):
     tlb_limit = {"sparse-invlpg": 16, "sparse-invlpg4": 4}.get(paging)
     tlb = {}
-    tlb_logs = set()
+    serial_logs_seen = set()
     two_cpus = parallel or shared_read or private_paired or cpus == 2
     library_series = demand_libraries or paging is not None
     same_serial = (vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
-                   or library_series)
+                   or library_series or demand_stack)
     initial = {}
     runs, reports = {}, []
     geometry = None
@@ -641,17 +650,24 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                                          parallel=parallel, shared_read=shared_read,
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
                                          private_paired=private_paired, demand_libraries=demand_libraries,
-                                         cpus=cpus, paging="direct" if direct else paging)
-            if direct:
+                                         cpus=cpus, paging="direct" if direct else paging,
+                                         demand_stack=demand_stack)
+            if direct or demand_stack:
                 log = paths[0].with_name("serial.log").read_text(encoding="utf-8", errors="replace")
-                if log in tlb_logs:
-                    raise ValueError("duplicate sparse TLB serial log")
-                tlb_logs.add(log)
+                if log in serial_logs_seen:
+                    kind = "initial stack" if demand_stack else "sparse TLB"
+                    raise ValueError(f"duplicate {kind} serial log")
+                serial_logs_seen.add(log)
+            if demand_stack:
+                metrics = telegram_stack.initial_pages(log, report["guest_timings"], cpus,
+                                                       name in ENABLED, runs[name]["guest_to_mapped_ms"])
+                runs[name].update(metrics)
+            if direct:
                 tlb[name] = telegram_tlb.snapshots(log, report["guest_timings"], cpus,
                                                    tlb_limit if name in ENABLED else 0)
                 for field in ("calls", "pages", "cr3", "invlpg", "ns"):
                     runs[name][f"guest_tlb_{field}"] = tlb[name]["first"][field]
-            if library_series:
+            if library_series or demand_stack:
                 arm = "enabled" if name in ENABLED else "baseline"
                 transfer_start = current.pop("initial")
                 if initial.setdefault(arm, transfer_start) != transfer_start:
@@ -705,6 +721,10 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "private_paired"
     if library_series:
         comparison = "demand_" + (paging or "libraries")
+    if demand_stack:
+        if initial["enabled"] != initial["baseline"]:
+            raise ValueError("different initial transfers in stack builds")
+        comparison = "demand_stack"
     if tlb:
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in sparse TLB builds")
@@ -719,7 +739,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             for arm, on in (("enabled", True), ("baseline", False))}
     if serial or same_serial:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
-    if library_series:
+    if library_series or demand_stack:
         result["initial_transfers"] = initial
         if paging:
             result["primary_costs"] = {name: r["guest_timings"]["primary_costs"]
@@ -729,11 +749,11 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         # QMP is sampled at different endpoints for these two readers.
         # Retain the raw observations per boot, never subtract unlike windows.
         result["device_reads"] = {
-            name: dict(through="stop" if tlb or name in ENABLED else "volume",
+            name: dict(through="stop" if tlb or (library_series and name in ENABLED) else "volume",
                        read_bytes=r["launch_medium"]["read_bytes"],
                        metadata_bytes=r["launch_medium"]["metadata_bytes"])
             for name, r in zip(BOOTS, reports)}
-    if vectors or private_paired or library_series:
+    if vectors or private_paired or library_series or demand_stack:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
     return result
 
@@ -756,6 +776,8 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--demand-stack", action="store_true",
+                      help="compare fresh private startup stacks on identical full-volume reader boots")
     mode.add_argument("--sparse-invlpg", dest="paging", action="store_const", const="sparse-invlpg",
                       help="compare fresh sparse INVLPG through 16 pages with CR3 on direct boots")
     mode.add_argument("--sparse-invlpg4", dest="paging", action="store_const", const="sparse-invlpg4",
@@ -788,7 +810,7 @@ if __name__ == "__main__":
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
                          private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn,
                          private_paired=args.private_paired, demand_libraries=args.demand_libraries,
-                         cpus=args.cpus, paging=args.paging)
+                         cpus=args.cpus, paging=args.paging, demand_stack=args.demand_stack)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

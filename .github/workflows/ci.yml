@@ -413,6 +413,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||
@@ -432,6 +433,7 @@ jobs:
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
+          TELEGRAM_DEMAND_STACK: ${{ contains(github.event.head_commit.message, '[telegram-demand-stack]') }}
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
           TELEGRAM_DEMAND_DIRECT: ${{ contains(github.event.head_commit.message, '[telegram-demand-direct]') }}
@@ -490,6 +492,13 @@ jobs:
             fi
             TELEGRAM_BATCH=pinned-rx
           fi
+          if [[ "$TELEGRAM_DEMAND_STACK" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=demand-stack
+          fi
           if [[ "$TELEGRAM_DEMAND_LIBRARIES" == true ]]; then
             if [[ "$TELEGRAM_BATCH" != false ]]; then
               echo "Select one Telegram comparison per run" >&2
@@ -543,6 +552,12 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-pinned-rx
+              ;;
+            false,demand-stack,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=demand-stack
+              accel=kvm
+              control="$features,test-stack-profile"
+              features="$control,test-demand-stack"
               ;;
             false,demand-libraries,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=demand-libraries
@@ -668,6 +683,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||

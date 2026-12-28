@@ -143,6 +143,24 @@ class GuestAccess(unittest.TestCase):
     def test_direct_reader_changes_only_the_two_experimental_boots_per_cpu(self):
         self.check_demand_series("demand-direct", "--telegram-demand-shared-window --telegram-demand-borrow")
 
+    def test_stack_compares_full_readers_on_eight_unpolled_offline_boots(self):
+        self.check_demand_series("demand-stack", "", same_reader=True)
+
+    def test_stack_never_falls_back_to_emulation_or_a_partial_comparison(self):
+        (self.root / "control").touch()
+        for accel in ("tcg", "kvm:tcg"):
+            result = self.launch(*TELEGRAM, ORBITA_QEMU_ACCEL=accel, ORBITA_TELEGRAM_BASELINE="control",
+                                 ORBITA_TELEGRAM_BATCH="demand-stack")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.events, [])
+        result = self.launch(*TELEGRAM, RESET="missing", ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_TELEGRAM_BATCH="demand-stack")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.events), 2)
+        self.assertTrue(self.events[-1].endswith("proof/cpu-1/measure --require-cold"))
+        self.assertFalse((self.root / "proof/cpu-1/pair.txt").exists())
+        self.assertFalse((self.root / "proof/cpu-2").exists())
+
     def test_sparse_tlb_both_kernels_use_the_direct_reader_on_all_eight_boots(self):
         self.check_demand_series("sparse-invlpg", "--telegram-demand-shared-window --telegram-demand-borrow",
                                  same_reader=True)
@@ -165,7 +183,8 @@ class GuestAccess(unittest.TestCase):
                                  ("baseline2", "control"), ("repeat", "efi")):
                 if expected:
                     expected.append(ACL)
-                flags = " " + (candidate or f"--telegram-{mode}") if kernel == "efi" or same_reader else ""
+                args = f"--telegram-{mode}" if candidate is None else candidate
+                flags = " " + args if args and (kernel == "efi" or same_reader) else ""
                 expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
             expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --{mode} --cpus {n}")
             self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())
@@ -194,6 +213,8 @@ class GuestAccess(unittest.TestCase):
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("demand-stack", "0", "0", ""), ("demand-stack", "1", "0", "control"),
+                ("demand-stack", "0", "1", "control"),
                 ("demand-libraries", "0", "0", ""), ("demand-libraries", "1", "0", "control"),
                 ("demand-libraries", "0", "1", "control"),
                 ("private-paired", "0", "0", ""), ("private-paired", "1", "0", "control"),

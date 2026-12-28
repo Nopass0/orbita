@@ -13,6 +13,7 @@ baseline=${ORBITA_TELEGRAM_BASELINE:-}
 pair_args=()
 candidate_args=()
 control_args=()
+cold_series=0
 cpus=1
 case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM_VECTORS:-0}" in
     0,0,0) ;;
@@ -22,9 +23,14 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     private-fork,0,0) pair_args=(--private-fork) ;;
     private-paired,0,0) pair_args=(--private-paired); cpus=2 ;;
     pinned-rx,0,0) pair_args=(--pinned-rx) ;;
-    demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0|sparse-invlpg,0,0|sparse-invlpg4,0,0)
+    demand-stack,0,0|demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0|sparse-invlpg,0,0|sparse-invlpg4,0,0)
+        cold_series=1
         pair_args=("--$ORBITA_TELEGRAM_BATCH")
-        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-direct || "$ORBITA_TELEGRAM_BATCH" == sparse-invlpg* ]]; then
+        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-stack ]]; then
+            # The stack policy lives in the EFI. Keep the fast full-file
+            # reader, complete verification and input cadence in both arms.
+            candidate_args=()
+        elif [[ "$ORBITA_TELEGRAM_BATCH" == demand-direct || "$ORBITA_TELEGRAM_BATCH" == sparse-invlpg* ]]; then
             candidate_args=(--telegram-demand-shared-window --telegram-demand-borrow)
             if [[ "$ORBITA_TELEGRAM_BATCH" == sparse-invlpg* ]]; then
                 control_args=("${candidate_args[@]}")
@@ -34,7 +40,7 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
         fi
         case "$accel" in
             auto|kvm) accel=kvm ;;
-            *) echo "The library comparison requires KVM" >&2; exit 2 ;;
+            *) echo "This cold comparison requires KVM" >&2; exit 2 ;;
         esac
         ;;
     quad,0,0) pair_args=(--quad) ;;
@@ -42,7 +48,7 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     shared-read,0,0) pair_args=(--shared-read); cpus=2 ;;
     0,1,0) pair_args=(--serial) ;;
     0,0,1) pair_args=(--vectors) ;;
-    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, sparse-invlpg, sparse-invlpg4, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
+    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, demand-stack, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, sparse-invlpg, sparse-invlpg4, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2
@@ -61,12 +67,12 @@ run_guest() {
     local output="$proof/$name"
     local status=0
     accel=$(bash scripts/qemu-ci-cpu.sh "$accel")
-    if (( ${#candidate_args[@]} )) && [[ "$accel" != kvm ]]; then
-        echo "Lost KVM during the library comparison" >&2
+    if (( cold_series )) && [[ "$accel" != kvm ]]; then
+        echo "Lost KVM during the cold comparison" >&2
         exit 1
     fi
     if [[ "$name" == measure ]]; then
-        if (( ${#candidate_args[@]} && cpus == 1 )); then mkdir -- "$root"; fi
+        if (( cold_series && cpus == 1 )); then mkdir -- "$root"; fi
         mkdir -- "$proof"
     fi
     echo "Orbita offline proof $name, accelerator=$accel"
@@ -86,9 +92,9 @@ input_args=()
 if [[ -z "$baseline" ]]; then input_args=(--telegram-quick-input); fi
 root="$proof"
 cpu_counts=("$cpus")
-if (( ${#candidate_args[@]} )); then cpu_counts=(1 2); fi
+if (( cold_series )); then cpu_counts=(1 2); fi
 for cpus in "${cpu_counts[@]}"; do
-    if (( ${#candidate_args[@]} )); then
+    if (( cold_series )); then
         proof="$root/cpu-$cpus"
         pair_args=("--$ORBITA_TELEGRAM_BATCH" --cpus "$cpus")
     fi
@@ -109,9 +115,9 @@ for cpus in "${cpu_counts[@]}"; do
         echo "Skipping the paired comparison without hardware acceleration" >&2
     fi
 done
-# The verified library reader is restricted to --require-cold. It cannot
-# run the separate recording session, which polls the display.
-if (( ${#candidate_args[@]} )); then exit 0; fi
+# Each two-CPU-count series has eight unpolled cold boots. Screenshots
+# are kept above. Do not add a ninth interactive recording run.
+if (( cold_series )); then exit 0; fi
 run_guest interaction --record-click
 for action in welcome settings dismiss close; do
     movies=("$proof"/interaction/telegram-desktop-*/"$action"-click.mp4)

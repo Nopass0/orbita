@@ -681,6 +681,96 @@ class TelegramPair(unittest.TestCase):
             cost["borrow"] = dict(faults=8 * shown, pages=71 * shown, joined=2 * shown)
         return sample
 
+    def build_stack_series(self, cpus=2):
+        for i, (name, path) in enumerate(self.paths.items()):
+            report = self.library_fixture(False, cpus, 21 + i)
+            guest = report["guest_timings"]
+            guest.update(files=1019, clients=2, releases=0)
+            guest["stop"].update(clients=2)
+            path.write_text(json.dumps(report))
+            committed, pending = (16, 2032) if name in pair.ENABLED else (2048, 0)
+            mapped = guest["mount_ms"] + guest["phases_ms"]["open_process"]
+            lines = ["Orbita OS: UEFI entry reached",
+                     f"Orbita OS: smp AP bring-up started_cpus={cpus} firmware_aps={cpus-1}",
+                     f"linux: verified profile=telegram files=1019 mount_ms={guest['mount_ms']}",
+                     "linux: Telegram waiting for first window",
+                     f"linux: Telegram initial stack committed={committed} pending={pending} guards=2",
+                     f"linux: Telegram mapped private root sdk=0 network=offline elapsed_ms={mapped}"]
+            for phase in ("first", "stop"):
+                info = guest if phase == "first" else guest["stop"]
+                elapsed = info.get("elapsed_ms", guest["first_frame_ms"])
+                lines.append(f"linux: Telegram {phase} elapsed_ms={elapsed} calls={info['calls']} "
+                             f"timers={info['timers']} enosys=0 clients=2 protocol_errors=0 "
+                             f"frames={info['frames']} releases={info.get('releases', 0)} notices=0 last=none")
+            lines.append(f"desktop job telegram exit=0 slices={i+1} pid=1")
+            path.with_name("serial.log").write_text("\r\n".join(lines) + "\r\n")
+
+    def test_stack_uses_the_same_full_reader_and_proves_the_mapping_before_first_entry(self):
+        for cpus in (1, 2):
+            self.build_stack_series(cpus)
+            result = self.cli("--demand-stack", "--cpus", str(cpus))
+            self.assertEqual((result["comparison"], result["cpus"]), ("demand_stack", cpus))
+            self.assertEqual(result["initial_transfers"]["baseline"], result["initial_transfers"]["enabled"])
+            self.assertEqual(result["mean_enabled"]["guest_initial_stack_bytes"], 65536)
+            self.assertEqual(result["mean_baseline"]["guest_initial_stack_bytes"], 8388608)
+            self.assertEqual(result["mean_enabled_minus_baseline"]["guest_initial_stack_pages"], -2032)
+            for name in pair.BOOTS:
+                self.assertEqual(result["device_reads"][name]["through"], "volume")
+                self.assertEqual(result["runs"][name]["guest_file_to_first_frame_bytes"], 354961920)
+                self.assertIn("guest_open_process_ms", result["runs"][name])
+            for bad in (None, 3-cpus, True, 3):
+                with self.assertRaises(ValueError):
+                    pair.compare(self.root, demand_stack=True, cpus=bad)
+            for key in ("private_fork", "shared_read", "batch_turn", "demand_libraries"):
+                with self.assertRaisesRegex(ValueError, "select one"):
+                    pair.compare(self.root, cpus=cpus, demand_stack=True, **{key: True})
+            with self.assertRaises(ValueError):
+                pair.compare(self.root, cpus=cpus, demand_stack=True, paging="sparse-invlpg")
+
+    def test_stack_rejects_crossed_arms_malformed_counts_missing_guards_and_mixed_readers(self):
+        self.build_stack_series()
+        for name, path in self.paths.items():
+            opposite = "baseline1" if name in pair.ENABLED else "measure"
+            serial = path.with_name("serial.log")
+            original = serial.read_text()
+            line = original.splitlines(keepends=True)[4]
+            for bad in ("", self.paths[opposite].with_name("serial.log").read_text(),
+                        original.replace(line, ""), original.replace(line, line + line),
+                        original.replace(line, "") + line,
+                        original.replace("committed=", "committed=0"),
+                        original.replace("pending=", "pending=5"),
+                        original.replace("files=1019", "files=1018"),
+                        original.replace("clients=2", "clients=1"),
+                        original.replace("guards=2", "guards=1"),
+                        original.replace("network=offline", "network=tcp"),
+                        original.replace("started_cpus=2", "started_cpus=1"),
+                        original.replace("elapsed_ms=4\n", "elapsed_ms=5\n"),
+                        original.replace("calls=10000", "calls=10001"),
+                        original.replace("exit=0", "exit=1"),
+                        original + "linux: Telegram demand mapped requests=12\n",
+                        original + "PANIC:\n", original + "Orbita OS: UEFI entry reached\n"):
+                serial.write_text(bad)
+                with self.subTest(name=name, bad=bad), self.assertRaisesRegex(ValueError, name):
+                    pair.compare(self.root, cpus=2, demand_stack=True)
+            serial.write_text(original)
+            initial = path.read_text()
+            path.write_text(json.dumps(self.library_fixture(True, 2, 25)))
+            with self.assertRaisesRegex(ValueError, name):
+                pair.compare(self.root, cpus=2, demand_stack=True)
+            path.write_text(initial)
+
+    def test_stack_rejects_replayed_serial_and_duplicate_measurements_in_distinct_reports(self):
+        self.build_stack_series()
+        path = self.paths["repeat"]
+        path.with_name("serial.log").write_text(self.paths["measure"].with_name("serial.log").read_text())
+        with self.assertRaisesRegex(ValueError, "duplicate initial stack serial"):
+            pair.compare(self.root, cpus=2, demand_stack=True)
+        self.build_stack_series()
+        first = json.loads(self.paths["measure"].read_text())
+        path.write_text(json.dumps(dict(first, unrelated=True)))
+        with self.assertRaisesRegex(ValueError, "duplicate boot measurements"):
+            pair.compare(self.root, cpus=2, demand_stack=True)
+
     def build_sparse_series(self, cpus=2, limit=16):
         for i, (name, path) in enumerate(self.paths.items()):
             sample = self.direct_fixture(cpus, 21 + i)
