@@ -119,20 +119,24 @@ pub(in crate::abi::background) fn spawn(parent: &mut Job) -> Option<Box<Job>> {
         return None;
     }
     let result = (|| {
-        if JOBS.lock().len() >= MAX_JOBS - 1
-            || !orbita_ui::system::script::worker_capacity(
-                crate::scheduler::available_frames(),
-                crate::ALLOCATOR.stats().free_bytes,
-            )
-        {
+        if JOBS.lock().len() >= MAX_JOBS - 1 {
             return None;
         }
-        let bundle = RUNTIME.lock().as_ref().filter(|r| r.protocols.client)?.bundle.clone();
+        let (bundle, memory) = {
+            let guard = RUNTIME.lock();
+            let runtime = guard.as_ref().filter(|r| r.protocols.client)?;
+            (runtime.bundle.clone(), runtime.memory)
+        };
+        let quota = memory.admit(
+            crate::scheduler::available_frames(),
+            crate::ALLOCATOR.stats().free_bytes,
+        )?;
         let startup = unprivileged(["--sdk-client"]).ok()?;
         let pid = startup.pid;
         let worker = Worker {
             channel: channel.clone(),
             bundle,
+            quota,
             reported: false,
         };
         let job = prepare(NAME, String::new(), &[], startup, None, None, Some(worker)).ok()?;

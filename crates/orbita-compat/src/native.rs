@@ -44,6 +44,8 @@ pub use paused::SavedPages;
 mod services;
 mod worker;
 pub use worker::ScriptProtocols;
+mod worker_memory;
+pub use worker_memory::{ScriptMemory, ScriptQuota};
 mod win64;
 pub use win64::WinCall;
 

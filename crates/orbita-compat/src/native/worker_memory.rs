@@ -1,0 +1,198 @@
+//! Physical-page accounting for a single private, relocatable script image.
+//! Plans hold counts only. No page, address space or tab is reserved at boot.
+use super::{PAGE, PIE_LOAD, PIE_SPAN, Platform, Program, STACK_BASE, STACK_SIZE};
+
+const MIB: u64 = 1 << 20;
+const LARGE: u64 = 512 * MIB / PAGE;
+const HEADROOM: u64 = 128 * MIB / PAGE;
+const HEAP: usize = 48 << 20;
+
+/// A conservative image footprint, including BSS, stack and all page tables.
+/// Default is the legacy admission rule, used for fixed-address images.
+#[derive(Clone, Copy, Default)]
+pub struct ScriptMemory {
+    small: Option<Compact>,
+}
+
+#[derive(Clone, Copy)]
+struct Compact {
+    root: u64,
+    ceiling: u64,
+    floor: u64,
+}
+
+/// Applied by the scheduler to each physical commit, including new tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptQuota(Option<(u64, u64)>);
+
+impl ScriptQuota {
+    /// Check new physical frames against the root's running total and the
+    /// free, unpromised pool. Releases and protection changes cost no pages.
+    pub fn allows(self, available: u64, used: usize, new: usize) -> bool {
+        let Some((floor, ceiling)) = self.0 else {
+            // The allocator enforces availability for ordinary mappings.
+            return true;
+        };
+        let Ok(new) = u64::try_from(new) else {
+            return false;
+        };
+        let Ok(used) = u64::try_from(used) else {
+            return false;
+        };
+        available.checked_sub(new).is_some_and(|n| n >= floor)
+            && used.checked_add(new).is_some_and(|n| n <= ceiling)
+    }
+}
+
+// One leaf per 4 KiB plus one table for each touched prefix. Counting
+// shared ancestors again across adjacent regions only overestimates cost.
+fn footprint(start: u64, size: u64) -> Option<u64> {
+    if (start | size) % PAGE != 0 || size == 0 {
+        return None;
+    }
+    let last = start.checked_add(size)? - 1;
+    let mut count = size / PAGE;
+    for shift in [21, 30, 39] {
+        count += (last >> shift) - (start >> shift) + 1;
+    }
+    Some(count)
+}
+
+impl ScriptMemory {
+    /// Plan only a validated, import-free Linux PIE. A low fixed image
+    /// needs a separate lease, so its original threshold stays in force.
+    /// `app_bytes` and `jobs` come from the kernel's desktop configuration.
+    pub fn inspect(program: &Program<'_>, app_bytes: u64, jobs: usize) -> Self {
+        if program.platform() != Platform::Linux
+            || !program.imports().is_empty()
+            || program.stack_base() != STACK_BASE
+            || !(PIE_LOAD..PIE_LOAD + PIE_SPAN).contains(&program.entry())
+        {
+            return Self::default();
+        }
+        Self {
+            small: Compact::plan(
+                program.regions().iter().map(|r| (r.address(), r.length())),
+                app_bytes,
+                jobs,
+            ),
+        }
+    }
+
+    /// Take one snapshot of free frames after outstanding copy-on-write
+    /// promises. If capacity later shrinks, the same quota is enforced
+    /// again on the actual allocation.
+    pub fn admit(self, frames: u64, heap: usize) -> Option<ScriptQuota> {
+        if heap < HEAP {
+            return None;
+        }
+        if frames >= LARGE {
+            return Some(ScriptQuota::default());
+        }
+        let p = self.small?;
+        let required = p.root.checked_add(p.ceiling)?.checked_add(p.floor)?;
+        (frames >= required).then_some(ScriptQuota(Some((p.floor, p.ceiling))))
+    }
+}
+
+impl Compact {
+    fn plan(
+        regions: impl Iterator<Item = (u64, u64)>,
+        app_bytes: u64,
+        jobs: usize,
+    ) -> Option<Self> {
+        if app_bytes == 0 || !app_bytes.is_multiple_of(2 * MIB) || jobs == 0 {
+            return None;
+        }
+        let root = 3 + app_bytes / (2 * MIB);
+        // Keep enough unpromised capacity for one full SDK region and
+        // its private tables for each desktop slot.
+        let floor = (app_bytes / PAGE + root).checked_mul(u64::try_from(jobs).ok()?)?;
+        let mut ceiling = footprint(STACK_BASE, STACK_SIZE)? + HEADROOM;
+        let mut cursor = PIE_LOAD;
+        for (at, len) in regions {
+            let end = at.checked_add(len)?;
+            if at < cursor || end > PIE_LOAD + PIE_SPAN {
+                return None;
+            }
+            ceiling = ceiling.checked_add(footprint(at, len)?)?;
+            cursor = end;
+        }
+        (cursor != PIE_LOAD).then_some(Self {
+            root,
+            ceiling,
+            floor,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SDK: u64 = 16 * MIB;
+
+    fn sample() -> ScriptMemory {
+        // Four regions of the static worker used for the 768 MiB run.
+        // The last region includes 4,899,864 bytes absent from the file.
+        let image = [
+            (0, 1302528),
+            (1302528, 32747520),
+            (34050048, 17948672),
+            (51998720, 5595136),
+        ];
+        ScriptMemory {
+            small: Compact::plan(image.into_iter().map(|(a, l)| (PIE_LOAD + a, l)), SDK, 16),
+        }
+    }
+
+    #[test]
+    fn exact_boundary_includes_stack_bss_root_and_all_ancestors() {
+        let plan = sample();
+        let quota = plan.admit(113106, HEAP).unwrap();
+        assert_eq!(quota, ScriptQuota(Some((65712, 47383))));
+        assert_eq!(plan.admit(116851, 126347560), Some(quota));
+        assert_eq!(plan.admit(113105, HEAP), None);
+        assert_eq!(plan.admit(113106, HEAP - 1), None);
+        assert_eq!(plan.admit(LARGE, HEAP), Some(ScriptQuota::default()));
+        assert_eq!(ScriptMemory::default().admit(LARGE - 1, HEAP), None);
+        assert_eq!(ScriptMemory::default().admit(LARGE, HEAP - 1), None);
+    }
+
+    #[test]
+    fn check_every_commit_even_after_admission_and_return_credits_on_release() {
+        let quota = sample().admit(116851, HEAP).unwrap();
+        assert!(quota.allows(65713, 47382, 1));
+        assert!(!quota.allows(65712, 0, 1));
+        assert!(!quota.allows(u64::MAX, 47382, 2));
+        assert!(!quota.allows(u64::MAX, usize::MAX, 1));
+        assert!(quota.allows(65712 + 512, 47383 - 512, 512));
+        assert!(!quota.allows(65712 + 512, 47383 - 512, 513));
+        // A newly needed PT consumes the same budget as a data frame.
+        assert!(!quota.allows(65712 + 512, 0, 513));
+        assert!(!quota.allows(0, 0, 1));
+    }
+
+    #[test]
+    fn prefix_boundaries_and_ineligible_layouts_are_conservative() {
+        assert_eq!(footprint(PIE_LOAD, PAGE), Some(4));
+        for (shift, count) in [(21, 6), (30, 7), (39, 8)] {
+            assert_eq!(footprint((1 << shift) - PAGE, 2 * PAGE), Some(count));
+        }
+        for (at, len) in [
+            (PIE_LOAD - PAGE, PAGE),
+            (PIE_LOAD + 1, PAGE),
+            (PIE_LOAD, 0),
+            (PIE_LOAD, PAGE - 1),
+            (PIE_LOAD + PIE_SPAN, PAGE),
+            (u64::MAX - PAGE + 1, PAGE),
+        ] {
+            assert!(Compact::plan([(at, len)].into_iter(), SDK, 16).is_none());
+        }
+        let a = (PIE_LOAD, PAGE);
+        assert!(Compact::plan([a, a].into_iter(), SDK, 16).is_none());
+        assert!(Compact::plan([a].into_iter(), SDK, 0).is_none());
+        assert!(Compact::plan([a].into_iter(), SDK - PAGE, 16).is_none());
+        assert!(Compact::plan([a].into_iter(), SDK, usize::MAX).is_none() || usize::BITS < 64);
+        assert!(Compact::plan(core::iter::empty(), SDK, 16).is_none());
+    }
+}

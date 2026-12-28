@@ -8,12 +8,19 @@ mod startup;
 
 /// Check physical and heap reserves before allocating a private process.
 pub fn worker_capacity(frames: u64, heap_bytes: usize) -> bool {
-    frames >= (512 << 20) / 4096 && heap_bytes >= 48 << 20
+    orbita_compat::native::ScriptMemory::default()
+        .admit(frames, heap_bytes)
+        .is_some()
+}
+
+/// Check the origin independently of the specific executable's memory budget.
+pub fn browser_address(url: &str) -> bool {
+    orbita_web::Address::parse(url).is_some()
 }
 
 /// Only a web document with enough capacity may start a regular page worker.
 pub fn browser_candidate(url: &str, frames: u64, heap_bytes: usize) -> bool {
-    worker_capacity(frames, heap_bytes) && orbita_web::Address::parse(url).is_some()
+    worker_capacity(frames, heap_bytes) && browser_address(url)
 }
 
 enum State {

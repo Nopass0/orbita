@@ -27,6 +27,8 @@ use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
+#[cfg(feature = "v8-runtime")]
+pub(crate) use heap::set_script_quota;
 pub(crate) use heap::{commit_image, grow_heap, isolated_pages, map_program, user_pages};
 
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);

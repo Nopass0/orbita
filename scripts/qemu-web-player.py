@@ -377,6 +377,8 @@ def main():
                         help="with --frames, opt out of pitch correction in the page")
     parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "large", "webm", "webm-paired"),
                         help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
+    parser.add_argument("--memory-mib", type=int, choices=(512, 768, 1024, 1536, 2048, 3072, 4096),
+                        help="guest RAM in MiB (default 3072 for V8, otherwise 768)")
     args = parser.parse_args()
     if not args.preserve_pitch and not args.frames:
         parser.error("--no-preserve-pitch requires --frames")
@@ -401,6 +403,8 @@ def main():
             # Match qemu-web.py for the native engine. The compatibility
             # fixture keeps the same machine and device defaults.
             machine = {"cpus": 2, "memory_mib": 3072} if args.v8_direct else {}
+            if args.memory_mib is not None:
+                machine["memory_mib"] = args.memory_mib
             if not args.phone:
                 run(args, test, network=True, devices=audio, **machine)
                 return

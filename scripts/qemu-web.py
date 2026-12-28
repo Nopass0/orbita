@@ -1200,6 +1200,8 @@ def main():
     parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
     parser.add_argument("--current-date", action="store_true", help="test --cache with the server clock and Age 1")
     parser.add_argument("--brotli", action="store_true", help="send the Lit app module compressed with Brotli")
+    parser.add_argument("--memory-mib", type=int, choices=(512, 768, 1024, 1536, 2048, 3072, 4096),
+                        help="guest RAM in MiB (default 3072 for V8, otherwise 768)")
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
@@ -1315,10 +1317,12 @@ def main():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
+            machine = {"cpus": 2, "memory_mib": 3072} if args.v8 or args.v8_inspector else {}
+            if args.memory_mib is not None:
+                machine["memory_mib"] = args.memory_mib
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
                 seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone,
-                # Keep room for the engine, its archive and the renderer during cold startup.
-                **({"cpus": 2, "memory_mib": 3072} if args.v8 or args.v8_inspector else {}))
+                **machine)
         finally:
             server.shutdown()
             worker.join(timeout=5)

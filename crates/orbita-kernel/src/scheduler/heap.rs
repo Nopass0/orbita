@@ -15,6 +15,7 @@ pub(super) struct PrivateHeap {
     root: u64,
     pages: usize,
     sparse_frames: usize,
+    script_quota: orbita_compat::native::ScriptQuota,
     // Counts *additional* references across every root in the family.
     // A parked root can be discarded before or after its original owner.
     aliases: Arc<Mutex<sparse::Aliases>>,
@@ -23,6 +24,29 @@ pub(super) struct PrivateHeap {
     // The lease outlives every active or parked low mapping in this runtime.
     lease: Option<fixed::Lease>,
     frames: Vec<u64>,
+}
+
+/// Install a private document's budget before publishing any of its pages.
+/// Only the kernel's resident-worker entry point can supply a quota.
+#[cfg(feature = "v8-runtime")]
+pub(crate) fn set_script_quota(
+    root: u64,
+    quota: orbita_compat::native::ScriptQuota,
+) -> Option<()> {
+    if read_cr3() != root || !owns_context(root) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.sparse_frames != 0
+        || (heap.root != 0 && heap.root != root)
+        || heap.fixed.is_some()
+        || heap.lease.is_some()
+    {
+        return None;
+    }
+    heap.script_quota = quota;
+    Some(())
 }
 
 // A parked root has only sparse runtime slots. Its fixed overlay targets
@@ -288,6 +312,9 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     let plan = sparse::prepare_commit(&mut mem, root, at, len, access)?;
     let tables = plan.data_frame_start()?;
     let count = plan.frame_count();
+    if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
+        return None;
+    }
     with_image_frames(count, tables, bytes, |frames| plan.commit(frames))?;
     heap.sparse_frames += count;
     heap.root = root;
@@ -530,6 +557,9 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
         COMMIT => {
             let plan = sparse::prepare_commit(&mut mem, root, addr, len, access)?;
             let count = plan.frame_count();
+            if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
+                return None;
+            }
             with_fresh_frames(count, |frames| plan.commit(frames))?;
             heap.sparse_frames += count;
             heap.root = root;

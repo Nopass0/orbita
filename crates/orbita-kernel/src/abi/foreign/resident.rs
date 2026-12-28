@@ -49,6 +49,7 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
 
 pub(in crate::abi) struct Resident {
     image: Arc<Vec<u8>>,
+    quota: native::ScriptQuota,
     stack: native::Stack,
     process: Option<Box<Process>>,
     fs: u64,
@@ -57,7 +58,11 @@ pub(in crate::abi) struct Resident {
 }
 
 impl Resident {
-    pub(in crate::abi) fn new(image: Arc<Vec<u8>>, startup: &Startup) -> Option<Self> {
+    pub(in crate::abi) fn new(
+        image: Arc<Vec<u8>>,
+        startup: &Startup,
+        quota: native::ScriptQuota,
+    ) -> Option<Self> {
         if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
             return None;
         }
@@ -102,6 +107,7 @@ impl Resident {
         drop(p);
         Some(Self {
             image,
+            quota,
             stack,
             process: Some(process),
             fs: 0,
@@ -149,6 +155,7 @@ impl Resident {
             }
             f
         } else {
+            scheduler::set_script_quota(root, self.quota)?;
             let program = native::image::read(&self.image).ok()?;
             let frame = install(root, &program, &self.stack)
                 .map_err(|why| {

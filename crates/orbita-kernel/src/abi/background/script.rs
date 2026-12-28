@@ -4,7 +4,7 @@ pub(crate) mod client;
 use super::*;
 use core::task::Poll;
 use orbita_abi::nr;
-use orbita_compat::native::ScriptProtocols;
+use orbita_compat::native::{ScriptMemory, ScriptProtocols, ScriptQuota};
 use orbita_ui::system::{V8Port, script::Exchange};
 
 const NAME: &str = "v8-engine";
@@ -12,6 +12,7 @@ const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
 type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
     protocols: ScriptProtocols,
+    memory: ScriptMemory,
     source_limit: usize,
     bundle: Arc<Vec<u8>>,
 }
@@ -34,11 +35,17 @@ pub(crate) fn pin(fs: &MemoryVolume) {
         let Some(protocols) = ScriptProtocols::inspect(&program) else {
             return;
         };
+        let memory = ScriptMemory::inspect(
+            &program,
+            orbita_abi::APP_END - orbita_abi::APP_BASE,
+            MAX_JOBS,
+        );
         drop(program);
         let mut pinned = RUNTIME.lock();
         if pinned.is_none() {
             *pinned = Some(Runtime {
                 protocols,
+                memory,
                 bundle: image,
                 source_limit: 4 << 20,
             });
@@ -111,12 +118,13 @@ impl Drop for Browser {
 pub(super) struct Worker {
     channel: Channel,
     bundle: Arc<Vec<u8>>,
+    quota: ScriptQuota,
     reported: bool,
 }
 
 impl Worker {
     pub(super) fn resident(&self, startup: &Startup) -> Option<foreign::Resident> {
-        foreign::Resident::new(self.bundle.clone(), startup)
+        foreign::Resident::new(self.bundle.clone(), startup, self.quota)
     }
 
     pub(super) fn ready(&self, now: u64) -> bool {
@@ -137,7 +145,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     if !fixture && !cfg!(feature = "v8-browser") {
         return None;
     }
-    let (bundle, limit, protocols) = {
+    let (bundle, limit, protocols, memory) = {
         let guard = RUNTIME.lock();
         let pinned = guard.as_ref()?;
         if max_source == 0 || max_source > pinned.source_limit {
@@ -147,21 +155,26 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
             pinned.bundle.clone(),
             pinned.source_limit + (512 << 10),
             pinned.protocols,
+            pinned.memory,
         )
     };
-    if !fixture {
+    let quota = if !fixture {
         let frames = crate::scheduler::available_frames();
         let heap = crate::ALLOCATOR.stats().free_bytes;
+        let allowance = memory.admit(frames, heap);
         // Use the same snapshot as the admission check. Never expose the URL.
         #[cfg(feature = "web-online-trace")]
         orbita_platform::log_line_fmt(format_args!(
             "web-online: v8 memory {frames} {heap} {}",
-            u8::from(orbita_ui::system::script::worker_capacity(frames, heap))
+            u8::from(allowance.is_some())
         ));
-        if !orbita_ui::system::script::browser_candidate(url, frames, heap) {
+        if !orbita_ui::system::script::browser_address(url) {
             return None;
         }
-    }
+        allowance?
+    } else {
+        ScriptQuota::default()
+    };
     let startup = unprivileged([]).ok()?;
     let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
     // A native worker owns a complete private root. Desktop job and
@@ -169,6 +182,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     let worker = Worker {
         channel: channel.clone(),
         bundle: bundle.clone(),
+        quota,
         reported: false,
     };
     launch(
@@ -318,6 +332,13 @@ pub(in crate::abi) fn direct(
                         "desktop: v8 first reply pid={} elapsed_ms={} ticks={ticks} yields={yields}",
                         b.owner,
                         now.saturating_sub(b.started)
+                    ));
+                    #[cfg(feature = "web-online-trace")]
+                    orbita_platform::log_line_fmt(format_args!(
+                        "desktop: v8 resources pid={} frames={} heap={}",
+                        b.owner,
+                        crate::scheduler::available_frames(),
+                        crate::ALLOCATOR.stats().free_bytes
                     ));
                 }
                 engine.reported = true;
