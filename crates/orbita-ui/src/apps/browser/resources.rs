@@ -380,6 +380,10 @@ pub(super) struct Resources {
     attempts: usize,
     reserved_imports: usize,
     classic_tickets: BTreeSet<u32>,
+    // Only parser-admitted external classic scripts can bypass startup.
+    // Keep their original, validated integrity metadata across DOM edits.
+    async_classics: BTreeMap<u32, scripts::AsyncClassic>,
+    async_completed: usize,
     late: late::Allowance,
     vector_jobs: usize,
     scanned: bool,
@@ -660,6 +664,12 @@ impl Resources {
                 else {
                     return false;
                 };
+                if role == Role::Script
+                    && let Some(original) = self.async_classics.get(&key)
+                    && !original.matches(&doc.tree.nodes[i])
+                {
+                    return false;
+                }
                 let external = prefs.external
                     && !doc.tree.nodes[i]
                         .get("crossorigin")
@@ -902,6 +912,14 @@ impl Resources {
                 }
             }
             self.seen.insert((role, key), url.clone());
+            if initial
+                && role == Role::Script
+                && node.has("async")
+                && !node.get("type").trim().eq_ignore_ascii_case("module")
+            {
+                self.async_classics
+                    .insert(key, scripts::AsyncClassic::new(node));
+            }
             if overflow {
                 // Charge a validated URL and integrity descriptor exactly
                 // once, including a request that later fails or is revoked.
@@ -941,7 +959,10 @@ impl Resources {
             .iter()
             .chain(self.loading.iter().map(|a| &a.request))
             .chain(self.verifying.iter().map(|a| &a.request))
-            .any(|r| matches!(r.role, Role::Sheet | Role::StyleImport | Role::Script))
+            .any(|r| {
+                matches!(r.role, Role::Sheet | Role::StyleImport)
+                    || r.role == Role::Script && !self.parser_async(r.key)
+            })
     }
 
     /// A setting change revokes the queued and in-flight work it owns.
@@ -964,6 +985,9 @@ impl Resources {
         let mut permitted = |r: &Request| {
             let keep = allowed(r.role) && (!r.anonymous || prefs.external);
             import_aborted |= !keep && r.role == Role::Import && r.key == 0;
+            if !keep && r.role == Role::Script && self.async_classics.contains_key(&r.key) {
+                self.seen.remove(&(r.role, r.key));
+            }
             keep
         };
         self.loading.retain(|r| {
@@ -1018,6 +1042,7 @@ impl Resources {
         }
         if !prefs.scripts {
             self.scripts.clear();
+            self.async_classics.clear();
             self.imported = None;
         }
     }
@@ -1044,6 +1069,7 @@ impl Resources {
             self.seen.remove(&(Role::Part, stream.key));
         }
         self.scripts.clear();
+        self.async_classics.clear();
         self.imported = None;
         self.preloads = Default::default();
         self.replies.clear();
@@ -1081,6 +1107,9 @@ impl Resources {
     }
 
     fn failed(&mut self, req: Request) {
+        if req.role == Role::Script {
+            self.finish_async_script(req.key);
+        }
         self.finish_link(&req, false);
         if req.role == Role::Caption && self.seen.get(&(req.role, req.key)) == Some(&req.url) {
             self.captions.failed(req.key);
@@ -1321,6 +1350,7 @@ impl Resources {
                     } else {
                         self.foreign_scripts |= req.anonymous;
                         self.scripts.insert(key, (url, text));
+                        self.finish_async_script(key);
                     }
                     return;
                 }

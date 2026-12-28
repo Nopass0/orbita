@@ -686,7 +686,7 @@ mod tests {
         let mut batch = Batch::default();
         batch.boot();
         let mut log = Recording::reload(url, None, false);
-        let (errors, count, _) = page.scripts(&mut resources, &mut batch, url, Some(&mut log));
+        let (errors, count, _, _) = page.scripts(&mut resources, &mut batch, url, Some(&mut log));
         // Both missing scripts dispatch errors without taking a module slot.
         // The empty classic script still runs in a dedicated slot.
         assert_eq!((errors, count), (2, MAX_SCRIPTS));

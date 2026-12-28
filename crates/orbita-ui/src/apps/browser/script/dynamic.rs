@@ -63,7 +63,11 @@ impl Session {
                 continue;
             };
             let n = &tree.nodes[i];
-            if !n.script() || n.has("nomodule") || !self.dynamic.started.insert(key) {
+            if !n.script()
+                || n.has("nomodule")
+                || r.parser_async(key)
+                || !self.dynamic.started.insert(key)
+            {
                 continue;
             }
             let module = n.get("type").trim().eq_ignore_ascii_case("module");
@@ -189,8 +193,12 @@ mod tests {
         };
         let mut session = Session::default();
         session.configure(&initial, true);
-        (session.errors, session.script_count, session.script_bytes) =
-            page.scripts(&mut r, &mut Batch::default(), PAGE, None);
+        (
+            session.errors,
+            session.script_count,
+            session.script_bytes,
+            session.asynchronous,
+        ) = page.scripts(&mut r, &mut Batch::default(), PAGE, None);
         // Both initial classics fit the dedicated slots.
         assert_eq!((session.errors, session.script_count), (0, 0));
 

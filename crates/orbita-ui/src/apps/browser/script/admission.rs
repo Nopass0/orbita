@@ -1,7 +1,24 @@
 //! Reserve space for downloaded scripts before assigning the remaining
 //! slots to inline code. Preserve tree order within each execution phase.
-use super::{Batch, CLASSIC_TAGS, MAX_SCRIPTS, Page, Recording, Resources, ScriptBytes};
-use alloc::{string::String, vec::Vec};
+use super::{
+    Batch, CLASSIC_TAGS, MAX_SCRIPTS, Page, Recording, Resources, ScriptBytes, Session, Tree,
+};
+use alloc::{format, string::String, vec::Vec};
+
+#[derive(Default)]
+pub(super) struct AsyncScripts {
+    // A pending download owns its parser slot, never a dynamic script
+    // ticket. Only shared slots are also visible to dynamic admission.
+    pending: Vec<(u32, bool)>,
+    notifications: usize,
+    pub(super) completing: bool,
+}
+
+impl AsyncScripts {
+    pub(super) fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+}
 
 impl Page<'_> {
     pub(super) fn scripts(
@@ -10,11 +27,11 @@ impl Page<'_> {
         batch: &mut Batch,
         url: &str,
         mut recording: Option<&mut Recording>,
-    ) -> (u32, usize, ScriptBytes) {
+    ) -> (u32, usize, ScriptBytes, AsyncScripts) {
         let nodes = &self.doc.tree.nodes;
         let mut bytes = ScriptBytes::default();
         let (mut count, mut errors, mut slots) = (0, 0, CLASSIC_TAGS);
-        let mut notifications = 0;
+        let mut asynchronous = AsyncScripts::default();
         #[cfg(feature = "web-timing")]
         let missing = r.take_missing_scripts();
         // Keep only indices and script kinds until admission is final. Even
@@ -27,11 +44,16 @@ impl Page<'_> {
                     continue;
                 }
                 let module = n.get("type").trim().eq_ignore_ascii_case("module");
-                // This batch starts with all parser requests settled. Ready
-                // async scripts keep their tree position, even with defer.
+                // Ready async scripts keep their tree position, even with defer.
                 // Inline classics ignore both attributes.
                 let deferred = !n.has("async") && (module || external && n.has("defer"));
-                let len = if external {
+                let waiting =
+                    external && r.parser_async(n.key) && r.async_result_order(n.key).is_none();
+                let len = if waiting {
+                    // Reserve a slot now. Charge the verified body once, when
+                    // its size is known and the current element still matches.
+                    0
+                } else if external {
                     let Some((_, body)) = r.scripts.get(&n.key) else {
                         // Missing sources can fire error handlers. They do
                         // not consume a code slot or count as JS exceptions.
@@ -40,9 +62,9 @@ impl Page<'_> {
                             batch.cost.errors.unavailable += 1;
                             missing.count(n.key, &mut batch.cost.errors.missing);
                         }
-                        if notifications < MAX_SCRIPTS {
+                        if asynchronous.notifications < MAX_SCRIPTS {
                             plan.push((deferred, index, module));
-                            notifications += 1;
+                            asynchronous.notifications += 1;
                         }
                         continue;
                     };
@@ -84,7 +106,11 @@ impl Page<'_> {
                         count += 1;
                     }
                 }
-                plan.push((deferred, index, module));
+                if waiting {
+                    asynchronous.pending.push((n.key, !ticket && !dedicated));
+                } else {
+                    plan.push((deferred, index, module));
+                }
             }
         }
         // Order only admitted entries. Missing sources dispatch their error
@@ -117,7 +143,64 @@ impl Page<'_> {
             }
         }
         r.scripts.clear();
-        (errors, count, bytes)
+        (errors, count, bytes, asynchronous)
+    }
+}
+
+impl Session {
+    pub(in crate::apps::browser) fn awaiting_async_scripts(&self) -> bool {
+        self.asynchronous.waiting() || self.asynchronous.completing
+    }
+
+    pub(super) fn next_async_script(&mut self, r: &mut Resources, tree: &Tree) -> Option<Batch> {
+        let jobs = &mut self.asynchronous;
+        let (_, index) = jobs
+            .pending
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &(key, _))| Some((r.async_result_order(key)?, index)))
+            .min()?;
+        let (key, shared) = jobs.pending.remove(index);
+        let mut batch = Batch::default();
+        // Advance the event clock without running timers ahead of this task.
+        batch.setup(format!("[1,0,false,{}]", self.now));
+        let source = r.scripts.remove(&key);
+        let current = tree.index(key).is_some_and(|i| {
+            let node = &tree.nodes[i];
+            node.script()
+                && !node.has("nomodule")
+                && !node.get("src").trim().is_empty()
+                && !node.get("type").trim().eq_ignore_ascii_case("module")
+        });
+        let accepted = source.filter(|(_, code)| {
+            if !current {
+                return false;
+            }
+            if !self.script_bytes.charge(code.len(), true) {
+                self.errors = self.errors.saturating_add(1);
+                return false;
+            }
+            true
+        });
+        if let Some((base, code)) = accepted {
+            batch.begin_script(key, false, true);
+            batch.script(base, code, false, true, self.recording.as_deref_mut());
+        } else {
+            if shared {
+                self.script_count -= 1;
+            }
+            if current && jobs.notifications < MAX_SCRIPTS {
+                batch.script_error(key);
+                jobs.notifications += 1;
+            }
+        }
+        if !jobs.waiting() {
+            // The final script and load travel together through the same
+            // realm, including across inspector stops and module callbacks.
+            jobs.completing = true;
+            batch.setup("[2]");
+        }
+        Some(batch)
     }
 }
 
@@ -146,7 +229,7 @@ mod tests {
         queue(&doc, &mut r)
     }
 
-    fn queue(doc: &Document, r: &mut Resources) -> (Batch, u32, usize, ScriptBytes) {
+    fn plan(doc: &Document, r: &mut Resources) -> (Batch, Session) {
         let page = Page {
             stores: &mut Default::default(),
             doc,
@@ -158,9 +241,104 @@ mod tests {
             zoom: 100,
         };
         let mut batch = Batch::default();
-        let (errors, count, bytes) = page.scripts(r, &mut batch, PAGE, None);
+        let mut session = Session::default();
+        (
+            session.errors,
+            session.script_count,
+            session.script_bytes,
+            session.asynchronous,
+        ) = page.scripts(r, &mut batch, PAGE, None);
         assert!(r.scripts.is_empty());
-        (batch, errors, count, bytes)
+        (batch, session)
+    }
+
+    fn queue(doc: &Document, r: &mut Resources) -> (Batch, u32, usize, ScriptBytes) {
+        let (batch, session) = plan(doc, r);
+        assert!(!session.awaiting_async_scripts());
+        (
+            batch,
+            session.errors,
+            session.script_count,
+            session.script_bytes,
+        )
+    }
+
+    #[test]
+    fn parser_async_keeps_parser_tickets_error_cap_and_single_final_load() {
+        const TOTAL: usize = 112;
+        let html = format!(
+            "{}{}{}",
+            "<script async src=part.js></script>".repeat(TOTAL),
+            "<script src=''></script>".repeat(MAX_SCRIPTS - 1),
+            "<script>0</script>".repeat(17),
+        );
+        let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Default::default());
+        assert!(!r.blocking());
+        let (batch, mut session) = plan(&doc, &mut r);
+        assert_eq!((session.errors, session.script_count), (1, MAX_SCRIPTS));
+        assert_eq!(batch.initial_messages().filter(|s| *s == "0").count(), 16);
+        #[cfg(feature = "web-timing")]
+        assert_eq!(batch.cost.errors.unavailable as usize, MAX_SCRIPTS - 1);
+        let mut notifications = batch
+            .initial_messages()
+            .filter(|s| s.starts_with("[7,"))
+            .count();
+        for i in 0..TOTAL {
+            assert!(session.next_async_script(&mut r, &doc.tree).is_none());
+            // Fail two dedicated tickets, including the very last request.
+            let failure = i + 2 >= TOTAL;
+            r.respond_script(
+                &mut doc,
+                "text/javascript",
+                if failure { 404 } else { 200 },
+                1,
+            );
+            let next = session.next_async_script(&mut r, &doc.tree).unwrap();
+            assert_eq!(next.largest_source(), usize::from(!failure));
+            notifications += next
+                .initial_messages()
+                .filter(|s| s.starts_with("[7,"))
+                .count();
+            assert_eq!(
+                next.initial_messages().last() == Some("[2]"),
+                i + 1 == TOTAL
+            );
+        }
+        assert_eq!(session.script_bytes.classic, TOTAL - 2);
+        assert_eq!(session.script_count, MAX_SCRIPTS);
+        assert_eq!(notifications, MAX_SCRIPTS);
+        assert!(session.next_async_script(&mut r, &doc.tree).is_none());
+        assert!(session.asynchronous.completing);
+        assert_eq!(r.admission_counts(), (TOTAL, 0));
+        assert_eq!(r.import_limit(), 16);
+        assert!(!r.busy());
+    }
+
+    #[test]
+    fn parser_async_does_not_renew_the_execution_byte_limit() {
+        let mut doc = Document::parse_html(
+            "<script>0</script><script async src=part.js></script>",
+            true,
+            true,
+            None,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Default::default());
+        let (_, mut session) = plan(&doc, &mut r);
+        session.script_bytes.classic = CLASSIC_BYTES;
+        r.respond_script(&mut doc, "text/javascript", 200, SCRIPT_BYTES);
+        assert_eq!(r.failures, 0);
+        let next = session.next_async_script(&mut r, &doc.tree).unwrap();
+        assert_eq!(next.largest_source(), 0);
+        assert!(next.initial_messages().any(|s| s.starts_with("[7,")));
+        assert_eq!(next.initial_messages().last(), Some("[2]"));
+        assert_eq!(session.errors, 1);
+        assert_eq!(session.script_bytes.ordinary, 1);
+        assert_eq!(session.script_bytes.classic, CLASSIC_BYTES);
+        assert!(r.scripts.is_empty());
     }
 
     #[test]

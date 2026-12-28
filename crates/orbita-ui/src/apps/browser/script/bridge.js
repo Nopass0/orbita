@@ -1,7 +1,7 @@
-let loading,parserFinished;
+let loading,parserFinished,contentReady,loadFinished;
 function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8") {
     hydrateStorage(storage);
-    parserFinished=false;
+    parserFinished=contentReady=loadFinished=false;
     incremental=false;
     staged=compact===true;
     edits.clear();
@@ -102,20 +102,26 @@ function finishInitial(url,view,rects) {
     documentTimeline.begin();
     resize(view,rects);
 }
-function finishParsing() {
+function finishParsing(content=false,stamp=now) {
+    now=stamp;
     activeScript=runningScript=null;
-    if(parserFinished) return;
-    parserFinished=true;
-    documentTimeline.stamp("domInteractive");
-    doc.readyState="interactive";
-    doc.dispatchEvent(new Event("readystatechange"));
-}
-function ready() {
-    // Documents without deferred scripts have no earlier phase boundary.
-    finishParsing();
+    if(!parserFinished) {
+        parserFinished=true;
+        documentTimeline.stamp("domInteractive");
+        doc.readyState="interactive";
+        doc.dispatchEvent(new Event("readystatechange"));
+    }
+    if(!content || contentReady) return;
+    contentReady=true;
     documentTimeline.stamp("domContentLoadedEventStart");
     doc.dispatchEvent(new Event("DOMContentLoaded",{bubbles:true}));
     documentTimeline.stamp("domContentLoadedEventEnd");
+}
+function ready() {
+    // Async parser scripts delay the window load, but not DOMContentLoaded.
+    if(loadFinished) return;
+    loadFinished=true;
+    finishParsing(true);
     documentTimeline.stamp("domComplete");
     doc.readyState="complete";
     doc.dispatchEvent(new Event("readystatechange"));
@@ -326,7 +332,7 @@ function flush() {
 function dispatch([action,...args]) {
     switch (action) {
         case 0: return initialize(...args);
-        case 1: return args[0]===0?finishParsing():beginScript(...args);
+        case 1: return args[0]===0?finishParsing(args[1],args[2]):beginScript(...args);
         case 2: return ready();
         case 3: return cycle(...args);
         case 4: return receiveCaption(...args);

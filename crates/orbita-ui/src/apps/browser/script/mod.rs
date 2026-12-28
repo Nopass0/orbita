@@ -320,6 +320,7 @@ pub(super) struct Session {
     script_count: usize,
     import_count: usize,
     script_bytes: ScriptBytes,
+    asynchronous: admission::AsyncScripts,
     offset: u64,
     deadline: Option<u64>,
     next_immediate_message: u64,
@@ -555,14 +556,26 @@ impl Session {
         initial::queue(&mut batch, &p.doc.tree, &env)?;
         batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
         self.import_count = 0;
-        (self.errors, self.script_count, self.script_bytes) =
-            p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
-        batch.setup("[2]");
+        (
+            self.errors,
+            self.script_count,
+            self.script_bytes,
+            self.asynchronous,
+        ) = p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
+        let pending = self.asynchronous.waiting();
+        // Flush parser edits and requests even if the network still owes
+        // this document an async script. Only [2] completes the window.
+        batch.setup(if pending { "[1,0,true]" } else { "[2]" });
         // Select once per document before exposing any page data. A failed
         // or cancelled process is never retried in another engine.
         // An event handler or console on a script-free document also
         // needs a V8 context. The nonzero minimum requests this capability.
-        let largest = batch.largest_source().max(1);
+        let largest = if pending {
+            // A still unknown external classic can use the full transport.
+            orbita_js::BUNDLE_BYTES
+        } else {
+            batch.largest_source().max(1)
+        };
         let needs_modules = p.doc.tree.nodes.iter().any(|n| {
             n.tag == "script"
                 && ["module", "importmap"].iter().any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
@@ -634,6 +647,13 @@ impl Session {
         if let Some(message) = self.console.take(self.now)? {
             let mut batch = Batch::default();
             batch.setup(message);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
+        if self.events.is_empty()
+            && let Some(batch) = self.next_async_script(r, &p.doc.tree)
+        {
             let realm = self.ready.take().ok_or(Fault::Engine)?;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
@@ -793,6 +813,7 @@ impl Session {
             Err(fault) => {
                 r.sockets.restrict(sys, false, false);
                 r.drop_source(false);
+                r.reconcile_async_scripts(sys, true);
                 r.scripts.clear();
                 let mut console = core::mem::take(&mut self.console);
                 console.cancel();
@@ -998,6 +1019,7 @@ impl Session {
                     .map_err(|_| Fault::Message)?;
                 p.stores.apply(core::mem::take(&mut change.writes))?;
                 self.initial = false;
+                self.asynchronous.completing = false;
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
                 for (level, note) in change.notes.drain(..) {

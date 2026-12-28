@@ -2,6 +2,7 @@
 //! test can explicitly supply the standalone V8 worker in a V8-only build.
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
+mod async_scripts;
 mod canvas_api;
 mod capture;
 mod parallel;
@@ -445,6 +446,11 @@ impl SystemPort for Broker {
             "/assets/ridge.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/webpack-5.114.3/ridge.js") as &[u8]),
             "/online"|"/arrived"|"/pinned"|"/failed"=>("text/plain",b"ok" as &[u8]),
             "/unlock"=>("text/plain",b"ok" as &[u8]),
+            "/scripts/timeout.js"=>return Err("timeout".into()),
+            "/scripts/missing.js"=>return Ok(HttpProgress::Complete {
+                url, status:404, content_type:"text/javascript".into(),
+                wire_length:None, content_range:None, body:b"throw Error('not executable')".to_vec(),
+            }),
             "/scripts/slow.js"=>("application/javascript",br#"window.line+='1';document.title=window.line;"# as &[u8]),
             "/scripts/second.js"=>("application/javascript",br#"window.line+='2';document.title=window.line;"# as &[u8]),
             "/scripts/unlock.js"=>("application/javascript",br#"window.line+='a';fetch('/unlock');"# as &[u8]),

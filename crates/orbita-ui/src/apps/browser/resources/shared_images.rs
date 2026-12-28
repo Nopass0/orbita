@@ -20,23 +20,44 @@ impl Request {
 
 impl Resources {
     pub(super) fn next_dispatch(&mut self) -> Option<Request> {
-        // A long list of styles must not postpone every script. Preserve
-        // order within each role, as well as explicit front-of-queue work
-        // (a media segment or a dynamic import). Execution order is resolved
-        // separately, after these speculative fetches have completed.
+        // A long list of styles must not postpone every script. Prefer
+        // ordered scripts to parser async downloads while respecting an
+        // explicit front-of-queue media segment or import.
         let style = |r: &Request| matches!(r.role, Role::Sheet | Role::StyleImport);
-        if self.queue.front().is_some_and(style)
+        let asynchronous = |r: &Request| r.role == Role::Script && self.parser_async(r.key);
+        let mix = self.queue.front().is_some_and(style)
             && self.loading.iter().filter(|a| style(&a.request)).take(2).count() == 2
-            && self.loading.iter().filter(|a| a.request.role == Role::Script).take(2).count() < 2
-            && let Some(index) = self.queue.iter().position(|r| r.role == Role::Script)
+            && self.loading.iter().filter(|a| a.request.role == Role::Script).take(2).count() < 2;
+        if (mix || self.queue.front().is_some_and(asynchronous))
+            && let Some(index) = self
+                .queue
+                .iter()
+                .position(|r| r.role == Role::Script && !asynchronous(r))
+        {
+            return self.queue.remove(index);
+        }
+        // DOMContentLoaded may start the fetch that unlocks a slow script.
+        // Leave one lane for it, including while SRI jobs occupy slots.
+        let full_async = !self.async_classics.is_empty()
+            && self.loading.len() + self.verifying.len() >= super::PARALLEL - 1
+            && self
+                .loading
+                .iter()
+                .map(|a| &a.request)
+                .chain(self.verifying.iter().map(|v| &v.request))
+                .all(asynchronous);
+        if mix
+            && !full_async
+            && let Some(index) = self.queue.iter().position(asynchronous)
         {
             return self.queue.remove(index);
         }
         // Preserve the decoder's one-job budget without occupying a second
         // HTTP slot for an image that is already in flight.
         let available = |request: &Request| {
-            !(self.decode.is_some()
-                && matches!(request.role, Role::Image | Role::Poster | Role::Background))
+            !(full_async && asynchronous(request))
+                && !(self.decode.is_some()
+                    && matches!(request.role, Role::Image | Role::Poster | Role::Background))
                 && !self
                     .loading
                     .iter()

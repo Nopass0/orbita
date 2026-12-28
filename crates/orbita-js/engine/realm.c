@@ -499,6 +499,7 @@ static int run(uint32_t length, int mode) {
     } else {
         value = JS_Eval(context, message, length, script_url, JS_EVAL_TYPE_GLOBAL);
     }
+    int failed_script = 0;
     if (have_browser && (mode == 0 || mode == 2)) {
         // End currentScript before running queued promises. A module can
         // remain pending; its completion promise stays inside this realm.
@@ -513,12 +514,18 @@ static int run(uint32_t length, int mode) {
             return copy_value(JS_GetException(context), 1);
         }
         JS_FreeValue(context, done);
-        if (failed) return copy_value(exception, 1);
+        // A classic script may throw after a successful download.
+        // Keep its exception alive while finishScript's load notification
+        // and the page's already queued jobs run before the next host step.
+        if (failed) {
+            failed_script = 1;
+            value = exception;
+        }
     }
     if (JS_IsException(value)) {
         return copy_value(JS_GetException(context), 1);
     }
-    if (!return_value && mode != 2) {
+    if (!failed_script && !return_value && mode != 2) {
         JS_FreeValue(context, value);
         value = JS_UNDEFINED;
     }
@@ -526,13 +533,16 @@ static int run(uint32_t length, int mode) {
     int more;
     unsigned jobs = 0;
     while ((more = JS_ExecutePendingJob(runtime, &job_context)) > 0) {
-        if (exhausted || (++jobs == 1024 && JS_IsJobPending(runtime)))
+        if (exhausted || (++jobs == 1024 && JS_IsJobPending(runtime))) {
+            JS_FreeValue(context, value);
             return -2;
+        }
     }
     if (more < 0) {
         JS_FreeValue(context, value);
         return copy_value(JS_GetException(context), 1);
     }
+    if (failed_script) return copy_value(value, 1);
     if (mode == 2) {
         // JS_EvalFunction on an ES module returns a promise. Surface
         // synchronous module failures after the first microtask checkpoint.

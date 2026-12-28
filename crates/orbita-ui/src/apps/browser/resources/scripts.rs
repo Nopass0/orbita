@@ -2,6 +2,26 @@
 //! original document. No script supplies its own headers or request body.
 use super::super::dom::Node;
 use super::{Destination, Integrity, Request, Resources, Role};
+use alloc::string::String;
+
+pub(super) struct AsyncClassic {
+    integrity: String,
+    completed: Option<usize>,
+}
+
+impl AsyncClassic {
+    pub(super) fn new(node: &Node) -> Self {
+        Self {
+            integrity: node.get("integrity").into(),
+            completed: None,
+        }
+    }
+
+    pub(super) fn matches(&self, node: &Node) -> bool {
+        !node.get("type").trim().eq_ignore_ascii_case("module")
+            && node.get("integrity") == self.integrity
+    }
+}
 
 // Match the evaluator for both parser-discovered and late scripts. A
 // nomodule fallback must not take a blocking ticket, consume the module
@@ -49,6 +69,54 @@ impl Request {
 }
 
 impl Resources {
+    pub(in crate::apps::browser) fn parser_async(&self, key: u32) -> bool {
+        self.async_classics.contains_key(&key)
+    }
+
+    // Remember completion order even while the realm is busy or hidden.
+    // SRI work is not complete until install or a terminal rejection.
+    pub(super) fn finish_async_script(&mut self, key: u32) {
+        if let Some(task) = self.async_classics.get_mut(&key) {
+            self.async_completed += 1;
+            task.completed = Some(self.async_completed);
+        }
+    }
+
+    pub(in crate::apps::browser) fn async_result_order(&self, key: u32) -> Option<usize> {
+        if !self.seen.contains_key(&(Role::Script, key)) {
+            // Detached and revoked sources have no network completion.
+            return Some(usize::MAX);
+        }
+        self.async_classics.get(&key)?.completed
+    }
+
+    // A first DOM publication can detach or replace an async source while
+    // its original request is still in flight. A failed realm loses all of
+    // these requests. Neither path returns a ticket to the document.
+    pub(in crate::apps::browser) fn reconcile_async_scripts(
+        &mut self,
+        sys: &mut dyn super::SystemPort,
+        abort: bool,
+    ) {
+        if self.async_classics.is_empty() {
+            return;
+        }
+        let keep = |r: &Request| {
+            r.role != Role::Script
+                || !self.async_classics.contains_key(&r.key)
+                || (!abort && self.seen.get(&(r.role, r.key)) == Some(&r.url))
+        };
+        self.queue.retain(keep);
+        self.verifying.retain(|v| keep(&v.request));
+        self.loading.retain(|entry| {
+            if keep(&entry.request) {
+                return true;
+            }
+            sys.http_cancel(entry.ticket);
+            false
+        });
+    }
+
     // The reserve also counts against the shared document budget.
     // A response must fit before integrity verification and again after it.
     pub(super) fn script_room(&self, classic: bool) -> usize {
@@ -62,7 +130,10 @@ impl Resources {
         }
     }
     pub(in crate::apps::browser) fn queue_script(&mut self, base: &str, n: &Node) -> bool {
-        if self.cancelled || self.seen.contains_key(&(Role::Script, n.key)) {
+        if self.cancelled
+            || self.parser_async(n.key)
+            || self.seen.contains_key(&(Role::Script, n.key))
+        {
             return false;
         }
         let Some(src) = external_source(n) else {
@@ -170,10 +241,36 @@ mod tests {
         let mut r = Resources::default();
         r.scan(&mut doc, page, Preferences::default());
         assert_eq!((r.attempts, r.queue.len()), (1, 1));
-        assert!(r.blocking());
+        assert!(!r.blocking());
+        assert!(r.busy());
         let req = r.queue.pop_front().unwrap();
         assert!(req.classic(&doc));
         assert_eq!(req.url, "https://site.test/main.js");
+    }
+
+    #[test]
+    fn only_parser_classics_with_async_bypass_the_startup_gate() {
+        let page = "https://site.test/index.html";
+        let html = r#"<script async defer src=slow.js></script>
+            <script defer src=vendor.js></script>
+            <script async type=module src=module.js></script>
+            <script src=main.js></script>"#;
+        let mut doc = Document::parse_html(html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, page, Preferences::default());
+        for path in ["vendor.js", "module.js", "main.js"] {
+            assert!(r.blocking());
+            let req = r.next_dispatch().unwrap();
+            assert!(req.url.ends_with(path));
+            r.failed(req);
+        }
+        assert!(!r.blocking());
+        assert!(r.busy());
+        let key = r.queue.front().unwrap().key;
+        assert_eq!(r.async_result_order(key), None);
+        r.respond_script(&mut doc, "text/javascript", 200, 1);
+        assert_eq!(r.async_result_order(key), Some(1));
+        assert!(!r.busy());
     }
 
     #[test]

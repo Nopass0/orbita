@@ -590,7 +590,10 @@ impl Tab {
     }
 
     fn is_loading(&self) -> bool {
-        self.pending.is_some() || self.resources.busy() || self.session.starting()
+        self.pending.is_some()
+            || self.resources.busy()
+            || self.session.starting()
+            || self.session.awaiting_async_scripts()
     }
 
     fn poll_page(&mut self, sys: &mut dyn SystemPort) -> bool {
@@ -743,6 +746,7 @@ impl Tab {
                         .and_then(resources::source::Command::binding);
                     self.resources
                         .scan_with_source(&mut self.document, url, self.prefs, attaching);
+                    self.resources.reconcile_async_scripts(sys, false);
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();
                 }
