@@ -117,14 +117,14 @@ impl Drop for Browser {
 
 pub(super) struct Worker {
     channel: Channel,
-    bundle: Arc<Vec<u8>>,
+    source: crate::scheduler::ScriptSource,
     quota: ScriptQuota,
     reported: bool,
 }
 
 impl Worker {
     pub(super) fn resident(&self, startup: &Startup) -> Option<foreign::Resident> {
-        foreign::Resident::new(self.bundle.clone(), startup, self.quota)
+        foreign::Resident::new(self.source.clone(), startup, self.quota)
     }
 
     pub(super) fn ready(&self, now: u64) -> bool {
@@ -158,10 +158,11 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
             pinned.memory,
         )
     };
+    let source = crate::scheduler::ScriptSource::new(bundle.clone());
     let quota = if !fixture {
         let frames = crate::scheduler::available_frames();
         let heap = crate::ALLOCATOR.stats().free_bytes;
-        let allowance = memory.admit(frames, heap);
+        let allowance = memory.admit_shared(frames, heap, source.shared_pages());
         // Use the same snapshot as the admission check. Never expose the URL.
         #[cfg(feature = "web-online-trace")]
         orbita_platform::log_line_fmt(format_args!(
@@ -181,7 +182,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     // memory accounting therefore apply independently to every tab.
     let worker = Worker {
         channel: channel.clone(),
-        bundle: bundle.clone(),
+        source,
         quota,
         reported: false,
     };

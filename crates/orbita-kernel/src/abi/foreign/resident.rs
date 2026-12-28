@@ -48,7 +48,7 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
 }
 
 pub(in crate::abi) struct Resident {
-    image: Arc<Vec<u8>>,
+    source: scheduler::ScriptSource,
     quota: native::ScriptQuota,
     stack: native::Stack,
     process: Option<Box<Process>>,
@@ -59,14 +59,14 @@ pub(in crate::abi) struct Resident {
 
 impl Resident {
     pub(in crate::abi) fn new(
-        image: Arc<Vec<u8>>,
+        source: scheduler::ScriptSource,
         startup: &Startup,
         quota: native::ScriptQuota,
     ) -> Option<Self> {
         if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
             return None;
         }
-        let p = native::image::read(&image).ok()?;
+        let p = native::image::read(source.bytes()).ok()?;
         if p.platform() != Platform::Linux || !p.imports().is_empty() {
             return None;
         }
@@ -106,7 +106,7 @@ impl Resident {
         let entry = p.entry();
         drop(p);
         Some(Self {
-            image,
+            source,
             quota,
             stack,
             process: Some(process),
@@ -155,13 +155,14 @@ impl Resident {
             }
             f
         } else {
-            scheduler::set_script_quota(root, self.quota)?;
-            let program = native::image::read(&self.image).ok()?;
+            scheduler::start_script_image(root, &self.source, self.quota)?;
+            let program = native::image::read(self.source.bytes()).ok()?;
             let frame = install(root, &program, &self.stack)
                 .map_err(|why| {
                     orbita_platform::log_line(why);
                 })
                 .ok()?;
+            scheduler::seal_script_image(root)?;
             self.started = true;
             orbita_platform::log_line("desktop: v8 direct image entered");
             frame

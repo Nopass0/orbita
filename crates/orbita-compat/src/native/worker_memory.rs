@@ -18,6 +18,7 @@ pub struct ScriptMemory {
 struct Compact {
     root: u64,
     ceiling: u64,
+    immutable: u64,
     floor: u64,
 }
 
@@ -72,7 +73,10 @@ impl ScriptMemory {
         }
         Self {
             small: Compact::plan(
-                program.regions().iter().map(|r| (r.address(), r.length())),
+                program
+                    .regions()
+                    .iter()
+                    .map(|r| (r.address(), r.length(), r.rights())),
                 app_bytes,
                 jobs,
             ),
@@ -83,6 +87,14 @@ impl ScriptMemory {
     /// promises. If capacity later shrinks, the same quota is enforced
     /// again on the actual allocation.
     pub fn admit(self, frames: u64, heap: usize) -> Option<ScriptQuota> {
+        self.admit_shared(frames, heap, 0)
+    }
+
+    /// The caller must retain the exact executable's complete R/RX set
+    /// through admission and installation. Credit only those data pages.
+    /// Tables, stack, RW and heap remain private and the original logical
+    /// ceiling applies even when the data pages cost no physical allocation.
+    pub fn admit_shared(self, frames: u64, heap: usize, held: usize) -> Option<ScriptQuota> {
         if heap < HEAP {
             return None;
         }
@@ -90,14 +102,21 @@ impl ScriptMemory {
             return Some(ScriptQuota::default());
         }
         let p = self.small?;
-        let required = p.root.checked_add(p.ceiling)?.checked_add(p.floor)?;
+        let held = u64::try_from(held).ok()?;
+        if held != 0 && held != p.immutable {
+            return None;
+        }
+        let required = p
+            .root
+            .checked_add(p.ceiling.checked_sub(held)?)?
+            .checked_add(p.floor)?;
         (frames >= required).then_some(ScriptQuota(Some((p.floor, p.ceiling))))
     }
 }
 
 impl Compact {
     fn plan(
-        regions: impl Iterator<Item = (u64, u64)>,
+        regions: impl Iterator<Item = (u64, u64, u32)>,
         app_bytes: u64,
         jobs: usize,
     ) -> Option<Self> {
@@ -110,17 +129,24 @@ impl Compact {
         let floor = (app_bytes / PAGE + root).checked_mul(u64::try_from(jobs).ok()?)?;
         let mut ceiling = footprint(STACK_BASE, STACK_SIZE)? + HEADROOM;
         let mut cursor = PIE_LOAD;
-        for (at, len) in regions {
+        let mut immutable = 0u64;
+        for (at, len, rights) in regions {
             let end = at.checked_add(len)?;
             if at < cursor || end > PIE_LOAD + PIE_SPAN {
                 return None;
             }
             ceiling = ceiling.checked_add(footprint(at, len)?)?;
+            match rights {
+                1 | 5 => immutable = immutable.checked_add(len / PAGE)?,
+                3 => {}
+                _ => return None,
+            }
             cursor = end;
         }
         (cursor != PIE_LOAD).then_some(Self {
             root,
             ceiling,
+            immutable,
             floor,
         })
     }
@@ -135,13 +161,19 @@ mod tests {
         // Four regions of the static worker used for the 768 MiB run.
         // The last region includes 4,899,864 bytes absent from the file.
         let image = [
-            (0, 1302528),
-            (1302528, 32747520),
-            (34050048, 17948672),
-            (51998720, 5595136),
+            (0, 1302528, 1),
+            (1302528, 32747520, 5),
+            (34050048, 17948672, 1),
+            (51998720, 5595136, 3),
         ];
         ScriptMemory {
-            small: Compact::plan(image.into_iter().map(|(a, l)| (PIE_LOAD + a, l)), SDK, 16),
+            small: Compact::plan(
+                image
+                    .into_iter()
+                    .map(|(a, l, rights)| (PIE_LOAD + a, l, rights)),
+                SDK,
+                16,
+            ),
         }
     }
 
@@ -156,6 +188,20 @@ mod tests {
         assert_eq!(plan.admit(LARGE, HEAP), Some(ScriptQuota::default()));
         assert_eq!(ScriptMemory::default().admit(LARGE - 1, HEAP), None);
         assert_eq!(ScriptMemory::default().admit(LARGE, HEAP - 1), None);
+    }
+
+    #[test]
+    fn only_a_pinned_complete_immutable_set_reduces_the_physical_requirement() {
+        let p = sample();
+        let quota = p.admit(113106, HEAP).unwrap();
+        assert_eq!(p.admit_shared(100411, HEAP, 12695), Some(quota));
+        assert_eq!(p.admit_shared(100410, HEAP, 12695), None);
+        for n in [0, 1, 12694, 12696, usize::MAX] {
+            assert_eq!(p.admit_shared(100411, HEAP, n), None);
+        }
+        assert_eq!(p.admit_shared(100411, HEAP - 1, 12695), None);
+        assert!(quota.allows(65713, 12695, 1));
+        assert!(!quota.allows(65712, 12695, 1));
     }
 
     #[test]
@@ -186,9 +232,10 @@ mod tests {
             (PIE_LOAD + PIE_SPAN, PAGE),
             (u64::MAX - PAGE + 1, PAGE),
         ] {
-            assert!(Compact::plan([(at, len)].into_iter(), SDK, 16).is_none());
+            assert!(Compact::plan([(at, len, 1)].into_iter(), SDK, 16).is_none());
         }
-        let a = (PIE_LOAD, PAGE);
+        assert!(Compact::plan([(PIE_LOAD, PAGE, 7)].into_iter(), SDK, 16).is_none());
+        let a = (PIE_LOAD, PAGE, 1);
         assert!(Compact::plan([a, a].into_iter(), SDK, 16).is_none());
         assert!(Compact::plan([a].into_iter(), SDK, 0).is_none());
         assert!(Compact::plan([a].into_iter(), SDK - PAGE, 16).is_none());

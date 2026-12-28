@@ -9,6 +9,39 @@ from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STA
 
 
 class V8Tab(unittest.TestCase):
+    def test_shared_pages_survive_the_first_owner_and_are_retired_once(self):
+        from web_v8 import shared_evidence
+
+        def worker(kind, pid, before, after):
+            return [
+                f"web-online: v8 memory {before} 106954752 1", STARTED,
+                f"desktop: v8 {kind} pages=12695", "desktop: v8 direct image entered",
+                COMMITTED + " (direct ORBIMG)",
+                f"desktop: v8 first reply pid={pid} elapsed_ms=55 ticks=7 yields=3",
+                f"desktop: v8 resources pid={pid} frames={after} heap=98566144",
+            ]
+
+        boot = ["UEFI entry reached", "#PF page fault", PINNED + " (direct ORBIMG)"]
+        rows = (boot + worker("published", 8, 200000, 183000)
+                + worker("reused", 9, 183000, 178700))
+        stop = FAILED + " exit=125"
+        retired = "desktop: v8 retired pages=12695"
+        valid = "\r\n".join(rows + [stop, stop, retired])
+        self.assertEqual(shared_evidence(valid), (12695, [17000, 4300]))
+        self.assertEqual(shared_evidence("\n".join(rows + [stop, retired, stop])),
+                         (12695, [17000, 4300]))
+        for bad in (valid.replace("reused", "published"), valid.replace("pid=9", "pid=8"),
+                    valid.replace("reused pages=12695", "reused pages=12000"),
+                    valid.replace("frames=178700", "frames=166000"),
+                    valid.replace("frames=183000", "frames=199998"),
+                    valid.replace("reused pages=12695", "reused pages=0"),
+                    valid.replace(retired, ""), valid + "\n" + retired,
+                    valid + "\npaging: rejected unowned frame",
+                    valid + "\n#PF page fault",
+                    "\n".join(rows + [retired, stop, stop])):
+            with self.subTest(log=bad), self.assertRaises(RuntimeError):
+                shared_evidence(bad)
+
     def test_only_the_async_message_receiver_can_acknowledge_either_render(self):
         receipt = b'fetch("/v8/" + value);'
         code = message_source(b"begin(); " + receipt + b" end();")

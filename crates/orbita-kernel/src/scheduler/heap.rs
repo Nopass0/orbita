@@ -7,8 +7,13 @@ use orbita_arch_x86_64::cpu::read_cr3;
 use orbita_linux_abi::kernel::ProgramMapping;
 use orbita_mm::{
     PAGE_SIZE,
-    paging::{FrameMemory, arena, fixed, sparse},
+    paging::{FrameMemory, arena, fixed, immutable::ImagePages, sparse},
 };
+
+#[cfg(feature = "v8-runtime")]
+mod script;
+#[cfg(feature = "v8-runtime")]
+pub(crate) use script::ScriptSource;
 
 #[derive(Default)]
 pub(super) struct PrivateHeap {
@@ -16,6 +21,8 @@ pub(super) struct PrivateHeap {
     pages: usize,
     sparse_frames: usize,
     script_quota: orbita_compat::native::ScriptQuota,
+    #[cfg(feature = "v8-runtime")]
+    script_image: script::Mapping,
     // Counts *additional* references across every root in the family.
     // A parked root can be discarded before or after its original owner.
     aliases: Arc<Mutex<sparse::Aliases>>,
@@ -29,8 +36,9 @@ pub(super) struct PrivateHeap {
 /// Install a private document's budget before publishing any of its pages.
 /// Only the kernel's resident-worker entry point can supply a quota.
 #[cfg(feature = "v8-runtime")]
-pub(crate) fn set_script_quota(
+pub(crate) fn start_script_image(
     root: u64,
+    source: &ScriptSource,
     quota: orbita_compat::native::ScriptQuota,
 ) -> Option<()> {
     if read_cr3() != root || !owns_context(root) {
@@ -46,7 +54,23 @@ pub(crate) fn set_script_quota(
         return None;
     }
     heap.script_quota = quota;
+    heap.script_image = script::Mapping::begin(source);
     Some(())
+}
+
+/// Publish a live worker's immutable mappings only after all of its private
+/// state and final page protections are installed successfully.
+#[cfg(feature = "v8-runtime")]
+pub(crate) fn seal_script_image(root: u64) -> Option<()> {
+    if read_cr3() != root || !owns_context(root) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if root != heap.root {
+        return None;
+    }
+    heap.script_image.seal()
 }
 
 // A parked root has only sparse runtime slots. Its fixed overlay targets
@@ -77,10 +101,11 @@ fn release_detached(
     detached: sparse::Detached,
     mem: &CloneFrames,
     aliases: &Mutex<sparse::Aliases>,
+    shared: Option<&ImagePages>,
 ) {
     let mut aliases = aliases.lock();
     let bad = detached.release_checked(mem, orbita_mm::persistent_frame_owned, |frame| {
-        if aliases.release(frame) {
+        if !shared.is_some_and(|pages| pages.owns(frame)) && aliases.release(frame) {
             free_frame(frame);
         }
     });
@@ -100,7 +125,7 @@ impl Drop for Parked {
         }
         let mut mem = CloneFrames::new();
         let detached = sparse::detach(&mut mem, self.root);
-        release_detached(detached, &mem, &self.aliases);
+        release_detached(detached, &mem, &self.aliases, None);
         free_frame(self.root);
     }
 }
@@ -136,7 +161,7 @@ impl Drop for PrivateHeap {
             let mut access = CloneFrames::new();
             let detached = sparse::detach(&mut access, self.root);
             flush(self.root);
-            release_detached(detached, &access, &self.aliases);
+            release_detached(detached, &access, &self.aliases, self.shared());
         }
         for frame in self.frames.drain(..) {
             free_frame(frame);
@@ -145,9 +170,21 @@ impl Drop for PrivateHeap {
 }
 
 impl PrivateHeap {
+    fn shared(&self) -> Option<&ImagePages> {
+        #[cfg(feature = "v8-runtime")]
+        { self.script_image.pages() }
+        #[cfg(not(feature = "v8-runtime"))]
+        { None }
+    }
+
     pub(super) fn releasable(&self) -> u64 {
         let saved = self.parked.iter().flatten().map(|p| 1 + p.frames).sum::<usize>();
-        (self.frames.len() + self.sparse_frames + saved - self.aliases.lock().extra()) as u64
+        // A shared image can outlive the root and even its original tab.
+        // Count only frames guaranteed to return when detaching this heap.
+        let unique = self.frames.len() + self.sparse_frames + saved - self.aliases.lock().extra();
+        #[cfg(feature = "v8-runtime")]
+        let unique = unique - self.script_image.borrowed();
+        unique as u64
     }
 
     fn grow(&mut self, root: u64, bytes: u64, reserved: usize) -> Option<u64> {
@@ -312,10 +349,28 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     let plan = sparse::prepare_commit(&mut mem, root, at, len, access)?;
     let tables = plan.data_frame_start()?;
     let count = plan.frame_count();
-    if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
-        return None;
+    if let Some(shared) = heap.shared().filter(|_| matches!(prot, 1 | 5)) {
+        let leaves = shared.lookup(at, len, prot)?;
+        // Borrowed leaves count against the logical limit. The only new
+        // physical pages in this transaction are the private tables.
+        let logical = heap.sparse_frames.checked_add(leaves.len())?;
+        if !heap.script_quota.allows(available_frames(), logical, tables) {
+            return None;
+        }
+        with_fresh_frames(tables, |fresh| plan.commit_readonly(fresh, leaves))?;
+        #[cfg(feature = "v8-runtime")]
+        heap.script_image.mapped(count - tables);
+    } else {
+        if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
+            return None;
+        }
+        with_image_frames(count, tables, bytes, |frames| {
+            plan.commit(frames)?;
+            #[cfg(feature = "v8-runtime")]
+            heap.script_image.record(at, prot, &frames[tables..]);
+            Some(())
+        })?;
     }
-    with_image_frames(count, tables, bytes, |frames| plan.commit(frames))?;
     heap.sparse_frames += count;
     heap.root = root;
     flush(root);
@@ -335,7 +390,7 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     };
     let mut guard = SCHEDULER.lock();
     let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
-    if heap.root != root {
+    if heap.root != root || heap.shared().is_some() {
         return None;
     }
     let slot = heap.parked.get_mut(slot.checked_sub(1)? as usize)?;
@@ -397,6 +452,14 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     }
     let mut mem = CloneFrames::new();
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    // Shared executable pages are never handed to the mutable family
+    // ledger. In particular no indirect alias, parked root or exchange can
+    // turn the pinned code into a writable mapping or retire it early.
+    if let Some(shared) = heap.shared()
+        && (!matches!(req.a1, COMMIT | PROTECT | RELEASE) || shared.overlaps(addr, len))
+    {
+        return None;
+    }
     let access = if isolated { sparse::Protection::isolated(prot) } else { prot.into() };
     if req.a1 == ALIAS_FROM {
         // A slot is a handle in this loader's private family. No PID,

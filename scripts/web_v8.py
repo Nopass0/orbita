@@ -210,6 +210,62 @@ def direct_evidence(log, documents):
         raise RuntimeError("unexpected extra V8 reply counters")
 
 
+def shared_evidence(log):
+    """Check page lifetime, the two distinct private roots and their real frame costs."""
+    stopped = FAILED + " exit=125"
+    # The kernel's deliberate boot-time isolation test takes a page fault
+    # before the browser is started. Any such fault in our workers is fatal.
+    active = log.partition(STARTED)[2]
+    if (log.splitlines().count(stopped) != 2 or "paging: rejected" in active
+            or "paging: skipped" in active or "page fault" in active.lower()):
+        raise RuntimeError("expected two clean cancellations and no paging errors")
+    direct_evidence(log.replace(stopped, ""), 2)
+    events = []
+    sizes = []
+    costs = []
+    before = None
+    for line in log.splitlines():
+        if line.startswith("web-online: v8 memory "):
+            if before is not None or not re.fullmatch(r"web-online: v8 memory [1-9]\d* [1-9]\d* 1", line):
+                raise RuntimeError("invalid or denied V8 admission")
+            before = int(line.split()[3])
+            events.append("admitted")
+        elif line.startswith("desktop: v8 resources "):
+            if before is None or not re.fullmatch(
+                    r"desktop: v8 resources pid=[1-9]\d* frames=[1-9]\d* heap=[1-9]\d*", line):
+                raise RuntimeError("missing V8 frame total")
+            costs.append(before - int(line.split()[4].split("=")[1]))
+            before = None
+            events.append("reply")
+        elif line == stopped:
+            events.append("stop")
+        elif line.startswith(("desktop: v8 published ", "desktop: v8 reused ", "desktop: v8 retired ")):
+            m = re.fullmatch(r"desktop: v8 (published|reused|retired) pages=([1-9]\d*)", line)
+            if not m:
+                raise RuntimeError("bad immutable page count")
+            events.append(m[1])
+            sizes.append(int(m[2]))
+    if (events[:6] != ["admitted", "published", "reply", "admitted", "reused", "reply"]
+            or events[6:] not in (["stop", "stop", "retired"], ["stop", "retired", "stop"])
+            or len(set(sizes)) != 1 or not 0 < costs[1] < sizes[0] <= costs[0]):
+        raise RuntimeError(f"inconsistent shared V8 leaf lifetime: {events}, {sizes}, {costs}")
+    return sizes[0], costs
+
+
+def _wait_for_drop(serial, count, retired):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        log = serial.read_text(errors="replace")
+        stops = log.count(FAILED + " exit=125")
+        drops = log.count("desktop: v8 retired pages=")
+        if "PANIC" in log or stops > count or drops > retired:
+            raise RuntimeError("V8 worker or page lifetime ended prematurely")
+        if (stops, drops) == (count, retired):
+            return log
+        time.sleep(0.1)
+    raise RuntimeError("V8 worker was not retired")
+
+
 def second_tab(key, settle, tap, server, command, capture, serial, base, wait_for, center, area):
     """Check two live counters, tab switching and a distinct second click."""
     direct_evidence(serial.read_text(errors="replace"), 1)
@@ -226,7 +282,13 @@ def second_tab(key, settle, tap, server, command, capture, serial, base, wait_fo
     key("ctrl", "1")
     settle(2)
     area(capture("v8-first-retained"), green, 4500)
-    key("ctrl", "2")
+    share = getattr(server, "v8_shared", False)
+    if share:
+        # The original owner must be gone before exercising the survivor.
+        key("ctrl", "w")
+        _wait_for_drop(serial, 1, 0)
+    else:
+        key("ctrl", "2")
     settle(2)
     again = capture("v8-second-retained")
     area(again, blue, 4500)
@@ -235,7 +297,18 @@ def second_tab(key, settle, tap, server, command, capture, serial, base, wait_fo
     area(capture("v8-second-clicked"), green, 4500)
     if [p for p in server.seen if p in (FIRST, SECOND)] != [FIRST, SECOND, FIRST, SECOND]:
         raise RuntimeError("unexpected counter update while switching tabs")
-    direct_evidence(serial.read_text(errors="replace"), 2)
+    if share:
+        # Keep a blank tab so Ctrl+W tears down only the remaining document.
+        key("ctrl", "t")
+        settle(2)
+        key("ctrl", "1")
+        settle(2)
+        area(capture("v8-last-owner"), green, 4500)
+        key("ctrl", "w")
+        pages, costs = shared_evidence(_wait_for_drop(serial, 2, 1))
+        print(f"BROWSER_V8_SHARED_PASS pages={pages} first={costs[0]} second={costs[1]}", flush=True)
+    else:
+        direct_evidence(serial.read_text(errors="replace"), 2)
     print("BROWSER_V8_TABS_PASS two concurrent ORBIMG processes, two independent clicks", flush=True)
 
 def _reload(log):

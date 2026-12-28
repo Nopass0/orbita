@@ -127,15 +127,17 @@ pub(in crate::abi::background) fn spawn(parent: &mut Job) -> Option<Box<Job>> {
             let runtime = guard.as_ref().filter(|r| r.protocols.client)?;
             (runtime.bundle.clone(), runtime.memory)
         };
-        let quota = memory.admit(
+        let source = crate::scheduler::ScriptSource::new(bundle);
+        let quota = memory.admit_shared(
             crate::scheduler::available_frames(),
             crate::ALLOCATOR.stats().free_bytes,
+            source.shared_pages(),
         )?;
         let startup = unprivileged(["--sdk-client"]).ok()?;
         let pid = startup.pid;
         let worker = Worker {
             channel: channel.clone(),
-            bundle,
+            source,
             quota,
             reported: false,
         };

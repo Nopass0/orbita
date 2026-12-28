@@ -1191,6 +1191,8 @@ def main():
                         help="require static, mapped, cyclic and dynamic imports in the ORBIMG process")
     parser.add_argument("--v8-messages", action="store_true",
                         help="require postMessage to acknowledge both Vue renders in the native browser")
+    parser.add_argument("--v8-shared", action="store_true",
+                        help="also close the original tab and verify final page retirement in test-kit")
     parser.add_argument("--v8-tabs", action="store_true",
                         help="verify two independent native desktop V8 documents")
     parser.add_argument("--v8-large", action="store_true",
@@ -1209,6 +1211,8 @@ def main():
         parser.error("--stack-steps requires --v8-inspector --stack")
     if args.v8_inspector and not (args.sources or args.stack):
         parser.error("--v8-inspector requires --sources or --stack")
+    if args.v8_shared:
+        args.v8_tabs = True
     if args.v8_tabs:
         args.v8_direct = True
         if args.phone:
@@ -1274,6 +1278,7 @@ def main():
             server.sources = sources(args.v8, server.v8_route, args.v8_large,
                                      args.v8_modules, args.v8_messages)
             server.v8_direct, server.v8_tabs = args.v8_direct, args.v8_tabs
+            server.v8_shared = args.v8_shared
             if args.v8_tabs:
                 server.sources[ROUTE] = server.sources[server.v8_route]
             server.posts = {}
