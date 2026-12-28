@@ -494,6 +494,66 @@ fn enrollment_locks_at_boot_and_consumes_shortcuts_before_windows() {
 }
 
 #[test]
+fn unlock_frame_does_not_forward_the_last_protected_input() {
+    let mut r = Rig::new(true);
+    r.create("vera", "123456");
+    let mode = r.desktop.settings.mode;
+    let chord = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Default::default()
+    };
+    let shortcut = KeyEvent {
+        key: Key::Char('m'),
+        down: true,
+        mods: chord,
+    };
+    r.action(Action::Lock);
+    r.mod_key(shortcut.key, chord);
+    assert_eq!(r.desktop.settings.mode, mode);
+    r.enter("123456");
+    r.tick();
+    assert!(r.gate().page == Page::Done);
+    r.input.keys.push(shortcut);
+    r.input.keys.push(KeyEvent {
+        key: Key::Char('7'),
+        down: true,
+        mods: Default::default(),
+    });
+    r.input.text.push('7');
+    r.input.mods = chord;
+    let position = Vec2::new(47., 65.);
+    r.input.mouse = Some(position);
+    r.input.touches.push(crate::Touch {
+        id: 1,
+        position,
+        phase: crate::TouchPhase::Start,
+    });
+    r.input.buttons = MouseButtons(MouseButtons::LEFT);
+    r.input.wheel = Vec2::new(0., 42.);
+    r.input.time = r.desktop.accounts.finish_at.unwrap();
+    r.desktop.frame_without_cursor(&r.input);
+    assert!(!r.desktop.sign_in_active());
+    assert_eq!(r.desktop.settings.mode, mode);
+    let visible = &r.desktop.ui.input;
+    assert_eq!(
+        (visible.width, visible.height, visible.time),
+        (390, 844, r.input.time)
+    );
+    assert!(visible.keys.is_empty() && visible.text.is_empty());
+    assert!(visible.touches.is_empty());
+    assert_eq!(visible.mods, Modifiers::default());
+    assert!(visible.mouse.is_none() && visible.buttons.0 == 0 && visible.wheel == Vec2::ZERO);
+
+    r.input.clear_sign_in_input();
+    r.input.mouse = None;
+    r.input.buttons = MouseButtons(0);
+    r.input.wheel = Vec2::ZERO;
+    r.mod_key(shortcut.key, chord);
+    assert_ne!(r.desktop.settings.mode, mode);
+}
+
+#[test]
 fn mobile_keypad_on_short_and_tall_screens_uses_only_touch() {
     let mut r = Rig::new(true);
     r.create("vera", "123456");

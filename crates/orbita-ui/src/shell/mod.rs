@@ -1241,8 +1241,26 @@ impl Desktop {
     }
 
     fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
+        let protected = self.sign_in_active();
         self.finish_sign_in(input.time);
-        let filtered = self.theme_shortcut(input);
+        let filtered = if protected {
+            // Events were sampled while the sign-in screen owned input. Its
+            // final timer tick may already be rendering a different session.
+            // Keep only frame metadata in that case, without cloning secrets.
+            self.theme_key_held = false;
+            (!self.sign_in_active()).then(|| FrameInput {
+                width: input.width,
+                height: input.height,
+                scale: input.scale,
+                time: input.time,
+                fps: input.fps,
+                cpu_ms: input.cpu_ms,
+                gpu_ms: input.gpu_ms,
+                ..Default::default()
+            })
+        } else {
+            self.theme_shortcut(input)
+        };
         let input = filtered.as_ref().unwrap_or(input);
         self.apply_settings(input.time);
         if self.start_time.is_none() {

@@ -20,3 +20,7 @@ mod account_store;
 #[cfg(test)]
 #[path = "arch/fanout.rs"]
 mod fanout;
+
+#[cfg(test)]
+#[path = "arch/input/evdev.rs"]
+mod evdev;

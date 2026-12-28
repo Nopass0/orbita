@@ -143,7 +143,8 @@ pub fn start(board: Board) -> ! {
         frame.time = uptime;
         let protected = desktop.sign_in_active();
         desktop.frame_without_cursor(&frame);
-        if protected || desktop.sign_in_active() {
+        let sign_in = desktop.sign_in_active();
+        if protected || sign_in {
             frame.clear_sign_in_input();
         }
         if frame.buttons.0 == 0 {
@@ -156,6 +157,11 @@ pub fn start(board: Board) -> ! {
                 let stamp = ticks();
                 if stamp - serviced >= timer.hz / 250 {
                     serviced = stamp;
+                    if !protected && !sign_in {
+                        for input in &mut inputs {
+                            input.prefetch_keyboard();
+                        }
+                    }
                     let ms = (timer.seconds(stamp - origin) * 1000.) as u64;
                     desktop.sys.service_io(ms);
                     audio.poll(&mut desktop.settings, &mut desktop.audio, ms);
@@ -163,6 +169,13 @@ pub fn start(board: Board) -> ! {
             })
             .expect("virtio-gpu transfer");
         let rendered = ticks();
+        if protected != sign_in {
+            // Until the transfer finishes, keys may still have been typed
+            // against the old screen. Neither side inherits that backlog.
+            for input in &mut inputs {
+                input.change_surface(&mut frame);
+            }
+        }
         frame.cpu_ms = (timer.seconds(prepared - now) * 1000.) as f32;
         frame.gpu_ms = (timer.seconds(rendered - prepared) * 1000.) as f32;
         if damage > 0 {
