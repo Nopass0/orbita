@@ -52,10 +52,12 @@ struct ScriptErrors {
     tag_limit: u32,
     byte_limit: u32,
     unavailable: u32,
+    missing: [u32; 7],
     submitted: u32,
     dom_errors: u32,
     v8_exceptions: u32,
     exception_kinds: Option<[u32; 7]>,
+    reference_globals: Option<u64>,
 }
 
 // Resources accounts for received bodies. Execution also needs to account
@@ -430,6 +432,18 @@ impl Session {
     pub(super) fn initial_exception_kinds(&self) -> Option<[u32; 7]> {
         self.initial_v8_errors()?;
         self.initial_cost.errors.exception_kinds
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_reference_globals(&self) -> Option<u64> {
+        self.initial_exception_kinds()?;
+        self.initial_cost.errors.reference_globals
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_missing_scripts(&self) -> Option<[u32; 7]> {
+        self.initial_v8_errors()?;
+        Some(self.initial_cost.errors.missing)
     }
 
     pub fn starting(&self) -> bool {

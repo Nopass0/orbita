@@ -15,6 +15,8 @@ pub struct ScriptProtocols {
     pub exception_kinds: bool,
     /// Per-phase numeric timings for the first browser batch only.
     pub timing: bool,
+    /// A fixed, public Web API bitset on the diagnostic exception channel.
+    pub globals: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -39,8 +41,8 @@ impl ScriptProtocols {
     // A new protocol must be considered here even if it is not mandatory
     // for boot. Link order may move its marker well past the baseline.
     fn found_all(self) -> bool {
-        let Self { modules, inspector, stepping, exception_kinds, timing, console, client } = self;
-        modules && inspector && stepping && exception_kinds && timing && console && client
+        let Self { modules, inspector, stepping, exception_kinds, timing, globals, console, client } = self;
+        modules && inspector && stepping && exception_kinds && timing && globals && console && client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -56,6 +58,7 @@ impl ScriptProtocols {
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
                     b"OBV1:TIMING__001" => protocols.timing = true,
+                    b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -66,6 +69,7 @@ impl ScriptProtocols {
             }
         }
         protocols.stepping &= protocols.inspector;
+        protocols.globals &= protocols.exception_kinds;
         protocols
     }
 }
@@ -154,6 +158,14 @@ mod tests {
         let timing = b"OBV1:TIMING__001";
         assert!(scan(&[segment(timing, 1)]).timing);
         let all = ScriptProtocols { timing: true, ..current };
+        let globals = b"OBV1:REFGLOBALS1";
+        assert!(!scan(&[segment(globals, 1)]).globals);
+        assert!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
+                       segment(globals, 1)]).found_all());
+        for flags in [0, 3, 5, 7] {
+            assert_eq!(scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
+                              segment(globals, flags)]), all);
+        }
         assert_eq!(
             scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1)]),
             all

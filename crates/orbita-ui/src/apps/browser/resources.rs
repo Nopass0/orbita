@@ -9,6 +9,8 @@ pub(super) use captions::CaptionReply;
 mod classic;
 #[cfg(feature = "web-timing")]
 mod diagnostics;
+#[cfg(feature = "web-timing")]
+use diagnostics::Missing;
 mod integrity;
 mod late;
 mod links;
@@ -629,6 +631,10 @@ impl Resources {
         let page = base.as_ref();
         let initial = !self.scanned;
         self.scanned = true;
+        #[cfg(feature = "web-timing")]
+        if initial && prefs.scripts {
+            self.diagnostics.missing = Some(Default::default());
+        }
         let view = self.viewport;
         self.responsive = false;
         let inline = if prefs.images {
@@ -742,7 +748,8 @@ impl Resources {
         let mut classic_only = None;
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
-            if initial && prefs.scripts && hints.len() < preload::HINTS && preload::candidate(node) {
+            if initial && prefs.scripts && hints.len() < preload::HINTS && preload::candidate(node)
+            {
                 hints.push(node);
             }
             if prefs.css
@@ -782,6 +789,16 @@ impl Resources {
                     && self.can_extend_classics()
                     && *classic_only.get_or_insert_with(|| classic::only(&doc.tree)))
             {
+                #[cfg(feature = "web-timing")]
+                self.diagnostics.reject(
+                    role,
+                    key,
+                    if self.used >= TOTAL {
+                        Missing::Body
+                    } else {
+                        Missing::RequestLimit
+                    },
+                );
                 if notify {
                     self.refuse_link(key, value);
                 }
@@ -812,6 +829,7 @@ impl Resources {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.policy += 1;
+                    self.diagnostics.reject(role, key, Missing::Policy);
                 }
                 if notify {
                     self.refuse_link(key, value);
@@ -844,6 +862,7 @@ impl Resources {
                     #[cfg(feature = "web-timing")]
                     {
                         self.diagnostics.integrity += 1;
+                        self.diagnostics.reject(role, key, Missing::Integrity);
                     }
                     if notify {
                         self.refuse_link(key, value);
@@ -1156,8 +1175,10 @@ impl Resources {
             #[cfg(feature = "web-timing")]
             if !(200..300).contains(&status) {
                 self.diagnostics.http += 1;
+                self.diagnostics.rejected_request(&req, Missing::Http);
             } else {
                 self.diagnostics.total += 1;
+                self.diagnostics.rejected_request(&req, Missing::Body);
             }
             self.failed(req);
             return;
@@ -1170,7 +1191,10 @@ impl Resources {
                     && n > self.script_room(req.classic(doc)))
             {
                 #[cfg(feature = "web-timing")]
-                self.rejected_type_or_size(req.role, n, req.classic(doc));
+                {
+                    self.rejected_type_or_size(req.role, n, req.classic(doc));
+                    self.diagnostics.rejected_request(&req, Missing::Body);
+                }
                 self.failed(req);
             } else {
                 self.verifying
@@ -1290,6 +1314,7 @@ impl Resources {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.encoding += 1;
+                    self.diagnostics.rejected_request(&req, Missing::Body);
                     self.failed(req);
                     return;
                 }
@@ -1355,7 +1380,10 @@ impl Resources {
             _ => {}
         }
         #[cfg(feature = "web-timing")]
-        self.rejected_type_or_size(req.role, n, classic);
+        {
+            self.rejected_type_or_size(req.role, n, classic);
+            self.diagnostics.rejected_request(&req, Missing::Body);
+        }
         self.failed(req);
     }
 
@@ -1413,6 +1441,8 @@ impl Resources {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.integrity += 1;
+                    self.diagnostics
+                        .rejected_request(&done.request, Missing::Integrity);
                 }
                 self.failed(done.request);
             }
@@ -1517,8 +1547,12 @@ impl Resources {
                     #[cfg(feature = "web-timing")]
                     if outcome.is_err() {
                         self.diagnostics.transport += 1;
+                        self.diagnostics
+                            .rejected_request(&pending.request, Missing::Transport);
                     } else {
                         self.diagnostics.policy += 1;
+                        self.diagnostics
+                            .rejected_request(&pending.request, Missing::Policy);
                     }
                     self.failed(pending.request)
                 }
@@ -1540,6 +1574,7 @@ impl Resources {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.total += 1;
+                    self.diagnostics.rejected_request(&request, Missing::Body);
                 }
                 self.failed(request);
                 continue;
@@ -1593,6 +1628,8 @@ impl Resources {
                     orbita_web::BrowserRequest::Asset(page, client.document),
                 ),
                 _ => {
+                    #[cfg(feature = "web-timing")]
+                    self.diagnostics.rejected_request(&request, Missing::Policy);
                     self.failed(request);
                     continue;
                 }
@@ -1615,6 +1652,8 @@ impl Resources {
                     #[cfg(feature = "web-timing")]
                     {
                         self.diagnostics.transport += 1;
+                        self.diagnostics
+                            .rejected_request(&request, Missing::Transport);
                     }
                     self.failed(request)
                 }

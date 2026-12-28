@@ -7,27 +7,70 @@ namespace orbita {
 __attribute__((used,retain,aligned(16)))
 static const char exception_protocol[] = "OBV1:EXCEPTIONS1";
 constexpr Byte kExceptionKinds = 0x40;
+__attribute__((used,retain,aligned(16)))
+static const char globals_protocol[] = "OBV1:REFGLOBALS1";
+static_assert(sizeof(globals_protocol) - 1 == 16);
+constexpr Byte kReferenceGlobals = 0x10;
 
 class ExceptionKinds {
     enum : unsigned { Compile, Module, Reference, Type, Range, Syntax, Other, Count };
     U32 counts[Count]{};
     v8::Global<v8::Value> prototypes[Other - Reference];
+    const bool globals;
+    U32 mask[2]{};
 
-    unsigned classify(v8::Isolate *vm, Value exception) const {
+    // A match is a hint, not proof: scripts can construct a ReferenceError.
+    // Only compare an own data string inside V8. Never copy, convert, retain
+    // or export the value, nor follow a property on an inherited prototype.
+    void observe(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error) {
+        v8::HandleScope local(vm);
+        const auto key = v8::String::NewFromUtf8Literal(vm, "message");
+        Value value;
+        if (!error->HasRealNamedProperty(ctx, key).FromMaybe(false)
+            || error->HasRealNamedCallbackProperty(ctx, key).FromMaybe(true)
+            || !error->TryGetWithNoSideEffects(ctx, key).ToLocal(&value)
+            || !value->IsString()) return;
+        static constexpr const char *signatures[] = {
+#define WEB_API(name) #name " is not defined",
+#include "v8-globals.h"
+#undef WEB_API
+        };
+        constexpr unsigned count = sizeof(signatures) / sizeof(*signatures);
+        static_assert(count == 64);
+        const auto actual = value.As<v8::String>();
+        const auto length = size_t(actual->Length());
+        for (unsigned i = 0; i < count; ++i) {
+            if (length != std::strlen(signatures[i])) continue;
+            Text expected;
+            if (!v8::String::NewFromUtf8(vm, signatures[i]).ToLocal(&expected)) return;
+            if (actual->StringEquals(expected)) {
+                mask[i / 32] |= U32(1) << (i % 32);
+                return;
+            }
+        }
+    }
+
+    unsigned classify(v8::Isolate *vm, Context ctx, Value exception) {
         using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
         NoScript guard(vm, NoScript::THROW_ON_FAILURE);
         if (exception.IsEmpty() || exception->IsProxy() || !exception->IsNativeError())
             return Other;
         // Exactly one internal prototype lookup. Never walk a page-supplied
-        // prototype, read an Error property, stringify or invoke instanceof.
+        // prototype, stringify the exception or invoke instanceof.
         Value proto = exception.As<v8::Object>()->GetPrototype();
         if (!proto.IsEmpty()) {
-            for (unsigned i = Reference; i < Other; ++i)
-                if (proto->StrictEquals(prototypes[i - Reference].Get(vm))) return i;
+            for (unsigned i = Reference; i < Other; ++i) {
+                if (!proto->StrictEquals(prototypes[i - Reference].Get(vm))) continue;
+                if (globals && i == Reference) observe(vm, ctx, exception.As<v8::Object>());
+                return i;
+            }
         }
         return Other;
     }
 public:
+    explicit ExceptionKinds(bool globals) : globals(globals) {}
+    bool globals_enabled() const { return globals; }
+
     // This is called only on sequence one, before the bootstrap or any JS.
     bool capture(v8::Isolate *vm, Context ctx) {
         const char *names[] = {"ReferenceError", "TypeError", "RangeError", "SyntaxError"};
@@ -43,18 +86,24 @@ public:
         }
         return true;
     }
-    void record(v8::Isolate *vm, Byte mode, bool compile, const v8::TryCatch &caught) {
+    void record(v8::Isolate *vm, Context ctx, Byte mode, bool compile, const v8::TryCatch &caught) {
         // A rejected module evaluation need not have a synchronous exception.
         if (mode == 2 || mode == 6) ++counts[Module];
         else if (compile) ++counts[Compile];
-        else ++counts[classify(vm, caught.Exception())];
+        else ++counts[classify(vm, ctx, caught.Exception())];
     }
-    void finish(Bytes &response) const {
+    bool finish(Bytes &response) const {
         // Only the final DONE gets a trailer. A valid JSON document cannot
         // end in NUL. A full DOM always takes precedence over diagnostics.
-        if (response.size() + sizeof(counts) + 1 > kBody) return;
+        if (response.size() + sizeof(counts) + 1 > kBody) return false;
         for (auto count : counts) append(response, count);
         response.push_back(0);
+        return true;
+    }
+    void finish_globals(Bytes &response) const {
+        if (!globals || response.size() + sizeof(mask) + 1 > kBody) return;
+        for (auto word : mask) append(response, word);
+        response.push_back(0xfe);
     }
 };
 } // namespace orbita

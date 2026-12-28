@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from pathlib import Path
 
 from web_timings import REPLY, SCRIPT, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
 from web_v8 import COMMITTED, FAILED, PINNED, STARTED
@@ -77,6 +78,9 @@ V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct
 JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6})")
 JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
 JS_KINDS = re.compile(r"web-online: js-kinds ([0-9]{1,20})((?: [0-9]{1,10}){7})")
+JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){7})")
+JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
+MISSING_FIELDS = ("request_limit", "policy", "integrity", "transport", "http", "body", "other")
 KIND_FIELDS = ("compile", "module", "reference", "type", "range", "syntax", "other")
 
 
@@ -109,24 +113,50 @@ def script_breakdown(log, script):
     return None
 
 
-def exception_kinds(log, document, total):
-    """Only accept a complete histogram between validated counts and publication."""
+def initial_record(log, document, name, pattern, after=JS_ERRORS):
+    """Read one bounded record between its prerequisite and publication."""
     started = False
-    kinds = None
+    record = None
     for line in log.splitlines():
-        if (match := JS_ERRORS.fullmatch(line)) and int(match[1]) == document:
+        if (match := after.fullmatch(line)) and int(match[1]) == document:
             started = True
         elif (event := SCRIPT.fullmatch(line)) and int(event[2]) == document:
-            return kinds if event[3] == "published" else None
-        elif line.startswith(f"web-online: js-kinds {document} "):
-            match = JS_KINDS.fullmatch(line)
-            if not started or kinds is not None or not match:
+            return record if event[3] == "published" else None
+        elif line.startswith(f"web-online: js-{name} {document} "):
+            if not started or record is not None or not (match := pattern.fullmatch(line)):
                 return None
-            values = [int(n) for n in match[2].split()]
-            if sum(values) != total or any(n > 0xffff_ffff for n in values):
-                return None
-            kinds = dict(zip(KIND_FIELDS, values, strict=True))
+            record = [int(n) for n in match[2].split()]
     return None
+
+
+def histogram(log, document, total, name, pattern, fields):
+    values = initial_record(log, document, name, pattern)
+    if values and sum(values) == total and all(n <= 0xffff_ffff for n in values):
+        return dict(zip(fields, values, strict=True))
+    return None
+
+
+def exception_kinds(log, document, total):
+    return histogram(log, document, total, "kinds", JS_KINDS, KIND_FIELDS)
+
+
+def reference_globals(log, document, references):
+    """Only local, versioned Web API names may be copied into a report."""
+    values = initial_record(log, document, "globals", JS_GLOBALS, after=JS_KINDS)
+    if values is None:
+        return None
+    mask, = values
+    if mask >= 1 << 64 or mask.bit_count() > references:
+        return None
+    header = Path(__file__).parent / "fixtures" / "elf" / "v8-globals.h"
+    try:
+        table = header.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return None
+    keys = re.findall(r"^WEB_API\(([a-zA-Z][a-zA-Z0-9]{0,63})\)$", table, re.M)
+    if len(keys) != 64 or len(set(keys)) != 64:
+        return None
+    return [key for bit, key in enumerate(keys) if mask & (1 << bit)]
 
 
 def worker_sample(log):
@@ -180,8 +210,15 @@ def diagnostics(log, navigation=None):
         result["script_sample"] = script
         if counts := script_breakdown(log, script):
             result["script_breakdown"] = counts
-            if kinds := exception_kinds(log, script["document"], counts["v8_exceptions"]):
+            document = script["document"]
+            if missing := histogram(log, document, counts["unavailable"], "missing",
+                                    JS_MISSING, MISSING_FIELDS):
+                result["missing_scripts"] = missing
+            if kinds := exception_kinds(log, document, counts["v8_exceptions"]):
                 result["v8_exception_kinds"] = kinds
+                names = reference_globals(log, document, kinds["reference"])
+                if names is not None:
+                    result["v8_reference_globals"] = names
     if groups := response_counts(calls):
         result["responses"] = groups
     # Only instrumented engines provide phase clocks. An empty profile

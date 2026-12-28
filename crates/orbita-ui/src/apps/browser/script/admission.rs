@@ -15,6 +15,8 @@ impl Page<'_> {
         let mut bytes = ScriptBytes::default();
         let (mut count, mut errors, mut slots) = (0, 0, CLASSIC_TAGS);
         let mut notifications = 0;
+        #[cfg(feature = "web-timing")]
+        let missing = r.take_missing_scripts();
         // Keep only indices and script kinds until admission is final. Even
         // a document full of failed requests adds at most MAX_SCRIPTS events.
         let mut plan = Vec::new();
@@ -32,6 +34,7 @@ impl Page<'_> {
                         #[cfg(feature = "web-timing")]
                         {
                             batch.cost.errors.unavailable += 1;
+                            missing.count(n.key, &mut batch.cost.errors.missing);
                         }
                         if notifications < MAX_SCRIPTS {
                             plan.push((index, module));
@@ -45,8 +48,8 @@ impl Page<'_> {
                 } else {
                     n.text.len()
                 };
-                // Each additional parser request replaces one potential
-                // import. Its execution slot belongs only to that element.
+                // Each extra parser request has an execution slot that
+                // belongs only to that external classic script element.
                 let ticket = external && !module && r.classic_ticket(n.key);
                 let dedicated = !module && slots != 0;
                 if !ticket && !dedicated && count >= MAX_SCRIPTS {
@@ -150,16 +153,17 @@ mod tests {
     #[test]
     fn classic_tickets_are_bound_to_delivered_elements_and_keep_the_same_event_limit() {
         let mut html = "<script>init()</script>".repeat(17);
-        for i in 0..(96 + MAX_SCRIPTS + 1) {
+        const EXTERNAL: usize = 112;
+        for i in 0..(EXTERNAL + MAX_SCRIPTS + 1) {
             html.push_str(&format!("<script src=chunk-{i}.js></script>"));
         }
         for failed in [0, 1] {
             let mut doc = Document::parse_html(&html, true, true, None).unwrap();
             let mut r = Resources::default();
             r.scan(&mut doc, PAGE, Default::default());
-            assert_eq!(r.admission_counts(), (96, 0));
-            for i in 0..96 {
-                let status = if i < 96 - failed { 200 } else { 404 };
+            assert_eq!(r.admission_counts(), (EXTERNAL, 0));
+            for i in 0..EXTERNAL {
+                let status = if i < EXTERNAL - failed { 200 } else { 404 };
                 r.respond_script(&mut doc, "text/javascript", status, 1);
             }
             assert!(!r.blocking());
@@ -168,8 +172,14 @@ mod tests {
             // seventeenth inline script, or replenish the import budget.
             assert_eq!((errors, count), (1, MAX_SCRIPTS));
             assert_eq!(r.import_limit(), 16);
-            assert_eq!(bytes.classic, 96 - failed);
+            assert_eq!(bytes.classic, EXTERNAL - failed);
             assert_eq!(bytes.ordinary, "init()".len() * 16);
+            #[cfg(feature = "web-timing")]
+            {
+                let costs = batch.cost.errors;
+                assert_eq!(costs.missing, [33, 0, 0, 0, failed as u32, 0, 0]);
+                assert_eq!(costs.unavailable, costs.missing.iter().sum::<u32>());
+            }
             assert_eq!(
                 batch
                     .initial_messages()
@@ -179,9 +189,73 @@ mod tests {
             );
             assert_eq!(
                 batch.initial_messages().count(),
-                3 * (112 - failed) + MAX_SCRIPTS
+                3 * (EXTERNAL + 16 - failed) + MAX_SCRIPTS
             );
         }
+    }
+
+    #[test]
+    fn large_classic_page_keeps_external_and_inline_order_across_both_reserves() {
+        let mut html = String::new();
+        for i in 0..109 {
+            if i % 9 == 0 && i < 108 {
+                html.push_str("<script>init()</script>");
+            }
+            html.push_str(&format!("<script src=part-{i}.js></script>"));
+        }
+        let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Default::default());
+        assert_eq!(r.admission_counts(), (109, 0));
+        for _ in 0..109 {
+            r.respond_script(&mut doc, "application/x-javascript", 200, 1);
+        }
+        let (batch, errors, count, bytes) = queue(&doc, &mut r);
+        assert_eq!((errors, count, bytes.classic), (0, 28, 109));
+        assert_eq!(bytes.ordinary, "init()".len() * 12);
+        let mut steps = batch.initial_messages();
+        for i in 0..109 {
+            if i % 9 == 0 && i < 108 {
+                assert_eq!(steps.nth(2), Some("init()"));
+            }
+            assert!(steps.next().unwrap().ends_with(",false,true]"));
+            assert_eq!(steps.next().unwrap(), format!("{PAGE}part-{i}.js"));
+            assert_eq!(steps.next(), Some(" "));
+        }
+        assert!(steps.next().is_none());
+        #[cfg(feature = "web-timing")]
+        assert_eq!(batch.cost.errors.missing, [0; 7]);
+    }
+
+    #[cfg(feature = "web-timing")]
+    #[test]
+    fn missing_sources_are_attributed_once_per_initial_script_only() {
+        let html = "<script src=ok.js></script>\
+            <script src=rate.js></script><script src=mime.js></script>\
+            <script src=wrong.js integrity='sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='></script>\
+            <script src=offline.js></script><script src=''></script>\
+            <script src=file:///local></script><script src=invalid.js integrity=invalid></script>\
+            <script nomodule src=legacy.js></script><link rel=modulepreload href=child.js>\
+            <img src=picture.png>";
+        let mut doc = Document::parse_html(html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Default::default());
+        for (mime, status) in [
+            ("text/javascript", 200),
+            ("text/javascript", 429),
+            ("text/html", 200),
+            ("text/javascript", 200),
+        ] {
+            r.respond_script(&mut doc, mime, status, 1);
+        }
+        r.poll(&mut crate::system::NullSystem, &mut doc, PAGE);
+        assert!(!r.busy());
+        assert_eq!(r.asset_counts()[8], 3);
+        let (batch, errors, _, _) = queue(&doc, &mut r);
+        assert_eq!(errors, 0);
+        assert_eq!(batch.cost.errors.missing, [0, 1, 2, 1, 1, 1, 1]);
+        assert_eq!(batch.cost.errors.unavailable, 7);
+        assert_eq!(batch.initial_messages().count(), 3 + 7);
     }
 
     #[test]

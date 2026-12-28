@@ -768,6 +768,20 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_missing_scripts(&self, document: u64, counts: [u32; 7]) {
+        let [limit, policy, integrity, transport, http, body, other] = counts;
+        orbita_std::println!(
+            "web-online: js-missing {} {} {} {} {} {} {} {}",
+            document, limit, policy, integrity, transport, http, body, other
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    fn web_reference_globals(&self, document: u64, mask: u64) {
+        orbita_std::println!("web-online: js-globals {} {}", document, mask);
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {
         let us = (now_s() * 1_000_000.) as u64;
         let status = if finished { "published" } else { "failed" };

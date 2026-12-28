@@ -83,6 +83,10 @@ impl V8Port for Browser {
     fn startup_timing(&self) -> bool {
         self.2.timing
     }
+    #[cfg(feature = "web-online-trace")]
+    fn reference_globals(&self) -> bool {
+        self.2.globals
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

@@ -49,10 +49,12 @@ struct Command {
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || (input[9] & 0x1e)) return false;
+    if (input.size() < 12 || (input[9] & 0x0e)) return false;
     const bool inspected = input[9] & 0x80;
-#ifndef ORBITA_V8_STATIC
-    if (input[9] & 0xe0) return false;
+#ifdef ORBITA_V8_STATIC
+    if ((input[9] & kReferenceGlobals) && !(input[9] & kExceptionKinds)) return false;
+#else
+    if (input[9] & 0xf0) return false;
 #endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
     if (count > 1024 || (!count && !(input[9] & 1))) return false;
@@ -104,15 +106,16 @@ Timing::Phase phase(Command step) {
     return Timing::Message;
 }
 
-void append_timing(Bytes &response, const Timing &timing) {
+bool append_timing(Bytes &response, const Timing &timing) {
     // Both the DOM and exception counters take precedence. 0xff cannot
     // terminate UTF-8 and is distinct from the exception trailer's NUL.
     constexpr size_t length = 2 * Timing::Count * sizeof(U32) + 1;
     static_assert(length == 57);
-    if (response.size() > kBody - length) return;
+    if (response.size() > kBody - length) return false;
     for (auto count : timing.calls) append(response, count);
     for (auto us : timing.us) append(response, us);
     response.push_back(0xff);
+    return true;
 }
 #endif
 
@@ -222,7 +225,7 @@ class Page {
                 if (!caught.CanContinue() || caught.HasTerminated()) return false;
                 ++errors;
 #ifdef ORBITA_V8_STATIC
-                if (kinds) kinds->record(vm, step.mode, compile_failed, caught);
+                if (kinds) kinds->record(vm, ctx, step.mode, compile_failed, caught);
 #endif
                 caught.Reset();
             }
@@ -262,11 +265,12 @@ public:
         if (!commands(input, steps)) return false;
 #ifdef ORBITA_V8_STATIC
         const bool requested = input[9] & kExceptionKinds;
+        const bool globals = input[9] & kReferenceGlobals;
         if (requested && link.seq == 1) {
-            kinds = std::make_unique<ExceptionKinds>();
+            kinds = std::make_unique<ExceptionKinds>(globals);
             if (!kinds->capture(vm, ctx)) return false;
         }
-        if (requested != bool(kinds)) return false;
+        if (requested != bool(kinds) || (kinds && kinds->globals_enabled() != globals)) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();
@@ -298,14 +302,15 @@ public:
             }
 #ifdef ORBITA_V8_STATIC
             if (timed) link.timing->pause();
-            if (kinds) {
-                kinds->finish(response);
-                kinds.reset();
-            }
+            // Optional trailers form a prefix in priority order. Never let
+            // the mask displace DOM data, exception counters or timing.
+            bool complete = !kinds || kinds->finish(response);
             if (timed) {
-                append_timing(response, *link.timing);
+                if (!append_timing(response, *link.timing)) complete = false;
                 link.timing.reset();
             }
+            if (kinds && complete) kinds->finish_globals(response);
+            kinds.reset();
 #endif
         }
         return !link.failed && !caught.HasCaught() && transmit(response);

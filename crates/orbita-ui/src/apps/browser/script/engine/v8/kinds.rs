@@ -25,6 +25,36 @@ pub(super) fn extract<'a>(body: &'a [u8], batch: &mut Batch) -> Result<&'a [u8],
     Ok(json)
 }
 
+/// Globals are last, after any higher priority trailers. A negotiated
+/// trailer can be absent only when the reply is already near capacity.
+pub(super) fn globals(body: &[u8], timed: bool) -> Result<(&[u8], Option<u64>), Fault> {
+    const LENGTH: usize = 9;
+    if body.last() == Some(&0xfe) {
+        let (rest, tail) = body.split_last_chunk::<LENGTH>().ok_or(Fault::Message)?;
+        if rest.last() != Some(&(if timed { 0xff } else { 0 })) {
+            return Err(Fault::Message);
+        }
+        let bits = u64::from_le_bytes(*tail.first_chunk().ok_or(Fault::Message)?);
+        return Ok((rest, Some(bits)));
+    }
+    let complete = body.last() == Some(&(if timed { 0xff } else { 0 }));
+    if complete && HEADER + 4 + body.len() + LENGTH <= V8_REPLY_LIMIT {
+        return Err(Fault::Message);
+    }
+    // extract() and timing::Plan::extract() validate any absent earlier
+    // trailers against their respective sizes before accepting the DOM.
+    Ok((body, None))
+}
+
+pub(super) fn save_globals(batch: &mut Batch, mask: u64) -> Result<(), Fault> {
+    let counts = batch.cost.errors.exception_kinds.ok_or(Fault::Message)?;
+    if mask.count_ones() > counts[2] {
+        return Err(Fault::Message);
+    }
+    batch.cost.errors.reference_globals = Some(mask);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Action, BATCH, DONE, Incoming, MAX_STEPS, Remote, header};
@@ -92,6 +122,30 @@ mod tests {
         Incoming {
             bytes,
             random: None,
+        }
+    }
+
+    #[test]
+    fn globals_require_the_right_preceding_trailer_and_enough_reference_errors() {
+        let mut batch = Batch::default();
+        let mask = 1u64 | 1 << 63;
+        assert!(save_globals(&mut batch, 0).is_err());
+        batch.cost.errors.exception_kinds = Some([0, 0, 1, 0, 0, 0, 0]);
+        assert!(save_globals(&mut batch, mask).is_err());
+        assert_eq!(batch.cost.errors.reference_globals, None);
+        batch.cost.errors.exception_kinds = Some([0, 0, 2, 0, 0, 0, 0]);
+        save_globals(&mut batch, mask).unwrap();
+        assert_eq!(batch.cost.errors.reference_globals, Some(mask));
+        for (marker, timed) in [(0, false), (0xff, true)] {
+            let mut frame = alloc::vec![b']', marker];
+            assert!(globals(&frame, timed).is_err());
+            frame.extend_from_slice(&mask.to_le_bytes());
+            frame.push(0xfe);
+            assert_eq!(globals(&frame, timed).unwrap(), (&frame[..2], Some(mask)));
+            assert!(globals(&frame, !timed).is_err());
+            let full = alloc::vec![marker; V8_REPLY_LIMIT - HEADER - 4 - 8];
+            assert_eq!(globals(&full, timed).unwrap(), (&full[..], None));
+            assert!(globals(&full[1..], timed).is_err());
         }
     }
 

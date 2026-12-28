@@ -291,6 +291,9 @@ impl Remote {
             let mut data = packet;
             if self.exception_kinds {
                 data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
+                if self.port.reference_globals() {
+                    data[HEADER] |= crate::system::V8_REFERENCE_GLOBALS;
+                }
             }
             if self.timing.is_some() {
                 data[HEADER] |= crate::system::V8_STARTUP_TIMING;
@@ -361,6 +364,12 @@ impl Remote {
                 }
                 let body = &data[4..];
                 #[cfg(feature = "web-timing")]
+                let (body, globals) = if self.exception_kinds && self.port.reference_globals() {
+                    kinds::globals(body, self.timing.is_some())?
+                } else {
+                    (body, None)
+                };
+                #[cfg(feature = "web-timing")]
                 let body = if let Some(plan) = self.timing.take() {
                     plan.extract(body, batch)?
                 } else {
@@ -372,6 +381,10 @@ impl Remote {
                 } else {
                     body
                 };
+                #[cfg(feature = "web-timing")]
+                if let Some(mask) = globals {
+                    kinds::save_globals(batch, mask)?;
+                }
                 #[cfg(feature = "web-timing")]
                 let began = batch.cost.begin();
                 let mut change = Change::decode(str::from_utf8(body).map_err(|_| Fault::Message)?)?;

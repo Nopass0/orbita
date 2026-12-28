@@ -701,8 +701,14 @@ impl Tab {
         if starting && !self.session.starting() && self.session.paused_at().is_none() {
             if let Some(counts) = self.session.initial_v8_errors() {
                 sys.web_script_errors(self.epoch, counts);
+                if let Some(missing) = self.session.initial_missing_scripts() {
+                    sys.web_missing_scripts(self.epoch, missing);
+                }
                 if let Some(kinds) = self.session.initial_exception_kinds() {
                     sys.web_exception_kinds(self.epoch, kinds);
+                    if let Some(mask) = self.session.initial_reference_globals() {
+                        sys.web_reference_globals(self.epoch, mask);
+                    }
                 }
             }
             sys.web_scripts(

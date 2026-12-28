@@ -260,6 +260,11 @@ pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
+pub(crate) const V8_REFERENCE_GLOBALS: u8 = if cfg!(feature = "web-timing") {
+    0x10
+} else {
+    0
+};
 pub(crate) const V8_STARTUP_TIMING: u8 = if cfg!(feature = "web-timing") {
     0x20
 } else {
@@ -290,6 +295,10 @@ pub trait V8Port: Send {
     /// on the synchronous browser channel. No timestamps enter the page.
     #[cfg(feature = "web-timing")]
     fn startup_timing(&self) -> bool { false }
+    /// The diagnostic worker recognizes a fixed set of browser interfaces.
+    /// No message, property name or source text crosses this channel.
+    #[cfg(feature = "web-timing")]
+    fn reference_globals(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -333,6 +342,13 @@ pub trait SystemPort {
     /// counts of compile, module, reference, type, range, syntax and other.
     #[cfg(feature = "web-timing")]
     fn web_exception_kinds(&self, _document: u64, _counts: [u32; 7]) {}
+    /// Bounded set of known names matched in reference exceptions.
+    #[cfg(feature = "web-timing")]
+    fn web_reference_globals(&self, _document: u64, _mask: u64) {}
+    /// Missing initial script bodies by admission, policy, integrity,
+    /// transport, HTTP status, body validation or other reason.
+    #[cfg(feature = "web-timing")]
+    fn web_missing_scripts(&self, _document: u64, _counts: [u32; 7]) {}
     /// End of the first script batch in an explicitly instrumented guest.
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]

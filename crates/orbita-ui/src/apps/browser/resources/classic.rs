@@ -1,10 +1,13 @@
-//! A parser that found no module graph may use part of its request allowance
-//! for external classic scripts. Keep a minimum for future dynamic imports.
+//! Only the initial parser on a page without a module graph can borrow
+//! import slots for external classics. A final, separate allowance for such
+//! pages leaves future dynamic imports, late scripts and fetches intact.
 use super::super::script::MAX_IMPORTS;
 use super::{Resources, TOTAL, Tree, preload};
 
 const FUTURE_IMPORTS: usize = 16;
-const EXTRA_CLASSICS: usize = MAX_IMPORTS - FUTURE_IMPORTS;
+const BORROWED: usize = MAX_IMPORTS - FUTURE_IMPORTS;
+const PARSER_ONLY: usize = 16;
+const EXTRA_CLASSICS: usize = BORROWED + PARSER_ONLY;
 
 // Inspect the whole tree once when the first overflow candidate arrives.
 // A declaration after the last ordinary ticket must still protect its graph.
@@ -20,13 +23,16 @@ pub(super) fn only(tree: &Tree) -> bool {
 
 impl Resources {
     pub(super) fn can_extend_classics(&self) -> bool {
-        self.used < TOTAL && self.classic_tickets.len() + self.reserved_imports < EXTRA_CLASSICS
+        let extra = self.classic_tickets.len();
+        self.used < TOTAL
+            && (extra + self.reserved_imports < BORROWED
+                || self.reserved_imports == 0 && extra < EXTRA_CLASSICS)
     }
 
     // Both the evaluator and request broker consult the same lifetime cap.
     // Cancelling a download or removing a node never returns its ticket.
     pub(in crate::apps::browser) fn import_limit(&self) -> usize {
-        MAX_IMPORTS - self.classic_tickets.len()
+        MAX_IMPORTS - self.classic_tickets.len().min(BORROWED)
     }
 
     pub(in crate::apps::browser) fn classic_ticket(&self, key: u32) -> bool {
@@ -61,7 +67,8 @@ mod tests {
             "<script type=importmap>{}</script>",
             "<link rel=modulepreload href=child.js>",
         ] {
-            let (r, _) = scan(&format!("<script src=classic.js></script>{marker}"));
+            let classics = "<script src=classic.js></script>".repeat(EXTRA_CLASSICS + 1);
+            let (r, _) = scan(&format!("{classics}{marker}"));
             assert_eq!(r.import_limit(), MAX_IMPORTS);
             assert!(r.queue.iter().all(|request| request.role == Role::Import));
             assert_eq!(r.reserved_imports, usize::from(marker.starts_with("<link")));
@@ -69,8 +76,76 @@ mod tests {
     }
 
     #[test]
+    fn parser_extension_neither_spends_nor_extends_style_and_image_budgets() {
+        let mut html =
+            String::from("<link rel=stylesheet href=page.css><style>@import 'base.css';</style>");
+        for i in 0..111 {
+            if i == 94 {
+                html.push_str(
+                    "<script nomodule src=fallback.js></script>\
+                     <script type=application/json src=data.js></script>\
+                     <script src=file:///local></script>\
+                     <script integrity=invalid src=bad.js></script>\
+                     <link rel=stylesheet href=late.css><style>@import 'late.css';</style>\
+                     <img src=extra.png>",
+                );
+            }
+            html.push_str(&format!("<script src=chunk-{i}.js></script>"));
+        }
+        let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Preferences::default());
+        assert_eq!(r.admission_counts(), (112, 0));
+        assert_eq!(r.remaining_styles(), 2);
+        assert_eq!(r.attempts, REQUESTS);
+        assert_eq!(r.classic_tickets.len(), 64);
+        assert_eq!(r.failures, 2);
+        for role in [Role::Sheet, Role::StyleImport] {
+            let req = r.next_dispatch().unwrap();
+            assert_eq!(req.role, role);
+            let url = req.url.clone();
+            r.receive(
+                &mut doc,
+                req,
+                200,
+                url,
+                "text/css",
+                b"p{color:red}".to_vec(),
+            );
+        }
+        for i in 0..110 {
+            assert_eq!(r.queue.front().unwrap().url, format!("{PAGE}chunk-{i}.js"));
+            r.respond_script(&mut doc, "text/javascript", 200, 1);
+        }
+        assert!(!r.busy());
+        assert_eq!(r.scripts.len(), 110);
+        assert_eq!(r.import_limit(), FUTURE_IMPORTS);
+        r.scan(&mut doc, PAGE, Preferences::default());
+        assert!(!r.busy());
+        assert_eq!(r.admission_counts(), (112, 0));
+    }
+
+    #[test]
+    fn parser_only_tickets_do_not_refresh_the_classic_byte_pool() {
+        let html = "<script src=part.js></script>".repeat(BORROWED + 2);
+        let (mut r, mut doc) = scan(&html);
+        for _ in 0..BORROWED {
+            r.respond_script(&mut doc, "text/javascript", 200, 1);
+        }
+        r.classic_bytes = super::super::CLASSIC_BYTES;
+        r.script_bytes = r.classic_bytes + super::super::SCRIPT_BYTES - 1;
+        r.respond_script(&mut doc, "text/javascript", 200, 2);
+        r.respond_script(&mut doc, "text/javascript", 200, 1);
+        assert_eq!(r.failures, 1);
+        assert_eq!(r.scripts.len(), BORROWED + 1);
+        assert_eq!(r.script_room(true), 0);
+        assert_eq!(r.script_room(false), 0);
+        assert_eq!(r.import_limit(), FUTURE_IMPORTS);
+    }
+
+    #[test]
     fn parser_and_dynamic_imports_share_one_finite_allowance() {
-        for extra in [1, EXTRA_CLASSICS / 2, EXTRA_CLASSICS] {
+        for (extra, remaining) in [(1, 63), (47, 17), (48, 16), (49, 16), (63, 16), (64, 16)] {
             let mut html = String::new();
             for i in 0..extra {
                 html.push_str(&format!("<script src=chunk-{i}.js></script>"));
@@ -86,7 +161,7 @@ mod tests {
                 assert!(r.classic_ticket(request.key));
                 r.failed(request);
             }
-            assert_eq!(r.import_limit(), MAX_IMPORTS - extra);
+            assert_eq!(r.import_limit(), remaining);
             assert!(r.import_limit() >= FUTURE_IMPORTS);
             for i in 0..r.import_limit() {
                 r.module(PAGE, &format!("part-{i}.mjs"));
@@ -97,10 +172,7 @@ mod tests {
             r.module(PAGE, "excess.mjs");
             assert!(matches!(r.imported.take(), Some(None)));
             assert!(r.queue.is_empty());
-            assert_eq!(
-                r.admission_counts(),
-                (REQUESTS + extra, MAX_IMPORTS - extra)
-            );
+            assert_eq!(r.admission_counts(), (REQUESTS + extra, remaining));
             // Neither fetch nor late script tickets funded the initial batch.
             for role in [Role::Fetch, Role::Script] {
                 for _ in 0..16 {
@@ -109,7 +181,8 @@ mod tests {
                 assert!(!r.admit_late(role));
             }
             let (ordinary, imports) = r.admission_counts();
-            assert_eq!(ordinary + imports, REQUESTS + MAX_IMPORTS + 16 + 16);
+            assert_eq!(ordinary + imports, 144 + extra.saturating_sub(48));
+            assert!(ordinary + imports <= 160);
         }
     }
 

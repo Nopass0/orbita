@@ -255,6 +255,31 @@ class OriginTests(TestCase):
                            "web-online: js-kinds 2 0 0 0 0 0 0 0\n" + PUBLICATION)
         self.assertEqual(sum(zero["v8_exception_kinds"].values()), 0)
 
+    def test_missing_bodies_and_standard_names_require_matching_published_counts(self):
+        counts = "web-online: js-errors 2 0 0 17 42 0 2\r\n"
+        missing = "web-online: js-missing 2 14 0 0 1 1 1 0\r\n"
+        kinds = "web-online: js-kinds 2 0 0 2 0 0 0 0\r\n"
+        names = f"web-online: js-globals 2 {(1 << 63) | 1}\r\n"
+        end = PUBLICATION.replace("published 0", "published 2")
+        report = diagnostics(counts + missing + kinds + names + end)
+        self.assertEqual(report["missing_scripts"], dict(
+            request_limit=14, policy=0, integrity=0, transport=1, http=1, body=1, other=0))
+        self.assertEqual(report["v8_reference_globals"], ["window", "WebGLRenderingContext"])
+        self.assertEqual(diagnostics(counts + kinds + "web-online: js-globals 2 0\n"
+                                     + end)["v8_reference_globals"], [])
+        for bad in (missing + counts, counts + missing * 2, counts + missing.replace("14", "13"),
+                    counts + missing.replace("missing 2", "missing 1"),
+                    counts + missing.rstrip() + " private\n"):
+            partial = diagnostics(bad + kinds + end)
+            self.assertNotIn("missing_scripts", partial)
+            self.assertNotIn("private", repr(partial))
+        for bad in (names + kinds, names, kinds + names * 2, kinds + names.replace("globals 2", "globals 1"),
+                    kinds + names.rstrip() + " private\n", kinds + "web-online: js-globals 2 7\n",
+                    kinds + f"web-online: js-globals 2 {1 << 64}\n", kinds + end + names):
+            partial = diagnostics(counts + bad + end)
+            self.assertNotIn("v8_reference_globals", partial)
+            self.assertNotIn("private", repr(partial))
+
     def test_malformed_or_unconfirmed_exception_kinds_never_enter_the_report(self):
         counts = "web-online: js-errors 2 0 0 0 41 0 3\n"
         kinds = "web-online: js-kinds 2 1 1 0 0 0 1 0\n"
