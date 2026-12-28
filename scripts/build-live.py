@@ -15,7 +15,22 @@ select_v8 = runpy.run_path(str(ROOT / "scripts/native_v8.py"))["select"]
 live = runpy.run_path(str(ROOT / "scripts/make-live-usb.py"))
 
 
-def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"], *, test_kit=False, telegram=None):
+SAMPLES = """# Два примера для терминала Orbita
+
+Откройте терминал и выполните каждую команду отдельно.
+
+| Команда | Вывод | Код завершения |
+|---|---|---|
+| `/pkg/hello.orbimg` | Hello from Linux | 23 |
+| `/pkg/hello.exe` | Hello from Windows | 27 |
+
+Оба примера выводят приветствие и возвращают заранее выбранный код.
+Файлы находятся внутри загрузчика на носителе. Устанавливать их не нужно.
+"""
+
+
+def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"], *,
+            test_kit=False, telegram=None, native_samples=False):
     loader = efi.read_bytes()
     live["verify_loader"](loader)
     folder.mkdir(parents=True, exist_ok=True)
@@ -40,8 +55,12 @@ def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"], *, test_kit=Fa
         # Never include files left by another build or supplied by the user.
         if test_kit:
             shutil.copyfile(ROOT / "assets/test-kit/Старт.md", temp / "Start.md")
+        if native_samples:
+            (temp / "Native-Samples.md").write_text(SAMPLES, encoding="utf-8")
         files = sorted(temp.iterdir())
         suffix = ("-Test" if test_kit else "") + ("-Telegram" if telegram is not None else "")
+        if native_samples:
+            suffix += "-Samples"
         archive = temp / f"Orbita-Live-USB{suffix}.zip"
         with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
             for f in files:
@@ -60,6 +79,8 @@ def main():
                         help="include desktop guide, test apps and hardware diagnostics")
     parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
                         help="reuse a trusted local V8 worker instead of building one")
+    parser.add_argument("--native-samples", action="store_true",
+                        help="embed the repository Linux and Win64 hello examples under /pkg")
     parser.add_argument("--commands", type=Path, metavar="DIR",
                         help="include local ORBIMG v2 and v5 programs in /pkg")
     parser.add_argument("--telegram-native", type=Path, metavar="ARCHIVE.tgz",
@@ -83,10 +104,14 @@ def main():
     selection = ["--v8-browser", worker]
     if args.commands:
         selection.extend(["--commands", args.commands])
+    if args.native_samples:
+        selection.append("--native-samples")
     packer = ["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--"]
     subprocess.run([*packer, "pack-all", *selection], check=True)
     disk = "orbita-v8-browser-pkg.img"
-    if args.commands:
+    if args.native_samples:
+        disk = "orbita-samples-pkg.img"
+    elif args.commands:
         disk = "orbita-commands-pkg.img"
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     cache = "target/live-test-build" if args.test_kit else "target/live-build"
@@ -104,10 +129,12 @@ def main():
     name = "Orbita-Live-Test" if args.test_kit else "Orbita-Live"
     if telegram is not None:
         name += "-Telegram"
+    if args.native_samples:
+        name += "-Samples"
     loader = ROOT / cache / "x86_64-orbita-uefi/release/orbita-kernel.efi"
     check_v8(loader)
     publish(loader, ROOT / "dist" / name,
-            args.profile_mib, test_kit=args.test_kit, telegram=telegram)
+            args.profile_mib, test_kit=args.test_kit, telegram=telegram, native_samples=args.native_samples)
 
 
 if __name__ == "__main__":

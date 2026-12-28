@@ -14,6 +14,7 @@
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build prepare-telegram ARCHIVE.tgz NEW.ready` — prepare a verified Live USB file
+//! - `orbita-build pack-all --native-samples` — add the two pinned x64 consoles to /pkg
 //! - `orbita-build pack-all --commands DIR` — desktop with local v2 and v5 console images
 //! - `orbita-build pack-all --v8-browser WORKER.orbimg --telegram-native ARCHIVE.tgz` — complete native desktop
 //! - `orbita-build pack-all --telegram-native ARCHIVE.tgz` — offline desktop with a kernel-owned process
@@ -97,16 +98,16 @@ fn main() {
                 std::process::exit(1);
             });
         }
-        Some("pack-all") if args[1..].iter().step_by(2).any(|s| s == "--commands") => {
-            let (path, smoke) = command_delivery::selection(&args[1..]).unwrap_or_else(|e| {
+        Some("pack-all") if args[1..].iter().any(|s| matches!(s.as_str(), "--commands" | "--native-samples")) => {
+            let selection = command_delivery::selection(&args[1..]).unwrap_or_else(|e| {
                 eprintln!("pack-all: {e}");
                 std::process::exit(2);
             });
-            let images = command_delivery::load(path).unwrap_or_else(|e| {
-                eprintln!("pack-all: {}: {e}", path.display());
+            let images = selection.images(&workspace_root()).unwrap_or_else(|e| {
+                eprintln!("pack-all: {e}");
                 std::process::exit(1);
             });
-            pack_all(smoke, images);
+            pack_all(selection.smoke, Some(images));
         }
         Some("pack-all") if args.len() == 5 => {
             let Some(desktop) = desktop_options(&args[1..]) else {
@@ -151,7 +152,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg [--helper /opt/NAME/FILE] [--resources /path ...] | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-native ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg [--helper /opt/NAME/FILE] [--resources /path ...] | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--native-samples] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-native ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -615,11 +616,11 @@ fn is_native_worker(path: &Path) -> bool {
 /// Mixed adds the normal Rust packages, fork and exec fixtures.
 /// Terminal and Layout emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
-    pack_all(smoke, Vec::new());
+    pack_all(smoke, None);
 }
 
-fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
-    let custom = !commands.is_empty();
+fn pack_all(smoke: Option<Smoke<'_>>, commands: Option<command_delivery::Images>) {
+    let custom = commands.is_some();
     let root = workspace_root();
     // Fail before repacking the desktop if the required engine is absent.
     // Small single-purpose smoke disks keep their exact fixture inventories.
@@ -806,8 +807,8 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
     };
 
     // Keep a custom volume separate from stock files and the ESP manifest.
-    let image_name = if custom {
-        for (name, data) in commands {
+    let image_name = if let Some(commands) = commands {
+        for (name, data) in commands.files {
             if packed_files.iter().any(|(file, _)| file.eq_ignore_ascii_case(&name)) {
                 eprintln!("pack-all: duplicate package {name}");
                 std::process::exit(1);
@@ -815,7 +816,7 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             packed_files.push((name, data));
             packed += 1;
         }
-        command_delivery::DISK
+        commands.disk
     } else {
         image_name
     };

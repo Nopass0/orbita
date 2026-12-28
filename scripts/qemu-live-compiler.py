@@ -73,8 +73,55 @@ def verify_written(text, actual):
     return status[0], reused
 
 
+# The two repository examples deliberately return distinct nonzero codes.
+SAMPLES = (
+    ("hello.orbimg", "Linux", 23, "ORBIMG", 473, b"Hello from Linux\n"),
+    ("hello.exe", "Windows", 27, "PE32+", 2048, b"Hello from Windows\r\n"),
+)
+
+
+def sample_result(log, sample):
+    name, platform, status, kind, size, message = sample
+    rows = [line for line in log.splitlines() if line.startswith("native: ")]
+    details = {}
+    if len(rows) == 1 and "packages: read on demand" in log:
+        raise ValueError(f"missing test-kit console markers for {name}")
+    if len(rows) == 3:
+        # Test-kit firmware additionally logs the original file and byte counts.
+        read = re.search(rf"^packages: read on demand bytes={size} cluster=[1-9]\d*$", log, re.M)
+        image = re.fullmatch(rf"native: {re.escape(kind)} console bytes={size} regions=[1-9]\d*", rows[0])
+        if (not read or not image or read.start() > log.index(rows[0])
+                or rows[-1] != f"native: {kind} streams stdout={len(message)} stderr=0"):
+            raise ValueError(f"wrong source or streams for {name}")
+        details = {"bytes": size, "stdout_bytes": len(message)}
+        rows = rows[1:2]
+    record = len(rows) == 1 and re.fullmatch(
+        rf"native: {platform} ring3 pid=([1-9]\d*) calls=([1-9]\d*) exit={status} "
+        r"load_ms=(\d+) run_ms=(\d+) peak_threads=1 unknown=0", rows[0])
+    if not record or any(marker in log for marker in (
+            "compat offloaded", "app elf exited", "desktop: load elf", "native stderr:", "unowned frame")):
+        raise ValueError(f"wrong execution path or exit code for {name}")
+    pid, calls, load, runtime = map(int, record.groups())
+    return dict(pid=pid, calls=calls, exit=status, load_ms=load, run_ms=runtime, **details)
+
+
+def exercise_samples(q, log, out, command):
+    results = {}
+    for sample in SAMPLES:
+        name, platform = sample[:2]
+        pos = command(f"/pkg/{name}", delay=0)
+        ui["wait_for"](log, 100, lambda text: f"native: {platform} ring3 pid=" in text[pos:], name)
+        ui["wait_for_gui_cycles"](log, 2, timeout=100)
+        results[name] = sample_result(ui["read_serial"](log)[pos:], sample)
+        q.call("screendump", filename=str((out / f"sample-{platform.lower()}.ppm").resolve()))
+    if len({result["pid"] for result in results.values()}) != len(results):
+        raise ValueError("native samples did not use separate processes")
+    (out / "native-samples.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    print("Live native samples", results, flush=True)
+
+
 def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_poll=False,
-             extra_commands=0):
+             extra_commands=0, native_samples=False):
     def keys(*codes):
         q.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes], **{"hold-time": 60})
         time.sleep(.19)
@@ -85,7 +132,7 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
     def command(line, expected=None, delay=.6):
         pos = len(ui["read_serial"](log))
         for char in line:
-            keys(*{" ": ("spc",), ".": ("dot",), "-": ("minus",)}.get(char, (char,)))
+            keys(*{" ": ("spc",), ".": ("dot",), "-": ("minus",), "/": ("slash",)}.get(char, (char,)))
         keys("ret")
         if not expected:
             time.sleep(delay)
@@ -99,7 +146,8 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
     guard_start = internal_stats(q)
     boot = wait("gui timings backend=gop")
     assert "live USB (internal storage disabled; verified USB profile only)" in boot
-    assert f"pkg delivery staged {15 + extra_commands} bundle(s) from embedded live image" in boot
+    packages = 15 + extra_commands + (len(SAMPLES) if native_samples else 0)
+    assert f"pkg delivery staged {packages} bundle(s) from embedded live image" in boot
     assert "desktop: v8 runtime pinned (direct ORBIMG)" in boot
     assert "desktop: v8 terminal protocol enabled" in boot
     if dma32:
@@ -138,6 +186,8 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
     time.sleep(1)
     q.call("screendump", filename=str((out / "terminal.ppm").resolve()))
     time.sleep(1)
+    if native_samples:
+        exercise_samples(q, log, out, command)
     if phase == 4:
         # Same port, controller, partition, contents and installation marker,
         # but a new enumeration must not inherit the old session's access.
@@ -235,6 +285,8 @@ def main():
     parser.add_argument("variables", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--native-samples", action="store_true",
+                        help="run both built-in hello samples, counted separately from --extra-commands")
     parser.add_argument("--extra-commands", type=int, default=0,
                         help="additional ORBIMG tools beyond the stock 14 packages and V8")
     parser.add_argument("--accel", default="tcg")
@@ -336,7 +388,8 @@ def main():
             try:
                 q = ui["Qmp"](proc.stdout, proc.stdin)
                 exercise(q, current / "serial.log", current, phase, args.bridge,
-                         args.dma32, args.large_profile_mib, args.same_poll, args.extra_commands)
+                         args.dma32, args.large_profile_mib, args.same_poll, args.extra_commands,
+                         args.native_samples)
                 q.call("quit")
                 proc.wait(timeout=90)
             finally:

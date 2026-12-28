@@ -67,6 +67,36 @@ class BuildProfile(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect(damaged, reactor)
 
+    def test_sample_programs_are_opt_in_and_do_not_enable_the_test_kit(self):
+        from unittest.mock import Mock, patch
+        main = runpy.run_path(str(Path(__file__).with_name("build-live.py")))["main"]
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td).resolve()
+            for commands, kit in product((False, True), repeat=2):
+                argv = ["build-live.py", "--native-samples"]
+                if commands:
+                    argv.extend(["--commands", str(directory)])
+                if kit:
+                    argv.append("--test-kit")
+                publish = Mock()
+                with (patch("sys.argv", argv), patch("os.chdir"), patch("subprocess.run") as run,
+                      patch.dict(main.__globals__, {"publish": publish, "check_v8": Mock(),
+                                  "select_v8": lambda _: directory / "v8.orbimg"})):
+                    main()
+                pack, kernel = run.call_args_list
+                self.assertEqual(pack.args[0].count("--native-samples"), 1)
+                self.assertEqual("--commands" in pack.args[0], commands)
+                self.assertEqual(Path(kernel.kwargs["env"]["ORBITA_LIVE_PACKAGES"]).name,
+                                 "orbita-samples-pkg.img")
+                flags = kernel.args[0]
+                self.assertIn("--no-default-features", flags)
+                features = flags[flags.index("--features") + 1].split(",")
+                self.assertIn("live-usb", features)
+                self.assertEqual("test-kit" in features, kit)
+                self.assertEqual(publish.call_args.args[1].name,
+                                 "Orbita-Live" + ("-Test" if kit else "") + "-Samples")
+                self.assertTrue(publish.call_args.kwargs["native_samples"])
+
     def test_native_worker_and_delivery_are_always_selected_together(self):
         from unittest.mock import patch
         build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
@@ -277,6 +307,27 @@ class LiveImageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "firmware did not enter"):
             qemu["started"]("BdsDxe: failed to load Boot0001\nUEFI Interactive Shell")
 
+    def test_native_sample_serial_requires_a_single_successful_process(self):
+        helper = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
+        check = helper["sample_result"]
+        for sample in helper["SAMPLES"]:
+            _, system, code, kind, size, message = sample
+            release = (f"native: {system} ring3 pid=4 calls=3 exit={code} "
+                       "load_ms=2 run_ms=0 peak_threads=1 unknown=0\n")
+            debug = (f"packages: read on demand bytes={size} cluster=3\n"
+                     f"native: {kind} console bytes={size} regions=2\n" + release
+                     + f"native: {kind} streams stdout={len(message)} stderr=0\n")
+            self.assertEqual(check(release, sample)["exit"], code)
+            self.assertNotIn("stdout_bytes", check(release, sample))
+            self.assertEqual(check(debug, sample)["stdout_bytes"], len(message))
+            for bad in ("", release * 2, release.replace("unknown=0", "unknown=1"),
+                        release.replace(f"exit={code}", "exit=0"), debug.replace(kind, "other"),
+                        debug.replace("stderr=0", "stderr=1"), debug.replace("on demand", "preloaded"),
+                        "packages: read on demand bytes=2048 cluster=3\n" + release,
+                        "compat offloaded\n" + release):
+                with self.assertRaises(ValueError):
+                    check(bad, sample)
+
     def test_exercise_reports_firmware_failure_before_querying_devices(self):
         qemu = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
         with tempfile.TemporaryDirectory() as tmp:
@@ -320,6 +371,22 @@ class LiveImageTests(unittest.TestCase):
                     self.assertEqual(hashlib.file_digest(image, "sha256").hexdigest(),
                                      bundle.read("SHA256SUMS").decode().split()[0])
             self.assertEqual((folder / "unrelated").read_bytes(), b"user")
+
+    def test_sample_archive_has_instructions_without_host_executables(self):
+        build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
+        with tempfile.TemporaryDirectory(dir=build["ROOT"]) as work:
+            tmp = Path(work)
+            folder = tmp / "Live-Samples"
+            loader = tmp / "sample.efi"
+            loader.write_bytes(sample_efi())
+            build["publish"](loader, folder, 4, native_samples=True)
+            self.assertFalse((tmp / "Orbita-Live-USB.zip").exists())
+            with zipfile.ZipFile(tmp / "Orbita-Live-USB-Samples.zip") as bundle:
+                self.assertFalse(any(n.lower().endswith((".exe", ".orbimg")) for n in bundle.namelist()))
+                guide = bundle.read("Native-Samples.md").decode("utf-8")
+                self.assertIn("/pkg/hello.exe", guide)
+                self.assertIn("/pkg/hello.orbimg", guide)
+                self.assertEqual(bundle.read("BOOTX64.EFI"), loader.read_bytes())
 
     def test_live_kit_does_not_replace_default_archive(self):
         build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
