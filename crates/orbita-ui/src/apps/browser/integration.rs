@@ -332,6 +332,19 @@ impl SystemPort for Broker {
                 body,
             });
         }
+        if url.ends_with("/batch.mp4") {
+            // An ISO free box crosses two bridge packets. The actual
+            // initialization record and both media fragments are unmodified.
+            let (body, _) = fragmented_movie(512 * 1024);
+            return Ok(HttpProgress::Complete {
+                url,
+                status: 200,
+                content_type: "video/mp4".into(),
+                wire_length: Some(body.len()),
+                content_range: None,
+                body,
+            });
+        }
         if let Some((range, anonymous)) = self.ranges.remove(&ticket) {
             if url.ends_with("/reel.mp4") {
                 assert!(!anonymous);
@@ -1964,8 +1977,11 @@ fn media_source_plyr_controls_follow_interleaved_fragments_and_split_headers() {
 }
 
 fn ranged_movie() -> (Vec<u8>, usize) {
+    fragmented_movie(40960)
+}
+
+fn fragmented_movie(pad: u32) -> (Vec<u8>, usize) {
     let mut data = include_bytes!("../video/fixtures/hls/init.mp4").to_vec();
-    let pad = 40960u32;
     let end = data.len() + pad as usize;
     data.extend_from_slice(&pad.to_be_bytes());
     data.extend_from_slice(b"free");
@@ -3377,7 +3393,7 @@ fn media_source_append_events_and_byte_view_are_safe_on_invalid_data() {
         sb.onupdatestart=()=>update("start");
         sb.onerror=()=>update("error");
         sb.onupdateend=()=>update("end");
-        try {sb.appendBuffer(new ArrayBuffer(262145));} catch(e){update(e.name);}
+        try {sb.appendBuffer(new ArrayBuffer(4194305));} catch(e){update(e.name);}
         const bytes=new Uint8Array(262146);
         bytes.set([99,0,0,0,8,122,122,122,122,88]);
         sb.appendBuffer(bytes.subarray(1,262145));
@@ -3398,6 +3414,94 @@ fn media_source_append_events_and_byte_view_are_safe_on_invalid_data() {
     assert!(sys.requests.is_empty());
     assert!(tab.resources.loaded_movie().is_none());
     assert!(!tab.resources.busy());
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_large_http_view_is_copied_once_and_completes_as_one_update() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<video id=v></video><script>
+        const video=document.getElementById("v"), source=new MediaSource(), events=[];
+        video.src=URL.createObjectURL(source);
+        source.onsourceopen=async()=>{
+            URL.revokeObjectURL(video.src);
+            const sb=source.addSourceBuffer('video/mp4; codecs="avc1.64000a, mp4a.40.2"');
+            const blob=await fetch("/batch.mp4").then(r=>r.blob());
+            const bytes=new Uint8Array(blob.size+2);
+            bytes.set(new Uint8Array(await blob.arrayBuffer()),1);
+            if(blob.size<=524288) throw Error("expected three packets");
+            sb.onupdatestart=()=>events.push("start:"+sb.updating);
+            sb.onupdate=()=>events.push("update:"+sb.updating);
+            sb.onerror=()=>events.push("error");
+            sb.onupdateend=()=>{
+                events.push("end:"+sb.buffered.end(0));
+                source.endOfStream();
+            };
+            sb.appendBuffer(new DataView(bytes.buffer,1,blob.size));
+            bytes.fill(0);
+            try { sb.appendBuffer(bytes); } catch(e) { events.push(e.name); }
+        };
+        source.onsourceended=()=>{document.title=events.join("/")};
+        </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(
+        tab.document.title,
+        "InvalidStateError/start:true/update:false/end:2"
+    );
+    assert_eq!(sys.requests, ["https://example.test/batch.mp4"]);
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert!(!clip.playing() && !clip.loading() && clip.has_audio());
+    assert_eq!(clip.buffered(), 2.);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_abort_drops_unsent_tail_and_preserves_a_new_append() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<video id=v></video><script>
+        const video=document.getElementById("v"), source=new MediaSource(), events=[];
+        video.src=URL.createObjectURL(source);
+        source.onsourceopen=async()=>{
+            const sb=source.addSourceBuffer('video/mp4; codecs="avc1.64000a, mp4a.40.2"');
+            const read=name=>fetch("/hls/"+name).then(r=>r.arrayBuffer()).then(b=>new Uint8Array(b));
+            const init=await read("init.mp4"), first=await read("part0.m4s"), last=await read("part1.m4s");
+            const bytes=new Uint8Array(262144+8), end=init.length+first.length;
+            bytes.set(init);bytes.set(first,init.length);
+            new DataView(bytes.buffer).setUint32(end,262144-end);
+            bytes.set([102,114,101,101],end+4);
+            // The first native block has a complete group. The zero-sized
+            // box after it would fail parsing if abort sent the tail.
+            video.onloadedmetadata=()=>{
+                sb.abort();
+                sb.appendBuffer(last);
+            };
+            sb.onupdatestart=()=>events.push("start");
+            sb.onabort=()=>events.push("abort");
+            sb.onupdate=()=>events.push("update");
+            sb.onerror=()=>events.push("error");
+            sb.onupdateend=()=>{
+                events.push("end");
+                if(sb.buffered.length && sb.buffered.end(0)===2) source.endOfStream();
+            };
+            sb.appendBuffer(bytes);
+        };
+        source.onsourceended=()=>{document.title=events.join("/")};
+        </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "start/abort/end/start/update/end");
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert!(!clip.playing() && !clip.loading() && clip.has_audio());
+    assert_eq!(clip.buffered(), 2.);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]

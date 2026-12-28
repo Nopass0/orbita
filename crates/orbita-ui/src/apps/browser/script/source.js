@@ -2,6 +2,7 @@
 // document-local buffer, never a network request or a filesystem path.
 // The panel still grants audio and play solely through native gestures.
 const objectURLs=new Map(), sourceKey=Symbol(), sourceRandom=Math.random;
+const sourceBlock=256*1024, sourceCapacity=4*1024*1024;
 let activeSource=null, sourceGeneration=0;
 const sourceInvalid=()=>new DOMException("Media source is not ready","InvalidStateError");
 const sourceType=()=>new DOMException("Unsupported stream or operation","NotSupportedError");
@@ -98,8 +99,10 @@ class SourceBuffer extends EventTarget {
         const source=this._check(), bytes=webView(input);
         const n=bytes.byteLength;
         if(!source._video) throw sourceType();
-        if(n>262144 || source._held+source._reserved+n>4194304) throw sourceQuota();
-        const data=n?codec(6,bytes):"";
+        if(source._held+source._reserved+n>sourceCapacity) throw sourceQuota();
+        // Snapshot the supplied view synchronously. A multi-packet append
+        // retains raw bytes and base64-encodes just the next native block.
+        const data=n>sourceBlock?bytes.slice():n?codec(6,bytes):"";
         source._reserved+=n;
         this._queue({kind:1,data,n});
     }
@@ -120,6 +123,11 @@ class SourceBuffer extends EventTarget {
         if(i>=0) {
             source._queue.splice(i,1);
             source._reserved-=op.n;
+        } else if(source._inflight===op && op.n>sourceBlock) {
+            // Only the already submitted block can still be acknowledged.
+            source._reserved-=op.n-sourceBlock;
+            op.n=sourceBlock;
+            op.data=null;
         }
         this._finish(op,"abort");
     }
@@ -228,14 +236,19 @@ function sourcePacket(packet,media) {
     // large binary append would occupy the same message.
     if(op.kind===1 && op.n && (packet[0] || packet[1].length || packet[2].length || storeChanges.length)) {
         const other=stringify([packet,media,storeChanges]);
-        if(other.length*3+op.data.length>520000) {
+        const encoded=4*Math.ceil(Math.min(op.n,sourceBlock)/3);
+        if(other.length*3+encoded>520000) {
             packet[3]=0;
             return null;
         }
     }
     s._inflight=s._queue.shift();
     const duration=s._duration?Math.max(1,Math.round(s._duration*1000)):null;
-    const data=op.data;op.data=null;
+    let data=op.data;
+    if(op.kind===1 && typeof data!=="string") {
+        data=codec(6,op.data.subarray(0,sourceBlock));
+        op.data=op.n>sourceBlock?op.data.subarray(sourceBlock):null;
+    } else op.data=null;
     const tracks=s._video?._format.webm?(s._audio?"webm-paired":"webm"):!!s._audio;
     return [s._generation,s._key,++s._sequence,op.kind,op.buffer?._format.id??0,tracks,duration,data];
 }
@@ -254,10 +267,19 @@ function sourceReply([generation,sequence,status,held,base,end]) {
     if(!s._inflight) return;
     const op=s._inflight;
     s._inflight=null;
-    s._reserved-=op.n;
     s._held=held;
     s._base=s._element._base=base/1000;
     s._end=end/1000;
+    if(!status && op.kind===1 && op.n>sourceBlock && op.buffer._pending===op) {
+        // Keep both tracks in call order. The public operation stays
+        // updating until the final acknowledgement, with one event pair.
+        s._reserved-=sourceBlock;
+        op.n-=sourceBlock;
+        s._queue.unshift(op);
+        return;
+    }
+    s._reserved-=op.n;
+    op.data=null;
     if(status) {
         if(status===1 && op.buffer) {
             op.buffer._finish(op,"error");
