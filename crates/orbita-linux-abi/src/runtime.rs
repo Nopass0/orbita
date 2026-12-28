@@ -61,6 +61,8 @@ mod seccomp;
 mod signals;
 mod sockets;
 mod system;
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+mod tail;
 mod tasks;
 mod unix;
 mod userns;
@@ -152,6 +154,8 @@ struct Machine<'a> {
     #[cfg(not(feature = "tools"))]
     waiting_for_events: bool,
     trace: bool,
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    tail: tail::Tail,
     exit: Option<i32>,
     family: process::Family,
     tasks: tasks::Tasks,
@@ -219,6 +223,8 @@ impl<'a> Machine<'a> {
             #[cfg(not(feature = "tools"))]
             waiting_for_events: false,
             trace,
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            tail: tail::Tail::default(),
             exit: None,
             family: process::Family::default(),
             tasks: tasks::Tasks::default(),
@@ -877,6 +883,9 @@ impl<'a> Machine<'a> {
                         }
                     }
                     None => {
+                        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                        return Err(self.tail.failure());
+                        #[cfg(any(not(feature = "syscall-tail"), feature = "tools"))]
                         return Err(format!(
                             "cannot resume ip={:#x} sp={:#x} fs={:#x}",
                             regs.rip, regs.rsp, regs.fs_base
@@ -890,6 +899,8 @@ impl<'a> Machine<'a> {
                 launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                 continue;
             };
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            self.tail.push(n, self.tid == self.family.pid(), self.family.pid() == 1, result.err());
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
                 let key = (n, args, self.tid, result);
                 if previous != Some(key) {

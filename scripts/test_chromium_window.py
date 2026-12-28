@@ -107,6 +107,11 @@ class ChromiumChecks(unittest.TestCase):
             ("icu_util.cc(224) Invalid file descriptor to ICU data", "icu_data"),
             ("chrome_crashpad_handler: required argument missing", "crashpad"),
             ("Failed to connect to Wayland display", "wayland_connection"),
+            ("[ERROR:content/app/foo.cc:100] Failed to initialize cpuinfo", "cpuinfo"),
+            ("drm_render_node_path_finder.cc:51] /dev/dri Not a directory", "drm_render_node"),
+            ("drm_render_node_path_finder.cc:51] No such file or directory", "drm_render_node"),
+            ("unrelated.cc Failed to initialize cpuinfo", "unclassified"),
+            ("drm_render_node_path_finder.cc unsupported", "unclassified"),
             ("personal data", "unclassified"),
         ):
             data = f"stderr  {message} /home/private token=secret\n{FOOTER}".encode()
@@ -115,6 +120,33 @@ class ChromiumChecks(unittest.TestCase):
                         data.replace(b"stderr  ", b""), data + b"\nextra", b"", data * 2):
                 self.assertIsNone(diagnostic(log, bad))
             self.assertIsNone(diagnostic(log + EXIT, data))
+
+    def test_early_sync_does_not_cut_short_guest_command_or_reset_the_budget(self):
+        read = probe["persisted_result"]
+        now = [0.0]
+        disk = Path("/guest")
+
+        def pause(delay):
+            now[0] += delay
+
+        def sync(serial, previous, timeout):
+            self.assertEqual((serial, previous, timeout), ("log", 9, 40))
+            pause(2 if now[0] == 0 else 39.9)
+
+        def redirected(path, name):
+            self.assertEqual(path, disk / "disk.img")
+            if name == "version" and now[0] > 25:
+                return b"verified"
+            return None
+
+        changes = dict(redirect=redirected, gui=dict(wait_for_disk_sync=sync))
+        with patch.dict(read.__globals__, changes), patch("time.sleep", pause), \
+                patch("time.monotonic", lambda: now[0]):
+            self.assertEqual(read("log", disk, 9, "version", 40), b"verified")
+            start = now[0]
+            with self.assertRaisesRegex(TimeoutError, "missing guest result"):
+                read("log", disk, 9, "launch", 40)
+            self.assertAlmostEqual(now[0] - start, 40)
 
     def test_flat_buffers_desktop_and_pointer_never_prove_an_open_browser(self):
         def image(color):

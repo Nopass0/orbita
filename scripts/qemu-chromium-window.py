@@ -104,6 +104,9 @@ def diagnostic(log, data):
     # Do not publish paths, URLs, credentials or other application text.
     patterns = (
         ("proc_task", rb"thread_helpers\.cc.*(?:fstat_ret|task_stat|no such file)"),
+        ("cpuinfo", rb"content/app/.*failed to initialize cpuinfo\b"),
+        ("drm_render_node", rb"drm_render_node_path_finder\.cc.*"
+                            rb"(?:not a directory|no such file|not found)"),
         ("sandbox_unavailable", rb"no usable sandbox|setuid_sandbox_host\.cc|suid sandbox helper"),
         ("namespace_error", rb"failed to move to new namespace|creating.*namespace failed"),
         ("icu_data", rb"icu_util\.cc|icudtl\.dat|icu data"),
@@ -247,6 +250,24 @@ def check(log, proof):
     return dict(row, passed=True, reason="window_verified")
 
 
+def persisted_result(serial, root, previous, name, timeout):
+    """One time budget for persistence and the exact redirected file.
+
+    A periodic sync while the shell is accepting keys is insufficient.
+    Wait for the named, complete file even when the sync was unrelated.
+    """
+    deadline = time.monotonic() + timeout
+    gui["wait_for_disk_sync"](serial, previous, timeout=timeout)
+    while True:
+        data = redirect(root / "disk.img", name)
+        if data is not None:
+            return data
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("missing guest result")
+        time.sleep(min(.25, remaining))
+
+
 def exercise(qmp, out, root, verifier, *, proof, sizes):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "chromium")
@@ -260,17 +281,10 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
         gui["type_console_text"](line, send)
         key("ret")
 
-    def result(line, name, timeout=40):
+    def result(line, name, timeout=100):
         previous = gui["disk_sync_count"](serial)
         type_line(line)
-        gui["wait_for_disk_sync"](serial, previous, timeout=timeout)
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            data = redirect(root / "disk.img", name)
-            if data is not None:
-                return data
-            time.sleep(.25)
-        raise TimeoutError("missing guest result")
+        return persisted_result(serial, root, previous, name, timeout)
 
     def wait(marker, timeout):
         deadline = time.monotonic() + timeout
