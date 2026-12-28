@@ -11,6 +11,40 @@
 | --- | --- | --- |
 | [![CopyText в установщике](media/orbita-dec26-69-apk-copy-review.webp)](media/orbita-dec26-69-apk-copy-review.webp) | [![Ответ CopyText](media/orbita-dec26-69-apk-copy-reply.webp)](media/orbita-dec26-69-apk-copy-reply.webp) | [![Проверка через Ctrl+V](media/orbita-dec26-69-apk-copy-paste.webp)](media/orbita-dec26-69-apk-copy-paste.webp) |
 
+## Из ShareOut в CopyText
+
+[ShareOut](../crates/orbita-apk/tests/shareout/ShareOutActivity.java)
+показывает два способа передать текст. Кнопка **Share** использует
+`CharSequence` и обычный SEND. Кнопка **Choose** использует строку
+и системный выбор через `Intent.createChooser`. В обоих случаях
+приложение предлагает строку для просмотра. Адресата выбираете вы.
+
+Повторить два полных прогона можно с исходным APK CopyText 1.0,
+библиотекой apksig 8.8.2 и собранным примером `gui_workflow_disk`.
+Понадобится чистый выходной каталог для каждого гостя. На x86-64 нужна
+сборка с `phone,test-kit` для регистрации событий ring 3.
+
+```sh
+python3 -B scripts/qemu-apk-shareout.py --arm --cpus 2 --image "$IMAGE" \
+  --verifier "$VERIFIER" --apk "$COPYTEXT" --apksig "$APKSIG" --out target/share-arm
+python3 -B scripts/qemu-apk-shareout.py --efi "$EFI" --pkg "$PKG" \
+  --code "$OVMF_CODE" --vars "$OVMF_VARS" --verifier "$VERIFIER" \
+  --apk "$COPYTEXT" --apksig "$APKSIG" --out target/share-x86
+```
+
+На первой загрузке запросы к локальному серверу получают два APK.
+Сценарий сверяет сохранённые и установленные пакеты. На второй загрузке
+сетевой карты уже нет. Сценарий отменяет передачу `cancel 10`, заменяет
+ввод на `orbita 69`, выбирает CopyText и подтверждает действия
+«Отправить» и «Скопировать». В конце он проверяет вставку и чтение
+девяти байт из `/home/user/Документы/без имени.txt`.
+
+В [обоих прогонах](screenshots.md#dec28-share) зарегистрировано
+по шесть запусков скомпилированного кода. Число запросов к службам
+по порядку равно 2, 13, 19, 23, 2, 22. Два последних запуска выполняют
+код исходного CopyText, первые четыре относятся к ShareOut. Эти числа
+не измеряют время от касания до появления экрана.
+
 ## Из редактора
 
 1. Установите CopyText или [Echo](../crates/orbita-apk/tests/echo/).
