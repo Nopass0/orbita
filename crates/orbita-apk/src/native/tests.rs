@@ -211,11 +211,12 @@ fn real_apk_methods_compile_only_after_verification() {
     assert!(image.methods.iter().flatten().any(|s| s.resume == 0));
 }
 
-#[test]
-fn album_chooser_and_dispatch_enter_system_services_on_both_targets() {
-    use crate::dex::{Call, Navigation};
+fn navigation_sites<const N: usize>(
+    source: &[u8],
+    actions: [crate::dex::Navigation; N],
+) -> [usize; N] {
+    use crate::dex::Call;
 
-    let source = include_bytes!("../../tests/album/Album.apk");
     let package = crate::Package::inspect(source.to_vec()).unwrap();
     assert_eq!(package.installable(), Ok(()));
     let program = package.program.as_ref().unwrap();
@@ -223,7 +224,7 @@ fn album_chooser_and_dispatch_enter_system_services_on_both_targets() {
     let mut arm = Vec::new();
     aarch64::gate(&mut arm, 0);
     aarch64::gate(&mut arm, u32::MAX);
-    let mut counts = [0; 3];
+    let mut counts = [0; N];
     for (id, method) in program.methods.iter().enumerate() {
         let Some(method) = method else { continue };
         let sites = aarch64::method(&mut arm, method).unwrap();
@@ -235,19 +236,45 @@ fn album_chooser_and_dispatch_enter_system_services_on_both_targets() {
             else {
                 continue;
             };
-            counts[match action {
-                Navigation::CreateChooser => 0,
-                Navigation::StartForResult => 1,
-                Navigation::Start => 2,
-                _ => continue,
-            }] += 1;
+            if let Some(slot) = actions.iter().position(|op| op == action) {
+                counts[slot] += 1;
+            }
             assert_ne!(x86.methods[id][i].resume, 0);
             assert_ne!(sites[i].resume, 0);
         }
     }
+    counts
+}
+
+#[test]
+fn album_chooser_and_dispatch_enter_system_services_on_both_targets() {
+    use crate::dex::Navigation::*;
+
+    let album = include_bytes!("../../tests/album/Album.apk");
     // D8 shares one startActivityForResult site between request codes 41
-    // and 42. The three chooser sites and the link handoff are distinct.
-    assert_eq!(counts, [3, 1, 1]);
+    // and 42. Only the photo picker uses addCategory (OPENABLE).
+    assert_eq!(
+        navigation_sites(album, [CreateChooser, StartForResult, Start, AddCategory]),
+        [3, 1, 1, 1]
+    );
+}
+
+#[test]
+fn copy_and_text_share_sites_reach_both_native_service_gates() {
+    use crate::dex::Navigation::*;
+
+    let folders = include_bytes!("../../tests/folders/Folders.apk");
+    let sender = include_bytes!("../../tests/shareout/ShareOut.apk");
+    let echo = include_bytes!("../../tests/echo/Echo.apk");
+    assert_eq!(navigation_sites(folders, [Copy, Resolve, Start]), [1, 2, 1]);
+    assert_eq!(
+        navigation_sites(sender, [CreateChooser, SetType, PutText, PutSequence]),
+        [1, 1, 2, 1]
+    );
+    assert_eq!(
+        navigation_sites(echo, [ReadAction, ReadType, ReadData, ReadText]),
+        [1, 1, 1, 1]
+    );
 }
 
 #[test]

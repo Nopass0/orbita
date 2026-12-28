@@ -10,6 +10,8 @@ mod browser;
 pub use browser::{BrowserReply, BrowserRoute};
 mod bundle;
 mod chooser;
+mod external;
+pub(super) use external::WebScope;
 mod share;
 pub use share::ShareText;
 mod uri;
@@ -59,12 +61,18 @@ pub(super) enum Draft {
     Local(Intent),
     Files(documents::Files),
     Capture,
-    Archive { bound: bool },
+    Archive {
+        bound: bool,
+    },
     Media(Option<&'static str>),
     Send(share::Outgoing),
     // Android wraps the source Intent. Resolve it again at startActivity.
     Chooser(chooser::Chooser),
-    Web { view: bool, data: Option<Arc<str>> },
+    Web {
+        view: bool,
+        data: Option<Arc<str>>,
+        scope: WebScope,
+    },
 }
 
 impl Draft {
@@ -77,6 +85,7 @@ impl Draft {
             Self::Web {
                 view: true,
                 data: Some(url),
+                ..
             } => Ok(Action::View(Arc::clone(url))),
             _ => Err(Bad),
         }
@@ -389,7 +398,8 @@ impl State {
                     slot,
                     Some(Draft::Web {
                         view: false,
-                        data: None
+                        data: None,
+                        scope: WebScope::Plain
                     })
                 ) {
                     return Err(Bad);
@@ -422,7 +432,8 @@ impl State {
                         Draft::Archive { bound: false }
                             | Draft::Web {
                                 view: true,
-                                data: None
+                                data: None,
+                                scope: WebScope::Plain
                             }
                     )
                 ) {
@@ -431,10 +442,11 @@ impl State {
                 *slot = Some(Draft::Archive { bound: true });
                 receiver
             }
-            (
-                BuildRoot | BuildDocument | Copy | Resolve | LaunchIntent | SetPackage | AddFlags,
-                _,
-            )
+            (Copy, _) => {
+                b.copy_intent(args)?;
+                return Ok(None);
+            }
+            (BuildRoot | BuildDocument | Resolve | LaunchIntent | SetPackage | AddFlags, _)
             | (UriText, Value::Document(_)) => return self.document_call(p, op, args, b),
             (SetDataType, _) if matches!(args.get(1), Some(Value::Document(_))) => {
                 return self.document_call(p, op, args, b);
@@ -463,16 +475,20 @@ impl State {
             }
             (ReadType, Value::Selection) => Value::Platform(b.transfer.as_ref().ok_or(Bad)?.mime),
             (SetType | AddCategory, Value::Intent(i)) => {
-                let Some(intents::Draft::Media(mime)) =
-                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
-                else {
-                    return Err(Bad);
-                };
-                let value = arg(1)?.string_ref(p, self)?;
-                if op == SetType {
-                    *mime = Some(content::requested(&value)?);
-                } else if value != content::OPENABLE {
-                    return Err(Bad);
+                let [_, value] = args else { return Err(Bad) };
+                let value = value.string_ref(p, self)?;
+                b.charge(value.len())?;
+                match (op, b.intents.get_mut(usize::from(i)).ok_or(Bad)?) {
+                    (SetType, Some(Draft::Media(mime))) => {
+                        *mime = Some(content::requested(&value)?)
+                    }
+                    (AddCategory, Some(Draft::Media(_))) if value == content::OPENABLE => {}
+                    (AddCategory, Some(Draft::Web { scope, data, .. }))
+                        if value == external::BROWSABLE =>
+                    {
+                        *scope = scope.link_only(data.as_deref())?;
+                    }
+                    _ => return Err(Bad),
                 }
                 receiver
             }
@@ -543,7 +559,11 @@ impl State {
                 if slot.is_some() {
                     return Err(Bad);
                 }
-                *slot = Some(Draft::Web { view, data });
+                *slot = Some(Draft::Web {
+                    view,
+                    data,
+                    scope: WebScope::Plain,
+                });
                 return Ok(None);
             }
             (SetAction | SetData | SetDataType, Value::Intent(i)) => {
@@ -561,13 +581,14 @@ impl State {
                     }
                     Some(b.uri(arg(1)?)?)
                 };
-                let Some(Draft::Web { view, data }) =
+                let Some(Draft::Web { view, data, scope }) =
                     b.intents.get_mut(usize::from(i)).ok_or(Bad)?
                 else {
                     return Err(Bad);
                 };
-                if uri.is_some() {
-                    *data = uri;
+                if let Some(url) = uri {
+                    *scope = scope.with_data(&url, op == SetDataType)?;
+                    *data = Some(url);
                 } else {
                     *view = true;
                 }
@@ -676,6 +697,9 @@ impl State {
                     if matches!(action, Action::ShareText(_)) {
                         self.authorize_share(b)?;
                     } else if matches!(action, Action::View(_)) {
+                        if !b.has_foreground_gesture() {
+                            return Err(Bad);
+                        }
                         b.gesture = false;
                     }
                     action
@@ -854,6 +878,12 @@ mod tests {
         let start = [Value::This, intent];
         assert_eq!(
             s.navigate(&app.program, Navigation::Start, &start, &mut b),
+            Err(Bad)
+        );
+        assert!(s.pending.is_none());
+        b.gesture = true;
+        assert_eq!(
+            s.navigate(&app.program, Navigation::Start, &start, &mut b),
             Ok(None)
         );
         assert_eq!(
@@ -871,6 +901,7 @@ mod tests {
         let app = jot();
         let mut s = app.state.clone();
         let mut b = Budget::new(&s).unwrap();
+        b.gesture = true;
         let first = b.allocate_intent().unwrap();
         let second = b.allocate_intent().unwrap();
         let view = Value::Platform("android.intent.action.VIEW");

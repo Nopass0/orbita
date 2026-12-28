@@ -60,6 +60,7 @@ fn chooser_rejects_non_web_authority_fragments_credentials_and_incomplete_reques
         "https://a.invalid/\\b",
     ] {
         let intent = Draft::Web {
+            scope: WebScope::Plain,
             view: true,
             data: Some(Arc::from(url)),
         };
@@ -67,10 +68,12 @@ fn chooser_rejects_non_web_authority_fragments_credentials_and_incomplete_reques
     }
     for draft in [
         Draft::Web {
+            scope: WebScope::Plain,
             view: false,
             data: Some(Arc::from("https://example.org/")),
         },
         Draft::Web {
+            scope: WebScope::Plain,
             view: true,
             data: None,
         },
@@ -85,12 +88,14 @@ fn chooser_rejects_non_web_authority_fragments_credentials_and_incomplete_reques
     }
     let long = alloc::format!("https://example.org/{}", "x".repeat(2000));
     let intent = Draft::Web {
+        scope: WebScope::Plain,
         view: true,
         data: Some(Arc::from(long)),
     };
     assert!(matches!(intent.chooser_kind(), Ok(Kind::Link)));
     let oversized = alloc::format!("https://example.org/{}", "x".repeat(2048));
     let intent = Draft::Web {
+        scope: WebScope::Plain,
         view: true,
         data: Some(Arc::from(oversized)),
     };

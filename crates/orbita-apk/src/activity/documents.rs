@@ -110,6 +110,7 @@ impl State {
                     Some(Draft::Web {
                         view: true,
                         data: None,
+                        scope: intents::WebScope::Plain,
                     }) => Files {
                         browse: false,
                         ..Files::browse()
@@ -119,15 +120,6 @@ impl State {
                 files.folder = Some(*folder);
                 *draft = Some(Draft::Files(files));
                 Intent(*i)
-            }
-            (Copy, [Intent(i), Intent(other)]) => {
-                let files = *b.files(*other)?;
-                let dest = b.intents.get_mut(usize::from(*i)).ok_or(Bad)?;
-                if dest.is_some() {
-                    return Err(Bad);
-                }
-                *dest = Some(Draft::Files(files));
-                return Ok(None);
             }
             (SetPackage, [Intent(i), package]) => {
                 // No package lookup. The first-party Android handler maps
@@ -200,10 +192,10 @@ mod tests {
 
     #[test]
     fn root_view_resolves_only_the_native_handler_and_never_an_apk_name() {
-        let app = package().launch().unwrap();
+        let mut app = package().launch().unwrap();
         let mut b = Budget::new(&app.state).unwrap();
-        let call =
-            |op, args: &[Value], b: &mut Budget| app.state.document_call(&app.program, op, args, b);
+        let mut call =
+            |op, args: &[Value], b: &mut Budget| app.state.navigate(&app.program, op, args, b);
         assert_eq!(
             call(LaunchIntent, &[PackageManager, S("org.unrelated")], &mut b),
             Ok(Some(Int(0)))

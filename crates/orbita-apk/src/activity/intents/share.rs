@@ -37,6 +37,18 @@ pub(in crate::activity) struct Outgoing {
 }
 
 impl Outgoing {
+    pub(super) fn copy_plain(&self) -> Result<Self> {
+        // Never turn a targeted or URI-bearing request into a plain SEND.
+        if self.named || self.data {
+            return Err(Bad);
+        }
+        Ok(Self {
+            typed: self.typed,
+            text: self.text.clone(),
+            ..Self::default()
+        })
+    }
+
     pub(super) fn payload(&self) -> Result<&ShareText> {
         if self.named && self.data {
             return Err(Error::TargetUnavailable);

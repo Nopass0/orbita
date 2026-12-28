@@ -27,7 +27,8 @@ impl Draft {
             Self::Web {
                 view: true,
                 data: Some(url),
-            } if !url.contains('#') && web::http_address(url, uri::LIMIT) => Ok(Kind::Link),
+                ..
+            } if external::link(url) => Ok(Kind::Link),
             Self::Media(Some(mime)) if *mime != APK_MIME && content::requested(mime).is_ok() => {
                 Ok(Kind::Media)
             }

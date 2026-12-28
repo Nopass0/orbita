@@ -238,7 +238,8 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-java" | "seed-compat" | "seed-compat-reject" | "seed-window" => {
+        "seed-java" | "seed-compat" | "seed-compat-reject" | "seed-window"
+        | "seed-android-intents" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -247,6 +248,14 @@ fn main() {
                 &[
                     ("/home/user/window.exe", &include_bytes!("../../orbita-compat/tests/examples/window.exe")[..]),
                     ("/home/user/window32.exe", &include_bytes!("../../orbita-compat/tests/examples/window32.exe")[..]),
+                ]
+            } else if action == "seed-android-intents" {
+                // Only installer inputs. The guest must approve every package.
+                &[
+                    ("/home/user/Загрузки/Album.apk", &include_bytes!("../../orbita-apk/tests/album/Album.apk")[..]),
+                    ("/home/user/Загрузки/Echo.apk", &include_bytes!("../../orbita-apk/tests/echo/Echo.apk")[..]),
+                    ("/home/user/Загрузки/Folders.apk", &include_bytes!("../../orbita-apk/tests/folders/Folders.apk")[..]),
+                    ("/home/user/Загрузки/ShareOut.apk", &include_bytes!("../../orbita-apk/tests/shareout/ShareOut.apk")[..]),
                 ]
             } else if action == "seed-compat-reject" {
                 // Negative test only: old files must remain inert even after
