@@ -30,6 +30,7 @@ pub(super) struct Plan<'a> {
     pub imports: Vec<(u64, Api)>,
     total: usize,
     pub pages: Vec<crate::wizard::Page>,
+    pub tls: Option<crate::native::static_tls::Layout>,
 }
 
 impl<'a> Plan<'a> {
@@ -61,6 +62,7 @@ impl<'a> Plan<'a> {
             imports: Vec::new(),
             total: 0,
             pages: Vec::new(),
+            tls: None,
         }
     }
     pub fn dialog(&self) -> bool {
@@ -106,7 +108,7 @@ impl<'a> Plan<'a> {
             bits: (self.word * 8) as u8,
             size,
             mapped: self.total,
-            regions: self.regions.len(),
+            regions: self.regions.len() + usize::from(self.tls.is_some()),
             imports: self.imports.iter().map(|(_, api)| api.name()).collect(),
         }
     }
@@ -259,7 +261,6 @@ impl<'a> Plan<'a> {
             || !flags.contains(pe::IMAGE_FILE_EXECUTABLE_IMAGE)
             || (!gui && opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI)
             || [
-                pe::IMAGE_DIRECTORY_ENTRY_TLS,
                 pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
                 pe::IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT,
                 pe::IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
@@ -268,6 +269,22 @@ impl<'a> Plan<'a> {
             .any(|id| pe.data_directory(id).is_some())
         {
             return Err(Error::Subsystem);
+        }
+        // Inspect both fields. A nonzero size and a zero RVA must not
+        // silently turn an invalid TLS request into a non-TLS program.
+        let tls = pe
+            .data_directories()
+            .iter()
+            .nth(pe::IMAGE_DIRECTORY_ENTRY_TLS)
+            .map(|d| d.address_range())
+            .filter(|&pair| pair != (0, 0));
+        if let Some((rva, len)) = tls {
+            if !wide || gui {
+                return Err(Error::Subsystem);
+            }
+            if rva == 0 || len != 40 {
+                return Err(Invalid);
+            }
         }
         let base = opt.image_base();
         let size = u64::from(opt.size_of_image());
@@ -424,6 +441,17 @@ impl<'a> Plan<'a> {
         }
         if plan.imports.is_empty() {
             return Err(Error::Import);
+        }
+        if let Some((directory, _)) = tls {
+            if plan.dialog() {
+                return Err(Error::Subsystem);
+            }
+            let layout = crate::native::static_tls::from_pe(&plan, base, directory)?;
+            if layout.size() > MAX_IMAGE - plan.total {
+                return Err(Error::Limit);
+            }
+            plan.total += layout.size();
+            plan.tls = Some(layout);
         }
         Ok(plan)
     }

@@ -168,6 +168,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Program<'_>> {
         regions,
         imports: Vec::new(),
         phdr,
+        tls_directory: None,
     })
 }
 

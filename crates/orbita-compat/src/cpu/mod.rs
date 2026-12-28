@@ -40,6 +40,10 @@ struct Cpu {
 
 impl Cpu {
     fn new(plan: Plan<'_>, argv: &[String]) -> Result<Self> {
+        // This reference path has no hardware GS or private Win64 TEB.
+        if plan.tls.is_some() {
+            return Err(Error::Subsystem);
+        }
         let mut mem = Memory::new(&plan)?;
         let mut regs = [0u64; 16];
         let mut console = Console::default();

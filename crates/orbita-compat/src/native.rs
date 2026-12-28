@@ -24,6 +24,7 @@ const PIE_LOAD: u64 = BASE + (1 << 30);
 const PIE_SPAN: u64 = 512 << 20;
 pub use console::{Action, AddressSpace, Console, Host};
 mod stack;
+pub(crate) mod static_tls;
 pub use stack::{STACK_BASE, STACK_SIZE, Stack};
 
 /// Page alignment of all mappings in a console launch.
@@ -85,6 +86,7 @@ pub struct Program<'a> {
     regions: Vec<Region<'a>>,
     imports: Vec<WinCall>,
     phdr: Option<(u64, u64)>,
+    tls_directory: Option<u32>,
 }
 
 fn gate_return(short: bool, count: usize, index: u64) -> Option<u64> {
@@ -187,6 +189,7 @@ impl<'a> Program<'a> {
             regions: Vec::new(),
             imports: Vec::new(),
             phdr: None,
+            tls_directory: None,
         };
         // AT_PHDR must be the actual mapped address, including any file offset.
         #[cfg(not(any(target_os = "uefi", target_os = "none")))]
@@ -259,6 +262,9 @@ impl<'a> Program<'a> {
             }
             if !result.imports.iter().any(|call| call.exits()) {
                 return Err(Error::Import);
+            }
+            if let Some(layout) = plan.tls {
+                result.install_tls(layout.directory, Some(layout))?;
             }
         }
         Ok(result)

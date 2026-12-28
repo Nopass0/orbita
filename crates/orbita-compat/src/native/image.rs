@@ -15,6 +15,8 @@ const LIMIT: usize = 128;
 const FIXED: u32 = 1;
 const PIE: u32 = 2;
 const WIN: u32 = 3;
+// Older kernels must reject this image rather than executing it with GS=0.
+const WIN_TLS: u32 = 4;
 const CALLS: &[WinCall] = WinCall::TABLE;
 
 fn word(bytes: &[u8], i: usize) -> u32 {
@@ -34,7 +36,7 @@ fn bounds(profile: u32) -> Result<(u64, u64, u64)> {
     match profile {
         FIXED => Ok((0, LOW, END)),
         PIE => Ok((PIE_LOAD, PIE_LOAD, PIE_LOAD + PIE_SPAN)),
-        WIN => Ok((BASE, BASE, GATES)),
+        WIN | WIN_TLS => Ok((BASE, BASE, GATES)),
         _ => Err(Error::Architecture),
     }
 }
@@ -90,6 +92,7 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     }
     let program = Program::parse(bytes)?;
     let profile = match program.platform {
+        Platform::Windows if program.tls_directory.is_some() => WIN_TLS,
         Platform::Windows => WIN,
         Platform::Linux if program.entry >= PIE_LOAD => PIE,
         Platform::Linux => FIXED,
@@ -97,12 +100,15 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     let (base, _, _) = bounds(profile)?;
     let (phdr, count) = program.phdr.unwrap_or((base, 0));
     let entry = program.entry.checked_sub(base).ok_or(Error::Layout)?;
-    let (nr, ni) = (program.regions.len(), program.imports.len());
-    if nr > LIMIT || ni > (PAGE / STRIDE) as usize {
+    // Private TEB and TLS data are reconstructed from the validated
+    // relocated directory at every launch. Never persist the runtime copy.
+    let nr = program.regions.len() - usize::from(program.tls_directory.is_some());
+    let ni = program.imports.len();
+    let regions = &program.regions[..nr];
+    if program.regions.len() > LIMIT || ni > (PAGE / STRIDE) as usize {
         return Err(Error::Limit);
     }
-    let size = program
-        .regions
+    let size = regions
         .iter()
         .try_fold(HEADER + nr * REGION + ni, |size, r| {
             size.checked_add(r.data.len()).ok_or(Error::Limit)
@@ -115,12 +121,15 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
         entry,
         nr as u64,
         ni as u64,
-        phdr.checked_sub(base).ok_or(Error::Layout)?,
+        match program.tls_directory {
+            Some(rva) => u64::from(rva),
+            None => phdr.checked_sub(base).ok_or(Error::Layout)?,
+        },
         count,
     ] {
         add(&mut out, n)?;
     }
-    for r in &program.regions {
+    for r in regions {
         let flags = match r.rights {
             1 => 4,
             3 => 6,
@@ -135,9 +144,9 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     for call in &program.imports {
         out.push(CALLS.iter().position(|c| c == call).ok_or(Error::Import)? as u8);
     }
-    for r in &program.regions {
+    for r in regions {
         #[cfg(not(any(target_os = "uefi", target_os = "none")))]
-        if profile != WIN && r.data.as_ptr() == bytes.as_ptr() && !r.data.is_empty() {
+        if program.platform != Platform::Windows && r.data.as_ptr() == bytes.as_ptr() && !r.data.is_empty() {
             // The input header can be mapped along with read-only data.
             // Remove it without shifting ABI tables or instruction addresses.
             // Do not change bytes if code or startup tables use this range.
@@ -167,15 +176,18 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     let entry = base + u64::from(word(head, 12));
     let nr = word(head, 16) as usize;
     let ni = word(head, 20) as usize;
-    let phdr = base + u64::from(word(head, 24));
+    let windows = matches!(profile, WIN | WIN_TLS);
+    let auxiliary = word(head, 24);
+    let phdr = base + u64::from(auxiliary);
     let count = u64::from(word(head, 28));
     if !(1..=LIMIT).contains(&nr) || ni > (PAGE / STRIDE) as usize || count > LIMIT as u64 {
         return Err(Error::Limit);
     }
-    if (profile == WIN) != (ni != 0)
-        || profile == WIN && count != 0
+    if windows != (ni != 0)
+        || windows && count != 0
         || profile == PIE && count == 0
-        || count == 0 && phdr != base
+        || count == 0 && profile != WIN_TLS && auxiliary != 0
+        || profile == WIN_TLS && (auxiliary == 0 || nr == LIMIT)
     {
         return Err(Error::Layout);
     }
@@ -189,7 +201,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     if imports.iter().any(|call| call.interactive()) {
         return Err(Error::WindowRequired);
     }
-    if profile == WIN && !imports.iter().any(|call| call.exits()) {
+    if windows && !imports.iter().any(|call| call.exits()) {
         return Err(Error::Import);
     }
     let mut has_entry = false;
@@ -216,7 +228,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
         let (part, rest) = data
             .split_at_checked(initialized as usize)
             .ok_or(Error::Layout)?;
-        if profile != WIN && part.starts_with(b"\x7fELF") {
+        if !windows && part.starts_with(b"\x7fELF") {
             return Err(Error::Format);
         }
         has_entry |= rights == 5 && (address..address + initialized).contains(&entry);
@@ -233,17 +245,22 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     if !has_entry || count != 0 && !has_table || !data.is_empty() {
         return Err(Error::Layout);
     }
-    Ok(Program {
+    let mut program = Program {
         entry,
         regions,
         imports,
-        platform: if profile == WIN {
+        platform: if windows {
             Platform::Windows
         } else {
             Platform::Linux
         },
         phdr: (count != 0).then_some((phdr, count)),
-    })
+        tls_directory: None,
+    };
+    if profile == WIN_TLS {
+        program.install_tls(auxiliary, None)?;
+    }
+    Ok(program)
 }
 
 #[cfg(test)]

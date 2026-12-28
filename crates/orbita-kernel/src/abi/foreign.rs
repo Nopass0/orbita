@@ -889,6 +889,12 @@ fn execute(
     // SAFETY: only this foreground process owns the BSP. Revoke the
     // selector before another task, including while waiting for a dialog.
     let mode = program.ia32().then(|| unsafe { orbita_arch_x86_64::gdt::enter_user32() });
+    if let Some(teb) = program.thread_environment() {
+        // SAFETY: only the single-threaded Win64 console profile can carry
+        // this fixed, mapped user TEB. The synchronous BSP root owns GS
+        // through every syscall and restores it even on a fault or timeout.
+        unsafe { msr::write(GS_BASE, teb) };
+    }
     // SAFETY: all code, import and data pages have their final protections.
     // Linux and Windows each receive their required stack alignment. Only the
     // pending frame is restored, and the only return paths stop this root.

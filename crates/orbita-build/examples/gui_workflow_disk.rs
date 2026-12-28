@@ -159,6 +159,8 @@ fn main() {
             || action.starts_with("import-project=")
             || action.starts_with("import-config=")
             || action.starts_with("seed-w64=")
+            || action.starts_with("seed-wintls=")
+            || action.starts_with("import-wintls=")
             || action.starts_with("seed-launcher=")
             || action.starts_with("seed-wizard=")
             || action.starts_with("seed-portable=")
@@ -197,6 +199,8 @@ fn main() {
                     ("sample.bin", b"\x00\x07\xff\x80"),
                     ("source.hex", b"4f7262697461"),
                 ]
+            } else if kind == "seed-wintls" {
+                &[("tls.exe", b"MZ")]
             } else if kind == "seed-w64" {
                 &[("make2compdb.exe", b"MZ"), ("build.txt", b"gcc ")]
             } else {
