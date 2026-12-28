@@ -49,6 +49,13 @@ impl Target {
 pub trait Device: Volume {
     /// None when absent, detached, read-only, port changed or media unsupported.
     fn current(&self) -> Option<Target>;
+
+    /// Resolve the disk again after the full scan, before the first write.
+    /// Firmware adapters also recheck that its parent controller can be
+    /// driven by the installed kernel. Keep this lookup out of the scan loop.
+    fn writable_target(&self) -> Option<Target> {
+        self.current()
+    }
 }
 
 /// Exact geometry awaiting explicit user confirmation.
@@ -245,7 +252,9 @@ pub fn install(
     let mut transfer = Transfer::new()?;
     blank(disk, target, &mut progress)?;
     progress(Progress::at(Phase::System, 0));
-    unchanged(disk, target)?;
+    if disk.writable_target() != Some(target) {
+        return Err(Error::Changed);
+    }
     transfer.files(disk, &plan, |n| {
         progress(Progress::at(Phase::System, n));
     })?;

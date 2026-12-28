@@ -1,6 +1,7 @@
 //! No platform storage drivers in the picker. Read metadata through borrowed
 //! UEFI handles. Never disconnect a firmware driver or open an arbitrary path.
 use super::*;
+use crate::ahci::Controller;
 use orbita_fs::diskfs::SectorDevice;
 use orbita_setup::{
     Volume,
@@ -15,7 +16,10 @@ use uefi::{
 const CHUNK: usize = 512 * 1024;
 const MAX_ALIGN: usize = 64 * 1024;
 
-fn open(handle: Handle) -> Option<(ScopedProtocol<BlockIO>, Target, usize)> {
+fn open(
+    handle: Handle,
+    check_controller: bool,
+) -> Option<(ScopedProtocol<BlockIO>, Target, usize)> {
     // SAFETY: the event loop is single-threaded and runs entirely before
     // ExitBootServices. No mutable protocol reference escapes the call site.
     let path = unsafe { borrow::<DevicePath>(handle) }?;
@@ -39,6 +43,15 @@ fn open(handle: Handle) -> Option<(ScopedProtocol<BlockIO>, Target, usize)> {
         path.as_bytes(),
         m.last_block().checked_add(1)?,
     )?;
+    if check_controller {
+        // Some BlockIO handles already existed before connect_controller.
+        // A SATA path alone cannot tell AHCI from a firmware RAID driver.
+        let mut remaining: &DevicePath = &path;
+        let parent = boot::locate_device_path::<PciIo>(&mut remaining).ok()?;
+        if !sata_controller(parent)?.serves(id.sata, remaining.as_bytes()) {
+            return None;
+        }
+    }
     Some((io, id, alignment))
 }
 
@@ -46,34 +59,36 @@ fn open(handle: Handle) -> Option<(ScopedProtocol<BlockIO>, Target, usize)> {
 #[uefi::proto::unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
 struct PciIo(r_efi::protocols::pci_io::Protocol);
 
-fn sata_controller(handle: Handle) -> bool {
-    // SAFETY: read-only PCI configuration access before asking firmware
-    // to bind a driver. No interface reference survives this function.
-    let Some(mut io) = (unsafe { borrow::<PciIo>(handle) }) else {
-        return false;
-    };
+fn sata_controller(handle: Handle) -> Option<Controller> {
+    // SAFETY: synchronous read-only access to PCI configuration space.
+    // No interface reference survives this function.
+    let mut io = unsafe { borrow::<PciIo>(handle) }?;
     let raw = &mut io.0;
     let (mut segment, mut bus, mut device, mut function) =
         (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
-    if (raw.get_location)(raw, &mut segment, &mut bus, &mut device, &mut function).is_error()
-        || segment != 0
-        || bus != 0
-        || device > 31
-        || function > 7
-    {
-        return false;
+    if (raw.get_location)(raw, &mut segment, &mut bus, &mut device, &mut function).is_error() {
+        return None;
     }
-    let mut class = 0u32;
-    let read = raw.pci.read;
-    !read(
-        raw,
-        r_efi::protocols::pci_io::WIDTH_UINT32,
-        8,
-        1,
-        core::ptr::addr_of_mut!(class).cast(),
-    )
-    .is_error()
-        && class >> 8 == 0x010601
+    Controller::probe([segment, bus, device, function], || {
+        let mut config = [0u32; 10];
+        let read = raw.pci.read;
+        if read(
+            raw,
+            r_efi::protocols::pci_io::WIDTH_UINT32,
+            0,
+            config.len(),
+            config.as_mut_ptr().cast(),
+        )
+        .is_error()
+        {
+            return None;
+        }
+        Some(config)
+    })
+}
+
+fn eligible(handle: Handle) -> Option<Target> {
+    open(handle, true).map(|(_, target, _)| target)
 }
 
 pub(super) fn enumerate() -> Vec<Target> {
@@ -83,7 +98,7 @@ pub(super) fn enumerate() -> Vec<Target> {
     for handle in boot::find_handles::<PciIo>()
         .unwrap_or_default()
         .into_iter()
-        .filter(|h| sata_controller(*h))
+        .filter(|h| sata_controller(*h).is_some())
     {
         let _result = boot::connect_controller(handle, None, None, false);
         trace!("AHCI connect {:?}", _result.map_err(|e| e.status()));
@@ -91,7 +106,7 @@ pub(super) fn enumerate() -> Vec<Target> {
     boot::find_handles::<BlockIO>()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|h| open(h).map(|(_, target, _)| target))
+        .filter_map(eligible)
         .collect()
 }
 
@@ -107,16 +122,17 @@ impl Disk {
             .into_iter()
             .find(|h| h.as_ptr() as usize == target.handle)
             .ok_or(Error::Changed)?;
-        let disk = Self {
+        if eligible(handle) != Some(target) {
+            return Err(Error::Changed);
+        }
+        Ok(Self {
             handle,
             target,
             staging: bytes(CHUNK + MAX_ALIGN)?,
-        };
-        disk.checked()?;
-        Ok(disk)
+        })
     }
     fn checked(&self) -> Result<(ScopedProtocol<BlockIO>, usize)> {
-        let (io, id, alignment) = open(self.handle).ok_or(Error::Changed)?;
+        let (io, id, alignment) = open(self.handle, false).ok_or(Error::Changed)?;
         if id != self.target {
             return Err(Error::Changed);
         }
@@ -159,6 +175,9 @@ impl Disk {
 impl Device for Disk {
     fn current(&self) -> Option<Target> {
         self.checked().ok().map(|_| self.target)
+    }
+    fn writable_target(&self) -> Option<Target> {
+        eligible(self.handle)
     }
 }
 impl Volume for Disk {

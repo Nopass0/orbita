@@ -30,6 +30,7 @@ struct Media {
     io: Sparse,
     id: Option<Target>,
     silent_swap_at: Option<u32>,
+    controller_lost: bool,
     read_to: u32,
 }
 impl Default for Media {
@@ -38,6 +39,7 @@ impl Default for Media {
             io: Sparse::default(),
             id: Some(target()),
             silent_swap_at: None,
+            controller_lost: false,
             read_to: 0,
         }
     }
@@ -63,6 +65,11 @@ impl Volume for Media {
 impl Device for Media {
     fn current(&self) -> Option<Target> {
         self.id
+    }
+    fn writable_target(&self) -> Option<Target> {
+        assert_eq!(self.read_to, target().sectors - 1);
+        assert_eq!(self.io.writes, 0);
+        self.id.filter(|_| !self.controller_lost)
     }
 }
 
@@ -237,6 +244,33 @@ fn blank_install_uses_confirmed_port_and_survives_cold_remount() {
     assert_eq!(saved.theme, Theme::Dark);
     assert_eq!(saved.language, Language::English);
 }
+#[test]
+fn unchanged_media_without_a_supported_controller_after_scan_gets_no_writes() {
+    let records = Preferences::default()
+        .provision("first", "123456", true, [42; 16])
+        .unwrap();
+    let kernel = pe(558, 7);
+    let system = manifest(&pe(522, 3), &kernel)
+        .check(Role::System, &kernel)
+        .unwrap();
+    let plan = Proposal::new(target(), 32, ID).unwrap();
+    let mut media = Media {
+        controller_lost: true,
+        ..Media::default()
+    };
+    let result = install::install(
+        &mut media,
+        plan.confirm(plan.digits()).unwrap(),
+        &system,
+        &records,
+        |_| true,
+    );
+    assert_eq!(result, Err(Error::Changed));
+    assert_eq!(media.current(), Some(target()));
+    assert_eq!(media.read_to, target().sectors - 1);
+    assert_eq!((media.io.writes, media.io.flushes), (0, 0));
+}
+
 #[test]
 fn refuse_any_data_read_error_late_cancellation_changed_media_or_demo_before_first_write() {
     let records = Preferences::default()
