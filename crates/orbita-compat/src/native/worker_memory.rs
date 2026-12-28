@@ -5,6 +5,7 @@ use super::{PAGE, PIE_LOAD, PIE_SPAN, Platform, Program, STACK_BASE, STACK_SIZE}
 const MIB: u64 = 1 << 20;
 const LARGE: u64 = 512 * MIB / PAGE;
 const HEADROOM: u64 = 128 * MIB / PAGE;
+const MIN_HEADROOM: u64 = 32 * MIB / PAGE;
 const HEAP: usize = 48 << 20;
 
 /// A conservative image footprint, including BSS, stack and all page tables.
@@ -92,8 +93,8 @@ impl ScriptMemory {
 
     /// The caller must retain the exact executable's complete R/RX set
     /// through admission and installation. Credit only those data pages.
-    /// Tables, stack, RW and heap remain private and the original logical
-    /// ceiling applies even when the data pages cost no physical allocation.
+    /// Tables, stack, RW and heap remain private. Limit discretionary growth
+    /// to the physical balance left after the image and all desktop slots.
     pub fn admit_shared(self, frames: u64, heap: usize, held: usize) -> Option<ScriptQuota> {
         if heap < HEAP {
             return None;
@@ -106,11 +107,15 @@ impl ScriptMemory {
         if held != 0 && held != p.immutable {
             return None;
         }
-        let required = p
-            .root
-            .checked_add(p.ceiling.checked_sub(held)?)?
-            .checked_add(p.floor)?;
-        (frames >= required).then_some(ScriptQuota(Some((p.floor, p.ceiling))))
+        // Borrowed leaves still count against logical usage. Credit them
+        // once, when converting the free physical pool to a logical limit.
+        let balance = frames
+            .checked_sub(p.floor)?
+            .checked_sub(p.root)?
+            .checked_add(held)?;
+        let ceiling = balance.min(p.ceiling);
+        let minimum = p.ceiling.checked_sub(HEADROOM - MIN_HEADROOM)?;
+        (ceiling >= minimum).then_some(ScriptQuota(Some((p.floor, ceiling))))
     }
 }
 
@@ -183,7 +188,17 @@ mod tests {
         let quota = plan.admit(113106, HEAP).unwrap();
         assert_eq!(quota, ScriptQuota(Some((65712, 47383))));
         assert_eq!(plan.admit(116851, 126347560), Some(quota));
-        assert_eq!(plan.admit(113105, HEAP), None);
+        assert_eq!(
+            plan.admit(113105, HEAP),
+            Some(ScriptQuota(Some((65712, 47382))))
+        );
+        assert_eq!(
+            plan.admit(88530, HEAP),
+            Some(ScriptQuota(Some((65712, 22807))))
+        );
+        assert_eq!(plan.admit(88529, HEAP), None);
+        assert_eq!(plan.admit(65712, HEAP), None);
+        assert_eq!(plan.admit(0, HEAP), None);
         assert_eq!(plan.admit(113106, HEAP - 1), None);
         assert_eq!(plan.admit(LARGE, HEAP), Some(ScriptQuota::default()));
         assert_eq!(ScriptMemory::default().admit(LARGE - 1, HEAP), None);
@@ -195,13 +210,33 @@ mod tests {
         let p = sample();
         let quota = p.admit(113106, HEAP).unwrap();
         assert_eq!(p.admit_shared(100411, HEAP, 12695), Some(quota));
-        assert_eq!(p.admit_shared(100410, HEAP, 12695), None);
-        for n in [0, 1, 12694, 12696, usize::MAX] {
+        let minimum = ScriptQuota(Some((65712, 22807)));
+        assert_eq!(p.admit_shared(75835, HEAP, 12695), Some(minimum));
+        assert_eq!(p.admit_shared(75834, HEAP, 12695), None);
+        assert_eq!(p.admit_shared(75835, HEAP, 0), None);
+        for n in [1, 12694, 12696, usize::MAX] {
             assert_eq!(p.admit_shared(100411, HEAP, n), None);
         }
         assert_eq!(p.admit_shared(100411, HEAP - 1, 12695), None);
         assert!(quota.allows(65713, 12695, 1));
         assert!(!quota.allows(65712, 12695, 1));
+    }
+
+    #[test]
+    fn second_tab_uses_the_measured_balance_without_borrowing_desktop_pages() {
+        let p = sample();
+        let quota = p.admit_shared(99967, HEAP, 12695).unwrap();
+        assert_eq!(quota, ScriptQuota(Some((65712, 46939))));
+        assert_eq!(
+            p.admit(99967, HEAP),
+            Some(ScriptQuota(Some((65712, 34244))))
+        );
+        assert!(quota.allows(65713, 46938, 1));
+        assert!(!quota.allows(65712, 46938, 1));
+        assert!(!quota.allows(99967, 46938, 2));
+        // Later clients must also pay for their own tables, stack and BSS.
+        assert!(!quota.allows(99967, 12695, 34245));
+        assert!(quota.allows(99967, 12695, 34244));
     }
 
     #[test]
