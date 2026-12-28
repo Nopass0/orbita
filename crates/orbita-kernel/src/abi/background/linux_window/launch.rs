@@ -1,7 +1,7 @@
 //! Test-kit accounting up to the first real surface. Intervals use the
 //! same calibrated clock, and each boundary ends one interval and starts
 //! the next. No user addresses, frame bytes or client strings are logged.
-use orbita_platform::log_line_fmt;
+use orbita_platform::{log_line, log_line_fmt};
 use crate::gui::between;
 use super::desktop::{measure_replies, now_us as now};
 
@@ -16,6 +16,7 @@ pub(in crate::abi::background) struct Launch {
     inside: u64,
     leave: u64,
     local_reply: u64,
+    pub(super) first_report: crate::gui::telegram_log::FirstReport,
 }
 
 impl Launch {
@@ -54,6 +55,11 @@ impl Launch {
     }
 
     pub(in crate::abi::background) fn admitted(&mut self) {
+        // Drain on the BSP before switching roots, outside the measured
+        // interval. An AP may have completed a previous recording instead.
+        if self.first_report.pending() {
+            self.first_report.presented(between::displayed_start(), log_line);
+        }
         if self.started == 0 { return; }
         let gap = self.interval();
         between::pause(self.last);
@@ -73,21 +79,21 @@ impl Launch {
         value
     }
 
-    pub(super) fn report(&self, p: orbita_linux_abi::runtime::LaunchProfile) {
+    pub(super) fn report(&self, p: orbita_linux_abi::runtime::LaunchProfile, report: &mut super::Report) {
         // local_reply is a subset of enter. Common trap assembly and
         // same-root register restoration remain in the inclusive total.
-        log_line_fmt(format_args!(
+        report.line(format_args!(
             "linux: Telegram runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} local_reply={}",
             p.enter, p.dispatch, p.service, p.rotate_timer, p.rotate_syscall, p.parked, self.local_reply
         ));
-        log_line_fmt(format_args!("linux: Telegram dispatch us first top={:?}", p.top));
-        log_line_fmt(format_args!(
+        report.line(format_args!("linux: Telegram dispatch us first top={:?}", p.top));
+        report.line(format_args!(
             "linux: Telegram timer samples first client={} linker={} libc={} qt={} text={} wayland={} other={}",
             p.client, p.linker, p.libc, p.qt, p.text, p.wayland, p.other
         ));
         for (cause, group) in ["timer", "syscall"].into_iter().zip(&p.entries) {
             for (role, row) in ["main", "worker", "child"].into_iter().zip(group) {
-                log_line_fmt(format_args!(
+                report.line(format_args!(
                     "linux: Telegram enter first {cause} {role} zero={} zero_us={} partial={} partial_us={} full={} full_us={} local={} compared={} same={}",
                     row.zero, row.zero_us, row.partial, row.partial_us, row.full, row.full_us,
                     row.local, row.compared, row.same
@@ -97,14 +103,14 @@ impl Launch {
         let phases = ["connect", "configure", "snapshot", "accept"];
         for (phase, row) in phases.into_iter().zip(&p.by_wayland) {
             let [main, worker, child] = row.role_us;
-            log_line_fmt(format_args!(
+            report.line(format_args!(
                 "linux: Telegram Wayland phase first {phase} main_us={main} worker_us={worker} child_us={child} timers={} syscalls={} local={} client={}",
                 row.timers, row.syscalls, row.local, row.client
             ));
             // These counters partition existing worker time. No user
             // addresses, thread names, descriptors or extra clock reads.
             let [queued, futex, poll, io, sleep, other, missing] = row.worker_wait_us;
-            log_line_fmt(format_args!(
+            report.line(format_args!(
                 "linux: Telegram peer first {phase} queued={queued} futex={futex} poll={poll} io={io} sleep={sleep} other={other} missing={missing} queued_full={} main_ready={}",
                 row.queued_full_us, row.main_with_ready_peer_us
             ));
@@ -141,6 +147,8 @@ impl Launch {
 
 impl Drop for Launch {
     fn drop(&mut self) {
+        // A forced cancellation can bypass the ordinary stop report.
+        self.first_report.flush(log_line);
         if self.started != 0 {
             between::pause(self.last);
         }

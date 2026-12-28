@@ -46,12 +46,12 @@ impl Access for Network {
     }
 }
 
-pub(super) fn report(phase: &str) {
+pub(super) fn report(phase: &str, report: &mut super::Report) {
     // The close event may already have sealed the input queue. Snapshot
     // counters independently and release the bridge before serial I/O.
     let totals = BRIDGE.lock().as_ref().and_then(|b| b.telegram_tcp);
     if let Some(t) = totals {
-        orbita_platform::log_line_fmt(format_args!(
+        report.line(format_args!(
             "linux: Telegram tcp {phase} started={} connected={} sent={} received={} denied={}",
             t.started, t.connected, t.sent, t.received, t.denied
         ));

@@ -1946,7 +1946,11 @@ pub(crate) fn run(
     macro_rules! present_ready {
         () => {
             if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut().filter(|h| !h.direct_gop()))) {
-                if updated { timings.presented(stamp, now()); }
+                if updated {
+                    timings.presented(stamp, now());
+                    #[cfg(feature = "test-kit")]
+                    between::presented(stamp);
+                }
                 if !logged_first {
                     println!("Orbita OS: gui first frame (software) async AP");
                     if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
@@ -2571,7 +2575,11 @@ pub(crate) fn run(
         let t2 = now();
         #[cfg(feature = "test-kit")]
         between::frame(updated, slow_idle, t0, t1, t2);
-        if pipeline.is_none() && updated { timings.presented(stamp, t2); }
+        if pipeline.is_none() && updated {
+            timings.presented(stamp, t2);
+            #[cfg(feature = "test-kit")]
+            between::presented(stamp);
+        }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to
         // rewrite a missing or malformed record on boot.

@@ -200,6 +200,32 @@ fn show(source: &Source) -> Result<(), &'static str> {
     Ok(())
 }
 
+// A test launch may defer serial I/O, but it snapshots every counter and
+// formats each record in the original turn, while this job owns BRIDGE.
+#[derive(Default)]
+struct Report {
+    #[cfg(feature = "test-kit")]
+    first: Option<crate::gui::telegram_log::FirstReport>,
+}
+
+impl Report {
+    fn line(&mut self, args: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "test-kit")]
+        if let Some(first) = &mut self.first {
+            return first.line(args);
+        }
+        log_line_fmt(args);
+    }
+
+    fn record(&mut self, args: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "test-kit")]
+        if let Some(first) = &mut self.first {
+            return first.line(args);
+        }
+        orbita_platform::log_record_fmt(args);
+    }
+}
+
 enum Source {
     Reading(delivery::Reading),
     Telegram(Telegram),
@@ -308,9 +334,15 @@ impl Session {
         let Some(app) = &self.app else { return };
         let stats = app.statistics();
         let label = self.label();
-        log_line_fmt(format_args!(
+        let elapsed = self.elapsed();
+        let mut report = Report::default();
+        #[cfg(feature = "test-kit")]
+        if phase == "first" && self.telegram() {
+            report.first = Some(crate::gui::telegram_log::FirstReport::begin(crate::gui::now_s()));
+        }
+        report.line(format_args!(
             "linux: {label} {phase} elapsed_ms={} calls={} timers={} enosys={} clients={} protocol_errors={} frames={} releases={} notices={} last={}",
-            self.elapsed(),
+            elapsed,
             stats.syscalls,
             stats.timers,
             stats.unsupported,
@@ -322,7 +354,7 @@ impl Session {
             stats.last_error.unwrap_or("none"),
         ));
         if cfg!(feature = "test-kit") && self.frames != 0 {
-            log_line_fmt(format_args!(
+            report.line(format_args!(
                 "linux: {label} frame costs {phase} turns={} active_ms={} copy_ms={} commits={} replaced={} reused={} bytes={} copied_bytes={} partial_commits={}",
                 self.turns, self.active_ms, self.copy_ms,
                 stats.commits, stats.replaced, stats.reused, stats.bytes,
@@ -330,20 +362,20 @@ impl Session {
             ));
         }
         if cfg!(feature = "test-kit") && self.frames != 0 && matches!(phase, "first" | "stop") {
-            orbita_platform::log_record_fmt(format_args!(
+            report.record(format_args!(
                 "linux: {label} leader {phase} turns={} batches={}", stats.leader_turns, stats.batch_handoffs,
             ));
         }
         if cfg!(feature = "test-kit") && stats.local > 0 {
-            log_line_fmt(format_args!("linux: {label} local {phase} calls={}", stats.local));
+            report.line(format_args!("linux: {label} local {phase} calls={}", stats.local));
         }
         if cfg!(feature = "test-kit") && self.keys != 0 {
-            log_line_fmt(format_args!("linux: {label} keyboard {phase} strokes={}", self.keys));
+            report.line(format_args!("linux: {label} keyboard {phase} strokes={}", self.keys));
         }
         if cfg!(feature = "test-kit") && self.tcp {
-            network::report(phase);
+            network::report(phase, &mut report);
             let ip = stats.ip;
-            log_line_fmt(format_args!(
+            report.line(format_args!(
                 "linux: Telegram ip {phase} stream={} dgram={} netlink={} interface={} connect={} bind_errors={} option_errors={} open_errno={} connect_errno={}",
                 ip.streams, ip.datagrams, ip.netlink, ip.interfaces, ip.connect,
                 ip.bind_errors, ip.option_errors, ip.open_error, ip.connect_error,
@@ -351,7 +383,7 @@ impl Session {
             if phase == "stop" {
                 for item in ip.rejected.into_iter().filter(|o| o.count > 0) {
                     let op = if item.setting { "set" } else { "get" };
-                    log_line_fmt(format_args!(
+                    report.line(format_args!(
                         "linux: Telegram {op}sockopt level={} name={} errno={} count={}",
                         item.level, item.name, item.errno, item.count
                     ));
@@ -360,7 +392,7 @@ impl Session {
         }
         if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
             if self.telegram() {
-                log_line_fmt(format_args!(
+                report.line(format_args!(
                     "linux: Telegram scheduled {phase} local={} top={:?}",
                     stats.local,
                     app.scheduled_calls(),
@@ -368,7 +400,7 @@ impl Session {
             }
             for (nr, count) in stats.missing {
                 if count != 0 {
-                    log_line_fmt(format_args!(
+                    report.line(format_args!(
                         "linux: {label} {phase} missing nr={nr} calls={count}"
                     ));
                 }
@@ -378,7 +410,11 @@ impl Session {
         if phase == "first"
             && let Some(profile) = self.app.as_mut().and_then(|app| app.finish_launch_profile())
         {
-            self.launch.report(profile);
+            self.launch.report(profile, &mut report);
+        }
+        #[cfg(feature = "test-kit")]
+        if let Some(first) = report.first {
+            self.launch.first_report = first;
         }
     }
 
@@ -395,6 +431,8 @@ impl Session {
         match self.step(first) {
             Ok(None) => None,
             result => {
+                #[cfg(feature = "test-kit")]
+                self.launch.first_report.flush(log_line);
                 self.report("stop");
                 if !matches!(result, Ok(Some(0))) && !self.telegram()
                     && let Some(app) = &self.app

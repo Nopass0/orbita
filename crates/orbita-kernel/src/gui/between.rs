@@ -3,6 +3,18 @@
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use orbita_platform::log_line_fmt;
 
+// The BSP records the start of the exact snapshot it just displayed.
+// A queued AP frame or a clean pass must not release a pending profile.
+static PRESENTED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn presented(stamp: orbita_ui::gfx::timing::FrameStamp) {
+    PRESENTED.store(stamp.started().to_bits(), Relaxed);
+}
+
+pub(crate) fn displayed_start() -> f64 {
+    f64::from_bits(PRESENTED.load(Relaxed))
+}
+
 static LAST: AtomicU64 = AtomicU64::new(0);
 static SUM: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 static POLLS: AtomicU64 = AtomicU64::new(0);

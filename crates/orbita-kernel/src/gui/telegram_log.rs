@@ -31,10 +31,55 @@ impl Display for Record {
     }
 }
 
+// Capture only the fixed set of first-frame diagnostics. No application
+// strings, pointers, window handles or borrows survive the scheduling turn.
+#[cfg(any(feature = "test-kit", test))]
+extern crate alloc;
+
+#[cfg(any(feature = "test-kit", test))]
+#[derive(Default)]
+pub(crate) struct FirstReport {
+    after: Option<f64>,
+    text: alloc::string::String,
+}
+
+#[cfg(any(feature = "test-kit", test))]
+impl FirstReport {
+    pub(crate) fn begin(accepted: f64) -> Self {
+        // Reserve once for the usual 22 lines. Extra TCP and error records
+        // may grow the buffer and are never truncated.
+        Self { after: Some(accepted), text: alloc::string::String::with_capacity(4096) }
+    }
+
+    pub(crate) fn line(&mut self, args: fmt::Arguments<'_>) {
+        use core::fmt::Write;
+        self.text.write_fmt(args).expect("format Telegram diagnostics");
+        self.text.push('\n');
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.after.is_some()
+    }
+
+    // A late AP completion can still contain the old launch scene. A
+    // coalesced recording newer than our first surface qualifies as well.
+    pub(crate) fn presented(&mut self, started: f64, emit: impl FnMut(&str)) {
+        if self.after.is_some_and(|accepted| started > accepted && started.is_finite()) {
+            self.flush(emit);
+        }
+    }
+
+    pub(crate) fn flush(&mut self, emit: impl FnMut(&str)) {
+        if self.after.take().is_some() {
+            core::mem::take(&mut self.text).lines().for_each(emit);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate alloc;
-    use super::Record;
+    use super::{FirstReport, Record};
     use alloc::string::ToString;
 
     #[test]
@@ -58,5 +103,36 @@ mod tests {
             pid: 8, request: 2300, input: 30001, parts: [10, 600, 100, 300, 150, 1092, 48, 0],
         };
         assert_eq!(timing.to_string(), "TG1 ns 8 2300 30001 10 600 100 300 150 1092 48 0");
+    }
+
+    #[test]
+    fn first_report_keeps_original_snapshot_until_a_newer_recording_is_displayed() {
+        let mut report = FirstReport::begin(7.5);
+        let mut frames = 1;
+        report.line(format_args!("first frames={frames}"));
+        report.line(format_args!("runtime us first enter={}", u64::MAX));
+        frames += 1;
+        for old in [0., 7., 7.5, f64::NAN, f64::INFINITY] {
+            report.presented(old, |_| panic!("stale frame"));
+        }
+        assert!(report.pending());
+        let mut lines = alloc::vec::Vec::new();
+        report.presented(8., |line| lines.push(line.to_string()));
+        assert_eq!(frames, 2);
+        assert_eq!(lines, ["first frames=1", "runtime us first enter=18446744073709551615"]);
+        assert!(!report.pending());
+        report.presented(9., |_| panic!("duplicate profile"));
+        report.flush(|_| panic!("duplicate profile at shutdown"));
+    }
+
+    #[test]
+    fn early_stop_drains_the_first_report_once_without_claiming_presentation() {
+        let mut report = FirstReport::begin(3.);
+        report.line(format_args!("first"));
+        let mut lines = alloc::vec::Vec::new();
+        report.flush(|line| lines.push(line.to_string()));
+        lines.push("stop".to_string());
+        report.presented(4., |_| panic!("stopped session"));
+        assert_eq!(lines, ["first", "stop"]);
     }
 }
