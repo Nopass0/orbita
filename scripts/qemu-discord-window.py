@@ -204,12 +204,14 @@ def check(log, proof):
     if not proof.get("close_sent") or not job or job[2] != "0" or not row["slices"] or stopped:
         return fail("launcher_not_closed")
     records = list(shared["wayland"]["ROW"].finditer(log))
+    timeline = [counters(m) for m in stats]
+    cumulative = ("elapsed_ms", "calls", "timers", "frames", "releases")
     if (len(final) != 1 or len(records) != 1 or records[0].start() != final[0].start()
             or log.count("linux: Wayland first elapsed_ms=") != 1
             or log.count("linux: Wayland stop elapsed_ms=") != 1
             or not mount.end() < final[0].start() < job.start() or stats[-1] is not final[0]
-            or stats[0] is not initial[0] or any(counters(m)["errors"] for m in stats)
-            or any(start[key] > row[key] for key in start)):
+            or stats[0].start() <= mapped.end() or any(m["errors"] for m in timeline)
+            or any(a[key] > b[key] for a, b in zip(timeline, timeline[1:]) for key in cumulative)):
         return fail("invalid_window_counters")
     costs = list(shared["wayland"]["COSTS"].finditer(log))
     if (len(costs) != 1 or log.count("linux: Wayland frame costs stop ") != 1
@@ -228,7 +230,7 @@ def check(log, proof):
     row["stage"] = "closed"
     if row.get("invalid_child_faults") or row["child_faults"] or row["user_faults"]:
         return fail("process_fault")
-    if row["missing"] or any(counters(m)["enosys"] for m in stats):
+    if row["missing"] or any(m["enosys"] for m in timeline):
         return fail("missing_syscalls")
     if "fixture_error" in row:
         return fail("fixture_failure")

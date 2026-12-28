@@ -110,6 +110,12 @@ class DiscordWindow(unittest.TestCase):
                     LOG.replace("enosys=0", "enosys=1", 1)]:
             with self.subTest(record=bad[-140:]):
                 self.assertFalse(check(bad, PROOF)["passed"])
+        # Periodic running records may precede the first surface on a slow machine.
+        running = ("linux: Wayland running elapsed_ms=415 calls=322 timers=44 enosys=0 clients=0 "
+                   "protocol_errors=0 frames=0 releases=0 notices=0 last=none\r\n")
+        pending = START + running + FIRST + STOP + END
+        self.assertTrue(check(pending, PROOF)["passed"])
+        self.assertFalse(check(pending.replace("calls=322", "calls=410"), PROOF)["passed"])
         partial = LOG.replace("commits=1", "commits=2").replace(
             "bytes=307200 copied_bytes=307200 partial_commits=0",
             "bytes=614400 copied_bytes=307300 partial_commits=1")
