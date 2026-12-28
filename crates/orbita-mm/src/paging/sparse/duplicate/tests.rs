@@ -93,24 +93,37 @@ fn full_table_fork_checks_ownership_in_blocks_and_publishes_each_leaf_once() {
     let (pool, mut ram, active, parked) = fixture(2 + count * 2);
     map(&pool, &mut ram, active, BASE, LIMIT);
     let first = leaf(&ram, active, BASE).unwrap().1 & ADDR_MASK;
-    let blocks_per_batch = if (first / PAGE).is_multiple_of(BATCH as u64) {
-        1
-    } else {
-        2
+    let blocks_per_batch = |address: u64| {
+        if (address / PAGE).is_multiple_of(BATCH as u64) {
+            1
+        } else {
+            2
+        }
     };
-    let lookups = || pool.lock().as_ref().unwrap().ledger.lookups;
-    let before = lookups();
+    let lookups = || {
+        let guard = pool.lock();
+        let ledger = &guard.as_ref().unwrap().ledger;
+        (ledger.lookups, ledger.issue_lookups)
+    };
+    let (before, issued_before) = lookups();
     ram.reads.set(0);
     ram.writes = 0;
     assert_eq!(
         duplicate_with(&pool, &mut ram, active, parked, BASE, LIMIT, count),
         Some(count)
     );
-    // Each fresh frame is issued once. The parked root and three source
-    // links are separate checks. Previously there were 512 leaf lookups,
-    // 1556 reads and 16 mutable accesses for this same full table.
-    let ownership = lookups() - before - count - 4;
-    assert_eq!(ownership, ENTRIES / BATCH * blocks_per_batch);
+    // Three fresh tables precede the copy in this contiguous pool.
+    // Count actual issue lookups independently of source ownership checks.
+    let (after, issued_after) = lookups();
+    let issued = issued_after - issued_before;
+    let copy = first + count as u64 * PAGE;
+    assert_eq!(
+        issued,
+        LEVELS.len() + ENTRIES / BATCH * blocks_per_batch(copy)
+    );
+    // The parked root and three source links are separate checks.
+    let ownership = after - before - issued - 4;
+    assert_eq!(ownership, ENTRIES / BATCH * blocks_per_batch(first));
     // Validate and borrow every source page, validate every fresh page,
     // walk both roots and fetch the source table for each of three stages.
     assert_eq!(ram.reads.get(), 2 * ENTRIES + count + 4 + 3);

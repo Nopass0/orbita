@@ -214,6 +214,37 @@ impl PersistentFrameAllocator {
     // Every batch path must fully initialize the issued prefix before
     // releasing the pool lock or returning any frame addresses to callers.
     fn take_batch(&mut self, output: &mut [u64]) -> usize {
+        // Keep the original block and bit order for all recycled pages.
+        // Single pages and the three private root tables stay on the small path.
+        let recycled = self.free_frames.min(output.len() as u64) as usize;
+        if output.len() - recycled <= 3 {
+            return self.take_individually(output);
+        }
+        let mut count = self.take_individually(&mut output[..recycled]);
+        while count < output.len() {
+            // bump applies the bootstrap cursor, skips firmware holes and
+            // advances past the first candidate even if it is already owned.
+            let Some(frame) = self.bump() else { break };
+            let start = frame.start.0;
+            let end = self.regions[self.region_index].end().0;
+            let pages = (end - start) / PAGE_SIZE as u64;
+            let limit = (output.len() - count).min(pages as usize);
+            let n = self.ledger.issue_prefix(start, limit);
+            if n == 0 {
+                continue;
+            }
+            // Every address and the exclusive end fit in this descriptor.
+            for (i, slot) in output[count..count + n].iter_mut().enumerate() {
+                *slot = start + (i * PAGE_SIZE) as u64;
+            }
+            self.next_addr = start + (n * PAGE_SIZE) as u64;
+            self.allocated_frames += n as u64;
+            count += n;
+        }
+        count
+    }
+
+    fn take_individually(&mut self, output: &mut [u64]) -> usize {
         let mut count = 0;
         for address in output.iter_mut() {
             let Some(frame) = self.take_frame() else { break };
@@ -223,10 +254,17 @@ impl PersistentFrameAllocator {
         count
     }
 
-    // A zero fill can combine adjacent frames in either physical order.
     fn allocate_batch(&mut self, output: &mut [u64]) -> usize {
         let count = self.take_batch(output);
-        let mut rest = &output[..count];
+        // SAFETY: the issued prefix consists of fresh, exclusively owned
+        // identity-mapped frames. Never include the untouched output tail.
+        unsafe { Self::zero_issued(&output[..count]) };
+        count
+    }
+
+    // A zero fill can combine adjacent frames in either physical order.
+    // SAFETY: all frames must be exclusively held and identity mapped.
+    unsafe fn zero_issued(mut rest: &[u64]) {
         while let Some(&first) = rest.first() {
             let (mut low, mut high) = (first, first);
             rest = &rest[1..];
@@ -243,7 +281,6 @@ impl PersistentFrameAllocator {
             // SAFETY: every page in this run is identity mapped and exclusive.
             unsafe { core::ptr::write_bytes(low as *mut u8, 0, (high - low) as usize + PAGE_SIZE) };
         }
-        count
     }
 
     fn take_frame(&mut self) -> Option<PageFrame> {
