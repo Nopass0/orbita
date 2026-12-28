@@ -451,17 +451,43 @@ impl<'d> FatVolume<'d> {
 
     /// Read a whole file by absolute path.
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, FatError> {
+        self.read_matching(path, None)
+    }
+
+    /// Reopen a file from a read-only boot device. Require the exact name,
+    /// kind, length and starting cluster recorded by the original directory
+    /// scan. Reject ambiguous paths before allocating or reading a payload.
+    /// This checks the directory binding, not the integrity of the contents.
+    pub fn read_file_matching(
+        &mut self,
+        path: &str,
+        expected: &FatDirEntry,
+    ) -> Result<Vec<u8>, FatError> {
+        self.read_matching(path, Some(expected))
+    }
+
+    fn read_matching(
+        &mut self,
+        path: &str,
+        expected: Option<&FatDirEntry>,
+    ) -> Result<Vec<u8>, FatError> {
         let (parent, file_name) = match path.rsplit_once('/') {
             Some((parent, name)) if !name.is_empty() => (parent, name),
             _ => ("", path.trim_start_matches('/')),
         };
         let entries = self.list_dir(parent)?;
-        let target = file_name.to_ascii_lowercase();
-        let found = entries
+        let mut matches = entries
             .iter()
-            .find(|entry| !entry.is_dir && entry.name.to_ascii_lowercase() == target)
-            .ok_or(FatError::NotFound)?
-            .clone();
+            .filter(|entry| entry.name.eq_ignore_ascii_case(file_name));
+        let found = if let Some(expected) = expected {
+            let found = matches.next().ok_or(FatError::NotFound)?;
+            if found.is_dir || found != expected || matches.next().is_some() {
+                return Err(FatError::NotFound);
+            }
+            found
+        } else {
+            matches.find(|entry| !entry.is_dir).ok_or(FatError::NotFound)?
+        };
 
         let cluster_bytes = self.sectors_per_cluster as usize * SECTOR;
         let size = found.size as usize;
@@ -547,6 +573,68 @@ mod geometry_tests {
         fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
             panic!("mounts are read-only")
         }
+    }
+
+    struct PackageDisk {
+        volume: SparseDisk,
+        duplicate: bool,
+        reads: usize,
+    }
+
+    impl SectorDevice for PackageDisk {
+        fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+            match lba {
+                513 => {
+                    out.fill(0);
+                    out[..11].copy_from_slice(b"COMMAND ORB");
+                    out[11] = 0x20;
+                    out[26] = 3;
+                    out[28] = 5;
+                    if self.duplicate {
+                        out.copy_within(..32, 32);
+                        out[32 + 12] = 24;
+                    }
+                }
+                514 => {
+                    self.reads += 1;
+                    out.fill(0x55);
+                    out[..5].copy_from_slice(b"first");
+                }
+                _ => return self.volume.read_sector(lba, out),
+            }
+            true
+        }
+
+        fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+            panic!("a package source cannot write its boot disk")
+        }
+    }
+
+    #[test]
+    fn deferred_read_rechecks_the_original_directory_before_fetching_payload() {
+        let path = "/command.orb";
+        let mut source = PackageDisk { volume: disk(), duplicate: false, reads: 0 };
+        let mut volume = FatVolume::mount(&mut source).unwrap();
+        let entry = volume.list_dir("/").unwrap().remove(0);
+        for field in 0..4 {
+            let mut changed = entry.clone();
+            match field {
+                0 => changed.size = u32::MAX,
+                1 => changed.first_cluster += 1,
+                2 => changed.name.make_ascii_lowercase(),
+                _ => changed.is_dir = true,
+            }
+            assert_eq!(volume.read_file_matching(path, &changed), Err(FatError::NotFound));
+        }
+        assert_eq!(source.reads, 0);
+        source.duplicate = true;
+        let mut volume = FatVolume::mount(&mut source).unwrap();
+        assert_eq!(volume.read_file_matching(path, &entry), Err(FatError::NotFound));
+        assert_eq!(source.reads, 0);
+        source.duplicate = false;
+        let mut volume = FatVolume::mount(&mut source).unwrap();
+        assert_eq!(volume.read_file_matching(path, &entry).unwrap(), b"first");
+        assert_eq!(source.reads, 1);
     }
 
     #[test]
