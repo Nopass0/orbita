@@ -70,7 +70,7 @@ def check(log, pe_bytes=None):
     return results
 
 
-def exercise(qmp, out, root, verifier, *, windows, pe_bytes):
+def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
 
@@ -97,10 +97,22 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes):
     command(f"echo {seed} > deskseed")
     data = seed.encode("ascii")
     verify("deskseed", data)
+    inputs = []
     for program, tag, prefix, report in [
         ("linhome", "lin", b"linux:", b"linux saved\n"),
         (windows, "win", b"windows:", b"windows saved\r\n"),
     ]:
+        if search and tag == "win":
+            # Only the two names returned by the live directory search
+            # identify these files. The binary has no input arguments.
+            for letter, src, expected in [("a", "deskseed", seed.encode("ascii")),
+                                          ("z", "linresult", data)]:
+                name = f"orb{letter}{secrets.token_hex(3)}.pc"
+                command(f"cat {src} > {name}")
+                verify(name, expected)
+                inputs.append(name)
+            capture("search-inputs")
+            data = seed.encode("ascii") + data
         # Redirection captures only the program's status line. Each result
         # file is created by the program itself, and copied by Orbita's cat.
         command(f"{program} > {tag}report; cat {tag}report; "
@@ -111,6 +123,10 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes):
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
     results = check(serial.read_text(errors="replace"), pe_bytes)
+    if search:
+        if results["Windows"]["calls"] < 23:
+            raise AssertionError("Win64 skipped directory search or file I/O")
+        results["Windows"]["search_inputs"] = inputs
     results["Windows"]["source"] = windows
     (out / "desktop-files.json").write_text(json.dumps(results, indent=2) + "\n")
     print("Live home verified with Linux and Win64 foreground commands", flush=True)
@@ -120,7 +136,11 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--raw-pe", action="store_true",
                         help="require only the original /pkg/winhome.exe for the Windows step")
+    parser.add_argument("--search", action="store_true",
+                        help="use a --raw-pe --search disk and verify both discovered files")
     options = parser.parse_args()
+    if options.search and not options.raw_pe:
+        parser.error("--search requires --raw-pe")
     source, pe_bytes = inspect(options.pkg, options.raw_pe)
-    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes),
+    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, search=options.search),
         seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)

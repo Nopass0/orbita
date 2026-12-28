@@ -3,6 +3,8 @@ use super::*;
 use crate::native::{Stack, gate_return};
 use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
 
+mod search;
+
 struct Command {
     c: Console,
     mem: Memory,
@@ -28,6 +30,10 @@ fn parameters() -> (Console, Stack) {
         WinCall::FinalPathW,
         WinCall::FullPath,
         WinCall::SetCurrent,
+        WinCall::FindFirst,
+        WinCall::FindFirstEx,
+        WinCall::FindNext,
+        WinCall::FindClose,
     ];
     let stack = Stack::windows(b"hello.exe\0", &c.imports).unwrap();
     (c, stack)

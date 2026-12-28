@@ -4,6 +4,9 @@ use super::{Api, Console, Memory, ProcessCall, Reply};
 use alloc::{string::String, vec::Vec};
 use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
+mod search;
+use search::Search;
+
 const ROOT: &str = "/home/user";
 const FIRST: u64 = 0x4000_0000;
 const LAST: u64 = 0x7fff_ffff;
@@ -28,6 +31,7 @@ pub(crate) struct Files {
     cwd: Option<String>,
     next: u64,
     open: Vec<File>,
+    searches: Vec<Search>,
 }
 
 fn winerror(error: FsError) -> u32 {
@@ -122,13 +126,16 @@ fn attributes(meta: &InodeMetadata) -> u32 {
     }
 }
 
+fn write_attributes(data: &mut [u8], meta: &InodeMetadata, size: usize) {
+    data[..4].copy_from_slice(&attributes(meta).to_le_bytes());
+    data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
+    data[size + 4..size + 8].copy_from_slice(&(meta.size_bytes as u32).to_le_bytes());
+}
+
 fn information(mem: &mut Memory, at: u64, meta: InodeMetadata, links: Option<u32>) -> Result<u64> {
     let by_handle = links.is_some();
     let mut data = [0; 52];
-    data[..4].copy_from_slice(&attributes(&meta).to_le_bytes());
-    let size = if by_handle { 32 } else { 28 };
-    data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
-    data[size + 4..size + 8].copy_from_slice(&(meta.size_bytes as u32).to_le_bytes());
+    write_attributes(&mut data, &meta, if by_handle { 32 } else { 28 });
     if let Some(links) = links {
         data[28..32].copy_from_slice(&2u32.to_le_bytes());
         data[40..44].copy_from_slice(&links.to_le_bytes());
@@ -145,12 +152,15 @@ impl Files {
             cwd: (cwd == ROOT || cwd.starts_with("/home/user/")).then(|| String::from(cwd)),
             next: FIRST,
             open: Vec::new(),
+            searches: Vec::new(),
         }
     }
 
     pub(crate) fn handles(api: Api, token: u64) -> bool {
         match api {
-            Api::CreateFileW
+            Api::FindFirstFileW
+            | Api::FindFirstFileExW
+            | Api::CreateFileW
             | Api::CreateFileA
             | Api::DirectoryW
             | Api::Process(ProcessCall::FullPath | ProcessCall::SetCurrent)
@@ -158,7 +168,8 @@ impl Files {
             | Api::GetFileAttributesW
             | Api::GetFileAttributesExA
             | Api::GetFileAttributesExW => true,
-            Api::ReadFile
+            Api::FindNextFileW
+            | Api::ReadFile
             | Api::WriteFile
             | Api::GetFileType
             | Api::SetFilePointerEx
@@ -177,14 +188,22 @@ impl Files {
         &mut self,
         console: &mut Console,
         token: u64,
+        api: Api,
     ) -> Option<super::Result<Reply>> {
         if !(FIRST..=LAST).contains(&token) {
             return None;
         }
-        let Some(index) = self.open.iter().position(|file| file.token == token) else {
-            return Some(console.failure(BAD_HANDLE));
-        };
-        self.open.swap_remove(index);
+        if api == Api::FindClose {
+            let Some(index) = self.searches.iter().position(|s| s.token == token) else {
+                return Some(console.failure(BAD_HANDLE));
+            };
+            self.searches.swap_remove(index);
+        } else {
+            let Some(index) = self.open.iter().position(|file| file.token == token) else {
+                return Some(console.failure(BAD_HANDLE));
+            };
+            self.open.swap_remove(index);
+        }
         Some(Ok(Reply::Value(1)))
     }
 
@@ -236,6 +255,10 @@ impl Files {
         Ok(path)
     }
 
+    fn limit_reached(&self) -> bool {
+        self.open.len() + self.searches.len() >= 256 || self.next > LAST
+    }
+
     fn create(
         &mut self,
         home: &mut DesktopFiles<'_>,
@@ -268,7 +291,7 @@ impl Files {
         if truncate && (!access.write || append) {
             return Err(DENIED);
         }
-        if self.open.len() >= 256 || self.next > LAST {
+        if self.limit_reached() {
             return Err(4);
         }
         let rights = u32::from(access.read) | (u32::from(access.write) << 1);
@@ -341,6 +364,13 @@ impl Files {
     ) -> Result<u64> {
         let [a, b, c, d] = args;
         match api {
+            Api::FindFirstFileW | Api::FindFirstFileExW => {
+                return self.find_first(mem, home, api, args, sp);
+            }
+            Api::FindNextFileW => {
+                let search = self.searches.iter_mut().find(|s| s.token == a).ok_or(BAD_HANDLE)?;
+                return search.next(mem, home, b).map(|()| 1);
+            }
             Api::DirectoryW => {
                 return display(mem, b, a, self.cwd.as_deref().ok_or(DENIED)?, true, false);
             }
@@ -516,7 +546,8 @@ impl Files {
             Err(code) => {
                 console.last_error = code;
                 Ok(Reply::Value(match api {
-                    Api::CreateFileA | Api::CreateFileW => u64::MAX,
+                    Api::CreateFileA | Api::CreateFileW
+                    | Api::FindFirstFileW | Api::FindFirstFileExW => u64::MAX,
                     Api::GetFileAttributesA | Api::GetFileAttributesW => u64::from(u32::MAX),
                     _ => 0,
                 }))

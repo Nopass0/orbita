@@ -2,6 +2,8 @@
 //! Every invocation starts closed and may open only this private snapshot.
 mod information;
 mod search;
+#[cfg(feature = "storage")]
+pub(super) use search::matches_name;
 use super::{Console, Error, Memory, Reply, Result};
 use crate::{MAX_INPUT, Selected};
 use alloc::sync::Arc;

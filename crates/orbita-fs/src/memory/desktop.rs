@@ -322,21 +322,13 @@ impl<'a> DesktopFiles<'a> {
         let mut listing = self
             .fs
             .list_inode(file.inode, DirectoryCursor(0), usize::MAX)?;
-        listing
-            .entries
-            .retain_mut(|entry| match self.metadata(entry.inode) {
-                Ok(m)
-                    if self.name(file.inode, &entry.name).is_ok()
-                        && self
-                            .fs
-                            .node(entry.inode)
-                            .is_ok_and(|n| n.parent == Some(file.inode)) =>
-                {
-                    entry.metadata = m;
-                    true
-                }
-                _ => false,
-            });
+        listing.entries.retain_mut(|entry| {
+            let Some(meta) = self.listed(file.inode, &entry.name, entry.inode) else {
+                return false;
+            };
+            entry.metadata = meta;
+            true
+        });
         Ok(listing.entries)
     }
 
@@ -427,6 +419,7 @@ pub(super) use lease::Lease;
 mod orphan;
 pub(super) use orphan::Orphan;
 mod replace;
+mod scan;
 
 #[cfg(test)]
 mod tests;

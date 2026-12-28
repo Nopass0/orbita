@@ -22,9 +22,13 @@ def main():
     parser.add_argument("--raw-pe", action="store_true",
                         help="deliver the original Win64 executable instead of a Windows ORBIMG")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
+    parser.add_argument("--search", action="store_true",
+                        help="build the Win64 directory search probe for --raw-pe")
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--link", default="lld-link")
     args = parser.parse_args()
+    if args.search and not args.raw_pe:
+        parser.error("--search requires --raw-pe")
     if args.out.exists():
         parser.error("use a new output directory")
     builder = args.builder.resolve(strict=True)
@@ -41,7 +45,7 @@ def main():
         run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
             "linhome.o", "-o", "linhome")
         run(args.clang, "--target=x86_64-pc-windows-msvc", *flags,
-            HERE / "winhome.c", "-o", "winhome.obj")
+            HERE / ("findhome.c" if args.search else "winhome.c"), "-o", "winhome.obj")
         run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'kernel32.def'}",
             "/out:kernel32.lib")
         run(args.link, "/machine:x64", "/nodefaultlib", "/subsystem:console", "/Brepro",

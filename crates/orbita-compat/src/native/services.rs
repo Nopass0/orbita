@@ -140,9 +140,9 @@ impl Services {
         let mut memory = Memory::stopped(host);
         let result = self.initialize(&mut memory).and_then(|()| {
             #[cfg(feature = "storage")]
-            if call == WinCall::Close
+            if matches!(call, WinCall::Close | WinCall::FindClose)
                 && let Some(files) = self.desktop.as_mut()
-                && let Some(reply) = files.close(&mut self.console, args[0])
+                && let Some(reply) = files.close(&mut self.console, args[0], call.api())
             {
                 return reply;
             }

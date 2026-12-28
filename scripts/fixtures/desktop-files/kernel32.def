@@ -8,3 +8,8 @@ GetFileSizeEx
 CloseHandle
 GetStdHandle
 ExitProcess
+FindFirstFileW
+FindFirstFileExW
+FindNextFileW
+FindClose
+GetLastError

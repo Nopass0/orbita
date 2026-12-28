@@ -42,13 +42,23 @@ pub(super) fn metadata(source: &Selected) -> [u8; 36] {
 // Match the literal, case-preserving root and basename used by CreateFileW.
 // One row of prefix matches bounds the cost even for repeated *? sequences.
 fn matches_mask(name: &str, mask: &[u16]) -> bool {
-    const STAR: u16 = b'*' as u16;
-    const ANY: u16 = b'?' as u16;
-    const DOT: u16 = b'.' as u16;
-    let mut mask = match mask {
+    let mask = match mask {
         [67, 58, 47 | 92, tail @ ..] => tail, // C:/ or C:\
         _ => mask,
     };
+    matches_name(name, mask, core::convert::identity)
+}
+
+// Only the bounded basename matcher is shared. A reviewed document never
+// resolves a directory or opens a search against the live desktop.
+pub(in crate::platform) fn matches_name(
+    name: &str,
+    mut mask: &[u16],
+    fold: impl Fn(u16) -> u16,
+) -> bool {
+    const STAR: u16 = b'*' as u16;
+    const ANY: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
     if mask.is_empty() || mask.len() >= MAX_PATH {
         return false;
     }
@@ -60,12 +70,19 @@ fn matches_mask(name: &str, mask: &[u16]) -> bool {
             mask = &mask[..mask.len() - 1];
         }
     }
+    if mask == [STAR] {
+        return true;
+    }
+    let chars = name.encode_utf16().map(fold);
+    if !mask.iter().any(|u| matches!(*u, STAR | ANY)) {
+        return chars.eq(mask.iter().copied());
+    }
     let mut row = [false; MAX_PATH];
     row[0] = true;
     for (i, &unit) in mask.iter().enumerate() {
         row[i + 1] = row[i] && unit == STAR;
     }
-    for ch in name.encode_utf16() {
+    for ch in chars {
         let mut previous = row[0];
         row[0] = false;
         for (i, &unit) in mask.iter().enumerate() {
