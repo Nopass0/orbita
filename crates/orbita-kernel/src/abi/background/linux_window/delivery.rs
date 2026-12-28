@@ -64,6 +64,8 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
     };
     Ok(Source::Reading(Reading {
         medium, len, first: None, reader, parallel: false,
+        #[cfg(feature = "test-kit")]
+        body: BodyTransfers::default(),
     }))
 }
 
@@ -78,6 +80,16 @@ pub(super) struct Reading {
     first: Option<u64>,
     reader: TelegramReader,
     parallel: bool,
+    #[cfg(feature = "test-kit")]
+    body: BodyTransfers,
+}
+
+#[cfg(feature = "test-kit")]
+#[derive(Default)]
+struct BodyTransfers {
+    commands: usize,
+    paired: usize,
+    bytes: usize,
 }
 
 impl Reading {
@@ -113,6 +125,17 @@ impl Reading {
             })?
         } else if self.medium.block_reads {
             self.reader.push_stream(|bytes, work, receive| {
+                // One callback per completed hardware command, including
+                // each piece when the driver uses its smaller DMA buffer.
+                #[cfg(feature = "test-kit")]
+                let mut counted = |chunk: &[u8]| {
+                    self.body.commands += 1;
+                    self.body.paired += usize::from(chunk.len() == 512 << 10);
+                    self.body.bytes += chunk.len();
+                    receive(chunk)
+                };
+                #[cfg(feature = "test-kit")]
+                let receive = &mut counted;
                 self.medium.disk.stream(lba, bytes, work, receive)
             })?
         } else {
@@ -134,7 +157,12 @@ impl Reading {
                 // Both the pinned table and the entire destination have been
                 // reserved. Leave space for the normal launch and AHCI DMA.
                 let workers = orbita_arch_x86_64::smp_ap::online_workers() as usize;
-                if workers != 0 && crate::ALLOCATOR.stats().free_bytes >= (102 << 20)
+                let free = crate::ALLOCATOR.stats().free_bytes;
+                if workers == 0 && orbita_arch_x86_64::smp_ap::online_cores() == 1
+                    && free >= (101 << 20)
+                {
+                    self.reader.enable_paired_stream(|| self.medium.disk.prepare_paired_reads());
+                } else if workers != 0 && free >= (102 << 20)
                     && let Some(source) = self.reader.enable_overlap(workers)
                 {
                     self.parallel = true;
@@ -165,6 +193,13 @@ impl Session {
                 let received = read.reader.bytes_read();
                 let early = read.reader.verified_blocks();
                 let parallel = read.parallel;
+                #[cfg(feature = "test-kit")]
+                if read.medium.block_reads {
+                    log_line_fmt(format_args!(
+                        "linux: Telegram AHCI body commands={} paired={} bytes={}",
+                        read.body.commands, read.body.paired, read.body.bytes
+                    ));
+                }
                 #[cfg(feature = "test-kit")]
                 if early != 0 && !parallel {
                     log_line_fmt(format_args!(

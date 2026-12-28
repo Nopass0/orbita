@@ -43,6 +43,16 @@ impl Packages {
         }
     }
 
+    /// Reserve a larger window only on explicit request from a running
+    /// foreground reader. Registration and ordinary file reads never opt in.
+    pub(crate) fn prepare_paired_reads(&self) -> bool {
+        match &mut *self.0.lock() {
+            Reader::Regular(_) => false,
+            #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+            Reader::Ahci(port) => port.prepare_paired_reads(),
+        }
+    }
+
     pub(crate) fn stream(
         &self,
         lba: u32,

@@ -604,6 +604,25 @@ class DesktopLink(unittest.TestCase):
 
 
 class ColdDelivery(unittest.TestCase):
+    def test_ahci_completions_include_the_sector_tail_and_exclude_the_header(self):
+        measure = runpy.run_path(str(ROOT / "elf_telegram.py"))["ahci_transfers"]
+        start = "linux: Telegram first sectors bytes=43520\r\n"
+        end = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=435\r\n"
+        self.assertIsNone(measure(start + end))
+        for commands, pairs in ((678, 676), (1354, 0), (5416, 0)):
+            middle = (f"linux: Telegram AHCI body commands={commands} paired={pairs} "
+                      "bytes=354918400\r\n")
+            log = start + middle + end
+            self.assertEqual(measure(log), dict(commands=commands, paired=pairs, bytes=354918400))
+            for invalid in (middle + start + end, start + end + middle, middle + end,
+                            start + middle, log + middle, log + end, log + start,
+                            log.replace("43520", "43376"), log.replace("354918400", "354918256"),
+                            log.replace("354961776", "354961920"), log.replace("paired=", "paired=-"),
+                            log.replace(f"commands={commands}", "commands=677"),
+                            log.replace(f"paired={pairs}", "paired=677")):
+                with self.assertRaises(ValueError):
+                    measure(invalid)
+
     def test_process_phases_preserve_the_clock_domain_and_the_last_complete_stage(self):
         phases = runpy.run_path(str(ROOT / "elf_telegram.py"))["process_phases"]
         source = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=12137\r\n"

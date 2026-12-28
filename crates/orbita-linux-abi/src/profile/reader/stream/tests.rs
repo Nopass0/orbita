@@ -1,5 +1,5 @@
 use super::*;
-use crate::profile::{HEADER, Verification, tests::sample};
+use crate::profile::{HEADER, Verification, reader::tests::block_file, tests::sample};
 use alloc::vec::Vec;
 
 fn opened() -> (TelegramReader, Vec<u8>) {
@@ -128,4 +128,208 @@ fn background_and_local_verification_never_claim_the_same_block() {
     assert_eq!(reader.verified_blocks(), 1);
     assert_eq!(image.checked, BLOCK);
     assert!(image.check_block().unwrap());
+}
+
+fn header(mut reader: TelegramReader, size: usize, damage: Option<usize>) -> (TelegramReader, Vec<u8>) {
+    let (mut file, pin) = block_file(size, damage);
+    file.resize(file.len().next_multiple_of(SECTOR), 0x71);
+    let result = reader.push_pinned(&pin, |out| {
+        assert_eq!(out.len(), SECTOR);
+        out.copy_from_slice(&file[..SECTOR]);
+        Ok(())
+    });
+    assert!(result.unwrap().is_none());
+    (reader, file)
+}
+
+#[test]
+fn pairing_requires_a_pinned_block_reader_and_excludes_parallel_checks() {
+    let mut fresh = TelegramReader::with_block_reads();
+    assert!(!fresh.enable_paired_stream(|| panic!("before header")));
+    assert!(fresh.push(|_| Ok(())).is_err());
+    assert!(!fresh.enable_paired_stream(|| panic!("failed header")));
+
+    let size = 3 * BLOCK + SECTOR;
+    let (mut small, _) = header(TelegramReader::new(), size, None);
+    assert!(!small.enable_paired_stream(|| panic!("small reads")));
+    let (mut short, _) = header(TelegramReader::with_block_reads(), 2 * BLOCK, None);
+    assert!(!short.enable_paired_stream(|| panic!("no pair before the last block")));
+
+    let (mut workers, _) = header(TelegramReader::with_block_reads(), size, None);
+    assert!(workers.enable_overlap(1).is_some());
+    assert!(!workers.enable_paired_stream(|| panic!("parallel checks")));
+    let (mut paired, _) = header(TelegramReader::with_block_reads(), size, None);
+    assert!(paired.enable_paired_stream(|| true));
+    assert!(!paired.enable_paired_stream(|| panic!("duplicate reservation")));
+    assert!(paired.enable_overlap(1).is_none());
+}
+
+#[test]
+fn declined_window_preserves_single_block_reads_without_restarting() {
+    let (mut reader, file) = header(TelegramReader::with_block_reads(), 3 * BLOCK + SECTOR, None);
+    let base = reader.bytes.as_ptr();
+    assert!(!reader.enable_paired_stream(|| false));
+    for n in 0..3 {
+        assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+        assert_eq!(reader.verified_blocks(), n);
+        assert_eq!(reader.offset, SECTOR + (n + 1) * BLOCK);
+        assert!(!reader.enable_paired_stream(|| panic!("late reservation")));
+    }
+    let mut image = deliver(&mut reader, &file, true).unwrap().unwrap();
+    assert_eq!(image.volume.as_ptr(), base);
+    assert_eq!(image.checked, 3 * BLOCK);
+    assert!(image.check_block().unwrap());
+}
+
+#[test]
+fn paired_requests_check_only_previous_blocks_and_always_leave_the_last_one() {
+    const PAIR: usize = 2 * BLOCK;
+    for requests in [
+        &[PAIR, SECTOR][..],
+        &[PAIR, BLOCK][..],
+        &[PAIR, BLOCK, SECTOR][..],
+        &[PAIR, BLOCK, BLOCK][..],
+        &[PAIR, PAIR, SECTOR][..],
+        &[PAIR, PAIR, BLOCK, BLOCK - SECTOR][..],
+    ] {
+        let size = requests.iter().sum();
+        let (mut reader, file) = header(TelegramReader::with_block_reads(), size, None);
+        let base = reader.bytes.as_ptr();
+        assert!(reader.enable_paired_stream(|| true));
+        let mut image = None;
+        for &expected in requests {
+            let at = reader.offset;
+            let eligible = (at - reader.first) / BLOCK;
+            assert!(image.is_none());
+            image = reader.push_stream(|bytes, work, receive| {
+                assert_eq!(bytes, expected);
+                assert!(receive(&file[at..at + bytes]));
+                // Even a late or duplicate callback cannot check this transfer.
+                work();
+                work();
+                true
+            }).unwrap();
+            assert_eq!(reader.verified_blocks(), eligible);
+        }
+        let mut image = image.unwrap();
+        assert_eq!(image.volume.as_ptr(), base);
+        assert_eq!(&image.volume[..], &file[..reader.len]);
+        assert_eq!(image.checked, (size - 1) / BLOCK * BLOCK);
+        assert!(image.mount().is_err());
+        assert_eq!(Verification::new(&image).unclaimed(), 1);
+        assert!(image.check_block().unwrap());
+    }
+}
+
+#[test]
+fn either_corrupt_block_drains_the_next_command_without_credit_for_the_pair() {
+    for damage in [0, BLOCK - 1, BLOCK, 2 * BLOCK - 1] {
+        let (mut reader, file) = header(
+            TelegramReader::with_block_reads(), 4 * BLOCK + SECTOR, Some(damage),
+        );
+        assert!(reader.enable_paired_stream(|| true));
+        assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+        let at = reader.offset;
+        let mut drained = false;
+        let result = reader.push_stream(|bytes, work, receive| {
+            assert_eq!(bytes, 2 * BLOCK);
+            work();
+            drained = true;
+            receive(&file[at..at + bytes])
+        });
+        assert!(drained);
+        assert_eq!(result.err(), Some("profile data verification failed"));
+        assert_eq!(reader.verified_blocks(), 0);
+        assert_eq!(reader.bytes.capacity(), 0);
+        assert!(reader.push_stream(|_, _, _| panic!("retry")).is_err());
+    }
+}
+
+#[test]
+fn skipped_work_does_not_skip_a_hole_or_verify_the_tail_early() {
+    for damage in [3 * BLOCK, 4 * BLOCK + SECTOR - 1] {
+        let (mut reader, file) = header(
+            TelegramReader::with_block_reads(), 4 * BLOCK + SECTOR, Some(damage),
+        );
+        assert!(reader.enable_paired_stream(|| true));
+        assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+        assert!(deliver(&mut reader, &file, false).unwrap().is_none());
+        let mut image = deliver(&mut reader, &file, true).unwrap().unwrap();
+        assert_eq!(reader.verified_blocks(), 2);
+        assert_eq!(image.checked, 2 * BLOCK);
+        while image.checked / BLOCK < damage / BLOCK {
+            assert!(!image.check_block().unwrap());
+        }
+        assert!(image.check_block().is_err());
+        assert!(image.mount().is_err());
+    }
+}
+
+#[test]
+fn paired_transport_failure_or_short_delivery_never_commits_a_proof_or_retries() {
+    for short in [false, true] {
+        let (mut reader, file) = header(TelegramReader::with_block_reads(), 4 * BLOCK + SECTOR, None);
+        assert!(reader.enable_paired_stream(|| true));
+        assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+        let at = reader.offset;
+        let result = reader.push_stream(|bytes, work, receive| {
+            work();
+            let len = if short { bytes - SECTOR } else { bytes };
+            assert!(receive(&file[at..at + len]));
+            short // claim success on short delivery, fail after complete delivery
+        });
+        assert_eq!(result.err(), Some("boot file read failed"));
+        assert_eq!(reader.offset, at);
+        assert_eq!(reader.verified_blocks(), 0);
+        assert_eq!(reader.bytes.capacity(), 0);
+        assert!(reader.push_stream(|_, _, _| panic!("retry")).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
+fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check() {
+    use std::io::Read;
+    let mut file = std::fs::File::open(std::env::var_os("ORBITA_TELEGRAM_READY").unwrap()).unwrap();
+    let len = file.metadata().unwrap().len() as usize;
+    assert_eq!(Telegram::volume_len(), Ok(len as u64));
+    let mut reader = TelegramReader::with_block_reads();
+    assert!(reader.push(|out| {
+        file.read_exact(out).unwrap();
+        Ok(())
+    }).unwrap().is_none());
+    let header = reader.offset;
+    let base = reader.bytes.as_ptr();
+    let blocks = (len - reader.first).div_ceil(BLOCK);
+    assert!(reader.enable_paired_stream(|| true));
+    let mut buffer = alloc::vec![0; 2 * BLOCK];
+    let (mut commands, mut paired, mut bytes) = (0, 0, 0);
+    let mut image = loop {
+        let left = len - reader.offset;
+        let result = reader.push_stream(|count, work, receive| {
+            commands += 1;
+            paired += usize::from(count == 2 * BLOCK);
+            bytes += count;
+            work();
+            file.read_exact(&mut buffer[..count.min(left)]).unwrap();
+            receive(&buffer[..count])
+        }).unwrap();
+        if let Some(image) = result {
+            break image;
+        }
+    };
+    assert_eq!(header + bytes, len.next_multiple_of(SECTOR));
+    assert_eq!(paired, (blocks - 1) / 2);
+    assert_eq!(commands, (blocks - 1).div_ceil(2) + 1);
+    assert_eq!(image.volume.as_ptr(), base);
+    assert_eq!(image.volume.len(), len);
+    assert_eq!(reader.verified_blocks(), blocks - 1);
+    assert_eq!(Verification::new(&image).unclaimed(), 1);
+    assert!(image.mount().is_err());
+    assert!(image.check_block().unwrap());
+    assert_eq!(Telegram::inventory(&image.mount().unwrap()).unwrap(), (4, 384));
+    std::println!(
+        "AHCI header={header} commands={commands} paired={paired} bytes={bytes} verified_prefix={} tail=1",
+        reader.verified_blocks()
+    );
 }

@@ -60,7 +60,7 @@ impl TelegramReader {
         workers: usize,
         mut allocate: impl FnMut() -> Option<Vec<u8>>,
     ) -> Option<Weak<ReadVerification>> {
-        if !self.block_reads
+        if self.body_reads != super::BodyReads::Block
             || self.first == 0
             || self.stopped.is_some()
             || self.overlap.is_some()

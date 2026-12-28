@@ -1,23 +1,5 @@
 use super::*;
-use crate::profile::{Telegram, Verification};
-use alloc::{format, string::String, vec};
-
-fn sample(size: usize, damage: Option<usize>) -> (Vec<u8>, String) {
-    let mut body = vec![0; size];
-    let mut file = b"ORBRDY01".to_vec();
-    file.extend_from_slice(&(size as u64).to_le_bytes());
-    file.extend_from_slice(&[0x97; 32]);
-    for (i, chunk) in body.chunks_mut(BLOCK).enumerate() {
-        chunk.fill(1 + i as u8);
-        file.extend_from_slice(&Sha256::digest(chunk));
-    }
-    let pin = format!("{size} {:x}", Sha256::digest(&file));
-    if let Some(at) = damage {
-        body[at] ^= 1;
-    }
-    file.extend_from_slice(&body);
-    (file, pin)
-}
+use crate::profile::{Telegram, Verification, reader::tests::block_file as sample};
 
 fn next(
     reader: &mut TelegramReader,

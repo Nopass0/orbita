@@ -10,6 +10,14 @@ pub use overlap::ReadVerification;
 const SECTOR: usize = 512;
 const CHUNK: usize = 64 << 10;
 
+#[derive(Default, PartialEq, Eq)]
+enum BodyReads {
+    #[default]
+    Chunk,
+    Block,
+    PairedStream,
+}
+
 /// Incrementally load one pinned Telegram volume. Body verification begins
 /// at zero unless [Self::enable_overlap], [Self::push_stream] or
 /// [Self::push_during_read] verified a contiguous prefix.
@@ -19,7 +27,7 @@ pub struct TelegramReader {
     first: usize,
     len: usize,
     offset: usize,
-    block_reads: bool,
+    body_reads: BodyReads,
     overlap: Option<Arc<ReadVerification>>,
     sealed_blocks: usize,
     partial: Option<usb::Partial>,
@@ -34,7 +42,7 @@ impl TelegramReader {
             first: 0,
             len: 0,
             offset: 0,
-            block_reads: false,
+            body_reads: BodyReads::Chunk,
             overlap: None,
             sealed_blocks: 0,
             partial: None,
@@ -46,7 +54,7 @@ impl TelegramReader {
     /// those sectors. The first request still ends at the table's last sector.
     pub fn with_block_reads() -> Self {
         let mut reader = Self::new();
-        reader.block_reads = true;
+        reader.body_reads = BodyReads::Block;
         reader
     }
 
@@ -144,7 +152,7 @@ impl TelegramReader {
         if let Some(work) = &self.overlap {
             work.status()?;
         }
-        let limit = if self.block_reads { BLOCK } else { CHUNK };
+        let limit = if self.body_reads == BodyReads::Chunk { CHUNK } else { BLOCK };
         Ok((self.offset + limit).min(self.len.next_multiple_of(SECTOR)))
     }
 
@@ -167,6 +175,25 @@ impl TelegramReader {
 mod tests {
     use super::*;
     use crate::profile::{HEADER, Verification, tests::sample};
+    use alloc::{format, string::String, vec};
+    use sha2::{Digest, Sha256};
+
+    pub(super) fn block_file(size: usize, damage: Option<usize>) -> (Vec<u8>, String) {
+        let mut body = vec![0; size];
+        let mut file = b"ORBRDY01".to_vec();
+        file.extend_from_slice(&(size as u64).to_le_bytes());
+        file.extend_from_slice(&[0x97; 32]);
+        for (i, chunk) in body.chunks_mut(BLOCK).enumerate() {
+            chunk.fill(1 + i as u8);
+            file.extend_from_slice(&Sha256::digest(chunk));
+        }
+        let pin = format!("{size} {:x}", Sha256::digest(&file));
+        if let Some(at) = damage {
+            body[at] ^= 1;
+        }
+        file.extend_from_slice(&body);
+        (file, pin)
+    }
 
     fn load(file: &[u8], pin: &str) -> Telegram {
         let mut reader = TelegramReader::new();

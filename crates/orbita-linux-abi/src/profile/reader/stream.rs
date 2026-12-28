@@ -1,16 +1,53 @@
 //! The disk owns its DMA buffer. Only completed sectors can enter the
 //! pre-reserved profile, and the controller never sees a movable Vec.
-use super::{BLOCK, SECTOR, Telegram, TelegramReader};
+use super::{BLOCK, BodyReads, SECTOR, Telegram, TelegramReader};
 use core::cell::RefCell;
 
 impl TelegramReader {
+    /// Ask the disk for one 512 KiB window only after [Self::with_block_reads]
+    /// has authenticated the table and reserved the image. This is exclusive
+    /// with [Self::enable_overlap]. A refused reservation leaves the ordinary
+    /// 256 KiB stream unchanged. Other read methods keep their existing limits.
+    pub fn enable_paired_stream(&mut self, prepare: impl FnOnce() -> bool) -> bool {
+        if self.body_reads != BodyReads::Block
+            || self.first == 0
+            || self.stopped.is_some()
+            || self.overlap.is_some()
+            || self.offset != self.first.next_multiple_of(SECTOR)
+            || self.offset + 2 * BLOCK >= self.len
+            || !prepare()
+        {
+            return false;
+        }
+        self.body_reads = BodyReads::PairedStream;
+        true
+    }
+
+    // Keep the last request separate, even if the final block is full.
+    // The penultimate request may read one block while checking two from
+    // the previous pair. No data received by this request is eligible.
+    fn stream_plan(&self) -> Result<(usize, usize), &'static str> {
+        let mut end = self.body_end()?;
+        if self.overlap.is_some() {
+            return Ok((end, 0));
+        }
+        let paired = self.body_reads == BodyReads::PairedStream;
+        if paired && self.offset + 2 * BLOCK < self.len {
+            end = self.offset + 2 * BLOCK;
+        }
+        let full = (self.offset.min(self.len - 1) - self.first) / BLOCK;
+        let checks = (full - self.sealed_blocks).min(if paired { 2 } else { 1 });
+        Ok((end, checks))
+    }
+
     /// Append the next body request after [Self::push] accepted the header.
     /// The transport receives the requested byte count, a work callback
     /// for the time between issuing and completing DMA, and a sink for
     /// consecutive whole sectors. Every byte must arrive exactly once.
     ///
-    /// Work verifies at most one complete, previously received block unless
-    /// the parallel verifier owns that job. Skipping the callback is safe,
+    /// Work verifies at most one complete, previously received block, or
+    /// two with [Self::enable_paired_stream]. The parallel verifier retains
+    /// exclusive ownership when enabled. Skipping the callback is safe,
     /// as any unverified suffix must pass the normal checks before mounting.
     /// The driver must finish the DMA operation even if the check fails.
     pub fn push_stream(
@@ -18,12 +55,9 @@ impl TelegramReader {
         transfer: impl FnOnce(usize, &mut dyn FnMut(), &mut dyn FnMut(&[u8]) -> bool) -> bool,
     ) -> Result<Option<Telegram>, &'static str> {
         self.advance(|reader| {
-            let end = reader.body_end()?;
+            let (end, checks) = reader.stream_plan()?;
             let first = reader.first;
             let at = reader.sealed_blocks * BLOCK;
-            let previous = reader.overlap.is_none()
-                && first + at + BLOCK <= reader.offset
-                && first + at + BLOCK < reader.len;
             let mut proof = None;
             let mut valid = true;
             let complete = {
@@ -32,8 +66,14 @@ impl TelegramReader {
                 // or borrowing from the vector across an append.
                 let bytes = RefCell::new(&mut reader.bytes);
                 let mut work = || {
-                    if previous && proof.is_none() {
-                        proof = Some(Telegram::check_bytes(&bytes.borrow(), first, at));
+                    if checks != 0 && proof.is_none() {
+                        let prefix = bytes.borrow();
+                        proof = Some((0..checks).try_for_each(|index| {
+                            if Telegram::check_bytes(&prefix, first, at + index * BLOCK)? != BLOCK {
+                                return Err("incomplete profile block");
+                            }
+                            Ok(())
+                        }));
                     }
                 };
                 let mut receive = |chunk: &[u8]| {
@@ -51,11 +91,8 @@ impl TelegramReader {
             if !complete || !valid || reader.bytes.len() != end {
                 return Err("boot file read failed");
             }
-            if let Some(size) = proof.transpose()? {
-                if size != BLOCK {
-                    return Err("incomplete profile block");
-                }
-                reader.sealed_blocks += 1;
+            if proof.transpose()?.is_some() {
+                reader.sealed_blocks += checks;
             }
             reader.accept_body()
         })
