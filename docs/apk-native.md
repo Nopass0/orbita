@@ -51,6 +51,8 @@ flowchart LR
 ```sh
 python3 -B scripts/build-android-example.py --tools "$SDK" --choices --out target/Choices.apk
 cargo test --locked -p orbita-apk --features storage --lib switch
+python3 -B scripts/qemu-apk-web.py --arm --image "$IMAGE" --choices --out target/arm64-choices
+python3 -B scripts/qemu-apk-web.py --efi "$PHONE_EFI" --pkg "$PHONE_PKG" --choices --out target/x86-choices
 ```
 
 ## Как воспроизвести на машине сборки

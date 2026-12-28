@@ -237,6 +237,22 @@ def download(phone, site, read, expect, key, line, library):
     return downloaded
 
 
+def switch_exercise(phone, installed):
+    """Check all four cases, the default arm and a return to the first label."""
+    area = (62, 468, 418, 586)
+    labels = [phone.frame("status-200", lambda f: not default_action(f, android["SHEET"])
+                          and fraction(f, installed, android["SHEET"]) > 0.07
+                          and android["contrast"](f, area, 45) > 85)]
+    for name in ("301", "404", "503", "unknown", "again"):
+        tap(phone, 237, 522, 2)
+        def changed(frame):
+            if name == "again":
+                return (fraction(frame, labels[0], area, 32) < 0.001
+                        and fraction(frame, labels[-1], area, 32) > 0.005)
+            return all(fraction(frame, old, area, 32) > 0.005 for old in labels)
+        labels.append(phone.frame("status-" + name, changed))
+
+
 def key_exercise(phone, installed, key):
     # Send through the VM keyboard, not an interpreter or testing API.
     area = (43, 466, 437, 575)
@@ -275,6 +291,9 @@ def exercise(phone, site, read, expect, key, line, library):
         require(not release["four_lines"](installed), "release unexpectedly launched")
         return
     tap(phone, 340, 944, 2)
+    if getattr(site, "choices", False):
+        switch_exercise(phone, installed)
+        return
     if getattr(site, "pad", False):
         key_exercise(phone, installed, key)
         return
@@ -392,6 +411,8 @@ def check(args, site):
                 require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected reboot")
                 if site.third_party:
                     arm_fixture.check_native(text, review_only=True)
+                elif site.choices or site.jot:
+                    arm_fixture.check_native(text)
                 require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
             if args.reboot:
                 (root / "serial.log").write_bytes(b"")
@@ -434,10 +455,13 @@ def run(options, file, followup=None, tls_peer=None):
         server.jot = options.jot
         server.alias = options.alias
         server.pad = getattr(options, "pad", False)
+        server.choices = getattr(options, "choices", False)
         server.home_icon = options.home_icon
         server.followup = followup.read_bytes() if followup else None
         if server.followup:
             server.installed, server.endpoint = links_saved, "/links.apk"
+        elif server.choices:
+            server.installed, server.endpoint = "/home/user/Android/dev.orbita.choices.apk", "/choices.apk"
         elif server.pad:
             server.installed, server.endpoint = "/home/user/Android/dev.orbita.pad.apk", "/pad.apk"
         elif options.alias:
@@ -474,6 +498,8 @@ if __name__ == "__main__":
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--choices", action="store_true",
+                          help="exercise native packed and sparse switch branches on five taps")
     examples.add_argument("--pad", action="store_true",
                           help="check hardware key callbacks in a focused Activity")
     examples.add_argument("--ecdsa", action="store_true",
@@ -492,6 +518,10 @@ if __name__ == "__main__":
     options = release["parse"](parser)
     if options.link_frames and (not options.links or options.arm):
         parser.error("--link-frames requires --links and the x86-64 phone")
+    if options.choices:
+        if options.home_icon or options.reboot:
+            parser.error("--choices tests the five switch states in one boot")
+        fixture = fixture.parent.parent / "choices/Choices.apk"
     if options.pad:
         if options.home_icon or options.reboot:
             parser.error("--pad tests foreground events in a single boot")
@@ -520,6 +550,8 @@ if __name__ == "__main__":
         options.home_icon |= options.alias
         options.reboot |= options.jot or options.home_icon
         run(options, alias if options.alias else (jot if options.jot else fixture))
+        if options.choices:
+            print("ARM64_APK_SWITCH_PASS" if options.arm else "X86_64_APK_SWITCH_PASS")
         if options.pad:
             print("ARM64_APK_KEYS_PASS" if options.arm else "X86_64_APK_KEYS_PASS")
         if options.ecdsa:
