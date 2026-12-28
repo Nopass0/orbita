@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Rebuild the checked-in no_std QuickJS-NG reactor.
 
-Requires the workspace Rust toolchain, Python 3.12+, clang-19, lld-19, wasi-libc and
+Use --check to verify the checked-in artifact with only Python, offline.
+A rebuild requires the workspace Rust toolchain, Python 3.12+, clang-19, lld-19, wasi-libc and
 libclang-rt-19-dev-wasm32. Pass the published .crate archive as an optional
 argument to build offline. WASI_SYSROOT defaults to /usr.
 """
 
 from hashlib import sha256
+from json import dumps
 from os import environ
 from pathlib import Path
 import subprocess
@@ -101,7 +103,6 @@ def add_html_entities(bootstrap: bytes) -> bytes:
     allocations for 2,231 keys. A bucket is read only on a named reference.
     """
     from html.entities import html5
-    from json import dumps
 
     canonical = dumps(html5, sort_keys=True, separators=(",", ":")).encode("ascii")
     if sha256(canonical).hexdigest() != "6e4aa7bfe85770b63debba96312da43534a2a9aba20e83163af7be66e7508a2e":
@@ -125,6 +126,36 @@ def browser_source() -> bytes:
     bootstrap += b"".join((root / (name + ".js")).read_bytes()
                          for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "performance", "sockets", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
     return add_html_entities(bootstrap)
+
+
+def reactor_manifest(bootstrap: bytes, artifact: bytes) -> str:
+    """Use exactly the JS passed to the compiler, including generated entities."""
+    records = {
+        "browser_source()": sha256(bootstrap).hexdigest(),
+        "engine.wasm.zlib": sha256(artifact).hexdigest(),
+        SOURCE + ".crate": SHA256,
+    }
+    root = ENGINE.parents[2]
+    sources = [ENGINE / name for name in
+               ("bootstrap.c", "realm.c", "encoding.c", "inspect.inc", "web_random.h")]
+    sources.append(root / "crates/orbita-modules/examples/prepare-js.rs")
+    for path in sources:
+        records[path.relative_to(root).as_posix()] = sha256(path.read_bytes()).hexdigest()
+    return dumps(records, indent=2, sort_keys=True) + "\n"
+
+
+def check_reactor() -> None:
+    """Detect a stale bootstrap or a replaced binary without running a compiler."""
+    try:
+        stamp = (ENGINE / "engine.sha256.json").read_text(encoding="ascii")
+        actual = reactor_manifest(browser_source(), (ENGINE / "engine.wasm.zlib").read_bytes())
+    except (OSError, UnicodeError) as exc:
+        raise SystemExit(f"Cannot verify the QuickJS reactor: {exc}") from exc
+    if actual != stamp:
+        raise SystemExit("Stale QuickJS reactor or manifest. Rebuild with "
+                         f"python3 scripts/build-js.py {SOURCE}.crate and commit "
+                         "engine.wasm.zlib and engine.sha256.json together.")
+    print("QuickJS reactor matches the browser bootstrap and local sources")
 
 
 def build(temp: Path) -> None:
@@ -181,10 +212,14 @@ def build(temp: Path) -> None:
     raw = metered.read_bytes()
     artifact = compress(raw, level=9)
     (ENGINE / "engine.wasm.zlib").write_bytes(artifact)
+    (ENGINE / "engine.sha256.json").write_bytes(reactor_manifest(bootstrap, artifact).encode("ascii"))
     print("wasm", sha256(raw).hexdigest(), len(raw))
     print("zlib", sha256(artifact).hexdigest(), len(artifact))
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="orbita-js-") as work:
-        build(Path(work))
+    if sys.argv[1:] == ["--check"]:
+        check_reactor()
+    else:
+        with TemporaryDirectory(prefix="orbita-js-") as work:
+            build(Path(work))

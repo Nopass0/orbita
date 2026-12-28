@@ -34,6 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the checked-in QuickJS reactor offline
+        run: |
+          python3 -B scripts/build-js.py --check
+          python3 -B scripts/test_js_reactor.py
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-03

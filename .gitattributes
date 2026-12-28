@@ -1,5 +1,12 @@
 sdk/rust-std/platform.patch text eol=lf
 apps/browser/vendor/quickjs/** text eol=lf
+# The reactor build and freshness check read these sources as raw bytes.
+apps/browser/src/canvas.js text eol=lf
+crates/orbita-ui/src/apps/browser/script/*.js text eol=lf
+crates/orbita-js/engine/*.c text eol=lf
+crates/orbita-js/engine/*.h text eol=lf
+crates/orbita-js/engine/*.inc text eol=lf
+crates/orbita-modules/examples/prepare-js.rs text eol=lf
 # Web fixtures are embedded byte-for-byte in host and QEMU tests. Keep their
 # SRI hashes stable on Windows as well as Unix checkouts.
 scripts/fixtures/web/** text eol=lf
