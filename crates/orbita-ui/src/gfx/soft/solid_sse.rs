@@ -41,9 +41,21 @@ impl Blend {
 
     #[inline]
     pub(super) fn row<'a>(&self, row: &'a mut [u32]) -> &'a mut [u32] {
+        self.apply(row, None)
+    }
+
+    #[inline]
+    pub(super) fn row_from<'a>(&self, row: &'a mut [u32], src: &[u32]) -> &'a mut [u32] {
+        assert_eq!(row.len(), src.len());
+        self.apply(row, Some(src))
+    }
+
+    #[inline]
+    fn apply<'a>(&self, row: &'a mut [u32], src: Option<&[u32]>) -> &'a mut [u32] {
         let (blocks, tail) = row.as_chunks_mut::<4>();
-        // SAFETY: compiled only on SSE2 targets. Each block is exactly
-        // 16 writable bytes, and the load and store allow any alignment.
+        // SAFETY: compiled only on SSE2 targets. Every input and output
+        // block spans exactly 16 bytes. Unaligned reads and writes are
+        // allowed, including the in-place case (load before store).
         unsafe {
             let repeat = |[b, g, r, a]: [i16; 4]| _mm_set_epi16(a, r, g, b, a, r, g, b);
             let scale = repeat(self.scale);
@@ -51,12 +63,21 @@ impl Blend {
             let zero = _mm_setzero_si128();
             let mix =
                 |v: __m128i| _mm_srli_epi16::<8>(_mm_add_epi16(_mm_mulhi_epu16(v, scale), bias));
-            for block in blocks {
-                let p = block.as_mut_ptr().cast::<__m128i>();
-                let bytes = _mm_loadu_si128(p);
+            let blend = |bytes: __m128i| {
                 let lo = mix(_mm_unpacklo_epi8(zero, bytes));
                 let hi = mix(_mm_unpackhi_epi8(zero, bytes));
-                _mm_storeu_si128(p, _mm_packus_epi16(lo, hi));
+                _mm_packus_epi16(lo, hi)
+            };
+            if let Some(input) = src {
+                for (out, from) in blocks.iter_mut().zip(input.as_chunks::<4>().0) {
+                    let bytes = _mm_loadu_si128(from.as_ptr().cast());
+                    _mm_storeu_si128(out.as_mut_ptr().cast(), blend(bytes));
+                }
+            } else {
+                for block in blocks {
+                    let p = block.as_mut_ptr().cast::<__m128i>();
+                    _mm_storeu_si128(p, blend(_mm_loadu_si128(p)));
+                }
             }
         }
         tail
@@ -88,6 +109,11 @@ mod tests {
                 for pixel in &mut expected[1..257] {
                     *pixel = pack(src.over(unpack(*pixel)));
                 }
+                let mut copied = [0xaabb_ccdd; 262];
+                assert_eq!(blend.row_from(&mut copied[3..], &got[1..]).len(), 3);
+                assert_eq!(&copied[3..259], &expected[1..257]);
+                assert_eq!(copied[..3], [0xaabb_ccdd; 3]);
+                assert_eq!(copied[259..], [0xaabb_ccdd; 3]);
                 assert_eq!(blend.row(&mut got[1..]).len(), 3);
                 assert_eq!(got, expected, "{rgba:?} step {step}");
             }

@@ -147,8 +147,9 @@ impl Retained {
         height: usize,
         pixel_budget: usize,
         mut paint: impl FnMut(&mut [u32], Rect, Range<usize>),
-        total: usize,
+        frame: &Frame,
     ) {
+        let total = frame.instances.len();
         let Some((split, count)) = renderer.layer_end else {
             self.valid = Rect::ZERO;
             self.hidden = Rect::ZERO;
@@ -250,7 +251,20 @@ impl Retained {
             first: rows.first,
             stride: width,
         };
-        if !overlap.is_empty() {
+        // A tint split is a full-coverage plain rectangle over the entire
+        // desktop (see stable_prefix). Repair the undimmed cache first. When
+        // restoring a large repeated area we can then apply the new shade
+        // directly, without copying stale pixels and rereading every row.
+        let tint = if overlap == area && hidden.is_empty() && area.w * area.h >= 131_072.
+            && frame.foreground.as_ref().is_some_and(|window| split >= window.end)
+            && let Some(i) = frame.instances.get(split)
+            && i.params[0] == Kind::Rect as u32 as f32 && i.color0[3] > 0.0005
+        {
+            Some(super::Px::premul(i.color0))
+        } else {
+            None
+        };
+        if tint.is_none() && !overlap.is_empty() {
             // These pixels are overwritten by an opaque window later in
             // this same pass. Avoid loading the stale interior into cache
             // lines and writing the whole surface twice on every move.
@@ -265,8 +279,15 @@ impl Retained {
         let next_hole = self.uncovered_next(hidden, changed);
         let mut fill = |rect: Rect| {
             let mut visible = |r| {
-                paint(target, r, 0..split);
-                copy(r, &mut self.pixels, cache_rows, target, rows);
+                if tint.is_some() && rows.stride == width {
+                    // The display pass below will replace the entire output
+                    // area. Repair the matching packed cache in place instead
+                    // of first using the display buffer as a staging surface.
+                    paint(&mut self.pixels, r, 0..split);
+                } else {
+                    paint(target, r, 0..split);
+                    copy(r, &mut self.pixels, cache_rows, target, rows);
+                }
             };
             let covered = rect.intersect(&next_hole);
             if covered.is_empty() {
@@ -297,7 +318,14 @@ impl Retained {
             area
         };
         self.hidden = next_hole;
-        paint(target, area, split..total);
+        if let Some(tint) = tint {
+            // The lower cache must keep the original colors for the next
+            // alpha value and for the first frame after the menu closes.
+            super::restore_tinted(tint, area, target, rows, &self.pixels, cache_rows);
+            paint(target, area, split + 1..total);
+        } else {
+            paint(target, area, split..total);
+        }
     }
 }
 
@@ -361,7 +389,13 @@ mod tests {
 
     #[test]
     fn full_screen_fade_repairs_the_moving_window_without_replaying_the_whole_desktop() {
-        let (w, h, stride) = (772, 432, 779_usize);
+        for stride in [772, 779] {
+            check_full_screen_fade(stride);
+        }
+    }
+
+    fn check_full_screen_fade(stride: usize) {
+        let (w, h) = (772, 432);
         let mut p = Painter::new();
         let mut renderer = SoftRenderer::new(w, h);
         let mut actual = vec![7; stride * h as usize];
@@ -408,7 +442,7 @@ mod tests {
             retained.compose(&renderer, p.screen, &mut trial, stride.into(), h as usize, usize::MAX,
                 |_, area, commands| {
                     if commands.start == 0 { replay += area.w * area.h; }
-                }, frame.instances.len());
+                }, frame);
             if matches!(step, 2 | 3 | 4 | 7) {
                 assert!(replay >= window.w * window.h && replay < p.screen.w * p.screen.h * 0.4);
             }
@@ -548,7 +582,7 @@ mod tests {
             cache.compose(&renderer, p.screen, &mut mock, Rows { first: 0, stride: w as usize },
                 h as usize, usize::MAX, |_, r, commands| {
                     if commands.start == 0 { lower_area += r.w * r.h; }
-                }, frame.instances.len());
+                }, frame);
             if i == 1 { assert!(lower_area > 0. && lower_area < 4096., "area {lower_area}"); }
             renderer.paint_rows(frame, atlas, &damage, 0, &mut pixels, w as usize, &mut scratch);
             SoftRenderer::new(w, h).render(frame, atlas, &mut expected, w as usize);

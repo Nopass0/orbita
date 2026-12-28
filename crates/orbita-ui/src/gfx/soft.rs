@@ -43,6 +43,8 @@ mod window;
 pub use cursor::CursorLayer;
 pub use scene::{SavedScene, ThemePreview};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod noise_sse;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod shadow_sse;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod solid_sse;
@@ -1444,7 +1446,7 @@ impl SoftRenderer {
         for d in damage {
             let d = d.intersect(&band);
             if !d.is_empty() {
-                layer.compose(self, d, target, rows, height, layer_budget, &mut compose, frame.instances.len());
+                layer.compose(self, d, target, rows, height, layer_budget, &mut compose, frame);
             }
         }
     }
@@ -2368,7 +2370,16 @@ fn draw_material_core(
         let mut row = (y0 as u32).wrapping_sub(inst.uv[1] as i32 as u32).wrapping_mul(NOISE_Y_STEP);
         for y in y0..y1 {
             let mut column = first_column;
-            for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
+            let pixels = &mut target[rows.at(y) + x0..rows.at(y) + x1];
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            let pixels = {
+                let (groups, tail) = pixels.as_chunks_mut::<4>();
+                noise_sse::draw(column, row, inst.params[2], groups);
+                let count = (groups.len() * 4) as u32;
+                column = column.wrapping_add(NOISE_X_STEP.wrapping_mul(count));
+                tail
+            };
+            for dst in pixels {
                 let src = noise_color(noise_from_seeds(column, row), inst.params[2], 1.0);
                 column = column.wrapping_add(NOISE_X_STEP);
                 if src.a <= 0.0005 { continue; }
@@ -2538,10 +2549,7 @@ fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], rows: Rows) {
                 None => row,
             };
             for dst in row {
-                let b = (*dst & 0xff) as usize;
-                let g = ((*dst >> 8) & 0xff) as usize;
-                let r = ((*dst >> 16) & 0xff) as usize;
-                *dst = (color[r] & 0xffff_0000) | (color[g] & 0xff00) | (color[b] & 0xff);
+                *dst = mapped_solid(*dst, &color);
             }
         }
     } else {
@@ -2549,6 +2557,41 @@ fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], rows: Rows) {
             for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
                 *dst = pack(src.over(unpack(*dst)));
             }
+        }
+    }
+}
+
+#[inline]
+fn mapped_solid(v: u32, map: &[u32; 256]) -> u32 {
+    let b = (v & 0xff) as usize;
+    let g = ((v >> 8) & 0xff) as usize;
+    let r = ((v >> 16) & 0xff) as usize;
+    (map[r] & 0xffff_0000) | (map[g] & 0xff00) | (map[b] & 0xff)
+}
+
+// Combine a fully covered, translucent solid and a retained lower layer.
+// Both row sets refer to the same band but can have different strides.
+fn restore_tinted(
+    tint: Px, area: Rect, target: &mut [u32], rows: Rows, cache: &[u32], cached: Rows,
+) {
+    let (x, end) = (area.x as usize, area.right() as usize);
+    let map = solid_blend_map(tint);
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let blend = solid_sse::Blend::fit(tint.a, &map);
+    for y in area.y as usize..area.bottom() as usize {
+        let dst = &mut target[rows.at(y) + x..rows.at(y) + end];
+        let src = &cache[cached.at(y) + x..cached.at(y) + end];
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        let (dst, src) = match &blend {
+            Some(op) => {
+                let tail = op.row_from(dst, src);
+                let start = src.len() - tail.len();
+                (tail, &src[start..])
+            }
+            None => (dst, src),
+        };
+        for (pixel, &original) in dst.iter_mut().zip(src) {
+            *pixel = mapped_solid(original, &map);
         }
     }
 }
@@ -2723,6 +2766,9 @@ fn draw_window_shadow(inst: &Instance, area: Rect, target: &mut [u32], rows: Row
             }
             let src = color.scale(density).scale(clip);
             if src.a > 0.0005 {
+                #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+                shadow_sse::uniform(src, &mut target[rows.at(y) + left..rows.at(y) + right]);
+                #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
                 blend_solid_rows(src, Rect::new(left as f32, y as f32, (right - left) as f32, 1.), target, rows);
             }
             [(x0, left), (right, x1)]
@@ -3574,6 +3620,34 @@ mod tests {
             }
             blend_solid_rows(src, area, &mut got, stride.into());
             assert_eq!(got, expected, "{tint:?}");
+        }
+    }
+
+    #[test]
+    fn restoring_a_tint_preserves_unaligned_cache_rows_and_target_padding() {
+        let area = Rect::new(3., 43., 521., 256.);
+        let rows = Rows { first: 37, stride: 543 };
+        let cached = Rows { first: 37, stride: 531 };
+        let source: Vec<_> = (0..cached.stride * 270)
+            .map(|i| (i as u32).wrapping_mul(0x6d2b_79f5))
+            .collect();
+        for rgba in [
+            [0.011, 0.035, 0.090, 0.263628],
+            [0.89, 0.26, 0.01, 0.33333],
+            [0.2, 0.67, 0.75, 0.001],
+            [0.98, 1., 0., 0.999],
+        ] {
+            let tint = Px::premul(rgba);
+            let mut actual = vec![0x1122_3344; rows.stride * 270];
+            let mut expected = actual.clone();
+            for y in 43..299 {
+                for x in 3..524 {
+                    let under = unpack(source[cached.at(y) + x]);
+                    expected[rows.at(y) + x] = pack(tint.over(under));
+                }
+            }
+            restore_tinted(tint, area, &mut actual, rows, &source, cached);
+            assert!(actual == expected, "tint {rgba:?}");
         }
     }
 
