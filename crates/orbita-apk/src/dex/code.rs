@@ -248,6 +248,15 @@ impl Compiler<'_> {
                     tables.lower(self.words, offset, code == 0x2b, a()?, dest, &mut ops)?;
                     continue;
                 }
+                0x2d | 0x2e => {
+                    let pair = take()?;
+                    Op::CompareFloat {
+                        dst: a()?,
+                        left: self.reg(pair & 255)?,
+                        right: self.reg(pair >> 8)?,
+                        nan_greater: code == 0x2e,
+                    }
+                }
                 0x32..=0x37 => Op::If {
                     condition: code - 0x32,
                     left: x()?,
@@ -547,6 +556,34 @@ mod tests {
             (0x1052, 2),
         ] {
             assert!(read(opcode, field).is_err());
+        }
+    }
+
+    #[test]
+    fn float_comparisons_validate_all_three_registers_and_the_instruction_boundary() {
+        for opcode in [0x2d, 0x2e] {
+            let code = [0x0300 | opcode, 0x0201, 0x0338, 2, 0x000e];
+            assert!(matches!(
+                read(&code).unwrap().as_slice(),
+                [
+                    Op::CompareFloat { dst: 3, left: 1, right: 2, nan_greater },
+                    Op::If { left: 3, target: 2, .. },
+                    Op::Return(None),
+                ] if *nan_greater == (opcode == 0x2e)
+            ));
+            for bad in [
+                &[opcode][..],
+                &[0x0400 | opcode, 0x0201],
+                &[opcode, 0x0204],
+                &[opcode, 0x0401],
+                &[0x0228, opcode, 0x0201, 0x000e], // goto into the second word
+            ] {
+                assert_eq!(read(bad).unwrap_err(), Bad);
+            }
+        }
+        // Double and long comparisons require pairs of registers.
+        for opcode in 0x2f..=0x31 {
+            assert_eq!(read(&[opcode, 0x0201]).unwrap_err(), Error::Opcode);
         }
     }
 

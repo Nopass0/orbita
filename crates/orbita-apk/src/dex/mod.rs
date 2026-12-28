@@ -359,6 +359,12 @@ pub(super) enum Op {
     Neg(u8, u8),
     ToFloat(u8, u8),
     FloatToInt(u8, u8),
+    CompareFloat {
+        dst: u8,
+        left: u8,
+        right: u8,
+        nan_greater: bool,
+    },
     Field {
         store: bool,
         register: u8,

@@ -143,6 +143,25 @@ impl Assembler<'_> {
         Ok(())
     }
 
+    fn compare_float(&mut self, nan_greater: bool) {
+        // EDX = max(x << 1, y << 1), unsigned. Doubling a raw binary32
+        // word discards the sign. Any value above 2 * infinity is a NaN.
+        self.put(&[0x89, 0xc2, 0x01, 0xd2]); // mov edx,eax / add edx,edx
+        self.put(&[0x89, 0xce, 0x01, 0xf6]); // mov esi,ecx / add esi,esi
+        self.put(&[0x39, 0xf2, 0x0f, 0x42, 0xd6]); // cmp edx,esi / cmovb edx,esi
+
+        // For each raw word >= 0x80000000 use 0x80000000 - word.
+        // This maps -0 to 0 and reverses the order of negative magnitudes.
+        self.put(&[0xbe, 0, 0, 0, 0x80, 0x29, 0xc6, 0x0f, 0x46, 0xc6]); // sub esi,eax / cmovbe eax,esi
+        self.put(&[0xbe, 0, 0, 0, 0x80, 0x29, 0xce, 0x0f, 0x46, 0xce]); // sub esi,ecx / cmovbe ecx,esi
+        self.put(&[0x39, 0xc8, 0x0f, 0x9f, 0xc0, 0x0f, 0x9c, 0xc1]); // cmp eax,ecx / setg al / setl cl
+        self.put(&[0x0f, 0xb6, 0xc0, 0x0f, 0xb6, 0xc9, 0x29, 0xc8]); // movzx both / sub eax,ecx
+
+        self.put(&[0x81, 0xfa, 0, 0, 0, 0xff, 0xb9]); // cmp edx,0xff000000 / mov ecx,imm32
+        self.put(&(if nan_greater { 1i32 } else { -1 }).to_le_bytes());
+        self.put(&[0x0f, 0x47, 0xc1]); // cmova eax,ecx
+    }
+
     fn instruction(&mut self, op: Op, id: u32) -> Result<u32> {
         match op {
             Op::Nop => {}
@@ -175,6 +194,17 @@ impl Assembler<'_> {
                         self.put(&[0xb9, 0, 0, 0, 0, 0x0f, 0x4a, 0xc1]);
                     }
                 }
+                self.store(dst)?;
+            }
+            Op::CompareFloat {
+                dst,
+                left,
+                right,
+                nan_greater,
+            } => {
+                self.load(left, false, true)?;
+                self.load(right, true, true)?;
+                self.compare_float(nan_greater);
                 self.store(dst)?;
             }
             Op::Math {

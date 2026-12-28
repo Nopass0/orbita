@@ -9,6 +9,7 @@ use crate::native::aarch64 as arm;
 fn fixed_vectors_on_aarch64() {
     let mut cases = arithmetic_cases();
     cases.extend(comparison_cases());
+    cases.extend(float_comparison_cases());
     let dir = env::temp_dir().join(format!(
         "orbita-a64-{}-{}",
         std::process::id(),

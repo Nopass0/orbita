@@ -53,6 +53,40 @@ fn rejects_registers_conditions_and_targets_outside_the_method() {
 }
 
 #[test]
+fn float_comparisons_are_native_and_check_every_slot_on_both_targets() {
+    let limit = MAX_REGISTERS as u8;
+    for nan_greater in [false, true] {
+        for [dst, left, right] in [[47, 0, 1], [limit, 0, 1], [0, limit, 1], [0, 1, limit]] {
+            let method = body(vec![
+                Op::CompareFloat {
+                    dst,
+                    left,
+                    right,
+                    nan_greater,
+                },
+                Op::Return(Some(0)),
+            ]);
+            let mut arm = Vec::new();
+            aarch64::gate(&mut arm, 0);
+            aarch64::gate(&mut arm, u32::MAX);
+            let sites = aarch64::method(&mut arm, method.as_ref().unwrap());
+            let image = Image::compile(&[method]);
+            if [dst, left, right].contains(&limit) {
+                assert_eq!(sites.err(), Some(Error::Dex));
+                assert_eq!(image.err(), Some(Error::Dex));
+            } else {
+                let arm_sites = sites.unwrap();
+                let x86 = image.unwrap();
+                for table in [&arm_sites, &x86.methods[0]] {
+                    assert_eq!(table[0].resume, 0);
+                    assert_ne!(table[1].resume, 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn trap_must_belong_to_current_method_and_consume_fuel() {
     struct Mock(Trap);
     impl Executor for Mock {

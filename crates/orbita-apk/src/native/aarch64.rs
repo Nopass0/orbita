@@ -166,6 +166,33 @@ impl Assembler<'_> {
         Ok(())
     }
 
+    fn compare_float(&mut self, nan_greater: bool) {
+        // W3/W4 hold unsigned binary32 magnitudes. Negate the magnitude
+        // for negative operands so -0 equals +0 and signed order applies.
+        self.put(0x1200_7823); // and w3,w1,#0x7fffffff
+        self.put(0x7100_003f); // cmp w1,#0
+        self.put(0x5a83_5461); // cneg w1,w3,mi
+        self.put(0x1200_7844); // and w4,w2,#0x7fffffff
+        self.put(0x7100_005f); // cmp w2,#0
+        self.put(0x5a84_5482); // cneg w2,w4,mi
+        self.put(0x6b02_003f); // cmp w1,w2
+        self.put(0x1a9f_d7e1); // cset w1,gt
+        self.put(0x1a9f_a7e2); // cset w2,lt
+        self.put(0x4b02_0021); // sub w1,w1,w2
+
+        // HI when either magnitude exceeds infinity. CCMP retains HI
+        // (C=1, Z=0) when the first operand is already known to be NaN.
+        self.put(0x52af_f002); // movz w2,#0x7f80,lsl #16
+        self.put(0x6b02_007f); // cmp w3,w2
+        self.put(0x7a42_9082); // ccmp w4,w2,#2,ls
+        self.put(if nan_greater {
+            0x5280_0022
+        } else {
+            0x1280_0002
+        }); // mov w2,+1/-1
+        self.put(0x1a81_8041); // csel w1,w2,w1,hi
+    }
+
     fn instruction(&mut self, op: Op, id: u32) -> Result<u32> {
         match op {
             Op::Nop => {}
@@ -196,6 +223,17 @@ impl Assembler<'_> {
                         self.put(0x1e38_0001); // fcvtzs w1,s0
                     }
                 }
+                self.store(dst)?;
+            }
+            Op::CompareFloat {
+                dst,
+                left,
+                right,
+                nan_greater,
+            } => {
+                self.load(left, 1, true)?;
+                self.load(right, 2, true)?;
+                self.compare_float(nan_greater);
                 self.store(dst)?;
             }
             Op::Math {

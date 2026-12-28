@@ -198,6 +198,93 @@ fn loops_aliases_signed_and_reference_comparisons_on_x86() {
     cpu(comparison_cases());
 }
 
+#[test]
+fn float_comparisons_on_x86() {
+    cpu(float_comparison_cases());
+}
+
+fn float_comparison_cases() -> Vec<Case> {
+    // Keep signalling NaNs as raw words all the way to the emitted code.
+    // Rust's partial order is an independent oracle for both integer paths.
+    let words: [u32; 14] = [
+        0xffc0_0001,
+        0xff80_0001,
+        0xff80_0000,
+        0xff7f_ffff,
+        0xbf80_0000,
+        0x8000_0001,
+        0x8000_0000,
+        0,
+        1,
+        0x3f80_0000,
+        0x7f7f_ffff,
+        0x7f80_0000,
+        0x7f80_0001,
+        0x7fc0_0001,
+    ];
+    let mut cases = Vec::new();
+    for nan_greater in [false, true] {
+        // Alias the destination to each input in turn.
+        let op = Op::CompareFloat {
+            dst: 0,
+            left: u8::from(nan_greater),
+            right: u8::from(!nan_greater),
+            nan_greater,
+        };
+        for x in words {
+            for y in words {
+                let expected = f32::from_bits(x)
+                    .partial_cmp(&f32::from_bits(y))
+                    .map_or(if nan_greater { 1 } else { -1 }, |cmp| cmp as i32);
+                assert_eq!(
+                    crate::activity::compare_float(x as i32, y as i32, nan_greater),
+                    expected,
+                    "{x:x} {y:x} {nan_greater}"
+                );
+                let pair = if nan_greater { [y, x] } else { [x, y] };
+                cases.push(Case {
+                    ops: vec![op, Op::Return(Some(0))],
+                    initial: pair.map(u64::from),
+                    result: bits(expected),
+                    request: 2,
+                    cost: 2,
+                });
+            }
+        }
+        for bad in [1u64 << 32, u64::MAX] {
+            for initial in [[bad, 0], [0, bad]] {
+                cases.push(Case {
+                    ops: vec![op, Op::Return(Some(0))],
+                    initial,
+                    result: 0,
+                    request: 0,
+                    cost: 1,
+                });
+            }
+        }
+        // Typical D8 branch on the sign of the comparison result. NaN
+        // takes the less-than branch only in the cmpl-float form.
+        cases.push(Case {
+            ops: vec![
+                op,
+                Op::If {
+                    condition: 2,
+                    left: 0,
+                    right: None,
+                    target: 3,
+                },
+                Op::Const(0, 42),
+                Op::Return(Some(0)),
+            ],
+            initial: [0xff80_0001, 0],
+            result: if nan_greater { 42 } else { bits(-1) },
+            request: 4,
+            cost: if nan_greater { 4 } else { 3 },
+        });
+    }
+    cases
+}
+
 fn comparison_cases() -> Vec<Case> {
     let mut tests = vec![
         Case {

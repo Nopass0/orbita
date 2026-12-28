@@ -1173,6 +1173,7 @@ impl State {
                 | Op::ToByte(..)
                 | Op::ToFloat(..)
                 | Op::FloatToInt(..)
+                | Op::CompareFloat { .. }
                 | Op::Neg(..)
                 | Op::Goto(..)
                 | Op::If { .. }
@@ -1460,6 +1461,20 @@ impl State {
                     if jump {
                         frame.ip = usize::from(target)
                     }
+                }
+                #[cfg(not(any(
+                    target_os = "uefi",
+                    all(target_os = "none", target_arch = "aarch64")
+                )))]
+                Op::CompareFloat {
+                    dst,
+                    left,
+                    right,
+                    nan_greater,
+                } => {
+                    let x = frame.get(left)?.int()?;
+                    let y = frame.get(right)?.int()?;
+                    frame.put(dst, Value::Int(compare_float(x, y, nan_greater)));
                 }
                 #[cfg(not(any(
                     target_os = "uefi",
@@ -1826,6 +1841,21 @@ impl State {
             }
         }
         Err(Error::Budget)
+    }
+}
+
+#[cfg(not(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))))]
+pub(crate) fn compare_float(x: i32, y: i32, nan_greater: bool) -> i32 {
+    // Both signs of zero have key zero. Signed magnitudes order all
+    // other numbers, including subnormals, independently of FP modes.
+    let key = |n: i32| {
+        let magnitude = n & i32::MAX;
+        (magnitude <= 0x7f80_0000).then_some(if n < 0 { -magnitude } else { magnitude })
+    };
+    match (key(x), key(y)) {
+        (Some(a), Some(b)) => a.cmp(&b) as i32,
+        _ if nan_greater => 1,
+        _ => -1,
     }
 }
 
