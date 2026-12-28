@@ -2,6 +2,8 @@
 use super::*;
 use crate::context::Registers;
 
+mod batch;
+
 fn launch(fs: &mut Store) -> (Machine<'_>, Local, Registers, u64) {
     let (mut m, stream, p) = connected(fs);
     let display = m.display.as_mut().unwrap();
