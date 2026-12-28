@@ -158,6 +158,14 @@ enum Gesture {
     Recent,
 }
 
+// Ui suppresses the release edge on a cancelled contact. An edge swipe
+// must still relinquish its pointer and never commit Home or Recents.
+fn lost_contact(ui: &Ui) -> bool {
+    ui.input.mouse.is_none()
+        || (!ui.left_released() && !ui.input.buttons.has(crate::input::MouseButtons::LEFT))
+        || ui.input.touches.iter().any(|t| t.phase == crate::input::TouchPhase::Cancel)
+}
+
 impl Phone {
     /// A modem event owns neither a pull gesture nor a contact started
     /// on Home. Keep the layout, scroll offsets and language preferences.
@@ -199,6 +207,12 @@ impl Phone {
     }
 
     fn gesture(&mut self, ui: &Ui) -> Option<Gesture> {
+        if self.start.is_some() && lost_contact(ui) {
+            self.start = None;
+            self.icon_start = None;
+            self.lift_pause = None;
+            return None;
+        }
         let screen = ui.screen();
         if ui.left_pressed() {
             self.start = screen.contains(ui.mouse).then_some((ui.mouse, ui.now));
@@ -567,10 +581,12 @@ impl Desktop {
         let viewport = Rect::new(0., TOP, screen.w, (screen.h - TOP - BOTTOM).max(1.));
         let full = Rect::new(0., TOP, screen.w, screen.h - TOP - home_margin);
         let entering = active.map(|idx| {
-            let drag = phone.start.filter(|(start, _)| start.y >= bottom.y).map_or(
-                0., |(start, _)| ((start.y - self.ui.mouse.y) / (screen.h * 0.36)).clamp(0., 1.)
-            );
-            phone.motion.entering(&mut self.ui, viewport, self.windows[idx].id, drag)
+            let drag = phone.start.filter(|(start, _)| start.y >= bottom.y).map(|(start, _)| {
+                ((start.y - self.ui.mouse.y) / (screen.h * 0.36)).clamp(0., 1.)
+            });
+            phone.motion.entering(
+                &mut self.ui, viewport, self.windows[idx].id, drag, self.skin.style.lift_cancel_duration,
+            )
         });
         let leaving = if home {
             phone.motion.leaving(&mut self.ui, viewport).and_then(|(id, pose)| {
@@ -766,13 +782,20 @@ impl Desktop {
         } else {
             let opacity = phone.customize.home_opacity();
             if let Some((idx, pose)) = leaving {
-                // A new launch may interrupt the previous return. Never
-                // paint an old application over a freshly focused one.
+                // A tap in the grid can bring this same window to the front.
+                // Keep painting it on the tap frame and consume the release
+                // only once. A different app gets its own launch from its tile.
+                let wid = self.windows[idx].id;
                 if grid > 0.001 {
                     self.phone_grid(&mut phone, &time, rtc, full, grid);
                 }
                 if self.focused.is_none() {
                     self.phone_window(&mut phone, idx, viewport, pose, false);
+                } else if self.focused == Some(wid) && let Some(front) = self.focused_index() {
+                    let pose = phone.motion.reopen(
+                        &mut self.ui, viewport, wid, pose, self.skin.style.launch_duration,
+                    );
+                    self.phone_window(&mut phone, front, viewport, pose, false);
                 }
             } else if opacity > 0.001 {
                 if opacity < 1. { self.ui.p.push_opacity(opacity); }
@@ -1304,6 +1327,91 @@ mod tests {
             assert_eq!(d.phone.as_ref().unwrap().recent, hold && !resume);
             assert!(d.focused.is_none());
         }
+    }
+
+    #[test]
+    fn tapping_the_same_tile_during_home_keeps_the_live_window_on_the_release_frame() {
+        use crate::ui::MotionPace;
+        for pace in [MotionPace::Fast, MotionPace::Calm] {
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.enable_phone();
+            d.settings.look.motion_pace = pace;
+            d.skin.style.return_duration = 0.6;
+            d.skin.style.launch_duration = 0.4;
+            let icon = (88., 472.);
+            tap(&mut d, icon.0, icon.1);
+            let wid = d.focused.unwrap();
+            assert_eq!(d.windows[0].app.kind(), AppKind::Calculator);
+            input(&mut d, icon, false, 0.8);
+            input(&mut d, (300., 1009.), true, 0.05);
+            input(&mut d, (300., 720.), true, 0.10);
+            input(&mut d, (300., 720.), false, 0.02);
+            assert!(d.focused.is_none());
+            let span = f64::from(0.6 * pace.factor());
+            input(&mut d, icon, false, span * 0.12);
+            input(&mut d, icon, true, span * 0.21);
+            let area = Rect::new(0., TOP, 600., 1024. - TOP - BOTTOM);
+            let (owner, at) = d.phone.as_mut().unwrap().motion.leaving(&mut d.ui, area).unwrap();
+            assert_eq!(owner, wid);
+            assert!(at.scale > 0.2 && at.scale < 0.8);
+            // Press and release can arrive in the same timer tick.
+            input(&mut d, icon, false, 0.);
+            assert_eq!(d.focused, Some(wid));
+            assert_eq!(d.windows.len(), 1);
+            let pose = |d: &Desktop| d.phone.as_ref().unwrap().motion.recent_origin(wid).unwrap().1;
+            assert_eq!(pose(&d), at);
+            input(&mut d, icon, false, 0.016);
+            assert!(pose(&d).scale > at.scale && pose(&d).scale < 1.);
+            input(&mut d, icon, false, 0.8);
+            assert_eq!(pose(&d).scale, 1.);
+            assert_eq!(pose(&d).offset, Vec2::ZERO);
+        }
+    }
+
+    #[test]
+    fn cancelled_contacts_release_both_edges_without_opening_home_or_the_shade() {
+        use crate::input::{Touch, TouchPhase};
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        let wid = d.open(AppKind::Calculator, None);
+        input(&mut d, (180., 440.), false, 1.);
+        for (edge, end) in [(1004., 708.), (16., 586.)] {
+            let top = edge < TOP;
+            for (y, phase) in [
+                (edge, TouchPhase::Start),
+                (end, TouchPhase::Move),
+                (end, TouchPhase::Cancel),
+            ] {
+                let position = Vec2::new(180., y);
+                d.frame(&FrameInput {
+                    width: 600,
+                    height: 1024,
+                    scale: 1.,
+                    time: d.ui.now + 0.08,
+                    mouse: Some(position),
+                    buttons: MouseButtons(MouseButtons::LEFT),
+                    touches: alloc::vec![Touch { id: 7, position, phase }],
+                    ..Default::default()
+                });
+                if phase == TouchPhase::Move {
+                    let p = d.phone.as_ref().unwrap();
+                    if top {
+                        assert!(p.panel.progress > 0.5);
+                    } else {
+                        assert!(p.motion.recent_origin(wid).unwrap().1.scale < 0.9);
+                    }
+                }
+            }
+            input(&mut d, (180., end), false, 1.);
+            let p = d.phone.as_ref().unwrap();
+            assert!(p.start.is_none() && p.lift_pause.is_none());
+            assert!(!p.recent && !p.panel.blocks() && !d.center_open);
+            assert_eq!(d.focused, Some(wid));
+            assert_eq!(p.motion.recent_origin(wid).unwrap().1.scale, 1.);
+        }
+        input(&mut d, (300., 1007.), true, 0.05);
+        input(&mut d, (300., 690.), false, 0.08);
+        assert!(d.focused.is_none());
     }
 
     #[test]

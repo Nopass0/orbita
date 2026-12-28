@@ -163,6 +163,10 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 Можно перетащить переключатель или коснуться подписи. При нажатии
 сквозь прозрачный бегунок видна шкала. [Настройка отклика](docs/desktop-design.md#отклик-регуляторов).
 
+Чтобы [отменить возврат домой](docs/screenshots.md#dec28-phone-lift),
+потяните окно обратно к нижнему краю, не отпуская палец. Длительность
+восстановления задаётся в [теме телефона](docs/ui-customization.md#значки-и-экран-телефона).
+
 | Домашний экран | Перетаскивание | Свой оттенок | После перезапуска |
 | --- | --- | --- | --- |
 | ![Значки с камерой](docs/media/orbita-dec24-motion-home.webp) | ![Под пальцем](docs/media/orbita-dec24-motion-tone-contact.webp) | ![Шкалы оттенка](docs/media/orbita-dec24-motion-violet.webp) | ![Размер и палитра](docs/media/orbita-dec24-motion-reboot.webp) |

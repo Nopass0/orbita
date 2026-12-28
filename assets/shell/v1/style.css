@@ -48,6 +48,7 @@
   --phone-customize-opacity: 48%;
   --phone-customize-duration: 320ms;
   --phone-launch-duration: 410ms;
+  --phone-lift-cancel-duration: 140ms;
   --phone-recents-scale: 71%;
   --phone-recents-radius: 28px;
   --phone-recents-gap: 18px;

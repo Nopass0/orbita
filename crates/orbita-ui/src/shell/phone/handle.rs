@@ -57,7 +57,7 @@ impl Handle {
             self.press(ui.mouse, time, linger, fade);
         }
         if let Some(start) = self.grab {
-            if ui.left_released() || ui.input.mouse.is_none() {
+            if ui.left_released() || lost_contact(ui) {
                 self.grab = None;
                 self.released = (fade > 0.).then_some((time, fade));
             } else {
@@ -136,6 +136,36 @@ mod tests {
         assert!((frame(&mut h, &mut ui, 2.83, false) - 0.5).abs() < 0.0001);
         assert_eq!(frame(&mut h, &mut ui, 3.12, false), 0.);
         assert!(h.released.is_none());
+    }
+
+    #[test]
+    fn cancelled_contact_lets_the_indicator_fade_without_a_button_release() {
+        use crate::input::{Touch, TouchPhase};
+        let mut ui = Ui::new();
+        let mut handle = Handle::default();
+        frame(&mut handle, &mut ui, 1., true);
+        assert!(handle.grab.is_some());
+        let position = Vec2::new(240., 780.);
+        ui.begin(&FrameInput {
+            width: 480,
+            height: 1040,
+            scale: 1.,
+            time: 1.2,
+            mouse: Some(position),
+            touches: alloc::vec![Touch { id: 1, position, phase: TouchPhase::Cancel }],
+            ..Default::default()
+        });
+        assert!(!ui.left_released());
+        handle.draw(&mut ui, skin::Style {
+            indicator_fade: 0.4,
+            indicator_linger: 0.55,
+            indicator_height: 5.,
+            indicator_width: 0.32,
+            ..Default::default()
+        });
+        ui.end();
+        assert!(handle.grab.is_none() && handle.released.is_some());
+        assert_eq!(frame(&mut handle, &mut ui, 2.2, false), 0.);
     }
 
     #[test]

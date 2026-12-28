@@ -18,6 +18,7 @@ struct Contact {
     velocity: f32,
     progress: f32,
     was_open: bool,
+    original_page: Page,
     top: bool,
     banner: bool,
     started: bool,
@@ -150,6 +151,7 @@ impl Pull {
                     velocity: 0.,
                     progress: self.progress,
                     was_open: *open,
+                    original_page: self.page,
                     top,
                     banner: !self.visible() && ui.hover_layer() == chrome::TOAST_LAYER,
                     started: false,
@@ -163,8 +165,11 @@ impl Pull {
             let ax = delta.x.abs();
             let tap = ax < 10. && dy.abs() < 10.;
             let elapsed = (now - c.last_time) as f32;
-            if ui.input.mouse.is_none() {
+            if lost_contact(ui) {
                 self.contact = None;
+                if c.was_open && c.top && c.started && self.page == c.page {
+                    self.select(c.original_page, ui);
+                }
                 self.settle(c.was_open, ui, duration);
                 *open = c.was_open;
             } else {
@@ -221,5 +226,42 @@ impl Pull {
         if (!self.motion.done(now) && self.contact.is_none()) || !self.change.done(now) {
             ui.anims.mark_active();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{MouseButtons, Touch, TouchPhase};
+
+    #[test]
+    fn cancelled_header_drag_restores_the_open_page() {
+        let mut ui = Ui::new();
+        let mut open = true;
+        let mut panel = Pull { page: Page::Controls, ..Default::default() };
+        let style = skin::Style { panel_split: 0.5, ..Default::default() };
+        for (y, phase, page) in [
+            (22., TouchPhase::Start, Page::Controls),
+            (114., TouchPhase::Move, Page::Notices),
+            (114., TouchPhase::Cancel, Page::Controls),
+        ] {
+            let position = Vec2::new(125., y);
+            ui.begin(&FrameInput {
+                width: 480,
+                height: 1040,
+                time: ui.now + 0.06,
+                scale: 1.,
+                mouse: Some(position),
+                buttons: MouseButtons(MouseButtons::LEFT),
+                touches: alloc::vec![Touch { id: 1, position, phase }],
+                ..Default::default()
+            });
+            panel.update(&mut ui, &mut open, style, false);
+            assert!(open);
+            assert_eq!(panel.progress, 1.);
+            assert_eq!(panel.page, page);
+            ui.end();
+        }
+        assert!(panel.contact.is_none());
     }
 }

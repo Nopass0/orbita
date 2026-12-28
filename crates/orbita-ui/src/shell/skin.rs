@@ -92,6 +92,7 @@ pub(super) struct Style {
     pub customize_duration: f32,
     pub search_duration: f32,
     pub launch_duration: f32,
+    pub lift_cancel_duration: f32,
     pub return_duration: f32,
     pub recent_scale: f32,
     pub recent_radius: f32,
@@ -230,6 +231,7 @@ impl Style {
             customize_duration: 0.32,
             search_duration: 0.32,
             launch_duration: 0.42,
+            lift_cancel_duration: crate::tokens::motion::FAST,
             return_duration: 0.32,
             recent_scale: 0.71,
             recent_radius: 28.,
@@ -386,6 +388,10 @@ impl Style {
                 }
                 "--phone-launch-duration" => {
                     out.launch_duration = f32::from(number(raw, "ms", 0, 750).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-lift-cancel-duration" => {
+                    out.lift_cancel_duration = f32::from(number(raw, "ms", 0, 750).ok_or_else(error)?) / 1000.;
                     optional += 1;
                 }
                 "--phone-return-duration" => {
@@ -1017,6 +1023,23 @@ mod tests {
         for invalid in ["-1ms", "751ms", "1s", "100%"] {
             assert!(Style::parse(&CSS.replace("410ms", invalid)).is_err());
         }
+    }
+
+    #[test]
+    fn cancelled_lift_duration_is_optional_and_independent_of_launch_and_home() {
+        let line = "  --phone-lift-cancel-duration: 140ms;";
+        assert!(CSS.contains(line));
+        let stock = Style::parse(CSS).unwrap();
+        assert_eq!(stock.lift_cancel_duration, 0.14);
+        assert_eq!(Style::parse(&CSS.replace(line, "")).unwrap(), stock);
+        for (value, seconds) in [("0ms", 0.), ("750ms", 0.75)] {
+            let edited = CSS.replace(line, &line.replace("140ms", value));
+            assert_eq!(Style::parse(&edited).unwrap(), Style { lift_cancel_duration: seconds, ..stock });
+        }
+        for invalid in ["-1ms", "751ms", "0.5s", "100%"] {
+            assert!(Style::parse(&CSS.replace(line, &line.replace("140ms", invalid))).is_err());
+        }
+        assert!(Style::parse(&CSS.replace(line, &format!("{line}\n{line}"))).is_err());
     }
 
     #[test]
