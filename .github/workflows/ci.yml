@@ -414,6 +414,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
+           contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
            contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
@@ -427,6 +428,7 @@ jobs:
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
           TELEGRAM_PRIVATE_FORK: ${{ contains(github.event.head_commit.message, '[telegram-private-fork]') }}
+          TELEGRAM_PRIVATE_PAIRED: ${{ contains(github.event.head_commit.message, '[telegram-private-paired]') }}
           TELEGRAM_SHARED_READ: ${{ contains(github.event.head_commit.message, '[telegram-shared-read]') }}
           TELEGRAM_PARALLEL: ${{ contains(github.event.head_commit.message, '[telegram-parallel]') }}
           TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
@@ -456,6 +458,13 @@ jobs:
               exit 2
             fi
             TELEGRAM_BATCH=private-fork
+          fi
+          if [[ "$TELEGRAM_PRIVATE_PAIRED" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=private-paired
           fi
           if [[ "$TELEGRAM_BATCH_TURN" == true ]]; then
             if [[ "$TELEGRAM_BATCH" != false ]]; then
@@ -489,6 +498,13 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-pinned-rx
+              ;;
+            false,private-paired,false,false,false,false)
+              # Both CPUs participate in package verification. Only the BSP enters userspace.
+              export ORBITA_TELEGRAM_BATCH=private-paired
+              accel=kvm
+              control="$features"
+              features+=,test-private-fork
               ;;
             false,private-fork,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=private-fork
@@ -574,6 +590,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
+           contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
            contains(github.event.head_commit.message, '[telegram-parallel]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||

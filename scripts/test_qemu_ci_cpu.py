@@ -116,11 +116,14 @@ class GuestAccess(unittest.TestCase):
     def test_vectors_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
         self.assert_paired_launch(" --vectors", ORBITA_TELEGRAM_VECTORS="1")
 
-    def assert_paired_launch(self, flags, **env):
+    def test_private_fork_pairs_only_the_verifier_and_keeps_abba_order(self):
+        self.assert_paired_launch(" --private-paired", cpus=2, ORBITA_TELEGRAM_BATCH="private-paired")
+
+    def assert_paired_launch(self, flags, cpus=1, **env):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control", **env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        command = ("-B scripts/qemu-elf.py telegram-desktop {} pkg code vars --cpus 1 "
+        command = (f"-B scripts/qemu-elf.py telegram-desktop {{}} pkg code vars --cpus {cpus} "
                    "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
                    "--telegram-settings --accel kvm --output proof/")
         self.assertEqual(self.events, [
@@ -134,6 +137,8 @@ class GuestAccess(unittest.TestCase):
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("private-paired", "0", "0", ""), ("private-paired", "1", "0", "control"),
+                ("private-paired", "0", "1", "control"),
                 ("batch-turn", "0", "0", ""), ("batch-turn", "1", "0", "control"),
                 ("batch-turn", "0", "1", "control"),
                 ("1", "0", "0", ""), ("0", "1", "0", ""), ("0", "0", "1", ""),
@@ -163,6 +168,9 @@ class GuestAccess(unittest.TestCase):
 
     def test_serial_never_compares_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_SERIAL="1")
+
+    def test_private_fork_with_two_cpus_never_compares_tcg_timings(self):
+        self.assert_functional_only(ORBITA_TELEGRAM_BATCH="private-paired")
 
     def test_batch_turn_never_compares_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_BATCH="batch-turn")

@@ -683,6 +683,103 @@ class TelegramPair(unittest.TestCase):
                 row["body_us"].update(requests=1354, work_calls=1354, receive_calls=1354)
         return report
 
+    def paired_fork_fixture(self, enabled, visible=20):
+        report = self.shared_fixture(True, visible)
+        guest = report["guest_timings"]
+        guest["vectors"] = dict(avx=False, avx2=False, xcr0=0)
+        guest["phases_ms"]["open_process"] = 0
+        guest["batch_limit"] = guest["stop"]["batch_limit"] = 128
+        guest["submission_ns"] = dict(to_surface=6000000, wait_scene=500, scene=100, total=6000600)
+        host = report["host_timings_ms"]
+        host.update(launch_to_input_down=host["launch_to_stable_controls"],
+                    launch_to_input_up=host["launch_to_input_repaint"] - 1)
+        report["first_click"] = pair.input_observations(host, False)
+        if enabled:
+            guest["private_fork"] = self.private_fixture(True)["guest_timings"]["private_fork"]
+        return report
+
+    def test_private_paired_keeps_two_cpus_and_full_ahci_verification_in_all_four_boots(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            path.write_text(json.dumps(self.paired_fork_fixture(name in pair.ENABLED, 24 + i)))
+        result = self.cli("--private-paired")
+        self.assertEqual((result["comparison"], result["cpus"]), ("private_paired", 2))
+        self.assertEqual(result["launch_medium"]["ahci"]["bytes"], 354918400)
+        for key in ("mean_enabled", "mean_baseline"):
+            row = result[key]
+            self.assertEqual((row["guest_ahci_commands"], row["guest_ahci_paired"]), (678, 676))
+            self.assertEqual((row["guest_checked_inline"], row["guest_checked_helper"]), (676, 677))
+        self.assertEqual(result["mean_baseline"]["guest_fork_deferred_pages"], 0)
+        self.assertEqual(result["mean_enabled"]["guest_fork_deferred_pages"], 95474)
+        self.assertEqual(result["mean_enabled"]["guest_fork_user_copy_pages"], 39)
+        self.assertEqual(result["mean_enabled"]["guest_fork_kernel_copy_pages"], 2)
+        self.assertEqual(result["mean_enabled"]["guest_fork_copied_bytes"], 41 * 4096)
+        for other in ("parallel", "private_fork", "shared_read", "pinned_rx", "batch_turn"):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "select one"):
+                pair.compare(self.root, private_paired=True, **{other: True})
+        control = self.paths["baseline2"]
+        for field, value in (("serial_mode", "kvm-out"),
+                             ("vectors", dict(avx=True, avx2=True, xcr0=7))):
+            report = self.paired_fork_fixture(False, 26)
+            report["guest_timings"][field] = value
+            control.write_text(json.dumps(report))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "baseline2"):
+                pair.compare(self.root, private_paired=True)
+
+    def test_private_paired_rejects_other_io_workers_and_cpu_modes(self):
+        for enabled in (False, True):
+            for bad in (self.paired_fork_fixture(not enabled), self.private_fixture(enabled)):
+                with self.assertRaises(ValueError):
+                    pair.sample(bad, enabled, private_paired=True)
+            for change in (
+                lambda r, g: r.update(cpus=1),
+                lambda r, g: g.update(online_cpus=1),
+                lambda r, g: g.update(dma_verified_blocks=1353),
+                lambda r, g: g.update(parallel={}),
+                lambda r, g: g.update(pinned_rx_bytes=77 * (2 << 20)),
+                lambda r, g: g.update(batch_turns=1),
+                lambda r, g: g["stop"].update(batch_limit=256),
+                lambda r, g: g["verification"].update(workers=2),
+                lambda r, g: g["verification"].update(main=678),
+                lambda r, g: g["verification"].update(main_during_read=0),
+                lambda r, g: g["verification"].update(during_read=1354),
+                lambda r, g: g["verification"].update(during_read=676),
+                lambda r, g: g["verification"].update(main_during_read=675),
+                lambda r, g: g["ahci"].update(bytes=354918399),
+                lambda r, g: r["launch_medium"]["ahci"].update(paired=675),
+                lambda r, g: g["body_us"].update(work_calls=677),
+                lambda r, g: g["phases_ms"].update(open_process=1),
+            ):
+                report = self.paired_fork_fixture(enabled)
+                change(report, report["guest_timings"])
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    pair.sample(report, enabled, private_paired=True)
+            # A self-consistent single-read control belongs only to shared-read.
+            report = self.paired_fork_fixture(enabled)
+            for row in (report["launch_medium"], report["guest_timings"]):
+                row["ahci"].update(commands=1354, paired=0)
+                row["body_us"].update(requests=1354, work_calls=1354, receive_calls=1354)
+            with self.assertRaisesRegex(ValueError, "shared reads"):
+                pair.sample(report, enabled, private_paired=True)
+
+    def test_private_paired_requires_both_fork_writers_and_a_completed_interaction(self):
+        for change in (
+            lambda r, g: g["private_fork"].update(pages=1),
+            lambda r, g: g["private_fork"].update(user_copy=True),
+            lambda r, g: g["private_fork"].update(kernel_copy=0, kernel_promote=0),
+            lambda r, g: g["private_fork"].update(user_copy=0, user_promote=0),
+            lambda r, g: g["stop"].update(private_fork=g["private_fork"]),
+            lambda r, g: g["submission_ns"].update(total=1),
+            lambda r, g: g["stop"].update(releases=3),
+            lambda r, g: g["stop"].update(protocol_errors=1),
+            lambda r, g: r.update(telegram_settings_closed=False),
+            lambda r, g: r["first_click"].update(mode="short"),
+            lambda r, g: r["host_timings_ms"].update(release_to_login=0),
+        ):
+            report = self.paired_fork_fixture(True)
+            change(report, report["guest_timings"])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                pair.sample(report, True, private_paired=True)
+
     def test_shared_read_uses_both_processors_and_reports_the_unverified_suffix(self):
         for i, (name, path) in enumerate(self.paths.items()):
             path.write_text(json.dumps(self.shared_fixture(name in pair.ENABLED, 20 + i)))
