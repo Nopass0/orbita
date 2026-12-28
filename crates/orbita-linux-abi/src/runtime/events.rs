@@ -463,7 +463,8 @@ impl Machine<'_> {
         let src = self.events.0.get(&fd);
         // An epoll set indexes a process-local table. Do not copy those
         // watches into a different process where the numbers may be reused.
-        if matches!(src, Some(Source::Queue(_))) {
+        // A namespace control cannot be delegated using SCM_RIGHTS.
+        if descriptor.user_control().is_some() || matches!(src, Some(Source::Queue(_))) {
             return Err(95);
         }
         Ok(Passed {

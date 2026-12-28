@@ -99,7 +99,7 @@ fn signal_wait_wakes_for_the_requested_signal_and_preserves_a_masked_one() {
     m.rotate(&mut r, true).unwrap();
     assert_eq!((m.tid, r.rax), (1, 10));
     assert_eq!(m.u32_at(p + 64), Ok(10));
-    assert_eq!(m.local.consume(1 << 11, 0, 1, &mut m.vm), Ok(Some(12)));
+    assert_eq!(m.local.consume(1 << 11, 0, &m.family, &mut m.vm), Ok(Some(12)));
 }
 
 #[test]

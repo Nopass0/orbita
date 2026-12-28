@@ -56,6 +56,7 @@ mod sockets;
 mod system;
 mod tasks;
 mod unix;
+mod userns;
 #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
 pub mod v8;
 pub mod wayland;
@@ -297,7 +298,7 @@ impl<'a> Machine<'a> {
         } else {
             (0, exe.entry)
         };
-        let (rsp, aux) = stack::prepare(&mut self.vm, &exe, ld, args, env)
+        let (rsp, aux) = stack::prepare(&mut self.vm, &exe, ld, args, env, self.family.userns().ids())
             .map_err(|e| format!("stack setup errno={e}"))?;
         self.fs
             .links
@@ -550,9 +551,9 @@ impl<'a> Machine<'a> {
             27 => self.vm.mincore(a, b, c),
             35 => self.nanosleep(a, false, false),
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
-            // This runtime has no Linux namespace support. Report an invalid
-            // clone flag combination, never a child in a fictitious namespace.
-            56 if a & 0x7e02_0000 != 0 => Err(22),
+            // Namespace creation is restricted to a private, fork-like
+            // CLONE_NEWUSER child. Never pass a namespace bit to thread().
+            56 if a & userns::NAMESPACES != 0 && a != (userns::NEWUSER | 17) => Err(22),
             // Linux clone(2) shares parent_tid with the process descriptor.
             // Thread pidfds and passing both outputs aren't supported here.
             56 if a & 0x1000 != 0 && a & (0x10000 | 0x100000) != 0 => Err(22),
@@ -611,27 +612,7 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             140 | 141 | 143 | 145 | 204 => self.scheduling(r.rax, args),
-            102 | 104 | 107 | 108 => Ok(1000),
-            118 | 120 => {
-                for address in [a, b, c] {
-                    self.vm.writable(address, 4)?;
-                }
-                for address in [a, b, c] {
-                    self.vm.write(address, &1000u32.to_le_bytes())?;
-                }
-                Ok(0)
-            }
-            115 if (a as i32) >= 0 => Ok(0),
-            115 => Err(22),
-            117 | 119
-                if [a, b, c]
-                    .iter()
-                    .all(|&id| matches!(id as u32, 1000 | u32::MAX)) =>
-            {
-                Ok(0)
-            }
-            105 | 106 if a == 1000 => Ok(0),
-            105 | 106 | 116 | 117 | 119 => Err(1),
+            102 | 104..=108 | 115..=120 => self.credentials(r.rax, args),
             110 => Ok(self.family.parent()),
             109 | 111 | 112 | 121 | 124 => self.family.groups(r.rax, a, b),
             158 => match a {
@@ -693,6 +674,15 @@ impl<'a> Machine<'a> {
         }
         self.resume(&mut regs)?
             .ok_or("unexpected process suspension".into())
+    }
+
+    fn linux_labels(&self) -> Option<context::Linux> {
+        // The in-place ABI answers UID/GID calls using the initial IDs.
+        // Re-evaluate on every entry, including after a process switch.
+        self.clock_origin
+            .filter(|_| self.family.userns().initial() && !self.trace
+                && (!cfg!(feature = "tools") || self.metrics.is_none()))
+            .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start))
     }
 
     fn should_pause(&self) -> bool {
@@ -760,9 +750,7 @@ impl<'a> Machine<'a> {
                 // A fresh label set per thread and per quantum. A full
                 // trace must see every trap. Only the kernel service can
                 // report the number of completed in-place replies.
-                let local = self.clock_origin
-                    .filter(|_| !self.trace && (!cfg!(feature = "tools") || self.metrics.is_none()))
-                    .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start));
+                let local = self.linux_labels();
                 // SAFETY: only approved programs in our private sparse area.
                 // No Rust borrows of guest buffers remain live across entry.
                 let reason = launch_time!(self, Enter, unsafe {

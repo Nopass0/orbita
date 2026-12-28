@@ -3,7 +3,7 @@
 //! thread across timer rotations. No host or unrelated process is addressed.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use super::{Machine, Memory, Registers, Result};
+use super::{Machine, Memory, Registers, Result, process::Family};
 
 mod fpstate;
 
@@ -134,17 +134,18 @@ impl Local {
         }
     }
 
-    fn info(&self, sig: u64, pid: u64) -> [u8; 128] {
+    fn info(&self, sig: u64, family: &Family) -> [u8; 128] {
+        let pid = family.pid();
         let bit = 1 << (sig - 1);
         let sender = self.senders.iter().find(|(b, _)| *b == bit).map_or(pid, |(_, p)| *p);
-        Self::encode_info(sig, sender, self.child_status)
+        Self::encode_info(sig, sender, family.userns().uid(), self.child_status)
     }
 
-    pub(super) fn exit_info(pid: u64, status: i32) -> [u8; 128] {
-        Self::encode_info(17, pid, Some((pid, status)))
+    pub(super) fn exit_info(pid: u64, status: i32, uid: u32) -> [u8; 128] {
+        Self::encode_info(17, pid, uid, Some((pid, status)))
     }
 
-    fn encode_info(sig: u64, pid: u64, child_status: Option<(u64, i32)>) -> [u8; 128] {
+    fn encode_info(sig: u64, pid: u64, uid: u32, child_status: Option<(u64, i32)>) -> [u8; 128] {
         let mut data = [0; 128];
         data[..4].copy_from_slice(&(sig as u32).to_le_bytes());
         let sender = if sig == 17
@@ -163,7 +164,7 @@ impl Local {
             pid
         };
         data[16..20].copy_from_slice(&(sender as u32).to_le_bytes());
-        data[20..24].copy_from_slice(&1000u32.to_le_bytes());
+        data[20..24].copy_from_slice(&uid.to_le_bytes());
         data
     }
 
@@ -180,7 +181,7 @@ impl Local {
         &mut self,
         mask: u64,
         info: u64,
-        pid: u64,
+        family: &Family,
         vm: &mut Memory,
     ) -> Result<Option<u64>> {
         let ready = self.pending & mask;
@@ -189,7 +190,7 @@ impl Local {
         }
         let sig = u64::from(ready.trailing_zeros()) + 1;
         if info != 0 {
-            vm.write(info, &self.info(sig, pid))?;
+            vm.write(info, &self.info(sig, family))?;
         }
         self.clear(sig);
         Ok(Some(sig))
@@ -277,7 +278,7 @@ impl Machine<'_> {
                 };
                 if let Some(sig) = self
                     .local
-                    .consume(mask, b, self.family.pid(), &mut self.vm)?
+                    .consume(mask, b, &self.family, &mut self.vm)?
                 {
                     return Ok(sig);
                 }
@@ -407,7 +408,7 @@ impl Machine<'_> {
             let i = ready.trailing_zeros() as usize;
             let sig = i as u64 + 1;
             let act = self.dispositions[i];
-            let info = self.local.info(sig, self.family.pid());
+            let info = self.local.info(sig, &self.family);
             self.local.clear(sig);
             if act.handler == 1 || (act.handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
                 continue;
@@ -616,7 +617,7 @@ mod tests {
         assert_eq!(m.exit, None);
         assert_eq!(m.local.pending, 1 << 9);
         assert_eq!(m.local.senders.len(), 1);
-        assert_eq!(m.local.consume(1 << 9, p, child, &mut m.vm), Ok(Some(10)));
+        assert_eq!(m.local.consume(1 << 9, p, &m.family, &mut m.vm), Ok(Some(10)));
         assert_eq!(m.vm.word(p + 16), Ok(1 | 1000 << 32));
         assert!(m.local.senders.is_empty());
         for target in [1, sibling, 100000, u64::MAX] {
@@ -671,10 +672,10 @@ mod tests {
     }
 
     #[test]
-    fn namespace_flags_must_not_create_a_child_without_isolation() {
+    fn unsupported_namespace_flags_cannot_publish_a_child() {
         let mut fs = Store::new();
         let mut m = Machine::new(&mut fs, false);
-        for bit in [17, 25, 26, 27, 28, 29, 30] {
+        for bit in [17, 25, 26, 27, 29, 30] {
             let mut regs = Registers {
                 rax: 56,
                 ..Registers::default()

@@ -363,8 +363,8 @@ mod tests {
         let peer = a.connect(&ns, abstract_address(), 33).unwrap();
         assert!(matches!(b.connect(&ns, abstract_address(), 22), Err(11)));
         let (_, incoming) = server.accept(|_| Ok(())).unwrap();
-        assert_eq!(peer.peer_credentials()[..4], 11u32.to_le_bytes());
-        assert_eq!(incoming.peer_credentials()[..4], 33u32.to_le_bytes());
+        assert_eq!(peer.peer_credentials((1000, 1000))[..4], 11u32.to_le_bytes());
+        assert_eq!(incoming.peer_credentials((1000, 1000))[..4], 33u32.to_le_bytes());
         assert!(b.connect(&ns, abstract_address(), 22).is_ok());
         drop(server);
         replacement.bind(&mut ns, abstract_address(), 22).unwrap();

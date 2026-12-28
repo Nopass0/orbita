@@ -199,7 +199,7 @@ impl Tasks {
                     info,
                     deadline,
                 }) => {
-                    let answer = match t.local.consume(mask, info, family.pid(), vm) {
+                    let answer = match t.local.consume(mask, info, family, vm) {
                         Ok(Some(sig)) => Ok(sig),
                         Ok(None) if deadline.is_some_and(|limit| now >= limit) => Err(11),
                         Ok(None) => continue,

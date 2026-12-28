@@ -6,7 +6,7 @@
 //! are shared by open description, while FD_CLOEXEC is descriptor-local.
 use super::{
     Machine, Memory, Registers, Result, events::Events, files::Descriptor, signals::Action,
-    tasks::Tasks,
+    tasks::Tasks, userns::{Namespace, NEWUSER},
 };
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
@@ -98,6 +98,7 @@ struct Identity {
     child_tid: u64,
     execed: bool,
     proc: ProcFiles,
+    userns: Namespace,
 }
 
 // Exactly one copy per inactive address space. A peer of the active
@@ -144,6 +145,7 @@ impl Default for Family {
                 child_tid: 0,
                 execed: false,
                 proc: ProcFiles::default(),
+                userns: Namespace::default(),
             },
             queue: VecDeque::new(),
             zombies: BTreeMap::new(),
@@ -163,6 +165,14 @@ impl Family {
 
     pub(super) fn parked_dirs(&mut self) -> impl Iterator<Item = &mut String> {
         self.queue.iter_mut().map(|b| &mut b.cwd)
+    }
+
+    pub(super) fn userns(&self) -> &Namespace {
+        &self.active.userns
+    }
+
+    pub(super) fn can_map(&self, owner: u64) -> bool {
+        self.pid() == owner && !self.active.execed
     }
 
     pub(super) fn pid(&self) -> u64 {
@@ -329,7 +339,8 @@ impl Family {
             match req.report {
                 Report::Status(p) if p != 0 => vm.write(p, &status.to_le_bytes())?,
                 Report::Info { address, .. } if address != 0 => {
-                    vm.write(address, &super::signals::Local::exit_info(id, status))?;
+                    let info = super::signals::Local::exit_info(id, status, self.userns().uid());
+                    vm.write(address, &info)?;
                 }
                 _ => {}
             }
@@ -363,11 +374,25 @@ impl Machine<'_> {
         [flags, stack, ptid, ctid, _, _]: [u64; 6],
         clear_handlers: bool,
     ) -> Result<u64> {
+        // Both clone ABIs must preserve the dedicated worker's no-child policy.
+        #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
+        if self.script.is_some() {
+            return Err(1);
+        }
+        let new_user = flags & NEWUSER != 0;
+        if new_user {
+            if flags != (NEWUSER | SIGCHLD) || clear_handlers {
+                return Err(22);
+            }
+            if !self.family.userns().initial() {
+                return Err(1);
+            }
+        }
         if flags & PIDFD != 0 && flags & PARENT_TID != 0 {
             return Err(22);
         }
         if flags & 255 != SIGCHLD
-            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID) != 0
+            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID | NEWUSER) != 0
             || flags & VM != 0 && flags & VFORK == 0
         {
             return Err(38);
@@ -443,6 +468,11 @@ impl Machine<'_> {
                 child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
                 execed: false,
                 proc,
+                userns: if new_user {
+                    Namespace::child(pid)
+                } else {
+                    self.family.userns().clone()
+                },
             },
             parked,
             tasks,
@@ -625,7 +655,13 @@ impl Machine<'_> {
         }
         let (path, args) = scripts::resolve(&self.fs, &self.cwd, &requested, &args, &env)?;
         let (path, args, env) = if let Some(name) = self.fs.command(&path) {
-            match self.native(name, &args, &env, 0)? {
+            // A built-in executes synchronously and may write to inherited
+            // descriptors. Revoke map initialization during dispatch, then
+            // restore the previous image's status if this exec rolls back.
+            let execed = mem::replace(&mut self.family.active.execed, true);
+            let launch = self.native(name, &args, &env, 0);
+            self.family.active.execed = execed;
+            match launch? {
                 super::files::native::Launch::Exit(code) => {
                     self.family.active.execed = true;
                     self.exit = Some(code);

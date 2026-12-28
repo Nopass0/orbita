@@ -3,6 +3,7 @@
 use crate::prelude::*;
 use super::{
     MAX_IO, Machine, Result,
+    userns::Control,
     locks::{Record, Request},
 };
 use crate::store::{self, Bytes};
@@ -21,15 +22,21 @@ mod range;
 mod timestamps;
 
 #[derive(Clone)]
+enum ProcFile {
+    Snapshot(Bytes),
+    Control(Control),
+}
+
+#[derive(Clone)]
 pub(super) struct Descriptor {
     pub(super) path: String,
     #[cfg(not(feature = "tools"))]
     pub(super) channel: Option<super::console::Channel>,
     #[cfg(not(feature = "tools"))]
     pub(super) input: Option<alloc::sync::Arc<Vec<u8>>>,
-    // /proc/self is switched on a context change. An inherited descriptor
-    // retains the bytes of the image that opened it, including across exec.
-    proc_data: Option<Bytes>,
+    // Image files pin the snapshot at open. Namespace controls pin the
+    // object instead, so a second open observes a committed mapping.
+    proc_data: Option<ProcFile>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -57,6 +64,13 @@ impl Descriptor {
             audio: None,
         }
     }
+    pub(super) fn user_control(&self) -> Option<&Control> {
+        match &self.proc_data {
+            Some(ProcFile::Control(control)) => Some(control),
+            _ => None,
+        }
+    }
+
     pub(super) fn status(&self) -> u64 {
         self.flags.get()
     }
@@ -259,8 +273,11 @@ impl Machine<'_> {
         if desc.audio.is_some() {
             return Err(9);
         }
-        if let Some(data) = &desc.proc_data {
-            return Ok(data.clone());
+        if let Some(file) = &desc.proc_data {
+            return match file {
+                ProcFile::Snapshot(data) => Ok(data.clone()),
+                ProcFile::Control(control) => control.read(&self.family),
+            };
         }
         let key = desc.current_path();
         if let Some(data) = self.fs.files.get(key.as_ref()) {
@@ -301,6 +318,26 @@ impl Machine<'_> {
         }
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
+        }
+        if let Some(control) = self.family.userns().control(&key) {
+            // Only existing, typed controls. O_CREAT without O_EXCL and
+            // O_TRUNC on a proc control cannot create or erase an inode.
+            const ACCEPTED: u64 = 3 | 64 | 128 | 256 | 512 | 0x800 | 0x8000 | 0x20000 | CLOEXEC;
+            if flags & 192 == 192 {
+                return Err(17);
+            }
+            if flags & 65536 != 0 {
+                return Err(20);
+            }
+            if flags & 0x20000 != 0 && self.fs.links.contains_key(&self.unfollowed(&path)?) {
+                return Err(40);
+            }
+            if flags & 3 == 3 || flags & !ACCEPTED != 0 {
+                return Err(22);
+            }
+            let mut desc = Descriptor::new(key, 0, flags);
+            desc.proc_data = Some(ProcFile::Control(control));
+            return self.add(desc, 0);
         }
         if path == audio::PATH || key == audio::PATH {
             return self.open_audio(flags);
@@ -358,7 +395,7 @@ impl Machine<'_> {
         };
         let mut desc = Descriptor::new(key, offset, flags);
         if store::is_proc(&desc.path) {
-            desc.proc_data = self.fs.files.get(&desc.path).cloned();
+            desc.proc_data = self.fs.files.get(&desc.path).cloned().map(ProcFile::Snapshot);
         }
         desc.lock = Some(self.locks.open(&desc.path));
         if directory {
@@ -436,6 +473,9 @@ impl Machine<'_> {
             }
             return output.borrow_mut().write(&self.vm, at, want);
         }
+        if want >= 4096 && self.fd(n)?.user_control().is_some() {
+            return Err(22);
+        }
         let len = want.min(MAX_IO as u64) as usize;
         // Avoid allocating a Vec for eventfd counters and short pipe writes.
         let mut buf = [0; 16];
@@ -464,6 +504,17 @@ impl Machine<'_> {
             let f = self.fd(n)?.clone();
             if f.status() & 3 == 0 {
                 return Err(9);
+            }
+            if let Some(control) = f.user_control() {
+                if f.status() & 1024 != 0 {
+                    return Err(22);
+                }
+                let start = pos.unwrap_or(f.offset.get());
+                control.write(&self.family, start, data)?;
+                if pos.is_none() {
+                    f.offset.set(data.len());
+                }
+                return Ok(data.len() as u64);
             }
             if f.path != "/dev/null" && !data.is_empty() {
                 if f.sealed_for_writes() {
@@ -516,6 +567,21 @@ impl Machine<'_> {
             return Err(22);
         }
         self.vm.readable(v, count as usize * 16)?;
+        if write && count > 1 && self.fd(n)?.user_control().is_some() {
+            // Never install the first valid iovec of a malformed map.
+            let mut record = Vec::new();
+            for i in 0..count {
+                let at = self.vm.word(v + 16 * i)?;
+                let len = self.vm.word(v + 16 * i + 8)? as usize;
+                if len >= 4096 - record.len() {
+                    return Err(22);
+                }
+                if len != 0 {
+                    record.extend_from_slice(&self.vm.read(at, len)?);
+                }
+            }
+            return self.write_bytes(n, &record, None);
+        }
         let mut sum = 0;
         for i in 0..count {
             let at = self.vm.word(v + 16 * i)?;
@@ -557,7 +623,10 @@ impl Machine<'_> {
         } else {
             None
         };
-        let (mode, size) = if let Some(data) = pinned {
+        let control = self.family.userns().control(&name).is_some();
+        let (mode, size) = if control {
+            (0o100644, 0)
+        } else if let Some(ProcFile::Snapshot(data)) = pinned {
             (0o100444, data.len())
         } else if name == audio::PATH {
             self.audio_permission()?;
@@ -592,18 +661,19 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
-        let mode = self
-            .fs
-            .permissions(&name)
-            .map_or(mode, |bits| mode & !0o777 | bits);
+        let mode = if control {
+            mode
+        } else {
+            self.fs.permissions(&name).map_or(mode, |bits| mode & !0o777 | bits)
+        };
         let mut b = [0; 144];
         let inode = self.locks.inode(&name);
         for (off, value) in [
             (0, 1u64),
             (8, inode),
             (16, self.fs.names(&name)),
-            (24, mode | 1000 << 32),
-            (32, 1000),
+            (24, mode | u64::from(self.family.userns().uid()) << 32),
+            (32, u64::from(self.family.userns().gid())),
             (48, size as u64),
             (56, 4096),
             (64, size.div_ceil(512) as u64),
@@ -699,12 +769,20 @@ impl Machine<'_> {
             21 | 269 | 439 => {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
                 let key = self.fs.resolve(&self.key(dir, &self.vm.string(p)?)?)?;
+                let requested = if n == 21 { b } else { c };
+                if self.family.userns().control(&key).is_some() {
+                    return match requested {
+                        0 | 2 | 4 | 6 => Ok(0),
+                        1 | 3 | 5 | 7 => Err(13),
+                        _ => Err(22),
+                    };
+                }
                 if self.fs.dirs.contains(&key)
                     || self.fs.files.contains_key(&key)
                     || self.domain.contains(&key)
                     || self.fs.command(&key).is_some()
                 {
-                    self.check_owner(&key, if n == 21 { b } else { c })?;
+                    self.check_owner(&key, requested)?;
                     Ok(0)
                 } else {
                     Err(2)
@@ -768,6 +846,9 @@ impl Machine<'_> {
                 if desc.status() & 3 == 0 {
                     return Err(9);
                 }
+                if desc.user_control().is_some() {
+                    return Err(95);
+                }
                 if self.events.has(fd) {
                     return Err(29);
                 }
@@ -799,7 +880,9 @@ impl Machine<'_> {
                     key
                 } else {
                     let desc = self.fd(fd)?;
-                    if desc.status() & 3 == 0 || desc.console() || self.events.has(fd) {
+                    if desc.status() & 3 == 0 || desc.console() || self.events.has(fd)
+                        || desc.user_control().is_some()
+                    {
                         return Err(22);
                     }
                     desc.current_path().into_owned()
@@ -965,6 +1048,9 @@ impl Machine<'_> {
                     _ => (self.key(fd, &self.vm.string(b)?)?, c),
                 };
                 let key = self.fs.resolve(&path)?;
+                if self.family.userns().control(&key).is_some() {
+                    return Err(1);
+                }
                 if !self.fs.dirs.contains(&key)
                     && !self.fs.files.contains_key(&key)
                     && !self.domain.contains(&key)
@@ -995,6 +1081,7 @@ impl Machine<'_> {
                 let target = match self.fs.links.get(&k) {
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.files.contains_key(&k)
+                        || self.family.userns().control(&k).is_some()
                         || self.fs.dirs.contains(&k)
                         || self.domain.contains(&k) =>
                     {

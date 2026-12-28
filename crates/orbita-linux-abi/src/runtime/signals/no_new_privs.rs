@@ -33,10 +33,10 @@ fn prctl_validates_all_five_arguments_and_cannot_clear_the_bit() {
         assert_eq!(syscall(&mut m, 157, [38, 1, 0, 0, 0, u64::MAX]), Ok(0));
     }
     assert_eq!(syscall(&mut m, 157, GET), Ok(1));
-    // Neither seccomp interface nor namespace creation is available.
+    // This commitment grants neither seccomp nor a new PID namespace.
     assert_eq!(syscall(&mut m, 157, [22, 2, 0, 0, 0, 0]), Err(22));
     assert_eq!(syscall(&mut m, 317, [1, 0, 0, 0, 0, 0]), Err(38));
-    assert_eq!(syscall(&mut m, 56, [0x1000_0011, 0, 0, 0, 0, 0]), Err(22));
+    assert_eq!(syscall(&mut m, 56, [0x2000_0011, 0, 0, 0, 0, 0]), Err(22));
     assert_eq!(m.family.count(), 0);
 }
 

@@ -1,7 +1,8 @@
 //! Translate a copied clone_args into the existing checked thread or
 //! process creator. No thread ID, TLS pointer or fd is installed on parse
-//! errors. Namespace creation and PID selection are not offered.
+//! errors. The only namespace request is a standalone new user namespace.
 use super::{Machine, Registers, Result};
+use crate::runtime::userns::{NAMESPACES, NEWUSER};
 
 const VM: u64 = 0x100;
 const FS: u64 = 0x200;
@@ -52,7 +53,8 @@ impl Machine<'_> {
             count,
             cgroup,
         ] = fields;
-        if flags & 0x7e02_00ff != 0
+        if flags & 0xff != 0
+            || flags & NAMESPACES != 0 && (flags != NEWUSER || signal != 17)
             || flags & (CLEAR_SIGHAND | SIGHAND) == CLEAR_SIGHAND | SIGHAND
             || signal > 64
             || (stack == 0) != (len == 0)

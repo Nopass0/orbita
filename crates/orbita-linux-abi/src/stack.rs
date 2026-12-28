@@ -26,6 +26,7 @@ pub fn prepare(
     ld: u64,
     args: &[String],
     env: &[String],
+    (uid, gid): (u32, u32),
 ) -> Result<(u64, Vec<u8>)> {
     if args.is_empty() || args.len() + env.len() > 32768 {
         return Err(7);
@@ -60,10 +61,10 @@ pub fn prepare(
         (7, ld),
         (8, 0),
         (9, executable.entry),
-        (11, 1000),
-        (12, 1000),
-        (13, 1000),
-        (14, 1000),
+        (11, u64::from(uid)),
+        (12, u64::from(uid)),
+        (13, u64::from(gid)),
+        (14, u64::from(gid)),
         (15, platform),
         (16, capabilities),
         (17, 100),
@@ -108,6 +109,7 @@ mod tests {
             27,
             &["node".into(), "-v".into()],
             &["USER=orbita".into()],
+            (77, 89),
         )
         .unwrap();
         assert_eq!(sp & 15, 0);
@@ -123,5 +125,8 @@ mod tests {
             .collect();
         assert!(aux.chunks_exact(2).any(|p| p == [7, 27]));
         assert!(aux.chunks_exact(2).any(|p| p == [9, 12345]));
+        for expected in [[11, 77], [12, 77], [13, 89], [14, 89]] {
+            assert!(aux.chunks_exact(2).any(|p| p == expected));
+        }
     }
 }

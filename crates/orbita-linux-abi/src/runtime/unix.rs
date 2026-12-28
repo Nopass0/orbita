@@ -94,8 +94,8 @@ impl Local {
         self.inbox.borrow().passcred
     }
 
-    pub(super) fn peer_credentials(&self) -> [u8; 12] {
-        credentials(self.creator)
+    pub(super) fn peer_credentials(&self, ids: (u32, u32)) -> [u8; 12] {
+        credentials(self.creator, ids)
     }
 
     pub(super) fn ready(&self) -> u32 {
@@ -253,11 +253,13 @@ impl Local {
     }
 }
 
-fn credentials(pid: u32) -> [u8; 12] {
+// All endpoints belong to the same underlying 1000:1000 in this
+// invocation. Translate those IDs in the observer's namespace at receive.
+fn credentials(pid: u32, (uid, gid): (u32, u32)) -> [u8; 12] {
     let mut out = [0; 12];
     out[..4].copy_from_slice(&pid.to_le_bytes());
-    out[4..8].copy_from_slice(&1000u32.to_le_bytes());
-    out[8..].copy_from_slice(&1000u32.to_le_bytes());
+    out[4..8].copy_from_slice(&uid.to_le_bytes());
+    out[8..].copy_from_slice(&gid.to_le_bytes());
     out
 }
 
@@ -354,8 +356,14 @@ impl Machine<'_> {
                     }
                 }
                 (1, 2) if body.len() != 12 => return Err(22),
-                (1, 2) if body != credentials(self.family.pid() as u32) => return Err(1),
-                (1, 2) => {}
+                (1, 2) => {
+                    let ns = self.family.userns();
+                    if ns.mapped(false).is_none() || ns.mapped(true).is_none()
+                        || body != credentials(self.family.pid() as u32, ns.ids())
+                    {
+                        return Err(1);
+                    }
+                }
                 _ => return Err(95),
             }
             rest = rest.get(n + 7 & !7..).unwrap_or_default();
@@ -372,7 +380,7 @@ impl Machine<'_> {
         };
         if let Some(pid) = received.pid {
             if capacity >= 28 {
-                append_control(&mut out, capacity, 2, &credentials(pid));
+                append_control(&mut out, capacity, 2, &credentials(pid, self.family.userns().ids()));
             } else {
                 return (out, status | MSG_CTRUNC);
             }
@@ -657,17 +665,17 @@ mod tests {
         m.network(54, [4, 1, 16, p + 192, 4, 0]).unwrap();
         m.vm.put(p + 192, 12).unwrap();
         m.network(55, [4, 1, 17, p + 200, p + 192, 0]).unwrap();
-        assert_eq!(m.vm.read(p + 200, 12).unwrap(), credentials(1));
+        assert_eq!(m.vm.read(p + 200, 12).unwrap(), credentials(1, (1000, 1000)));
         m.vm.put(p + 40, 32).unwrap();
         m.vm.put(p + 64, 28).unwrap();
         m.vm.put(p + 72, 1 | 2 << 32).unwrap();
-        m.vm.write(p + 80, &credentials(8)).unwrap();
+        m.vm.write(p + 80, &credentials(8, (1000, 1000))).unwrap();
         assert_eq!(m.message(3, p, 0, true), Err(1));
-        m.vm.write(p + 80, &credentials(1)).unwrap();
+        m.vm.write(p + 80, &credentials(1, (1000, 1000))).unwrap();
         assert_eq!(m.message(3, p, 0, true), Ok(4));
         m.vm.put(p + 80, 0).unwrap();
         assert_eq!(m.message(4, p, 0, false), Ok(4));
-        assert_eq!(m.vm.read(p + 80, 12).unwrap(), credentials(1));
+        assert_eq!(m.vm.read(p + 80, 12).unwrap(), credentials(1, (1000, 1000)));
     }
 
     #[test]

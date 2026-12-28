@@ -105,7 +105,7 @@ impl Session {
         Ok(())
     }
 
-    /// The runtime's AF_UNIX peer credentials always use guest UID 1000.
+    /// The notification service observes peers in the initial namespace (UID 1000).
     /// Permit that EXTERNAL identity or the implicit peer, and no FD passing.
     fn authenticate(&mut self, line: &[u8], guid: &str) -> Result<()> {
         use State::*;

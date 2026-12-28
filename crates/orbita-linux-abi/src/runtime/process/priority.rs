@@ -33,7 +33,7 @@ impl Machine<'_> {
                             .iter()
                             .any(|branch| branch.identity.group == id)
                 }
-                2 => matches!(id, 0 | 1000),
+                2 => id == 0 || self.family.userns().mapped(false) == Some(id as u32),
                 _ => return Err(22),
             };
             // Raw getpriority returns 20 - nice. libc converts back to

@@ -71,6 +71,15 @@ impl Machine<'_> {
                 });
             }
         }
+        if dir == "/proc/self" && !self.family.userns().initial() {
+            for key in crate::runtime::userns::CONTROLS {
+                items.push(Item {
+                    name: key["/proc/self/".len()..].into(),
+                    kind: 8,
+                    inode: self.locks.inode(key),
+                });
+            }
+        }
         items
     }
 
@@ -79,7 +88,8 @@ impl Machine<'_> {
         let cursor = desc.directory.as_ref().ok_or(20)?.clone();
         let mut pos = desc.offset.get();
         let mut items = cursor.0.borrow_mut();
-        if pos == 0 || items.is_empty() {
+        // An inherited cursor may have last been used in another namespace.
+        if pos == 0 || items.is_empty() || desc.path == "/proc/self" {
             let path = desc.current_path().into_owned();
             *items = self.entries(&path);
         }

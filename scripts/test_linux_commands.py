@@ -19,6 +19,19 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_userns_requires_actual_mapped_and_unchanged_parent_ids(self):
+        data = b"userns mapped 37:42 fork exec verified parent 1000:1000 unchanged\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-userns": 12345}
+        self.assertEqual(check(log, [("userns", data)], sizes)[0]["status"], 0)
+        for trace, body in ((log.replace("exit=0", "exit=19"), data),
+                            (log, data.replace(b"37:42", b"37:37")),
+                            (log, data.replace(b"1000:1000", b"1000:0042")),
+                            (log.replace("enosys=0", "enosys=1"), data)):
+            with self.assertRaises(ValueError):
+                check(trace, [("userns", body)], sizes)
+
     def test_process_local_checks_every_result_and_a_zero_exit(self):
         data = (b"truncate and zero regrowth ok\nUnix listener accepted child 42\n"
                 b"SIGCHLD and waitpid status 7\nno_new_privs inherited\nPI futex ownership transferred\n")

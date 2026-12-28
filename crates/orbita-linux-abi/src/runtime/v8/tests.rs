@@ -109,6 +109,13 @@ fn only_worker_is_read_only_and_detached_from_other_host_services() {
     assert_eq!(call(&mut m, 257, 0, p, 1), Err(30));
     assert_eq!(call(&mut m, 41, 2, 1, 0), Err(97));
     assert_eq!(call(&mut m, 57, 0, 0, 0), Err(1));
+    assert_eq!(call(&mut m, 56, 0x1000_0011, 0, 0), Err(1));
+    for flags in [0, 0x1000_0000] {
+        m.vm.put(p + 128, flags).unwrap();
+        m.vm.put(p + 160, 17).unwrap();
+        assert_eq!(call(&mut m, 435, p + 128, 88), Err(1));
+    }
+    assert_eq!(m.family.count(), 0);
     assert_eq!(call(&mut m, 59, p, 0, 0), Err(1));
     assert_eq!(call(&mut m, 3, 2, 0, 0), Err(9));
     let fd = call(&mut m, 2, p, 0, 0).unwrap();

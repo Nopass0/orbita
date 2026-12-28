@@ -943,7 +943,7 @@ impl Machine<'_> {
                     (1, 17) if s.pair().is_some() => {
                         let len = integer(&self.vm, e)?.min(12);
                         self.vm.writable(e, 4)?;
-                        let credentials = s.pair().unwrap().peer_credentials();
+                        let credentials = s.pair().unwrap().peer_credentials(self.family.userns().ids());
                         self.vm.write(d, &credentials[..len as usize])?;
                         self.vm.write(e, &len.to_le_bytes())?;
                         return Ok(0);
