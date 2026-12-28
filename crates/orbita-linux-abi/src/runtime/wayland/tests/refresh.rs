@@ -9,6 +9,7 @@ fn pump(m: &mut Machine<'_>, ms: u64) {
     let mut cx = Pixels {
         fs: &m.fs,
         memory: &m.vm,
+        family: &m.family,
         locks: &mut m.locks,
     };
     m.display

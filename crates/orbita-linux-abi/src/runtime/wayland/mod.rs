@@ -224,6 +224,7 @@ impl Machine<'_> {
                 fs: &self.fs,
                 locks: &mut self.locks,
                 memory: &self.vm,
+                family: &self.family,
             };
             display.pump(&mut cx, self.trace || display.diagnostic);
             #[cfg(all(feature = "launch-profile", not(feature = "tools")))]

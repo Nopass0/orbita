@@ -20,6 +20,7 @@ pub(super) struct Pixels<'a> {
     pub fs: &'a Store,
     pub locks: &'a mut Registry,
     pub memory: &'a Memory,
+    pub family: &'a crate::runtime::process::Family,
 }
 
 struct File {
@@ -243,10 +244,27 @@ impl Buffer {
                 return Err("invalid damage span");
             }
             cx.memory.read_shared_slice(
-                self.file.inode, self.offset as u64, need, span.start, &mut raw[span],
+                self.file.inode, self.offset as u64, need, span.start, &mut raw[span.clone()],
             )
         };
-        read.map_err(|_| "buffer has no readable shared mapping")?;
+        if read.is_err() {
+            // A client can send a readable file after munmap, or fill it
+            // with pwrite without mapping it. The pool still owns the
+            // original open description. Do not look up a new path, and
+            // do not fall back to stale bytes if any process still maps it.
+            if cx.memory.has_shared_file(self.file.inode) {
+                return Err("buffer has no readable shared mapping");
+            }
+            if cx.family.parked_memory().any(|vm| vm.has_shared_file(self.file.inode)) {
+                return Err("buffer still mapped by another process");
+            }
+            let name = self.file.descriptor.current_path();
+            let offset = self.offset as usize;
+            let bytes = cx.fs.files.get(name.as_ref())
+                .and_then(|file| file.get(offset..offset + need))
+                .ok_or("missing committed shared file")?;
+            raw[span.clone()].copy_from_slice(&bytes[span]);
+        }
         Ok(Snapshot {
             raw,
             start: 0,

@@ -60,6 +60,12 @@ impl Memory {
         Ok(())
     }
 
+    /// The in-memory file can be older than a writable mapping. Never
+    /// substitute its contents for a live, inaccessible or partial mapping.
+    pub(crate) fn has_shared_file(&self, inode: u64) -> bool {
+        self.areas.iter().any(|area| area.shared.is_some_and(|s| s.inode == inode))
+    }
+
     /// A read-only view of an O_RDWR file may still be promoted by
     /// mprotect. Treat it as a writer for F_SEAL_WRITE as well.
     pub(crate) fn shared_writable(&self, inode: u64) -> bool {

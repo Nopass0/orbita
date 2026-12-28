@@ -36,6 +36,7 @@ fn output(m: &mut Machine<'_>, stream: &Local) -> Vec<u8> {
     let mut cx = Pixels {
         fs: &m.fs,
         memory: &m.vm,
+        family: &m.family,
         locks: &mut m.locks,
     };
     m.display.as_mut().unwrap().pump(&mut cx, false);
@@ -187,6 +188,7 @@ fn pool_for(m: &mut Machine<'_>, fd: u64) -> Pool {
     let mut cx = Pixels {
         fs: &m.fs,
         memory: &m.vm,
+        family: &m.family,
         locks: &mut m.locks,
     };
     Pool::open(fd, 8192, &mut cx).unwrap()
@@ -309,6 +311,7 @@ fn display_requires_a_readable_file_and_a_matching_live_mapping() {
         flag.sample(&mut Pixels {
             fs: &m.fs,
             memory: &m.vm,
+            family: &m.family,
             locks: &mut m.locks,
         })
     };
@@ -323,12 +326,75 @@ fn display_requires_a_readable_file_and_a_matching_live_mapping() {
         .sample(&mut Pixels {
             fs: &m.fs,
             memory: &m.vm,
+            family: &m.family,
             locks: &mut m.locks,
         })
         .unwrap();
     assert_eq!(image.rgb, [24, 26, 30, 15, 15, 16]);
     m.files(77, [fd, 4, 0, 0, 0, 0]).unwrap();
     assert!(sample(&mut m).is_err());
+}
+
+fn sample_pixels(m: &mut Machine<'_>, buffer: &shm::Buffer) -> Result<Frame> {
+    buffer.sample(&mut Pixels {
+        fs: &m.fs,
+        memory: &m.vm,
+        family: &m.family,
+        locks: &mut m.locks,
+    })
+}
+
+fn unmap_pixels(m: &mut Machine<'_>, addr: u64, bytes: u64) {
+    let mut r = crate::context::Registers { rax: 11, ..Default::default() };
+    assert_eq!(m.syscall(&mut r, [addr, bytes, 0, 0, 0, 0]), Ok(0));
+}
+
+#[test]
+fn pool_keeps_flushed_pixels_after_unmap_and_last_client_close() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    let (fd, addr) = shared(&mut m, p);
+    let pool = pool_for(&mut m, fd);
+    let source = pool.buffer([4092, 2, 1, 8, 1]).unwrap();
+    m.vm.write(addr + 4092, &[1, 2, 3, 0, 4, 5, 6, 0]).unwrap();
+    unmap_pixels(&mut m, addr, 4096);
+    // A partially mapped buffer must not mix two versions.
+    assert!(sample_pixels(&mut m, &source).is_err());
+    unmap_pixels(&mut m, addr + 4096, 4096);
+    assert!(m.close_fd(fd as i32));
+    let (new, other) = shared(&mut m, p);
+    assert_eq!(new, fd);
+    m.vm.write(other + 4092, &[255; 8]).unwrap();
+    drop(pool);
+    assert_eq!(sample_pixels(&mut m, &source).unwrap().rgb, [3, 2, 1, 6, 5, 4]);
+}
+
+#[test]
+fn display_accepts_pwrite_at_offset_without_a_client_mapping() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    m.vm.write(p, b"pixels\0").unwrap();
+    let fd = m.files(319, [p, 1, 0, 0, 0, 0]).unwrap();
+    m.files(77, [fd, 8192, 0, 0, 0, 0]).unwrap();
+    let source = pool_for(&mut m, fd).buffer([88, 1, 1, 4, 1]).unwrap();
+    m.vm.write(p, &[44, 55, 66, 0]).unwrap();
+    assert_eq!(m.files(18, [fd, p, 4, 88, 0, 0]), Ok(4));
+    assert_eq!(sample_pixels(&mut m, &source).unwrap().rgb, [66, 55, 44]);
+    m.files(77, [fd, 91, 0, 0, 0, 0]).unwrap();
+    assert!(sample_pixels(&mut m, &source).is_err());
+}
+
+#[test]
+fn display_never_falls_back_to_stale_bytes_if_a_peer_keeps_the_mapping() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    let (fd, addr) = shared(&mut m, p);
+    let buffer = pool_for(&mut m, fd).buffer([0, 1, 1, 4, 1]).unwrap();
+    let r = crate::context::Registers::default();
+    m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+    unmap_pixels(&mut m, addr, 8192);
+    assert!(matches!(sample_pixels(&mut m, &buffer),
+        Err("buffer still mapped by another process")));
 }
 
 #[test]
@@ -341,6 +407,7 @@ fn malformed_pool_extents_fail_before_any_frame_allocation() {
         let mut cx = Pixels {
             fs: &m.fs,
             memory: &m.vm,
+            family: &m.family,
             locks: &mut m.locks,
         };
         assert!(pool.grow(size, &mut cx).is_err());
@@ -502,6 +569,7 @@ fn presentation_reuses_capacity_and_preserves_a_pending_frame_on_read_failure() 
                 &mut Pixels {
                     fs: &m.fs,
                     memory: &m.vm,
+                    family: &m.family,
                     locks: &mut m.locks,
                 },
             )
@@ -546,6 +614,7 @@ fn conversion_cost_per_presentation() {
     let mut cx = Pixels {
         fs: &m.fs,
         memory: &m.vm,
+        family: &m.family,
         locks: &mut m.locks,
     };
     let pool = Pool::open(file, LEN, &mut cx).unwrap();
