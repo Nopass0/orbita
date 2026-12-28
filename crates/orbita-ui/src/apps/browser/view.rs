@@ -352,10 +352,14 @@ impl Tab {
             self.cancel(cx.sys);
         } else if go {
             cx.ui.hide_keyboard = true;
+            let from_home = self.url() == location::HOME;
+            cx.ui.focus = None;
             if !self.address.text.trim().is_empty() {
                 self.navigate(&self.prefs.submission(&self.address.text), cx.sys);
+                if from_home {
+                    self.focus_network_after_home(cx.ui, scope);
+                }
             }
-            cx.ui.focus = None;
         } else if back && self.current > 0 {
             self.move_history(self.current - 1, cx.sys);
         } else if next && self.current + 1 < self.history.len() {
@@ -384,7 +388,7 @@ impl Tab {
         cx.ui.p.rect(painted, 0., Paint::Solid(paper));
         let area = self.file_shelf(cx, area);
         let content = self.panel == Panel::Page && area.bottom() >= edge - 0.5;
-        let inspector = content && self.inspector.is_some() && self.url() != location::HOME;
+        let inspector = content && self.inspector.is_some();
         let under = if content && !inspector && self.problem.is_none() { inset } else { 0. };
         if inspector && inset > 0. {
             cx.ui.p.rect(Rect::new(area.x, edge, area.w, inset), 0.,
@@ -401,8 +405,8 @@ impl Tab {
         let opacity = self.motion.reveal(cx.ui, self.panel, self.awaiting_page());
         cx.ui.p.push_opacity(opacity);
         match self.panel {
-            Panel::Page if self.url() == location::HOME => self.home(cx, area, under),
             Panel::Page if self.inspector.is_some() => self.inspect_page(cx, scope, area, advance),
+            Panel::Page if self.url() == location::HOME => self.home(cx, area, under),
             Panel::Page => {
                 let pane = self.page_viewport(area, d);
                 cx.ui.push_clip(area, 0.);

@@ -664,7 +664,9 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
     command(base + "/journal")
     wait_for(server, "/ready", serial, timeout=160)
     gui["wait_for_gui_cycles"](serial, 4)
-    press("ctrl", "shift", "e")
+    # A fresh-tab panel must survive navigation without being reopened.
+    if not server.v8_journal or server.storage:
+        press("ctrl", "shift", "e")
     network = capture("network")
     require_area(network, (27, 90, 120), 4200)
     if server.storage:
@@ -677,10 +679,16 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
         if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
             raise RuntimeError("guest restarted")
         return
-    # Start from the first quick category after All. Narrow it using
-    # metadata, not the digits in the request URL or response length.
+    from web_journal import verify_errors, verify_fetch_order
+    # Check the first F6 independently. Otherwise the query below can
+    # mask a dropped keyboard focus after navigation from Home.
     press("f6")
     capture("network-errors")
+    first = 1
+    if server.v8_journal:
+        press("ctrl", "shift", "s")
+        verify_errors(persisted("Загрузки/Orbita-Network-1.txt").decode("utf-8"), base)
+        first += 1
     press("ctrl", "f")
     command("type:fetch status:4xx")
     gui["wait_for_gui_cycles"](serial, 2)
@@ -688,16 +696,17 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
     press("ret")
     capture("network-response")
     press("ctrl", "shift", "s")
-    log = persisted("Загрузки/Orbita-Network-1.txt").decode("utf-8")
-    from web_journal import verify_errors, verify_fetch_order
+    log = persisted(f"Загрузки/Orbita-Network-{first}.txt").decode("utf-8")
     verify_errors(log, base)
     press("esc")  # Back to the filtered table.
     press("esc")  # Clear the text filter, keep the Errors group.
+    capture("network-filter-cleared")
     press("f6")   # Fetch only. Its three entries completed in a different order.
+    capture("network-fetch")
     press("f8")   # Largest decoded response first.
     capture("network-bytes")
     press("ctrl", "shift", "s")
-    ordered = persisted("Загрузки/Orbita-Network-2.txt").decode("utf-8")
+    ordered = persisted(f"Загрузки/Orbita-Network-{first + 1}.txt").decode("utf-8")
     verify_fetch_order(ordered, base)
     press("ctrl", "shift", "j")
     gui["wait_for_gui_cycles"](serial, 4)
@@ -942,6 +951,15 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
         server.sources[confirmed] = ("text/plain", b"ack")
     base = f"http://10.0.2.2:{server.server_port}"
     capture("home")
+    if getattr(server, "v8_journal", False) and not server.storage:
+        # Arm the network panel *before* the first request. Opening on Home
+        # must not fetch a page or start a script context.
+        key("ctrl", "shift", "e")
+        gui["wait_for_gui_cycles"](serial, 3)
+        capture("network-home")
+        from web_v8 import STARTED
+        if server.seen or STARTED in serial.read_text(errors="replace"):
+            raise RuntimeError("empty inspector ran a page on Home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     if getattr(server, "v8_async", False):

@@ -5,7 +5,7 @@ use crate::input::{Key, KeyEvent, Modifiers};
 fn press(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, key: Key, chord: bool) {
     let mods = Modifiers {
         ctrl: chord,
-        shift: chord && key != Key::F(10),
+        shift: chord && !matches!(key, Key::F(10) | Key::Char('l')),
         ..Default::default()
     };
     let input = FrameInput {
@@ -46,6 +46,56 @@ fn press(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, key: Key, chord
     drain(t, sys);
     frame(t, sys, ui, width, None, false);
     drain(t, sys);
+}
+
+#[test]
+fn inspector_on_a_fresh_tab_keeps_the_first_request_but_has_no_page_realm() {
+    let _slot = JS_SLOT.lock().unwrap();
+    for width in [390, 1024] {
+        let mut tab = Tab::blank(44);
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        ui.touch = width < 500;
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(12), false);
+        assert!(tab.inspector.is_some());
+        for shortcut in ['j', 'c', 'm', 'y', 'e'] {
+            press(&mut tab, &mut sys, &mut ui, width, Key::Char(shortcut), true);
+            assert!(tab.inspector.is_some());
+            assert!(ui.focus.is_none());
+            assert_eq!(tab.url(), location::HOME);
+            assert!(!tab.session.enabled);
+            assert!(sys.script_origins.is_empty());
+            assert!(sys.requests.is_empty());
+            assert!(tab.resources.network.rows.is_empty());
+        }
+        press(&mut tab, &mut sys, &mut ui, width, Key::Escape, false);
+        assert!(tab.inspector.is_none());
+        press(&mut tab, &mut sys, &mut ui, width, Key::Char('e'), true);
+        assert!(tab.inspector.is_some());
+        tab.prefs.scripts = false;
+        tab.prefs.record = false;
+        press(&mut tab, &mut sys, &mut ui, width, Key::Char('l'), true);
+        let address_focus = ui.focus.expect("Ctrl+L must focus the address");
+        tab.address = crate::ui::TextEdit::new(BASE);
+        press(&mut tab, &mut sys, &mut ui, width, Key::Enter, false);
+        let table_focus = ui.focus.expect("first Network table takes focus after Enter");
+        assert_ne!(table_focus, address_focus);
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(6), false);
+        assert_eq!(ui.focus, Some(table_focus));
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        assert_eq!(sys.requests.first().map(String::as_str), Some(BASE));
+        assert!(tab.inspector.is_some());
+        assert!(tab.resources.network.rows.iter().any(|row| row.url == BASE));
+        tab.navigate(location::HOME, &mut sys);
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        assert!(tab.inspector.is_some());
+        assert!(tab.resources.network.rows.is_empty());
+        assert!(tab.session.console.rows.is_empty());
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(12), false);
+        assert!(tab.inspector.is_none());
+    }
 }
 
 #[test]

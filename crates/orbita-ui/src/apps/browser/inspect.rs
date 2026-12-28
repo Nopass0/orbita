@@ -111,7 +111,7 @@ impl Tab {
     }
 
     pub(super) fn inspectable(&self) -> bool {
-        self.panel == Panel::Page && self.url() != location::HOME
+        self.panel == Panel::Page
     }
     pub(super) fn inspect_toggle(&mut self, ui: &mut Ui, scope: u64, preset: Option<usize>) {
         if !self.inspectable() {
@@ -124,21 +124,26 @@ impl Tab {
             ui.focus = None;
             ui.hide_keyboard = true;
         } else {
+            let home = self.url() == location::HOME;
             let tools = self.inspector.get_or_insert_with(|| {
                 Box::new(Inspector {
                     opening: ui.now,
                     ..Default::default()
                 })
             });
-            let selected = preset.unwrap_or(ELEMENTS);
+            // A fresh tab has no page realm. Let users watch the first
+            // request without exposing the trusted home controls as a DOM.
+            let selected = preset.unwrap_or(if home { NETWORK } else { ELEMENTS });
             tools.panel = if ui.views.browser.inspector.contains(selected) {
                 selected
             } else {
                 ELEMENTS
             };
-            tools.pick = preset == Some(ELEMENTS);
-            tools.enter = tools.panel == CONSOLE;
-            ui.focus = if tools.enter {
+            tools.pick = !home && preset == Some(ELEMENTS);
+            tools.enter = !home && tools.panel == CONSOLE;
+            ui.focus = if home {
+                None
+            } else if tools.enter {
                 Some(command(tool(scope, self.slot)))
             } else if tools.journal_panel() || tools.panel == SOURCES {
                 Some(journal::table(tool(scope, self.slot), tools.panel))
@@ -151,10 +156,24 @@ impl Tab {
         ui.anims.mark_active();
     }
 
+    // Home has no document or request table to focus. A user who opened
+    // Network there should be able to filter the first navigation with F6.
+    // Only the trusted address bar submission can transfer that focus.
+    pub(super) fn focus_network_after_home(&self, ui: &mut Ui, scope: u64) {
+        if self.url() != location::HOME
+            && self.panel == Panel::Page
+            && self.inspector.as_ref().is_some_and(|tools| tools.panel == NETWORK)
+        {
+            ui.focus = Some(journal::table(tool(scope, self.slot), NETWORK));
+            ui.keys_taken = true; // Enter submitted the address, not a request row.
+        }
+    }
+
     pub(super) fn inspect_keys(&mut self, ui: &mut Ui, scope: u64) -> bool {
         if !self.inspectable() {
             return false;
         }
+        let home = self.url() == location::HOME;
         let input = &ui.input;
         if input.pressed(Key::F(12)) || input.ctrl_shift('i') {
             self.inspect_toggle(ui, scope, None);
@@ -169,6 +188,13 @@ impl Tab {
         } else if input.ctrl_shift('e') {
             self.inspect_toggle(ui, scope, Some(NETWORK));
         } else if let Some(tools) = self.inspector.as_mut() {
+            if home {
+                if ui.focus.is_none() && input.pressed(Key::Escape) {
+                    self.inspect_toggle(ui, scope, None);
+                    return true;
+                }
+                return false;
+            }
             let key = tool(scope, self.slot);
             let owns = tools.owns_input(ui, key);
             if tools.panel == STYLES
@@ -223,6 +249,7 @@ impl Tab {
         let (page, bar, side) = tools.split(cx.ui, area);
         let d = cx.ui.views.browser;
         if page.w > 32. && page.h > 32. {
+            let home = self.url() == location::HOME;
             let pane = self.page_viewport(page, d);
             cx.ui.push_clip(page, 0.);
             if cx.ui.left_pressed() && page.contains(cx.ui.mouse) && tools.owns_input(cx.ui, scope)
@@ -233,11 +260,15 @@ impl Tab {
                 || bar.contains(cx.ui.mouse)
                 || tools.owns_input(cx.ui, scope) && !cx.ui.left_pressed();
             let held = mask.then(|| cx.ui.hold_input());
-            self.page(cx, pane, advance);
+            if home {
+                self.home(cx, page, 0.);
+            } else {
+                self.page(cx, pane, advance);
+            }
             if let Some(held) = held {
                 cx.ui.resume_input(held);
             }
-            if epoch == self.epoch && self.problem.is_none() && self.pending.is_none() {
+            if !home && epoch == self.epoch && self.problem.is_none() && self.pending.is_none() {
                 let (_, viewport) = pane.split_top(if self.find.is_some() { 24. } else { 0. });
                 tools.outline(cx.ui, scope, self, viewport);
             }
@@ -489,20 +520,26 @@ impl Inspector {
         } else {
             nav
         };
-        let (pick, nav) = nav.split_left(35.);
-        if action(
-            ui,
-            id2(scope, 6),
-            pick,
-            Icon::IFocus,
-            l.text("Выбрать элемент", "Pick an element"),
-            self.pick,
-        ) {
-            self.pick = !self.pick;
-            self.panel = ELEMENTS;
-            ui.focus = None;
-            ui.hide_keyboard = true;
-        }
+        let home = tab.url() == location::HOME;
+        let nav = if home {
+            nav
+        } else {
+            let (pick, nav) = nav.split_left(35.);
+            if action(
+                ui,
+                id2(scope, 6),
+                pick,
+                Icon::IFocus,
+                l.text("Выбрать элемент", "Pick an element"),
+                self.pick,
+            ) {
+                self.pick = !self.pick;
+                self.panel = ELEMENTS;
+                ui.focus = None;
+                ui.hide_keyboard = true;
+            }
+            nav
+        };
         let width = (nav.w / d.inspector.iter().len() as f32).min(123.);
         let items = captions(l);
         let labels = width >= 80.
@@ -537,8 +574,8 @@ impl Inspector {
                 self.panel = i;
                 self.pick = false;
                 self.enter = false;
-                ui.focus =
-                    (self.journal_panel() || i == SOURCES).then_some(journal::table(scope, i));
+                ui.focus = (!home && (self.journal_panel() || i == SOURCES))
+                    .then_some(journal::table(scope, i));
                 ui.hide_keyboard = true;
             }
         }
@@ -551,7 +588,21 @@ impl Inspector {
         if self.panel != STORAGE || !open {
             self.storage = storage::Storage::default();
         }
-        if self.panel == STORAGE && work.h >= 44. {
+        if home {
+            // Only the selected panel and docking controls are active until
+            // a document loads. No evaluation, storage, export or picking.
+            if work.h >= 44. {
+                let (title, rest) = work.inset_xy(12., 5.).split_top(28.);
+                ui.p.text_in(title, &text::LABEL_MD, items[self.panel].0, t.ink, 0.);
+                ui.p.text_in(
+                    rest.split_top(22.).0,
+                    &text::LABEL_SM,
+                    l.text("Откройте страницу для проверки", "Open a page to inspect it"),
+                    t.ink_muted,
+                    0.,
+                );
+            }
+        } else if self.panel == STORAGE && work.h >= 44. {
             self.storage.display(ui, id2(scope, 0xd1), tab, work);
         } else if self.panel == SOURCES && work.h >= 44. {
             self.sources.display(ui, scope, tab, work);
