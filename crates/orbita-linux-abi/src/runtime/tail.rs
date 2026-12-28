@@ -1,5 +1,6 @@
 //! Opt-in failure diagnostics. No guest arguments, successful return values,
 //! instruction pointers, process names or other application text are retained.
+use crate::memory::ProtectionDenial;
 use crate::prelude::*;
 use core::fmt::Write;
 
@@ -12,6 +13,7 @@ struct Call {
     error: u8,
     role: u8,
     repeats: u8,
+    protection: Option<ProtectionDenial>,
 }
 
 struct Recent<const N: usize> {
@@ -33,6 +35,7 @@ impl<const N: usize> Recent<N> {
         let last = &mut self.records[(self.next + N - 1) % N];
         if last.repeats != 0
             && (last.number, last.error, last.role) == (call.number, call.error, call.role)
+            && last.protection == call.protection
         {
             last.repeats = last.repeats.saturating_add(1);
         } else {
@@ -61,6 +64,9 @@ impl<const N: usize> Recent<N> {
             } else if call.error != 0 {
                 let _ = write!(text, "/{}", call.error);
             }
+            if let Some(reason) = call.protection {
+                let _ = write!(text, "({reason:?})");
+            }
             if call.repeats > 1 {
                 let _ = write!(text, "x{}", call.repeats);
             }
@@ -73,6 +79,7 @@ pub(super) struct Tail {
     calls: Recent<32>,
     errors: Recent<16>,
     pub(super) child: Option<History>,
+    pub(super) protection: Option<ProtectionDenial>,
 }
 
 impl Tail {
@@ -91,6 +98,7 @@ impl Tail {
                 (false, false) => b'T',
             },
             repeats: 1,
+            protection: self.protection.take().filter(|_| nr == 10 && error == Some(13)),
         };
         self.calls.push(call);
         if error.is_some() {
@@ -138,5 +146,32 @@ mod tests {
             tail.failure(),
             "cannot resume calls C9/12x255 C9 T9 W?/? errors C9/12x255 W?/?"
         );
+    }
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::*;
+    use crate::{context::Registers, memory::PAGE, runtime::Machine, store::Store};
+
+    #[test]
+    fn denial_records_distinguish_policy_without_addresses_or_arguments() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(PAGE, PAGE, 3).unwrap();
+        m.vm.put(p, 123456789).unwrap();
+        m.vm.noexec(p, PAGE).unwrap();
+        for (prot, expected) in [(7, 13), (5, 13), (5, 13), (1, 0)] {
+            let result = m.dispatch(&mut Registers { rax: 10, ..Default::default() },
+                [p, PAGE, prot, 0, 0, 0]).unwrap();
+            assert_eq!(result, if expected == 0 { Ok(0) } else { Err(expected) });
+            m.tail.push(10, true, false, result.err());
+        }
+        assert_eq!(m.vm.word(p), Ok(123456789));
+        assert_eq!(m.tail.failure(), concat!(
+            "cannot resume calls C10/13(WritableCode) C10/13(NoExec)x2 C10 ",
+            "errors C10/13(WritableCode) C10/13(NoExec)x2"
+        ));
+        assert_eq!(core::mem::size_of::<Call>(), 6);
     }
 }

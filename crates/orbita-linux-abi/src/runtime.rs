@@ -455,6 +455,9 @@ impl<'a> Machine<'a> {
         } else {
             Some((0, true))
         };
+        // Only MAP_PRIVATE | MAP_ANONYMOUS can participate in lazy
+        // discard, wipe-on-fork and private remapping as zero-filled pages.
+        let anonymous = file.is_none() && flags & 3 == 2;
         let prot = rights as u32;
         #[cfg(not(feature = "tools"))]
         let private_file = file.is_some() && shared.is_none() && !noexec && flags & 0x100000 == 0;
@@ -493,13 +496,13 @@ impl<'a> Machine<'a> {
                 }
                 self.vm.release(hint, len)?;
             }
-            self.vm.map(hint, len, initial)?
+            self.vm.map_as(hint, len, initial, anonymous)?
         } else if hint != 0
-            && let Ok(at) = self.vm.map(hint, len, initial)
+            && let Ok(at) = self.vm.map_as(hint, len, initial, anonymous)
         {
             at
         } else {
-            self.vm.allocate(len, PAGE, initial)?
+            self.vm.allocate_as(len, PAGE, initial, anonymous)?
         };
         if let Some(data) = &file {
             let bytes = data.get(offset as usize..).unwrap_or_default();
@@ -514,8 +517,6 @@ impl<'a> Machine<'a> {
                 self.vm.release(at, len)?;
                 return Err(error);
             }
-        } else if flags & 3 == 2 {
-            self.vm.anonymous(at, len)?;
         }
         if initial != 0 && initial != prot && let Err(error) = self.vm.protect(at, len, prot) {
             self.vm.release(at, len)?;
@@ -629,11 +630,20 @@ impl<'a> Machine<'a> {
             #[cfg(not(feature = "tools"))]
             317 => self.seccomp(r.rax, args),
             9 => self.mmap(args),
+            // Linux accepts an aligned empty range. No page or file is
+            // touched. Bad flags and W+X still enter the normal checks.
+            10 if b == 0 && a % PAGE == 0 && c <= 5 => Ok(0),
             10 => {
                 if c <= 7 && c & 2 == 0 {
                     self.writeback(a, b, false)?;
                 }
-                self.vm.protect(a, b, c.try_into().map_err(|_| 22)?)?;
+                let prot = c.try_into().map_err(|_| 22)?;
+                let change = self.vm.protect(a, b, prot);
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                if change == Err(13) {
+                    self.tail.protection = self.vm.protection_denial(a, b, prot);
+                }
+                change?;
                 Ok(0)
             }
             11 => {
@@ -794,6 +804,10 @@ impl<'a> Machine<'a> {
         let n = regs.rax;
         #[cfg(not(feature = "tools"))]
         if let Err(errno) = self.check_filter(regs, &args) {
+            #[cfg(feature = "syscall-tail")]
+            if n == 10 && errno == 13 {
+                self.tail.protection = Some(crate::memory::ProtectionDenial::Filter);
+            }
             return Some(Err(errno));
         }
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));

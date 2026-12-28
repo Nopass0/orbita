@@ -25,6 +25,16 @@ const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
 
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProtectionDenial {
+    WritableCode,
+    NoExec,
+    SharedCeiling,
+    ReadOnly,
+    Filter,
+}
+
 #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
 mod initialized;
 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
@@ -33,6 +43,8 @@ mod program;
 #[cfg(not(feature = "tools"))]
 mod remap;
 mod resize;
+#[cfg(test)]
+mod reservations;
 mod shared;
 
 #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
@@ -577,8 +589,19 @@ impl Memory {
 
     /// Map an unused interval at a fixed page address, reserving inaccessible pages lazily.
     pub fn map(&mut self, at: u64, len: u64, prot: u32) -> Result<u64> {
+        self.map_as(at, len, prot, false)
+    }
+
+    pub(super) fn map_as(&mut self, at: u64, len: u64, prot: u32, anonymous: bool) -> Result<u64> {
+        self.map_at(self.first(at), at, len, prot, anonymous)
+    }
+
+    // The gap finder already knows the insertion index. Validate both
+    // boundaries before committing pages, even when the index is a hint.
+    fn map_at(
+        &mut self, index: usize, at: u64, len: u64, prot: u32, anonymous: bool,
+    ) -> Result<u64> {
         let end = extent(at, len)?;
-        let index = self.first(at);
         if prot > 7 {
             return Err(EINVAL);
         }
@@ -586,30 +609,45 @@ impl Memory {
         if prot & 6 == 6 {
             return Err(13);
         }
-        if self.areas.get(index).is_some_and(|a| a.lo < end) {
+        let left = index.checked_sub(1).and_then(|i| self.areas.get(i));
+        let right = self.areas.get(index);
+        if index > self.areas.len() || left.is_some_and(|a| a.hi > at)
+            || right.is_some_and(|a| a.lo < end)
+        {
             return Err(17);
         }
-        self.areas.try_reserve(1).map_err(|_| ENOMEM)?;
-        if prot != 0 {
-            self.change(COMMIT, at, end, prot)?
+        let fresh = Area {
+            lo: at,
+            hi: end,
+            prot,
+            backed: prot != 0,
+            anonymous,
+            dont_fork: false,
+            wipe_on_fork: false,
+            noexec: false,
+            immutable: false,
+            file: FileSnapshot::None,
+            shared: None,
+        };
+        // Use the final inheritance and zero-fill policy from the start.
+        // Never split an unrelated file mapping to tag an anonymous page.
+        let joins_left = left.is_some_and(|a| a.adjacent(fresh));
+        let joins_right = right.is_some_and(|a| fresh.adjacent(*a));
+        if !joins_left && !joins_right {
+            self.areas.try_reserve(1).map_err(|_| ENOMEM)?;
         }
-        self.areas.insert(
-            index,
-            Area {
-                lo: at,
-                hi: end,
-                prot,
-                backed: prot != 0,
-                anonymous: false,
-                dont_fork: false,
-                wipe_on_fork: false,
-                noexec: false,
-                immutable: false,
-                file: FileSnapshot::None,
-                shared: None,
-            },
-        );
-        self.merge(index, index + 1);
+        if prot != 0 {
+            self.change(COMMIT, at, end, prot)?;
+        }
+        match (joins_left, joins_right) {
+            (false, false) => self.areas.insert(index, fresh),
+            (false, true) => self.areas[index].lo = at,
+            (true, false) => self.areas[index - 1].hi = end,
+            (true, true) => self.areas[index - 1].hi = self.areas.remove(index).hi,
+        }
+        if at == self.prefix_end {
+            self.prefix_end = end;
+        }
         Ok(at)
     }
 
@@ -629,6 +667,12 @@ impl Memory {
 
     /// Find and map an aligned unused interval with the requested permissions.
     pub fn allocate(&mut self, len: u64, align: u64, prot: u32) -> Result<u64> {
+        self.allocate_as(len, align, prot, false)
+    }
+
+    pub(super) fn allocate_as(
+        &mut self, len: u64, align: u64, prot: u32, anonymous: bool,
+    ) -> Result<u64> {
         if !align.is_power_of_two() || align < PAGE || align > HIGH - MAP_BASE {
             return Err(EINVAL);
         }
@@ -636,26 +680,31 @@ impl Memory {
         let base = MAP_BASE + PAGE;
         let span = extent(base, len)? - base;
         let mut prefix = self.prefix_end.max(base);
-        let mut first = self.first(prefix);
-        while let Some(a) = self.areas.get(first)
+        let mut index = if self.areas.last().is_none_or(|a| a.hi <= prefix) {
+            self.areas.len()
+        } else {
+            self.first(prefix)
+        };
+        while let Some(a) = self.areas.get(index)
             && a.lo <= prefix
         {
             prefix = a.hi;
-            first += 1;
+            index += 1;
         }
         self.prefix_end = prefix;
         let mut cursor = align_up(prefix);
-        for a in &self.areas[first..] {
-            if a.hi <= cursor {
-                continue;
-            }
+        while let Some(a) = self.areas.get(index) {
             if a.lo.saturating_sub(cursor) >= span {
                 break;
             }
-            cursor = align_up(a.hi);
+            if a.hi > cursor {
+                cursor = align_up(a.hi);
+            }
+            index += 1;
         }
-        self.map(cursor, len, prot)
+        self.map_at(index, cursor, len, prot, anonymous)
     }
+
     /// Release the backed pages and reservations in an address range.
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
         let end = extent(at, len)?;
@@ -675,8 +724,9 @@ impl Memory {
         Ok(())
     }
 
-    /// Only anonymous private mmap allocations have zero-filled backing.
-    /// Never erase a loaded executable or replace a file mapping with zeros.
+    // Fixtures can mark a subrange of an existing mapping. Production
+    // mmap inserts the anonymous flag together with the new interval.
+    #[cfg(test)]
     pub(super) fn anonymous(&mut self, at: u64, len: u64) -> Result<()> {
         let end = extent(at, len)?;
         self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
@@ -824,6 +874,32 @@ impl Memory {
         self.merge(first, last);
         Ok(())
     }
+    // Called only for an actual EACCES from protect. Inspect metadata
+    // alone, without reading guest pages or retaining any syscall argument.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn protection_denial(
+        &self, at: u64, len: u64, prot: u32,
+    ) -> Option<ProtectionDenial> {
+        if prot & 6 == 6 {
+            return Some(ProtectionDenial::WritableCode);
+        }
+        let end = extent(at, len).ok()?;
+        for area in self.areas[self.first(at)..].iter().take_while(|a| a.lo < end) {
+            if area.noexec && prot & 4 != 0 {
+                return Some(ProtectionDenial::NoExec);
+            }
+            if let Some(shared) = area.shared {
+                if prot & !shared.ceiling != 0 {
+                    return Some(ProtectionDenial::SharedCeiling);
+                }
+                if prot & 2 != 0 && !shared.writable {
+                    return Some(ProtectionDenial::ReadOnly);
+                }
+            }
+        }
+        None
+    }
+
     /// Change permissions on a fully mapped interval.
     pub fn protect(&mut self, at: u64, len: u64, prot: u32) -> Result<()> {
         if prot > 7 {

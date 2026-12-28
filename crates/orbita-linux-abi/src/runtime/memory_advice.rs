@@ -312,3 +312,28 @@ fn wipe_commits_fresh_pages_or_fails_fork_without_touching_the_parent() {
     parent(&mut m, child);
     assert_eq!(m.vm.word(p), Ok(77));
 }
+
+#[test]
+fn empty_mprotect_validates_alignment_and_never_grants_rights() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.mmap([0, PAGE, 0, 0x22, u64::MAX, 0]).unwrap();
+    #[cfg(not(feature = "tools"))]
+    {
+        m.vm.page_probe = Some(|_, _, _, _| panic!("empty range cannot change physical pages"));
+    }
+    for prot in 0..=5 {
+        assert_eq!(call(&mut m, 10, p, 0, prot), Ok(0));
+        assert_eq!(call(&mut m, 10, p + PAGE, 0, prot), Ok(0));
+        assert_eq!(call(&mut m, 10, p + 1, 0, prot), Err(22));
+    }
+    assert_eq!(call(&mut m, 10, p, 0, u64::MAX), Err(22));
+    #[cfg(not(feature = "tools"))]
+    for prot in [6, 7] {
+        assert_eq!(call(&mut m, 10, p, 0, prot), Err(13));
+        assert_eq!(call(&mut m, 10, p, PAGE, prot), Err(13));
+    }
+    assert_eq!(m.vm.word(p), Err(14));
+    assert_eq!(m.vm.put(p, 99), Err(14));
+    assert!(!m.vm.executable_at(p));
+}
