@@ -59,6 +59,10 @@ mod radio;
 mod spans;
 pub use spans::Foreground;
 mod strings;
+#[cfg(test)]
+mod tests {
+    mod beacon;
+}
 mod watchers;
 mod web;
 pub use input::TextInput;

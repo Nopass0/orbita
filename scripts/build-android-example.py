@@ -22,6 +22,7 @@ EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
     "choices": ("Choices", "ChoiceActivity"),
     "density": ("Density", "DensityActivity"),
+    "beacon": ("Beacon", "BeaconActivity"),
     "inherited": ("Steps", "StepActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
@@ -142,6 +143,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 out.mkdir()
                 run("java", "-XX:ActiveProcessorCount=1", "-Xmx240m", "-cp", tools / "r8.jar",
                     "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay", "viewport", "charge"} else "26",
+                    *(["--release"] if example == "beacon" else []),
                     "--lib", tools / "android.jar",
                     "--output", out, *group)
                 entry = "classes.dex" if n == 1 else f"classes{n}.dex"
@@ -190,6 +192,8 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--choices", action="store_const", dest="example", const="choices",
                          help="compile Choices with dense and sparse integer switches")
+    samples.add_argument("--beacon", action="store_const", dest="example", const="beacon",
+                         help="build the four native bit and conversion operations with D8 release")
     samples.add_argument("--density", action="store_const", dest="example", const="density",
                          help="compile Density with both DEX float comparisons")
     samples.add_argument("--inherited", action="store_const", dest="example", const="inherited",

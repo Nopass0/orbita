@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:padding="12dp">
+    <TextView android:id="@+id/reading" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="24sp" android:gravity="center" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="battery" android:text="Battery level" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="temperature" android:text="Air temperature" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="station" android:text="Station code" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="altitude" android:text="Altitude" />
+</LinearLayout>

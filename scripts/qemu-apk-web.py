@@ -275,6 +275,33 @@ def density_exercise(phone, site, read, expect, installed):
     require(fraction(labels[0], labels[-1], area, 32) < 0.001, "mdpi label did not return")
 
 
+def beacon_exercise(phone, site, read, expect, installed):
+    """Match every visible sensor label with the APK's persisted reading."""
+    area = (62, 376, 418, 423)
+    path = "/home/user/Android/.storage/dev.orbita.beacon.prs"
+    previous = phone.frame("beacon", lambda f: not default_action(f, android["SHEET"])
+                           and fraction(f, installed, android["SHEET"]) > 0.07
+                           and android["contrast"](f, area, 45) > 85)
+    require(read(path) is None, "launch saved a reading before the first tap")
+    prefix = (b"ORBPREF\x01\x11dev.orbita.beacon" + hashlib.sha256(site.body).digest()
+              + b"\x01\x08readings\x04last\x02")
+    labels = []
+    for name, y, result in (("battery", 454, b"Battery 87%"),
+                            ("temperature", 516, "Air -12 °C".encode("utf-8")),
+                            ("station", 578, b"Station 65511"),
+                            ("altitude", 640, b"Altitude -25 m"),
+                            ("again", 454, b"Battery 87%")):
+        tap(phone, 237, y, 2)
+        expect(path, prefix + len(result).to_bytes(2, "little") + result)
+        previous = phone.frame("beacon-" + name,
+                               lambda f: fraction(f, previous, area, 32) > 0.005)
+        labels.append(previous)
+    require(fraction(labels[0], labels[-1], area, 32) < 0.001, "battery label did not return")
+    require(all(fraction(a, b, area, 32) > 0.005
+                for i, a in enumerate(labels[:-1]) for b in labels[:i]),
+            "two distinct readings showed the same label")
+
+
 def key_exercise(phone, installed, key):
     # Send through the VM keyboard, not an interpreter or testing API.
     area = (43, 466, 437, 575)
@@ -315,6 +342,9 @@ def exercise(phone, site, read, expect, key, line, library):
     tap(phone, 340, 944, 2)
     if getattr(site, "choices", False):
         switch_exercise(phone, installed)
+        return
+    if getattr(site, "beacon", False):
+        beacon_exercise(phone, site, read, expect, installed)
         return
     if getattr(site, "density", False):
         density_exercise(phone, site, read, expect, installed)
@@ -436,7 +466,7 @@ def check(args, site):
                 require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected reboot")
                 if site.third_party:
                     arm_fixture.check_native(text, review_only=True)
-                elif site.choices or site.density or site.jot:
+                elif site.choices or site.beacon or site.density or site.jot:
                     arm_fixture.check_native(text)
                 require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
             if args.reboot:
@@ -482,12 +512,15 @@ def run(options, file, followup=None, tls_peer=None):
         server.pad = getattr(options, "pad", False)
         server.choices = getattr(options, "choices", False)
         server.density = getattr(options, "density", False)
+        server.beacon = getattr(options, "beacon", False)
         server.home_icon = options.home_icon
         server.followup = followup.read_bytes() if followup else None
         if server.followup:
             server.installed, server.endpoint = links_saved, "/links.apk"
         elif server.choices:
             server.installed, server.endpoint = "/home/user/Android/dev.orbita.choices.apk", "/choices.apk"
+        elif server.beacon:
+            server.installed, server.endpoint = "/home/user/Android/dev.orbita.beacon.apk", "/beacon.apk"
         elif server.density:
             server.installed, server.endpoint = "/home/user/Android/dev.orbita.density.apk", "/density.apk"
         elif server.pad:
@@ -528,6 +561,8 @@ if __name__ == "__main__":
     examples = parser.add_mutually_exclusive_group()
     examples.add_argument("--choices", action="store_true",
                           help="exercise native packed and sparse switch branches on five taps")
+    examples.add_argument("--beacon", action="store_true",
+                          help="check the four native bit and conversion operations on five taps")
     examples.add_argument("--density", action="store_true",
                           help="compare screen density with mdpi, hdpi and ldpi using native DEX float branches")
     examples.add_argument("--pad", action="store_true",
@@ -552,6 +587,10 @@ if __name__ == "__main__":
         if options.home_icon or options.reboot:
             parser.error("--choices tests the five switch states in one boot")
         fixture = fixture.parent.parent / "choices/Choices.apk"
+    if options.beacon:
+        if options.home_icon or options.reboot:
+            parser.error("--beacon exercises four sensor readings in one boot")
+        fixture = fixture.parent.parent / "beacon/Beacon.apk"
     if options.density:
         if options.home_icon or options.reboot:
             parser.error("--density tests display comparisons in one boot")
@@ -586,6 +625,8 @@ if __name__ == "__main__":
         run(options, alias if options.alias else (jot if options.jot else fixture))
         if options.choices:
             print("ARM64_APK_SWITCH_PASS" if options.arm else "X86_64_APK_SWITCH_PASS")
+        if options.beacon:
+            print("ARM64_APK_BEACON_PASS" if options.arm else "X86_64_APK_BEACON_PASS")
         if options.density:
             print("ARM64_APK_DENSITY_PASS" if options.arm else "X86_64_APK_DENSITY_PASS")
         if options.pad:

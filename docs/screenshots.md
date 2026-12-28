@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec28-beacon"></a>
+## Android-приложение Beacon на ARM64
+
+Orbita Phone, ядро `1e225c18`, QEMU virt, два CPU, 384 МиБ,
+virtio-gpu 480×1040, масштаб 100 %. После установки APK из браузера
+кнопка Air temperature меняет показание на −12 °C. В этом примере D8
+сгенерировал `neg-float` с одним регистром для чтения и записи.
+Показания тестовые. [Как повторить](apk-native.md#проверка-в-установленном-приложении).
+
+![Beacon с показанием Air -12 °C](media/orbita-dec28-beacon-arm.webp)
+
 <a id="dec28-v8-plyr"></a>
 ## Картинка в картинке на странице с Plyr и V8
 
