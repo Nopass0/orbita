@@ -1,8 +1,8 @@
 //! Initialize a private fork copy while its frames are still unpublished.
 use super::super::{ENTRIES, alloc::vec::Vec};
 use super::{
-    ADDR_MASK, COPY_FLAGS, CommitPlan, FrameMemory, LEVELS, PRESENT, PRIVATE, Runs, checked_path,
-    committed_table, missing_tables, runs,
+    ADDR_MASK, COPY_FLAGS, FrameMemory, LEVELS, PAGE, Runs, checked_path, missing_tables, publish,
+    runs, valid_frames,
 };
 use crate::{PERSISTENT_FRAMES, PageFrame, PersistentFrameAllocator, PhysAddr};
 use spin::Mutex;
@@ -17,12 +17,15 @@ mod tests;
 /// owns both stopped roots, including their private page tables, and supplies
 /// the available frame budget after reservations. Existing sparse links and
 /// leaves must refer to live persistent frames. The active root itself may
-/// have been allocated at boot.
+/// have been allocated at boot. Keep all validated frames pinned and
+/// their access stable until return. In particular, once `frame_mut`
+/// succeeds for a destination table, it must keep succeeding throughout
+/// publication, including when two existing tables are being updated.
 ///
 /// Return the number of frames transferred to the destination. On failure
 /// neither mapping changes and every unpublished frame goes back to the pool.
-pub fn duplicate_persistent(
-    mem: &mut dyn FrameMemory,
+pub fn duplicate_persistent<M: FrameMemory + ?Sized>(
+    mem: &mut M,
     active: u64,
     parked: u64,
     start: u64,
@@ -40,9 +43,9 @@ struct Part {
     tables: usize,
 }
 
-fn duplicate_with(
+fn duplicate_with<M: FrameMemory + ?Sized>(
     pool: &Pool,
-    mem: &mut dyn FrameMemory,
+    mem: &mut M,
     active: u64,
     parked: u64,
     start: u64,
@@ -69,10 +72,13 @@ fn duplicate_with(
             {
                 let mut guard = pool.lock();
                 let owner = guard.as_mut()?;
-                if batch
-                    .iter()
-                    .any(|&entry| !runs::valid(entry) || !owner.ledger.owns(entry & ADDR_MASK))
-                {
+                // Validate the head of every run below. Only a valid
+                // physical successor can join it, regardless of rights.
+                let mut spans = batch
+                    .chunk_by(|&a, &b| (a & ADDR_MASK) + PAGE == (b & ADDR_MASK) && runs::valid(b));
+                if !spans.all(|span| {
+                    runs::valid(span[0]) && owner.ledger.owns_run(span[0] & ADDR_MASK, span.len())
+                }) {
                     return None;
                 }
             }
@@ -126,35 +132,26 @@ fn duplicate_with(
         }
     }
 
-    // All writable tables were checked and stay pinned. Commit the entire
-    // range with supervisor-only leaves, then restore just the inherited
-    // rights while both roots are stopped. No further allocation or failure.
-    CommitPlan {
-        mem,
-        root: parked,
-        start,
-        len,
-        rights: 0,
-        leaf: PRESENT | PRIVATE,
-        count,
+    // Validate all raw addresses before staging inherited rights. Leave
+    // the table prefixes untouched, including any between the two runs.
+    if !valid_frames(mem, &pending.frames) {
+        return None;
     }
-    .commit(&pending.frames)?;
-    pending.issued = 0;
-    for (part, (at, slots)) in parts.into_iter().zip(runs) {
-        let target = committed_table(mem, parked, at).expect("committed table");
-        for first in slots.clone().step_by(BATCH) {
-            let span = first..slots.end.min(first + BATCH);
-            let mut flags = [0; BATCH];
-            flags[..span.len()]
-                .copy_from_slice(&mem.frame(part.source).expect("source")[span.clone()]);
-            for (entry, old) in mem.frame_mut(target).expect("destination")[span]
-                .iter_mut()
-                .zip(flags)
-            {
-                *entry = (*entry & ADDR_MASK) | (old & COPY_FLAGS);
-            }
+    // On a late failure, recover the original addresses even if only
+    // the first run carries flags. Before validation no bits can be lost.
+    pending.release_mask = ADDR_MASK;
+    let mut rest = &mut pending.frames[..];
+    for (part, (_, slots)) in parts.into_iter().zip(runs.clone()) {
+        let (data, tail) = rest[part.tables..].split_at_mut(slots.len());
+        for (frame, &old) in data.iter_mut().zip(&mem.frame(part.source)?[slots]) {
+            *frame |= old & COPY_FLAGS;
         }
+        rest = tail;
     }
+    // Each destination leaf is written once, after all copies are ready
+    // and while the caller still owns both stopped roots.
+    publish(mem, parked, runs, pending.frames.iter().copied(), 0)?;
+    pending.issued = 0;
     Some(count)
 }
 
@@ -164,6 +161,7 @@ struct Pending<'a> {
     pool: &'a Pool,
     frames: Vec<u64>,
     issued: usize,
+    release_mask: u64,
 }
 
 impl<'a> Pending<'a> {
@@ -175,6 +173,7 @@ impl<'a> Pending<'a> {
             pool,
             frames,
             issued: 0,
+            release_mask: u64::MAX,
         })
     }
 
@@ -198,7 +197,7 @@ impl Drop for Pending<'_> {
             let pool = guard.as_mut().expect("installed persistent pool");
             for &addr in chunk {
                 let released = pool.free_frame(PageFrame {
-                    start: PhysAddr(addr),
+                    start: PhysAddr(addr & self.release_mask),
                 });
                 debug_assert!(released);
             }

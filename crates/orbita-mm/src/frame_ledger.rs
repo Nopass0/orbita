@@ -23,6 +23,8 @@ pub(super) struct Ledger {
     blocks: Vec<Block>,
     first: usize,
     last: usize,
+    #[cfg(test)]
+    pub(super) lookups: usize,
 }
 
 impl Ledger {
@@ -51,11 +53,17 @@ impl Ledger {
             blocks,
             first: NONE,
             last: 0,
+            #[cfg(test)]
+            lookups: 0,
         })
     }
 
     #[inline]
     fn locate(&mut self, addr: u64) -> Option<(usize, u64)> {
+        #[cfg(test)]
+        {
+            self.lookups += 1;
+        }
         if addr == 0 || addr & (PAGE - 1) != 0 {
             return None;
         }
@@ -87,6 +95,29 @@ impl Ledger {
     pub fn owns(&mut self, addr: u64) -> bool {
         self.locate(addr)
             .is_some_and(|(i, bit)| self.blocks[i].live & bit != 0)
+    }
+
+    // Validate every bit of an ascending physical run with one lookup per
+    // touched block. A missing block or even one recycled page breaks it.
+    pub fn owns_run(&mut self, mut start: u64, mut pages: usize) -> bool {
+        if pages == 0 || (pages as u64) > (u64::MAX - start) / PAGE {
+            return false;
+        }
+        while pages != 0 {
+            let Some((i, first)) = self.locate(start) else {
+                return false;
+            };
+            let offset = first.trailing_zeros();
+            let n = pages.min((u64::BITS - offset) as usize);
+            // Shift by at most 63 even when the run fills a whole block.
+            let mask = (u64::MAX >> (u64::BITS as usize - n)) << offset;
+            if self.blocks[i].live & mask != mask {
+                return false;
+            }
+            start += n as u64 * PAGE;
+            pages -= n;
+        }
+        true
     }
 
     pub fn release(&mut self, addr: u64) -> bool {
@@ -178,5 +209,50 @@ mod tests {
             assert!(ledger.release(a));
             assert_eq!(ledger.pop(), Some(a));
         }
+    }
+
+    #[test]
+    fn ownership_masks_cover_each_block_and_reject_holes_and_overflow() {
+        let mut ledger = Ledger::new(&[run(BLOCK, BLOCK * 3), run(BLOCK * 5, PAGE)]).unwrap();
+        let at = |i| BLOCK + i * PAGE;
+        for i in 0..192 {
+            assert!(ledger.issue(at(i)));
+        }
+        assert!(ledger.issue(at(256)));
+        for (start, pages, blocks) in [
+            (0, 1, 1),
+            (0, 64, 1),
+            (0, 65, 2),
+            (63, 1, 1),
+            (63, 2, 2),
+            (63, 65, 2),
+            (63, 66, 3),
+            (0, 192, 3),
+        ] {
+            let before = ledger.lookups;
+            assert!(ledger.owns_run(at(start), pages));
+            assert_eq!(ledger.lookups - before, blocks);
+        }
+        for missing in [0, 1, 31, 63, 64, 65, 127, 128, 191] {
+            assert!(ledger.release(at(missing)));
+            assert!(!ledger.owns_run(at(0), 192));
+            assert!(!ledger.owns_run(at(missing), 1));
+            if missing > 0 {
+                assert!(ledger.owns_run(at(0), missing as usize));
+            }
+            assert_eq!(ledger.pop(), Some(at(missing)));
+            assert!(ledger.owns_run(at(0), 192));
+        }
+        for missing in [16, 17, 63, 64, 80, 81] {
+            assert!(ledger.release(at(missing)));
+            assert_eq!(ledger.owns_run(at(17), 64), !(17..81).contains(&missing));
+            assert_eq!(ledger.pop(), Some(at(missing)));
+        }
+        assert!(!ledger.owns_run(at(191), 66));
+        assert!(!ledger.owns_run(0, 1));
+        assert!(!ledger.owns_run(at(0) + 1, 1));
+        assert!(!ledger.owns_run(at(0), 0));
+        assert!(!ledger.owns_run(at(0), usize::MAX));
+        assert!(!ledger.owns_run(u64::MAX - PAGE + 1, 1));
     }
 }

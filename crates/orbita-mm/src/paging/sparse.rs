@@ -84,8 +84,8 @@ fn path(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<([u64; 4], usize)> 
     checked_path(mem, root, at, |_| true)
 }
 
-fn checked_path(
-    mem: &dyn FrameMemory,
+fn checked_path<M: FrameMemory + ?Sized>(
+    mem: &M,
     root: u64,
     at: u64,
     mut live: impl FnMut(u64) -> bool,
@@ -214,11 +214,7 @@ impl CommitPlan<'_> {
     /// [Self::data_frame_start] may be fully initialized with page data.
     /// Check the entire allocation before the first edit.
     pub fn commit(self, fresh: &[u64]) -> Option<()> {
-        if self.count != fresh.len()
-            || fresh
-                .iter()
-                .any(|&f| f == 0 || f & !ADDR_MASK != 0 || self.mem.frame(f).is_none())
-        {
+        if self.count != fresh.len() || !valid_frames(self.mem, fresh) {
             return None;
         }
         self.publish(fresh.iter().copied())
@@ -276,22 +272,43 @@ impl CommitPlan<'_> {
         self.publish(tables.iter().chain(borrowed).copied())
     }
 
-    fn publish(self, mut frames: impl Iterator<Item = u64>) -> Option<()> {
-        for (at, slots) in Runs::new(self.start, self.len)? {
-            let mut parent = self.root;
-            for shift in LEVELS {
-                let slot = &mut self.mem.frame_mut(parent)?[index(at, shift)];
-                if *slot == 0 {
-                    *slot = frames.next()? | TABLE;
-                }
-                parent = *slot & ADDR_MASK;
-            }
-            for entry in &mut self.mem.frame_mut(parent)?[slots] {
-                *entry = frames.next()? | self.leaf;
-            }
-        }
-        Some(())
+    fn publish(self, frames: impl Iterator<Item = u64>) -> Option<()> {
+        let runs = Runs::new(self.start, self.len)?;
+        publish(self.mem, self.root, runs, frames, self.leaf)
     }
+}
+
+fn valid_frames<M: FrameMemory + ?Sized>(mem: &M, frames: &[u64]) -> bool {
+    frames
+        .iter()
+        .all(|&f| f != 0 && f & !ADDR_MASK == 0 && mem.frame(f).is_some())
+}
+
+// Each run consumes missing, zeroed tables followed by initialized data.
+// Only the fork path supplies per-leaf flags, after validating *raw* frames.
+// The caller guarantees stable write access to every table. Once a link
+// is visible, losing access to an earlier table would also prevent rollback.
+fn publish<M: FrameMemory + ?Sized>(
+    mem: &mut M,
+    root: u64,
+    runs: Runs,
+    mut frames: impl Iterator<Item = u64>,
+    leaf: u64,
+) -> Option<()> {
+    for (at, slots) in runs {
+        let mut parent = root;
+        for shift in LEVELS {
+            let slot = &mut mem.frame_mut(parent)?[index(at, shift)];
+            if *slot == 0 {
+                *slot = frames.next()? | TABLE;
+            }
+            parent = *slot & ADDR_MASK;
+        }
+        for entry in &mut mem.frame_mut(parent)?[slots] {
+            *entry = frames.next()? | leaf;
+        }
+    }
+    Some(())
 }
 
 /// Commit a range after allocating exactly `required` fresh, zeroed frames.

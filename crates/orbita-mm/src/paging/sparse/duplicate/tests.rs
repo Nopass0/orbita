@@ -1,10 +1,11 @@
 use super::super::{
-    Aliases, BASE, HUGE, LIMIT, PAGE, Protection, SLOTS, TABLE, commit, detach, index, leaf, range,
-    required,
+    Aliases, BASE, HUGE, LIMIT, PAGE, PRESENT, PRIVATE, Protection, SLOTS, TABLE, commit, detach,
+    index, leaf, range, required,
 };
 use super::*;
 use crate::paging::alloc::vec;
 use crate::{MemoryRegion, MemoryRegionKind};
+use core::cell::Cell;
 
 #[derive(Clone, PartialEq, Eq)]
 #[repr(C, align(4096))]
@@ -13,7 +14,10 @@ struct Page([u64; ENTRIES]);
 struct Ram {
     pages: Vec<Page>,
     forbidden: Option<u64>,
+    unreadable: Option<u64>,
+    reads_left: Cell<usize>,
     read_only: Option<u64>,
+    reads: Cell<usize>,
     writes: usize,
 }
 
@@ -30,6 +34,10 @@ impl FrameMemory for Ram {
     }
 
     fn frame(&self, frame: u64) -> Option<&[u64; ENTRIES]> {
+        self.reads.set(self.reads.get() + 1);
+        if self.unreadable == Some(frame) {
+            self.reads_left.set(self.reads_left.get().checked_sub(1)?);
+        }
         Some(&self.pages.get(self.index(frame))?.0)
     }
 
@@ -56,7 +64,10 @@ fn fixture(count: usize) -> (Pool, Ram, u64, u64) {
     let ram = Ram {
         pages,
         forbidden: None,
+        unreadable: None,
+        reads_left: Cell::new(0),
         read_only: None,
+        reads: Cell::new(0),
         writes: 0,
     };
     (Mutex::new(Some(pool)), ram, roots[0], roots[1])
@@ -74,6 +85,151 @@ fn release(pool: &Pool, address: u64) {
         start: PhysAddr(address),
     };
     assert!(pool.lock().as_mut().unwrap().free_frame(frame));
+}
+
+#[test]
+fn full_table_fork_checks_ownership_in_blocks_and_publishes_each_leaf_once() {
+    let count = ENTRIES + LEVELS.len();
+    let (pool, mut ram, active, parked) = fixture(2 + count * 2);
+    map(&pool, &mut ram, active, BASE, LIMIT);
+    let first = leaf(&ram, active, BASE).unwrap().1 & ADDR_MASK;
+    let blocks_per_batch = if (first / PAGE).is_multiple_of(BATCH as u64) {
+        1
+    } else {
+        2
+    };
+    let lookups = || pool.lock().as_ref().unwrap().ledger.lookups;
+    let before = lookups();
+    ram.reads.set(0);
+    ram.writes = 0;
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, active, parked, BASE, LIMIT, count),
+        Some(count)
+    );
+    // Each fresh frame is issued once. The parked root and three source
+    // links are separate checks. Previously there were 512 leaf lookups,
+    // 1556 reads and 16 mutable accesses for this same full table.
+    let ownership = lookups() - before - count - 4;
+    assert_eq!(ownership, ENTRIES / BATCH * blocks_per_batch);
+    // Validate and borrow every source page, validate every fresh page,
+    // walk both roots and fetch the source table for each of three stages.
+    assert_eq!(ram.reads.get(), 2 * ENTRIES + count + 4 + 3);
+    assert_eq!(ram.writes, 2 * (LEVELS.len() + 1));
+}
+
+#[test]
+fn recycled_interior_page_is_rejected_before_access_but_a_physical_gap_is_valid() {
+    let pages = 2 * BATCH + 4;
+    let count = pages + LEVELS.len();
+    let (pool, mut ram, active, parked) = fixture(2 + count * 2);
+    map(&pool, &mut ram, active, BASE, (pages + 1) as u64 * PAGE);
+    let pt = leaf(&ram, active, BASE).unwrap().0;
+    for i in 0..=pages {
+        let frame = ram.frame(pt).unwrap()[i] & ADDR_MASK;
+        ram.frame_mut(frame).unwrap().fill(i as u64);
+    }
+    let hole = BATCH + 17;
+    let free = ram.frame(pt).unwrap()[hole] & ADDR_MASK;
+    ram.forbidden = Some(free);
+    let before = pool.lock().as_ref().unwrap().cursor();
+    let len = pages as u64 * PAGE;
+    // An invalid interior PTE still has a contiguous physical address.
+    ram.frame_mut(pt).unwrap()[hole] |= HUGE;
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, active, parked, BASE, len, count),
+        None
+    );
+    ram.frame_mut(pt).unwrap()[hole] &= !HUGE;
+    release(&pool, free);
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, active, parked, BASE, len, count),
+        None
+    );
+    assert_eq!(pool.lock().as_ref().unwrap().cursor(), before);
+    assert_eq!(ram.frame(parked).unwrap()[SLOTS.start], 0);
+
+    // Replace the stale mapping, leaving a gap between adjacent runs.
+    // Also cross a batch boundary in reverse order. The released frame is
+    // now available as a zeroed child table, never as a data source.
+    let entries = ram.frame_mut(pt).unwrap();
+    entries[hole] = entries[pages];
+    entries[pages] = 0;
+    entries[BATCH - 3..BATCH + 4].reverse();
+    ram.forbidden = None;
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, active, parked, BASE, len, count),
+        Some(count)
+    );
+    for at in range(BASE, len).unwrap() {
+        let source = leaf(&ram, active, at).unwrap().1 & ADDR_MASK;
+        let target = leaf(&ram, parked, at).unwrap().1 & ADDR_MASK;
+        assert_ne!(source, target);
+        assert_eq!(ram.frame(source), ram.frame(target));
+    }
+    assert_eq!(
+        pool.lock().as_ref().unwrap().stats(),
+        (0, (2 + count * 2) as u64)
+    );
+}
+
+#[test]
+fn fork_keeps_rx_and_rw_nx_across_an_existing_and_a_new_leaf_table() {
+    let at = BASE + LIMIT - PAGE;
+    for rights in [[5, 3], [3, 5]] {
+        let (pool, mut ram, active, parked) = fixture(15);
+        map(&pool, &mut ram, active, at, 2 * PAGE);
+        map(&pool, &mut ram, parked, at - PAGE, PAGE);
+        let neighbour = leaf(&ram, parked, at - PAGE).unwrap();
+        let flags = rights.map(|r| Protection::isolated(r).flags().unwrap());
+        for (page, bits) in [at, at + PAGE].into_iter().zip(flags) {
+            let (pt, old) = leaf(&ram, active, page).unwrap();
+            ram.frame_mut(pt).unwrap()[index(page, 12)] = (old & ADDR_MASK) | bits;
+        }
+        assert_eq!(
+            duplicate_with(&pool, &mut ram, active, parked, at, 2 * PAGE, 3),
+            Some(3)
+        );
+        assert_eq!(leaf(&ram, parked, at - PAGE), Some(neighbour));
+        let first = leaf(&ram, parked, at).unwrap();
+        let second = leaf(&ram, parked, at + PAGE).unwrap();
+        assert_eq!(first.0, neighbour.0);
+        assert_ne!(second.0, first.0);
+        assert_eq!([first.1 & !ADDR_MASK, second.1 & !ADDR_MASK], flags);
+    }
+}
+
+#[test]
+fn unreadable_source_fresh_frame_or_late_flags_leave_both_roots_intact() {
+    let at = BASE + LIMIT - PAGE;
+    for failure in 0..3 {
+        let (pool, mut ram, active, parked) = fixture(14);
+        map(&pool, &mut ram, active, at, 2 * PAGE);
+        let (table, entry) = leaf(&ram, active, at + PAGE).unwrap();
+        let before = ram.pages[..8].to_vec();
+        let cursor = pool.lock().as_ref().unwrap().cursor();
+        ram.unreadable = Some(match failure {
+            0 => entry & ADDR_MASK,
+            1 => ram.pages[13].0.as_ptr() as u64,
+            _ => {
+                // Allow validation and copying of the second run, then
+                // fail after the first run already carries NX and rights.
+                ram.reads_left.set(2);
+                table
+            }
+        });
+        assert_eq!(
+            duplicate_with(&pool, &mut ram, active, parked, at, 2 * PAGE, 6),
+            None
+        );
+        assert!(ram.pages[..8] == before);
+        let guard = pool.lock();
+        let p = guard.as_ref().unwrap();
+        if failure == 0 {
+            assert_eq!(p.cursor(), cursor);
+        }
+        assert_eq!(p.available(), 6);
+        assert_eq!(p.stats(), (if failure == 0 { 0 } else { 6 }, 8));
+    }
 }
 
 #[test]
