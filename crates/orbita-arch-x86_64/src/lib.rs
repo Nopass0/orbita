@@ -406,10 +406,13 @@ pub mod serial {
     const LINE_STATUS: u16 = COM1_BASE + 5;
 
     // The FIFO control register is write-only. On a 16550A the top two
-    // bits of IIR confirm working FIFOs. Ignore floating bus and reserved
-    // encodings. Old or unrecognised ports retain per-byte polling.
+    // bits of IIR confirm working FIFOs. Only accept documented interrupt
+    // IDs, not e.g. a readback of FCR (0xc7) or a floating bus (0xff).
     const fn tx_limit(iir: u8) -> u8 {
-        if iir & 0xf0 == 0xc0 { 16 } else { 1 }
+        match iir {
+            0xc0 | 0xc1 | 0xc2 | 0xc4 | 0xc6 | 0xcc => 16,
+            _ => 1,
+        }
     }
 
     // Room is valid only during a single call holding the console lock.
@@ -420,28 +423,55 @@ pub mod serial {
         send: F,
     }
 
-    impl<F: FnMut(bool, u8)> Transmission<F> {
-        fn byte(&mut self, byte: u8) {
-            let poll = self.room == 0;
-            if poll { self.room = self.limit; }
-            (self.send)(poll, byte);
-            self.room -= 1;
+    impl<F: FnMut(bool, &[u8])> Transmission<F> {
+        fn bytes(&mut self, mut bytes: &[u8]) {
+            while !bytes.is_empty() {
+                let poll = self.room == 0;
+                if poll { self.room = self.limit; }
+                let len = bytes.len().min(usize::from(self.room));
+                let (batch, rest) = bytes.split_at(len);
+                (self.send)(poll, batch);
+                self.room -= len as u8;
+                bytes = rest;
+            }
         }
 
         fn line(&mut self, args: fmt::Arguments<'_>) {
             let _ = self.write_fmt(args);
-            self.byte(b'\r');
-            self.byte(b'\n');
+            self.bytes(b"\r\n");
         }
     }
 
-    impl<F: FnMut(bool, u8)> Write for Transmission<F> {
+    impl<F: FnMut(bool, &[u8])> Write for Transmission<F> {
         fn write_str(&mut self, s: &str) -> fmt::Result {
-            for byte in s.bytes() {
-                if byte == b'\n' { self.byte(b'\r'); }
-                self.byte(byte);
+            // Send each fragment before the formatter can fail or panic.
+            // Slice bytes, not str: a FIFO boundary may split a UTF-8 code point.
+            for (i, part) in s.as_bytes().split(|&byte| byte == b'\n').enumerate() {
+                if i != 0 { self.bytes(b"\r\n"); }
+                self.bytes(part);
             }
             Ok(())
+        }
+    }
+
+    #[inline]
+    unsafe fn out_bytes(port: u16, bytes: &[u8]) {
+        if let [byte] = bytes {
+            // Includes unprobed fault consoles, byte echo and non-FIFO UARTs.
+            unsafe { out8(port, *byte) };
+        } else {
+            // OUTSB reads the live slice in order (DF is clear on entry to
+            // Rust inline asm). Account for both modified registers, including
+            // Win64's nonvolatile RSI. This block reads memory, unlike out8.
+            unsafe {
+                asm!(
+                    "rep outsb",
+                    in("dx") port,
+                    inout("rsi") bytes.as_ptr() => _,
+                    inout("rcx") bytes.len() => _,
+                    options(readonly, nostack, preserves_flags),
+                );
+            }
         }
     }
 
@@ -502,19 +532,23 @@ pub mod serial {
         /// Number of bytes allowed after each empty-transmitter indication.
         pub const fn tx_limit(&self) -> u8 { self.limit }
 
-        fn transmission(&mut self) -> Transmission<impl FnMut(bool, u8) + '_> {
+        #[inline]
+        fn send(&self, poll: bool, bytes: &[u8]) {
+            debug_assert!(!bytes.is_empty() && bytes.len() <= usize::from(self.limit));
+            if poll {
+                // THRE denotes an empty transmit FIFO in FIFO mode.
+                while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {
+                    core::hint::spin_loop();
+                }
+            }
+            unsafe { out_bytes(self.base, bytes) };
+        }
+
+        fn transmission(&mut self) -> Transmission<impl FnMut(bool, &[u8]) + '_> {
             Transmission {
                 limit: self.limit,
                 room: 0,
-                send: |poll, byte| {
-                    if poll {
-                        // THRE denotes an empty transmit FIFO in FIFO mode.
-                        while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {
-                            core::hint::spin_loop();
-                        }
-                    }
-                    unsafe { out8(self.base, byte) };
-                },
+                send: |poll, bytes: &[u8]| self.send(poll, bytes),
             }
         }
 
@@ -529,7 +563,7 @@ pub mod serial {
         }
 
         pub fn write_byte(&mut self, byte: u8) {
-            self.transmission().byte(byte);
+            self.send(true, &[byte]);
         }
 
         pub fn write_line(&mut self, message: &str) {
@@ -560,10 +594,10 @@ pub mod serial {
         #[test]
         fn com1_fallback_is_bytewise_before_probe_and_for_unknown_uart() {
             assert_eq!(SerialPort::com1().tx_limit(), 1);
-            for status in [0x00, 0x01, 0x41, 0x81, 0xe1, 0xff] {
+            for status in [0x00, 0x01, 0x41, 0x81, 0xc7, 0xcf, 0xe1, 0xff] {
                 assert_eq!(tx_limit(status), 1);
             }
-            for status in [0xc1, 0xc2, 0xc4, 0xc6, 0xcc] {
+            for status in [0xc0, 0xc1, 0xc2, 0xc4, 0xc6, 0xcc] {
                 assert_eq!(tx_limit(status), 16);
             }
         }
@@ -575,10 +609,12 @@ pub mod serial {
                 let mut pos = 0;
                 let mut tx = Transmission {
                     limit, room: 0,
-                    send: |poll, byte| {
+                    send: |poll, bytes: &[u8]| {
                         assert_eq!(poll, pos % usize::from(limit) == 0);
-                        assert_eq!(byte, expected[pos]);
-                        pos += 1;
+                        assert!(!bytes.is_empty());
+                        assert!(bytes.len() <= usize::from(limit) - pos % usize::from(limit));
+                        assert_eq!(bytes, &expected[pos..pos + bytes.len()]);
+                        pos += bytes.len();
                     },
                 };
                 tx.write_str("0123456789abcde\n").unwrap();
@@ -586,6 +622,55 @@ pub mod serial {
                 tx.line(format_args!("Гость {width}×{height}"));
                 assert_eq!(pos, expected.len());
             }
+        }
+
+        #[test]
+        fn uninterrupted_text_uses_full_batches_even_across_utf8_boundaries() {
+            let text = "0123456789abcdeГ0123456789abcdef";
+            for limit in [1, 16] {
+                let mut expected = text.as_bytes().chunks(usize::from(limit));
+                let mut tx = Transmission {
+                    limit, room: 0,
+                    send: |poll: bool, bytes: &[u8]| {
+                        assert!(poll);
+                        assert_eq!(Some(bytes), expected.next());
+                    },
+                };
+                tx.write_str("").unwrap();
+                tx.write_str(text).unwrap();
+                assert_eq!(expected.next(), None);
+            }
+        }
+
+        #[test]
+        fn formatter_fragments_send_immediately_and_share_the_poll_budget_on_error() {
+            use core::cell::Cell;
+
+            struct Failing<'a>(&'a Cell<usize>);
+            impl fmt::Display for Failing<'_> {
+                fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    out.write_str("0123456789ab")?;
+                    assert_eq!(self.0.get(), 1);
+                    out.write_str("cdefghi")?;
+                    assert_eq!(self.0.get(), 3);
+                    Err(fmt::Error)
+                }
+            }
+
+            let expected: &[(bool, &[u8])] = &[
+                (true, b"0123456789ab"), (false, b"cdef"),
+                (true, b"ghi"), (false, b"\r\n"),
+            ];
+            let count = Cell::new(0);
+            let mut tx = Transmission {
+                limit: 16, room: 0,
+                send: |poll, bytes: &[u8]| {
+                    assert_eq!((poll, bytes), expected[count.get()]);
+                    count.set(count.get() + 1);
+                },
+            };
+            tx.line(format_args!("{}", Failing(&count)));
+            assert_eq!(count.get(), expected.len());
         }
     }
 }
