@@ -13,3 +13,7 @@ FindFirstFileExW
 FindNextFileW
 FindClose
 GetLastError
+MoveFileA
+MoveFileW
+MoveFileExA
+MoveFileExW

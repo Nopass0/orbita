@@ -38,3 +38,23 @@ class DesktopFilesTest(unittest.TestCase):
                       [0, 1, 2, 3, 4, 4, 5, 6], [0, 1, 2, 3, 5, 6], [0, 1, 2]):
             with self.subTest(order=order), self.assertRaises(AssertionError):
                 probe["check"]("\n".join(self.lines[i] for i in order), 2048)
+
+    def test_stack_report_matches_the_exact_process_and_deep_page_touches(self):
+        check = probe["check"]
+        for mode, sizes in (("eager", (2097152, 2097152)), ("demand", (425984, 196608))):
+            initial, faults = (32768, 2) if mode == "demand" else (2097152, 0)
+            rows = list(self.lines)
+            for i, count in reversed(list(enumerate(sizes))):
+                rows.insert(3 + 3 * i, f"v2-stack: pid={i+1} initial_bytes={initial} "
+                            f"committed_bytes={count} faults={faults} install_us=5 setup_us=8")
+            good = "\n".join(rows).replace("calls=10", "calls=16")
+            self.assertEqual(check(good, 2048, mode)["Windows"]["committed_bytes"], sizes[1])
+            for bad in (good.replace("install_us=5", "install_us=9"),
+                        good.replace("v2-stack: pid=2", "v2-stack: pid=1"),
+                        good.replace("calls=16", "calls=15"),
+                        good.replace("initial_bytes=", "initial_bytes=9"),
+                        good.replace("committed_bytes=", "committed_bytes=9"),
+                        good.replace("faults=", "faults=9"),
+                        good + "\nv2-stack:", good.replace("v2-stack:", "other:")):
+                with self.subTest(mode=mode, bad=bad), self.assertRaises(AssertionError):
+                    check(bad, 2048, mode)

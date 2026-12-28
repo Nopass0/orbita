@@ -91,6 +91,8 @@ impl Resident {
             peak_threads: 1,
             unknown: 0,
             memory: Memory {
+                #[cfg(feature = "test-v2-stack")]
+                stack_pages: None,
                 fixed: p.address_space(),
                 heap: Heap::default(),
                 windows: native::WinHeap::default(),

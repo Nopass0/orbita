@@ -66,6 +66,9 @@ command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-s
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
 # Both measurement builds retain the same full-file reader and command services.
 test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profile"]
+# Compare full and fault-backed stacks for x64 v2 and original Win64 consoles.
+test-v2-stack-profile = ["test-kit"]
+test-v2-stack = ["test-v2-stack-profile", "orbita-arch-x86_64/stack-stop"]
 # Update the existing per-source digest while the next FAT batch is in flight.
 package-pipeline = []
 # Borrow verified desktop text only during a stopped BSP launch.

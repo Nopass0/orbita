@@ -36,7 +36,29 @@ def inspect(disk, raw_pe=False):
     return f"/pkg/{windows}", len(data) if raw_pe else None
 
 
-def check(log, pe_bytes=None):
+def stack_results(log, exits, results, mode):
+    pattern = (r"v2-stack: pid=(\d+) initial_bytes=(\d+) committed_bytes=(\d+) "
+               r"faults=(\d+) install_us=(\d+) setup_us=(\d+)")
+    reports = list(re.finditer(pattern, log))
+    if mode not in ("eager", "demand") or len(reports) != 2 or log.count("v2-stack:") != 2:
+        raise AssertionError("expected two measured x64 stacks")
+    lower = 0
+    # The initial suffix, two user touches, then disjoint kernel reads,
+    # writable checks and copyouts. No user fault may hide a missing copyout.
+    for report, end, groups, minimum in zip(reports, exits, (13, 6), (16, 11)):
+        row = results[end[1]]
+        pid, initial, committed, faults, install, setup = map(int, report.groups())
+        actual = (initial, committed, faults)
+        expected = (32768, groups * 32768, 2) if mode == "demand" else (2 << 20, 2 << 20, 0)
+        if (not lower <= report.start() < end.start() or pid != row["pid"]
+                or row["calls"] < minimum or actual != expected or install > setup):
+            raise AssertionError(f"{end[1]} {mode} stack mismatch: {report[0]}, {row!r}")
+        row.update(initial_bytes=initial, committed_bytes=committed, faults=faults,
+                   install_us=install, setup_us=setup)
+        lower = end.end()
+
+
+def check(log, pe_bytes=None, stack_profile=None):
     errors = ["PANIC:", "Exception Type", "paging: rejected unowned frame",
               "native: Windows rejected service=", "native: unsupported syscall"]
     if log.count("UEFI entry reached") != 1 or any(s in log for s in errors):
@@ -52,6 +74,8 @@ def check(log, pe_bytes=None):
             raise AssertionError(f"{platform} failed or skipped file operations: {rows!r}")
         results[platform] = dict(pid=int(pid), calls=int(calls), exit=int(status),
                                  load_ms=int(load), run_ms=int(elapsed))
+    if stack_profile:
+        stack_results(log, re.finditer(pattern, log), results, stack_profile)
     if pe_bytes is not None:
         # The second file must first be read after the Linux task exits,
         # and the plan must still point to those PE bytes on ring-3 entry.
@@ -70,7 +94,7 @@ def check(log, pe_bytes=None):
     return results
 
 
-def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False):
+def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
 
@@ -122,7 +146,7 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False):
         verify(f"{tag}report", report)
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
-    results = check(serial.read_text(errors="replace"), pe_bytes)
+    results = check(serial.read_text(errors="replace"), pe_bytes, stack_profile)
     if search:
         if results["Windows"]["calls"] < 23:
             raise AssertionError("Win64 skipped directory search or file I/O")
@@ -138,9 +162,12 @@ if __name__ == "__main__":
                         help="require only the original /pkg/winhome.exe for the Windows step")
     parser.add_argument("--search", action="store_true",
                         help="use a --raw-pe --search disk and verify both discovered files")
+    parser.add_argument("--stack-profile", choices=("eager", "demand"),
+                        help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
     options = parser.parse_args()
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
     source, pe_bytes = inspect(options.pkg, options.raw_pe)
-    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, search=options.search),
+    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes,
+                                       search=options.search, stack_profile=options.stack_profile),
         seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)

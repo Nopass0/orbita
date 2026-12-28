@@ -388,6 +388,14 @@ mod tests {
         check_windows_import("GetFinalPathNameByHandleW", WinCall::FinalPathW, 78, 16);
     }
 
+    #[test]
+    fn file_moves_append_ids_after_clocks_with_their_own_stdcall_widths() {
+        check_windows_import("MoveFileA", WinCall::MoveA, 84, 8);
+        check_windows_import("MoveFileW", WinCall::MoveW, 85, 8);
+        check_windows_import("MoveFileExA", WinCall::MoveExA, 86, 12);
+        check_windows_import("MoveFileExW", WinCall::MoveExW, 87, 12);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

@@ -1,0 +1,138 @@
+//! One 2 MiB leaf table. The bitmap tracks complete groups of eight private
+//! pages. It is local to a stopped process and never shared between CPUs.
+use core::{
+    cell::Cell,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub(crate) const BLOCK: u64 = 32 << 10;
+pub(crate) const SIZE: u64 = BLOCK * u64::BITS as u64;
+
+pub(crate) struct Pages {
+    live: Cell<u64>,
+    faults: Cell<u32>,
+}
+
+impl Pages {
+    /// The argument suffix must be present before the first user instruction.
+    pub(crate) fn new(data: usize) -> Option<Self> {
+        let count = (data as u64).max(1).div_ceil(BLOCK);
+        let first = u64::from(u64::BITS).checked_sub(count)?;
+        Some(Self {
+            live: Cell::new(u64::MAX << first),
+            faults: Cell::new(0),
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        u64::from(self.live.get().count_ones()) * BLOCK
+    }
+
+    pub(crate) fn faults(&self) -> u32 {
+        self.faults.get()
+    }
+
+    /// Fill all missing groups of a previously authorized kernel transfer.
+    /// No data pointer is exposed until every needed mapping has succeeded.
+    pub(crate) fn transfer(
+        &self,
+        offset: u64,
+        len: usize,
+        mut publish: impl FnMut(u64, u64) -> bool,
+    ) -> bool {
+        let Some(end) = offset.checked_add(len as u64).filter(|end| *end <= SIZE) else {
+            return false;
+        };
+        if len == 0 {
+            return true;
+        }
+        let first = offset / BLOCK;
+        let last = (end - 1) / BLOCK;
+        let span = (u64::MAX << first) & (u64::MAX >> (63 - last));
+        let mut missing = span & !self.live.get();
+        while missing != 0 {
+            let at = missing.trailing_zeros();
+            let groups = (missing >> at).trailing_ones();
+            let mask = (u64::MAX >> (64 - groups)) << at;
+            if !publish(u64::from(at) * BLOCK, u64::from(groups) * BLOCK) {
+                return false;
+            }
+            // Each publication is transactional. Retain prior successes on
+            // allocation failure, but never mark the failed group present.
+            self.live.set(self.live.get() | mask);
+            missing &= !mask;
+        }
+        true
+    }
+
+    /// A miss in an already-present group cannot be repaired by retrying.
+    pub(crate) fn fault(&self, offset: u64, publish: impl FnMut(u64, u64) -> bool) -> bool {
+        if offset >= SIZE
+            || self.live.get() & (1 << (offset / BLOCK)) != 0
+            || !self.transfer(offset, 1, publish)
+        {
+            return false;
+        }
+        self.faults.set(self.faults.get() + 1);
+        true
+    }
+}
+
+/// The exception stack may only post one address to the active BSP owner.
+/// Encode offset + 1 so the very first stack byte is representable.
+pub(crate) struct Gate {
+    owner: AtomicU64,
+    pending: AtomicU64,
+}
+
+impl Gate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            owner: AtomicU64::new(0),
+            pending: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn arm(&self, root: u64) -> Option<Ticket<'_>> {
+        if root == 0 || !root.is_multiple_of(4096) {
+            return None;
+        }
+        self.owner
+            .compare_exchange(0, root, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()?;
+        Some(Ticket(self))
+    }
+
+    pub(crate) fn capture(&self, root: u64, offset: u64, error: u64) -> bool {
+        matches!(error, 4 | 6)
+            && offset < SIZE
+            && root != 0
+            && self.owner.load(Ordering::Acquire) == root
+            && self
+                .pending
+                .compare_exchange(0, offset + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+    }
+}
+
+pub(crate) struct Ticket<'a>(&'a Gate);
+
+impl Ticket<'_> {
+    pub(crate) fn take(&self) -> Option<u64> {
+        // Only this BSP owns the stopped frame, with interrupts masked.
+        let offset = self.0.pending.load(Ordering::Relaxed).checked_sub(1)?;
+        self.0.pending.store(0, Ordering::Relaxed);
+        Some(offset)
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        self.0.pending.store(0, Ordering::Relaxed);
+        self.0.owner.store(0, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+#[path = "pages/tests.rs"]
+mod tests;

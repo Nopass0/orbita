@@ -118,6 +118,10 @@ table! {
     TickCount => Clock(ClockCall::Ticks),
     TickCount64 => Clock(ClockCall::Ticks64),
     SystemFileTime => Clock(ClockCall::FileTime),
+    MoveA => MoveFileA,
+    MoveW => MoveFileW,
+    MoveExA => MoveFileExA,
+    MoveExW => MoveFileExW,
 }
 
 impl WinCall {
@@ -125,7 +129,8 @@ impl WinCall {
         matches!(self, Self::Exit | Self::CrtExit)
     }
 
-    pub(super) fn interactive(self) -> bool {
+    /// True when this import requires an interactive window or dialog.
+    pub fn interactive(self) -> bool {
         matches!(self.api(), Api::MessageBoxW | Api::Window(_))
     }
 

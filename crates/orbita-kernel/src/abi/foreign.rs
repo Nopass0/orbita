@@ -8,6 +8,8 @@ pub(super) mod desktop;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use desktop::private_fault_owner;
 mod dialog;
+#[cfg(feature = "test-v2-stack")]
+mod v2_stack;
 #[cfg(feature = "v8-runtime")]
 mod resident;
 #[cfg(feature = "v8-runtime")]
@@ -54,6 +56,8 @@ const NXE: u64 = 1 << 11;
 const FOREGROUND_MS: u64 = 15_000;
 
 struct Memory {
+    #[cfg(feature = "test-v2-stack")]
+    stack_pages: Option<v2_stack::Pages>,
     fixed: AddressSpace,
     heap: Heap,
     windows: native::WinHeap,
@@ -62,9 +66,12 @@ struct Memory {
 
 impl Memory {
     fn allows(&self, address: u64, len: usize, write: bool) -> bool {
-        self.fixed.allows(address, len, write)
+        let allowed = self.fixed.allows(address, len, write)
             || self.heap.allows(address, len, write)
-            || self.windows.allows(address, len)
+            || self.windows.allows(address, len);
+        #[cfg(feature = "test-v2-stack")]
+        let allowed = allowed && self.prepare_stack(address, len);
+        allowed
     }
 
     fn pages(&mut self, nr: u64, args: [u64; 6]) -> Action {
@@ -268,16 +275,16 @@ fn stop(process: &mut Process, status: i32) {
     syscall::finish_ring3(status as u64);
 }
 
-// Only resume a syscall in its current root. Initial entry, root changes
+// Only resume a stopped user in its current root. Initial entry, root changes
 // and restoration from a saved process still request an unconditional switch.
 fn resume_console(process: &Process, frame: &ResumeFrame) -> bool {
     if frame.cr3 != process.root || process.memory.root != process.root {
         return false;
     }
     // SAFETY: the BSP owns this stopped private root with interrupts off.
-    // File I/O only borrows existing mappings. Any Win64 heap mapping made
-    // during CRT initialization was invalidated in Memory::allocate. The
-    // trampoline also checks the installed CR3 before retaining translations.
+    // Fresh stack groups and Win64 heap mappings have already been
+    // invalidated by commit_stack and Memory::allocate respectively. The
+    // trampoline checks the installed CR3 before retaining translations.
     unsafe { syscall::request_context_switch(frame) };
     true
 }
@@ -947,6 +954,17 @@ fn execute(
 ) -> Result<Option<(i32, Console)>, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
+    // Preserve the isolated source reader's compact mapping and the full
+    // stack of script workers. Neither participates in v2 measurements.
+    #[cfg(any(feature = "test-v2-stack-profile", feature = "test-v2-stack"))]
+    let v2_console = !program.ia32()
+        && answer.is_none()
+        && matches!(origin, Origin::Command { .. } | Origin::Reviewed(_))
+        && !program.imports().iter().any(|call| call.interactive());
+    #[cfg(feature = "test-v2-stack-profile")]
+    let mark_stack = || v2_console.then(desktop::now_us);
+    #[cfg(feature = "test-v2-stack-profile")]
+    let setup_us = mark_stack();
     let time = super::monotonic_ms();
     #[cfg(feature = "test-source-plan")]
     let load_start = source::micros();
@@ -991,6 +1009,16 @@ fn execute(
     #[cfg(not(feature = "test-source-plan"))]
     let compact: Option<(AddressSpace, u64)> = None;
     let reader = compact.is_some();
+    #[cfg(feature = "test-v2-stack")]
+    let stack_pages = if v2_console
+        && !reader
+        && !cfg!(feature = "parallel-quantum")
+        && desktop::stack_bsp()
+    {
+        Some(v2_stack::Pages::new(stack.data().len()).ok_or("run: invalid stack extent")?)
+    } else {
+        None
+    };
     if let Some(input) = stdin {
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
     }
@@ -1027,7 +1055,13 @@ fn execute(
     let _startup = StartupGuard;
     let guard = Root::open(root, program.entry(), stack.pointer(), startup)?;
     let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
+    #[cfg(feature = "test-v2-stack")]
+    let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
+    #[cfg(feature = "test-v2-stack-profile")]
+    let install_us = mark_stack();
     let initial = install(root, program, &stack, stack_bytes)?;
+    #[cfg(feature = "test-v2-stack-profile")]
+    let installed_us = mark_stack();
     let start = super::monotonic_ms();
     let (state, frame) = if let Some(answer) = answer {
         dialog::restore(root, answer)?
@@ -1041,6 +1075,8 @@ fn execute(
                 peak_threads: 1,
                 unknown: 0,
                 memory: Memory {
+                    #[cfg(feature = "test-v2-stack")]
+                    stack_pages,
                     fixed: compact.map_or_else(|| program.address_space(), |(space, _)| space),
                     heap: Heap::default(),
                     windows: native::WinHeap::for_program(program),
@@ -1063,6 +1099,10 @@ fn execute(
             initial,
         )
     };
+    #[cfg(feature = "test-v2-stack")]
+    let parent_active = syscall::ring3_active();
+    #[cfg(feature = "test-v2-stack")]
+    let ticket = state.memory.stack_pages.as_ref().map(|_| v2_stack::arm(root)).transpose()?;
     *PROCESS.lock() = Some(state);
     ACTIVE.store(true, Ordering::Relaxed);
     // A full switch also flushes the TLB after the final NX changes and
@@ -1078,12 +1118,21 @@ fn execute(
         unsafe { msr::write(GS_BASE, teb) };
     }
     FILE_REQUEST.store(false, Ordering::Relaxed);
+    #[cfg(feature = "test-v2-stack-profile")]
+    let ready_us = mark_stack();
     #[cfg(feature = "test-source-plan")]
     let first_enter = source::micros();
     let result = loop {
         // SAFETY: all image pages have final protections. Initial and resumed
         // entries restore only the checked pending frame on this private BSP root.
         let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
+        #[cfg(feature = "test-v2-stack")]
+        if let Some(offset) = ticket.as_ref().and_then(|t| t.take()) {
+            if result != 0 || syscall::ring3_active() != parent_active || !v2_stack::retry(root, offset) {
+                break syscall::FAULT_KILL_SENTINEL;
+            }
+            continue;
+        }
         // Only the owning BSP can set the flag, and interrupts stay masked
         // through the next entry. No locked exchange is needed on this path.
         if !FILE_REQUEST.load(Ordering::Relaxed) || result == syscall::FAULT_KILL_SENTINEL {
@@ -1097,10 +1146,26 @@ fn execute(
             break status;
         }
     };
+    #[cfg(feature = "test-v2-stack")]
+    drop(ticket);
     drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
     let end = super::monotonic_ms();
+    #[cfg(feature = "test-v2-stack-profile")]
+    if let (Some(setup_us), Some(install_us), Some(installed_us), Some(ready_us)) =
+        (setup_us, install_us, installed_us, ready_us)
+    {
+        #[cfg(feature = "test-v2-stack")]
+        let (committed, faults) = process.memory.stack_pages.as_ref()
+            .map_or((STACK_SIZE, 0), |s| (s.bytes(), s.faults()));
+        #[cfg(not(feature = "test-v2-stack"))]
+        let (committed, faults) = (STACK_SIZE, 0);
+        orbita_platform::log_line_fmt(format_args!(
+            "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",
+            installed_us.saturating_sub(install_us), ready_us.saturating_sub(setup_us)
+        ));
+    }
     if cfg!(feature = "test-kit") && program.ia32() {
         orbita_platform::log_line_fmt(format_args!(
             "native: PE32 ring3 pid={pid} imports={} calls={}", program.imports().len(), process.calls

@@ -28,6 +28,10 @@ pub(super) enum Api {
     GetFileSizeEx,
     CreateFileW,
     CreateFileA,
+    MoveFileA,
+    MoveFileW,
+    MoveFileExA,
+    MoveFileExW,
     GetFileAttributesA,
     GetFileAttributesExA,
     GetFileInformationByHandle,
@@ -87,12 +91,16 @@ impl Api {
             Self::FindFirstFileW
             | Self::FindNextFileW
             | Self::GetFileSizeEx
+            | Self::MoveFileA
+            | Self::MoveFileW
             | Self::GetFileInformationByHandle
             | Self::ArgvW
             | Self::DirectoryW
             | Self::ConsoleMode
             | Self::SetConsoleMode => 2,
             Self::GetModuleFileNameW
+            | Self::MoveFileExA
+            | Self::MoveFileExW
             | Self::GetEnvironmentVariableW
             | Self::GetFileAttributesExW
             | Self::GetFileAttributesExA => 3,
@@ -207,6 +215,10 @@ impl Api {
             b"GetFileSizeEx" => Self::GetFileSizeEx,
             b"CreateFileW" => Self::CreateFileW,
             b"CreateFileA" => Self::CreateFileA,
+            b"MoveFileA" => Self::MoveFileA,
+            b"MoveFileW" => Self::MoveFileW,
+            b"MoveFileExA" => Self::MoveFileExA,
+            b"MoveFileExW" => Self::MoveFileExW,
             b"GetFileAttributesA" => Self::GetFileAttributesA,
             b"GetFileAttributesExA" => Self::GetFileAttributesExA,
             b"GetFileInformationByHandle" => Self::GetFileInformationByHandle,
@@ -251,6 +263,10 @@ impl Api {
             Self::GetFileSizeEx => "GetFileSizeEx",
             Self::CreateFileW => "CreateFileW",
             Self::CreateFileA => "CreateFileA",
+            Self::MoveFileA => "MoveFileA",
+            Self::MoveFileW => "MoveFileW",
+            Self::MoveFileExA => "MoveFileExA",
+            Self::MoveFileExW => "MoveFileExW",
             Self::GetFileAttributesA => "GetFileAttributesA",
             Self::GetFileAttributesExA => "GetFileAttributesExA",
             Self::GetFileInformationByHandle => "GetFileInformationByHandle",
@@ -494,6 +510,8 @@ impl Console {
                 self.last_error = a as u32;
                 Ok(Reply::Value(0))
             }
+            // A reviewed document, pipe or detached console cannot rename a live file.
+            Api::MoveFileA | Api::MoveFileW | Api::MoveFileExA | Api::MoveFileExW => self.failure(5),
             // The only possible file is the user-selected immutable snapshot.
             Api::CreateFileW | Api::CreateFileA => {
                 self.open_document(mem, args, sp, api == Api::CreateFileW)

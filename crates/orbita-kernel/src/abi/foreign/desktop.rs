@@ -71,6 +71,21 @@ pub(in crate::abi) fn measure_replies<T>(run: impl FnOnce() -> T) -> (T, u64) {
     (value, REPLY_US.swap(u64::MAX, Ordering::Relaxed))
 }
 
+#[cfg(feature = "test-v2-stack")]
+pub(super) fn stack_bsp() -> bool {
+    let bsp = BSP.load(Ordering::Acquire);
+    bsp != u32::MAX && smp_ap::apic_id() == bsp && !RUNNING.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-v2-stack")]
+extern "win64" fn page_stop(address: u64, error: u64) -> bool {
+    #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
+    if RUNNING.load(Ordering::Relaxed) {
+        return primary::capture(address, error);
+    }
+    stack_bsp() && super::v2_stack::capture(address, error)
+}
+
 pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize) -> bool {
     if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
         return false;
@@ -81,8 +96,10 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     }
     // SAFETY: installed on the BSP before desktop entry. The handler
     // accepts only this gate's direct stopped-frame protocol.
-    #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
+    #[cfg(all(not(feature = "test-v2-stack"), any(feature = "test-demand-primary", feature = "command-pages")))]
     unsafe { cpu::install_page_stop(primary::capture) };
+    #[cfg(feature = "test-v2-stack")]
+    unsafe { cpu::install_page_stop(page_stop) };
     kernel::install(Services {
         enter,
         #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]

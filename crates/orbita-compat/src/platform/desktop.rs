@@ -4,6 +4,7 @@ use super::{Api, Console, Memory, ProcessCall, Reply};
 use alloc::{string::String, vec::Vec};
 use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
+mod moves;
 mod search;
 use search::Search;
 
@@ -162,6 +163,10 @@ impl Files {
             | Api::FindFirstFileExW
             | Api::CreateFileW
             | Api::CreateFileA
+            | Api::MoveFileA
+            | Api::MoveFileW
+            | Api::MoveFileExA
+            | Api::MoveFileExW
             | Api::DirectoryW
             | Api::Process(ProcessCall::FullPath | ProcessCall::SetCurrent)
             | Api::GetFileAttributesA
@@ -402,6 +407,9 @@ impl Files {
                     store(mem, d, &part.to_le_bytes())?;
                 }
                 return Ok(length);
+            }
+            Api::MoveFileA | Api::MoveFileW | Api::MoveFileExA | Api::MoveFileExW => {
+                return self.move_file(mem, home, api, args);
             }
             Api::CreateFileA | Api::CreateFileW => {
                 let name = text(mem, a, api == Api::CreateFileW)?;

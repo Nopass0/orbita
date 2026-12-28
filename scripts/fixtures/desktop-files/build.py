@@ -21,14 +21,20 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--raw-pe", action="store_true",
                         help="deliver the original Win64 executable instead of a Windows ORBIMG")
+    parser.add_argument("--stack-probe", action="store_true",
+                        help="exercise separated user and kernel stack accesses on the guest")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
     parser.add_argument("--search", action="store_true",
                         help="build the Win64 directory search probe for --raw-pe")
+    parser.add_argument("--move", action="store_true",
+                        help="exercise same-volume Win64 file moves after --search")
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--link", default="lld-link")
     args = parser.parse_args()
     if args.search and not args.raw_pe:
         parser.error("--search requires --raw-pe")
+    if args.move and not args.search:
+        parser.error("--move requires --search and --raw-pe")
     if args.out.exists():
         parser.error("use a new output directory")
     builder = args.builder.resolve(strict=True)
@@ -40,10 +46,14 @@ def main():
 
         flags = ["-c", "-Oz", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
                  "-fno-stack-protector", "-fno-asynchronous-unwind-tables"]
+        if args.stack_probe:
+            flags.append("-DSTACK_PROBE")
         run(args.clang, "--target=x86_64-linux-gnu", *flags, "-fno-pic", "-mstackrealign",
             HERE / "linhome.c", "-o", "linhome.o")
         run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
             "linhome.o", "-o", "linhome")
+        if args.move:
+            flags.append("-DMOVE_PROBE")
         run(args.clang, "--target=x86_64-pc-windows-msvc", *flags,
             HERE / ("findhome.c" if args.search else "winhome.c"), "-o", "winhome.obj")
         run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'kernel32.def'}",
