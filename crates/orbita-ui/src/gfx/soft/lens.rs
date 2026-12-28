@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod sse;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod rim;
 
 #[inline]
 pub(super) fn tint(i: &Instance, y: f32) -> Px {
@@ -246,7 +248,13 @@ fn edges(
     color: Px,
     background: &impl Fn(f32, f32) -> Px,
 ) {
-    for (x, dst) in (x0..).zip(row) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let done = rim::paint(i, row, x0, y, color, background);
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let done = 0..0;
+    let (left, rest) = row.split_at_mut(done.start);
+    let right = &mut rest[done.len()..];
+    for (x, dst) in (x0..).zip(left).chain((x0 + done.end..).zip(right)) {
         let px = x as f32 + 0.5;
         let clip = clip_coverage(i, px, y);
         if clip > 0. {

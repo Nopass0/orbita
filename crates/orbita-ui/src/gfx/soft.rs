@@ -46,6 +46,7 @@ pub use scene::{SavedScene, ThemePreview};
 mod shadow_sse;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod solid_sse;
+mod straight;
 
 /// Предумноженный цвет на время смешивания.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1921,6 +1922,35 @@ impl BackdropRows {
     /// Keep scalar clamping, unpack and horizontal mix order unchanged.
     fn expand(row: &[u32], x0: usize, out: &mut [Px]) {
         let last = row.len() - 1;
+        // At quarter resolution the four centres starting at screen
+        // column 4*k+2 all interpolate the very same source pair. Leave
+        // clamping and unaligned ends to the general sampler.
+        let mut done = 0;
+        if BLUR_DOWN == 4 && out.len() >= 16 && x0.saturating_add(out.len()) <= 1 << 23 {
+            let first = (2 + 4 - x0 % 4) % 4;
+            let start = (x0 + first) / 4;
+            let cells = last.saturating_sub(start).min((out.len() - first) / 4);
+            if cells != 0 {
+                Self::expand_slow(row, x0, &mut out[..first]);
+                done = first + 4 * cells;
+                let mut a = unpack(row[start]);
+                for (&word, block) in row[start + 1..=start + cells].iter()
+                    .zip(out[first..done].chunks_exact_mut(4))
+                {
+                    let b = unpack(word);
+                    block[0] = a.mix(b, 0.125);
+                    block[1] = a.mix(b, 0.375);
+                    block[2] = a.mix(b, 0.625);
+                    block[3] = a.mix(b, 0.875);
+                    a = b;
+                }
+            }
+        }
+        Self::expand_slow(row, x0 + done, &mut out[done..]);
+    }
+
+    fn expand_slow(row: &[u32], x0: usize, out: &mut [Px]) {
+        let last = row.len() - 1;
         for (i, color) in out.iter_mut().enumerate() {
             let px = (x0 + i) as f32 + 0.5;
             let fx = math::clamp(px / BLUR_DOWN as f32 - 0.5, 0.0, last as f32);
@@ -2205,6 +2235,9 @@ fn draw_sampled_edges(
     inst: &Instance, segs: &[[f32; 4]], atlas: &Atlas, area: Rect, core: Rect,
     target: &mut [u32], rows: Rows, backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) {
+    if straight::paint(inst, area, core, target, rows, atlas) {
+        return;
+    }
     outside_core(area, core, |band| draw_sampled(inst, segs, atlas, band, target, rows, backdrop));
 }
 
