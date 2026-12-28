@@ -317,3 +317,5 @@ fn incomplete_report_is_discarded_on_disconnect_or_wrong_continuation() {
         assert!(m.session.link.is_none());
     }
 }
+
+mod split;

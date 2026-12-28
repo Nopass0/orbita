@@ -200,11 +200,21 @@ impl Session {
                 self.event(now, code, data)
             }
             Frame::Acl(bytes)
-                if self.phase == Phase::Ready || self.phase == Phase::Discover && self.sent =>
+                if self.phase == Phase::Ready
+                    || self.phase == Phase::Discover
+                        && (self.sent || self.client.partial_subscriptions() != 0) =>
             {
                 let Some(pdu) = self.link.as_mut()?.push(bytes).ok()? else {
                     return Some(());
                 };
+                if self.phase == Phase::Discover {
+                    if self.client.early_notification(pdu) {
+                        return Some(());
+                    }
+                    if !self.sent {
+                        return None;
+                    }
+                }
                 if let Some(motion) = self.client.receive(pdu).ok()? {
                     // Coalesce only moves with identical button states. Button
                     // edges are delivered to separate GUI frames in order.
@@ -328,7 +338,11 @@ impl VirtualMouse {
 
     /// Make at most one nonblocking attempt to send pending work.
     pub fn poll(&mut self, ms: u64, transmit: impl FnOnce(&[u8]) -> bool) {
-        if self.live(ms) {
+        // Finish a possible early notification before starting the next
+        // write. An unsolicited fragment must never become its reply.
+        if self.live(ms)
+            && (self.partial.is_none() || self.session.client.partial_subscriptions() == 0)
+        {
             self.session.send(transmit);
         }
     }

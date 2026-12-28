@@ -24,6 +24,7 @@ const BUTTON: u32 = 0x0009_0001;
 pub struct MouseReports {
     layouts: Vec<Layout>,
     numbered: bool,
+    complete_mouse: bool,
     packet: usize,
     keyboard: Option<keyboard::Format>,
     volume: Option<consumer::Format>,
@@ -140,6 +141,7 @@ impl MouseReports {
         let mut result = Self {
             layouts: Vec::new(),
             numbered: false,
+            complete_mouse: false,
             packet: usize::from(packet),
             keyboard: None,
             volume: None,
@@ -148,6 +150,7 @@ impl MouseReports {
         let mut rest = descriptor;
         let mut offsets = [0u16; 256];
         let mut collections = [None; 16];
+        let mut mouse_apps = 0;
         let mut keyboard = keyboard::Candidate::default();
         let mut volume = consumer::Candidate::default();
         let mut pen = pen::Candidate::default();
@@ -200,7 +203,9 @@ impl MouseReports {
                     pen.collection(depth, value, parent, &local);
                     *collections.get_mut(depth)? = if value == 1 {
                         let usage = local.usage(0);
-                        if usage == Some(KEYBOARD) {
+                        if usage == Some(MOUSE) {
+                            mouse_apps += 1;
+                        } else if usage == Some(KEYBOARD) {
                             keyboard.begin(depth, &local);
                         } else if usage == Some(consumer::APPLICATION) {
                             volume.begin(depth, &local);
@@ -251,9 +256,11 @@ impl MouseReports {
         for layout in &mut result.layouts {
             layout.len = usize::from(offsets[usize::from(layout.id)]).div_ceil(8);
         }
+        let layout_count = result.layouts.len();
         result
             .layouts
             .retain(|layout| layout.len + usize::from(result.numbered) <= result.packet);
+        result.complete_mouse = mouse_apps == 1 && layout_count == result.layouts.len();
         if result.pointer_format().is_none() {
             if result.keyboard.is_none() && result.volume.is_none() && result.pen.is_none() {
                 return None;
@@ -396,6 +403,27 @@ impl MouseReports {
     /// Number of relative mouse layouts, including separate button IDs.
     pub fn count(&self) -> usize {
         self.layouts.len()
+    }
+
+    /// Report IDs and payload lengths without the USB ID prefix. For a
+    /// single GATT pointer require all layouts of one mouse application and
+    /// a unique source for each button, axis and wheel across report IDs.
+    pub(crate) fn mouse_inputs(&self) -> Option<impl Iterator<Item = (u8, usize)> + '_> {
+        if !self.complete_mouse || self.layouts.is_empty() {
+            return None;
+        }
+        let mut seen = [false; 6];
+        for layout in &self.layouts {
+            for (used, field) in seen
+                .iter_mut()
+                .zip(layout.axes.iter().chain(&layout.buttons))
+            {
+                if field.is_some() && core::mem::replace(used, true) {
+                    return None;
+                }
+            }
+        }
+        Some(self.layouts.iter().map(|l| (l.id, l.len)))
     }
 
     pub fn numbered(&self) -> bool {

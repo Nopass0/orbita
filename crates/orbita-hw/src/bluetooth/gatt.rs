@@ -50,7 +50,7 @@ enum Phase {
     Map,
     References(u16, u16),
     ReadReference,
-    Subscribe,
+    Subscribe(usize),
     Ready,
     Closed,
 }
@@ -63,8 +63,15 @@ struct Characteristic {
     uuid: u16,
 }
 
-/// Discover one HID service and subscribe to one self-contained relative
-/// mouse report. Unsupported keyboards and vendor reports are never emitted.
+struct Input {
+    id: u8,
+    bytes: usize,
+    value: u16,
+    cccd: u16,
+}
+
+/// Discover one HID service and subscribe to all inputs of one relative
+/// mouse. Keyboard and vendor reports are never emitted.
 /// Only one request may be outstanding. Drop this client on disconnection.
 pub struct HidMouse {
     phase: Phase,
@@ -73,6 +80,7 @@ pub struct HidMouse {
     report_map: u16,
     map: Vec<u8>,
     layout: Option<MouseReports>,
+    inputs: Vec<Input>,
     index: usize,
     reference: u16,
     cccd: u16,
@@ -89,6 +97,7 @@ impl Default for HidMouse {
             report_map: 0,
             map: Vec::new(),
             layout: None,
+            inputs: Vec::new(),
             index: 0,
             reference: 0,
             cccd: 0,
@@ -109,23 +118,44 @@ impl HidMouse {
             Phase::Map => request(0x0c, &[self.report_map, self.map.len() as u16]),
             Phase::References(start, end) => request(0x04, &[start, end]),
             Phase::ReadReference => request(0x0a, &[self.reference]),
-            Phase::Subscribe => request(0x12, &[self.cccd, 1]),
+            Phase::Subscribe(n) => request(0x12, &[self.inputs[n].cccd, 1]),
             Phase::Ready | Phase::Closed => return None,
         })
     }
 
-    /// True only after the server acknowledged the CCCD write.
+    /// True only after the server acknowledged every required CCCD write.
     pub fn ready(&self) -> bool {
         matches!(self.phase, Phase::Ready)
     }
 
+    /// Number of acknowledged CCCDs while more writes are still needed.
+    pub(super) fn partial_subscriptions(&self) -> usize {
+        match self.phase {
+            Phase::Subscribe(n) => n,
+            _ => 0,
+        }
+    }
+
+    /// An already enabled input may notify during the remaining writes.
+    /// Discard these packets without advancing a request or its deadline.
+    pub(super) fn early_notification(&self, packet: &[u8]) -> bool {
+        let [0x1b, lo, hi, ..] = packet else {
+            return false;
+        };
+        packet.len() <= MTU
+            && self.inputs[..self.partial_subscriptions()]
+                .iter()
+                .any(|i| i.value == u16::from_le_bytes([*lo, *hi]))
+    }
+
     /// Accept one complete ATT PDU. A malformed response closes the
-    /// transaction. Only the chosen value handle can deliver pointer input.
+    /// transaction. Only fully subscribed inputs can deliver motion.
     pub fn receive(&mut self, packet: &[u8]) -> Result<Option<Motion>> {
         let step = self.accept(packet);
         if step.is_err() {
             self.phase = Phase::Closed;
             self.buttons = 0;
+            self.inputs.clear();
         }
         step
     }
@@ -183,35 +213,49 @@ impl HidMouse {
                 self.descriptors(start, end, if *kind == 1 { 4 } else { 18 }, data)?
             }
             (Phase::ReadReference, [0x0b, id, kind]) => {
-                let pointer = self
-                    .layout
-                    .as_ref()
-                    .and_then(MouseReports::pointer_format)
-                    .ok_or(Error::Layout)?;
-                if *id == pointer.id && *kind == 1 {
-                    self.phase = Phase::Subscribe;
-                } else {
-                    self.index += 1;
-                    self.next_report()?;
+                if *kind == 1
+                    && let Some(input) = self.inputs.iter_mut().find(|i| i.id == *id)
+                {
+                    if input.value != 0 {
+                        return Err(Error::Subscription);
+                    }
+                    input.value = self.chars[self.index].value;
+                    input.cccd = self.cccd;
+                    // Keep the existing single-report exchange. For split
+                    // reports check the whole set before the first write.
+                    if self.inputs.len() == 1 {
+                        self.phase = Phase::Subscribe(0);
+                        return Ok(None);
+                    }
                 }
+                self.index += 1;
+                self.next_report()?;
             }
-            (Phase::Subscribe, [0x13]) => self.phase = Phase::Ready,
+            (Phase::Subscribe(n), [0x13]) => {
+                self.phase = if n + 1 == self.inputs.len() {
+                    Phase::Ready
+                } else {
+                    Phase::Subscribe(n + 1)
+                };
+            }
+            (Phase::Subscribe(_), _) if self.early_notification(bytes) => {}
             (Phase::Ready, [0x1b, lo, hi, data @ ..]) => {
-                if u16::from_le_bytes([*lo, *hi]) != self.chars[self.index].value {
+                let handle = u16::from_le_bytes([*lo, *hi]);
+                let Some(input) = self.inputs.iter().find(|i| i.value == handle) else {
                     return Ok(None);
-                }
+                };
                 let layout = self.layout.as_ref().ok_or(Error::Layout)?;
-                let fmt = layout.pointer_format().ok_or(Error::Layout)?;
                 let prefix = usize::from(layout.numbered());
                 // HOGP carries the Report ID via the Report Reference
                 // descriptor. It is not a byte in the notification.
-                if data.len() + prefix != fmt.bytes {
+                if data.len() != input.bytes {
                     return Ok(None);
                 }
                 let mut packet = [0; MTU - 2];
-                packet[0] = fmt.id;
-                packet[prefix..fmt.bytes].copy_from_slice(data);
-                if let Some(motion) = layout.decode(&packet[..fmt.bytes], self.buttons) {
+                let packet = &mut packet[..prefix + data.len()];
+                packet[0] = input.id;
+                packet[prefix..].copy_from_slice(data);
+                if let Some(motion) = layout.decode(packet, self.buttons) {
                     self.buttons = motion.buttons;
                     return Ok(Some(motion));
                 }
@@ -265,12 +309,16 @@ impl HidMouse {
 
     fn finish_map(&mut self) -> Result<()> {
         let layout = MouseReports::parse(&self.map, (MTU - 2) as u16).ok_or(Error::Layout)?;
-        if layout.count() != 1
-            || layout
-                .pointer_format()
-                .is_none_or(|p| p.bytes > MTU - 3 + usize::from(layout.numbered()))
-        {
-            return Err(Error::Layout);
+        for (id, bytes) in layout.mouse_inputs().ok_or(Error::Layout)? {
+            if !(1..=MTU - 3).contains(&bytes) {
+                return Err(Error::Layout);
+            }
+            self.inputs.push(Input {
+                id,
+                bytes,
+                value: 0,
+                cccd: 0,
+            });
         }
         self.layout = Some(layout);
         self.map = Vec::new();
@@ -291,7 +339,11 @@ impl HidMouse {
             }
             self.index += 1;
         }
-        Err(Error::Subscription)
+        if self.inputs.iter().any(|i| i.value == 0) {
+            return Err(Error::Subscription);
+        }
+        self.phase = Phase::Subscribe(0);
+        Ok(())
     }
 
     fn descriptors(&mut self, start: u16, end: u16, width: usize, data: &[u8]) -> Result<()> {

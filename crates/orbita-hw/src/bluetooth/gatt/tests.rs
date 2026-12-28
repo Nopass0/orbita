@@ -30,15 +30,21 @@ fn map() -> HidMouse {
     c
 }
 
+fn read_map(c: &mut HidMouse, data: &[u8]) -> Result<()> {
+    for at in (0..=data.len()).step_by(22) {
+        if at != 0 {
+            let [lo, hi] = (at as u16).to_le_bytes();
+            assert_eq!(c.request().unwrap(), [12, 7, 0, lo, hi]);
+        }
+        let chunk = &data[at..(at + 22).min(data.len())];
+        c.receive(&[&[if at == 0 { 11 } else { 13 }][..], chunk].concat())?;
+    }
+    Ok(())
+}
+
 fn reports(data: &[u8]) -> HidMouse {
     let mut c = map();
-    for (i, chunk) in data.chunks(22).enumerate() {
-        if i > 0 {
-            assert_eq!(c.request().unwrap(), [12, 7, 0, (22 * i) as u8, 0]);
-        }
-        c.receive(&[&[if i == 0 { 11 } else { 13 }][..], chunk].concat())
-            .unwrap();
-    }
+    read_map(&mut c, data).unwrap();
     assert_eq!(c.request().unwrap(), [4, 10, 0, 11, 0]);
     c
 }
@@ -165,3 +171,5 @@ fn caps_service_metadata_map_and_all_packet_sizes() {
     );
     assert_eq!(subscribed(7).receive(&[27; 24]), Err(Error::Message));
 }
+
+mod split;
