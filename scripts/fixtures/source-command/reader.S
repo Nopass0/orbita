@@ -65,11 +65,14 @@ _start:
     mov %eax, 8(%r13)
     mov %r12d, 12(%r13)
     xor %r14d, %r14d
+    xor %r15d, %r15d                /* Optional static TLS template. */
     lea 24(%r13), %rdi
 .Lnext:
     mov (%rsi), %eax
     cmp $1, %eax                    /* PT_LOAD */
     je .Lload
+    cmp $7, %eax                    /* PT_TLS */
+    je .Ltls
     cmp $0x6474e551, %eax           /* PT_GNU_STACK */
     jne .Lmetadata
     testb $1, 4(%rsi)
@@ -87,11 +90,32 @@ _start:
     cmp $0x6474e552, %eax           /* GNU_RELRO */
     je .Ladvance
     cmp $0x6474e553, %eax           /* GNU_PROPERTY */
-    jne .Lbad                       /* Includes INTERP, DYNAMIC and TLS. */
+    jne .Lbad                       /* Includes INTERP and DYNAMIC. */
     jmp .Ladvance
+.Ltls:
+    /* Only a read-only TLS description for the linked static runtime.
+     * Never install a TLS block, thread pointer or mapping from this row. */
+    test %r15, %r15
+    jnz .Lbad
+    cmpl $4, 4(%rsi)
+    jne .Lbad
+    cmpq $0, 48(%rsi)
+    je .Lbad
+    cmpq $4096, 48(%rsi)
+    ja .Lbad
+    cmpq $0, 40(%rsi)
+    je .Lbad
+    cmpq $0x400000, 40(%rsi)        /* Same bound as the entire image. */
+    ja .Lbad
+    mov 32(%rsi), %rax
+    cmp 40(%rsi), %rax
+    ja .Lbad
+    mov %rsi, %r15
+    jmp .Lfields
 .Lload:
     cmp $48, %r14d
     jae .Lbad
+.Lfields:
     mov 12(%rsi), %eax
     or 20(%rsi), %eax
     or 36(%rsi), %eax
@@ -110,6 +134,8 @@ _start:
     test %rax, %rdx
     jnz .Lbad
 .Lrecord:
+    cmp %r15, %rsi
+    je .Ladvance
     mov 16(%rsi), %eax
     mov %eax, (%rdi)
     mov 8(%rsi), %eax
@@ -128,6 +154,50 @@ _start:
     jnz .Lnext
     test %r14d, %r14d
     jz .Lbad
+    test %r15, %r15
+    jz .Lreply
+    /* Static libc reads the program table through AT_PHDR. Require all
+     * entries in the first read-only span, starting at file offset zero. */
+    cmpl $0, 28(%r13)
+    jne .Lbad
+    cmpl $4, 40(%r13)
+    jne .Lbad
+    imul $56, 12(%r13), %eax
+    add $64, %eax
+    cmp %eax, 32(%r13)
+    jb .Lbad
+    lea 24(%r13), %rsi
+.Lowner:
+    /* All fields fit u32. The sums below are performed in u64. Require
+     * one actual RW load span, with matching file and virtual deltas and
+     * room for every initialized byte and the entire declared TLS extent.
+     * The kernel independently checks all LOAD spans against the version. */
+    cmpl $6, 16(%rsi)
+    jne .Lother
+    mov 16(%r15), %rax
+    mov (%rsi), %edx
+    sub %rdx, %rax
+    jb .Lother
+    mov 8(%r15), %rcx
+    mov 4(%rsi), %edx
+    sub %rdx, %rcx
+    jb .Lother
+    cmp %rax, %rcx
+    jne .Lother
+    add 32(%r15), %rcx
+    mov 8(%rsi), %edx
+    cmp %rdx, %rcx
+    ja .Lother
+    add 40(%r15), %rax
+    mov 12(%rsi), %edx
+    cmp %rdx, %rax
+    jbe .Lreply
+.Lother:
+    add $20, %rsi
+    cmp %rdi, %rsi
+    jb .Lowner
+    jmp .Lbad
+.Lreply:
     mov %r14d, 16(%r13)
     movl $0, 20(%r13)
     mov %rdi, %rdx

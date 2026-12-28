@@ -9,7 +9,7 @@ import tempfile
 SOURCE = Path(__file__).parent / "fixtures" / "source-command" / "reader.S"
 
 
-READER_SHA256 = "212e537cfa94f17ef29245edc7060c51cf15bcc02d3722fc0874cf6bab3a9cd8"
+READER_SHA256 = "e75a0754b5ee0683dd95f2ec607e4d00878fa92eda4a6c8bf942df910256686c"
 
 
 def build(directory, source=SOURCE):

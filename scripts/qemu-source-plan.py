@@ -102,9 +102,9 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
                 raise ValueError("inconsistent reader stack bounds")
             result.update(reader_stack_bytes=8192, reader_initial_bytes=initial, reader_free_bytes=free)
         if embedded:
-            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=563":
+            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=809":
                 raise ValueError("wrong embedded reader identity or size")
-            result.update(embedded_reader_bytes=563)
+            result.update(embedded_reader_bytes=809)
     if file_command is not None:
         result.update(command=file_command.name, program_sha256=sha256(file_command.program).hexdigest(),
                       input_bytes=len(file_command.data), output_sha256=sha256(output).hexdigest(),

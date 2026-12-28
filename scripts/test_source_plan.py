@@ -33,7 +33,7 @@ class Embedded(unittest.TestCase):
         source = TOOLS["SOURCE"]
         raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
         image = bytes.fromhex(raw.decode("ascii"))
-        self.assertEqual(len(image), 563)
+        self.assertEqual(len(image), 809)
         self.assertEqual(image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(TOOLS["encode_hex"](image), raw)
         self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
@@ -49,14 +49,14 @@ class Embedded(unittest.TestCase):
 class Counters(unittest.TestCase):
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
-        marker = "source-reader: pid=2 embedded_bytes=563\n"
+        marker = "source-reader: pid=2 embedded_bytes=809\n"
         log = TRACE + stack + marker
         result = CAPTURE(log, source=True, embedded=True)
-        self.assertEqual(result["embedded_reader_bytes"], 563)
+        self.assertEqual(result["embedded_reader_bytes"], 809)
         with self.assertRaises(ValueError):
             CAPTURE(log, source=True)
         for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
-                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("563", "562")):
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("809", "808")):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 CAPTURE(text, source=True, embedded=True)
 
@@ -183,6 +183,69 @@ class Reader(unittest.TestCase):
             run(3, "alias", "aliascopy")
             run(4, "sample", "alias")
             self.assertEqual(Path(root, "sample").read_bytes(), data)
+
+    def test_static_template_must_fit_the_declared_initialized_and_memory_ranges(self):
+        sample = bytearray(SOURCE.read_bytes())
+        data, tls = 64 + 2 * 56, 64 + 3 * 56
+        struct.pack_into("<I", sample, data + 4, 6)
+        struct.pack_into("<Q", sample, data + 40, 0x140)
+        # Last nine initialized bytes of the writable segment followed
+        # by zero-fill. The reply deliberately contains no TLS mapping.
+        struct.pack_into("<II6Q", sample, tls, 7, 4, 0x2008, 0x402008, 0x402008, 9, 0x138, 8)
+        used, expected = self.consume(sample, 0)
+        self.assertEqual((used, len(expected)), (288, 84))
+        self.assertEqual(struct.unpack_from("<5I", expected, 64), (0x402000, 8192, 17, 0x140, 6))
+        for at, fmt, value in (
+                (tls + 4, "I", 5), (tls + 4, "I", 6), (tls + 4, "I", 0),
+                (tls + 8, "Q", 0x2000), (tls + 8, "Q", 0x1ff8),
+                (tls + 16, "Q", 0x402000), (tls + 16, "Q", 0x401008),
+                (tls + 8, "Q", 0x100002008), (tls + 16, "Q", 0x100402008),
+                (tls + 32, "Q", 10), (tls + 32, "Q", 0x100000009),
+                (tls + 40, "Q", 0), (tls + 40, "Q", 8), (tls + 40, "Q", 0x139),
+                (tls + 40, "Q", 0x400001), (tls + 40, "Q", 0x100000138),
+                (tls + 48, "Q", 0), (tls + 48, "Q", 3), (tls + 48, "Q", 8192),
+                (data + 4, "I", 4), (data + 4, "I", 7),
+                (64 + 4, "I", 6), (64 + 8, "Q", 4096), (64 + 32, "Q", 287)):
+            bad = sample.copy()
+            struct.pack_into("<" + fmt, bad, at, value)
+            with self.subTest(at=at, value=value):
+                self.assertEqual(self.consume(bad, 126), (288, b""))
+        duplicate = sample.copy()
+        duplicate[120:176] = duplicate[tls:tls + 56]
+        self.assertEqual(self.consume(duplicate, 126), (288, b""))
+
+    @unittest.skipUnless(shutil.which("gcc") and Path("/usr/lib/x86_64-linux-gnu/libc.a").is_file(),
+                         "requires a local static x86-64 glibc toolchain")
+    def test_static_glibc_main_reads_a_directory_and_uses_initialized_and_zeroed_tls(self):
+        maker = runpy.run_path(str(HERE / "qemu-source-glibc.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            spec = maker["fixture"](root)
+            used, reply = self.consume(spec.program, 0)
+            self.assertEqual((used, len(reply)), (64 + 56 * spec.headers, 104))
+            self.assertEqual(struct.unpack_from("<II", reply, 12), (spec.headers, 4))
+            # Only the fixed C test we built here runs in this private directory.
+            def run(name, status, output=b""):
+                proc = subprocess.run(["./old", name], cwd=root, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (status, output, b""))
+
+            run("sample", 0, spec.output)
+            run("absent", 7)
+            run("../sample", 2)
+            (root / "alias").symlink_to("sample")
+            run("alias", 8)
+            self.assertEqual((root / "sample").read_bytes(), spec.data)
+            self.assertEqual((root / "old").read_bytes(), spec.program)
+            # Corrupt just the private test cookie in the initialized TLS
+            # template to verify that main observes the bytes installed by libc.
+            changed = bytearray(spec.program)
+            rows = [struct.unpack_from("<II6Q", changed, 64 + 56 * i) for i in range(spec.headers)]
+            tls, = (row for row in rows if row[0] == 7)
+            tag = struct.pack("<Q", 0x751ed6fcd19c350a)
+            at = changed.index(tag, tls[2], tls[2] + tls[5])
+            changed[at] ^= 1
+            (root / "old").write_bytes(changed)
+            run("sample", 3)
 
     def test_dynamic_real_system_file_is_not_a_standalone_program(self):
         path = Path("/usr/bin/env")
