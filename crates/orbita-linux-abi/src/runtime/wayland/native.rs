@@ -59,6 +59,8 @@ pub struct Statistics {
     pub clients: u64,
     /// Additional leader timer turns before the first top-level configure.
     pub leader_turns: u16,
+    /// Completed worker handoffs at full local batches before initial configure.
+    pub batch_handoffs: u16,
     /// Non-empty shared-memory buffers committed by clients.
     pub commits: u64,
     /// Total bytes of committed shared-memory buffers, including padding.
@@ -400,6 +402,7 @@ impl<'a> Desktop<'a> {
         {
             result.clients = m.connected;
             result.leader_turns = m.leader_turns;
+            result.batch_handoffs = m.batch_handoffs;
             result.commits = m.commits;
             result.bytes = m.bytes;
             result.replaced = m.replaced;

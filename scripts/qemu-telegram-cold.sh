@@ -10,6 +10,18 @@ for program in qemu-system-x86_64 ffmpeg ffprobe; do command -v "$program"; done
 accel=${ORBITA_QEMU_ACCEL:-kvm}
 proof="$5"
 baseline=${ORBITA_TELEGRAM_BASELINE:-}
+pair_args=()
+case ${ORBITA_TELEGRAM_BATCH:-0} in
+    0) ;;
+    1)
+        if [[ -z "$baseline" ]]; then
+            echo "ORBITA_TELEGRAM_BATCH=1 requires ORBITA_TELEGRAM_BASELINE" >&2
+            exit 2
+        fi
+        pair_args+=(--batch)
+        ;;
+    *) echo "Expected ORBITA_TELEGRAM_BATCH=0 or 1" >&2; exit 2 ;;
+esac
 if [[ -n "$baseline" ]]; then
     if [[ ! -f "$baseline" || "$baseline" -ef "$1" ]]; then
         echo "Expected a distinct control EFI for paired Telegram boots" >&2
@@ -46,7 +58,7 @@ if [[ -n "$baseline" && "$accel" == kvm ]]; then
     run_guest baseline2 --require-cold
     common[1]="$1"
     run_guest repeat --require-cold
-    python3 -B scripts/telegram_pair.py "$proof" > "$proof/pair.txt"
+    python3 -B scripts/telegram_pair.py "$proof" "${pair_args[@]}" > "$proof/pair.txt"
     printf '%s\n' "$(<"$proof/pair.txt")"
 elif [[ -n "$baseline" ]]; then
     echo "Skipping the paired comparison without hardware acceleration" >&2

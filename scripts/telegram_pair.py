@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare four cold KVM boots in ABBA order. Negative time deltas mean faster with extensions."""
+"""Compare four cold KVM boots in ABBA order. Negative time deltas favour the enabled policy."""
 import argparse
 import json
 import math
@@ -79,15 +79,30 @@ def cold_launch(report):
     return cold
 
 
-def sample(report, enabled):
+def batch_handoffs(guest, cfg, expected):
+    """A handoff requires a worker syscall after 64 replies before the first configure."""
+    count = counter(guest, "batch_handoffs", 0)
+    calls = counter(guest, "calls")
+    worker = guest["runtime_us"]["by_stop"]["syscall"]["worker"]
+    if ((count > 0) != expected or count != counter(guest["stop"], "batch_handoffs", 0)
+            or calls > counter(guest["stop"], "calls")
+            or count > min(128, calls // 65, counter(worker, "full", 0), counter(cfg, "syscalls", 0),
+                           counter(cfg, "local", 0) // 64)):
+        raise ValueError("unexpected preconfigure batch handoffs")
+    return count
+
+
+def sample(report, enabled, *, batch=False):
     cold = cold_launch(report)
     guest = report["guest_timings"]
     stop = guest["stop"]
-    cfg = guest["runtime_us"]["by_wayland"]["configure"]
+    phases = guest["runtime_us"]["by_wayland"]
+    cfg = phases["configure"]
     leader = counter(guest, "leader_turns", 0)
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
-    if ((leader > 0) != enabled or leader != counter(stop, "leader_turns", 0)
+    # In the batch comparison both kernels retain the same leader extensions.
+    if ((leader > 0) != (enabled or batch) or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
     if (counter(guest, "frames") != 1 or counter(stop, "frames") < 2
@@ -96,20 +111,37 @@ def sample(report, enabled):
             or any(counter(row, key, 0) for row in (guest, stop)
                    for key in ("enosys", "protocol_errors"))):
         raise ValueError("incomplete or failed launch and shutdown")
-    return transfer(report["launch_medium"], guest), dict(
+    waits = cfg["worker_wait_us"]
+    queued = counter(waits, "queued")
+    queued_full = counter(cfg, "queued_full_us", 0)
+    main = counter(cfg, "main_us")
+    ready = counter(cfg, "main_with_ready_peer_us")
+    if queued_full > queued or ready > main:
+        raise ValueError("inconsistent preconfigure queue times")
+    metrics = dict(
         host_launch_to_visible_ms=cold["visible_ms"],
         host_launch_to_stable_controls_ms=cold["stable_controls_ms"],
         host_launch_to_input_repaint_ms=cold["responded_ms"],
+        host_launch_to_login_ms=cold["login_ms"],
         guest_admission_ns=counter(guest["admission_ns"], "request"),
         guest_run_until_frame_ms=counter(guest["phases_ms"], "run_until_frame"),
         guest_configure_enter_us=counter(cfg, "enter_us"),
-        guest_configure_worker_wait_queued_us=counter(cfg["worker_wait_us"], "queued"),
-        guest_configure_main_with_ready_peer_us=counter(cfg, "main_with_ready_peer_us"),
+        guest_configure_main_us=main,
+        guest_configure_worker_wait_queued_us=queued,
+        guest_configure_queued_full_us=queued_full,
+        guest_configure_worker_wait_futex_us=counter(waits, "futex", 0),
+        guest_configure_worker_wait_poll_us=counter(waits, "poll", 0),
+        guest_configure_main_with_ready_peer_us=ready,
+        guest_snapshot_enter_us=counter(phases["snapshot"], "enter_us", 0),
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
+    # Earlier rotation reports predate the handoff counter.
+    if batch or "batch_handoffs" in guest or "batch_handoffs" in stop:
+        metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, batch and enabled)
+    return transfer(report["launch_medium"], guest), metrics
 
 
-def compare(root):
+def compare(root, *, batch=False):
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -120,7 +152,9 @@ def compare(root):
             report = json.loads(paths[0].read_text(encoding="utf-8"))
             if report in reports:
                 raise ValueError("duplicate boot report")
-            current, runs[name] = sample(report, name in ENABLED)
+            current, runs[name] = sample(report, name in ENABLED, batch=batch)
+            if runs[name].keys() != runs["measure"].keys():
+                raise ValueError("inconsistent handoff instrumentation")
             if geometry is not None and current != geometry:
                 raise ValueError("different package or AHCI geometry")
             geometry = current
@@ -133,16 +167,19 @@ def compare(root):
 
     enabled, baseline = averages(ENABLED), averages(("baseline1", "baseline2"))
     delta = {key: round(enabled[key] - baseline[key], 4) for key in enabled}
-    return dict(accelerator="kvm", cpus=1, memory_mib=3072, launch_medium=geometry, runs=runs,
+    return dict(comparison="batch" if batch else "rotation",
+                accelerator="kvm", cpus=1, memory_mib=3072, launch_medium=geometry, runs=runs,
                 mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", metavar="ROOT", type=Path)
+    parser.add_argument("--batch", action="store_true",
+                        help="compare worker handoffs with leader extensions in both kernels")
     args = parser.parse_args()
     try:
-        payload = json.dumps(compare(args.root), allow_nan=False, separators=(",", ":"))
+        payload = json.dumps(compare(args.root, batch=args.batch), allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:
         parser.error(str(error))

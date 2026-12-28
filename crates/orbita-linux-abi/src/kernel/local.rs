@@ -28,6 +28,11 @@ impl LocalCalls {
         )
     }
 
+    /// Did the kernel use its entire reply budget for this entry?
+    pub(crate) fn full(completed: u16) -> bool {
+        completed == LIMIT
+    }
+
     /// Count successful returns only. A refusal goes to the ordinary handler.
     pub fn completed(&self) -> u16 {
         self.completed

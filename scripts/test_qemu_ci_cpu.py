@@ -102,8 +102,14 @@ class GuestAccess(unittest.TestCase):
             ACL, "open", command + "interaction --record-click"])
 
     def test_paired_kvm_changes_only_the_kernel_and_separates_recording(self):
+        self.assert_paired_launch("")
+
+    def test_batch_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
+        self.assert_paired_launch(" --batch", ORBITA_TELEGRAM_BATCH="1")
+
+    def assert_paired_launch(self, flags, **env):
         (self.root / "control").touch()
-        result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control")
+        result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control", **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         command = ("-B scripts/qemu-elf.py telegram-desktop {} pkg code vars --cpus 1 "
                    "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
@@ -113,8 +119,17 @@ class GuestAccess(unittest.TestCase):
             ACL, "open", command.format("control") + "baseline1 --require-cold",
             ACL, "open", command.format("control") + "baseline2 --require-cold",
             ACL, "open", command.format("efi") + "repeat --require-cold",
-            "-B scripts/telegram_pair.py proof",
+            "-B scripts/telegram_pair.py proof" + flags,
             ACL, "open", command.format("efi") + "interaction --record-click"])
+
+    def test_batch_requires_a_control_and_rejects_unknown_modes_before_boot(self):
+        (self.root / "control").touch()
+        for mode, control in (("1", ""), ("yes", "control"), ("2", "control")):
+            result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BATCH=mode,
+                                 ORBITA_TELEGRAM_BASELINE=control)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(self.events, [])
+            self.assertFalse((self.root / "proof").exists())
 
     def test_paired_control_must_exist_and_be_distinct(self):
         for file in ("efi", "missing"):
@@ -123,9 +138,15 @@ class GuestAccess(unittest.TestCase):
             self.assertEqual(self.events, [])
 
     def test_tcg_only_runs_the_two_functional_proofs(self):
+        self.assert_functional_only()
+
+    def test_batch_never_compares_tcg_timings(self):
+        self.assert_functional_only(ORBITA_TELEGRAM_BATCH="1")
+
+    def assert_functional_only(self, **env):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
-                             ORBITA_QEMU_ACCEL="tcg")
+                             ORBITA_QEMU_ACCEL="tcg", **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.events), 2)
         self.assertTrue(all("--accel tcg" in event for event in self.events))

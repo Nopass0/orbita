@@ -53,7 +53,7 @@ jobs:
           python3 -B scripts/test_qemu_paint.py
           bash -n scripts/qemu-ci-cpu.sh
           bash -n scripts/qemu-canvas.sh
-          python3 -B scripts/test_qemu_ci_cpu.py
+          python3 -B -m unittest scripts.test_qemu_ci_cpu scripts.test_telegram_pair
           bash -n scripts/qemu-telegram-cold.sh
       - name: Check direct desktop services, console commands and host tools
         run: |
@@ -399,10 +399,20 @@ jobs:
             target/canvas-proof/*/failure.ppm
 
       - name: Check offline Telegram sessions and identify the CPU accelerator
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (contains(github.event.head_commit.message, '[telegram-smoke]') ||
+           contains(github.event.head_commit.message, '[telegram-batch]'))
         timeout-minutes: 45
+        env:
+          TELEGRAM_PAIR: ${{ contains(github.event.head_commit.message, '[telegram-pair]') }}
+          TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
         run: |
           set -euo pipefail
+          if [[ "$TELEGRAM_PAIR" == true && "$TELEGRAM_BATCH" == true ]]; then
+            echo "Select one Telegram comparison per run" >&2
+            exit 2
+          fi
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
           # Only the host link editor is built with the pinned Debian toolchain.
           # The guest boots Orbita firmware, with no network or other OS.
@@ -421,18 +431,31 @@ jobs:
             '
           python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
           target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
-          if [[ "${{ contains(github.event.head_commit.message, '[telegram-pair]') }}" == true ]]; then
-            RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit,orbita-linux-abi/baseline-rotation
+          features=test-kit
+          control=""
+          if [[ "$TELEGRAM_BATCH" == true ]]; then
+            export ORBITA_TELEGRAM_BATCH=1
+            control=orbita-linux-abi/baseline-batch
+          elif [[ "$TELEGRAM_PAIR" == true ]]; then
+            # Isolate the original timer policy with batch handoffs off in both kernels.
+            features+=,orbita-linux-abi/baseline-batch
+            control=orbita-linux-abi/baseline-rotation
+          fi
+          if [[ -n "$control" ]]; then
+            RUSTFLAGS="-D warnings" cargo kernel --locked --features "$features,$control"
             export ORBITA_TELEGRAM_BASELINE="$PWD/target/telegram-control.efi"
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$ORBITA_TELEGRAM_BASELINE"
           fi
-          RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit
+          RUSTFLAGS="-D warnings" cargo kernel --locked --features "$features"
           ORBITA_QEMU_ACCEL=auto bash scripts/qemu-telegram-cold.sh \
             target/x86_64-orbita-uefi/release/orbita-kernel.efi \
             target/orbita-telegram-native-pkg.img /usr/share/OVMF/OVMF_CODE_4M.fd \
             /usr/share/OVMF/OVMF_VARS_4M.fd target/telegram-proof
       - uses: actions/upload-artifact@v4
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')
+        if: >-
+          always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (contains(github.event.head_commit.message, '[telegram-smoke]') ||
+           contains(github.event.head_commit.message, '[telegram-batch]'))
         with:
           name: telegram-offline-proof
           retention-days: 7

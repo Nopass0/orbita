@@ -12,7 +12,7 @@ else:
     import telegram_pair as pair
 
 
-def fixture(visible, leader):
+def fixture(visible, leader, handoffs=None):
     keys = ("load", "first_read", "first_transfer", "open", "volume", "mapped", "frame")
     host = {"launch_to_" + key: i for i, key in enumerate(keys, 1)}
     host.update(launch_to_visible=visible, launch_to_stable_controls=visible + 2,
@@ -24,15 +24,19 @@ def fixture(visible, leader):
     medium = dict(device="p", before_menu=100, before_enter=100, after_read=355050596,
                   first_bytes=43520, file_bytes=354961776, read_bytes=355050496,
                   metadata_bytes=88576, header_before_open=True, ahci=ahci.copy())
-    cfg = dict(enter_us=1200, worker_wait_us=dict(queued=200),
-               main_with_ready_peer_us=300, timers=15)
-    stop = dict(leader_turns=leader, frames=7, releases=4, timers=24, elapsed_ms=40,
+    cfg = dict(enter_us=1200, main_us=900, worker_wait_us=dict(queued=200, futex=25, poll=0),
+               queued_full_us=150, main_with_ready_peer_us=300, timers=15, syscalls=250, local=9600)
+    stop = dict(leader_turns=leader, calls=12000, frames=7, releases=4, timers=24, elapsed_ms=40,
                 enosys=0, protocol_errors=0)
-    guest = dict(admission_ns=dict(request=12345), leader_turns=leader, timers=20, frames=1,
+    guest = dict(admission_ns=dict(request=12345), leader_turns=leader, calls=10000, timers=20, frames=1,
                  first_frame_ms=12, phases_ms=dict(run_until_frame=8),
                  native_launch_us=dict(turns=3),
-                 runtime_us=dict(by_wayland=dict(configure=cfg)), stop=stop, ahci=ahci,
+                 runtime_us=dict(by_wayland=dict(configure=cfg, snapshot=dict(enter_us=75)),
+                                 by_stop=dict(syscall=dict(worker=dict(full=150)))),
+                 stop=stop, ahci=ahci,
                  enosys=0, protocol_errors=0)
+    if handoffs is not None:
+        guest["batch_handoffs"] = stop["batch_handoffs"] = handoffs
     return dict(suite="telegram-desktop", accelerator="kvm", cpus=1, memory_mib=3072,
                 telegram_native=True, telegram_direct=True, telegram_settings_closed=True,
                 telegram_launcher="launcher.ppm", telegram_confirm="enter", elf_stats=False,
@@ -53,12 +57,17 @@ class TelegramPair(unittest.TestCase):
             path.write_text(json.dumps(fixture(visible, leader)))
             self.paths[name] = path
 
-    def test_cli_reports_both_means_and_signed_deltas_even_for_slowdowns(self):
-        line = subprocess.check_output([sys.executable, "-B", pair.__file__, self.root], text=True)
+    def cli(self, *flags):
+        line = subprocess.check_output([sys.executable, "-B", pair.__file__, self.root, *flags],
+                                       text=True, timeout=10)
         self.assertEqual(len(line.splitlines()), 1)
         prefix, payload = line.split(" ", 1)
         self.assertEqual(prefix, "TELEGRAM_PAIR_JSON")
-        result = json.loads(payload)
+        return json.loads(payload)
+
+    def test_cli_reports_both_means_and_signed_deltas_even_for_slowdowns(self):
+        result = self.cli()
+        self.assertEqual(result["comparison"], "rotation")
         self.assertEqual(tuple(result["runs"]), pair.BOOTS)
         self.assertEqual(result["mean_enabled"]["guest_leader_turns"], 4)
         self.assertEqual(result["mean_baseline"]["guest_leader_turns"], 0)
@@ -67,6 +76,68 @@ class TelegramPair(unittest.TestCase):
         delta = result["mean_enabled_minus_baseline"]
         self.assertEqual(delta["host_launch_to_visible_ms"], 1.5625)
         self.assertEqual(delta["guest_run_until_frame_ms"], 0)
+
+    def test_batch_changes_only_worker_handoffs_and_reports_where_time_moved(self):
+        for name, visible, handoffs in zip(pair.BOOTS, (10, 15, 14, 11), (128, 0, 0, 92)):
+            report = fixture(visible, 4, handoffs)
+            if handoffs:
+                phases = report["guest_timings"]["runtime_us"]["by_wayland"]
+                phases["configure"]["queued_full_us"] = 80
+                phases["snapshot"]["enter_us"] += 10
+            self.paths[name].write_text(json.dumps(report))
+        result = self.cli("--batch")
+        self.assertEqual(result["comparison"], "batch")
+        self.assertEqual(result["mean_enabled"]["guest_batch_handoffs"], 110)
+        self.assertEqual(result["mean_baseline"]["guest_batch_handoffs"], 0)
+        self.assertEqual(result["mean_baseline"]["guest_leader_turns"], 4)
+        self.assertEqual(result["mean_baseline"]["guest_configure_main_us"], 900)
+        self.assertEqual(result["mean_enabled"]["guest_configure_worker_wait_futex_us"], 25)
+        self.assertEqual(result["mean_enabled"]["guest_configure_worker_wait_poll_us"], 0)
+        delta = result["mean_enabled_minus_baseline"]
+        self.assertEqual(delta["host_launch_to_login_ms"], -4)
+        self.assertEqual(delta["guest_configure_queued_full_us"], -70)
+        self.assertEqual(delta["guest_snapshot_enter_us"], 10)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root)
+
+    def test_batch_requires_the_right_control_and_a_bounded_count_of_actual_stops(self):
+        for enabled, leader, handoffs in ((True, 0, 2), (False, 0, 0), (True, 1, 0),
+                                          (False, 3, 1), (True, 1, 129), (False, 1, False)):
+            with self.subTest(enabled=enabled, leader=leader, handoffs=handoffs), self.assertRaises(ValueError):
+                pair.sample(fixture(12, leader, handoffs), enabled, batch=True)
+        for key, value in (
+            ("stop.batch_handoffs", 2), ("stop.batch_handoffs", True),
+            ("calls", 64), ("stop.calls", 9999),
+            ("runtime_us.by_stop.syscall.worker.full", 0),
+            ("runtime_us.by_wayland.configure.local", 63),
+            ("runtime_us.by_wayland.configure.syscalls", 0),
+            ("runtime_us.by_wayland.configure.queued_full_us", 201),
+            ("runtime_us.by_wayland.configure.main_us", 299),
+        ):
+            report = fixture(12, 2, 1)
+            row = report["guest_timings"]
+            parts = key.split(".")
+            for part in parts[:-1]:
+                row = row[part]
+            row[parts[-1]] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                pair.sample(report, True, batch=True)
+
+    def test_missing_or_mixed_handoff_counters_are_not_an_implicit_control(self):
+        for missing in ("first", "stop"):
+            report = fixture(12, 2, 1)
+            guest = report["guest_timings"]
+            row = guest if missing == "first" else guest["stop"]
+            del row["batch_handoffs"]
+            self.paths["measure"].write_text(json.dumps(report))
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "measure"):
+                pair.compare(self.root, batch=True)
+        self.paths["measure"].write_text(json.dumps(fixture(12, 2, 0)))
+        with self.assertRaisesRegex(ValueError, "instrumentation"):
+            pair.compare(self.root)
+        for name, visible, leader in zip(pair.BOOTS, (10, 15, 14, 11), (3, 0, 0, 5)):
+            self.paths[name].write_text(json.dumps(fixture(visible, leader, 0)))
+        self.assertEqual(pair.compare(self.root)["mean_enabled"]["guest_batch_handoffs"], 0)
 
     def test_one_independent_result_per_boot(self):
         repeat = self.paths["repeat"]

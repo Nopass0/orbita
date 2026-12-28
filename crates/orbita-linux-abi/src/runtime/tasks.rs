@@ -506,6 +506,48 @@ impl Machine<'_> {
         self.exit = Some(128 + signal as i32);
     }
 
+    // A run of consecutive local queries can outlive many other useful
+    // quanta before the next timer. At a real full-batch stop, give the
+    // regular thread queue one chance to run if the window builder is ready.
+    // Do not emulate a tick, select a TID out of order or switch roots.
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn after_syscall(
+        &mut self,
+        r: &mut Registers,
+        completed: u16,
+        number: u64,
+        success: bool,
+    ) -> core::result::Result<(), String> {
+        use crate::kernel::LocalCalls;
+
+        if !cfg!(any(feature = "baseline-batch", feature = "baseline-rotation"))
+            && LocalCalls::full(completed)
+            && success && LocalCalls::accepts(number)
+            && self.tid != 1 && self.family.pid() == 1
+            && !self.tasks.reschedule && !self.family.rotate
+            && self.exit.is_none() && self.tasks.exiting.is_none()
+            && self.tasks.wait.is_none() && self.local.ready_signals() == 0
+            && !self.should_pause()
+            && self.expires.is_none_or(|limit| Instant::now() < limit)
+            && self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
+            && self.tasks.pending.iter().any(|t| t.tid == 1 && t.wait.is_none())
+        {
+            self.interrupt_rseq(r, false)
+                .map_err(|e| format!("invalid thread restart information errno={e}"))?;
+            let worker = self.tid;
+            self.schedule(r, true, false)?;
+            // The deadline may have passed during selection. Only count a
+            // completed handoff, never a parked or interrupted rotation.
+            if !self.scheduler_parked && self.tid != worker
+                && let Some(display) = self.display.as_deref_mut()
+            {
+                display.record_batch_handoff();
+            }
+            return Ok(());
+        }
+        self.rotate(r, false)
+    }
+
     pub(super) fn rotate(
         &mut self,
         r: &mut Registers,

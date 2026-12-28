@@ -740,6 +740,9 @@ impl<'a> Machine<'a> {
                 }
                 continue;
             }
+            // A retry resumes an earlier blocking call. It has no reply batch.
+            #[cfg(not(feature = "tools"))]
+            let mut local_replies = 0;
             if !self.tasks.take_io_retry() {
                 self.deliver(regs)
                     .map_err(|e| format!("invalid signal frame errno={e}"))?;
@@ -767,6 +770,7 @@ impl<'a> Machine<'a> {
                 });
                 #[cfg(not(feature = "tools"))]
                 let reason = reason.map(|(stop, completed)| {
+                    local_replies = completed;
                     #[cfg(feature = "launch-profile")]
                     self.launch.entry(
                         self.family.pid(), self.tid, stop, completed, regs.rip, &self.tasks,
@@ -857,6 +861,9 @@ impl<'a> Machine<'a> {
                 continue;
             }
             regs.rax = result.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
+            #[cfg(not(feature = "tools"))]
+            launch_time!(self, RotateSyscall, self.after_syscall(regs, local_replies, n, result.is_ok()))?;
+            #[cfg(feature = "tools")]
             launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
         }
     }

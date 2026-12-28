@@ -103,6 +103,21 @@ impl Display {
         true
     }
 
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn allow_batch_handoff(&self) -> bool {
+        self.interactive && !self.clients.is_empty()
+            && self.frame.metrics.as_deref().is_some_and(|stats| {
+                !stats.initial_configure && stats.commits == 0 && stats.batch_handoffs < 128
+            })
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn record_batch_handoff(&mut self) {
+        if let Some(stats) = self.frame.metrics.as_deref_mut() {
+            stats.batch_handoffs += 1;
+        }
+    }
+
     fn accept_clients(&mut self, trace: bool) {
         while let Ok((_, stream)) = self.socket.accept(|_| Ok(())) {
             if self.clients.len() < MAX_CLIENTS {

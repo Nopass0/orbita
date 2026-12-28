@@ -103,6 +103,21 @@ class Prepared(unittest.TestCase):
         report = collect(leader, True, True)
         self.assertEqual((report["leader_turns"], report["stop"]["leader_turns"]), (12, 12))
         self.assertNotIn("leader_turns", collect(cold, True, True))
+        self.assertNotIn("batch_handoffs", report)
+        for count in (0, 1, 24):
+            marked = leader.replace("turns=12", f"turns=12 batches={count}")
+            with self.subTest(count=count):
+                measured = collect(marked, True, True)
+                self.assertEqual((measured["batch_handoffs"], measured["stop"]["batch_handoffs"]),
+                                 (count, count))
+        for bad in (leader.replace("turns=12", "turns=12 batches=1", 1),
+                    marked.replace("batches=24", "batches=23", 1),
+                    marked.replace("batches=24", "batches=25"),
+                    marked.replace("batches=24", "batches=0 batches=1"),
+                    marked.replace("batches=24", "batches=-1"),
+                    marked.replace("batches=24", "batches=129").replace("calls=", "calls=80")):
+            with self.assertRaises(ValueError):
+                collect(bad, True, True)
         for bad in (leader.replace(last_turns, "") + last_turns,
                     leader.replace(first_turns, ""), leader.replace(last_turns, ""),
                     leader + last_turns, leader + first_turns, first_turns + leader.replace(first_turns, ""),
@@ -340,6 +355,8 @@ class Prepared(unittest.TestCase):
                      + rows[0].replace("first connect ", "first configure ")
                      + "".join(rows[2:]))
         self.assertEqual(collect(marked + reordered, False)["leader_turns"], 1)
+        with self.assertRaisesRegex(ValueError, "batch handoffs"):
+            collect(marked.replace("leader first turns=1", "leader first turns=1 batches=1") + reordered, False)
         with self.assertRaises(ValueError):
             collect(legacy + marker.format(ord=3) + reordered, False)
         lf_report = collect(legacy + phases.replace("\r", ""), False)

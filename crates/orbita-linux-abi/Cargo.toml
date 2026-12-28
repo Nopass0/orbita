@@ -17,6 +17,8 @@ desktop-network = ["dep:orbita-net"]
 launch-profile = []
 # Test-kit control for paired cold boots on the same host.
 baseline-rotation = ["launch-profile"]
+# Control for worker batch handoff. Keep the same leader timer policy.
+baseline-batch = ["launch-profile"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

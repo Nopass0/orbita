@@ -331,7 +331,7 @@ impl Session {
         }
         if cfg!(feature = "test-kit") && self.frames != 0 && matches!(phase, "first" | "stop") {
             orbita_platform::log_record_fmt(format_args!(
-                "linux: {label} leader {phase} turns={}", stats.leader_turns,
+                "linux: {label} leader {phase} turns={} batches={}", stats.leader_turns, stats.batch_handoffs,
             ));
         }
         if cfg!(feature = "test-kit") && stats.local > 0 {

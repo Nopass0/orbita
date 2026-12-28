@@ -185,6 +185,8 @@ pub(super) struct Frames {
     pub(super) initial_configure: bool,
     // At most one extra timer turn per regular leader turn before configure.
     pub(super) leader_turns: u16,
+    #[cfg(not(feature = "tools"))]
+    pub(super) batch_handoffs: u16,
     pub(super) requests: u64,
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,
