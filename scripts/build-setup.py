@@ -5,28 +5,28 @@ Writes ordinary files under target/ and dist/. This tool has no disk selector.
 The UEFI loader verifies both payloads against the digests embedded at build time.
 """
 import argparse
-import hashlib
 import os
 import runpy
 from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
 
 try:
     import check_firmware_sources as firmware
+    import setup_archive
 except ModuleNotFoundError:
     from scripts import check_firmware_sources as firmware
+    from scripts import setup_archive
 
 
 ROOT = Path(__file__).resolve().parents[1]
 check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
 select_v8 = runpy.run_path(str(ROOT / "scripts/native_v8.py"))["select"]
 TARGET = "x86_64-orbita-uefi"
-IMAGE = "Orbita-Setup-x86_64.img"
+IMAGE = setup_archive.IMAGE
 DIST = "Orbita-Setup"
-FIRMWARE = ("BOOTX64.EFI", "DEMO.EFI", "SYSTEM.EFI")
+FIRMWARE = setup_archive.FIRMWARE
 
 
 def command(*args, env=None):
@@ -70,14 +70,6 @@ def build(cache, trace=False, test_kit=False, v8_native=None, commands=None):
     return (cache / "release" / host, efi / "orbita-setup.efi", cache / "DEMO.EFI", cache / "SYSTEM.EFI")
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for data in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(data)
-    return digest.hexdigest()
-
-
 def publish(builder, loader, demo, installed, folder, *, test_kit=False):
     """Only publish a complete, read-back checked kit. Never include old output."""
     if ROOT not in folder.resolve().parents or folder.is_symlink() or folder.parent.is_symlink():
@@ -99,13 +91,8 @@ def publish(builder, loader, demo, installed, folder, *, test_kit=False):
         if test_kit:
             shutil.copyfile(ROOT / "assets/test-kit/Старт.md", work / "Start.md")
         files = sorted(work.iterdir())
-        manifest = work / "SHA256SUMS"
-        manifest.write_bytes("".join(f"{sha256(p)}  {p.name}\n" for p in files).encode("ascii"))
-        files.append(manifest)
         archive = work / (DIST + ("-Test" if test_kit else "") + ".zip")
-        with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
-            for path in files:
-                bundle.write(path, path.name)
+        files.append(setup_archive.write(archive, files))
         # Publish the digest list last, so mixed versions fail validation.
         for path in files:
             path.replace(folder / path.name)

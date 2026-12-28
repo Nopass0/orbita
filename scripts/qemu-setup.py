@@ -355,6 +355,8 @@ def main():
     parser = ArgumentParser(description=__doc__)
     for key in ("image", "code", "variables", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--archive", type=Path,
+                        help="check ZIP contents against the USB copy before boot")
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--expect-commands", action="store_true",
                         help="also check a Win64 to Linux pipe with a V8 test kit and xxd-win, xxd, hello")
@@ -377,6 +379,13 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     usb = args.output / "stick.img"
     shutil.copyfile(args.image, usb)
+    if args.archive is not None:
+        check = runpy.run_path(str(HERE / "setup_archive.py"))["verify"]
+        try:
+            image_hash = check(args.archive, usb)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print("SETUP_ARCHIVE_PASS", image_hash, flush=True)
     disks = {kind: scratch(args.output / f"{kind}.raw", size, occupied=kind != "install")
              for kind, size in (("sata", 180), ("install", 160), ("vblk", 8), ("nv", 8))}
     initial = digest(disks["install"])
