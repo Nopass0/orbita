@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Build two x86-64 programs and a standalone 4 MiB FAT16 command disk.
+
+Requires Clang, GNU ld, LLD, mtools and orbita-build. Never runs either
+program on the host. --raw-pe places winhome.exe directly on the disk and
+does not invoke the importer for Windows.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+MIB = 1024 * 1024
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--raw-pe", action="store_true",
+                        help="deliver the original Win64 executable instead of a Windows ORBIMG")
+    parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
+    parser.add_argument("--clang", default="clang")
+    parser.add_argument("--link", default="lld-link")
+    args = parser.parse_args()
+    if args.out.exists():
+        parser.error("use a new output directory")
+    builder = args.builder.resolve(strict=True)
+    with TemporaryDirectory(prefix="desktop-files-") as tmp:
+        root = Path(tmp)
+
+        def run(*command):
+            subprocess.run(command, cwd=root, check=True, timeout=40)
+
+        flags = ["-c", "-Oz", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
+                 "-fno-stack-protector", "-fno-asynchronous-unwind-tables"]
+        run(args.clang, "--target=x86_64-linux-gnu", *flags, "-fno-pic", "-mstackrealign",
+            HERE / "linhome.c", "-o", "linhome.o")
+        run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
+            "linhome.o", "-o", "linhome")
+        run(args.clang, "--target=x86_64-pc-windows-msvc", *flags,
+            HERE / "winhome.c", "-o", "winhome.obj")
+        run(args.link, "/lib", "/machine:x64", f"/def:{HERE / 'kernel32.def'}",
+            "/out:kernel32.lib")
+        run(args.link, "/machine:x64", "/nodefaultlib", "/subsystem:console", "/Brepro",
+            "/entry:mainCRTStartup", "/out:winhome.exe", "winhome.obj", "kernel32.lib")
+
+        disk = root / ("desktop-pe.img" if args.raw_pe else "desktop-v2.img")
+        run("mformat", "-C", "-i", disk, "-T", "8192", "-c", "1", "::")
+        run("mmd", "-i", disk, "::/pkg")
+        checksums = {}
+        for program, platform in [("linhome", 1), ("winhome.exe", 3)]:
+            if args.raw_pe and platform == 3:
+                image = program
+                data = (root / image).read_bytes()
+                if not data.startswith(b"MZ"):
+                    raise ValueError("expected original Win64 executable")
+            else:
+                image = Path(program).stem + ".orbimg"
+                run(builder, "import", program, image)
+                run(builder, "verify", image)
+                data = (root / image).read_bytes()
+                if data[:12] != b"ORBIMG\x02\x01" + platform.to_bytes(4, "little"):
+                    raise ValueError(f"unexpected platform or format for {image}")
+            run("mcopy", "-i", disk, image, "::/pkg/")
+            copied = subprocess.check_output(["mcopy", "-i", disk, f"::/pkg/{image}", "-"],
+                                             timeout=10)
+            if copied != data:
+                raise ValueError(f"package round-trip failed for {image}")
+            checksums[image] = hashlib.sha256(data).hexdigest()
+        content = disk.read_bytes()
+        if len(content) != 4 * MIB or content[54:62] != b"FAT16   ":
+            raise ValueError("expected a 4 MiB FAT16 volume")
+        args.out.mkdir(parents=True)
+        for name in dict.fromkeys([*checksums, "winhome.exe", disk.name]):
+            with (args.out / name).open("xb") as output:
+                output.write((root / name).read_bytes())
+        (args.out / "sha256.json").write_text(json.dumps(checksums, indent=2) + "\n")
+        print(f"verified {args.out / disk.name}")
+
+
+if __name__ == "__main__":
+    main()

@@ -51,6 +51,8 @@ pub(super) struct Services {
     console: platform::Console,
     error: Option<Error>,
     runtime: Option<Vec<String>>,
+    #[cfg(feature = "storage")]
+    pub(super) desktop: Option<platform::desktop::Files>,
 }
 
 impl Services {
@@ -123,6 +125,19 @@ impl Services {
         let mut memory = Memory::stopped(host);
         let result = self.initialize(&mut memory)
             .and_then(|()| self.console.windows(&mut memory, call.api(), args, rsp));
+        self.reply(result)
+    }
+
+    #[cfg(feature = "storage")]
+    pub(super) fn desktop(
+        &mut self, host: &mut impl Host, call: WinCall, args: [u64; 4], rsp: u64,
+        home: &mut orbita_fs::DesktopFiles<'_>,
+    ) -> Action {
+        let mut memory = Memory::stopped(host);
+        let result = self.initialize(&mut memory).and_then(|()| {
+            self.desktop.as_mut().ok_or(Error::Service)?
+                .call(&mut self.console, &mut memory, home, call.api(), args, rsp)
+        });
         self.reply(result)
     }
 

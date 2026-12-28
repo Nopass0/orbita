@@ -345,3 +345,211 @@ fn positional_io_checks_offsets_and_keeps_cursors_shared_only_on_dup() {
     assert_eq!(run!(8, [dup, -9i64 as u64, 1, 0, 0, 0]), INVALID);
     assert_eq!(run!(8, [fd, 0, 1, 0, 0, 0]), 8);
 }
+
+mod active_home {
+    use super::*;
+    use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
+
+    struct Command {
+        linux: Linux<u32>,
+        mem: Ram,
+        fs: MemoryVolume,
+        frame: Frame<u32>,
+    }
+
+    impl Command {
+        fn new() -> Self {
+            let (mut linux, mem, frame) = init();
+            linux.cwd = b"/home/user/work".to_vec();
+            let block_size = BlockSize(4096);
+            let mut fs = MemoryVolume::new(
+                VolumeId(9),
+                block_size,
+                1024,
+                FsCapabilities {
+                    block_size,
+                    features: &[],
+                },
+            );
+            fs.create_dir_all("/home/user/work").unwrap();
+            linux
+                .mount_desktop(alloc::sync::Arc::new(b"image".to_vec()), 1000, 1000)
+                .unwrap();
+            Self {
+                linux,
+                mem,
+                fs,
+                frame,
+            }
+        }
+
+        fn run(&mut self, nr: u64, args: [u64; 4]) -> u64 {
+            let [a, b, c, d] = args;
+            let args = [a, b, c, d, 0, 0];
+            if self.linux.desktop_call(nr, a) {
+                let mut view = DesktopFiles::bind(&mut self.fs, 1000).unwrap();
+                self.linux
+                    .desktop_syscall(&mut self.mem, nr, args, &mut view)
+                    .unwrap()
+            } else {
+                call(&mut self.linux, &mut self.mem, self.frame, nr, args).value
+            }
+        }
+    }
+
+    #[test]
+    fn paths_and_dups_share_the_live_inode_without_a_staging_copy() {
+        let mut t = Command::new();
+        let path = "/home/user/work/report";
+        t.mem.write(20, b"./report\0");
+        t.mem.write(40, b"live\0");
+        assert!(!t.linux.desktop_call(1, 1));
+        assert!(t.linux.desktop_call(2, 20));
+        let fd = t.run(2, [20, 0x42, 0o666, 0]);
+        assert!(fd >= 3 && fd < 1024);
+        assert!(t.linux.desktop_call(1, fd));
+        assert_eq!(t.run(1, [fd, 40, 4, 0]), 4);
+        assert_eq!(t.fs.read_file_path(path).unwrap(), b"live");
+        let duplicate = t.run(32, [fd, 0, 0, 0]);
+        assert_eq!(t.run(8, [duplicate, 0, 0, 0]), 0);
+        assert_eq!(t.run(0, [fd, 60, 2, 0]), 2);
+        assert_eq!(t.run(0, [duplicate, 62, 2, 0]), 2);
+        assert_eq!(&t.mem.0[60..64], b"live");
+        let append = t.run(2, [20, 0x401, 0, 0]);
+        assert_eq!(t.run(1, [append, 40, 1, 0]), 1);
+        assert_eq!(t.run(17, [fd, 70, 5, 0]), 5);
+        assert_eq!(&t.mem.0[70..75], b"livel");
+        assert_eq!(t.run(5, [fd, 200, 0, 0]), 0);
+        assert_eq!(word(&t.mem.0[200..]), 2);
+        assert_eq!(word(&t.mem.0[248..]), 5);
+        assert_eq!(t.run(77, [fd, 3, 0, 0]), 0);
+        assert_eq!(t.run(74, [fd, 0, 0, 0]), 0);
+        assert_eq!(t.fs.read_file_path(path).unwrap(), b"liv");
+        t.mem.write(80, b"/tmp/report\0");
+        let temp = t.run(2, [80, 0x42, 0o600, 0]);
+        assert!(!t.linux.desktop_call(1, temp));
+        assert_eq!(t.run(1, [temp, 40, 4, 0]), 4);
+        assert!(t.fs.read_file_path("/tmp/report").is_err());
+        assert_eq!(t.fs.read_file_path(path).unwrap(), b"liv");
+    }
+
+    #[test]
+    fn denied_open_never_truncates_or_falls_through_to_a_private_path() {
+        use orbita_fs::{ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ, AclEntry};
+        let mut t = Command::new();
+        let path = "/home/user/work/locked";
+        t.fs.create_file_path(path, b"original").unwrap();
+        t.fs.set_owner_path(path, 1234, 1234).unwrap();
+        t.fs.set_acl_path(
+            path,
+            &[
+                AclEntry::new(ACL_USER_OBJ, 0, 6),
+                AclEntry::new(ACL_USER, 1000, 6),
+                AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+                AclEntry::new(ACL_MASK, 0, 4),
+                AclEntry::new(ACL_OTHER, 0, 0),
+            ],
+        )
+        .unwrap();
+        t.fs.create_symlink_path("/home/user/work/link", path)
+            .unwrap();
+        t.mem.write(20, b"locked\0");
+        t.mem.write(60, b"link\0");
+        t.mem.write(80, b"../../escape\0");
+        let denied = -13i64 as u64;
+        assert_eq!(t.run(21, [20, 4, 0, 0]), 0);
+        assert_eq!(t.run(21, [20, 2, 0, 0]), denied);
+        assert_eq!(t.run(2, [20, 0x241, 0o666, 0]), denied);
+        assert_eq!(t.run(2, [60, 0x241, 0o666, 0]), denied);
+        assert_eq!(t.run(2, [80, 0x241, 0o666, 0]), denied);
+        assert_eq!(
+            call(
+                &mut t.linux,
+                &mut t.mem,
+                t.frame,
+                2,
+                [20, 0x241, 0o666, 0, 0, 0]
+            )
+            .value,
+            denied
+        );
+        let fd = t.run(2, [20, 0, 0, 0]);
+        assert_eq!(t.run(5, [fd, 200, 0, 0]), 0);
+        assert_eq!(number(&t.mem.0[228..]), 1234);
+        assert_eq!(t.fs.read_file_path(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn replaced_directory_descriptor_never_targets_the_replacement() {
+        let mut t = Command::new();
+        t.mem.write(20, b"d\0");
+        t.mem.write(40, b"file\0");
+        assert_eq!(t.run(83, [20, 0o700, 0, 0]), 0);
+        let dir = t.run(2, [20, 0x10000, 0, 0]);
+        assert_eq!(t.run(217, [dir, 200, 1024, 0]), 48);
+        let fd = t.run(257, [dir, 40, 0x42, 0o600]);
+        assert!(fd >= 3 && fd < 1024);
+        assert_eq!(t.run(262, [fd, 90, 200, 0x1000]), 0);
+        assert_eq!(t.run(263, [dir, 40, 0, 0]), 0);
+        assert_eq!(t.run(84, [20, 0, 0, 0]), 0);
+        assert_eq!(t.run(83, [20, 0o700, 0, 0]), 0);
+        assert!((t.run(257, [dir, 40, 0x42, 0o600]) as i64) < 0);
+        assert!((t.run(81, [dir, 0, 0, 0]) as i64) < 0);
+        assert!(t.fs.read_file_path("/home/user/work/d/file").is_err());
+    }
+    #[test]
+    fn active_mount_protects_package_and_process_paths_and_checks_login() {
+        let mut t = Command::new();
+        let denied = -13i64 as u64;
+        for name in [
+            b"/bin/other\0" as &[u8],
+            b"/proc/self/other\0",
+            b"/tmp/../bin/other\0",
+            b"/home/user/.orbita-settings\0",
+            b"/home/user/.browser-engine\0",
+        ] {
+            t.mem.write(20, name);
+            assert_eq!(t.run(2, [20, 0x41, 0o600, 0]), denied);
+        }
+        t.mem.write(20, b"/home/user/work\0");
+        t.mem.write(60, b"/tmp/link\0");
+        assert_eq!(t.run(88, [20, 60, 0, 0]), denied);
+        t.mem.write(20, b"test\0");
+        let mut other = Linux::<u32>::new(14, b"/bin/tool", b"/home/user/work");
+        other
+            .mount_desktop(alloc::sync::Arc::new(b"image".to_vec()), 1001, 1001)
+            .unwrap();
+        let mut view = DesktopFiles::bind(&mut t.fs, 1000).unwrap();
+        assert_eq!(
+            other.desktop_syscall(&mut t.mem, 2, [20, 0x41, 0o600, 0, 0, 0], &mut view),
+            Some(denied)
+        );
+    }
+
+    #[test]
+    fn chmod_changes_the_native_owner_bits_without_special_privileges() {
+        let mut t = Command::new();
+        t.mem.write(20, b"test\0");
+        let fd = t.run(2, [20, 0x42, 0o600, 0]);
+        assert_eq!(t.run(91, [fd, 0o400, 0, 0]), 0);
+        assert_eq!(t.run(2, [20, 1, 0, 0]), -13i64 as u64);
+        assert_eq!(t.run(90, [20, 0o4600, 0, 0]), -13i64 as u64);
+        assert_eq!(t.run(90, [20, 0o640, 0, 0]), 0);
+        assert_eq!(
+            t.fs.stat_path("/home/user/work/test")
+                .unwrap()
+                .permissions
+                .0,
+            0o640
+        );
+        t.mem.write(20, b"sub/\0");
+        assert_eq!(t.run(83, [20, 0o700, 0, 0]), 0);
+        t.mem.write(20, b"sub/.\0");
+        assert_eq!(t.run(84, [20, 0, 0, 0]), INVALID);
+        assert!(
+            t.fs.stat_path("/home/user/work/sub")
+                .unwrap()
+                .is_directory()
+        );
+    }
+}

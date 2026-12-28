@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Prove live shell, static Linux and Win64 file exchange in one Orbita boot.
+
+Build the package disk with scripts/fixtures/desktop-files/build.py. A fresh
+challenge is not known to either application at build time. Neither program
+receives it as an argument or via stdin. Capture the terminal after each
+native invocation, and open the independent home disk to verify every file.
+"""
+import json
+import re
+import secrets
+import subprocess
+
+from gui_fixture import actions, arguments, gui, run
+from orbita_disk import create
+
+
+def inspect(disk, raw_pe=False):
+    if disk.stat().st_size != 4 * 1024 * 1024:
+        raise ValueError("use the dedicated desktop-files package disk")
+    windows = "winhome.exe" if raw_pe else "winhome.orbimg"
+    listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::/pkg/"],
+                                      text=True, timeout=10).splitlines()
+    if sorted(listing) != ["::/pkg/linhome.orbimg", f"::/pkg/{windows}"]:
+        raise ValueError(f"unexpected package contents {listing!r}")
+    for name, kind in [("linhome.orbimg", 1), (windows, 3)]:
+        data = subprocess.check_output(["mcopy", "-i", disk, f"::/pkg/{name}", "-"], timeout=10)
+        if name.endswith(".exe"):
+            offset = int.from_bytes(data[60:64], "little")
+            header = data[offset:offset + 96]
+            if (data[:2] != b"MZ" or header[:6] != b"PE\0\0\x64\x86"
+                    or header[24:26] != b"\x0b\x02" or header[92:94] != b"\x03\0"):
+                raise ValueError("expected an x86-64 PE32+ console executable")
+        elif data[:12] != b"ORBIMG\x02\x01" + kind.to_bytes(4, "little"):
+            raise ValueError(f"unexpected console image: {name}")
+    return f"/pkg/{windows}"
+
+
+def check(log):
+    errors = ["PANIC:", "Exception Type", "paging: rejected unowned frame",
+              "native: Windows rejected service=", "native: unsupported syscall"]
+    if log.count("UEFI entry reached") != 1 or any(s in log for s in errors):
+        raise AssertionError("expected one clean Orbita boot")
+    pattern = (r"native: (Linux|Windows) ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) "
+               r"load_ms=(\d+) run_ms=(\d+) peak_threads=(\d+) unknown=(\d+)")
+    rows = re.findall(pattern, log)
+    if [r[0] for r in rows] != ["Linux", "Windows"] or rows[0][1] == rows[1][1]:
+        raise AssertionError(f"expected two separate foreground processes: {rows!r}")
+    results = {}
+    for (platform, pid, calls, status, load, elapsed, threads, unknown), minimum in zip(rows, (10, 11)):
+        if status != "0" or unknown != "0" or int(calls) < minimum or threads != "1":
+            raise AssertionError(f"{platform} failed or skipped file operations: {rows!r}")
+        results[platform] = dict(pid=int(pid), calls=int(calls), exit=int(status),
+                                 load_ms=int(load), run_ms=int(elapsed))
+    return results
+
+
+def exercise(qmp, out, root, verifier, *, windows):
+    serial = root / "serial.log"
+    key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
+
+    def send(*codes, hold):
+        if codes == (";",):
+            codes = ("semicolon",)
+        qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
+                 **{"hold-time": hold})
+
+    def command(text):
+        print(f"running {text}", flush=True)
+        gui["type_console_text"](text, send)
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 1, timeout=100)
+
+    def verify(name, expected):
+        data = persisted(name, expected)
+        (out / f"{name}.txt").write_bytes(data)
+
+    gui["wait_ready"](serial, "software", 300)
+    key("ctrl", "alt", "t")
+    capture("terminal")
+    seed = secrets.token_hex(8)
+    command(f"echo {seed} > deskseed")
+    data = seed.encode("ascii")
+    verify("deskseed", data)
+    for program, tag, prefix, report in [
+        ("linhome", "lin", b"linux:", b"linux saved\n"),
+        (windows, "win", b"windows:", b"windows saved\r\n"),
+    ]:
+        # Redirection captures only the program's status line. Each result
+        # file is created by the program itself, and copied by Orbita's cat.
+        command(f"{program} > {tag}report; cat {tag}report; "
+                f"cat {tag}result > {tag}copy; cat {tag}copy")
+        capture(tag)
+        data = prefix + data
+        verify(f"{tag}report", report)
+        verify(f"{tag}result", data)
+        verify(f"{tag}copy", data)
+    results = check(serial.read_text(errors="replace"))
+    results["Windows"]["source"] = windows
+    (out / "desktop-files.json").write_text(json.dumps(results, indent=2) + "\n")
+    print("Live home verified with Linux and Win64 foreground commands", flush=True)
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.add_argument("--raw-pe", action="store_true",
+                        help="require only the original /pkg/winhome.exe for the Windows step")
+    options = parser.parse_args()
+    source = inspect(options.pkg, options.raw_pe)
+    run(options, lambda *ctx: exercise(*ctx, windows=source),
+        seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)

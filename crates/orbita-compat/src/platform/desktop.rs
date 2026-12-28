@@ -1,0 +1,491 @@
+//! Synchronous Win64 file imports backed by the active Orbita login.
+//! C:\ names only /home/user. No path can select another drive or a device.
+use super::{Api, Console, Memory, ProcessCall, Reply};
+use alloc::{string::String, vec::Vec};
+use orbita_fs::{AccessRequest, DesktopFiles, DesktopHandle, FsError, InodeMetadata};
+
+const ROOT: &str = "/home/user";
+const FIRST: u64 = 0x4000_0000;
+const LAST: u64 = 0x7fff_ffff;
+const INVALID: u32 = 87;
+const DENIED: u32 = 5;
+const ADDRESS: u32 = 998;
+const BAD_HANDLE: u32 = 6;
+const MAX_IO: usize = 1 << 20;
+type Result<T> = core::result::Result<T, u32>;
+
+struct File {
+    token: u64,
+    handle: DesktopHandle,
+    path: String,
+    position: u64,
+    rights: u32,
+    sharing: u32,
+    append: bool,
+}
+
+pub(crate) struct Files {
+    cwd: Option<String>,
+    next: u64,
+    open: Vec<File>,
+}
+
+fn winerror(error: FsError) -> u32 {
+    match error {
+        FsError::NotFound => 2,
+        FsError::NotDirectory => 3,
+        FsError::AlreadyExists => 80,
+        FsError::PermissionDenied | FsError::ReadOnly | FsError::IsDirectory => DENIED,
+        FsError::InvalidHandle => BAD_HANDLE,
+        FsError::NoSpace => 112,
+        FsError::NameTooLong => 206,
+        FsError::InvalidPath | FsError::InvalidName => 123,
+        FsError::Busy | FsError::WouldBlock => 32,
+        _ => 1117,
+    }
+}
+
+fn parameter(mem: &Memory, sp: u64, slot: u64) -> Result<u64> {
+    mem.stack_arg(sp, slot).map_err(|_| ADDRESS)
+}
+
+fn text(mem: &Memory, at: u64, wide: bool) -> Result<String> {
+    let width = if wide { 2 } else { 1 };
+    let mut bytes = Vec::new();
+    for i in 0..4096 {
+        let ptr = at.checked_add(i * width).ok_or(ADDRESS)?;
+        let part = mem.read(ptr, width as usize).map_err(|_| ADDRESS)?;
+        if part.iter().all(|&b| b == 0) {
+            if !wide {
+                return String::from_utf8(bytes).map_err(|_| 1113u32);
+            }
+            return core::char::decode_utf16(
+                bytes
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]])),
+            )
+            .collect::<core::result::Result<String, _>>()
+            .map_err(|_| 1113u32);
+        }
+        bytes.extend_from_slice(part);
+    }
+    Err(206)
+}
+
+fn store(mem: &mut Memory, at: u64, bytes: &[u8]) -> Result<()> {
+    if at == 0 {
+        return Err(ADDRESS);
+    }
+    mem.write(at, bytes).map_err(|_| ADDRESS)
+}
+
+fn display(
+    mem: &mut Memory,
+    at: u64,
+    capacity: u64,
+    path: &str,
+    wide: bool,
+    final_name: bool,
+) -> Result<u64> {
+    let mut name = String::from(if final_name { r"\\?\C:\" } else { r"C:\" });
+    name.push_str(
+        &path
+            .strip_prefix(ROOT)
+            .ok_or(DENIED)?
+            .trim_start_matches('/')
+            .replace('/', "\\"),
+    );
+    let bytes: Vec<u8> = if wide {
+        name.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    } else {
+        name.push('\0');
+        name.into_bytes()
+    };
+    let count = bytes.len() as u64 / if wide { 2 } else { 1 };
+    if u64::from(capacity as u32) < count {
+        return Ok(count);
+    }
+    store(mem, at, &bytes)?;
+    Ok(count - 1)
+}
+
+fn attributes(meta: &InodeMetadata) -> u32 {
+    if meta.is_directory() {
+        0x10
+    } else if meta.permissions.0 & 0o222 == 0 {
+        1
+    } else {
+        0x80
+    }
+}
+
+fn information(mem: &mut Memory, at: u64, meta: InodeMetadata, by_handle: bool) -> Result<u64> {
+    let mut data = [0; 52];
+    data[..4].copy_from_slice(&attributes(&meta).to_le_bytes());
+    let size = if by_handle { 32 } else { 28 };
+    data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
+    data[size + 4..size + 8].copy_from_slice(&(meta.size_bytes as u32).to_le_bytes());
+    if by_handle {
+        data[28..32].copy_from_slice(&2u32.to_le_bytes());
+        data[40..44].copy_from_slice(&1u32.to_le_bytes());
+        data[44..48].copy_from_slice(&((meta.inode.0 >> 32) as u32).to_le_bytes());
+        data[48..].copy_from_slice(&(meta.inode.0 as u32).to_le_bytes());
+    }
+    store(mem, at, if by_handle { &data[..] } else { &data[..36] })?;
+    Ok(1)
+}
+
+impl Files {
+    pub(crate) fn new(cwd: &str) -> Self {
+        Self {
+            cwd: (cwd == ROOT || cwd.starts_with("/home/user/")).then(|| String::from(cwd)),
+            next: FIRST,
+            open: Vec::new(),
+        }
+    }
+
+    pub(crate) fn handles(api: Api, token: u64) -> bool {
+        match api {
+            Api::CreateFileW
+            | Api::CreateFileA
+            | Api::DirectoryW
+            | Api::Process(ProcessCall::FullPath | ProcessCall::SetCurrent)
+            | Api::GetFileAttributesA
+            | Api::GetFileAttributesW
+            | Api::GetFileAttributesExA
+            | Api::GetFileAttributesExW => true,
+            Api::ReadFile
+            | Api::WriteFile
+            | Api::GetFileType
+            | Api::SetFilePointerEx
+            | Api::GetFileSizeEx
+            | Api::CloseHandle
+            | Api::GetFileInformationByHandle
+            | Api::GetFinalPathNameByHandleA
+            | Api::GetFinalPathNameByHandleW => (FIRST..=LAST).contains(&token),
+            _ => false,
+        }
+    }
+
+    fn path(&self, home: &DesktopFiles<'_>, input: String) -> Result<String> {
+        let input = input.replace('\\', "/");
+        let rest = input
+            .strip_prefix("C:")
+            .or_else(|| input.strip_prefix("c:"))
+            .unwrap_or(&input);
+        if rest.is_empty()
+            || rest.starts_with("//")
+            || rest.contains([':', '"', '<', '>', '|', '?', '*'])
+            || (rest.len() != input.len() && !rest.starts_with('/'))
+        {
+            return Err(123);
+        }
+        let mut path = if rest.starts_with('/') {
+            String::from(ROOT)
+        } else {
+            self.cwd.clone().ok_or(DENIED)?
+        };
+        for part in rest.split('/') {
+            match part {
+                "" => {}
+                "." | ".." => {
+                    if !home
+                        .lookup(&path, AccessRequest::EXECUTE)
+                        .map_err(winerror)?
+                        .is_directory()
+                    {
+                        return Err(3);
+                    }
+                    if part == ".." {
+                        if path == ROOT {
+                            return Err(DENIED);
+                        }
+                        path.truncate(path.rfind('/').ok_or(DENIED)?);
+                    }
+                }
+                _ => {
+                    if part.ends_with(['.', ' ']) || part.chars().any(char::is_control) {
+                        return Err(123);
+                    }
+                    path.push('/');
+                    path.push_str(part);
+                }
+            }
+        }
+        Ok(path)
+    }
+
+    fn create(
+        &mut self,
+        home: &mut DesktopFiles<'_>,
+        mem: &Memory,
+        path: String,
+        [_, desired, sharing, security]: [u64; 4],
+        sp: u64,
+    ) -> Result<(u64, u32)> {
+        let desired = desired as u32;
+        let sharing = sharing as u32;
+        let disposition = parameter(mem, sp, 4)? as u32;
+        let flags = parameter(mem, sp, 5)? as u32;
+        if desired & !0xc000_0007 != 0
+            || sharing & !7 != 0
+            || security != 0
+            || !(1..=5).contains(&disposition)
+            || flags & !0x1a00_0080 != 0
+            || flags & 0x1800_0000 == 0x1800_0000
+            || parameter(mem, sp, 6)? != 0
+        {
+            return Err(INVALID);
+        }
+        let access = AccessRequest {
+            read: desired & 0x8000_0001 != 0,
+            write: desired & 0x4000_0006 != 0,
+            execute: false,
+        };
+        let append = desired & 4 != 0 && desired & 0x4000_0002 == 0;
+        let truncate = matches!(disposition, 2 | 5);
+        if truncate && (!access.write || append) {
+            return Err(DENIED);
+        }
+        if self.open.len() >= 256 || self.next > LAST {
+            return Err(4);
+        }
+        let rights = u32::from(access.read) | (u32::from(access.write) << 1);
+        // Check sharing, resources and directory policy before CREATE_ALWAYS
+        // or TRUNCATE_EXISTING can modify an existing inode.
+        let exists = match home.lookup(&path, AccessRequest::NONE) {
+            Ok(meta) => {
+                if disposition == 1 {
+                    return Err(80);
+                }
+                if meta.is_directory() && flags & 0x0200_0000 == 0 {
+                    return Err(DENIED);
+                }
+                for file in &self.open {
+                    if home.stat(file.handle).is_ok_and(|m| m.inode == meta.inode)
+                        && (file.rights & !sharing != 0 || rights & !file.sharing != 0)
+                    {
+                        return Err(32);
+                    }
+                }
+                true
+            }
+            Err(FsError::NotFound) => false,
+            Err(e) => return Err(winerror(e)),
+        };
+        let create = matches!(disposition, 1 | 2 | 4).then_some(0o644);
+        self.open.try_reserve(1).map_err(|_| 8u32)?;
+        let handle = home
+            .open(&path, access, create, disposition == 1, truncate, false)
+            .map_err(winerror)?;
+        let token = self.next;
+        self.next += 1;
+        self.open.push(File {
+            token,
+            handle,
+            path,
+            position: 0,
+            rights,
+            sharing,
+            append,
+        });
+        Ok((
+            token,
+            if exists && matches!(disposition, 2 | 4) {
+                183
+            } else {
+                0
+            },
+        ))
+    }
+
+    fn perform(
+        &mut self,
+        mem: &mut Memory,
+        home: &mut DesktopFiles<'_>,
+        api: Api,
+        args: [u64; 4],
+        sp: u64,
+        last: &mut u32,
+    ) -> Result<u64> {
+        let [a, b, c, d] = args;
+        match api {
+            Api::DirectoryW => {
+                return display(mem, b, a, self.cwd.as_deref().ok_or(DENIED)?, true, false);
+            }
+            Api::Process(ProcessCall::SetCurrent) => {
+                let path = self.path(home, text(mem, a, true)?)?;
+                if !home
+                    .lookup(&path, AccessRequest::EXECUTE)
+                    .map_err(winerror)?
+                    .is_directory()
+                {
+                    return Err(3);
+                }
+                self.cwd = Some(path);
+                return Ok(1);
+            }
+            Api::Process(ProcessCall::FullPath) => {
+                let path = self.path(home, text(mem, a, true)?)?;
+                let length = display(mem, c, b, &path, true, false)?;
+                if d != 0 && length < u64::from(b as u32) {
+                    let part = if path == ROOT {
+                        0
+                    } else {
+                        let name = path.rsplit('/').next().ok_or(INVALID)?;
+                        let units = length
+                            .checked_sub(name.encode_utf16().count() as u64)
+                            .ok_or(ADDRESS)?;
+                        c.checked_add(2 * units).ok_or(ADDRESS)?
+                    };
+                    store(mem, d, &part.to_le_bytes())?;
+                }
+                return Ok(length);
+            }
+            Api::CreateFileA | Api::CreateFileW => {
+                let name = text(mem, a, api == Api::CreateFileW)?;
+                let directory = name.ends_with(['/', '\\']);
+                let path = self.path(home, name)?;
+                if directory
+                    && !home
+                        .lookup(&path, AccessRequest::NONE)
+                        .map_err(winerror)?
+                        .is_directory()
+                {
+                    return Err(3);
+                }
+                let (token, code) = self.create(home, mem, path, args, sp)?;
+                *last = code;
+                return Ok(token);
+            }
+            Api::GetFileAttributesA
+            | Api::GetFileAttributesW
+            | Api::GetFileAttributesExA
+            | Api::GetFileAttributesExW => {
+                let wide = matches!(api, Api::GetFileAttributesW | Api::GetFileAttributesExW);
+                let path = self.path(home, text(mem, a, wide)?)?;
+                let meta = home.lookup(&path, AccessRequest::NONE).map_err(winerror)?;
+                if matches!(api, Api::GetFileAttributesA | Api::GetFileAttributesW) {
+                    return Ok(u64::from(attributes(&meta)));
+                }
+                if b as u32 != 0 {
+                    return Err(INVALID);
+                }
+                return information(mem, c, meta, false);
+            }
+            _ => {}
+        }
+        let index = self
+            .open
+            .iter()
+            .position(|h| h.token == a)
+            .ok_or(BAD_HANDLE)?;
+        let file = &mut self.open[index];
+        let handle = file.handle;
+        match api {
+            Api::CloseHandle => {
+                self.open.swap_remove(index);
+            }
+            Api::GetFileType => {
+                home.stat(handle).map_err(winerror)?;
+            }
+            Api::GetFileSizeEx => {
+                let size = home.stat(handle).map_err(winerror)?.size_bytes;
+                store(mem, b, &size.to_le_bytes())?;
+            }
+            Api::GetFileInformationByHandle => {
+                return information(mem, b, home.stat(handle).map_err(winerror)?, true);
+            }
+            Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {
+                if d as u32 != 0 {
+                    return Err(INVALID);
+                }
+                home.stat(handle).map_err(winerror)?;
+                return display(
+                    mem,
+                    b,
+                    c,
+                    &file.path,
+                    api == Api::GetFinalPathNameByHandleW,
+                    true,
+                );
+            }
+            Api::SetFilePointerEx => {
+                let base = match d as u32 {
+                    0 => 0,
+                    1 => file.position,
+                    2 => home.stat(handle).map_err(winerror)?.size_bytes,
+                    _ => return Err(INVALID),
+                };
+                let next = base
+                    .checked_add_signed(b as i64)
+                    .filter(|v| *v <= i64::MAX as u64)
+                    .ok_or(131u32)?;
+                if c != 0 {
+                    store(mem, c, &next.to_le_bytes())?;
+                }
+                file.position = next;
+            }
+            Api::ReadFile | Api::WriteFile => {
+                if parameter(mem, sp, 4)? != 0 || d == 0 {
+                    return Err(INVALID);
+                }
+                // Validate the synchronous byte-count output before publishing a write.
+                store(mem, d, &0u32.to_le_bytes())?;
+                let count = (c as u32 as usize).min(MAX_IO);
+                let (next, n) = if api == Api::WriteFile {
+                    if file.rights & 2 == 0 {
+                        return Err(DENIED);
+                    }
+                    let data = if count == 0 {
+                        &[]
+                    } else {
+                        mem.read(b, count).map_err(|_| ADDRESS)?
+                    };
+                    let next = home
+                        .write(handle, (!file.append).then_some(file.position), data)
+                        .map_err(winerror)?;
+                    (next, data.len())
+                } else {
+                    if file.rights & 1 == 0 {
+                        return Err(DENIED);
+                    }
+                    let data = home.read(handle, file.position, count).map_err(winerror)?;
+                    if !data.is_empty() {
+                        store(mem, b, data)?;
+                    }
+                    (file.position + data.len() as u64, data.len())
+                };
+                store(mem, d, &(n as u32).to_le_bytes())?;
+                file.position = next;
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(1)
+    }
+
+    pub(crate) fn call(
+        &mut self,
+        console: &mut Console,
+        mem: &mut Memory,
+        home: &mut DesktopFiles<'_>,
+        api: Api,
+        args: [u64; 4],
+        sp: u64,
+    ) -> super::Result<Reply> {
+        match self.perform(mem, home, api, args, sp, &mut console.last_error) {
+            Ok(value) => Ok(Reply::Value(value)),
+            Err(code) => {
+                console.last_error = code;
+                Ok(Reply::Value(match api {
+                    Api::CreateFileA | Api::CreateFileW => u64::MAX,
+                    Api::GetFileAttributesA | Api::GetFileAttributesW => u64::from(u32::MAX),
+                    _ => 0,
+                }))
+            }
+        }
+    }
+}

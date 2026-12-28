@@ -60,7 +60,7 @@ pub(super) fn run_delivered(
     with_delivery(fs, name, |fs, path, delivery| match delivery {
         Delivery::Bundle(data) => bundle(env, fs, host, &path, data, args, background, stdin),
         Delivery::Console(plan) => {
-            if !background && let Some(execution) = host.exec_console(env, &path, plan, args, stdin)
+            if !background && let Some(execution) = host.exec_console(env, fs, &path, plan, args, stdin)
             {
                 streams(&path, execution)
             } else {
@@ -157,7 +157,7 @@ pub(super) fn path(
     }
     if !background
         && let Ok(Some(execution)) = image::prepare(&data, |image| {
-            host.exec_console(env, path, image, args, stdin)
+            host.exec_console(env, fs, path, image, args, stdin)
         })
     {
         return Some(streams(path, execution));

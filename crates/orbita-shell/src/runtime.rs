@@ -267,9 +267,10 @@ pub trait ShellHost {
     /// Execute a checked foreground ORBIMG. Even when the original file
     /// was a Linux or Windows binary, the version and mapping here refer
     /// to the same immutable Orbita image.
+    /// The live volume is borrowed only for foreground execution.
     /// Only hosts without a direct process facility should return None.
     fn exec_console(
-        &mut self, _env: &ShellEnvironment, _path: &str,
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
         _image: orbita_compat::native::image::ConsoleImage<'_>, _args: &[String],
         _stdin: Option<Arc<Vec<u8>>>,
     ) -> Option<Result<ConsoleOutput, String>> {
@@ -2342,6 +2343,7 @@ mod file_command_tests {
         background: bool,
         console: bool,
         launched: Option<Arc<Vec<u8>>>,
+        console_write: Option<&'static str>,
         bundle_write: Option<&'static str>,
     }
 
@@ -2367,7 +2369,7 @@ mod file_command_tests {
             Some(Ok(orbita_compat::Output::plain(task.arguments().join("|"), String::new(), 91, 0)))
         }
         fn exec_console(
-            &mut self, _: &ShellEnvironment, path: &str,
+            &mut self, env: &ShellEnvironment, fs: &mut MemoryVolume, path: &str,
             image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
             stdin: Option<Arc<Vec<u8>>>,
         ) -> Option<Result<ConsoleOutput, String>> {
@@ -2378,6 +2380,9 @@ mod file_command_tests {
             assert!(!self.background);
             self.launched = Some(version);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
+            if let Some(name) = self.console_write {
+                fs.replace_file_path(&resolve_path(env.cwd(), name), path.as_bytes()).unwrap();
+            }
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
             Some(Ok(ConsoleOutput { status, stdout, stderr: b"diagnostic".to_vec() }))
@@ -2882,6 +2887,33 @@ mod file_command_tests {
         assert_eq!(status, 1);
         assert!(out.contains(orbita_compat::Error::Address.describe(false)));
         assert!(!out.contains("Hello from Windows"));
+    }
+
+    #[test]
+    fn foreground_console_uses_the_live_current_directory_only() {
+        let mut fs = volume();
+        fs.create_dir_all("/work/sub").unwrap();
+        fs.create_dir_all("/pkg").unwrap();
+        let bytes = include_bytes!("../../../assets/test-kit/hello.orbimg");
+        fs.create_file_path("/pkg/tool.orbimg", bytes).unwrap();
+        fs.create_file_path("/work/sub/tool", bytes).unwrap();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        for (line, name, path) in [
+            ("tool", "named", "/pkg/tool.orbimg"),
+            ("run ./tool", "direct", "/work/sub/tool"),
+        ] {
+            host.console_write = Some(name);
+            let result = run_with_host(&mut fs, &mut host, &format!("cd sub && {line}"));
+            assert_eq!(result.0, 23, "{line} {result:?}");
+            assert_eq!(fs.read_file_path(&format!("/work/sub/{name}")).unwrap(), path.as_bytes());
+            assert!(Arc::ptr_eq(&host.launched.take().unwrap(), &fs.file_version(path).unwrap()));
+        }
+        host.console_write = Some("blocked");
+        for line in ["bg tool", "bg ./tool"] {
+            assert_eq!(run_with_host(&mut fs, &mut host, &format!("cd sub && {line}")).0, 1);
+            assert!(host.launched.is_none());
+            assert!(fs.read_file_path("/work/sub/blocked").is_err());
+        }
     }
 
     #[test]

@@ -1,8 +1,10 @@
-//! Private namespace for native console files. A process receives one
-//! pinned executable, empty work and home directories, /tmp and a reference
-//! to its executable in /proc. No route reaches the caller's session volume.
+//! Native console descriptors. The pinned executable and /tmp stay private.
+//! A foreground mount can also address the active desktop through a borrowed
+//! view. Only typed handles, never the volume, survive in the process table.
+mod desktop;
 use super::{AGAIN, BAD_FD, CLOEXEC, FAULT, Files, INVALID, Kind, Memory, NO_ENTRY, NONBLOCK};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
+use orbita_fs::{AccessRequest, DesktopFiles, DesktopHandle, DirectoryListingEntry};
 use orbita_fs::{
     BlockSize, FileType, FsCapabilities, FsError, InodeId, InodeMetadata, InodePermissions,
     MemoryVolume, VolumeId,
@@ -45,6 +47,7 @@ type Result<T> = core::result::Result<T, u64>;
 
 pub(super) struct Handle {
     inode: InodeId,
+    desktop: Option<DesktopHandle>,
     name: String,
     offset: u64,
     directory: bool,
@@ -58,6 +61,7 @@ pub(in crate::linux) struct Storage {
     gid: u32,
     umask: u16,
     created: usize,
+    desktop: bool,
 }
 
 fn errno(error: FsError) -> u64 {
@@ -165,14 +169,15 @@ impl Files {
 
     fn flock(&mut self, fd: u64, op: u64) -> Result<u64> {
         let id = self.id(fd).ok_or(BAD_FD)?;
-        let inode = self.handle(fd)?.inode;
+        let file = self.handle(fd)?;
         match op & !4 {
             8 => self.handle_mut(fd)?.lock = 0,
             t @ (1 | 2) => {
                 if self.objects.iter().any(|o| {
                     o.id != id
                         && matches!(&o.kind,
-                    Kind::File(h) if h.inode == inode && h.lock != 0 && (t == 2 || h.lock == 2))
+                    Kind::File(h) if h.inode == file.inode && h.desktop.is_some() == file.desktop.is_some()
+                        && h.lock != 0 && (t == 2 || h.lock == 2))
                 }) {
                     return Err(AGAIN);
                 }
@@ -189,7 +194,7 @@ impl Storage {
         executable: &str,
         image: Arc<Vec<u8>>,
         cwd: &str,
-        home: &str,
+        home: Option<&str>,
         uid: u32,
         gid: u32,
     ) -> Result<Self> {
@@ -204,7 +209,12 @@ impl Storage {
                 features: &[],
             },
         );
-        for dir in ["/tmp", "/proc/self", cwd, home, parent(executable)] {
+        let work = (home.is_some() || !desktop::contains(cwd)).then_some(cwd);
+        for dir in ["/tmp", "/proc/self", parent(executable)]
+            .into_iter()
+            .chain(work)
+            .chain(home)
+        {
             if !dir.starts_with('/') || dir.len() >= MAX_NAME {
                 return Err(INVALID);
             }
@@ -225,17 +235,31 @@ impl Storage {
             gid,
             umask: 0o022,
             created: 0,
+            desktop: home.is_none(),
         })
     }
 
     fn attributes(&self, mem: &mut impl Memory, out: u64, meta: InodeMetadata) -> Result<u64> {
+        Self::stat(
+            mem,
+            out,
+            InodeMetadata {
+                uid: self.uid,
+                gid: self.gid,
+                ..meta
+            },
+            1,
+        )
+    }
+
+    fn stat(mem: &mut impl Memory, out: u64, meta: InodeMetadata, dev: u64) -> Result<u64> {
         let mut stat = [0; 144]; // Linux x86-64 struct stat
-        stat[..8].copy_from_slice(&1u64.to_le_bytes());
+        stat[..8].copy_from_slice(&dev.to_le_bytes());
         stat[8..16].copy_from_slice(&meta.inode.0.to_le_bytes());
         stat[16..24].copy_from_slice(&(if meta.is_directory() { 2u64 } else { 1 }).to_le_bytes());
         stat[24..28].copy_from_slice(&mode(&meta).to_le_bytes());
-        stat[28..32].copy_from_slice(&self.uid.to_le_bytes());
-        stat[32..36].copy_from_slice(&self.gid.to_le_bytes());
+        stat[28..32].copy_from_slice(&meta.uid.to_le_bytes());
+        stat[32..36].copy_from_slice(&meta.gid.to_le_bytes());
         stat[48..56].copy_from_slice(&meta.size_bytes.to_le_bytes());
         stat[56..64].copy_from_slice(&4096u64.to_le_bytes());
         stat[64..72].copy_from_slice(&meta.size_bytes.div_ceil(512).to_le_bytes());
@@ -265,7 +289,7 @@ impl Storage {
         Ok(0)
     }
 
-    fn open(&mut self, files: &mut Files, name: String, flags: u64, bits: u64) -> Result<u64> {
+    fn check_open(files: &Files, flags: u64) -> Result<()> {
         if flags & !ALLOWED != 0 || flags & 3 == 3 || flags & CREATE != 0 && flags & DIRECTORY != 0
         {
             return Err(INVALID);
@@ -273,6 +297,11 @@ impl Storage {
         if files.slots.iter().flatten().count() >= super::MAX_FDS - 3 {
             return Err(super::TOO_MANY);
         }
+        Ok(())
+    }
+
+    fn open(&mut self, files: &mut Files, name: String, flags: u64, bits: u64) -> Result<u64> {
+        Self::check_open(files, flags)?;
         let create = flags & CREATE != 0 && flags & PATH == 0;
         let mut fresh = false;
         match self.volume.stat_path_nofollow(&name) {
@@ -322,8 +351,19 @@ impl Storage {
                 self.volume.resize_file_at(meta.inode, 0).map_err(errno)?;
             }
         }
+        Self::install(files, name, flags, meta, None)
+    }
+
+    fn install(
+        files: &mut Files,
+        name: String,
+        flags: u64,
+        meta: InodeMetadata,
+        desktop: Option<DesktopHandle>,
+    ) -> Result<u64> {
         let handle = Handle {
             name,
+            desktop,
             inode: meta.inode,
             offset: 0,
             directory: meta.is_directory(),
@@ -342,6 +382,7 @@ impl Storage {
         mem: &mut impl Memory,
         nr: u64,
         args: [u64; 6],
+        home: Option<&mut DesktopFiles<'_>>,
     ) -> Result<u64> {
         let [fd, ptr, len, pos, ..] = args;
         let writing = matches!(nr, 1 | 18);
@@ -356,13 +397,8 @@ impl Storage {
         if h.directory {
             return Err(IS_DIR);
         }
-        let at = if writing && flags & APPEND != 0 {
-            self.volume.stat_inode(h.inode).map_err(errno)?.size_bytes
-        } else if nr >= 17 {
-            pos
-        } else {
-            h.offset
-        };
+        let append = writing && flags & APPEND != 0;
+        let mut at = if nr >= 17 { pos } else { h.offset };
         if at > i64::MAX as u64 {
             return Err(INVALID);
         }
@@ -370,24 +406,36 @@ impl Storage {
         if n == 0 {
             return Ok(0);
         }
-        let bytes = if writing {
+        let (bytes, end) = if writing {
             let data = mem.read(ptr, n).ok_or(FAULT)?;
-            self.volume
-                .write_file_at(h.inode, at, data)
-                .map_err(errno)?;
-            data.len()
+            let end = if let Some(handle) = h.desktop {
+                home.ok_or(DENIED)?
+                    .write(handle, (!append).then_some(at), data)
+                    .map_err(errno)?
+            } else {
+                if append {
+                    at = self.volume.stat_inode(h.inode).map_err(errno)?.size_bytes;
+                }
+                self.volume
+                    .write_file_at(h.inode, at, data)
+                    .map_err(errno)?;
+                at + data.len() as u64
+            };
+            (data.len(), end)
         } else {
-            let data = self
-                .volume
-                .regular_file_range(h.inode, at, n)
-                .map_err(errno)?;
+            let data = if let Some(handle) = h.desktop {
+                home.ok_or(DENIED)?.read(handle, at, n)
+            } else {
+                self.volume.regular_file_range(h.inode, at, n)
+            }
+            .map_err(errno)?;
             if !data.is_empty() {
                 put(mem, ptr, data)?;
             }
-            data.len()
+            (data.len(), at + data.len() as u64)
         };
         if nr < 17 {
-            h.offset = at + bytes as u64;
+            h.offset = end;
         }
         Ok(bytes as u64)
     }
@@ -401,14 +449,25 @@ impl Storage {
         }
         let listing = self.volume.list_path(&h.name).map_err(errno)?;
         let parent = self.volume.stat_path(parent(&h.name)).map_err(errno)?.inode;
+        Self::dirents(h, mem, out, len, &listing.entries, parent)
+    }
+
+    fn dirents(
+        h: &mut Handle,
+        mem: &mut impl Memory,
+        out: u64,
+        len: u64,
+        entries: &[DirectoryListingEntry],
+        parent: InodeId,
+    ) -> Result<u64> {
         let mut data = Vec::new();
         let mut index = h.offset as usize;
-        while index < listing.entries.len() + 2 {
+        while index < entries.len() + 2 {
             let (inode, name, ty) = match index {
                 0 => (h.inode, ".", 4),
                 1 => (parent, "..", 4),
                 _ => {
-                    let e = &listing.entries[index - 2];
+                    let e = &entries[index - 2];
                     (e.inode, e.name.as_str(), (mode(&e.metadata) >> 12) as u8)
                 }
             };
@@ -436,17 +495,12 @@ impl Storage {
         Ok(data.len() as u64)
     }
 
-    pub(in crate::linux) fn syscall(
-        &mut self,
-        files: &mut Files,
-        cwd: &mut Vec<u8>,
-        mem: &mut impl Memory,
-        nr: u64,
-        args: [u64; 6],
-    ) -> Option<u64> {
-        let [a, b, c, d, _, _] = args;
+    // A private descriptor never needs to unwind, even with a desktop mount.
+    pub(in crate::linux) fn owner(&self, files: &Files, nr: u64, fd: u64) -> Option<bool> {
         match nr {
-            0 | 1 | 5 | 8 | 17 | 18 | 73..=75 | 77 | 81 | 91 | 217 if files.handle(a).is_ok() => {}
+            0 | 1 | 5 | 8 | 17 | 18 | 73..=75 | 77 | 81 | 91 | 217 => {
+                Some(files.handle(fd).ok()?.desktop.is_some())
+            }
             2
             | 4
             | 6
@@ -455,19 +509,48 @@ impl Storage {
             | 80
             | 83..=85
             | 87..=90
-            | 95
             | 257
             | 258
             | 262
             | 263
             | 266..=269
-            | 439 => {}
-            _ => return None,
+            | 439 => Some(self.desktop),
+            95 => Some(false),
+            _ => None,
+        }
+    }
+
+    pub(in crate::linux) fn syscall(
+        &mut self,
+        files: &mut Files,
+        cwd: &mut Vec<u8>,
+        mem: &mut impl Memory,
+        nr: u64,
+        args: [u64; 6],
+        mut home: Option<&mut DesktopFiles<'_>>,
+    ) -> Option<u64> {
+        let [a, b, c, d, _, _] = args;
+        if self.owner(files, nr, a)? != home.is_some()
+            || home
+                .as_deref()
+                .is_some_and(|view| view.login_uid() != self.uid)
+        {
+            // A missed handoff must never fall through to a private inode
+            // with the same number or to a shadow of the desktop path.
+            return Some(DENIED);
         }
         let mut op = || -> Result<u64> {
             match nr {
-                0 | 1 | 17 | 18 => return self.transfer(files, mem, nr, args),
+                0 | 1 | 17 | 18 => return self.transfer(files, mem, nr, args, home.as_deref_mut()),
                 5 => {
+                    if let Some(h) = files.handle(a)?.desktop {
+                        return Self::stat(
+                            mem,
+                            b,
+                            home.as_deref().ok_or(DENIED)?.stat(h).map_err(errno)?,
+                            2,
+                        );
+                    }
                     let meta = self
                         .volume
                         .stat_inode(files.handle(a)?.inode)
@@ -479,7 +562,15 @@ impl Storage {
                     let base = match c {
                         0 => 0,
                         1 => h.offset,
-                        2 => self.volume.stat_inode(h.inode).map_err(errno)?.size_bytes,
+                        2 => {
+                            if let Some(file) = h.desktop {
+                                home.as_deref().ok_or(DENIED)?.stat(file)
+                            } else {
+                                self.volume.stat_inode(h.inode)
+                            }
+                            .map_err(errno)?
+                            .size_bytes
+                        }
                         _ => return Err(INVALID),
                     };
                     h.offset = base
@@ -489,11 +580,22 @@ impl Storage {
                     return Ok(h.offset);
                 }
                 73 => return files.flock(a, b),
-                // All writes to the private RAM volume are immediately visible.
-                74 | 75 => return Ok(0),
+                74 | 75 => {
+                    if let Some(h) = files.handle(a)?.desktop {
+                        home.as_deref_mut().ok_or(DENIED)?.flush(h).map_err(errno)?;
+                    }
+                    return Ok(0);
+                }
                 77 => {
                     if files.object(files.id(a).unwrap()).unwrap().flags & 3 == 0 {
                         return Err(INVALID);
+                    }
+                    if let Some(h) = files.handle(a)?.desktop {
+                        home.as_deref_mut()
+                            .ok_or(DENIED)?
+                            .resize(h, b)
+                            .map_err(errno)?;
+                        return Ok(0);
                     }
                     self.volume
                         .resize_file_at(files.handle(a)?.inode, b)
@@ -505,10 +607,22 @@ impl Storage {
                     if !handle.directory {
                         return Err(NOT_DIR);
                     }
+                    if let Some(view) = home.as_deref() {
+                        desktop::check_dir(view, handle)?;
+                    }
                     *cwd = handle.name.as_bytes().to_vec();
                     return Ok(0);
                 }
                 91 => {
+                    if let Some(handle) = files.handle(a)?.desktop {
+                        if files.object(files.id(a).unwrap()).unwrap().flags & PATH != 0 {
+                            return Err(BAD_FD);
+                        }
+                        return desktop::chmod(home.as_deref_mut().ok_or(DENIED)?, handle, b);
+                    }
+                    if self.desktop && !files.handle(a)?.name.starts_with("/tmp/") {
+                        return Err(DENIED);
+                    }
                     let meta = self
                         .volume
                         .stat_inode(files.handle(a)?.inode)
@@ -516,7 +630,23 @@ impl Storage {
                     return self.set_mode(meta, b);
                 }
                 95 => return Ok(core::mem::replace(&mut self.umask, a as u16 & 0o777) as u64),
-                217 => return self.directory(files.handle_mut(a)?, mem, b, c),
+                217 => {
+                    let h = files.handle_mut(a)?;
+                    if let Some(file) = h.desktop {
+                        let view = home.as_deref().ok_or(DENIED)?;
+                        desktop::check_dir(view, h)?;
+                        let list = view.entries(file).map_err(errno)?;
+                        let parent = if h.name == desktop::HOME {
+                            h.inode
+                        } else {
+                            view.lookup(parent(&h.name), AccessRequest::NONE)
+                                .map_err(errno)?
+                                .inode
+                        };
+                        return Self::dirents(h, mem, b, c, &list, parent);
+                    }
+                    return self.directory(h, mem, b, c);
+                }
                 _ => {}
             }
             let (fd, pointer) = match nr {
@@ -527,6 +657,17 @@ impl Storage {
             };
             let name = string(mem, pointer)?;
             if nr == 262 && d & 0x1000 != 0 && name.is_empty() {
+                if let Some(view) = home.as_deref() {
+                    if a as i32 == -100 {
+                        let dir = core::str::from_utf8(cwd).map_err(|_| INVALID)?;
+                        if desktop::contains(dir) {
+                            let meta = view.lookup(dir, AccessRequest::NONE).map_err(errno)?;
+                            return Self::stat(mem, c, meta, 2);
+                        }
+                    } else if let Some(h) = files.handle(a)?.desktop {
+                        return Self::stat(mem, c, view.stat(h).map_err(errno)?, 2);
+                    }
+                }
                 let meta = if a as i32 == -100 {
                     self.volume
                         .stat_path(core::str::from_utf8(cwd).map_err(|_| INVALID)?)
@@ -536,7 +677,33 @@ impl Storage {
                 .map_err(errno)?;
                 return self.attributes(mem, c, meta);
             }
-            let name = path(files, cwd, fd, name)?;
+            if let Some(view) = home.as_deref()
+                && !name.starts_with('/')
+                && fd as i32 != -100
+            {
+                desktop::check_dir(view, files.handle(fd)?)?;
+            }
+            let mut name = path(files, cwd, fd, name)?;
+            if let Some(view) = home.as_deref_mut() {
+                // Do not let normalization turn rmdir("dir/.") or rmdir("..")
+                // into deletion of a real directory under the desktop root.
+                let last = name.trim_end_matches('/').rsplit('/').next();
+                if matches!(nr, 84 | 87 | 263) && matches!(last, Some("." | "..")) {
+                    return Err(INVALID);
+                }
+                if matches!(nr, 83 | 258) {
+                    name.truncate(name.trim_end_matches('/').len().max(1));
+                }
+                name = self.canonical(view, name)?;
+                if desktop::contains(&name) {
+                    return self.desktop_path(view, files, cwd, mem, name, (nr, args));
+                }
+                // Executable directories and /proc stay read-only, even if
+                // the private image has a directory with the requested name.
+                if !name.starts_with("/tmp/") && desktop::mutating(nr, b, c) {
+                    return Err(DENIED);
+                }
+            }
             match nr {
                 2 => self.open(files, name, b, c),
                 257 => self.open(files, name, c, d),
@@ -625,7 +792,7 @@ impl Storage {
                     if files
                         .objects
                         .iter()
-                        .any(|o| matches!(&o.kind, Kind::File(h) if h.inode == meta.inode))
+                        .any(|o| matches!(&o.kind, Kind::File(h) if h.desktop.is_none() && h.inode == meta.inode))
                     {
                         return Err(-16i64 as u64);
                     }
@@ -635,6 +802,12 @@ impl Storage {
                 }
                 88 | 266 => {
                     let target = string(mem, a)?;
+                    if self.desktop
+                        && ((target.starts_with('/') && !target.starts_with("/tmp/"))
+                            || target.split('/').any(|s| s == ".."))
+                    {
+                        return Err(DENIED);
+                    }
                     if target.is_empty() {
                         return Err(NO_ENTRY);
                     }

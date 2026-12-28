@@ -4,6 +4,8 @@ mod clock;
 pub(super) use clock::Call as ClockCall;
 mod crt;
 pub(super) use crt::Call as RuntimeCall;
+#[cfg(feature = "storage")]
+pub(super) mod desktop;
 mod document;
 mod process;
 pub(super) use process::Call as ProcessCall;

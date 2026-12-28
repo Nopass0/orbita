@@ -105,11 +105,14 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     fn exec_console(
-        &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
         stdin: Option<Arc<Vec<u8>>>,
     ) -> Option<Result<orbita_shell::ConsoleOutput, String>> {
         Some((|| {
+            if self.background == Some(true) {
+                return Err("run: foreground execution required".into());
+            }
             let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
             let mut startup = orbita_process::startup::Startup::new(
                 path, args.iter().map(String::as_str),
@@ -120,7 +123,12 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             startup.cwd = env.cwd().as_bytes().to_vec();
             let home = env.vars().get("HOME").map(String::as_str)
                 .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
-            crate::abi::foreign::launch(image, startup, home, stdin)
+            let files = match orbita_fs::DesktopFiles::bind(fs, uid) {
+                Ok(files) => Some(files),
+                Err(orbita_fs::FsError::NotFound) => None,
+                Err(_) => return Err("run: desktop home access denied".into()),
+            };
+            crate::abi::foreign::launch(image, startup, home, stdin, files)
         })())
     }
 

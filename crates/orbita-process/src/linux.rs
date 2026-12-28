@@ -143,6 +143,27 @@ impl<T: Copy> Linux<T> {
         uid: u32,
         gid: u32,
     ) -> Result<(), &'static str> {
+        self.mount_files(image, Some(home), uid, gid)
+    }
+
+    /// Mount only the private executable and temporary namespace. The
+    /// foreground owner must supply its live desktop view on each home call.
+    pub fn mount_desktop(
+        &mut self,
+        image: alloc::sync::Arc<Vec<u8>>,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), &'static str> {
+        self.mount_files(image, None, uid, gid)
+    }
+
+    fn mount_files(
+        &mut self,
+        image: alloc::sync::Arc<Vec<u8>>,
+        home: Option<&str>,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), &'static str> {
         if self.storage.is_some() {
             return Err("process volume already mounted");
         }
@@ -152,6 +173,27 @@ impl<T: Copy> Linux<T> {
             .map_err(|_| "cannot prepare process volume")?;
         self.storage = Some(Box::new(fs));
         Ok(())
+    }
+
+    /// Whether this syscall must unwind to the owner of the foreground volume.
+    pub fn desktop_call(&self, nr: u64, fd: u64) -> bool {
+        self.storage
+            .as_ref()
+            .is_some_and(|s| s.owner(&self.files, nr, fd) == Some(true))
+    }
+
+    /// Complete a stopped file operation synchronously. The borrowed volume
+    /// never enters the saved thread state or the descriptor table.
+    pub fn desktop_syscall(
+        &mut self,
+        mem: &mut impl Memory,
+        nr: u64,
+        args: [u64; 6],
+        home: &mut orbita_fs::DesktopFiles<'_>,
+    ) -> Option<u64> {
+        self.storage
+            .as_mut()?
+            .syscall(&mut self.files, &mut self.cwd, mem, nr, args, Some(home))
     }
 
     /// Number of live threads, including blocked threads.
@@ -470,7 +512,7 @@ impl<T: Copy> Linux<T> {
         let [a, b, c, d, _, _] = args;
         frame.retry = false;
         if let Some(storage) = &mut self.storage
-            && let Some(n) = storage.syscall(&mut self.files, &mut self.cwd, mem, nr, args)
+            && let Some(n) = storage.syscall(&mut self.files, &mut self.cwd, mem, nr, args, None)
         {
             frame.value = n;
             return Some(Next::Resume(frame));

@@ -256,6 +256,9 @@ struct Process {
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+// The syscall trampoline returns the dispatcher's RAX, not the argument to
+// finish_ring3. This BSP-only marker distinguishes a handoff from an exit.
+static FILE_REQUEST: AtomicBool = AtomicBool::new(false);
 static PROCESS: Mutex<Option<Process>> = Mutex::new(None);
 
 fn stop(process: &mut Process, status: i32) {
@@ -366,6 +369,18 @@ pub(super) fn dispatch(number: u64) -> bool {
         return true;
     }
     if process.callbacks.is_some() && dialog::dispatch(process, frame) {
+        return true;
+    }
+    let file = match process.platform {
+        Platform::Linux => process.linux.as_ref().is_some_and(|linux| {
+            linux.desktop_call(frame.rax, frame.rdi)
+        }),
+        Platform::Windows => process.console.desktop_call(frame.rax, frame.rip, frame.r10),
+    };
+    if file {
+        // The borrowed volume lives only on execute's suspended owner stack.
+        FILE_REQUEST.store(true, Ordering::Relaxed);
+        syscall::finish_ring3(0);
         return true;
     }
     let action = match process.platform {
@@ -618,19 +633,24 @@ fn install(
 /// The caller selects privileges explicitly. A missing file or task must
 /// never silently turn a normal program into a different kind of process.
 enum Origin<'a> {
-    Command { image: Arc<Vec<u8>>, home: &'a str },
+    Command {
+        image: Arc<Vec<u8>>,
+        home: &'a str,
+        files: Option<orbita_fs::DesktopFiles<'a>>,
+    },
     Reviewed(&'a orbita_compat::Task),
     #[cfg(feature = "v8-runtime")]
     Script,
 }
 
-pub(crate) fn launch(
+pub(crate) fn launch<'a>(
     image: native::image::ConsoleImage<'_>,
     startup: Startup,
-    home: &str,
+    home: &'a str,
     stdin: Option<Arc<Vec<u8>>>,
+    files: Option<orbita_fs::DesktopFiles<'a>>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
-    let origin = Origin::Command { image: image.version(), home };
+    let origin = Origin::Command { image: image.version(), home, files };
     foreground(image, startup, origin, stdin)
 }
 
@@ -804,10 +824,61 @@ pub(crate) fn command(
     })
 }
 
+// The BSP has left the user trampoline with interrupts masked. Validate the
+// original frame again before any access to the live volume. An error still
+// follows execute's ordinary root, timer, selector and process cleanup.
+fn serve_file(root: u64, files: &mut orbita_fs::DesktopFiles<'_>) -> Result<(), u64> {
+    let fault = syscall::FAULT_KILL_SENTINEL;
+    if cpu::read_cr3() != root || syscall::switch_pending() {
+        return Err(fault);
+    }
+    let mut frame = syscall::captured_frame();
+    if frame.cr3 != root || frame.rip >= 1 << 47 || frame.rsp >= 1 << 47 || frame.code32 != 0 {
+        return Err(fault);
+    }
+    let mut slot = PROCESS.lock();
+    let process = slot.as_mut().ok_or(fault)?;
+    if process.root != root || process.exit.is_some() || process.question.is_some() {
+        return Err(fault);
+    }
+    let action = match process.platform {
+        Platform::Linux => {
+            let linux = process.linux.as_mut().ok_or(fault)?;
+            if !linux.desktop_call(frame.rax, frame.rdi) || snapshot(frame).fs >= 1 << 47 {
+                return Err(fault);
+            }
+            let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
+            let value = linux.desktop_syscall(&mut process.memory, frame.rax, args, files)
+                .ok_or(fault)?;
+            Action::Resume(value)
+        }
+        Platform::Windows => process.console.windows_desktop(
+            &mut process.memory, frame.rax, frame.rip, frame.rsp,
+            [frame.r10, frame.rdx, frame.r8, frame.r9], files,
+        ),
+    };
+    if !process.memory.windows.valid() {
+        return Err(fault);
+    }
+    match action {
+        Action::Exit(status) => {
+            process.exit = Some(status);
+            Err(status as u64)
+        }
+        Action::Resume(value) => {
+            // Only 64-bit synchronous file operations arrive here. Keep all
+            // remaining registers, vector state and the thread's TLS intact.
+            frame.rax = value;
+            syscall::request_switch(&frame);
+            Ok(())
+        }
+    }
+}
+
 fn execute(
     program: &Program<'_>,
     startup: Startup,
-    origin: Origin<'_>,
+    mut origin: Origin<'_>,
     answer: Option<dialog::Answer>,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Result<Option<(i32, Console)>, String> {
@@ -826,6 +897,10 @@ fn execute(
         )
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
+    let mut files = match &mut origin {
+        Origin::Command { files, .. } if !program.ia32() => files.take(),
+        _ => None,
+    };
     let reviewed = match &origin {
         Origin::Reviewed(task) => Some(*task),
         _ => None,
@@ -840,9 +915,12 @@ fn execute(
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
     }
     if program.platform() == Platform::Windows {
-        console
-            .bind_windows(&stack, reviewed)
-            .map_err(|_| "run: invalid Windows arguments")?;
+        if files.is_some() {
+            let cwd = core::str::from_utf8(&startup.cwd).map_err(|_| "run: invalid cwd")?;
+            console.bind_windows_desktop(&stack, cwd)
+        } else {
+            console.bind_windows(&stack, reviewed)
+        }.map_err(|_| "run: invalid Windows arguments")?;
     } else if let Some(task) = reviewed {
         console
             .bind_linux(task)
@@ -855,8 +933,12 @@ fn execute(
             .next()
             .unwrap_or_default();
         let mut linux = Linux::new(pid, name, &startup.cwd);
-        if let Origin::Command { image, home } = origin {
-            linux.mount(image, home, startup.uid, startup.gid)?;
+        if let Origin::Command { image, home, .. } = origin {
+            if files.is_some() {
+                linux.mount_desktop(image, startup.uid, startup.gid)?;
+            } else {
+                linux.mount(image, home, startup.uid, startup.gid)?;
+            }
         }
         Some(linux)
     } else {
@@ -914,10 +996,21 @@ fn execute(
         // through every syscall and restores it even on a fault or timeout.
         unsafe { msr::write(GS_BASE, teb) };
     }
-    // SAFETY: all code, import and data pages have their final protections.
-    // Linux and Windows each receive their required stack alignment. Only the
-    // pending frame is restored, and the only return paths stop this root.
-    let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
+    FILE_REQUEST.store(false, Ordering::Relaxed);
+    let result = loop {
+        // SAFETY: all image pages have final protections. Initial and resumed
+        // entries restore only the checked pending frame on this private BSP root.
+        let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
+        if !FILE_REQUEST.swap(false, Ordering::Relaxed) || result == syscall::FAULT_KILL_SENTINEL {
+            break result;
+        }
+        let Some(view) = files.as_mut() else {
+            break syscall::FAULT_KILL_SENTINEL;
+        };
+        if let Err(status) = serve_file(root, view) {
+            break status;
+        }
+    };
     drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");

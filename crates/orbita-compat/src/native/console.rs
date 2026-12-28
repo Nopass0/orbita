@@ -214,6 +214,47 @@ impl Console {
         Ok(())
     }
 
+    /// Bind an ordinary foreground Win64 console to a working directory.
+    /// Reviewed tasks cannot attach this profile to their existing services.
+    /// Only directory names and issued handles enter the process state.
+    #[cfg(feature = "storage")]
+    pub fn bind_windows_desktop(&mut self, stack: &super::Stack, cwd: &str) -> crate::Result<()> {
+        if self.ia32 {
+            return Err(crate::Error::Service);
+        }
+        self.bind_windows(stack, None)?;
+        if let Some(windows) = &mut self.services {
+            windows.desktop = Some(crate::platform::desktop::Files::new(cwd));
+        }
+        Ok(())
+    }
+
+    /// A live file operation can unwind only from its exact accepted gate.
+    #[cfg(feature = "storage")]
+    pub fn desktop_call(&self, index: u64, rip: u64, handle: u64) -> bool {
+        self.platform == Platform::Windows && !self.ia32
+            && self.services.as_ref().is_some_and(|w| w.desktop.is_some())
+            && self.imports.get(index as usize).is_some_and(|call| {
+                Some(rip) == super::gate_return(false, self.imports.len(), index)
+                    && crate::platform::desktop::Files::handles(call.api(), handle)
+            })
+    }
+
+    /// Complete an authenticated file import on the stopped foreground root.
+    #[cfg(feature = "storage")]
+    pub fn windows_desktop(
+        &mut self, host: &mut impl Host, index: u64, rip: u64, rsp: u64, args: [u64; 4],
+        home: &mut orbita_fs::DesktopFiles<'_>,
+    ) -> Action {
+        if self.uid != home.login_uid() || !self.desktop_call(index, rip, args[0]) {
+            return Action::Exit(126);
+        }
+        let Some(windows) = &mut self.services else {
+            return Action::Exit(126);
+        };
+        windows.desktop(host, self.imports[index as usize], args, rsp, home)
+    }
+
     /// Bind an input pipe to the reviewed Linux ABI. This does not install
     /// the writable scratch filesystem used by ordinary direct commands.
     pub fn bind_linux(&mut self, task: &crate::Task) -> crate::Result<()> {
@@ -586,6 +627,8 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "storage")]
+    mod desktop;
     use super::*;
     use alloc::vec;
 
