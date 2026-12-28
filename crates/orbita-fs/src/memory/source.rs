@@ -1,7 +1,7 @@
 //! Immutable file bodies. Namespace entries and Live profile references own
 //! the loader. Only readers and snapshots of the bytes need to own a buffer.
 
-use super::{FsError, InodeId, MemoryNodeData, MemoryVolume};
+use super::{FsError, InodeId, MemoryNode, MemoryNodeData, MemoryVolume};
 use alloc::{
     boxed::Box,
     sync::{Arc, Weak},
@@ -287,7 +287,31 @@ impl MemoryVolume {
                 _ => None,
             };
         }
-        let file = file?;
+        self.borrow_file_range(inode, file?, offset, limit, pin)
+    }
+
+    // The desktop has already validated this leaf and its ancestry under
+    // an immutable borrow. No descriptor pin may bypass source validation.
+    pub(super) fn read_node_range<'a>(
+        &'a self,
+        node: &'a MemoryNode,
+        offset: u64,
+        limit: usize,
+    ) -> Result<&'a [u8], FsError> {
+        let MemoryNodeData::File(file) = &node.data else {
+            return Err(FsError::IsDirectory);
+        };
+        self.borrow_file_range(node.metadata.inode, file, offset, limit, None)
+    }
+
+    fn borrow_file_range<'a>(
+        &'a self,
+        inode: InodeId,
+        file: &'a FileData,
+        offset: u64,
+        limit: usize,
+        pin: Option<&'a mut Option<Arc<Vec<u8>>>>,
+    ) -> Result<&'a [u8], FsError> {
         if limit == 0 || offset >= file.len() as u64 {
             return Ok(&[]);
         }

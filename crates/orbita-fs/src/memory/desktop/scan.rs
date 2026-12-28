@@ -11,10 +11,11 @@ impl DesktopFiles<'_> {
         child: InodeId,
     ) -> Option<InodeMetadata> {
         self.name(parent, name).ok()?;
-        if self.fs.node(child).ok()?.parent != Some(parent) {
+        let node = self.fs.node(child).ok()?;
+        if node.parent != Some(parent) {
             return None;
         }
-        self.metadata(child).ok()
+        self.metadata(child, node).ok()
     }
 
     /// Find the next visible child in native key order, strictly after the
@@ -30,11 +31,11 @@ impl DesktopFiles<'_> {
         if !file.access.read || !file.directory {
             return Err(FsError::InvalidHandle);
         }
-        self.stat(file)?;
+        let (node, _) = self.checked_node(file)?;
         if self.lookup(path, AccessRequest::LIST)?.inode != file.inode {
             return Err(FsError::InvalidHandle);
         }
-        let MemoryNodeData::Directory(children) = &self.fs.node(file.inode)?.data else {
+        let MemoryNodeData::Directory(children) = &node.data else {
             return Err(FsError::NotDirectory);
         };
         let start = after.map_or(Unbounded, Excluded);

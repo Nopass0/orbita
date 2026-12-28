@@ -73,9 +73,11 @@ impl<'a> DesktopFiles<'a> {
 
     /// Reject aliases and links even when the volume is in single-user mode.
     /// Files marked privileged can never become writable application data.
-    fn metadata(&self, inode: InodeId) -> Result<InodeMetadata, FsError> {
-        let node = self.fs.node(inode)?;
+    fn metadata(&self, inode: InodeId, node: &MemoryNode) -> Result<InodeMetadata, FsError> {
         let m = node.metadata;
+        if m.inode != inode {
+            return Err(FsError::Corrupted);
+        }
         if !matches!(
             node.data,
             MemoryNodeData::File(_) | MemoryNodeData::Directory(_)
@@ -101,8 +103,9 @@ impl<'a> DesktopFiles<'a> {
     }
 
     fn authorize(&self, inode: InodeId, request: AccessRequest) -> Result<InodeMetadata, FsError> {
-        let m = self.metadata(inode)?;
-        MemoryVolume::check_mode(self.fs.node(inode)?, m, self.uid, self.uid, request)?;
+        let node = self.fs.node(inode)?;
+        let m = self.metadata(inode, node)?;
+        MemoryVolume::check_mode(node, m, self.uid, self.uid, request)?;
         Ok(m)
     }
 
@@ -239,13 +242,20 @@ impl<'a> DesktopFiles<'a> {
     /// Check the actual inode chain, including when a caller retained a handle
     /// across a rename or an old mount. Never reopen a name after replacement.
     pub fn stat(&self, file: DesktopHandle) -> Result<InodeMetadata, FsError> {
+        self.checked_node(file).map(|(_, metadata)| metadata)
+    }
+
+    // Keep the checked leaf only during this immutable volume borrow.
+    // Each new call validates the login, lineage and leaf policy again.
+    fn checked_node(&self, file: DesktopHandle) -> Result<(&MemoryNode, InodeMetadata), FsError> {
         if file.epoch != self.fs.desktop_epoch() || file.root != self.root {
             return Err(FsError::InvalidHandle);
         }
+        let leaf = self.fs.node(file.inode)?;
         let mut at = file.inode;
+        let mut child = leaf;
         let mut remaining = self.fs.nodes.len();
         while at != self.root {
-            let child = self.fs.node(at)?;
             at = child.parent.ok_or(FsError::PermissionDenied)?;
             // Reuse the visited node. A rename of this file or an ancestor
             // can cross the protected boundary after the original open.
@@ -253,8 +263,11 @@ impl<'a> DesktopFiles<'a> {
                 return Err(FsError::PermissionDenied);
             }
             remaining = remaining.checked_sub(1).ok_or(FsError::Corrupted)?;
+            if at != self.root {
+                child = self.fs.node(at)?;
+            }
         }
-        self.metadata(file.inode)
+        Ok((leaf, self.metadata(file.inode, leaf)?))
     }
 
     /// Borrow directly from the current native inode, including changes
@@ -263,8 +276,8 @@ impl<'a> DesktopFiles<'a> {
         if !file.access.read {
             return Err(FsError::InvalidHandle);
         }
-        self.stat(file)?;
-        self.fs.regular_file_range(file.inode, start, limit)
+        let (node, _) = self.checked_node(file)?;
+        self.fs.read_node_range(node, start, limit)
     }
 
     /// Pin the current native bytes for a private memory mapping.
@@ -272,8 +285,8 @@ impl<'a> DesktopFiles<'a> {
         if !file.access.read {
             return Err(FsError::InvalidHandle);
         }
-        self.stat(file)?;
-        match &self.fs.node(file.inode)?.data {
+        let (node, _) = self.checked_node(file)?;
+        match &node.data {
             MemoryNodeData::File(data) => data.load(),
             _ => Err(FsError::IsDirectory),
         }

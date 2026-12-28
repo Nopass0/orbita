@@ -533,3 +533,43 @@ fn live_restore_drops_discarded_links_of_retained_factory_files() {
         .unwrap();
     assert_eq!(view.read(handle, 0, 64).unwrap(), b"system");
 }
+
+#[test]
+fn each_borrow_rechecks_inode_metadata_and_directory_visibility() {
+    let mut fs = workspace();
+    let file = opened_seed(&mut fs);
+    let dir = DesktopFiles::bind(&mut fs, 1000)
+        .unwrap()
+        .open(HOME, A::READ, None, false, false, true)
+        .unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(dir, 0, 0), Err(FsError::IsDirectory));
+    assert_eq!(view.version(dir), Err(FsError::IsDirectory));
+    assert_eq!(view.read(file, 0, 4).unwrap(), b"from");
+    assert!(
+        view.find_entry(dir, HOME, None, |s, _| s == "seed")
+            .unwrap()
+            .is_some()
+    );
+
+    // An inconsistent inode key cannot become a pin for another node.
+    fs.nodes.get_mut(&file.inode).unwrap().metadata.inode = dir.inode;
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 4), Err(FsError::Corrupted));
+    assert_eq!(view.version(file), Err(FsError::Corrupted));
+    assert!(
+        view.find_entry(dir, HOME, None, |s, _| s == "seed")
+            .unwrap()
+            .is_none()
+    );
+    fs.nodes.get_mut(&file.inode).unwrap().metadata.inode = file.inode;
+    fs.nodes.get_mut(&file.inode).unwrap().capabilities = 1;
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 4), Err(FsError::PermissionDenied));
+    assert_eq!(view.version(file), Err(FsError::PermissionDenied));
+    assert!(
+        view.find_entry(dir, HOME, None, |s, _| s == "seed")
+            .unwrap()
+            .is_none()
+    );
+}

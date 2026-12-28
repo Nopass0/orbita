@@ -473,3 +473,56 @@ fn ranges_of_a_load_only_source_share_an_existing_pin_or_fail_without_io() {
 }
 
 mod incremental;
+
+#[test]
+fn desktop_range_retries_a_failed_load_and_tracks_the_live_inode() {
+    use crate::{AccessRequest, DesktopFiles};
+
+    let mut fs = volume();
+    fs.create_dir_all("/home/user/docs").unwrap();
+    let path = "/home/user/docs/file";
+    let old = Source::with_failures(b"original", 1);
+    fs.install_source(path, old.bytes.len(), old.clone())
+        .unwrap();
+    let (file, first) = {
+        let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        let file = view
+            .open(path, AccessRequest::READ, None, false, false, false)
+            .unwrap();
+        assert_eq!(view.read(file, u64::MAX, usize::MAX).unwrap(), b"");
+        assert_eq!(view.read(file, 0, 0).unwrap(), b"");
+        assert_eq!(old.calls(), 0);
+        assert_eq!(view.read(file, 0, 1), Err(IO));
+        let bytes = view.read(file, 2, usize::MAX).unwrap();
+        assert_eq!(bytes, b"iginal");
+        let first = view.version(file).unwrap();
+        assert_eq!(bytes.as_ptr(), first[2..].as_ptr());
+        assert_eq!(old.calls(), 2);
+        (file, first)
+    };
+    let next = Source::new(b"new");
+    fs.install_source(path, next.bytes.len(), next.clone())
+        .unwrap();
+    fs.rename_path("/home/user/docs", "/home/user/.browser-engine")
+        .unwrap();
+    {
+        let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        assert_eq!(view.read(file, 0, 0), Err(FsError::PermissionDenied));
+        assert_eq!(view.read(file, 0, 1), Err(FsError::PermissionDenied));
+        assert_eq!(view.version(file), Err(FsError::PermissionDenied));
+        assert_eq!(next.calls(), 0);
+    }
+    fs.rename_path("/home/user/.browser-engine", "/home/user/docs")
+        .unwrap();
+    {
+        let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        assert_eq!(view.read(file, 0, 50).unwrap(), b"new");
+        assert_eq!(first.as_slice(), b"original");
+        assert_eq!(next.calls(), 1);
+    }
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    assert_eq!(view.read(file, 0, 10), Err(FsError::InvalidHandle));
+    assert_eq!(view.version(file), Err(FsError::InvalidHandle));
+    assert_eq!(next.calls(), 1);
+}
