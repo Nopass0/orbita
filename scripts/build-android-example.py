@@ -21,6 +21,7 @@ def run(*args):
 EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
     "choices": ("Choices", "ChoiceActivity"),
+    "density": ("Density", "DensityActivity"),
     "inherited": ("Steps", "StepActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
@@ -189,6 +190,8 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--choices", action="store_const", dest="example", const="choices",
                          help="compile Choices with dense and sparse integer switches")
+    samples.add_argument("--density", action="store_const", dest="example", const="density",
+                         help="compile Density with both DEX float comparisons")
     samples.add_argument("--inherited", action="store_const", dest="example", const="inherited",
                          help="compile Steps with a private Activity superclass")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
