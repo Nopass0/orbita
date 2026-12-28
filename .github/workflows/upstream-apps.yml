@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify offline checks before using the network
-        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_deb_command
+        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command
       - name: Build the local Orbita manifest reader
         if: matrix.package == 'telegram-android'
         run: cargo build --locked --release -p orbita-apk --example inspect-apk
@@ -41,6 +41,19 @@ jobs:
           extra=()
           if [[ "$VENDOR" == yandex || "$VENDOR" == discord ]]; then
             extra=(--libraries "$RUNNER_TEMP/debs")
+          fi
+          if [[ "$VENDOR" == telegram-android ]]; then
+            signer=
+            for version in 36.0.0 35.0.0 34.0.0; do
+              tool="$ANDROID_HOME/build-tools/$version/apksigner"
+              if [[ -x "$tool" ]]; then
+                signer="$tool"
+                echo "Android SDK Build Tools $version"
+                break
+              fi
+            done
+            test -n "$signer"
+            extra+=(--apksigner "$signer")
           fi
           python3 -B scripts/upstream_apps.py "$VENDOR" --report "$RUNNER_TEMP/$VENDOR.json" "${extra[@]}"
       - name: Retain only the static report

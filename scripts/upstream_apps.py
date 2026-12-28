@@ -294,12 +294,25 @@ def android(path, reader):
                 manifest_bytes=manifests[0].file_size, signature_verified=False)
 
 
+def android_rejection(stderr):
+    """Only retain known diagnostic codes. Unverified fields are not signer metadata."""
+    size = re.fullmatch(r'Error: "APK v2 unverified, RSA ([1-9]\d{0,4}) bits outside the 2048–4096 policy"\n?', stderr)
+    if size:
+        return dict(reason_code="key_policy", claimed_rsa_bits=int(size[1]))
+    rejected = re.fullmatch(r'Error: "APK v2 unverified, (Invalid|Unsupported|NoV2)"\n?', stderr)
+    if rejected:
+        return dict(reason_code={"Invalid": "inconsistent", "Unsupported": "unsupported",
+                                 "NoV2": "missing_v2"}[rejected[1]])
+    return {}
+
+
 def verify_android(path, reader, sha256):
     """Check the complete v2 signature, independent of the earlier manifest-only report."""
     result = subprocess.run([reader, "--signature-at", path], capture_output=True, text=True,
                             timeout=120, check=False)
     if result.returncode == 1 and not result.stdout:
-        return dict(signature_verified=False, signature_status="not_accepted")
+        return dict(signature_verified=False, signature_status="not_accepted",
+                    **android_rejection(result.stderr))
     match = re.fullmatch(r"APK v2 verified · Certificate SHA-256 ([a-f0-9]{64})\n"
                          r"File SHA-256 ([a-f0-9]{64})\n", result.stdout)
     if result.returncode or result.stderr or not match or match[2] != sha256:
@@ -307,7 +320,38 @@ def verify_android(path, reader, sha256):
     return dict(signature_verified=True, signature_status="v2", certificate_sha256=match[1])
 
 
-def inspect(app, report, reader, cache=None, output=None, builder=None):
+def android_reference(path, apksigner, inspected):
+    """Independent Android SDK reference, only for diagnostics in the host job.
+
+    Do not treat the SDK result as permission to import or run a package.
+    Reject ambiguous output, including duplicate lines in a certificate name.
+    """
+    result = subprocess.run([apksigner, "verify", "--verbose", "--print-certs", path],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=120, check=False)
+    if result.returncode:
+        return {"status": "not_verified"}
+
+    lines = result.stdout.splitlines()
+    def single(pattern):
+        values = [m[1] for line in lines if (m := re.fullmatch(pattern, line))]
+        if len(values) != 1:
+            raise ValueError("unexpected Android SDK signature report")
+        return values[0]
+
+    if lines.count("Verifies") != 1 or single(r"Number of signers: ([1-9]\d*)") != "1":
+        raise ValueError("expected one signer in the Android SDK report")
+    v2 = single(r"Verified using v2 scheme \(APK Signature Scheme v2\): (true|false)") == "true"
+    digest = single(r"Signer #1 certificate SHA-256 digest: ([a-fA-F0-9]{64})").lower()
+    algorithm = single(r"Signer #1 key algorithm: (RSA|EC|DSA)")
+    bits = int(single(r"Signer #1 key size \(bits\): ([1-9]\d{0,4})"))
+    summary = dict(status="verified", v2=v2, algorithm=algorithm, bits=bits)
+    if inspected["signature_verified"]:
+        summary["certificate_match"] = digest == inspected["certificate_sha256"]
+    return summary
+
+
+def inspect(app, report, reader, cache=None, output=None, builder=None, apksigner=None):
     url, hosts, package = OFFICIAL[app]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -333,6 +377,14 @@ def inspect(app, report, reader, cache=None, output=None, builder=None):
         inspected.update(verify_android(path, reader, result["sha256"]))
         if inspected["signature_verified"]:
             inspected["status"] = "verified_v2"
+        if apksigner is not None:
+            # Keep Orbita's result even if an unavailable SDK or an unexpected
+            # tool report causes this diagnostic job to fail.
+            report["inspection"] = inspected
+            inspected["android_sdk"] = android_reference(path, apksigner, inspected)
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != result["sha256"]:
+                    raise ValueError("APK changed during reference verification")
         return inspected
 
 
@@ -341,19 +393,28 @@ def main(argv=None):
     parser.add_argument("app", choices=OFFICIAL)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--reader", type=Path, default=Path("target/release/examples/inspect-apk"))
+    parser.add_argument("--apksigner", type=Path,
+                        help="absolute path to Android SDK apksigner for independent verification")
     parser.add_argument("--libraries", type=Path, help="folder for pinned amd64 desktop libraries")
     parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg for a private test disk")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
     args = parser.parse_args(argv)
+    if args.apksigner is not None and (args.app != "telegram-android" or not args.apksigner.is_absolute()):
+        parser.error("--apksigner requires telegram-android and an absolute path")
     if args.libraries and args.app not in ("yandex", "discord"):
         parser.error("--libraries requires yandex or discord")
     if args.output and (args.app != "yandex" or not args.libraries):
         parser.error("--output requires yandex and --libraries")
     report = dict(app=args.app, launched=False)
     try:
-        report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output, args.builder)
+        report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output,
+                                       args.builder, args.apksigner)
         if args.app == "telegram-android" and not report["inspection"].get("signature_verified"):
             raise ValueError("APK v2 signature was not accepted")
+        if args.apksigner is not None:
+            sdk = report["inspection"]["android_sdk"]
+            if not sdk.get("v2") or not sdk.get("certificate_match"):
+                raise ValueError("Android SDK did not confirm the same v2 signer")
         if args.output and report["inspection"].get("status") != "verified_image":
             raise ValueError("unable to build the verified private image")
     except (OSError, ValueError, URLError, EOFError, lzma.LZMAError, BadZipFile, tarfile.TarError,
