@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static const char user_ns[] = "/proc/self/ns/user";
 static const char uid_map[] = "/proc/self/uid_map";
 static const char gid_map[] = "/proc/self/gid_map";
 static const char groups[] = "/proc/self/setgroups";
@@ -68,7 +69,17 @@ static int success(pid_t pid) {
 
 static int nested(void) {
     if (!ids(37, 42) || !unprivileged()) return 21;
+    struct stat before, after, pinned;
+    char link[64], expected[64];
+    if (access(user_ns, R_OK) || lstat(user_ns, &before) || !S_ISLNK(before.st_mode)) return 25;
+    int fd = open(user_ns, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || stat(user_ns, &before) || !S_ISREG(before.st_mode)) return 26;
     if (unshare(CLONE_NEWUSER) || !ids(65534, 65534)) return 22;
+    if (fstat(fd, &pinned) || close(fd) || stat(user_ns, &after) ||
+        before.st_ino != pinned.st_ino || after.st_ino == before.st_ino) return 27;
+    int n = snprintf(expected, sizeof expected, "user:[%llu]", (unsigned long long)after.st_ino);
+    if (n <= 0 || n >= (int)sizeof expected || readlink(user_ns, link, sizeof link) != n ||
+        memcmp(link, expected, (size_t)n)) return 28;
     if (!record(uid_map, "53 1000 1\n", EPERM) ||
         !record(gid_map, "54 1000 1\n", EPERM) ||
         !record(groups, "allow\n", EPERM) ||

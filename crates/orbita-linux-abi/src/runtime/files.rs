@@ -3,7 +3,7 @@
 use crate::prelude::*;
 use super::{
     MAX_IO, Machine, Result,
-    userns::Control,
+    userns::{self, Control, Namespace},
     locks::{Record, Request},
 };
 use crate::store::{self, Bytes};
@@ -26,6 +26,7 @@ mod timestamps;
 enum ProcFile {
     Snapshot(Bytes),
     Control(Control),
+    Namespace(Namespace),
 }
 
 #[derive(Clone)]
@@ -65,6 +66,13 @@ impl Descriptor {
             audio: None,
         }
     }
+    pub(super) fn user_namespace(&self) -> Option<&Namespace> {
+        match &self.proc_data {
+            Some(ProcFile::Namespace(namespace)) => Some(namespace),
+            _ => None,
+        }
+    }
+
     pub(super) fn user_control(&self) -> Option<&Control> {
         match &self.proc_data {
             Some(ProcFile::Control(control)) => Some(control),
@@ -278,6 +286,7 @@ impl Machine<'_> {
             return match file {
                 ProcFile::Snapshot(data) => Ok(data.clone()),
                 ProcFile::Control(control) => control.read(&self.family),
+                ProcFile::Namespace(_) => Err(22),
             };
         }
         let key = desc.current_path();
@@ -322,6 +331,20 @@ impl Machine<'_> {
         }
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
+        }
+        if key == userns::USER {
+            // This handle identifies and pins one namespace. It is never
+            // an ordinary file in the overlay or a writable mapping.
+            if flags & 192 == 192 { return Err(17); }
+            if flags & 65536 != 0 || raw.ends_with('/') { return Err(20); }
+            if flags & 0x20000 != 0 { return Err(40); }
+            if flags & (3 | 512) != 0 { return Err(13); }
+            if flags & !(0x20_0000 | CLOEXEC | 0x8000 | 0x800 | 256 | 64) != 0 {
+                return Err(22);
+            }
+            let mut desc = Descriptor::new(key, 0, flags);
+            desc.proc_data = Some(ProcFile::Namespace(self.family.userns().clone()));
+            return self.add(desc, 0);
         }
         if let Some(control) = self.family.userns().control(&key) {
             // Only existing, typed controls. O_CREAT without O_EXCL and
@@ -632,7 +655,18 @@ impl Machine<'_> {
         };
         let control = self.family.userns().control(&name).is_some();
         let task = self.task_directory(&name);
-        let (mode, size) = if task || name == proc_tasks::TASKS {
+        let ns = if let Some(ProcFile::Namespace(ns)) = pinned {
+            Some(ns)
+        } else if name == userns::USER && follow {
+            Some(self.family.userns())
+        } else {
+            None
+        };
+        let (mode, size) = if ns.is_some() {
+            (0o100444, 0)
+        } else if name == userns::USER {
+            (0o120777, 0)
+        } else if task || name == proc_tasks::TASKS {
             (0o40555, 0)
         } else if control {
             (0o100644, 0)
@@ -671,13 +705,16 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
-        let mode = if control || task {
+        let mode = if control || task || name == userns::USER {
             mode
         } else {
             self.fs.permissions(&name).map_or(mode, |bits| mode & !0o777 | bits)
         };
         let mut b = [0; 144];
-        let inode = self.locks.inode(&name);
+        let inode = match ns {
+            Some(ns) => ns.inode(),
+            None => self.locks.inode(&name),
+        };
         for (off, value) in [
             (0, 1u64),
             (8, inode),
@@ -780,6 +817,13 @@ impl Machine<'_> {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
                 let key = self.fs.resolve(&self.key(dir, &self.vm.string(p)?)?)?;
                 let requested = if n == 21 { b } else { c };
+                if key == userns::USER {
+                    return match requested {
+                        0 | 4 => Ok(0),
+                        1..=7 => Err(13),
+                        _ => Err(22),
+                    };
+                }
                 if self.family.userns().control(&key).is_some() {
                     return match requested {
                         0 | 2 | 4 | 6 => Ok(0),
@@ -1089,6 +1133,7 @@ impl Machine<'_> {
                 // realpath(3) probes each directory with readlink, expecting
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {
+                    None if k == userns::USER => Cow::Owned(self.family.userns().target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.files.contains_key(&k)
                         || self.family.userns().control(&k).is_some()
@@ -1102,7 +1147,9 @@ impl Machine<'_> {
                         let fd = number.parse::<i32>().ok().filter(|&n| n >= 0).ok_or(2)?;
                         let path = self.fds.get(&fd).ok_or(2)?;
                         let name = path.current_path();
-                        if name.starts_with('\0') {
+                        if let Some(ns) = path.user_namespace() {
+                            Cow::Owned(ns.target())
+                        } else if name.starts_with('\0') {
                             Cow::Owned(format!("{} (deleted)", path.path))
                         } else {
                             name

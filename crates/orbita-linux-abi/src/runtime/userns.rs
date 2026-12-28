@@ -13,6 +13,8 @@ pub(super) const NEWUSER: u64 = 0x1000_0000;
 pub(super) const NAMESPACES: u64 = 0x7e02_0000;
 const OUTER: u32 = 1000;
 const OVERFLOW: u32 = 65534;
+pub(super) const DIRECTORY: &str = "/proc/self/ns";
+pub(super) const USER: &str = "/proc/self/ns/user";
 pub(super) const CONTROLS: [&str; 3] = [
     "/proc/self/uid_map",
     "/proc/self/gid_map",
@@ -88,6 +90,22 @@ impl Namespace {
             depth,
             deny_groups: self.0.as_ref().is_some_and(|m| m.deny_groups.get()),
         })
+    }
+
+    // Process IDs are monotonic inside an invocation. For the same
+    // creator, each unshare increases depth. Reserve six low bits for
+    // levels 0..=32 and keep these IDs apart from normal overlay inodes.
+    // No guest sees a Rust pointer or ID from another invocation.
+    pub(super) fn inode(&self) -> u64 {
+        (1 << 40)
+            | self
+                .0
+                .as_ref()
+                .map_or(0, |m| (m.owner << 6) | u64::from(m.parent.depth))
+    }
+
+    pub(super) fn target(&self) -> String {
+        format!("user:[{}]", self.inode())
     }
 
     pub(super) fn initial(&self) -> bool {

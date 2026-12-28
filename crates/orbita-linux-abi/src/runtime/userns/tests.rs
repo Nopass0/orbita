@@ -574,3 +574,75 @@ fn nested_clone_and_unshare_stop_before_mutating_an_exhausted_namespace() {
     assert_eq!(m.family.userns().ids(), (32, 32));
     assert_eq!(read(&mut m, p, 1), b"        32         31          1\n");
 }
+
+#[test]
+fn namespace_handles_pin_the_open_identity_across_fork_unshare_and_fd_reuse() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let stat = p + 512;
+    let target = p + 1024;
+    for name in ["pid", "net", "mnt", "ipc", "uts"] {
+        assert_eq!(open(&mut m, p, &format!("{DIRECTORY}/{name}"), 0), Err(2));
+    }
+    assert_eq!(open(&mut m, p, USER, 1), Err(13));
+    assert_eq!(open(&mut m, p, USER, 2), Err(13));
+    assert_eq!(open(&mut m, p, USER, 0x10000), Err(20));
+    assert_eq!(open(&mut m, p, USER, 0x20000), Err(40));
+    assert_eq!(call(&mut m, 21, [p, 4, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(call(&mut m, 21, [p, 2, 0, 0, 0, 0]), Err(13));
+    assert_eq!(call(&mut m, 6, [p, stat, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.vm.word(stat + 24).unwrap() & 0xffff, 0o120777);
+    let link_ino = m.vm.word(stat + 8).unwrap();
+    let dir = open(&mut m, p, DIRECTORY, 65536).unwrap();
+    let len = call(&mut m, 217, [dir, stat, 256, 0, 0, 0]).unwrap();
+    assert_eq!(len, 72);
+    assert_eq!(m.vm.word(stat + 48).unwrap(), link_ino);
+    assert_eq!(m.vm.read(stat + 66, 6).unwrap(), b"\x0auser\0");
+    m.vm.write(p, b"user\0").unwrap();
+    let fd = call(&mut m, 257, [dir, p, 0, 0, 0, 0]).unwrap();
+    let pinned = m.family.userns().clone();
+    assert_ne!(pinned.inode(), link_ino);
+    assert_eq!(call(&mut m, 0, [fd, p, 1, 0, 0, 0]), Err(22));
+    assert_eq!(write(&mut m, p, fd, b"ab"), Err(9));
+    assert!(matches!(m.capture(fd as i32), Err(95)));
+    let duplicate = call(&mut m, 32, [fd, 0, 0, 0, 0, 0]).unwrap();
+    let child = call(&mut m, 57, [0; 6]).unwrap();
+    let mut r = Registers::default();
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.family.pid(), child);
+    assert_eq!(m.family.userns().inode(), pinned.inode());
+    assert_eq!(call(&mut m, 272, [NEWUSER, 0, 0, 0, 0, 0]), Ok(0));
+    let next = m.family.userns().clone();
+    assert_ne!(next.inode(), pinned.inode());
+    assert_eq!(call(&mut m, 3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(open(&mut m, p, USER, 0x20_0000), Ok(fd));
+    for (handle, expected) in [(fd, &next), (duplicate, &pinned)] {
+        assert_eq!(call(&mut m, 5, [handle, stat, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(stat + 8).unwrap(), expected.inode());
+        assert_eq!(m.vm.word(stat + 24).unwrap() & 0xffff, 0o100444);
+        assert_eq!(
+            call(&mut m, 332, [handle, 0, 0x1000, 0x7ff, stat, 0]),
+            Ok(0)
+        );
+        assert_eq!(m.vm.word(stat + 32).unwrap(), expected.inode());
+        m.vm.write(p, format!("/proc/self/fd/{handle}\0").as_bytes())
+            .unwrap();
+        let n = call(&mut m, 89, [p, target, 64, 0, 0, 0]).unwrap();
+        assert_eq!(
+            m.vm.read(target, n as usize).unwrap(),
+            expected.target().as_bytes()
+        );
+    }
+    m.vm.write(p, b"user\0").unwrap();
+    m.vm.write(target, &[99; 64]).unwrap();
+    assert_eq!(call(&mut m, 267, [dir, p, target, 5, 0, 0]), Ok(5));
+    assert_eq!(m.vm.read(target, 6).unwrap(), b"user:c");
+    assert_eq!(call(&mut m, 262, [dir, p, stat, 0, 0, 0]), Ok(0));
+    assert_eq!(m.vm.word(stat + 8).unwrap(), next.inode());
+    m.exit = Some(0);
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.family.pid(), 1);
+    assert_eq!(m.family.userns().inode(), pinned.inode());
+    assert!(!m.fs.files.contains_key(USER) && !m.fs.links.contains_key(USER));
+}

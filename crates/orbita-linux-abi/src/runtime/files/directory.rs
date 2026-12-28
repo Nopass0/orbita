@@ -35,6 +35,14 @@ impl Machine<'_> {
                 inode: self.locks.inode(store::parent(dir)),
             },
         ];
+        if dir == super::userns::DIRECTORY {
+            items.push(Item {
+                name: "user".into(),
+                kind: 10,
+                inode: self.locks.inode(super::userns::USER),
+            });
+            return items;
+        }
         if dir == super::proc_tasks::TASKS {
             // Scheduler rotation must not reorder the same directory midway
             // through a series of short reads.

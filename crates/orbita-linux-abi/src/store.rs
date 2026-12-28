@@ -124,6 +124,7 @@ impl Store {
             "/lib",
             "/usr/lib",
             "/proc/self/fd",
+            "/proc/self/ns",
             "/proc/self/task",
             "/sys",
             "/orbita",
