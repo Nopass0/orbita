@@ -46,6 +46,10 @@ CASES.update({
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "fd-root": ("orb-root", "", 0,
+                b"fdinfo root isolated, paths denied, owner gone, IPC intact, capabilities empty\n", 0),
+    "fdinfo": ("orb-fdi", "", 0,
+               b"fdinfo pos flags ino, numeric entries, read-only snapshot after close\n", 0),
     "clone-fs": ("orb-fs", "", 0,
                  b"CLONE_FS cwd and umask, vfork TLS restored, private fds, modes 0640 0600\n", 0),
     "pid-scope": ("orb-pid", "", 0,

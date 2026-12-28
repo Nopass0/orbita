@@ -1,0 +1,58 @@
+//! Read-only metadata for the current descriptor table. Each open takes a
+//! snapshot of the file description and the descriptor's own close-on-exec
+//! bit. A subsequent close or a reuse of the number cannot retarget a read.
+use super::{Bytes, CLOEXEC, Descriptor, Machine, ProcFile, Result};
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
+use alloc::rc::Rc;
+
+pub(super) const DIRECTORY: &str = "/proc/self/fdinfo";
+pub(super) const PREFIX: &str = "/proc/self/fdinfo/";
+
+pub(super) fn index(name: &str) -> Option<i32> {
+    let raw = name.strip_prefix(PREFIX)?;
+    if (raw.starts_with('0') && raw.len() != 1) || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+impl Machine<'_> {
+    pub(super) fn info_fd(&self, name: &str) -> Option<i32> {
+        index(name).filter(|n| self.fds.contains_key(n))
+    }
+
+    // The path /proc/self always selects the caller. A previously opened
+    // fdinfo directory, unlike the path, belongs to a specific process.
+    pub(super) fn check_fd_directory(&self, desc: &Descriptor) -> Result<()> {
+        if let Some(root) = self.family.root_owner() {
+            return match &desc.proc_data {
+                Some(ProcFile::FdDirectory(owner)) if *owner == root => Ok(()),
+                _ => Err(13),
+            };
+        }
+        if let Some(ProcFile::FdDirectory(owner)) = &desc.proc_data
+            && *owner != self.family.pid()
+        {
+            return Err(2);
+        }
+        Ok(())
+    }
+
+    pub(super) fn fd_snapshot(&mut self, source: i32) -> Result<Bytes> {
+        let desc = self.fds.get(&source).ok_or(2)?;
+        let pos = desc.offset.get();
+        let flags = desc.status() | if desc.cloexec { CLOEXEC } else { 0 };
+        // Use the actual namespace inode or the same registry as stat.
+        // This private tree does not advertise a mount ID in statx.
+        let ino = match desc.namespace() {
+            Some(ns) => ns.inode(),
+            None => self.locks.inode(self.fs.primary(&desc.current_path())),
+        };
+        let data = format!("pos:\t{pos}\nflags:\t0{flags:o}\nino:\t{ino}\n");
+        Ok(Rc::new(data.into_bytes().into()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

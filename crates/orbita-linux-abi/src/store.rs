@@ -109,7 +109,11 @@ impl Store {
         if !is_kernel_tree(key) {
             return self.modes.get(key).copied();
         }
-        Some(if self.dirs.contains(key) {
+        Some(if key == "/proc/self/fdinfo" {
+            0o500
+        } else if key.starts_with("/proc/self/fdinfo/") {
+            0o400
+        } else if self.dirs.contains(key) {
             0o555
         } else if self.links.contains_key(key) {
             0o777
@@ -135,6 +139,7 @@ impl Store {
             "/lib",
             "/usr/lib",
             "/proc/self/fd",
+            "/proc/self/fdinfo",
             "/proc/self/ns",
             "/proc/self/task",
             "/sys",

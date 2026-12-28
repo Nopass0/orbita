@@ -548,6 +548,11 @@ impl Socket {
 
 impl Machine<'_> {
     fn named_call(&mut self, s: &mut Socket, n: u64, b: u64, c: u64, d: u64) -> Result<u64> {
+        if self.family.root_owner().is_some() {
+            // Keep already connected streams and unnamed socket pairs.
+            // Named AF_UNIX lookup never consults the original tree.
+            return Err(13);
+        }
         let named = s.named.as_mut().ok_or(97)?;
         let pid = self.family.actor();
         let output_name = |vm: &mut Memory, raw: &[u8]| -> Result<()> {

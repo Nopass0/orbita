@@ -16,6 +16,7 @@ mod audio;
 mod directory;
 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
 mod demand;
+mod fdinfo;
 mod hardlinks;
 mod lookup;
 mod memfd;
@@ -25,11 +26,14 @@ mod proc_status;
 mod proc_tasks;
 pub(super) mod native;
 mod range;
+mod root;
 mod timestamps;
 
 #[derive(Clone)]
 enum ProcFile {
     Snapshot(Bytes),
+    // An inherited directory must not enumerate a different file table.
+    FdDirectory(u64),
     Control(Control),
     Namespace(NamespaceLink),
 }
@@ -227,6 +231,9 @@ impl Machine<'_> {
     }
 
     pub(super) fn watch_path(&self, at: u64, nofollow: bool, only_dir: bool) -> Result<String> {
+        if self.family.root_owner().is_some() {
+            return Err(13);
+        }
         let path = self.key(CWD, &self.vm.string(at)?)?;
         let key = if nofollow { self.unfollowed(&path)? } else { self.fs.resolve(&path)? };
         if self.domain.contains(&key) {
@@ -245,10 +252,15 @@ impl Machine<'_> {
         if name.is_empty() {
             return Ok(self.fd(fd)?.current_path().into_owned());
         }
+        if let Some(owner) = self.family.root_owner() {
+            return self.root_key(owner, fd, name);
+        }
         if fd == CWD || name.starts_with('/') {
             return store::path(&self.cwd, name);
         }
-        let base = self.fd(fd)?.current_path();
+        let desc = self.fd(fd)?;
+        self.check_fd_directory(desc)?;
+        let base = desc.current_path();
         if base.starts_with('\0') {
             return Err(2);
         }
@@ -265,7 +277,7 @@ impl Machine<'_> {
         }
         let (dir, file) = path.rsplit_once('/').ok_or(2)?;
         let base = self.resolve_proc(if dir.is_empty() { "/" } else { dir })?;
-        if self.fs.has_file(&base) || self.status_tid(&base).is_some() {
+        if self.fs.has_file(&base) || self.status_tid(&base).is_some() || self.info_fd(&base).is_some() {
             return Err(20);
         }
         store::path(&base, file)
@@ -329,6 +341,7 @@ impl Machine<'_> {
         if let Some(file) = &desc.proc_data {
             return match file {
                 ProcFile::Snapshot(data) => Ok(data.clone()),
+                ProcFile::FdDirectory(_) => Err(21),
                 ProcFile::Control(control) => control.read(&self.family),
                 ProcFile::Namespace(_) => Err(22),
             };
@@ -462,6 +475,10 @@ impl Machine<'_> {
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
         let status = self.status_tid(&key);
+        let info = self.info_fd(&key);
+        if info.is_none() && key.starts_with(fdinfo::PREFIX) {
+            return Err(if create { 13 } else { self.directory_error(&key) });
+        }
         if !directory && status.is_none() && key.starts_with("/proc/self/task/") {
             return Err(2);
         }
@@ -471,7 +488,7 @@ impl Machine<'_> {
                 return Err(40);
             }
         }
-        let exists = directory || status.is_some() || self.fs.has_file(&key);
+        let exists = directory || status.is_some() || info.is_some() || self.fs.has_file(&key);
         if exists && create && flags & 128 != 0 {
             return Err(17);
         }
@@ -526,14 +543,18 @@ impl Machine<'_> {
         if flags & 3 != 0 {
             self.fs.promote(&key)?;
         }
-        let offset = if flags & 1024 != 0 && status.is_none() {
+        let offset = if flags & 1024 != 0 && status.is_none() && info.is_none() {
             self.fs.file(&key)?.len()
         } else {
             0
         };
         // O_CREAT, O_EXCL and O_TRUNC are not persistent status flags.
         let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
-        if let Some(tid) = status {
+        if desc.path == fdinfo::DIRECTORY {
+            desc.proc_data = Some(ProcFile::FdDirectory(self.family.root_owner().unwrap_or(self.family.pid())));
+        } else if let Some(source) = info {
+            desc.proc_data = Some(ProcFile::Snapshot(self.fd_snapshot(source)?));
+        } else if let Some(tid) = status {
             desc.proc_data = Some(ProcFile::Snapshot(self.status_snapshot(tid)?));
         } else if desc.path == super::system::cpu::INFO {
             desc.proc_data = Some(ProcFile::Snapshot(self.cpu_snapshot()));
@@ -553,6 +574,9 @@ impl Machine<'_> {
 
     fn read(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
         if self.events.has(n) {
+            if self.family.root_owner().is_some() && self.events.is_watch(n) {
+                return Err(13);
+            }
             return self
                 .events
                 .read(&mut self.vm, n, at, want.min(MAX_IO as u64) as usize);
@@ -802,6 +826,10 @@ impl Machine<'_> {
             (0o120777, self.thread_target().len())
         } else if name == userns::USER || name == PID {
             (0o120777, 0)
+        } else if fdinfo::index(&name).is_some()
+            && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.info_fd(&name).is_some())
+        {
+            (0o100400, 0)
         } else if proc_status::status_name(&name)
             && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.status_tid(&name).is_some())
         {
@@ -895,6 +923,12 @@ impl Machine<'_> {
     }
 
     pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
+        if n == 161 {
+            return self.enter_fd_root(a);
+        }
+        if self.family.root_owner().is_some() {
+            self.root_operation(n, a, b, c)?;
+        }
         let fd = a as i32;
         #[cfg(not(feature = "tools"))]
         if n == 16 && (0x8900..=0x89ff).contains(&(b as u32))
@@ -988,6 +1022,7 @@ impl Machine<'_> {
                 }
                 if self.is_directory(&key)
                     || self.status_tid(&key).is_some()
+                    || self.info_fd(&key).is_some()
                     || self.fs.has_file(&key)
                     || self.fs.command(&key).is_some()
                 {
@@ -1145,7 +1180,9 @@ impl Machine<'_> {
                 Ok(0)
             }
             81 => {
-                let key = self.fd(fd)?.current_path().into_owned();
+                let desc = self.fd(fd)?;
+                self.check_fd_directory(desc)?;
+                let key = desc.current_path().into_owned();
                 if !self.is_directory(&key) {
                     return Err(20);
                 }
@@ -1302,6 +1339,7 @@ impl Machine<'_> {
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.has_file(&k)
                         || self.status_tid(&k).is_some()
+                        || self.info_fd(&k).is_some()
                         || self.family.userns().control(&k).is_some()
                         || self.is_directory(&k)
                         || self.domain.contains(&k) =>

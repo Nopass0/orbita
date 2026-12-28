@@ -99,6 +99,9 @@ impl Machine<'_> {
         env: &[String],
         depth: usize,
     ) -> Result<Launch> {
+        if self.family.root_owner().is_some() {
+            return Err(13);
+        }
         if depth >= MAX_DEPTH {
             return Err(40);
         }

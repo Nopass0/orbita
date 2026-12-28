@@ -110,6 +110,8 @@ struct Identity {
     pid: u64,
     umask: u64,
     fs_group: Option<u32>,
+    // Raw owner ID of a pinned, read-only fdinfo root, if narrowed.
+    fd_root: Option<u64>,
     parent: u64,
     scope: Scope,
     group: Actor,
@@ -163,6 +165,7 @@ impl Default for Family {
                 pid: 1,
                 umask: 0o022,
                 fs_group: None,
+                fd_root: None,
                 parent: 0,
                 scope: Scope::ROOT,
                 group: Actor::from(1),
@@ -577,6 +580,7 @@ impl Machine<'_> {
                 pid,
                 umask: self.family.active.umask,
                 fs_group,
+                fd_root: self.family.root_owner(),
                 parent: self.family.pid(),
                 scope,
                 group: self.family.active.group,
@@ -753,6 +757,11 @@ impl Machine<'_> {
         argv: u64,
         envp: u64,
     ) -> Result<u64> {
+        // In the read-only fdinfo view no program, script, interpreter
+        // or built-in is reachable. Reject before inspecting the store.
+        if self.family.root_owner().is_some() {
+            return Err(13);
+        }
         let requested = self.vm.string(path)?;
         if self.trace {
             // Keep the trace useful for optional helper discovery. Avoid

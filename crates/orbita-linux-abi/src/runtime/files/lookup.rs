@@ -44,6 +44,7 @@ impl Machine<'_> {
         if self.fs.has_file(key)
             || self.fs.command(key).is_some()
             || self.status_tid(key).is_some()
+            || self.info_fd(key).is_some()
             || key == userns::USER
             || key == super::PID
             || self.family.userns().control(key).is_some()

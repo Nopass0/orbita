@@ -35,6 +35,23 @@ impl Machine<'_> {
                 inode: self.locks.inode(store::parent(dir)),
             },
         ];
+        if dir == super::fdinfo::DIRECTORY {
+            if let Some(owner) = self.family.root_owner() {
+                items[1].inode = items[0].inode;
+                if owner != self.family.pid() {
+                    // Never substitute a surviving peer's descriptor table.
+                    return items;
+                }
+            }
+            for fd in self.fds.keys() {
+                items.push(Item {
+                    name: fd.to_string(),
+                    kind: 8,
+                    inode: self.locks.inode(&format!("{prefix}{fd}")),
+                });
+            }
+            return items;
+        }
         if dir == super::userns::DIRECTORY {
             items.push(Item {
                 name: "user".into(),
@@ -128,11 +145,14 @@ impl Machine<'_> {
 
     pub(super) fn dirents(&mut self, n: i32, at: u64, len: u64) -> Result<u64> {
         let desc = self.fd(n)?;
+        self.check_fd_directory(desc)?;
         let cursor = desc.directory.as_ref().ok_or(20)?.clone();
         let mut pos = desc.offset.get();
         let mut items = cursor.0.borrow_mut();
         // An inherited cursor may have last been used in another namespace.
-        if pos == 0 || items.is_empty() || desc.path == "/proc/self" || desc.path == super::proc_tasks::TASKS {
+        if pos == 0 || items.is_empty() || desc.path == "/proc/self"
+            || desc.path == super::proc_tasks::TASKS || self.family.root_owner().is_some()
+        {
             let path = desc.current_path().into_owned();
             *items = self.entries(&path);
         }

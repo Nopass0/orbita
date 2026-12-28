@@ -172,6 +172,10 @@ impl Events {
         }
     }
 
+    pub(super) fn is_watch(&self, fd: i32) -> bool {
+        matches!(self.0.get(&fd), Some(Source::Changes(_)))
+    }
+
     pub(super) fn is_pipe(&self, n: i32) -> bool {
         matches!(self.0.get(&n), Some(Source::Pipe { .. }))
     }
