@@ -61,7 +61,7 @@ jobs:
         run: |
           accel=$(bash scripts/qemu-ci-cpu.sh)
           python3 -B scripts/qemu-discord-window.py --report target/discord-proof/input.json \
-            --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
+            --record-window --retry-cancel --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
             --out target/discord-proof/guest
       - name: Convert guest screenshots
         if: always()

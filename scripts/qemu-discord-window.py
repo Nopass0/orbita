@@ -13,6 +13,7 @@ import subprocess
 import time
 
 from gui_fixture import actions, arguments, gui, run
+import discord_setup as setup
 import upstream_apps as apps
 from window_read import file_read
 
@@ -240,6 +241,8 @@ def check(log, proof):
     if not pixels.get("visible"):
         return fail("no_visible_content")
     row.update(stage="visible", window_shown=True)
+    if "setup_actions" in proof and not proof.get("close_sent"):
+        return fail("incomplete_retry_cancel")
     if not proof.get("close_sent") or not job or job[2] != "0" or not row["slices"] or stopped:
         return fail("launcher_not_closed")
     records = list(shared["wayland"]["ROW"].finditer(log))
@@ -273,6 +276,10 @@ def check(log, proof):
         return fail("missing_syscalls")
     if "fixture_error" in row:
         return fail("fixture_failure")
+    if "setup_actions" in proof:
+        if not setup.confirmed(log, row, start, mount.end(), final[0].start()):
+            return fail("unconfirmed_retry_cancel")
+        return dict(row, passed=True, reason="launcher_retry_cancel_verified")
     return dict(row, passed=True, reason="launcher_window_verified")
 
 
@@ -317,10 +324,20 @@ def exercise(qmp, out, root, verifier, proof):
             if JOB.search(log):
                 break
             proof["scanout"] = scanout(before, shown, width, height)
-            if proof["scanout"]["visible"]:
+            if proof["scanout"]["visible"] and ("setup_actions" not in proof
+                                                or setup.locate(shown) is not None):
                 break
         if not JOB.search(log):
-            key("alt", "f4")
+            if "setup_actions" in proof:
+                def stopped(data):
+                    return JOB.search(data) or any(term in data for term in shared["FATAL"])
+
+                if ((width, height) != (960, 600) or not proof["scanout"]["visible"]
+                        or not setup.request(qmp, capture, lambda: serial.read_text(errors="replace"),
+                                             wait, stopped, shown, proof["setup_actions"])):
+                    return
+            else:
+                key("alt", "f4")
             proof["close_sent"] = True
             log = wait(shared["EXIT"], 90)
             if JOB.search(log):
@@ -338,17 +355,19 @@ def main(opts):
     if out.exists():
         raise FileExistsError("use a new output directory")
     proof = dict(version=apps.DISCORD_VERSION, network="offline", accelerator=opts.cpu_accelerator)
+    if getattr(opts, "retry_cancel", False):
+        proof["setup_actions"] = []
     try:
         proof["image"] = inspect_disk(opts.pkg, opts.report)
 
         def scenario(qmp, out, root, verifier):
             gui["wait_ready"](root / "serial.log", "software", 300)
-            if not opts.record_window:
+            if not opts.record_window and "setup_actions" not in proof:
                 return exercise(qmp, out, root, verifier, proof)
             from web_recording import recording
             with recording(qmp, out, gui["read_ppm"]) as channel:
                 exercise(channel, out, root, verifier, proof)
-            proof["recorded"] = True
+            proof["recorded"] = not channel.truncated and (out / "navigation.mp4").stat().st_size > 0
 
         run(opts, scenario, cpus=1, network=False, desktop_mode=(1920, 1080, 2048))
     except (OSError, TypeError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -366,4 +385,6 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--report", type=Path, required=True, help="same-run bootstrap import report")
     parser.add_argument("--record-window", action="store_true")
+    parser.add_argument("--retry-cancel", action="store_true",
+                        help="record a manual Retry, wait for the offline pause and press Cancel")
     raise SystemExit(main(parser.parse_args()))

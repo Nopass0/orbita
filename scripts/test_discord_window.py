@@ -200,3 +200,163 @@ class DiscordWindow(unittest.TestCase):
             summary = json.loads((opts.out / "results.json").read_text())
             self.assertFalse(summary["passed"])
             self.assertEqual(summary["reason"], "unverified_image")
+
+
+class DiscordSetup(unittest.TestCase):
+    setup = probe["setup"]
+    marker = setup.UPDATE + "\r\n"
+    first = FIRST.replace("320x240", "960x600")
+    stop = (STOP.replace("frames=1 releases=0", "frames=4 releases=2")
+            .replace("commits=1", "commits=4").replace("307200", "9216000"))
+    verified = dict(PROOF, network="offline", setup_actions=list(setup.STEPS), recorded=True)
+
+    def test_two_distinct_deliveries_and_repaint_before_shutdown_are_required(self):
+        log = START + self.first + self.marker + self.stop + END
+        row = check(log, self.verified)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["reason"], "launcher_retry_cancel_verified")
+        self.assertFalse(row["full_client_verified"])
+        self.assertTrue(check(log.replace(self.marker, self.marker * 2), self.verified)["passed"])
+        for bad in (
+            log.replace(self.marker, ""),
+            log.replace(self.marker, "noise " + self.marker),
+            log.replace(self.marker, self.marker * 3),
+            START + self.marker + self.first + self.stop + END,
+            START + self.first + self.stop + self.marker + END,
+            log.replace("releases=0", "releases=1"),
+            log.replace("releases=2", "releases=1"),
+            log.replace("releases=2", "releases=3"),
+            log.replace("frames=4", "frames=1"),
+            log.replace("960x600", "960x601"),
+            log.replace("exit=0", "exit=1"),
+            log.replace("network=offline", "network=tcp"),
+        ):
+            with self.subTest(log=bad):
+                self.assertFalse(check(bad, self.verified)["passed"])
+        for failure in (dict(recorded=False), dict(network="tcp"), dict(close_sent=False),
+                        dict(setup_actions=[]), dict(setup_actions=list(reversed(self.setup.STEPS)))):
+            self.assertFalse(check(log, dict(self.verified, **failure))["passed"])
+
+    def test_wait_and_action_order_reject_a_frozen_or_disappearing_window(self):
+        setup = self.setup
+        anchor = 932, 701
+        for case in ("ok", "stale", "no_repaint", "exit", "frozen", "changed", "lost_cursor"):
+            with self.subTest(case=case):
+                presses, steps, serial = [], [], []
+                if case == "stale":
+                    serial.append(self.marker)
+
+                def click(_, x, y):
+                    presses.append((x, y))
+                    if case != "no_repaint":
+                        serial.append(self.marker)
+                    if case == "exit":
+                        serial.append(END)
+
+                def read():
+                    return "".join(serial)
+
+                def locate(image):
+                    return anchor if image or case != "frozen" else None
+
+                def status(*_args):
+                    return "wrong" if case == "changed" else setup.STATUS
+
+                with patch.object(setup, "locate", locate), patch.object(setup, "move_pointer"), \
+                        patch.object(setup, "touch", click), patch.object(setup, "fingerprint", status), \
+                        patch.object(setup, "pointer", return_value=case != "lost_cursor"):
+                    ok = setup.request(None, lambda name: None if name == "paused-again" else (0, 0, b""),
+                                       read, lambda *_: read(), lambda s: END in s, True, steps)
+                self.assertEqual(ok, case == "ok")
+                if case == "ok":
+                    self.assertEqual(presses, [(1018, 701), (904, 701)])
+                    self.assertEqual(steps, list(setup.STEPS))
+                elif case in ("stale", "changed", "lost_cursor"):
+                    self.assertFalse(presses)
+                else:
+                    self.assertEqual(presses, [(1018, 701)])
+
+    def test_layout_requires_unambiguous_controls_both_labels_and_status(self):
+        setup = self.setup
+        image = (1920, 1080, bytearray(1920 * 1080 * 3))
+        data = image[2]
+
+        def pixel(x, y, value):
+            pos = (y * 1920 + x) * 3
+            data[pos:pos + len(value)] = value
+
+        def draw(x, y):
+            pixel(x + 6, y - 12, setup.BLUE)
+            pixel(x - 108, y - 12, setup.GRAY)
+            for dx, dy in ((10, -99), (-50, 2), (46, -2)):
+                pixel(x + dx, y + dy, b"\xff\xff\xff" * 3)
+
+        x, y = 768, 630
+        draw(x, y)
+        self.assertIsNone(setup.locate(image))
+        self.assertIsNone(setup.locate((1920, 1080, b"")))
+        self.assertIsNone(setup.locate((1080, 1920, data)))
+        status = setup.fingerprint(data, (x, y), setup.STATUS_BOX)
+        labels = setup.fingerprint(data, (x, y), setup.LABEL_BOXES)
+        with patch.object(setup, "STATUS", status), patch.object(setup, "LABELS", labels):
+            self.assertEqual(setup.locate(image), (x, y))
+            self.assertFalse(setup.pointer(image, x + 86, y))
+            for line in range(y, y + 6):
+                pixel(x + 86, line, b"\xff\xff\xff" * 6)
+            self.assertTrue(setup.pointer(image, x + 86, y))
+            for dx, dy in ((10, -99), (-50, 2), (46, -2), (-108, -12), (6, -12)):
+                pixel(x + dx, y + dy, b"\x00\x00\x00")
+                self.assertIsNone(setup.locate(image))
+                draw(x, y)
+            draw(x + 400, y + 120)
+            self.assertIsNone(setup.locate(image))
+
+    def test_retry_mode_requires_recording_and_never_falls_back_to_alt_f4(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+
+        @contextmanager
+        def recording(_qmp, out, _reader):
+            (out / "navigation.mp4").write_bytes(b"test only")
+            yield SimpleNamespace(truncated=truncated)
+
+        def run(_opts, scenario, **options):
+            self.assertIs(options["network"], False)
+            out.mkdir()
+            scenario(None, out, out, None)
+
+        def result(*_args):
+            (out / "serial.log").write_text(START + self.first)
+            return probe["LAUNCH"].encode()
+
+        def request(_qmp, _capture, _read, _wait, _stopped, _shown, steps):
+            if not accepted:
+                return False
+            steps.extend(self.setup.STEPS)
+            (out / "serial.log").write_text(START + self.first + self.marker + self.stop + END)
+            return True
+
+        for accepted, truncated in ((True, False), (False, False), (True, True)):
+            key = Mock()
+            with tempfile.TemporaryDirectory() as work:
+                out = Path(work) / "report"
+                opts = SimpleNamespace(out=out, report=None, pkg=None, cpu_accelerator="tcg",
+                                       retry_cancel=True, record_window=False)
+                main = probe["main"]
+                methods = dict(wait_ready=Mock(), wait_for_gui_cycles=Mock(), disk_sync_count=Mock(),
+                               type_console_text=Mock())
+                with patch.dict(main.__globals__, run=run, inspect_disk=Mock(return_value=PROOF["image"]),
+                                actions=Mock(return_value=(key, None, Mock(), None)),
+                                scanout=Mock(return_value=PROOF["scanout"])), \
+                        patch.dict(probe["gui"], **methods), \
+                        patch.dict(probe["shared"], persisted_result=result), \
+                        patch.object(self.setup, "locate", return_value=(932, 701)), \
+                        patch.object(self.setup, "request", request), \
+                        patch("web_recording.recording", recording), patch("builtins.print"):
+                    self.assertEqual(main(opts), int(not accepted or truncated))
+                self.assertTrue((out / "navigation.mp4").exists())
+                self.assertNotIn(("alt", "f4"), [call.args for call in key.call_args_list])
+                row = json.loads((out / "results.json").read_bytes())
+                self.assertEqual(row["passed"], accepted and not truncated)
+                self.assertEqual(row["recorded"], not truncated)
+                self.assertFalse(row["full_client_verified"])
