@@ -23,6 +23,7 @@ on:
         options:
           - unchanged
           - no-first-run
+          - no-first-run-jitless
 
 permissions:
   contents: read
@@ -117,6 +118,7 @@ jobs:
           case "$FIRST_RUN" in
             unchanged) extra=() ;;
             no-first-run) extra=(--yandex-no-first-run) ;;
+            no-first-run-jitless) extra=(--yandex-no-first-run --jitless) ;;
             *) exit 2 ;;
           esac
           accel=$(bash scripts/qemu-ci-cpu.sh kvm)

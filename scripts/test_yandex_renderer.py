@@ -63,7 +63,8 @@ class YandexRenderer(unittest.TestCase):
             self.assertNotIn("secret", json.dumps(row))
 
     def test_cli_rejects_fallback_or_v8_overrides_before_ever_starting_a_guest(self):
-        for options in ([], ["--cpu-accelerator", "kvm", "--jitless"]):
+        for options in ([], ["--cpu-accelerator", "kvm", "--jitless"],
+                        ["--yandex-no-first-run", "--jitless", "--cpu-accelerator", "tcg"]):
             args = ["probe", "--browser", "yandex", "--renderer-test", "--out", "unused", *options]
             with patch.object(sys, "argv", args), patch("gui_fixture.run") as run, \
                     contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
@@ -88,10 +89,23 @@ class YandexRenderer(unittest.TestCase):
     def test_unmodified_browser_receives_only_the_fixed_document_then_close_then_version(self):
         self.drive(no_first_run=False)
 
-    def drive(self, *, no_first_run):
+    def test_jitless_document_has_a_separate_verdict_and_full_checks(self):
+        trial = dict(PROOF, diagnostic_jitless=True, yandex_no_first_run=True)
+        check = probe["check"]
+        self.assertEqual(check(LOG, trial)["reason"], "jitless_document_verified")
+        for change in (dict(accelerator="tcg"), dict(window_first=False), dict(diagnostic_jitless=1),
+                       dict(yandex_no_first_run=1), dict(document=None), dict(renderer_test=False),
+                       dict(document=dict(PAGE, clicked=False)), dict(url="about:blank")):
+            with self.subTest(change=change):
+                self.assertFalse(check(LOG, dict(trial, **change))["passed"])
+        self.drive(no_first_run=True, jitless=True)
+
+    def drive(self, *, no_first_run, jitless=False):
         main = probe["main"]
         steps = []
         flag = "--no-first-run " if no_first_run else ""
+        if jitless:
+            flag = "--js-flags=--jitless " + flag
         launch = ("bg --window yandex_browser --ozone-platform=wayland --window-size=960,600 "
                   + flag + "--enable-logging=stderr " + document.URL)
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +115,7 @@ class YandexRenderer(unittest.TestCase):
             opts = probe["arguments"]("").parse_args(["--out", str(out), "--cpu-accelerator", "kvm"])
             opts.browser, opts.renderer_test, opts.record_window = "yandex", True, True
             opts.yandex_no_first_run = no_first_run
+            opts.jitless = jitless
 
             def fixture(options, scenario, **settings):
                 self.assertEqual(settings, dict(cpus=1, network=False, desktop_mode=(1920, 1080, 4096)))
@@ -151,7 +166,8 @@ class YandexRenderer(unittest.TestCase):
                 self.assertEqual(main(opts), 0)
             record.assert_called_once_with(None, out, noop, limit_s=1200)
             report = json.loads((out / "results.json").read_text())
-            self.assertEqual(report["reason"], "document_verified")
+            self.assertEqual(report["reason"], "jitless_document_verified" if jitless else "document_verified")
+            self.assertIs(report.get("diagnostic_jitless", False), jitless)
             self.assertTrue(report["recorded"])
             self.assertIs(report.get("yandex_no_first_run", False), no_first_run)
             self.assertTrue(document.prove(report["document"]))

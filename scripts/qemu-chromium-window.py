@@ -472,6 +472,10 @@ def check(log, proof):
         return fail("unknown_browser")
     if proof.get("yandex_no_first_run") and (browser != "yandex" or proof.get("renderer_test") is not True):
         return fail("invalid_renderer_mode")
+    if browser == "yandex" and proof.get("diagnostic_jitless") and (
+            proof["diagnostic_jitless"] is not True or proof.get("yandex_no_first_run") is not True
+            or proof.get("renderer_test") is not True or proof.get("accelerator") != "kvm"):
+        return fail("invalid_renderer_mode")
     marker = MAPPED.replace("chromium", BROWSERS[browser])
     mapped = re.search("^" + re.escape(marker) + r"(\d+)\r?$", log, re.M)
     presented = re.search(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)
@@ -626,10 +630,12 @@ def check(log, proof):
         return fail("recording_budget_exceeded")
     if proof.get("renderer_test") or proof.get("url", "about:blank") != "about:blank":
         if (proof.get("renderer_test") is not True or first_window is not True or row["frames"] < 2
-                or browser == "yandex" and (proof.get("accelerator") != "kvm" or proof.get("diagnostic_jitless"))
+                or browser == "yandex" and proof.get("accelerator") != "kvm"
                 or proof.get("record_window") and proof.get("recorded") is not True
                 or proof.get("url") != document.URL or not document.prove(proof.get("document"))):
             return fail("document_not_verified")
+        if browser == "yandex" and proof.get("diagnostic_jitless"):
+            return dict(row, passed=True, reason="jitless_document_verified")
         return dict(row, passed=True, reason="document_verified")
     return dict(row, passed=True, reason="window_verified")
 
@@ -661,8 +667,10 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     if (renderer or proof.get("diagnostic_jitless")) and not proof.get("window_first"):
         raise ValueError("diagnostic modes require a window-first test")
     if proof.get("diagnostic_jitless"):
-        if browser != "chromium":
-            raise ValueError("jitless diagnostics require Chromium")
+        if browser != "chromium" and not (browser == "yandex" and renderer
+                                          and proof.get("yandex_no_first_run") is True
+                                          and proof.get("accelerator") == "kvm"):
+            raise ValueError("jitless requires Chromium or a KVM Yandex renderer without first run")
         launch = launch.replace("--enable-logging", "--js-flags=--jitless --enable-logging")
     if proof.get("yandex_no_first_run"):
         if browser != "yandex" or not renderer:
@@ -858,14 +866,14 @@ if __name__ == "__main__":
     parser.add_argument("--yandex-no-first-run", action="store_true",
                         help="request --no-first-run in the separate Yandex renderer test")
     parser.add_argument("--jitless", action="store_true",
-                        help="request V8 jitless mode in a separate Chromium diagnostic")
+                        help="request V8 jitless mode for Chromium or the KVM Yandex renderer without first run")
     parser.add_argument("--record-window", action="store_true",
                         help="capture the offline guest display from the terminal through window close")
     opts = parser.parse_args()
     if opts.yandex_no_first_run and not (opts.renderer_test and opts.browser == "yandex"):
         parser.error("first-run switch requires the Yandex renderer test")
-    if opts.jitless and opts.browser != "chromium":
-        parser.error("jitless diagnostics require Chromium")
+    if opts.jitless and opts.browser != "chromium" and not opts.yandex_no_first_run:
+        parser.error("jitless requires Chromium or a KVM Yandex renderer without first run")
     if opts.renderer_test and opts.browser == "yandex" and opts.cpu_accelerator != "kvm":
         parser.error("Yandex renderer tests require KVM")
     raise SystemExit(main(opts))
