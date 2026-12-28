@@ -14,6 +14,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
     "desktop": ("orbita-kernel", "x86_64-unknown-uefi"),
+    "desktop-sse2": ("orbita-kernel", "targets/x86_64-orbita-uefi.json"),
     "phone": ("orbita-handset", "aarch64-unknown-none"),
 }
 DECODER = (b"iced-x86", b"iced_x86", b"orbita-compat/src/cpu/", b"orbita-compat\\src\\cpu\\")
@@ -33,7 +34,7 @@ def inspect(image):
         raise ValueError("Linux source importer in firmware")
 
 
-def check_graph(tree, package):
+def check_graph(tree, package, *, software_sha=None):
     """Check all versions, including an unexpected second parser dependency."""
     present = set()
     for line in tree.splitlines():
@@ -44,12 +45,17 @@ def check_graph(tree, package):
         name, enabled = row.groups()
         present.add(name)
         features = set(enabled.split(","))
+        if name == "sha2" and software_sha is not None:
+            if ("force-soft" in features) != software_sha:
+                raise ValueError(f"unexpected sha2 force-soft selection: {line}")
         if name == "iced-x86":
             raise ValueError("hosted x86 decoder in firmware dependencies")
         if name == "object" and ("elf" in features or "pe" not in features):
             raise ValueError("firmware must select the PE reader without ELF")
         if name == "orbita-linux-abi" and "tools" in features:
             raise ValueError("host Linux ABI tools in firmware dependencies")
+    if software_sha is not None and "sha2" not in present:
+        raise ValueError("missing sha2 dependency")
     if missing := {package, "orbita-compat", "object"} - present:
         raise ValueError(f"incomplete firmware graph: {sorted(missing)}")
 
@@ -61,8 +67,12 @@ def graph(profile):
     command = ["cargo", "tree", "--color", "never", "--locked", "-p", package,
                "--target", target,
                "--edges", "normal", "--prefix", "none", "--format", "{p} [{f}]"]
+    if profile == "desktop-sse2":
+        # Check the combined graph a user actually boots. A direct kernel
+        # edge can otherwise turn off runtime CPU dispatch for every crate.
+        command.extend(["-Zjson-target-spec", "--features", "live-telegram,test-kit,v8-browser"])
     tree = subprocess.check_output(command, cwd=ROOT, text=True)
-    check_graph(tree, package)
+    check_graph(tree, package, software_sha={"desktop": True, "desktop-sse2": False}.get(profile))
     print("FIRMWARE_GRAPH_PASS", package, target)
 
 

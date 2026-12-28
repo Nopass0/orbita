@@ -135,7 +135,9 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check --locked -p orbita-linux-abi --features desktop-profile,desktop-network --target x86_64-unknown-uefi
       - name: Keep source import and hosted CPU decoding off the target
-        run: python3 -B scripts/check_firmware_sources.py --graph desktop
+        run: |
+          python3 -B scripts/check_firmware_sources.py --graph desktop
+          python3 -B scripts/check_firmware_sources.py --graph desktop-sse2
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings

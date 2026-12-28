@@ -61,7 +61,6 @@ orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
 orbita-compat = { path = "../orbita-compat", features = ["storage"] }
 orbita-mobile = { path = "../orbita-mobile" }
 spin.workspace = true
-sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
 orbita-abi = { path = "../orbita-abi" }
 orbita-core = { path = "../orbita-core" }
 orbita-desktop = { path = "../orbita-desktop" }
@@ -85,6 +84,14 @@ orbita-virgl = { path = "../orbita-virgl" }
 uefi = { workspace = true, features = ["alloc"] }
 
 r-efi = "=5.3.0"
+
+# Cargo unifies sha2 features for all consumers, including the DMA verifier.
+# The stock UEFI target cannot use XMM. On Orbita's SSE2 target let the
+# library select its SHA extensions or portable implementation at runtime.
+[target.'cfg(all(target_os = "uefi", not(target_feature = "sse2")))'.dependencies]
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+sha2 = { version = "0.10.9", default-features = false }
 
 [target.'cfg(target_os = "uefi")'.dependencies]
 getrandom = { version = "0.2.17", features = ["custom"] }

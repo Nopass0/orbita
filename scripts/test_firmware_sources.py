@@ -17,9 +17,21 @@ object v0.41.1 [coff,pe,read_core,unaligned] (*)
 
 
 class SourceBoundary(unittest.TestCase):
+    def test_cpu_dispatch_follows_each_uefi_target(self):
+        for soft in (False, True):
+            with self.subTest(software_sha=soft):
+                normal = "sha2 v0.10.9 [oid]\n"
+                forced = "sha2 v0.10.9 [force-soft,oid] (*)\n"
+                tree = TREE + (forced if soft else normal)
+                firmware.check_graph(tree, "orbita-kernel", software_sha=soft)
+                for bad in (TREE, tree + (normal if soft else forced)):
+                    with self.assertRaisesRegex(ValueError, "sha2"):
+                        firmware.check_graph(bad, "orbita-kernel", software_sha=soft)
+
     def test_graph_disables_cargo_colour_even_when_forced_by_ci(self):
         for profile, (package, target) in firmware.TARGETS.items():
-            output = TREE.replace("orbita-kernel", package)
+            feature = "force-soft" if profile == "desktop" else ""
+            output = TREE.replace("orbita-kernel", package) + f"sha2 v0.10.9 [{feature}]\n"
             with self.subTest(profile=profile), patch.dict("os.environ", CARGO_TERM_COLOR="always"), \
                     patch.object(firmware.subprocess, "check_output", return_value=output) as cargo:
                 firmware.graph(profile)
