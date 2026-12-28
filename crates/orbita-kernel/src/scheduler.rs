@@ -27,6 +27,8 @@ use orbita_process::{Pid, ProcessSlot, ProcessTable, SavedUserContext, SlotState
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) use heap::prepare_private_output;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use heap::{ScriptSource, seal_script_image, start_script_image};
 pub(crate) use heap::{commit_image, grow_heap, isolated_pages, map_program, user_pages};
@@ -98,8 +100,13 @@ struct ChildTables {
 static PARKED_COPIES: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn available_frames() -> u64 {
-    orbita_mm::available_persistent_frames()
-        .saturating_sub(PARKED_COPIES.load(Ordering::Relaxed) as u64)
+    let free = orbita_mm::available_persistent_frames()
+        .saturating_sub(PARKED_COPIES.load(Ordering::Relaxed) as u64);
+    // Sparse reservations include dormant families as well as this BSP's
+    // active one. These frames must remain available for first writers.
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    let free = free.saturating_sub(orbita_mm::paging::sparse::pending_writes() as u64);
+    free
 }
 
 pub(crate) fn park_family() -> Scheduler {
@@ -407,6 +414,12 @@ fn free_frame(frame: u64) {
 
 /// Recover protection faults on user pages, including kernel copyout.
 pub(crate) extern "win64" fn page_fault(address: u64, error: u64) -> bool {
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    if error == 7 && (orbita_mm::paging::sparse::BASE..orbita_mm::paging::sparse::END).contains(&address) {
+        let root = orbita_arch_x86_64::cpu::read_cr3();
+        return crate::abi::foreign::private_fault_owner(root)
+            && heap::private_fault(root, address, error).is_some();
+    }
     if !(orbita_abi::APP_BASE..orbita_abi::APP_END).contains(&address) {
         return false;
     }

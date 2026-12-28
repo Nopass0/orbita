@@ -1,7 +1,7 @@
 //! Initialize a private fork copy while its frames are still unpublished.
 use super::super::{ENTRIES, alloc::vec::Vec};
 use super::{
-    ADDR_MASK, COPY_FLAGS, FrameMemory, LEVELS, PAGE, Runs, checked_path, missing_tables, publish,
+    ADDR_MASK, FrameMemory, LEVELS, PAGE, Runs, checked_path, missing_tables, publish,
     runs, valid_frames,
 };
 use crate::{PERSISTENT_FRAMES, PageFrame, PersistentFrameAllocator, PhysAddr};
@@ -144,7 +144,7 @@ fn duplicate_with<M: FrameMemory + ?Sized>(
     for (part, (_, slots)) in parts.into_iter().zip(runs.clone()) {
         let (data, tail) = rest[part.tables..].split_at_mut(slots.len());
         for (frame, &old) in data.iter_mut().zip(&mem.frame(part.source)?[slots]) {
-            *frame |= old & COPY_FLAGS;
+            *frame |= super::private::copy_flags(old);
         }
         rest = tail;
     }

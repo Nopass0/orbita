@@ -759,6 +759,36 @@ def surface_costs(log, phase, frames):
     return row
 
 
+PRIVATE_FORK = ("pages", "user_copy", "user_promote", "kernel_copy", "kernel_promote")
+
+
+def fork_counters(log, stop):
+    """A single family releases its mappings after stop and before successful exit."""
+    label = "private fork: "
+    if label not in log:
+        return None
+    pattern = "^" + label + " ".join(key + r"=(0|[1-9][0-9]{0,19})" for key in PRIVATE_FORK)
+    rows = list(re.finditer(pattern + r"\r?$", log, re.M))
+    if (len(rows) != 1 or log.count(label) != 1
+            or not stop < rows[0].start() < rows[0].end() < log.find("desktop job telegram exit=0 ")):
+        raise ValueError("invalid private fork record or order")
+    counts = dict(zip(PRIVATE_FORK, map(int, rows[0].groups())))
+    private_totals(counts)
+    return counts
+
+
+def private_totals(counts):
+    """One forked leaf can cause a copy, then a last writer can regain access."""
+    if (not isinstance(counts, dict) or counts.keys() != set(PRIVATE_FORK)
+            or any(type(v) is not int or not 0 <= v < 1 << 64 for v in counts.values())):
+        raise ValueError("invalid private fork counters")
+    copies = counts["user_copy"] + counts["kernel_copy"]
+    promotes = counts["user_promote"] + counts["kernel_promote"]
+    if not counts["pages"] or max(copies, promotes) > counts["pages"]:
+        raise ValueError("inconsistent private fork totals")
+    return copies, promotes
+
+
 def process_phases(log, mounted_ms, frame_ms):
     """Split guest times from session creation through the first real surface."""
     volume = list(re.finditer(
@@ -1204,6 +1234,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["vectors"] = vectors
     if closed:
         stop, final = snapshot("stop")
+        if (counters := fork_counters(log, stop)) is not None:
+            result["private_fork"] = counters
         if "leader_turns" in first and (
                 first["leader_turns"] != final["leader_turns"]
                 or first.get("batch_handoffs") != final.get("batch_handoffs")

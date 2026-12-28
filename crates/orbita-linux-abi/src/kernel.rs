@@ -76,6 +76,14 @@ pub enum ProgramMapping {
         /// Virtual address in both images.
         at: u64,
     },
+    /// Lend a private writable NX range until the first write or unmap.
+    /// The desktop kernel must stop both roots before accepting this request.
+    PrivateFork {
+        /// Child's parked slot.
+        slot: u32,
+        /// Same address in parent and child.
+        at: u64,
+    },
     /// Allocate fresh private pages in the child, without borrowing
     /// or reading any of the parent's bytes.
     ZeroFork {

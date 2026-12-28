@@ -17,6 +17,8 @@ desktop-network = ["dep:orbita-net"]
 launch-profile = []
 # Two isolated native user frames per turn, only for the kernel test kit.
 parallel-quantum = ["launch-profile"]
+# Stopped, one-CPU private fork experiment for direct UEFI roots.
+private-fork = []
 # Test-kit control for paired cold boots on the same host.
 baseline-rotation = ["launch-profile"]
 # Control for worker batch handoff. Keep the same leader timer policy.

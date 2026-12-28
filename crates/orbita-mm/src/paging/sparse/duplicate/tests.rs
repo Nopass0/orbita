@@ -403,3 +403,61 @@ fn existing_second_table_rejects_writes_before_the_first_run_is_published() {
     );
     assert_eq!(leaf(&ram, parked, at + 2 * PAGE).unwrap().1, neighbour);
 }
+
+#[test]
+fn eager_child_and_deferred_writers_fit_the_exact_remaining_pool() {
+    use super::super::{executable, writable};
+
+    let (pool, mut ram, parent, eager) = fixture(18);
+    map(&pool, &mut ram, parent, BASE, 2 * PAGE);
+    let mut lent = [0; 4];
+    assert_eq!(pool.lock().as_mut().unwrap().allocate_batch(&mut lent), 4);
+    let live = |p| pool.lock().as_mut().unwrap().ledger.owns(p);
+    let free = || pool.lock().as_ref().unwrap().available() as usize;
+    let mut a = Aliases::default();
+    a.fork_private(
+        &mut ram,
+        parent,
+        lent[0],
+        BASE,
+        2 * PAGE,
+        &lent[1..],
+        live,
+    )
+    .unwrap();
+
+    let budget = free() - a.pending_writes();
+    assert_eq!(budget, 5);
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, parent, eager, BASE, 2 * PAGE, budget - 1),
+        None
+    );
+    assert_eq!((free(), a.pending_writes()), (7, 2));
+    assert_eq!(ram.frame(eager).unwrap()[SLOTS.start], 0);
+    assert_eq!(
+        duplicate_with(&pool, &mut ram, parent, eager, BASE, 2 * PAGE, budget),
+        Some(5)
+    );
+    assert!(writable(&ram, eager, BASE, 2 * PAGE));
+    assert!(!executable(&ram, eager, BASE));
+    assert!(!writable(&ram, parent, BASE, 1));
+    assert_eq!((free(), a.pending_writes()), (2, 2));
+
+    for addr in [BASE, BASE + PAGE] {
+        let allocate = || Some(pool.lock().as_mut()?.allocate_frame()?.start.0);
+        assert_eq!(
+            a.resolve_write(&mut ram, lent[0], addr, 7, live, allocate),
+            Some(true)
+        );
+        assert_eq!(free(), a.pending_writes());
+    }
+    assert_eq!(free(), 0);
+    for addr in [BASE, BASE + PAGE] {
+        assert_eq!(
+            a.resolve_write(&mut ram, parent, addr, 7, live, || panic!()),
+            Some(false)
+        );
+    }
+    assert!(writable(&ram, parent, BASE, 2 * PAGE));
+    assert_eq!((a.extra(), a.pending_writes()), (0, 0));
+}

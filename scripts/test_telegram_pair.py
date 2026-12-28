@@ -481,6 +481,77 @@ class TelegramPair(unittest.TestCase):
                                   receive=22, transport=8)
         return report
 
+    def single_cpu_fixture(self, visible=20):
+        r = self.quad_fixture(False, visible)
+        g = r["guest_timings"]
+        g.update(online_cpus=1, mount_ms=3, dma_verified_blocks=1353)
+        g["phases_ms"].update(to_volume=2, verify_and_mount=1, open_process=1)
+        return r
+
+    def private_fixture(self, enabled, visible=20):
+        r = self.single_cpu_fixture(visible)
+        if enabled:
+            r["guest_timings"]["private_fork"] = dict(pages=95474, user_copy=39, user_promote=77,
+                                                      kernel_copy=2, kernel_promote=6125)
+        return r
+
+    def test_private_writes_with_same_io_and_different_boot_order(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            path.write_text(json.dumps(self.private_fixture(name in pair.ENABLED, 24 + i)))
+        result = self.cli("--private-fork")
+        self.assertEqual((result["comparison"], result["cpus"]), ("private_fork", 1))
+        self.assertEqual(result["mean_enabled"]["guest_fork_deferred_pages"], 95474)
+        self.assertEqual(result["mean_enabled"]["guest_fork_copied_pages"], 41)
+        self.assertEqual(result["mean_enabled"]["guest_fork_promoted_pages"], 6202)
+        self.assertEqual(result["mean_enabled"]["guest_fork_copied_bytes"], 167936)
+        self.assertEqual(result["mean_baseline"]["guest_fork_deferred_pages"], 0)
+        self.assertEqual(result["mean_enabled"]["guest_open_process_ms"], 1)
+        self.assertEqual(result["mean_enabled"]["guest_to_mapped_ms"], 4)
+        self.assertEqual(result["launch_medium"]["ahci"]["commands"], 678)
+        with self.assertRaises(ValueError):
+            pair.compare(self.root, private_fork=True, parallel=True)
+
+    def test_private_fork_rejects_invalid_samples_and_accidental_control_activity(self):
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.private_fixture(not enabled), enabled, private_fork=True)
+        for key, replacement in (("private_fork", None), ("private_fork", True),
+                                 ("dma_verified_blocks", 1352), ("verification", {}),
+                                 ("online_cpus", 2), ("first_frame_ms", 11), ("mount_ms", 4)):
+            report = self.private_fixture(True)
+            report["guest_timings"][key] = replacement
+            with self.subTest(key=key, replacement=replacement), self.assertRaises(ValueError):
+                pair.sample(report, True, private_fork=True)
+        for changes in (dict(extra=1), dict(pages=6201), dict(pages=True), dict(user_copy=-1),
+                        dict(kernel_copy=0, kernel_promote=0), dict(user_copy=0, user_promote=0),
+                        dict(kernel_copy=95474), dict(pages=1 << 64)):
+            report = self.private_fixture(True)
+            report["guest_timings"]["private_fork"].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                pair.sample(report, True, private_fork=True)
+        with self.assertRaisesRegex(ValueError, "unexpected private fork"):
+            pair.sample(self.private_fixture(True), True, batch=True)
+        report = self.private_fixture(True)
+        for row in (report["guest_timings"], report["launch_medium"]):
+            row["ahci"].update(commands=340, quads=338, paired=0)
+        with self.assertRaisesRegex(ValueError, "paired reads"):
+            pair.sample(report, True, private_fork=True)
+
+    def test_private_record_belongs_to_teardown_of_the_same_family(self):
+        read = pair.elf_telegram.fork_counters
+        row = ("private fork: pages=95474 user_copy=39 user_promote=77 "
+               "kernel_copy=2 kernel_promote=6125\r\n")
+        exit_line = "desktop job telegram exit=0 slices=200\r\n"
+        log = "stop\r\n" + row + exit_line
+        self.assertEqual(read(log, 0), self.private_fixture(True)["guest_timings"]["private_fork"])
+        self.assertIsNone(read(exit_line, 0))
+        for bad in (log + row, row + "stop\n" + exit_line, "stop\n" + exit_line + row,
+                    log.replace(exit_line, ""), log.replace("95474", "0"), log.replace("39", "039"),
+                    log.replace("95474", "95474000000000000000"), log.replace("copy", "other"),
+                    log.replace("6125", "6125 extra"), log.replace("77", "-1")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                read(bad, 0)
+
     def shared_fixture(self, enabled, visible):
         report = self.quad_fixture(False, visible)
         report["cpus"] = 2

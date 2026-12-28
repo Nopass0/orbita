@@ -69,6 +69,20 @@ impl Area {
             && self.shared.is_none()
     }
 
+    // A pair may still have a live translation on a second CPU. The
+    // single-owner experiment never lends a leaf to that profile.
+    fn private_fork(&self) -> bool {
+        cfg!(all(feature = "private-fork", target_os = "uefi",
+            not(any(feature = "parallel-quantum", feature = "tools"))))
+            && self.can_lend()
+    }
+
+    fn can_lend(&self) -> bool {
+        self.lo >= MAP_BASE && self.backed && self.anonymous
+            && matches!(self.prot, 2 | 3) && !self.dont_fork && !self.wipe_on_fork
+            && !self.immutable && self.file == FileSnapshot::None && self.shared.is_none()
+    }
+
     fn direct_fork(&self) -> bool {
         cfg!(not(any(feature = "tools", target_os = "orbita")))
             && self.lo >= MAP_BASE
@@ -170,7 +184,7 @@ impl Memory {
                 continue;
             }
             let mut at = area.lo;
-            let direct = area.direct_fork();
+            let direct = area.direct_fork() || area.private_fork();
             // Both roots are stopped. Drop discards the whole child slot
             // if a later extent or a private copy fails.
             while at < area.hi {
@@ -224,6 +238,8 @@ impl Memory {
                 use crate::kernel::ProgramMapping;
                 let mapping = if area.wipe_on_fork {
                     ProgramMapping::ZeroFork { slot, at }
+                } else if area.private_fork() {
+                    ProgramMapping::PrivateFork { slot, at }
                 } else {
                     ProgramMapping::Fork { slot, at }
                 };
@@ -1327,5 +1343,36 @@ mod tests {
         assert!(m.map(MAP_BASE, 1, 8).is_err());
         assert!(m.word(u64::MAX - 3).is_err());
         assert!(m.write(0, b"").is_ok());
+    }
+}
+
+#[cfg(all(test, not(feature = "tools")))]
+mod lending_tests {
+    use super::*;
+
+    #[test]
+    fn only_backed_private_writable_anonymous_mappings_can_be_lent() {
+        let a = Area {
+            lo: MAP_BASE, hi: MAP_BASE + PAGE, prot: 3, backed: true, anonymous: true,
+            dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
+            file:FileSnapshot::None,shared:None,
+        };
+        assert!(a.can_lend());
+        for prot in 0..=7 {
+            assert_eq!(Area { prot, ..a }.can_lend(), matches!(prot, 2 | 3));
+        }
+        for other in [
+            Area { lo: MAP_BASE-PAGE, ..a },
+            Area { anonymous:false, ..a },
+            Area { backed:false, ..a },
+            Area { dont_fork:true, ..a },
+            Area { wipe_on_fork:true, ..a },
+            Area { immutable:true, ..a },
+            Area { file:FileSnapshot::Clean, ..a },
+            Area { file:FileSnapshot::Inherited, ..a },
+        ] {
+            assert!(!other.can_lend());
+        }
+        assert!(!a.private_fork(), "host emulation still copies ordinary pages");
     }
 }

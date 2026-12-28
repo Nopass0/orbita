@@ -1,6 +1,6 @@
 //! Map complete, immutable program pages into vacant leaves. A single
 //! destination table bounds the publication to one chain of new links.
-use super::super::{LEVELS, NO_EXEC, Protection, TABLE, path};
+use super::super::{LEVELS, NO_EXEC, Protection, TABLE, checked_path, private};
 use super::{
     ADDR_MASK, Aliases, FrameMemory, Runs, USER, Vec, WRITABLE, committed_table, index, runs,
 };
@@ -25,16 +25,46 @@ impl Aliases {
         rights: u32,
         tables: &[u64],
     ) -> Option<()> {
-        if source_root == target_root || !matches!(rights, 1 | 5) {
+        if !matches!(rights, 1 | 5) {
             return None;
         }
         let flags = Protection::isolated(u64::from(rights)).flags()?;
+        self.map_stopped(
+            mem,
+            (source_root, source),
+            (target_root, target),
+            len,
+            flags,
+            tables,
+            |_| true,
+        )
+    }
+
+    // Only the two kernel-owned mapping paths may supply these flags.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn map_stopped(
+        &mut self,
+        mem: &mut dyn FrameMemory,
+        (source_root, source): (u64, u64),
+        (target_root, target): (u64, u64),
+        len: u64,
+        flags: u64,
+        tables: &[u64],
+        mut live: impl FnMut(u64) -> bool,
+    ) -> Option<()> {
+        if source_root == target_root {
+            return None;
+        }
+        let deferred = private::borrowed(flags);
+        if deferred && (source != target || !live(source_root) || !live(target_root)) {
+            return None;
+        }
         let mut dest = Runs::new(target, len)?;
         let (_, slots) = dest.next()?;
         if dest.next().is_some() {
             return None;
         }
-        let (mut chain, depth) = path(mem, target_root, target)?;
+        let (mut chain, depth) = checked_path(mem, target_root, target, &mut live)?;
         if tables.len() != LEVELS.len() - depth {
             return None;
         }
@@ -42,6 +72,7 @@ impl Aliases {
             if table == 0
                 || table & !ADDR_MASK != 0
                 || table == source_root
+                || !live(table)
                 || chain[..=depth].contains(&table)
                 || tables[..i].contains(&table)
                 || self.count(table) != 0
@@ -62,13 +93,32 @@ impl Aliases {
         let extra = self.extra.checked_add(slots.len())?;
         let mut plan = Vec::new();
         plan.try_reserve_exact(slots.len()).ok()?;
+        let mut original = 0;
         for (at, span) in Runs::new(source, len)? {
-            let from = committed_table(mem, source_root, at)?;
+            let from = if deferred {
+                let (frames, levels) = checked_path(mem, source_root, at, &mut live)?;
+                if levels != LEVELS.len()
+                    || frames.iter().any(|p| tables.contains(p))
+                    || frames[levels] == pt
+                {
+                    return None;
+                }
+                original = frames[levels];
+                original
+            } else {
+                committed_table(mem, source_root, at)?
+            };
             for &entry in &mem.frame(from)?[span] {
                 let frame = entry & ADDR_MASK;
                 if !runs::valid(entry)
-                    || (entry ^ flags) & (USER | WRITABLE | NO_EXEC) != 0
+                    || !live(frame)
                     || tables.contains(&frame)
+                    || if deferred {
+                        !private::fork_source(entry, self.count(frame))
+                    } else {
+                        private::borrowed(entry)
+                            || (entry ^ flags) & (USER | WRITABLE | NO_EXEC) != 0
+                    }
                 {
                     return None;
                 }
@@ -79,10 +129,19 @@ impl Aliases {
         for &table in &chain[depth..] {
             mem.frame_mut(table)?;
         }
+        if deferred {
+            mem.frame_mut(original)?;
+        }
         self.reserve_banks(&plan)?;
 
         // No fallible work remains. Populate the leaf table and link
         // missing ancestors from the bottom up, publishing the root last.
+        if deferred {
+            let leaves = mem.frame_mut(original).expect("validated parent leaves");
+            for (_, slot, frame) in plan.iter().copied() {
+                leaves[slot] = frame | flags;
+            }
+        }
         self.publish(mem, &plan, extra, Some(flags));
         for level in (depth..LEVELS.len()).rev() {
             let parent = mem.frame_mut(chain[level]).expect("validated parent");

@@ -26,6 +26,8 @@ pub(super) struct PrivateHeap {
     // Counts *additional* references across every root in the family.
     // A parked root can be discarded before or after its original owner.
     aliases: Arc<Mutex<sparse::Aliases>>,
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    fork_stats: private::Stats,
     parked: [Option<Parked>; orbita_abi::context::PARKED_SPACES],
     fixed: Option<fixed::Overlay>,
     // The lease outlives every active or parked low mapping in this runtime.
@@ -72,6 +74,13 @@ pub(crate) fn seal_script_image(root: u64) -> Option<()> {
     }
     heap.script_image.seal()
 }
+
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+mod private;
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(super) use private::private_fault;
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) use private::prepare_private_output;
 
 // A parked root has only sparse runtime slots. Its fixed overlay targets
 // the live root's low directory, and is detached until EXCHANGE.
@@ -143,6 +152,8 @@ fn replace(root: u64, entry: u64) -> u64 {
 
 impl Drop for PrivateHeap {
     fn drop(&mut self) {
+        #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+        self.fork_stats.report();
         if self.pages != 0 {
             replace(self.root, 0);
         }
@@ -385,12 +396,20 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     if !owns_context(root) {
         return None;
     }
+    let deferred = matches!(&mapping, ProgramMapping::PrivateFork { .. });
     let (slot, source, target, fork) = match mapping {
+        ProgramMapping::PrivateFork { slot, at } => (slot, Some(at), at, true),
         ProgramMapping::ZeroFork { slot, at } => (slot, None, at, true),
         ProgramMapping::Fork { slot, at } => (slot, Some(at), at, true),
         ProgramMapping::Exec { slot, source, target } => (slot, Some(source), target, false),
     };
-    if source.is_some() && !matches!(prot, 1 | 5) {
+    if deferred {
+        if !cfg!(all(feature = "test-private-fork", not(feature = "parallel-quantum")))
+            || !matches!(prot, 2 | 3) || !direct_context(root)
+        {
+            return None;
+        }
+    } else if source.is_some() && !matches!(prot, 1 | 5) {
         return None;
     }
     let mut guard = SCHEDULER.lock();
@@ -421,7 +440,16 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
         let count = sparse::required(&mem, to, target, len)?;
         let total = account.checked_add(count)?;
         let tables = count.checked_sub(len as usize / PAGE_SIZE)?;
+        if deferred && count as u64 > available_frames() {
+            return None;
+        }
         with_fresh_frames(tables, |fresh| {
+            #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+            if deferred {
+                return heap.aliases.lock().fork_private(
+                    &mut mem, root, to, target, len, fresh, orbita_mm::persistent_frame_owned,
+                );
+            }
             heap.aliases.lock().map_program(
                 &mut mem, (from, source), (to, target), len, prot, fresh,
             )
@@ -440,7 +468,13 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     if pending.is_some() {
         *slot = pending;
     }
-    if !fork {
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    if deferred {
+        heap.fork_stats.pages += len / PAGE_SIZE as u64;
+    }
+    if !fork || deferred {
+        // A failed later chunk can discard the child but must not leave a
+        // writable parent translation cached for a still-shared frame.
         flush(root);
     }
     Some(())

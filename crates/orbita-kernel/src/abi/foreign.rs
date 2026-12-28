@@ -3,6 +3,8 @@
 //! the launched program's user address space.
 pub(crate) mod android;
 pub(super) mod desktop;
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) use desktop::private_fault_owner;
 mod dialog;
 #[cfg(feature = "v8-runtime")]
 mod resident;

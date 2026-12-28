@@ -6,8 +6,11 @@ use super::{ADDR_MASK, FrameMemory, HUGE, NO_EXEC, PAGE_SIZE, PRESENT, USER, WRI
 mod aliases;
 mod duplicate;
 mod runs;
+mod private;
 use runs::Runs;
 pub use aliases::Aliases;
+#[cfg(any(test, feature = "private-fork"))]
+pub use private::pending_writes;
 pub use duplicate::duplicate_persistent;
 
 /// PML4 slots for anonymous mappings, disjoint from the identity and heap areas.
@@ -434,9 +437,9 @@ pub fn protect_with_flush(
         } else {
             None
         };
-        mem.frame_mut(table)?[index(start, 12)] = (value & ADDR_MASK) | bits;
+        mem.frame_mut(table)?[index(start, 12)] = private::permissions(value, bits);
         if let Some((table, value)) = next {
-            mem.frame_mut(table)?[index(start + PAGE, 12)] = (value & ADDR_MASK) | bits;
+            mem.frame_mut(table)?[index(start + PAGE, 12)] = private::permissions(value, bits);
         }
         return Some(ProtectionFlush::Pages(start, next.map(|_| start + PAGE)));
     }
@@ -448,7 +451,7 @@ pub fn protect_with_flush(
     }
     for (table, (_, slots)) in tables.into_iter().zip(runs) {
         for entry in &mut mem.frame_mut(table)?[slots] {
-            *entry = (*entry & ADDR_MASK) | bits;
+            *entry = private::permissions(*entry, bits);
         }
     }
     Some(ProtectionFlush::Root)
@@ -525,7 +528,7 @@ pub fn duplicate(
             let new = mem.frame(dst).expect("new private page")[slot] & ADDR_MASK;
             let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
             *mem.frame_mut(new).expect("private data") = data;
-            mem.frame_mut(dst).expect("private leaf table")[slot] = new | (old & COPY_FLAGS);
+            mem.frame_mut(dst).expect("private leaf table")[slot] = new | private::copy_flags(old);
         }
     }
     Some(())
@@ -641,6 +644,7 @@ mod tests {
     use super::*;
     mod batches;
     mod readonly;
+    mod private_fork;
 
     struct Ram(Vec<[u64; ENTRIES]>);
     impl FrameMemory for Ram {

@@ -6,14 +6,20 @@ use super::{
 };
 
 mod program;
+#[cfg(any(test, feature = "private-fork"))]
+mod private_fork;
 
 // Sparse physical groups avoid moving one vector entry per leaf on every
 // release. A large contiguous executable usually uses a few hundred banks.
 const BANK_PAGES: usize = 128;
+#[cfg(any(test, feature = "private-fork"))]
+const _: () = assert!(BANK_PAGES <= u128::BITS as usize);
 
 struct Bank {
     base: u64,
     counts: Vec<usize>,
+    #[cfg(any(test, feature = "private-fork"))]
+    deferred: u128,
     extra: usize,
 }
 
@@ -31,6 +37,8 @@ fn bank(frame: u64) -> (u64, usize) {
 #[derive(Default)]
 pub struct Aliases {
     banks: Vec<Bank>,
+    #[cfg(any(test, feature = "private-fork"))]
+    deferred: super::private::Reservations,
     extra: usize,
 }
 
@@ -70,6 +78,8 @@ impl Aliases {
                 Bank {
                     base,
                     counts,
+                    #[cfg(any(test, feature = "private-fork"))]
+                    deferred: 0,
                     extra: 0,
                 },
             );
@@ -95,6 +105,13 @@ impl Aliases {
             return true;
         }
         entry.counts[page] -= 1;
+        #[cfg(any(test, feature = "private-fork"))]
+        if entry.deferred & (1u128 << page) != 0 {
+            self.deferred.release();
+            if entry.counts[page] == 0 {
+                entry.deferred &= !(1u128 << page);
+            }
+        }
         entry.extra -= 1;
         if entry.extra == 0 {
             self.banks.remove(at);
@@ -121,7 +138,10 @@ impl Aliases {
             let entries = mem.frame(table)?;
             for slot in slots {
                 let entry = entries[slot];
-                if !runs::valid(entry) || entry & (USER | WRITABLE) != USER {
+                if !runs::valid(entry)
+                    || super::private::borrowed(entry)
+                    || entry & (USER | WRITABLE) != USER
+                {
                     return None;
                 }
                 let source = entry & ADDR_MASK;
@@ -278,7 +298,9 @@ impl Aliases {
             let sources = &mem.frame(parent)?[first..first + n];
             let targets = &mem.frame(table)?[slot..slot + n];
             for (i, (&from, &to)) in sources.iter().zip(targets).enumerate() {
-                if !runs::valid(from) || !runs::valid(to) {
+                if !runs::valid(from) || !runs::valid(to)
+                    || super::private::borrowed(from | to)
+                {
                     return None;
                 }
                 if import && (from & to & USER == 0 || to & !from & WRITABLE != 0) {
@@ -323,10 +345,18 @@ impl Aliases {
                 if self.banks[at].base != base {
                     at = self.find(base).expect("reserved sparse bank");
                 }
+                #[cfg(any(test, feature = "private-fork"))]
+                if flags.is_some_and(super::private::borrowed) {
+                    self.banks[at].deferred |= 1u128 << page;
+                }
                 self.banks[at].counts[page] += 1;
                 self.banks[at].extra += 1;
                 entries[slot] = flags.unwrap_or(entries[slot] & !ADDR_MASK) | frame;
             }
+        }
+        #[cfg(any(test, feature = "private-fork"))]
+        if flags.is_some_and(super::private::borrowed) {
+            self.deferred.reserve(plan.len());
         }
         self.extra = new_extra;
     }

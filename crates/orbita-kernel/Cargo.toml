@@ -12,6 +12,8 @@ default = ["v8-browser", "desktop-screenshots"]
 test-avx = ["test-kit"]
 # Measure paired AHCI reads with both a helper and the boot CPU verifying blocks.
 test-shared-read = ["test-kit"]
+# Copy private writable anonymous pages at first write, test profiles only.
+test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
 # Measure four-block AHCI windows against two blocks on the same medium.
 test-quad = ["test-kit"]
 parallel-quantum = ["test-kit", "orbita-linux-abi/parallel-quantum", "orbita-arch-x86_64/parallel-quantum"]

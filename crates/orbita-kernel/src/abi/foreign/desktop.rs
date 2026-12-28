@@ -162,6 +162,15 @@ impl Drop for Slice {
     }
 }
 
+// Fault recovery is voluntary only for this BSP's direct user entry.
+// Neither a sibling processor nor a kernel copyout may enter this path.
+#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) fn private_fault_owner(root: u64) -> bool {
+    root != 0 && RUNNING.load(Ordering::Relaxed)
+        && OWNER.load(Ordering::Relaxed) == root
+        && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+}
+
 fn stopped() -> Option<u64> {
     // The BSP can already be back in kernel mode while the peer is still
     // using this root. Keep guest memory and all mappings frozen until join.
@@ -212,6 +221,16 @@ fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
 }
 
 fn map_program(mapping: kernel::ProgramMapping, len: u64, prot: u32) -> bool {
+    // Only direct desktop roots have a private write fault handler.
+    // Console roots keep the ordinary copy with its own budget checks.
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    if let kernel::ProgramMapping::PrivateFork { slot, at } = &mapping
+        && stopped().is_some_and(|root| !scheduler::direct_context(root))
+    {
+        return matches!(prot, 2 | 3)
+            && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+            && pages(abi::COPY_RANGE, *at, len, u64::from(*slot));
+    }
     stopped().is_some()
         && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
         && scheduler::map_program(mapping, len, prot).is_some()
@@ -235,7 +254,7 @@ fn permits(at: u64, len: usize, writable: bool) -> bool {
         let ok = if fixed {
             fixed::permits(&mem, root, start, n, writable)
         } else if writable {
-            sparse::writable(&mem, root, start, n)
+            prepare_write(&mem, root, start, n)
         } else {
             sparse::readable(&mem, root, start, n)
         };
@@ -245,6 +264,17 @@ fn permits(at: u64, len: usize, writable: bool) -> bool {
         start += n;
     }
     true
+}
+
+fn prepare_write(mem: &CloneFrames, root: u64, at: u64, len: u64) -> bool {
+    if sparse::writable(mem, root, at, len) {
+        return true;
+    }
+    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    if smp_ap::apic_id() == BSP.load(Ordering::Acquire) {
+        return scheduler::prepare_private_output(root, at, len).is_some();
+    }
+    false
 }
 
 fn read(at: u64, dst: &mut [u8]) -> bool {
