@@ -560,7 +560,13 @@ impl Machine<'_> {
         count: u64,
         timeout: u64,
         timespec: bool,
+        sigset: (u64, u64),
     ) -> Result<u64> {
+        let temporary = match sigset {
+            (0, _) => None,
+            (address, 8) => Some(self.vm.word(address)?),
+            _ => return Err(22),
+        };
         let duration = if timespec {
             (timeout != 0).then(|| self.timespec(timeout)).transpose()?
         } else {
@@ -572,20 +578,33 @@ impl Machine<'_> {
             count: count as usize,
             deadline: None,
         };
-        if let Some(duration) = duration {
-            if duration.is_zero() {
-                return self.events.collect(&mut self.vm, &self.fds, request);
-            }
+        // Zero-time probes have no deadline to arm. Avoid two clock
+        // reads on this frequent path through graphical event loops.
+        let probe = duration.is_some_and(|d| d.is_zero());
+        if let Some(duration) = duration.filter(|_| !probe) {
             request.deadline = Some(Instant::now().checked_add(duration).ok_or(22)?);
         }
         let ready = self.events.collect(&mut self.vm, &self.fds, request)?;
         if ready == 0 {
-            self.wait_events(request);
+            // A zero-time epoll query returns after checking the ready
+            // list. ppoll still tests for pending signals in this case.
+            if ep != -1 && probe {
+                return Ok(0);
+            }
+            // No fallible memory access follows the mask switch.
+            if self.local.poll_interrupted(temporary, &self.dispositions) {
+                return Err(4);
+            }
+            if probe {
+                self.local.finish_poll();
+            } else {
+                self.wait_events(request);
+            }
         }
         Ok(ready)
     }
 
-    pub(super) fn event_syscall(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
+    pub(super) fn event_syscall(&mut self, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Result<u64> {
         match n {
             22 => self.pipe(a, 0),
             293 => self.pipe(a, b),
@@ -618,7 +637,8 @@ impl Machine<'_> {
                 if b > self.limits[7].0 {
                     return Err(22);
                 }
-                self.poll_events(-1, a, b, c, n == 271)
+                let mask = if n == 271 { (d, e) } else { (0, 0) };
+                self.poll_events(-1, a, b, c, n == 271, mask)
             }
             232 | 281 | 441 => {
                 if a as i32 == -1 {
@@ -627,7 +647,8 @@ impl Machine<'_> {
                 if c == 0 || c > i32::MAX as u64 / 12 {
                     return Err(22);
                 }
-                self.poll_events(a as i32, b, c, d, n == 441)
+                let mask = if n == 232 { (0, 0) } else { (e, f) };
+                self.poll_events(a as i32, b, c, d, n == 441, mask)
             }
             _ => Err(38),
         }

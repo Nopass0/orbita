@@ -75,6 +75,8 @@ CASES.update({
                  b"CLONE_FS cwd and umask, vfork TLS restored, private fds, modes 0640 0600\n", 0),
     "pid-scope": ("orb-pid", "", 0,
                   b"PID namespace init 1, parent 0, inner wait, outer SCM_CREDENTIALS after reap\n", 0),
+    "ipc-poll": ("orb-ipc", "", 0,
+                 b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n", 0),
     "child-fault": ("orb-child", "", 0,
                     b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n", 0),
     "proc-status": ("orb-status", "", 0,

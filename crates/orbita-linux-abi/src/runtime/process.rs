@@ -124,6 +124,8 @@ struct Identity {
     proc: ProcFiles,
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     diagnostics: super::tail::History,
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    activity: super::tail::Activity,
     userns: Namespace,
 }
 
@@ -177,6 +179,8 @@ impl Default for Family {
                 proc: ProcFiles::default(),
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 diagnostics: super::tail::History::default(),
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                activity: super::tail::Activity::default(),
                 userns: Namespace::default(),
             },
             queue: VecDeque::new(),
@@ -202,6 +206,20 @@ impl Family {
     pub(super) fn probe_capset(&mut self, denial: super::capabilities::Rejected) {
         if self.pid() != 1 {
             self.active.diagnostics.capset = Some(denial);
+        }
+    }
+
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_pressure(&mut self, reason: super::tail::Pressure) {
+        if self.pid() != 1 {
+            self.active.diagnostics.pressure = Some(reason);
+        }
+    }
+
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_received(&mut self, rights: bool, credentials: bool, truncated: bool, closed: bool) {
+        if self.pid() != 1 {
+            self.active.diagnostics.received(rights, credentials, truncated, closed);
         }
     }
 
@@ -529,6 +547,8 @@ impl Machine<'_> {
             return Err(38);
         }
         if self.family.count() + self.family.zombies.len() + 1 >= self.limits[6].0 as usize {
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            self.family.probe_pressure(super::tail::Pressure::ProcessLimit);
             return Err(11);
         }
         // A parent output may legally live in a MADV_DONTFORK page.
@@ -561,6 +581,12 @@ impl Machine<'_> {
         }
         // Preserve the process limit even when vfork needs no parked slot.
         if self.family.count() >= (EXEC_SLOT - 1) as usize {
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            self.family.probe_pressure(if new_pid {
+                super::tail::Pressure::PrivatePidLimit
+            } else {
+                super::tail::Pressure::FamilyLimit
+            });
             return Err(11);
         }
         #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
@@ -646,6 +672,8 @@ impl Machine<'_> {
                 proc,
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 diagnostics: super::tail::History::default(),
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                activity: super::tail::Activity::default(),
                 userns: new_user.map_or_else(|| self.family.userns().clone(), |p| p.child(pid)),
             },
             parked,

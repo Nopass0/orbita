@@ -3,6 +3,15 @@
 use super::*;
 
 impl Machine<'_> {
+    #[cfg(feature = "syscall-tail")]
+    pub(in crate::runtime) fn record_call(&mut self, nr: u64, error: Option<i32>) {
+        let primary = self.family.pid() == 1;
+        let call = self.tail.push(nr, self.tid == self.family.local_pid(), primary, error);
+        if !primary {
+            self.family.active.activity.push(call);
+        }
+    }
+
     pub(in crate::runtime) fn retire_faulted_child(
         &mut self,
         regs: &mut Registers,
@@ -13,7 +22,13 @@ impl Machine<'_> {
         // FAULT_KILL_SENTINEL has Orbita's conventional signal 11 status.
         // Keep it distinct from an application returning exit code 139.
         #[cfg(feature = "syscall-tail")]
-        self.tail.child.get_or_insert(self.family.active.diagnostics);
+        self.tail.record_fault(
+            self.family.active.diagnostics,
+            &self.family.active.activity,
+            self.family.scope(),
+            self.family.local_pid() == 1,
+            self.tasks.has_siblings(),
+        );
         self.terminate_signal(11);
         self.flush(true);
         self.rotate(regs, false)?;

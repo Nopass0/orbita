@@ -4,11 +4,13 @@ use crate::memory::ProtectionDenial;
 use crate::prelude::*;
 use core::fmt::Write;
 
+mod activity;
+pub(super) use activity::Activity;
 mod files;
-pub(super) use files::{History, Operation};
+pub(super) use files::{History, Operation, Pressure};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Call {
+pub(super) struct Call {
     number: u16,
     error: u8,
     role: u8,
@@ -16,6 +18,7 @@ struct Call {
     protection: Option<ProtectionDenial>,
 }
 
+#[derive(Clone, Copy)]
 struct Recent<const N: usize> {
     records: [Call; N],
     next: usize,
@@ -79,11 +82,12 @@ pub(super) struct Tail {
     calls: Recent<32>,
     errors: Recent<16>,
     pub(super) child: Option<History>,
+    snapshots: [Option<activity::Snapshot>; 2],
     pub(super) protection: Option<ProtectionDenial>,
 }
 
 impl Tail {
-    pub(super) fn push(&mut self, nr: u64, leader: bool, primary: bool, error: Option<i32>) {
+    pub(super) fn push(&mut self, nr: u64, leader: bool, primary: bool, error: Option<i32>) -> Call {
         let call = Call {
             number: if nr < 512 { nr as u16 } else { u16::MAX },
             error: match error {
@@ -104,6 +108,7 @@ impl Tail {
         if error.is_some() {
             self.errors.push(call);
         }
+        call
     }
 
     pub(super) fn failure(&self) -> String {

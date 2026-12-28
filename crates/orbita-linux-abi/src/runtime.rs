@@ -1015,7 +1015,7 @@ impl<'a> Machine<'a> {
                 continue;
             };
             #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-            self.tail.push(n, self.tid == self.family.local_pid(), self.family.pid() == 1, result.err());
+            self.record_call(n, result.err());
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
                 let key = (n, args, self.tid, result);
                 if previous != Some(key) {

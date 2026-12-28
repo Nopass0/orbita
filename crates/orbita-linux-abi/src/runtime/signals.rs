@@ -41,6 +41,10 @@ pub(super) struct Action {
 }
 
 impl Action {
+    fn ignored(self, signal: u64) -> bool {
+        self.handler == 1 || self.handler == 0 && matches!(signal, 17 | 18 | 23 | 28)
+    }
+
     pub(super) fn after_exec(&mut self) {
         if self.handler != 1 {
             *self = Self::default();
@@ -90,6 +94,9 @@ pub(super) struct Local {
     #[cfg(not(feature = "tools"))]
     pub(super) seccomp_trap: Option<super::seccomp::Trap>,
     mask: u64,
+    // ppoll/epoll_pwait may be interrupted in a different scheduling
+    // slice. The original mask belongs to this thread, even while parked.
+    poll_restore: Option<u64>,
     pending: u64,
     // At most one entry per pending standard signal. The first sender
     // survives coalescing just as the first SIGCHLD status does.
@@ -144,6 +151,32 @@ impl Local {
     }
     pub(super) fn ready_signals(&self) -> u64 {
         self.pending & !self.mask
+    }
+
+    pub(super) fn poll_interrupted(
+        &mut self,
+        temporary: Option<u64>,
+        actions: &[Action; 64],
+    ) -> bool {
+        if let Some(mask) = temporary {
+            self.poll_restore = Some(self.mask);
+            self.mask = mask & !IMMUTABLE;
+        }
+        let mut ready = self.ready_signals();
+        while ready != 0 {
+            let i = ready.trailing_zeros();
+            if !actions[i as usize].ignored(u64::from(i) + 1) {
+                return true;
+            }
+            ready &= ready - 1;
+        }
+        false
+    }
+
+    pub(super) fn finish_poll(&mut self) {
+        if let Some(mask) = self.poll_restore.take() {
+            self.mask = mask;
+        }
     }
 
     pub(super) fn unmasked(&self, bit: u64) -> bool {
@@ -462,7 +495,10 @@ impl Machine<'_> {
         }
         // Keep the frame buffer off the normal syscall and timer paths.
         if self.local.ready_signals() == 0 {
-            return Ok(());
+            self.local.finish_poll();
+            if self.local.ready_signals() == 0 {
+                return Ok(());
+            }
         }
         self.deliver_pending(r)
     }
@@ -471,6 +507,12 @@ impl Machine<'_> {
     fn deliver_pending(&mut self, r: &mut Registers) -> Result<()> {
         loop {
             let Some((i, info, trapped)) = self.local.next_delivery(&self.family) else {
+                // A disposition may have become ignored between wakeup
+                // and delivery. In that case there is no sigreturn frame.
+                self.local.finish_poll();
+                if self.local.ready_signals() != 0 {
+                    continue;
+                }
                 return Ok(());
             };
             let sig = i as u64 + 1;
@@ -482,7 +524,7 @@ impl Machine<'_> {
                 }
                 r.rax = nr;
             }
-            if act.handler == 1 || (act.handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
+            if act.ignored(sig) {
                 continue;
             }
             if act.handler == 0 {
@@ -518,6 +560,9 @@ impl Machine<'_> {
             vm.readable(act.restorer, 1)?;
             // Build a complete zero-padded frame before the checked write.
             // siginfo follows the entire fpregs image including any MAGIC2.
+            // Linux restores the pre-poll mask from ucontext. The handler
+            // itself runs under the temporary mask plus its own action mask.
+            let saved_mask = self.local.poll_restore.take().unwrap_or(self.local.mask);
             let mut frame = [0; MAX_FRAME];
             frame[..8].copy_from_slice(&act.restorer.to_le_bytes());
             // ucontext starts after the restorer, gregset after uc_stack.
@@ -547,14 +592,14 @@ impl Machine<'_> {
                 0x2b,
                 0,
                 0,
-                self.local.mask,
+                saved_mask,
                 0,
                 fp,
             ];
             for (slot, w) in frame[48..].chunks_exact_mut(8).zip(words) {
                 slot.copy_from_slice(&w.to_le_bytes());
             }
-            frame[SIGMASK..SIGMASK + 8].copy_from_slice(&self.local.mask.to_le_bytes());
+            frame[SIGMASK..SIGMASK + 8].copy_from_slice(&saved_mask.to_le_bytes());
             fpstate::save(&mut frame[FP..info_at], r, self.avx);
             frame[info_at..size].copy_from_slice(&info);
             vm.write(sp, &frame[..size])?;
@@ -856,3 +901,6 @@ mod tests {
         assert_eq!(call(&mut m, &mut r, 200, [1, 0, 0, 0]), Ok(0));
     }
 }
+
+#[cfg(test)]
+mod poll;

@@ -21,10 +21,18 @@ const STREAM: u64 = 1;
 const DGRAM: u64 = 2;
 const SEQPACKET: u64 = 5;
 
+// Whether the credentials were collected is decided when the sender
+// queues the message. SO_PASSCRED on the receiving end can change later.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    Process(Actor),
+    Anonymous,
+}
+
 struct Packet {
     bytes: Vec<u8>,
     rights: Vec<Passed>,
-    pid: Actor,
+    sender: Sender,
 }
 
 #[derive(Default)]
@@ -32,7 +40,19 @@ struct Received {
     size: usize,
     truncated: usize,
     rights: Vec<Passed>,
-    pid: Option<Actor>,
+    sender: Option<Sender>,
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    closed: bool,
+}
+
+impl Received {
+    fn closed() -> Self {
+        Self {
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            closed: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -155,6 +175,16 @@ impl Local {
     }
 
     pub(super) fn enqueue(&self, bytes: &[u8], rights: Vec<Passed>, pid: impl Into<Actor>) -> Result<u64> {
+        self.enqueue_with_control(bytes, rights, pid.into(), false)
+    }
+
+    fn enqueue_with_control(
+        &self,
+        bytes: &[u8],
+        rights: Vec<Passed>,
+        pid: Actor,
+        explicit: bool,
+    ) -> Result<u64> {
         let peer = self.remote.upgrade().ok_or(32)?;
         if !rights.is_empty() {
             check_graph(&peer, &rights)?;
@@ -180,10 +210,15 @@ impl Local {
             return Err(109);
         }
         q.in_flight += rights.len();
+        let sender = if explicit || q.passcred || self.passcred() {
+            Sender::Process(pid)
+        } else {
+            Sender::Anonymous
+        };
         q.packets.push_back(Packet {
             bytes: bytes[..n].to_vec(),
             rights,
-            pid: pid.into(),
+            sender,
         });
         q.bytes += n;
         Ok(n as u64)
@@ -202,12 +237,15 @@ impl Local {
     fn receive(&self, output: &mut [u8], peek: bool) -> Result<Received> {
         let mut q = self.inbox.borrow_mut();
         let mut result = Received::default();
-        if q.read_closed || (self.kind == STREAM && output.is_empty()) {
+        if q.read_closed {
+            return Ok(Received::closed());
+        }
+        if self.kind == STREAM && output.is_empty() {
             return Ok(result);
         }
         if q.packets.is_empty() {
             return if q.writer_closed || self.remote.upgrade().is_none() {
-                Ok(result)
+                Ok(Received::closed())
             } else {
                 Err(11)
             };
@@ -217,12 +255,12 @@ impl Local {
         let passcred = q.passcred;
         for packet in &mut q.packets {
             if result.size != 0
-                && (!packet.rights.is_empty() || result.pid.is_some_and(|p| p != packet.pid))
+                && (!packet.rights.is_empty() || result.sender.is_some_and(|p| p != packet.sender))
             {
                 break;
             }
             if passcred {
-                result.pid = Some(packet.pid);
+                result.sender = Some(packet.sender);
             }
             if !packet.rights.is_empty() {
                 result.rights = if peek {
@@ -327,9 +365,9 @@ fn append_control(out: &mut Vec<u8>, capacity: usize, kind: u32, payload: &[u8])
 }
 
 impl Machine<'_> {
-    fn control_in(&self, addr: u64, size: u64) -> Result<Vec<Passed>> {
+    fn control_in(&self, addr: u64, size: u64) -> Result<(Vec<Passed>, bool)> {
         if size == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         if size > MAX_CONTROL as u64 {
             return Err(90);
@@ -337,6 +375,7 @@ impl Machine<'_> {
         let data = self.vm.read(addr, size as usize)?;
         let mut rest = data.as_slice();
         let mut rights = Vec::new();
+        let mut explicit = false;
         if rest.len() < 16 {
             return Err(22);
         }
@@ -365,30 +404,38 @@ impl Machine<'_> {
                     {
                         return Err(1);
                     }
+                    explicit = true;
                 }
                 _ => return Err(95),
             }
             rest = rest.get(n + 7 & !7..).unwrap_or_default();
         }
-        Ok(rights)
+        Ok((rights, explicit))
     }
 
     fn control_out(&mut self, received: Received, capacity: usize, flags: u64) -> (Vec<u8>, u32) {
         let mut out = Vec::new();
-        let mut status = if received.truncated != 0 {
-            MSG_TRUNC
-        } else {
-            0
-        };
-        if let Some(pid) = received.pid {
-            if capacity >= 28 {
-                append_control(
-                    &mut out,
-                    capacity,
-                    2,
-                    &credentials(self.family.scope().visible(pid) as u32, self.family.userns().ids()),
-                );
-            } else {
+        let mut status = (flags & MSG_CMSG_CLOEXEC) as u32;
+        if received.truncated != 0 {
+            status |= MSG_TRUNC;
+        }
+        if let Some(sender) = received.sender {
+            if capacity < 16 {
+                return (out, status | MSG_CTRUNC);
+            }
+            let cred = match sender {
+                Sender::Process(pid) => credentials(
+                    self.family.scope().visible(pid) as u32,
+                    self.family.userns().ids(),
+                ),
+                // Linux maps invalid IDs to the overflow user and group.
+                Sender::Anonymous => credentials(0, (65534, 65534)),
+            };
+            // put_cmsg can copy a partial ucred when a complete cmsghdr
+            // fits. SCM_RIGHTS below always needs a whole descriptor.
+            let n = (capacity - 16).min(cred.len());
+            append_control(&mut out, capacity, 2, &cred[..n]);
+            if n != cred.len() {
                 return (out, status | MSG_CTRUNC);
             }
         }
@@ -509,8 +556,8 @@ impl Machine<'_> {
             }
             let pid = self.family.actor();
             if local {
-                let rights = self.control_in(word(32), word(40))?;
-                socket.borrow().pair().unwrap().enqueue(&data, rights, pid)
+                let (rights, explicit) = self.control_in(word(32), word(40))?;
+                socket.borrow().pair().unwrap().enqueue_with_control(&data, rights, pid, explicit)
             } else {
                 socket.borrow_mut().write(&data, destination, pid)
             }
@@ -531,6 +578,8 @@ impl Machine<'_> {
                 packet.size
             };
             scatter(&mut self.vm, &list, &data[..packet.size])?;
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            let kind = (!packet.rights.is_empty(), packet.sender.is_some(), packet.closed);
             let (control, status) = self.control_out(packet, capacity, flags);
             if !control.is_empty() {
                 self.vm.write(word(32), &control)?;
@@ -538,6 +587,12 @@ impl Machine<'_> {
             self.vm.write(msg + 8, &[0; 4])?;
             self.vm.put(msg + 40, control.len() as u64)?;
             self.vm.write(msg + 48, &status.to_le_bytes())?;
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            if local {
+                self.family.probe_received(
+                    kind.0, kind.1, status & (MSG_CTRUNC | MSG_TRUNC) != 0, kind.2,
+                );
+            }
             Ok(n as u64)
         };
         self.events.reset_edge(fd);
@@ -602,6 +657,8 @@ mod tests {
         m.vm.write(p + 144, b"test").unwrap();
         (m, p)
     }
+
+    mod control;
 
     #[test]
     fn receiver_obtains_a_new_socket_description_even_after_close_and_fd_reuse() {

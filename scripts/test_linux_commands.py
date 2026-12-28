@@ -71,6 +71,20 @@ class DynamicCommands(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(log + "native: command mapped pid=8 prepare_us=2912\n", self.runs, self.sizes)
 
+    def test_ipc_poll_requires_both_control_messages_and_reap(self):
+        output = b"ppoll epoll_pwait SIGCHLD wait4 socketpair SCM_RIGHTS SCM_CREDENTIALS verified\n"
+        record = self.log.partition("native: ORBIMG command pid=9")[0]
+        record = record.replace("stdout=14", f"stdout={len(output)}")
+        proof = [("ipc-poll", output)]
+        sizes = {"orb-ipc": 12345}
+        self.assertEqual(check(record, proof, sizes)[0]["case"], "ipc-poll")
+        for term in (b"SIGCHLD", b"SCM_RIGHTS", b"SCM_CREDENTIALS", b"epoll_pwait"):
+            with self.assertRaises(ValueError):
+                check(record, [("ipc-poll", output.replace(term, b"?" * len(term)))], sizes)
+        for field in ("exit=0", "enosys=0", "stderr=0"):
+            with self.assertRaises(ValueError):
+                check(record.replace(field, field[:-1] + "1"), proof, sizes)
+
     def test_child_fault_needs_its_own_protection_fault_and_two_distinct_wait_statuses(self):
         output = b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n"
         read = "packages: read on demand bytes=12345 cluster=3\r\n"

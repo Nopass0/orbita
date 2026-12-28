@@ -204,6 +204,39 @@ class ChromiumChecks(unittest.TestCase):
             self.assertNotIn("child_capset_denied", row)
             self.assertNotIn("private", json.dumps(row))
 
+    def test_only_bounded_kernel_child_activity_is_exported(self):
+        def result(payload, count=2):
+            child = (f"linux: Wayland child faults stop groups={count}\r\n"
+                     f"linux: Wayland first child fault lookups={payload}\r\n")
+            return check(LOG.replace("desktop job", child + "desktop job"), PROOF)
+        first = ("Metadata/TaskList clone_eagain=ProcessLimit unix_control=Both,Closed"
+                 " domain=Outer threads=one calls C56/11 T47 C10/13(WritableCode)x3"
+                 " errors C56/11 C10/13(WritableCode)x3")
+        second = (" second_lookups=none unix_control=None domain=PrivateInit threads=many"
+                  " calls C262x2 C444/38 C?/? errors C444/38 C?/?")
+        row = result(first + second)
+        self.assertEqual(row["reason"], "child_fault")
+        self.assertEqual(row["child_lookups"], ["Metadata/TaskList"])
+        a, b = row["child_activity"]
+        self.assertEqual((a["clone_eagain"], a["unix_control"]), ("ProcessLimit", ["Both", "Closed"]))
+        self.assertEqual(b["errors"], ["C444/38", "C?/?"])
+        self.assertEqual(result("none unix_control=None,None")["child_activity"],
+                         [{"unix_control": ["None", "None"]}])
+        self.assertNotIn("child_activity", result(first + second, 1))
+        for before, after in [
+            ("ProcessLimit", "/private/file"), ("Closed", "Closed,Rights"), ("Outer", "unknown"),
+            ("C56/11", "C512/11"), ("T47", "T47/134"), ("T47", "T47x256"),
+            ("T47", "T47x1"), ("C10/13", "C47/13"), ("T47", "T47" + " T47" * 10),
+            ("T47", "T47\t/private"), ("C444/38", "C444"), ("C444/38", "C444/38" * 90),
+            ("WritableCode", "private"), ("PrivateInit", "PrivateInit/private"),
+            ("C262x2", "C262x2 /private"), ("errors C444/38", "errors" + " C444/38" * 5),
+        ]:
+            row = result((first + second).replace(before, after))
+            self.assertNotIn("child_activity", row, msg=(before, after))
+            self.assertNotIn("child_lookups", row)
+            self.assertNotIn("/private", json.dumps(row))
+            self.assertEqual(row["reason"], "child_fault")
+
     def test_connection_and_protocol_failures_do_not_imply_a_visible_surface(self):
         row = check(BOOT + START + EXIT.replace("clients=0", "clients=1"), CONTROL)
         self.assertEqual(row["stage"], "connected")

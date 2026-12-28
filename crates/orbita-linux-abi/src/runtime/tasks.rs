@@ -163,7 +163,15 @@ impl Tasks {
         tasks
     }
     pub(super) fn child_exit(&mut self, pid: u64, status: i32) {
-        if let Some(t) = self.pending.front_mut() {
+        const CHLD: u64 = 1 << 16;
+        // A sigwait consumes its own notification. Otherwise choose an
+        // eligible thread, including a temporary ppoll mask, before
+        // queueing for a thread that permanently blocks SIGCHLD.
+        let index = self.pending.iter()
+            .position(|t| matches!(t.wait, Some(Block::Signal { mask, .. }) if mask & CHLD != 0))
+            .or_else(|| self.pending.iter().position(|t| t.local.unmasked(CHLD)))
+            .unwrap_or(0);
+        if let Some(t) = self.pending.get_mut(index) {
             t.local.child_exit(pid, status);
         }
     }
@@ -234,6 +242,8 @@ impl Tasks {
     pub(super) fn notify(&mut self, tid: u64, bit: u64) {
         if let Some(t) = self.pending.iter_mut().find(|t| t.tid == tid)
             && t.local.queue(bit)
+            // An event wait must recheck descriptors before taking EINTR.
+            && !matches!(t.wait, Some(Block::Events(_)))
             && !matches!(t.wait, Some(Block::Signal { mask, .. }) if mask & bit != 0)
             && t.wait.take().is_some()
         {
@@ -261,6 +271,7 @@ impl Tasks {
         vm: &mut super::Memory,
         family: &mut super::process::Family,
         fds: &alloc::collections::BTreeMap<i32, super::Descriptor>,
+        actions: &[super::signals::Action; 64],
     ) -> Option<usize> {
         let mut first = None;
         #[cfg(all(any(feature = "parallel-quantum", feature = "batch-turn"), not(feature = "tools")))]
@@ -327,7 +338,14 @@ impl Tasks {
                 },
                 Some(Block::Events(w)) => {
                     let result = events.collect(vm, fds, w);
-                    if result != Ok(0) || w.deadline.is_some_and(|d| d <= now) {
+                    // A child can write a packet, then exit before the
+                    // parent runs. Ready descriptors win over a signal,
+                    // just as when both are pending on initial entry.
+                    if result == Ok(0) && t.local.poll_interrupted(None, actions) {
+                        t.wait = None;
+                        t.regs.rax = (-4i64) as u64;
+                    } else if result != Ok(0) || w.deadline.is_some_and(|d| d <= now) {
+                        t.local.finish_poll();
                         t.wait = None;
                         t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
                     }
@@ -439,6 +457,8 @@ impl Machine<'_> {
             return Err(38);
         }
         if self.tasks.pending.len() + 1 >= self.limits[6].0 as usize {
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            self.family.probe_pressure(super::tail::Pressure::ThreadLimit);
             return Err(11);
         }
         self.vm.writable(stack.checked_sub(8).ok_or(14)?, 8)?;
@@ -793,6 +813,7 @@ impl Machine<'_> {
                 &mut self.vm,
                 &mut self.family,
                 &self.fds,
+                &self.dispositions,
             ) {
                 // The selected peer may have become ready before or during
                 // poll. In either case it must run before another extension.
@@ -921,6 +942,8 @@ impl Machine<'_> {
         // A finite timeout can expire while collecting descriptor readiness.
         if wait.deadline.is_none_or(|deadline| deadline > Instant::now()) {
             self.tasks.wait = Some(Block::Events(wait));
+        } else {
+            self.local.finish_poll();
         }
     }
     pub(super) fn yield_thread(&mut self) {

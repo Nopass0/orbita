@@ -385,11 +385,11 @@ impl<'a> Desktop<'a> {
             .unwrap_or_default()
     }
 
-    /// Fixed classes of the first faulted child's last file lookups.
-    /// Available only with `syscall-tail`. No filenames or arguments.
+    /// Bounded activity of the first two faulted children, including their
+    /// file classes. Only with `syscall-tail`. No identifiers or arguments.
     pub fn child_lookups(&self) -> Option<impl core::fmt::Display + '_> {
         #[cfg(feature = "syscall-tail")]
-        return self.machine.tail.child.as_ref();
+        return self.machine.tail.child_report();
         #[cfg(not(feature = "syscall-tail"))]
         None::<&str>
     }

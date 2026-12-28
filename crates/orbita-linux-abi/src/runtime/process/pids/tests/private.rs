@@ -547,3 +547,5 @@ fn nested_init_signal_authority_and_sigchld_use_each_receivers_pid_scope() {
     assert_eq!(m.wait4([child, p, 0, 0, 0, 0]), Ok(child));
     assert_eq!(m.vm.word(p).unwrap() as u32, 9);
 }
+
+mod ipc;

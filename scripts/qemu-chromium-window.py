@@ -199,6 +199,50 @@ def scanout(terminal, opened):
                 toolbar_cells=len(edges))
 
 
+def child_activity(raw):
+    """Accept only kernel categories and compact syscall/errno summaries."""
+    entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
+             r"ProcOther|Drm|Cpu|System|Device|Other)")
+    control = r"(?:None|Rights|Credentials|Both|Truncated|Closed)"
+    fields = (rf"(none|{entry}(?:,{entry}){{0,7}})"
+              r"(?: capset_denied=(SysAdminOnly|SysChrootOnly|OtherBits|OtherTask))?"
+              r"(?: clone_eagain=(ThreadLimit|ProcessLimit|FamilyLimit|PrivatePidLimit))?"
+              rf"(?: unix_control=({control}(?:,{control})?))?"
+              r"(?: domain=(Outer|PrivateInit|Private|NestedInit|Nested) threads=(one|many)"
+              r" calls((?: [^ \r\n]{2,40}){0,10}) errors((?: [^ \r\n]{2,40}){0,4}))?")
+    match = re.fullmatch(fields, raw)
+    if not match:
+        return None
+    lookups, capset, pressure, unix, domain, threads, calls, errors = match.groups()
+    item = {}
+    if lookups != "none":
+        item["lookups"] = lookups.split(",")
+    if capset:
+        item["capset_denied"] = capset
+    if pressure:
+        item["clone_eagain"] = pressure
+    if unix:
+        item["unix_control"] = unix.split(",")
+    if domain:
+        item.update(domain=domain, threads=threads)
+        call = (r"[CT](\?|0|[1-9][0-9]{0,2})(?:/(\?|[1-9][0-9]{0,2}))?"
+                r"(?:\((WritableCode|NoExec|SharedCeiling|ReadOnly|Filter)\))?"
+                r"(?:x([1-9][0-9]{0,2}))?")
+        for key, text in (("calls", calls), ("errors", errors)):
+            item[key] = []
+            for token in text.split(" ")[1:]:
+                m = re.fullmatch(call, token)
+                if not m:
+                    return None
+                nr, error, denied, count = m.groups()
+                if (nr != "?" and int(nr) >= 512 or error not in (None, "?") and int(error) > 133
+                        or key == "errors" and not error or denied and (nr, error) != ("10", "13")
+                        or count and not 2 <= int(count) <= 255):
+                    return None
+                item[key].append(token)
+    return item
+
+
 def faults(log, mapped, job):
     """Attribute only counters and fixed CPU categories to this mapped window."""
     begin, end = mapped.end(), job.start() if job else len(log)
@@ -243,15 +287,16 @@ def faults(log, mapped, job):
     # data, extra records and malformed fields instead of copying file text.
     lookup = "linux: Wayland first child fault lookups="
     if previous and lookup in body and log.count(lookup) == 1:
-        entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
-                 r"ProcOther|Drm|Cpu|System|Device|Other)")
-        fields = (rf"(none|{entry}(?:,{entry}){{0,7}})"
-                  r"(?: capset_denied=(SysAdminOnly|SysChrootOnly|OtherBits|OtherTask))?")
-        if match := re.search("^" + re.escape(lookup) + fields + r"\r?$", body, re.M):
-            if match[1] != "none":
-                result["child_lookups"] = match[1].split(",")
-            if match[2]:
-                result["child_capset_denied"] = match[2]
+        if match := re.search("^" + re.escape(lookup) + r"([^\r\n]{1,2048})\r?$", body, re.M):
+            parts = match[1].split(" second_lookups=")
+            if len(parts) <= min(previous, 2):
+                items = [child_activity(text) for text in parts]
+                if all(item is not None and (len(items) == 1 or "domain" in item) for item in items):
+                    for key in ("lookups", "capset_denied"):
+                        if key in items[0]:
+                            result["child_" + key] = items[0][key]
+                    if any(key in items[0] for key in ("domain", "clone_eagain", "unix_control")):
+                        result["child_activity"] = items
     result["child_faults"] = previous
     return result
 

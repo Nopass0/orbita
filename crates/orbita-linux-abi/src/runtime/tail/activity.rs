@@ -1,0 +1,124 @@
+//! Keep the last few calls of each child independent of the global ring.
+//! On a fault, freeze the first two histories before the owner is reaped.
+use super::{Call, History, Recent, Tail};
+use crate::prelude::*;
+use crate::runtime::process::pids::Scope;
+use core::fmt::Write;
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::runtime) struct Activity {
+    calls: Recent<10>,
+    errors: Recent<4>,
+}
+
+impl Activity {
+    pub(in crate::runtime) fn push(&mut self, call: Call) {
+        self.calls.push(call);
+        if call.error != 0 {
+            self.errors.push(call);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Domain {
+    Outer,
+    PrivateInit,
+    Private,
+    NestedInit,
+    Nested,
+}
+
+pub(super) struct Snapshot {
+    files: History,
+    activity: Activity,
+    domain: Domain,
+    threaded: bool,
+}
+
+impl Tail {
+    pub(in crate::runtime) fn record_fault(
+        &mut self,
+        files: History,
+        activity: &Activity,
+        scope: Scope,
+        init: bool,
+        threaded: bool,
+    ) {
+        let Some(slot) = self.snapshots.iter_mut().find(|entry| entry.is_none()) else {
+            return;
+        };
+        self.child.get_or_insert(files);
+        let domain = match (scope == Scope::ROOT, scope.first_level(), init) {
+            (true, _, _) => Domain::Outer,
+            (false, true, true) => Domain::PrivateInit,
+            (false, true, false) => Domain::Private,
+            (false, false, true) => Domain::NestedInit,
+            (false, false, false) => Domain::Nested,
+        };
+        *slot = Some(Snapshot {
+            files,
+            activity: *activity,
+            domain,
+            threaded,
+        });
+    }
+
+    pub(in crate::runtime) fn child_report(&self) -> Option<String> {
+        let mut text = self.child?.to_string();
+        for (i, entry) in self.snapshots.iter().flatten().enumerate() {
+            if i > 0 {
+                let _ = write!(text, " second_lookups={}", entry.files);
+            }
+            let threads = if entry.threaded { "many" } else { "one" };
+            let _ = write!(text, " domain={:?} threads={threads} calls", entry.domain);
+            entry.activity.calls.append(&mut text);
+            text.push_str(" errors");
+            entry.activity.errors.append(&mut text);
+        }
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{context::Registers, runtime::Machine, store::Store};
+
+    #[test]
+    fn snapshots_belong_to_the_faulted_process_only_and_are_bounded() {
+        assert!(core::mem::size_of::<Activity>() <= 112);
+        assert!(core::mem::size_of::<Snapshot>() <= 144);
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut regs = Registers::default();
+        m.record_call(123, Some(7));
+        assert!(m.tail.child_report().is_none());
+        for (index, flags) in [17, 0x30000011, 17].into_iter().enumerate() {
+            let id = m.fork_process(&regs, [flags, 0, 0, 0, 0, 0]).unwrap();
+            m.rotate(&mut regs, false).unwrap();
+            match index {
+                0 => {
+                    m.record_call(56, Some(11));
+                    m.record_call(47, None);
+                    m.family.probe_received(false, false, false, true);
+                }
+                1 => {
+                    m.record_call(262, None);
+                    m.record_call(262, None);
+                    m.record_call(444, Some(38));
+                }
+                _ => m.record_call(59, Some(8)),
+            }
+            assert!(m.retire_faulted_child(&mut regs).unwrap());
+            assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Ok(id));
+        }
+        assert_eq!(
+            m.tail.child_report().unwrap(),
+            concat!(
+                "none unix_control=Closed domain=Outer threads=one calls C56/11 C47 errors C56/11",
+                " second_lookups=none domain=PrivateInit threads=one calls C262x2 C444/38 errors C444/38"
+            )
+        );
+    }
+}
