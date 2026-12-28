@@ -217,7 +217,10 @@ fn detach_completes_in_order_and_destroy_retires_callbacks_before_id_reuse() {
     send(&stream, &[Word(0), Word(0), Word(0)], 7, 1);
     submit(&stream, 21);
     pump(&mut m, 2);
-    assert_eq!(read(&stream), callbacks(2, &[20, 21]));
+    let mut detached = Vec::new();
+    event(&mut detached, 7, 1, &[Word(6)]).unwrap();
+    detached.extend(callbacks(2, &[20, 21]));
+    assert_eq!(read(&stream), detached);
     pump(&mut m, 17);
     assert!(read(&stream).is_empty());
 
@@ -230,6 +233,7 @@ fn detach_completes_in_order_and_destroy_retires_callbacks_before_id_reuse() {
     }
     pump(&mut m, 1);
     let mut retired = Vec::new();
+    event(&mut retired, 7, 1, &[Word(6)]).unwrap();
     for id in [9, 8, 20, 21, 7] {
         event(&mut retired, 1, 1, &[Word(id)]).unwrap();
     }

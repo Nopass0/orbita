@@ -279,9 +279,14 @@ fn exterior_shadow_keeps_coordinates_and_resize_does_not_send_duplicate_enter() 
     send(&stream, &[], 7, 6);
     let reply = output(&mut m, &stream);
     let (mut leave, n) = Request::read(&reply).unwrap().unwrap();
-    assert_eq!((leave.id, leave.opcode, n), (13, 1, reply.len()));
+    assert_eq!((leave.id, leave.opcode), (13, 1));
     let _serial = leave.word().unwrap();
     assert_eq!(leave.word(), Ok(7));
+    leave.done().unwrap();
+    let (mut screen, len) = Request::read(&reply[n..]).unwrap().unwrap();
+    assert_eq!((screen.id, screen.opcode, screen.word()), (7, 1, Ok(6)));
+    screen.done().unwrap();
+    assert_eq!(n + len, reply.len());
 }
 
 #[test]

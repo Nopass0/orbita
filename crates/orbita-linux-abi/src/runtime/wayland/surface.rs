@@ -18,7 +18,6 @@ pub(super) struct Surface {
     callbacks: Vec<u32>,
     pub(super) configure: Option<u32>,
     pub(super) ready: bool,
-    entered: bool,
     detach: bool,
     // Object IDs can be reused after delete_id, including by a second
     // connection. A fresh reference identifies each mapped extent.
@@ -97,11 +96,11 @@ impl Client {
                 if core::mem::take(&mut s.detach) {
                     if let Some(old) = s.owner.take() {
                         self.unfocus(r.id, &old)?;
+                        self.surface_outputs(r.id, false)?;
                     }
                     s.placement = Default::default();
                     s.configure = None;
                     s.ready = false;
-                    s.entered = false;
                     #[cfg(not(feature = "tools"))]
                     self.finish_frames(Some(r.id), ms)?;
                     for id in s.callbacks.drain(..) {
@@ -155,6 +154,7 @@ impl Client {
                         if let Some(bounds) = crop {
                             image.viewport(bounds)?;
                         }
+                        let entering = s.owner.is_none();
                         let extent = (image.width, image.height);
                         if s.owner.as_deref() != Some(&extent) {
                             let owner = Rc::new(extent);
@@ -163,15 +163,8 @@ impl Client {
                             }
                         }
                         image.owner = s.owner.clone();
-                        if !s.entered {
-                            if let Some((output, _)) = self
-                                .objects
-                                .iter()
-                                .find(|(_, o)| matches!(o, Object::Output))
-                            {
-                                event(&mut self.output, r.id, 0, &[Word(*output)])?;
-                            }
-                            s.entered = true;
+                        if entering {
+                            self.surface_outputs(r.id, true)?;
                         }
                     }
                     // An ID may already refer to a replacement buffer. Release
@@ -287,9 +280,9 @@ impl Client {
                 let old = s.owner.take();
                 s.ready = false;
                 s.configure = None;
-                s.entered = false;
                 if let Some(old) = old {
                     self.unfocus(base, &old)?;
+                    self.surface_outputs(base, false)?;
                 }
                 return Ok(false);
             }
@@ -350,7 +343,7 @@ impl Client {
             12 => {} // fullscreen is not exposed to this host
             11 => {
                 let output = r.word()?;
-                if output != 0 && !matches!(self.objects.get(&output), Some(Object::Output)) {
+                if output != 0 && !matches!(self.objects.get(&output), Some(Object::Output(_))) {
                     return Err("unknown fullscreen output");
                 }
             }

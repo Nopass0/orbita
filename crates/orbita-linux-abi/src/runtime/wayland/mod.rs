@@ -26,6 +26,7 @@ mod keyboard;
 #[cfg(not(feature = "tools"))]
 mod keymap;
 mod objects;
+mod outputs;
 mod pointer;
 mod preview;
 #[cfg(feature = "tools")]
@@ -233,7 +234,9 @@ enum Object {
     Display,
     Registry,
     Compositor,
-    Output,
+    Output(u32),
+    XdgOutputManager(u32),
+    XdgOutput,
     Seat(u32),
     Pointer(pointer::Pointer),
     #[cfg(not(feature = "tools"))]

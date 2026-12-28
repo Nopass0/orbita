@@ -7,10 +7,11 @@ use alloc::rc::Rc;
 const GLOBALS: &[(&str, u32)] = &[
     ("wl_compositor", 4),
     ("wl_shm", 1),
-    ("wl_output", 2),
+    ("wl_output", 4),
     ("wl_seat", 4),
     ("xdg_wm_base", 1),
     ("zxdg_decoration_manager_v1", 1),
+    ("zxdg_output_manager_v1", 3),
 ];
 
 impl Object {
@@ -19,7 +20,9 @@ impl Object {
             Display => "wl_display",
             Registry => "wl_registry",
             Compositor => "wl_compositor",
-            Output => "wl_output",
+            Output(_) => "wl_output",
+            XdgOutputManager(_) => "zxdg_output_manager_v1",
+            XdgOutput => "zxdg_output_v1",
             Seat(_) => "wl_seat",
             Pointer(_) => "wl_pointer",
             #[cfg(not(feature = "tools"))]
@@ -58,40 +61,8 @@ impl Client {
                 }
                 Ok(())
             }
-            "wl_output" => {
-                self.create(id, Output)?;
-                let (width, height, mm_w, mm_h) = if self.client_frame {
-                    (1920, 1080, 508, 286)
-                } else {
-                    (1280, 720, 339, 191)
-                };
-                event(
-                    &mut self.output,
-                    id,
-                    0,
-                    &[
-                        Word(0),
-                        Word(0),
-                        Word(mm_w),
-                        Word(mm_h),
-                        Word(0),
-                        Text("Orbita"),
-                        Text("Desktop"),
-                        Word(0),
-                    ],
-                )?;
-                event(
-                    &mut self.output,
-                    id,
-                    1,
-                    &[Word(3), Word(width), Word(height), Word(super::REFRESH_HZ * 1_000)],
-                )?;
-                if version >= 2 {
-                    event(&mut self.output, id, 3, &[Word(1)])?;
-                    event(&mut self.output, id, 2, &[])?;
-                }
-                Ok(())
-            }
+            "wl_output" => self.bind_output(id, version),
+            "zxdg_output_manager_v1" => self.create(id, XdgOutputManager(version)),
             "wl_seat" => {
                 self.create(id, Seat(version))?;
                 let capabilities = u32::from(self.interactive);
@@ -142,6 +113,11 @@ impl Client {
                 }
             }
             (Registry, 0) => self.bind(&mut r)?,
+            (Output(version), 0) if *version >= 3 => retain = false,
+            (XdgOutputManager(_), 0) | (XdgOutput, 0) => retain = false,
+            (XdgOutputManager(version), 1) => {
+                self.get_xdg_output(*version, r.word()?, r.word()?)?;
+            }
             (Seat(version), 0) if self.interactive => {
                 let pointer = super::pointer::Pointer::new(*version, r.id);
                 self.create(r.word()?, Pointer(pointer))?;

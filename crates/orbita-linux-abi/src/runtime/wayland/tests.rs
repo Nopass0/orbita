@@ -2,6 +2,7 @@ use super::*;
 use crate::runtime::{Store, domain::Address};
 
 mod native;
+mod outputs;
 #[cfg(not(feature = "tools"))]
 mod startup;
 #[cfg(not(feature = "tools"))]
