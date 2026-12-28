@@ -109,7 +109,43 @@ def scanout(before, shown, width, height, closed=None):
                 closed_fraction=round(restored / max(1, edits), 5))
 
 
-def diagnostic(log, data):
+# A loader message is controlled by a guest process. Never publish even a
+# plausible-looking file name from that message. Match only known SONAMEs
+# in a normal loader error and return our own constants.
+LIBRARY_NAMES = (
+    "libc.so.6", "libdl.so.2", "libgcc_s.so.1", "libm.so.6", "libpthread.so.0",
+    "ld-linux-x86-64.so.2", "libstdc++.so.6", "librt.so.1", "libatomic.so.1",
+    "libX11.so.6", "libX11-xcb.so.1", "libxcb.so.1", "libXcursor.so.1",
+    "libgtk-3.so.0", "libgtk-4.so.1", "libgdk-3.so.0", "libglib-2.0.so.0",
+    "libgobject-2.0.so.0", "libgio-2.0.so.0", "libgdk_pixbuf-2.0.so.0",
+    "libnotify.so.4", "libcairo.so.2", "libpango-1.0.so.0", "libasound.so.2",
+    "libwayland-client.so.0", "libxkbcommon.so.0", "libdbus-1.so.3", "libudev.so.1",
+    "libsecret-1.so.0", "libcurl.so.4", "libssl.so.3", "libcrypto.so.3", "libnss3.so",
+    "libGL.so.1", "libEGL.so.1", "libvulkan.so.1", "libgbm.so.1", "libdrm.so.2",
+    "libz.so.1", "libzstd.so.1", "libarchive.so.13", "libfontconfig.so.1",
+)
+
+
+def loader_detail(body):
+    """Classify a matching job's bounded stderr without retaining an excerpt."""
+    cause = "unknown"
+    for fragment, label in ((b"no such file or directory", "not_found"),
+                             (b"permission denied", "denied"),
+                             (b"failed to map segment", "mapping"),
+                             (b"cannot allocate memory", "memory"),
+                             (b"wrong elf class", "architecture"),
+                             (b"undefined symbol", "symbol")):
+        if fragment in body:
+            cause = label
+            break
+    hits = {name for name in LIBRARY_NAMES
+            if re.search(rb"(?:^|[ /:])" + re.escape(name.lower().encode()) +
+                         rb": (?:cannot open shared object|failed to map segment|wrong elf class)", body)}
+    return dict(soname=next(iter(hits)) if len(hits) == 1 else "unknown",
+                cause=cause, updater=b"updater_bootstrap:" in body)
+
+
+def diagnostic(log, data, *, proof=None):
     """Only export fixed error categories, never stderr or a child path."""
     jobs, lines = list(JOB.finditer(log)), data.splitlines()
     if (len(jobs) != 1 or int(jobs[0][2]) == 0 or not 1 < len(lines) <= 9
@@ -126,6 +162,8 @@ def diagnostic(log, data):
         ("missing_file", rb"no such file or directory"),
     ):
         if re.search(pattern, body):
+            if proof is not None and label == "library":
+                proof["loader"] = loader_detail(body)
             return label
     return "unclassified"
 
@@ -289,7 +327,7 @@ def exercise(qmp, out, root, verifier, proof):
     else:
         capture("stopped")
     if (job := JOB.search(log)) and job[2] != "0":
-        category = diagnostic(log, result("jobs > reason", "reason"))
+        category = diagnostic(log, result("jobs > reason", "reason"), proof=proof)
         if category:
             proof["stderr_category"] = category
 

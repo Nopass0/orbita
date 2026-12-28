@@ -142,6 +142,28 @@ class DiscordWindow(unittest.TestCase):
         self.assertIsNone(probe["diagnostic"](failed * 2, data))
         self.assertIsNone(probe["diagnostic"](END, data))
 
+    def test_loader_detail_is_bounded_and_tied_to_an_exited_job(self):
+        failed = END.replace("exit=0", "exit=2")
+        footer = failed.removeprefix("desktop job ").encode()
+        body = (b"stderr  /private/user/updater_bootstrap: error while loading shared libraries: "
+                b"libX11.so.6: cannot open shared object file: No such file or directory\n")
+        proof = {}
+        classify = probe["diagnostic"]
+        self.assertIsNone(classify(failed, body + footer.replace(b"pid=8", b"pid=9"), proof=proof))
+        self.assertFalse(proof)
+        self.assertEqual(classify(failed, body + footer, proof=proof), "library")
+        self.assertEqual(proof["loader"], dict(soname="libX11.so.6", cause="not_found", updater=True))
+        self.assertNotIn("private", json.dumps(proof))
+        for error in (body.replace(b"libX11.so.6", b"privatelibX11.so.6"),
+                      body.replace(b"libX11.so.6", b"libX11.so.6.private"),
+                      body + body.replace(b"libX11.so.6", b"libm.so.6")):
+            self.assertEqual(classify(failed, error + footer, proof=proof), "library")
+            self.assertEqual(proof["loader"]["soname"], "unknown")
+            self.assertNotIn("private", json.dumps(proof))
+        denied = body.replace(b"No such file or directory", b"Permission denied")
+        self.assertEqual(classify(failed, denied + footer, proof=proof), "library")
+        self.assertEqual(proof["loader"]["cause"], "denied")
+
     def test_flat_or_unchanged_pixels_cannot_confirm_a_surface(self):
         # Keep this test independent of any Discord assets or appearance.
         before = (1920, 1080, bytes(1920 * 1080 * 3))
