@@ -705,6 +705,92 @@ class TelegramPair(unittest.TestCase):
             lines.append(f"desktop job telegram exit=0 slices={i+1} pid=1")
             path.with_name("serial.log").write_text("\r\n".join(lines) + "\r\n")
 
+    def build_buffer_series(self):
+        self.build_stack_series()
+        marker = ("linux: Telegram paired buffers transferred=676 offered=676 prefix_bytes=97344 "
+                  "avoided_bytes=177112000 matched=676 busy_entry=675 busy=0")
+        for name, path in self.paths.items():
+            serial = path.with_name("serial.log")
+            lines = [line for line in serial.read_text().splitlines() if "initial stack" not in line]
+            lines[2:2] = [
+                "linux: Telegram first sectors bytes=43520",
+                "linux: Telegram AHCI body commands=678 paired=676 quads=0 bytes=354918400",
+                *([marker] if name in pair.ENABLED else []),
+                "linux: Telegram body us requests=678 work_calls=678 receive_calls=678 elapsed=778 "
+                "stream=100 work=70 receive=22 transport=8",
+                "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=3",
+                "linux: Telegram read verification prefix=1353 blocks=1354 main=676",
+                "linux: Telegram verification blocks=1354 main=677 offloaded=677 workers=1",
+                "linux: Telegram verified 100%",
+                "linux: ORBIMG programs=4 libraries=384 source_files=0",
+            ]
+            serial.write_text("\r\n".join(lines) + "\r\n")
+        return marker + "\n"
+
+    def test_paired_buffers_keep_full_checks_and_measure_both_first_frame_and_response(self):
+        marker = self.build_buffer_series()
+        serial = self.paths["repeat"].with_name("serial.log")
+        # Reclamation can bypass the helper. Offers alone are not confirmed hashes.
+        late = ("linux: Telegram paired buffers transferred=630 offered=607 prefix_bytes=87408 "
+                "avoided_bytes=159034000 matched=457 busy_entry=542 busy=46\n")
+        serial.write_text(serial.read_text().replace(marker, late) + "private serial bytes\n")
+        result = self.cli("--paired-buffer", "--cpus", "2")
+        self.assertNotIn("private serial", json.dumps(result))
+        self.assertEqual((result["comparison"], result["cpus"]), ("paired_buffer", 2))
+        self.assertEqual(result["initial_transfers"]["enabled"], result["initial_transfers"]["baseline"])
+        self.assertEqual(result["mean_enabled"]["guest_buffer_avoided_bytes"], 168073000)
+        self.assertEqual(result["mean_baseline"]["guest_buffer_avoided_bytes"], 0)
+        for i, name in enumerate(pair.BOOTS):
+            run = result["runs"][name]
+            self.assertEqual(run["guest_file_to_first_frame_bytes"], 354961920)
+            self.assertEqual(run["guest_buffer_matched"] > 0, name in pair.ENABLED)
+            self.assertEqual(run["guest_body_receive_us"], 22)
+            self.assertEqual(run["guest_checked_inline"] + run["guest_checked_helper"]
+                             + run["guest_checked_after_read"], 1354)
+            self.assertEqual(run["guest_first_frame_ms"], 12)
+            self.assertEqual(run["host_launch_to_frame_ms"], 7)
+            self.assertEqual(run["host_launch_to_input_repaint_ms"], 25 + i)
+            self.assertEqual(run["host_press_to_repaint_ms"], 2)
+            self.assertEqual(run["host_release_to_repaint_ms"], 1)
+        for bad in (None, 1, True, 2.0, 3):
+            with self.assertRaises(ValueError):
+                pair.compare(self.root, paired_buffer=True, cpus=bad)
+        for extra in ("shared_read", "demand_stack", "demand_libraries", "batch_turn"):
+            with self.assertRaisesRegex(ValueError, "select one"):
+                pair.compare(self.root, paired_buffer=True, cpus=2, **{extra: True})
+
+    def test_paired_buffers_reject_missing_or_unproved_handoffs_wrong_bytes_and_crossed_logs(self):
+        marker = self.build_buffer_series()
+        for name, path in self.paths.items():
+            serial = path.with_name("serial.log")
+            original = serial.read_text()
+            invalid = [original + marker, original + "linux: Telegram prepared in dock\n",
+                       original.replace("verification blocks=1354", "verification blocks=1353"),
+                       original.replace("bytes=43520", "bytes=43521"), original.replace("paired=676", "paired=675"),
+                       original.replace("prefix=1353", "prefix=1352"), original.replace("stream=100", "stream=101"),
+                       original.replace("verified 100%", "verified 95%"), original.replace("source_files=0", "source_files=1"),
+                       original.replace("first elapsed_ms=12", "first elapsed_ms=13"), original + "PANIC:\n"]
+            if name in pair.ENABLED:
+                invalid.extend((original.replace(marker, ""), original.replace(marker, "") + marker,
+                                original.replace("matched=676", "matched=0"),
+                                original.replace("matched=676", "matched=0676"),
+                                original.replace("matched=676", "matched=677"),
+                                original.replace("offered=676", "offered=675"),
+                                original.replace("transferred=676", "transferred=675"),
+                                original.replace("busy_entry=675", "busy_entry=676"),
+                                original.replace("busy=0", "busy=1"),
+                                original.replace("97344", "97343").replace("177112000", "177112001"),
+                                original.replace("177112000", "177112001")))
+            for bad in invalid:
+                self.assertNotEqual(original, bad)
+                serial.write_text(bad)
+                with self.assertRaises(ValueError):
+                    pair.compare(self.root, paired_buffer=True, cpus=2)
+            serial.write_text(original)
+        self.paths["repeat"].with_name("serial.log").write_text(self.paths["measure"].with_name("serial.log").read_text())
+        with self.assertRaisesRegex(ValueError, "duplicate paired buffer serial"):
+            pair.compare(self.root, paired_buffer=True, cpus=2)
+
     def test_stack_uses_the_same_full_reader_and_proves_the_mapping_before_first_entry(self):
         for cpus in (1, 2):
             self.build_stack_series(cpus)

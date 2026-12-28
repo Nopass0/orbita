@@ -75,6 +75,31 @@ impl Packages {
         }
     }
 
+    /// Reserve only on the already-selected physical transport.
+    #[cfg(feature = "test-paired-buffer")]
+    pub(crate) fn reserve_paired_buffer(&self) -> Option<Vec<u16>> {
+        #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+        if let Reader::Ahci(port) = &*self.0.lock() {
+            return port.reserve_paired_buffer();
+        }
+        None
+    }
+
+    #[cfg(feature = "test-paired-buffer")]
+    pub(crate) fn exchange_paired_buffer(
+        &self,
+        lba: u32,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&mut Vec<u16>) -> bool,
+    ) -> bool {
+        #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+        if let Reader::Ahci(port) = &mut *self.0.lock() {
+            return port.exchange_paired_buffer(lba, work, receive);
+        }
+        let _ = (lba, work, receive);
+        false
+    }
+
     /// Try the largest window before the first body read. No command is
     /// issued and a failed allocation does not consume the smaller option.
     pub(crate) fn prepare_quad_reads(&self) -> bool {

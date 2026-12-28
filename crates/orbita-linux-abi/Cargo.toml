@@ -12,6 +12,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 [features]
 default = []
 desktop-profile = ["dep:sha2"]
+# Verify completed owned pairs without a second full block copy.
+paired-buffer = ["desktop-profile"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.
 demand-libraries = ["desktop-profile"]
 # Explicit direct desktop experiment. Defer complete ORBIMG3 RX pages only.

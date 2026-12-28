@@ -27,6 +27,8 @@ const BATCH_BYTES: usize = 256 << 10;
 const PAIRED_BYTES: usize = 2 * BATCH_BYTES;
 const QUAD_BYTES: usize = 4 * BATCH_BYTES;
 const PRD_BYTES: usize = 4 << 20;
+#[cfg(feature = "paired-buffer")]
+mod paired;
 const _: () = assert!(QUAD_BYTES <= PRD_BYTES && QUAD_BYTES / SECTOR_BYTES <= u16::MAX as usize);
 const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
 const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
@@ -728,7 +730,7 @@ mod dma_layout_tests {
 
     // Host-only command list, DMA window and port registers. No device is
     // probed. Force the 64 KiB fallback so a large request always splits.
-    fn memory_disk(registers: &mut [u32; 32]) -> AhciDisk {
+    pub(super) fn memory_disk(registers: &mut [u32; 32]) -> AhciDisk {
         let mut memory = vec![0u8; DMA_BYTES];
         let base = memory.as_mut_ptr();
         // SAFETY: same allocation and alignment as AhciDisk::probe.

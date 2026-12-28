@@ -35,6 +35,8 @@ pub struct TelegramReader {
     padding: Option<usize>,
     body_reads: BodyReads,
     overlap: Option<Arc<ReadVerification>>,
+    #[cfg(feature = "paired-buffer")]
+    exchange: Option<overlap::Exchange>,
     sealed_blocks: usize,
     sealed_inline: usize,
     partial: Option<usb::Partial>,
@@ -53,6 +55,8 @@ impl TelegramReader {
             padding: None,
             body_reads: BodyReads::Chunk,
             overlap: None,
+            #[cfg(feature = "paired-buffer")]
+            exchange: None,
             sealed_blocks: 0,
             sealed_inline: 0,
             partial: None,

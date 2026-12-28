@@ -129,7 +129,20 @@ impl Reading {
         let initial = self.reader.bytes_read() == 0;
         // Authenticate the table and reserve the complete destination
         // before accepting any streamed body sectors.
-        let result = if initial {
+        #[cfg(feature = "test-paired-buffer")]
+        let exchanged = self.parallel && self.medium.stream == Some(Stream::Ahci)
+            && self.reader.try_paired_buffer(self.posted, |work, receive| {
+                self.body.measure_pair(super::desktop::now_us, work, receive, |work, receive| {
+                    self.medium.disk.exchange_paired_buffer(lba, work, receive)
+                })
+            })?;
+        #[cfg(not(feature = "test-paired-buffer"))]
+        let exchanged = false;
+        let result = if exchanged {
+            // One complete nonterminal pair was accepted. Keep the same
+            // dispatch cadence, without issuing a second device request.
+            None
+        } else if initial {
             self.reader.push(|chunk| {
                 self.medium.disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
             })?
@@ -190,6 +203,10 @@ impl Reading {
                         workers, free, paired, || self.medium.disk.prepare_paired_reads(),
                     ) {
                         self.parallel = true;
+                        #[cfg(feature = "test-paired-buffer")]
+                        if workers == 1 && paired.is_none() && free >= (104 << 20) {
+                            self.reader.enable_paired_buffer(|| self.medium.disk.reserve_paired_buffer());
+                        }
                         check::share(source);
                     }
                 }
@@ -240,6 +257,10 @@ impl Session {
                             "linux: Telegram USB body commands={} bytes={}",
                             read.body.commands, read.body.bytes
                         )),
+                    }
+                    #[cfg(feature = "test-paired-buffer")]
+                    if let Some(counters) = read.reader.paired_buffer_stats() {
+                        log_line_fmt(format_args!("linux: Telegram paired buffers {counters}"));
                     }
                     log_line_fmt(format_args!("linux: Telegram body us {}", read.body));
                     self.launch.finish_reading(read.body.last);

@@ -1,5 +1,7 @@
 //! Test-kit timing for one foreground reader. The header, final checks and
 //! worker CPU time are outside these synchronous body transfer intervals.
+#[cfg(feature = "test-paired-buffer")]
+use alloc::vec::Vec;
 use core::fmt;
 
 #[derive(Default)]
@@ -18,6 +20,44 @@ pub(crate) struct Transfers {
 }
 
 impl Transfers {
+    // A leased pair has exactly one complete transfer and one consuming
+    // receive. Time the actual append, never a placeholder notification.
+    #[cfg(feature = "test-paired-buffer")]
+    pub(crate) fn measure_pair(
+        &mut self,
+        now: impl Fn() -> u64,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&mut Vec<u16>) -> bool,
+        stream: impl FnOnce(&mut dyn FnMut(), &mut dyn FnMut(&mut Vec<u16>) -> bool) -> bool,
+    ) -> bool {
+        let start = now();
+        if self.requests == 0 {
+            self.first = start;
+        }
+        self.requests += 1;
+        let ok = stream(
+            &mut || {
+                let began = now();
+                work();
+                self.work += now().saturating_sub(began);
+                self.work_calls += 1;
+            },
+            &mut |words| {
+                let bytes = size_of_val(words.as_slice());
+                let began = now();
+                let accepted = receive(words);
+                self.receive += now().saturating_sub(began);
+                self.commands += 1;
+                self.paired += usize::from(bytes == 512 << 10);
+                self.bytes += bytes;
+                accepted
+            },
+        );
+        self.last = now();
+        self.stream += self.last.saturating_sub(start);
+        ok
+    }
+
     // One request may be split into several commands. Count work invocations
     // even when no preceding block is ready. A skipped callback costs zero.
     pub(crate) fn measure(
@@ -85,6 +125,39 @@ mod tests {
     use super::Transfers;
     use alloc::format;
     use core::cell::Cell;
+
+    #[cfg(feature = "test-paired-buffer")]
+    #[test]
+    fn owned_and_borrowed_receives_share_the_same_clock_and_byte_accounting() {
+        let clock = Cell::new(10_u64);
+        let now = || clock.get();
+        let advance = |us| clock.set(now() + us);
+        let mut body = Transfers::default();
+        let mut pair = alloc::vec![0; 256 << 10];
+        let origin = pair.as_ptr();
+        assert!(body.measure_pair(now, &mut || advance(5), &mut |words| {
+            assert_eq!(words.as_ptr(), origin);
+            advance(3);
+            true
+        }, |work, receive| {
+            work();
+            advance(2);
+            receive(&mut pair)
+        }));
+        advance(11);
+        assert!(body.measure(now, &mut || advance(4), &mut |_| {
+            advance(2);
+            true
+        }, |work, receive| {
+            work();
+            receive(&[0; 512])
+        }));
+        assert_eq!((body.commands, body.paired, body.bytes), (2, 1, (512 << 10) + 512));
+        assert_eq!((body.first, body.last, body.stream, body.work, body.receive), (10, 37, 16, 9, 5));
+        assert!(!body.measure_pair(now, &mut || panic!("no work"),
+            &mut |_| panic!("invalid delivery"), |_, _| false));
+        assert_eq!(body.commands, 2);
+    }
 
     #[test]
     fn split_commands_count_each_copy_and_exclude_gaps_from_stream_time() {

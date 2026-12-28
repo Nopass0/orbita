@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Transfer completed AHCI pairs with an independently reserved replacement.
+paired-buffer = []
 bluetooth-lab = ["orbita-mobile/bluetooth-lab"]
 virgl-readback-smoke = []
 experimental-rtl816x = []

@@ -36,6 +36,7 @@ python3() {
         return
     fi
     echo "$*" >> events
+    if [[ "$2" == scripts/telegram_pair.py && "${PAIR_EXIT:-0}" == 2 ]]; then return 2; fi
     echo "${RESET:-denied}" > state
     if [[ "$*" == *--record-click* ]]; then
         while [[ "$1" != --output ]]; do shift; done
@@ -146,6 +147,22 @@ class GuestAccess(unittest.TestCase):
     def test_stack_compares_full_readers_on_eight_unpolled_offline_boots(self):
         self.check_demand_series("demand-stack", "", same_reader=True)
 
+    def test_paired_buffers_only_run_the_full_reader_on_two_cpus(self):
+        self.check_demand_series("paired-buffer", "", same_reader=True, cpu_counts=(2,))
+        self.assertFalse((self.root / "proof/cpu-1").exists())
+
+    def test_paired_buffers_never_publish_a_failed_comparison(self):
+        (self.root / "control").touch()
+        for accelerator in ("tcg", "kvm:tcg"):
+            result = self.launch(*TELEGRAM, ORBITA_QEMU_ACCEL=accelerator,
+                                 ORBITA_TELEGRAM_BASELINE="control", ORBITA_TELEGRAM_BATCH="paired-buffer")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.events, [])
+        result = self.launch(*TELEGRAM, PAIR_EXIT="2", ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_TELEGRAM_BATCH="paired-buffer")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.root / "proof/cpu-2/pair.txt").exists())
+
     def test_stack_never_falls_back_to_emulation_or_a_partial_comparison(self):
         (self.root / "control").touch()
         for accel in ("tcg", "kvm:tcg"):
@@ -169,13 +186,13 @@ class GuestAccess(unittest.TestCase):
         self.check_demand_series("sparse-invlpg4", "--telegram-demand-shared-window --telegram-demand-borrow",
                                  same_reader=True)
 
-    def check_demand_series(self, mode, candidate=None, *, same_reader=False):
+    def check_demand_series(self, mode, candidate=None, *, same_reader=False, cpu_counts=(1, 2)):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
                              ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH=mode)
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = []
-        for n in (1, 2):
+        for n in cpu_counts:
             command = (f"-B scripts/qemu-elf.py telegram-desktop {{}} pkg code vars --cpus {n} "
                        "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
                        f"--telegram-settings --accel kvm --output proof/cpu-{n}/")
@@ -213,6 +230,8 @@ class GuestAccess(unittest.TestCase):
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("paired-buffer", "0", "0", ""), ("paired-buffer", "1", "0", "control"),
+                ("paired-buffer", "0", "1", "control"),
                 ("demand-stack", "0", "0", ""), ("demand-stack", "1", "0", "control"),
                 ("demand-stack", "0", "1", "control"),
                 ("demand-libraries", "0", "0", ""), ("demand-libraries", "1", "0", "control"),

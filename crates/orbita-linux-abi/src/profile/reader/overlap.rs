@@ -13,12 +13,19 @@ use core::mem;
 use sha2::{Digest, Sha256};
 use spin::Mutex;
 
+#[cfg(feature = "paired-buffer")]
+mod exchange;
+#[cfg(feature = "paired-buffer")]
+pub(super) use exchange::Exchange;
+
 const SLOTS: usize = 3;
 const FAILED: &str = "profile data verification failed";
 
 struct Block {
     number: usize,
     expected: [u8; 32],
+    #[cfg(feature = "paired-buffer")]
+    window: Option<exchange::Window>,
     bytes: Vec<u8>,
 }
 
@@ -173,6 +180,10 @@ impl TelegramReader {
         if let Some(work) = self.overlap.take() {
             let _ = work.seal();
         }
+        #[cfg(feature = "paired-buffer")]
+        {
+            self.exchange = None;
+        }
     }
 }
 
@@ -194,6 +205,15 @@ impl ReadVerification {
     // Only the reader produces work. If the pool is full, the next call
     // resumes at the first missing block, never at the latest disk offset.
     pub(super) fn offer(&self, file: &[u8], first: usize) -> Result<(), &'static str> {
+        self.offer_with(file, first, |block, _, bytes| block.bytes.extend_from_slice(bytes))
+    }
+
+    fn offer_with(
+        &self,
+        file: &[u8],
+        first: usize,
+        fill: impl FnOnce(&mut Block, usize, &[u8]),
+    ) -> Result<(), &'static str> {
         let (number, mut bytes) = {
             let mut queue = self.queue.lock();
             if queue.failed {
@@ -217,7 +237,14 @@ impl ReadVerification {
         let mut expected = [0; 32];
         expected.copy_from_slice(&file[slot..slot + 32]);
         bytes.clear();
-        bytes.extend_from_slice(&file[start..start + BLOCK]);
+        let mut block = Block {
+            number,
+            expected,
+            bytes,
+            #[cfg(feature = "paired-buffer")]
+            window: None,
+        };
+        fill(&mut block, start, &file[start..start + BLOCK]);
 
         let mut queue = self.queue.lock();
         if queue.failed {
@@ -226,11 +253,7 @@ impl ReadVerification {
         // Earlier blocks may have finished during the copy. A busy slot
         // cannot be retired until this worker publishes a successful check.
         let i = number - queue.verified;
-        queue.slots[i] = Slot::Ready(Block {
-            number,
-            expected,
-            bytes,
-        });
+        queue.slots[i] = Slot::Ready(block);
         Ok(())
     }
 
@@ -250,6 +273,12 @@ impl ReadVerification {
     }
 
     fn verify(&self, block: Block) -> bool {
+        #[cfg(feature = "paired-buffer")]
+        let valid = match block.window {
+            Some(window) => window.verify(&block.bytes, &block.expected),
+            None => Sha256::digest(&block.bytes)[..] == block.expected,
+        };
+        #[cfg(not(feature = "paired-buffer"))]
         let valid = Sha256::digest(&block.bytes)[..] == block.expected;
         self.finish(block.number, block.bytes, valid, false)
     }
@@ -344,11 +373,21 @@ impl ReadVerification {
     pub(super) fn seal(&self) -> Result<(usize, usize), &'static str> {
         let mut queue = self.queue.lock();
         queue.sealed = true;
-        if queue.failed {
+        let result = if queue.failed {
             Err(FAILED)
         } else {
             Ok((queue.verified, queue.inline))
+        };
+        #[cfg(feature = "paired-buffer")]
+        {
+            // A cancelled reader must not pin an unclaimed window merely
+            // because an old worker still owns a queue handle. Any active
+            // claim owns its own storage and finish rejects sealed queues.
+            let retired = mem::take(&mut queue.slots);
+            drop(queue);
+            drop(retired);
         }
+        result
     }
 }
 

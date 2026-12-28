@@ -445,7 +445,7 @@ def library_traffic(medium, guest, *, primary=None):
     return mapped, first, stop
 
 
-def library_metrics(report, enabled, cpus, *, primary=None):
+def library_metrics(report, enabled, cpus, *, primary=None, read_costs=False):
     """Compare the same launch milestones while allowing the read policy to change."""
     guest, medium = report["guest_timings"], report["launch_medium"]
     host = report["host_timings_ms"]
@@ -463,6 +463,7 @@ def library_metrics(report, enabled, cpus, *, primary=None):
         raise ValueError("unexpected library comparison CPU, scheduler or input mode")
     _, length, full = elf_telegram.profile_geometry()
     geometry = dict(device="p", file_bytes=length, full_transfer_bytes=full)
+    shared = {}
     frame_ms = counter(guest, "first_frame_ms")
     if enabled:
         if "launch_to_volume" in host or "launch_to_first_transfer" in host:
@@ -482,7 +483,7 @@ def library_metrics(report, enabled, cpus, *, primary=None):
         if cpus == 1:
             single_cpu_metrics(medium, guest, control)
         else:
-            shared_read_metrics(medium, guest, control.copy(), True)
+            shared = shared_read_metrics(medium, guest, control.copy(), True)
         mapped_ms = counter(guest, "mount_ms") + counter(guest["phases_ms"], "open_process", 0)
         if mapped_ms + counter(guest["phases_ms"], "run_until_frame") != frame_ms:
             raise ValueError("inconsistent control mapping interval")
@@ -494,25 +495,31 @@ def library_metrics(report, enabled, cpus, *, primary=None):
                    guest_run_until_frame_ms=frame_ms - mapped_ms, guest_first_frame_ms=frame_ms,
                    host_launch_to_mapped_ms=host["launch_to_mapped"],
                    host_launch_to_frame_ms=host["launch_to_frame"])
+    if read_costs:
+        metrics.update(shared)
     metrics.update(submission_metrics(guest))
     return geometry, metrics
 
 
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-           private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False):
+           private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False,
+           paired_buffer=False):
     if paging is not None:
         if paging not in ("primary", "readonly", "cluster", "reuse", "direct") or demand_libraries:
             raise ValueError("select one primary paging experiment")
         demand_libraries = True
+    full_reader = demand_stack or paired_buffer
     if sum((batch, serial, vectors, budget, quad, parallel, shared_read,
-            private_fork, pinned_rx, batch_turn, private_paired, demand_libraries, demand_stack)) > 1:
+            private_fork, pinned_rx, batch_turn, private_paired, demand_libraries, demand_stack, paired_buffer)) > 1:
         raise ValueError("select one comparison")
-    if demand_libraries or demand_stack:
+    if paired_buffer and cpus != 2:
+        raise ValueError("paired buffers require --cpus 2 and one verifier")
+    if demand_libraries or full_reader:
         if type(cpus) is not int or cpus not in (1, 2):
             raise ValueError("the cold comparison requires --cpus 1 or 2")
     elif cpus is not None:
-        raise ValueError("--cpus only applies to demand comparisons")
+        raise ValueError("--cpus only applies to cold comparisons")
     single = private_fork or pinned_rx or batch_turn
     two_cpus = parallel or shared_read or private_paired or cpus == 2
     cold = cold_launch(report, parallel=two_cpus, demand=demand_libraries and enabled)
@@ -524,7 +531,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    ordinary_leader = batch or serial or vectors or budget or quad or single or demand_libraries or demand_stack
+    ordinary_leader = batch or serial or vectors or budget or quad or single or demand_libraries or full_reader
     if ((not two_cpus and (leader > 0) != (enabled or ordinary_leader))
             or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
@@ -558,11 +565,15 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_snapshot_enter_us=counter(phases["snapshot"], "enter_us", 0),
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
-    if demand_stack:
+    if full_reader:
         # Apply every ordinary-reader check to both sides, including DMA
         # integrity and matched AHCI worker policy for this CPU count.
-        geometry, full = library_metrics(report, False, cpus)
+        geometry, full = library_metrics(report, False, cpus, read_costs=paired_buffer)
         metrics.update(full)
+        if paired_buffer:
+            host = report["host_timings_ms"]
+            metrics.update(host_press_to_repaint_ms=host["press_to_repaint"],
+                           host_release_to_repaint_ms=host["release_to_repaint"])
         metrics["guest_open_process_ms"] = counter(guest["phases_ms"], "open_process", 0)
     elif demand_libraries:
         geometry, library = library_metrics(report, enabled, cpus,
@@ -577,7 +588,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         limit = (256 if enabled else 128) if budget else None
         observed = counter(guest, "batch_handoffs", 0)
         # A control with no completed handoffs is valid in this comparison.
-        expected = (observed > 0 if two_cpus or batch_turn or demand_libraries or demand_stack
+        expected = (observed > 0 if two_cpus or batch_turn or demand_libraries or full_reader
                     else serial or vectors or budget or quad or single or (batch and enabled))
         metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
     if batch_turn:
@@ -585,13 +596,13 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         metrics.update(submission_metrics(guest))
     elif "batch_turns" in guest or "batch_turns" in stop:
         raise ValueError("unexpected third leader interval profile")
-    if demand_stack:
+    if full_reader:
         check_vectors(guest["vectors"], False)
     elif vectors or private_paired or demand_libraries or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad or two_cpus or single or demand_libraries or demand_stack:
+    if vectors or budget or quad or two_cpus or single or demand_libraries or full_reader:
         metrics.update(serial_logs(guest))
     if parallel:
         metrics.update(parallel_metrics(guest, enabled))
@@ -623,14 +634,16 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-            private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False):
+            private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False,
+            paired_buffer=False):
+    full_reader = demand_stack or paired_buffer
     tlb_limit = {"sparse-invlpg": 16, "sparse-invlpg4": 4}.get(paging)
     tlb = {}
     serial_logs_seen = set()
     two_cpus = parallel or shared_read or private_paired or cpus == 2
     library_series = demand_libraries or paging is not None
     same_serial = (vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
-                   or library_series or demand_stack)
+                   or library_series or full_reader)
     initial = {}
     runs, reports = {}, []
     geometry = None
@@ -651,23 +664,26 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
                                          private_paired=private_paired, demand_libraries=demand_libraries,
                                          cpus=cpus, paging="direct" if direct else paging,
-                                         demand_stack=demand_stack)
-            if direct or demand_stack:
+                                         demand_stack=demand_stack, paired_buffer=paired_buffer)
+            if direct or full_reader:
                 log = paths[0].with_name("serial.log").read_text(encoding="utf-8", errors="replace")
                 if log in serial_logs_seen:
                     kind = "initial stack" if demand_stack else "sparse TLB"
+                    if paired_buffer:
+                        kind = "paired buffer"
                     raise ValueError(f"duplicate {kind} serial log")
                 serial_logs_seen.add(log)
-            if demand_stack:
-                metrics = telegram_stack.initial_pages(log, report["guest_timings"], cpus,
-                                                       name in ENABLED, runs[name]["guest_to_mapped_ms"])
-                runs[name].update(metrics)
+            if full_reader:
+                paired = (report["launch_medium"], elf_telegram.profile_geometry()[0]) if paired_buffer else None
+                runs[name].update(telegram_stack.full_boot(
+                    log, report["guest_timings"], cpus, name in ENABLED,
+                    runs[name]["guest_to_mapped_ms"], paired=paired))
             if direct:
                 tlb[name] = telegram_tlb.snapshots(log, report["guest_timings"], cpus,
                                                    tlb_limit if name in ENABLED else 0)
                 for field in ("calls", "pages", "cr3", "invlpg", "ns"):
                     runs[name][f"guest_tlb_{field}"] = tlb[name]["first"][field]
-            if library_series or demand_stack:
+            if library_series or full_reader:
                 arm = "enabled" if name in ENABLED else "baseline"
                 transfer_start = current.pop("initial")
                 if initial.setdefault(arm, transfer_start) != transfer_start:
@@ -721,10 +737,10 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "private_paired"
     if library_series:
         comparison = "demand_" + (paging or "libraries")
-    if demand_stack:
+    if full_reader:
         if initial["enabled"] != initial["baseline"]:
-            raise ValueError("different initial transfers in stack builds")
-        comparison = "demand_stack"
+            raise ValueError("different initial transfers in full reader builds")
+        comparison = "paired_buffer" if paired_buffer else "demand_stack"
     if tlb:
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in sparse TLB builds")
@@ -739,7 +755,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             for arm, on in (("enabled", True), ("baseline", False))}
     if serial or same_serial:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
-    if library_series or demand_stack:
+    if library_series or full_reader:
         result["initial_transfers"] = initial
         if paging:
             result["primary_costs"] = {name: r["guest_timings"]["primary_costs"]
@@ -753,7 +769,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                        read_bytes=r["launch_medium"]["read_bytes"],
                        metadata_bytes=r["launch_medium"]["metadata_bytes"])
             for name, r in zip(BOOTS, reports)}
-    if vectors or private_paired or library_series or demand_stack:
+    if vectors or private_paired or library_series or full_reader:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
     return result
 
@@ -776,6 +792,8 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--paired-buffer", action="store_true",
+                      help="compare verified paired DMA ownership on two-CPU full-volume boots")
     mode.add_argument("--demand-stack", action="store_true",
                       help="compare fresh private startup stacks on identical full-volume reader boots")
     mode.add_argument("--sparse-invlpg", dest="paging", action="store_const", const="sparse-invlpg",
@@ -795,7 +813,7 @@ if __name__ == "__main__":
     mode.add_argument("--demand-libraries", action="store_true",
                       help="compare the checked library reader with full-volume AHCI reads")
     parser.add_argument("--cpus", type=int, choices=(1, 2),
-                        help="expected CPU count for all four demand boots")
+                        help="expected CPU count for all four cold boots")
     mode.add_argument("--pinned-rx", action="store_true",
                       help="compare verified executable mappings with copying on one CPU")
     mode.add_argument("--quad", action="store_true",
@@ -810,7 +828,8 @@ if __name__ == "__main__":
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
                          private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn,
                          private_paired=args.private_paired, demand_libraries=args.demand_libraries,
-                         cpus=args.cpus, paging=args.paging, demand_stack=args.demand_stack)
+                         cpus=args.cpus, paging=args.paging, demand_stack=args.demand_stack,
+                         paired_buffer=args.paired_buffer)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

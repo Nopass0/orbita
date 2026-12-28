@@ -12,6 +12,8 @@ default = ["v8-browser", "desktop-screenshots", "package-pipeline"]
 test-avx = ["test-kit"]
 # Use one AHCI block per command to compare with ordinary two-CPU boots.
 test-single-read = ["test-kit"]
+# Verify an owned completed AHCI buffer on one helper, using the ordinary reader.
+test-paired-buffer = ["test-kit", "orbita-hw/paired-buffer", "orbita-linux-abi/paired-buffer"]
 # Allow the wider DMA window with extra helpers in explicit experiments.
 test-shared-read = ["test-kit"]
 # Copy private writable anonymous pages at first write, test profiles only.

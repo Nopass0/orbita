@@ -413,6 +413,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
+           contains(github.event.head_commit.message, '[telegram-paired-buffer]') ||
            contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
@@ -433,6 +434,7 @@ jobs:
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
+          TELEGRAM_PAIRED_BUFFER: ${{ contains(github.event.head_commit.message, '[telegram-paired-buffer]') }}
           TELEGRAM_DEMAND_STACK: ${{ contains(github.event.head_commit.message, '[telegram-demand-stack]') }}
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
@@ -491,6 +493,13 @@ jobs:
               exit 2
             fi
             TELEGRAM_BATCH=pinned-rx
+          fi
+          if [[ "$TELEGRAM_PAIRED_BUFFER" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=paired-buffer
           fi
           if [[ "$TELEGRAM_DEMAND_STACK" == true ]]; then
             if [[ "$TELEGRAM_BATCH" != false ]]; then
@@ -558,6 +567,12 @@ jobs:
               accel=kvm
               control="$features,test-stack-profile"
               features="$control,test-demand-stack"
+              ;;
+            false,paired-buffer,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=paired-buffer
+              accel=kvm
+              control="$features"
+              features+=,test-paired-buffer
               ;;
             false,demand-libraries,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=demand-libraries
@@ -677,6 +692,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: >-
           always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          !contains(github.event.head_commit.message, '[telegram-paired-buffer]') &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-batch-turn]') ||
