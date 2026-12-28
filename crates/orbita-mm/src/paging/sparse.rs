@@ -159,6 +159,8 @@ pub struct CommitPlan<'a> {
     root: u64,
     start: u64,
     len: u64,
+    // x86 encodes X and RX identically. Keep the requested rights too.
+    rights: u64,
     leaf: u64,
     count: usize,
 }
@@ -173,20 +175,23 @@ pub fn prepare_commit(
     len: u64,
     prot: impl Into<Protection>,
 ) -> Option<CommitPlan<'_>> {
-    let leaf = prot.into().flags()?;
+    let prot = prot.into();
+    let leaf = prot.flags()?;
     let count = required(mem, root, start, len)?;
     Some(CommitPlan {
         mem,
         root,
         start,
         len,
+        rights: prot.rights,
         leaf,
         count,
     })
 }
 
 impl CommitPlan<'_> {
-    /// Exact number of fresh frames for data and missing tables.
+    /// Total number of data frames and missing tables. This includes the
+    /// borrowed pages when publishing with [Self::commit_readonly].
     pub fn frame_count(&self) -> usize {
         self.count
     }
@@ -216,18 +221,73 @@ impl CommitPlan<'_> {
         {
             return None;
         }
-        let mut fresh = fresh.iter();
+        self.publish(fresh.iter().copied())
+    }
+
+    /// Publish R or RX mappings within a single leaf table without copying
+    /// data. Supply the number of fresh, zeroed tables returned by
+    /// [Self::data_frame_start] and one initialized physical frame per page
+    /// in virtual address order. Use [Protection::isolated] for NX data.
+    ///
+    /// The trusted kernel caller owns the tables and must verify the
+    /// provenance and permissions of every borrowed data frame. Keep all
+    /// frames pinned and accessible, account for each reference through
+    /// unmap and TLB invalidation, and detach shared data before any write.
+    /// This operation neither acquires references nor modifies leaf bytes.
+    pub fn commit_readonly(self, tables: &[u64], borrowed: &[u64]) -> Option<()> {
+        let prefix = self.data_frame_start()?;
+        // Reject software write-fault modes as well as hardware writes.
+        if !matches!(self.rights, 1 | 5)
+            || self.leaf & !NO_EXEC != PRESENT | PRIVATE | USER
+            || tables.len() != prefix
+            || borrowed.len() != self.count - prefix
+            || self.root & !ADDR_MASK != 0
+        {
+            return None;
+        }
+
+        // Include existing ancestors in the exclusion set, even when the
+        // destination already has a leaf table and no prefix is required.
+        let (mut chain, depth) = path(self.mem, self.root, self.start)?;
+        if prefix != LEVELS.len() - depth {
+            return None;
+        }
+        for (i, &frame) in tables.iter().enumerate() {
+            let next = depth + 1 + i;
+            if frame == 0
+                || frame & !ADDR_MASK != 0
+                || chain[..next].contains(&frame)
+                || self.mem.frame(frame)?.iter().any(|&entry| entry != 0)
+            {
+                return None;
+            }
+            chain[next] = frame;
+        }
+        for &frame in borrowed {
+            if frame == 0 || frame & !ADDR_MASK != 0 || chain.contains(&frame) {
+                return None;
+            }
+            self.mem.frame(frame)?;
+        }
+        // Preflight mutable access only to tables, before linking any of them.
+        for frame in chain {
+            self.mem.frame_mut(frame)?;
+        }
+        self.publish(tables.iter().chain(borrowed).copied())
+    }
+
+    fn publish(self, mut frames: impl Iterator<Item = u64>) -> Option<()> {
         for (at, slots) in Runs::new(self.start, self.len)? {
             let mut parent = self.root;
             for shift in LEVELS {
                 let slot = &mut self.mem.frame_mut(parent)?[index(at, shift)];
                 if *slot == 0 {
-                    *slot = *fresh.next()? | TABLE;
+                    *slot = frames.next()? | TABLE;
                 }
                 parent = *slot & ADDR_MASK;
             }
             for entry in &mut self.mem.frame_mut(parent)?[slots] {
-                *entry = *fresh.next()? | self.leaf;
+                *entry = frames.next()? | self.leaf;
             }
         }
         Some(())
@@ -563,6 +623,7 @@ mod tests {
     use super::super::alloc::{vec, vec::Vec};
     use super::*;
     mod batches;
+    mod readonly;
 
     struct Ram(Vec<[u64; ENTRIES]>);
     impl FrameMemory for Ram {

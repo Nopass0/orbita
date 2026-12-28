@@ -134,6 +134,7 @@ fn duplicate_with(
         root: parked,
         start,
         len,
+        rights: 0,
         leaf: PRESENT | PRIVATE,
         count,
     }

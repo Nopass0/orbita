@@ -145,6 +145,7 @@ pub mod cow;
 /// A growable, per-process arena in a separate user PML4 slot.
 pub mod arena;
 pub mod sparse;
+pub mod immutable;
 pub mod fixed;
 mod direct;
 mod image;
