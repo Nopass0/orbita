@@ -133,6 +133,38 @@ fn signed_steps_app_resolves_an_abstract_parent_and_the_application_context() {
 }
 
 #[test]
+fn inherited_on_create_dispatches_the_nearest_body_and_keeps_the_leaf_handler() {
+    let original = include_bytes!("../../tests/stepsbase/StepsBase.apk");
+    for (signed, bytes) in [
+        (true, original.to_vec()),
+        (false, repack(original, "classes2.dex", true)),
+    ] {
+        let pkg = Package::inspect(bytes).unwrap();
+        assert_eq!(pkg.info().dex_files, 2);
+        assert_eq!(pkg.info().id, "dev.orbita.stepsbase");
+        assert_eq!(pkg.compatible(), Ok(()));
+        if signed {
+            assert!(matches!(pkg.signature(), Signature::V2(_)));
+            assert_eq!(pkg.installable(), Ok(()));
+        } else {
+            assert_eq!(pkg.installable(), Err(Error::SignerUnsupported));
+        }
+        let mut app = fixture_activity(pkg);
+        // TitleActivity supplies the title, BookActivity inflates the
+        // XML layout, and only PageActivity defines finished(View).
+        assert_eq!(app.title(), "Reading log");
+        assert_eq!(app.views()[0].text, "Pages read today");
+        assert_eq!(app.views()[1].text, "0");
+        for value in ["1", "2"] {
+            app.click(2).unwrap();
+            assert_eq!(app.views()[1].text, value);
+            assert_eq!(app.title(), "Reading log");
+            assert_eq!(app.depth(), 1);
+        }
+    }
+}
+
+#[test]
 fn steps_app_reads_both_inherited_fields_in_either_dex_order() {
     let archive = Archive::open(include_bytes!("../../tests/stepsapp/StepsApp.apk")).unwrap();
     let mut files =

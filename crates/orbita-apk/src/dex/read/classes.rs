@@ -224,8 +224,8 @@ pub(super) fn read(
                 .lineage
                 .record(owner, parent_id, flags & 1 != 0, access);
         }
-        // A base is never instantiated. It can be abstract, but both
-        // lifecycle methods below still need concrete, verified bodies.
+        // A base may be abstract. It must declare its concrete constructor,
+        // and either declare a concrete onCreate or inherit it unchanged.
         if base
             && (flags & !(0x1000 | 0x400 | 1) != 0 // synthetic, abstract, public
                 || (needs_public && flags & 1 == 0)
@@ -375,7 +375,7 @@ pub(super) fn read(
                 && !listener
                 && !application
                 && (instances != 0 || virtuals != 0))
-            || (base && (statics != 0 || direct != 1 || virtuals != 1))
+            || (base && (statics != 0 || direct != 1 || virtuals > 1))
             || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 1))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))

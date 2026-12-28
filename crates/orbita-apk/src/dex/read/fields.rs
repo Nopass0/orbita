@@ -79,6 +79,12 @@ impl<'a> Catalog<'a> {
         Ok(())
     }
 
+    // Both field resolution and lifecycle dispatch use only the APK-local
+    // edges checked by Hierarchy. Keep one graph across all the DEX units.
+    pub(super) fn parent(&self, owner: &str) -> Option<&'a str> {
+        self.classes.get(owner).map(|&(parent, _)| parent)
+    }
+
     fn lookup<'b>(&'b self, (qualifier, name, ty): Key<'b>) -> Result<Binding<'b>> {
         let mut declaring = qualifier;
         for _ in 0..=MAX_BASES {
@@ -152,6 +158,10 @@ pub(in crate::dex) struct Access<'a> {
 }
 
 impl Access<'_> {
+    pub(in crate::dex) fn direct_parent(&self, owner: &str) -> bool {
+        self.caller.and_then(|caller| self.catalog.parent(caller)) == Some(owner)
+    }
+
     pub(in crate::dex) fn check(&self, field: u16, opcode: u8) -> Result<bool> {
         let Some(binding) = self.bindings.0.get(&field) else {
             return Ok(false);

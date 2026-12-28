@@ -71,6 +71,25 @@ impl<'a> Links<'a> {
         Ok((kinds, bindings))
     }
 
+    /// Resolve onCreate from a *verified base*, including classes without
+    /// an override. Constructors never use this search. A screen, helper,
+    /// absent class or method_id alone cannot introduce a superclass.
+    pub fn inherited_create<'b>(&'b self, mut owner: &'b str) -> Option<Call> {
+        for _ in 0..inheritance::MAX_BASES {
+            if !self.base_methods.contains_key(&(owner, "<init>", "()V")) {
+                return None;
+            }
+            if let Some(&id) = self.base_methods.get(&(owner, "onCreate", BUNDLE)) {
+                return Some(Call::Local(id));
+            }
+            owner = self.inherited.parent(owner)?;
+            if owner == ACTIVITY {
+                return Some(Call::BaseCreate);
+            }
+        }
+        None
+    }
+
     pub fn is_base_method(&self, id: usize) -> bool {
         self.base_ids.contains(&id)
     }

@@ -335,3 +335,62 @@ fn resource_ids_are_immediates_in_both_native_images() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "cpu_tests.rs"]
 mod cpu;
+
+#[test]
+fn inherited_on_create_links_the_same_native_event_budgets_on_both_targets() {
+    use crate::dex::Call;
+
+    let source = include_bytes!("../../tests/stepsbase/StepsBase.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    let program = package.program.as_ref().unwrap();
+    let image = program.image.as_ref().unwrap();
+    let screen = &program.screens[&program.entry];
+    let click = program.xml_clicks[&screen.init]["finished"];
+    let mut arm = Vec::new();
+    aarch64::gate(&mut arm, 0);
+    aarch64::gate(&mut arm, u32::MAX);
+    let mut tables = Vec::new();
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else {
+            tables.push(Vec::new());
+            continue;
+        };
+        let a64 = aarch64::method(&mut arm, method).unwrap();
+        let x86 = &image.methods[id];
+        assert_eq!(x86.len(), method.ops.len());
+        assert_eq!(a64.len(), x86.len());
+        let services = |sites: &[Site]| sites.iter().map(|s| s.resume != 0).collect::<Vec<_>>();
+        assert_eq!(services(&a64), services(x86));
+        tables.push(services(x86));
+    }
+    // All three handlers are straight-line code. Only the checked
+    // first invoke can call another local body in this fixture.
+    for (first, chain, expected) in [
+        (screen.init, 4, (9, 10)),
+        (screen.create, 2, (16, 18)),
+        (click, 1, (8, 9)),
+    ] {
+        let mut method = Some(first);
+        let mut calls = 0;
+        let mut steps = 0;
+        for _ in 0..chain {
+            let id = method.take().unwrap();
+            let body = program.methods[id].as_ref().unwrap();
+            calls += tables[id].iter().filter(|&&is_call| is_call).count();
+            steps += body.ops.len();
+            for (index, op) in body.ops.iter().enumerate() {
+                assert!(!matches!(op, Op::Goto(_) | Op::If { .. } | Op::Case { .. }));
+                if let Op::Invoke {
+                    target: Call::Local(next),
+                    ..
+                } = op
+                {
+                    assert_eq!(index, 0);
+                    method = Some(*next);
+                }
+            }
+        }
+        assert_eq!(method, None);
+        assert_eq!((calls, steps), expected);
+    }
+}

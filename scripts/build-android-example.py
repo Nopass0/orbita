@@ -25,6 +25,7 @@ EXAMPLES = {
     "beacon": ("Beacon", "BeaconActivity"),
     "inherited": ("Steps", "StepActivity"),
     "stepsapp": ("StepsApp", "PageActivity"),
+    "stepsbase": ("StepsBase", "PageActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -96,6 +97,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes = [source / f"{name}.java"]
         if example in {"inherited", "stepsapp"}:
             classes.append(source / "BaseActivity.java")
+        if example == "stepsbase":
+            classes.extend(source / f"{part}Activity.java" for part in ("Book", "Section", "Title"))
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
         if example == "envelope":
@@ -142,7 +145,12 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "inherited"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
-        if multidex or example == "stepsapp":
+        if example == "stepsbase":
+            # Split exactly where the Java namespace changes. The launch
+            # Activity inherits its UI and the layout inherits its title.
+            groups = [sorted(classes_dir.glob("*.class")),
+                      sorted((classes_dir.parent / "reading").glob("*.class"))]
+        elif multidex or example == "stepsapp":
             other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
             if other.parent == classes_dir:
                 dex_classes.remove(other)
@@ -218,6 +226,8 @@ if __name__ == "__main__":
                          help="compile Steps with a private Activity superclass")
     samples.add_argument("--steps-app", action="store_const", dest="example", const="stepsapp",
                          help="build StepsApp with a public abstract parent in another package and DEX")
+    samples.add_argument("--steps-base", action="store_const", dest="example", const="stepsbase",
+                         help="build StepsBase with inherited onCreate, XML handlers and two DEX files")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",

@@ -372,6 +372,21 @@ impl Compiler<'_> {
                     } else {
                         let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
                         let target = *self.targets.get(usize::from(method)).ok_or(Bad)?;
+                        // A base without onCreate can inherit the framework
+                        // body. Check the symbolic owner before reducing the
+                        // invoke to BaseCreate. Lineage then checks its opcode,
+                        // arguments, position and absence of repeat calls.
+                        if target.call == Call::BaseCreate {
+                            let owner = *self.types.get(m.class).ok_or(Bad)?;
+                            if !matches!(owner, ACTIVITY | LIST_ACTIVITY)
+                                && !self
+                                    .inherited
+                                    .as_ref()
+                                    .is_some_and(|a| a.direct_parent(owner))
+                            {
+                                return Err(Error::Framework);
+                            }
+                        }
                         if let Some(handler) = self.listeners.get(&m.class)
                             && (self.owner != handler.owner
                                 || !matches!(code, 0x70 | 0x76)

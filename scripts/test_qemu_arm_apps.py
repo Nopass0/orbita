@@ -117,7 +117,7 @@ class InheritedActivity(unittest.TestCase):
                     self.assertEqual(options["name"], "inherited_multidex" if multi else "inherited")
                     self.assertEqual(options["saved"], steps["SAVED"])
                     self.assertEqual(options["runner"].keywords,
-                                     dict(arm=arm, source=options["source"], application=False))
+                                     dict(arm=arm, source=options["source"], application=False, base=False))
 
     def test_steps_app_uses_a_public_abstract_parent_and_reads_the_application(self):
         child = "Ldev/orbita/stepsapp/PageActivity;"
@@ -210,9 +210,53 @@ class InheritedActivity(unittest.TestCase):
                 self.assertEqual(options["seed"], "seed-inherited-application")
                 self.assertEqual(options["name"], "inherited_application")
                 self.assertEqual(options["runner"].keywords,
-                                 dict(arm=arm, source=options["source"], application=True))
+                                 dict(arm=arm, source=options["source"], application=True, base=False))
 
-    def events(self, arm, records, count=4, *, application=False):
+    def test_steps_base_checks_a_real_four_level_chain_across_two_files(self):
+        leaf = "Ldev/orbita/stepsbase/PageActivity;"
+        book = "Ldev/orbita/stepsbase/BookActivity;"
+        section = "Ldev/orbita/reading/SectionActivity;"
+        title = "Ldev/orbita/reading/TitleActivity;"
+        with ZipFile(steps["BASE_APK"]) as apk:
+            self.assertCountEqual([n for n in apk.namelist() if n.endswith(".dex")],
+                                  ["classes.dex", "classes2.dex"])
+            primary = definitions(apk.read("classes.dex"))
+            self.assertIn((leaf, book), primary)
+            self.assertIn((book, section), primary)
+            self.assertCountEqual(definitions(apk.read("classes2.dex")),
+                                  [(section, title), (title, "Landroid/app/Activity;")])
+        for arm in (False, True):
+            argv = ["steps", "--out", "target/test", "--steps-base"]
+            if arm:
+                argv.append("--arm")
+            run = Mock()
+            with self.subTest(arm=arm), patch.object(sys, "argv", argv), \
+                    patch.dict(steps["release"], check=run):
+                steps["main"]()
+                run.assert_called_once()
+                (args, _, apk), options = run.call_args
+                self.assertEqual(args.arm, arm)
+                self.assertEqual(apk.name, "StepsBase.apk")
+                self.assertEqual(options["source"], "/home/user/Загрузки/StepsBase.apk")
+                self.assertEqual(options["saved"], "/home/user/Android/dev.orbita.stepsbase.apk")
+                self.assertEqual(options["seed"], "seed-inherited-base")
+                self.assertEqual(options["name"], "inherited_base")
+                self.assertEqual(options["runner"].keywords,
+                                 dict(arm=arm, source=options["source"], application=False, base=True))
+
+    def test_steps_base_rejects_a_skipped_constructor_or_inherited_title(self):
+        records = [(9, 10), (16, 18), (8, 9), (8, 9)]
+        for arm in (False, True):
+            for count in (2, 3, 4):
+                output = self.events(arm, records[:count], count, base=True)
+                if count == 4 and not arm:
+                    self.assertIn("events=4 services=41 compute=5", output)
+            for bad in [[(7, 8), *records[1:]], [records[0], (12, 14), *records[2:]],
+                        [*records[:2], (7, 8), records[3]]]:
+                with self.assertRaises(RuntimeError):
+                    self.events(arm, bad, base=True)
+
+    def events(self, arm, records, count=4, *, application=False, base=False):
         lines = [READY] if arm else ["UEFI entry reached", "android offloaded to AP worker"]
         for pid, (calls, cost) in enumerate(records, 1):
             if arm:
@@ -221,7 +265,7 @@ class InheritedActivity(unittest.TestCase):
                 lines.append(f"native: Android ring3 pid={pid} code=840 calls={calls}"
                              f" steps={cost} elapsed_ms=2")
         with redirect_stdout(io.StringIO()) as output:
-            steps["check_steps"]("\r\n".join(lines), arm, count, application=application)
+            steps["check_steps"]("\r\n".join(lines), arm, count, application=application, base=base)
         return output.getvalue()
 
     def test_no_early_clicks_or_missing_parent_calls(self):

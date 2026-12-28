@@ -474,6 +474,20 @@ impl<'a> Tables<'a> {
                     });
                     continue;
                 }
+                if name == "onCreate"
+                    && proto.descriptor == BUNDLE
+                    && let Some(call) = links.inherited_create(key.0)
+                {
+                    // The reference names the immediate base. Its inherited
+                    // body may be in this DEX, even in a different class.
+                    targets.push(Target {
+                        call,
+                        argc: 2,
+                        is_static: false,
+                        returns: false,
+                    });
+                    continue;
+                }
                 if let Some(&id) = links.helpers.get(&key) {
                     targets.push(Target {
                         call: Call::Local(id),
@@ -662,6 +676,14 @@ impl<'a> Tables<'a> {
             .into_iter()
             .map(|(id, mut h)| {
                 let clicks = core::mem::take(&mut h.xml_clicks);
+                // Android dispatches the closest declaration on the same
+                // instance. A bare framework callback cannot supply a UI.
+                if h.create.is_none()
+                    && let Some(&(parent, _)) = lineage.next.get(&id)
+                    && let Some(Call::Local(target)) = links.inherited_create(class(parent)?)
+                {
+                    h.create = Some(target);
+                }
                 let screen = h.resolve()?;
                 if !clicks.is_empty() && out.xml_clicks.insert(screen.init, clicks).is_some() {
                     return Err(Bad);

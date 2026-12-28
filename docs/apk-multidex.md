@@ -174,6 +174,51 @@ Orbita [скомпилировала методы DEX](apk-native.md) в маш�
 QEMU запускал саму Orbita. Для приложения не требовались Android,
 ART или Dalvik.
 
+<a id="inherited-create"></a>
+## Когда экран наследует onCreate
+
+В [StepsBase](../crates/orbita-apk/tests/stepsbase/) класс из манифеста
+получает макет и заголовок от двух разных родителей. Сам он определяет
+обработчик кнопки `finished(View)`. На каждом нажатии меняется число
+прочитанных страниц. Все четыре класса работают с одним экраном.
+
+```mermaid
+flowchart TD
+    P["PageActivity · обработчик кнопки"] -->|нет onCreate| B["BookActivity · макет XML"]
+    B -->|invoke-super| S["SectionActivity · счётчик"]
+    S -->|нет onCreate| T["TitleActivity · заголовок"]
+    T -->|invoke-super| A["android.app.Activity"]
+```
+
+Первые два класса определены в `classes.dex`, следующие два в
+`classes2.dex`. Orbita проверяет границы Java-пакетов и все конструкторы,
+затем связывает событие экрана с `BookActivity.onCreate`. В его первом
+вызове D8 указывает `SectionActivity`. Этот класс наследует метод,
+поэтому исполнение продолжает `TitleActivity.onCreate`. Проверяется
+ссылка именно на непосредственного родителя. Подменить её адресом
+более далёкого предка, вызвать метод второй раз или ввести другой
+получатель нельзя. Конструктор проверяется на каждом уровне отдельно.
+Если ни один класс приложения не определяет `onCreate`, загрузчик
+отклоняет такой экран.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --steps-base --verify-only \
+  --out crates/orbita-apk/tests/stepsbase/StepsBase.apk
+cargo test --locked -p orbita-apk --features storage inherited_on_create
+cargo test --locked -p orbita-apk --features storage constructor_only_base
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-apk-inherited.py --steps-base --efi "$PHONE_EFI" \
+  --pkg "$PKG" --verifier "$VERIFIER" --out target/steps-base-x86
+python3 -B scripts/qemu-apk-inherited.py --steps-base --arm --cpus 2 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/steps-base-arm64
+```
+
+Для пересборки с временным тестовым ключом уберите `--verify-only` и
+укажите новый путь в `--out`. Тесты связывания проверяют оба порядка
+DEX на хосте. У неподписанного варианта с переставленными DEX публичный
+интерфейс установки обязан отказать. Тесты с гостем используют только
+исходный подписанный APK.
+
 ## Наследуемые поля Activity
 
 В [StepsApp](../crates/orbita-apk/tests/stepsapp/) родитель из пакета

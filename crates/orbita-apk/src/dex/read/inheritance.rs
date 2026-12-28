@@ -158,6 +158,8 @@ impl Lineage {
             let descriptor = unit.class(owner)?;
             let expected = if descriptor == ACTIVITY {
                 framework
+            } else if framework == Call::BaseCreate {
+                links.inherited_create(descriptor).ok_or(Error::Framework)?
             } else {
                 let key = (descriptor, name, proto);
                 Call::Local(*links.base_methods.get(&key).ok_or(Error::Framework)?)
@@ -412,6 +414,69 @@ mod tests {
         let mut changed = bytes.clone();
         changed[create + 2..create + 4].copy_from_slice(&bytes[init + 2..init + 4]);
         assert!(parse(changed).is_err());
+    }
+
+    #[test]
+    fn constructor_only_base_inherits_the_framework_callback_without_borrowing_a_body() {
+        // A class may declare the constructor alone. Leave the onCreate
+        // method_id referenced by the child, but remove the declaration
+        // from the standalone DEX's class_data (no signed APK is changed).
+        for mut files in [alloc::vec![dex()], Vec::from(split())] {
+            let mut budget = link::Budget::default();
+            let units: Vec<_> = files
+                .iter()
+                .map(|bytes| Tables::read(bytes, &mut budget).unwrap())
+                .collect();
+            let tree = Hierarchy::read(&units, LAUNCHER, &[]).unwrap();
+            let symbols = classes::read(&units[0], &tree, "dev.orbita.inherited").unwrap();
+            let pos = symbols
+                .bodies
+                .iter()
+                .find_map(|(&id, body)| {
+                    let method = &units[0].methods[id];
+                    (method.class == symbols.owner && units[0].strings[method.name] == "onCreate")
+                        .then_some(body.code + 16)
+                })
+                .unwrap();
+            drop(units);
+            let bytes = files.last_mut().unwrap();
+            let unit = Tables::read(bytes, &mut link::Budget::default()).unwrap();
+            let at = unit
+                .d
+                .section(96, 32, 2)
+                .unwrap()
+                .find(|&at| {
+                    unit.class(unit.d.word(at).unwrap()).unwrap()
+                        == "Ldev/orbita/inherited/BaseActivity;"
+                })
+                .unwrap();
+            let data = unit.d.word(at + 24).unwrap();
+            assert_eq!(&bytes[data..data + 4], &[0, 0, 1, 1]);
+            bytes[data + 3] = 0;
+            refresh_header(bytes);
+            for _ in 0..files.len() {
+                let mut app = crate::Activity::new(
+                    Program::parse(&files, LAUNCHER, &[]).unwrap(),
+                    crate::Preferences::default(),
+                )
+                .unwrap();
+                assert_ne!(app.title(), "Reading log");
+                assert_eq!(app.views()[1].text, "0");
+                app.click(2).unwrap();
+                assert_eq!(app.views()[1].text, "1");
+                files.reverse();
+            }
+            // Even when the resulting target is the framework method,
+            // the invoke must still be an exact super call on this.
+            let child = &mut files[0];
+            assert_eq!(child[pos], 0x6f);
+            child[pos] = 0x6e;
+            refresh_header(child);
+            assert_eq!(
+                Program::parse(&files, LAUNCHER, &[]).err(),
+                Some(Error::Framework)
+            );
+        }
     }
 
     #[test]
