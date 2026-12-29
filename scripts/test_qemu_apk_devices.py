@@ -1,4 +1,4 @@
-"""Exercise Pocket evidence checks without a guest, network or personal profile."""
+"""Check native APK evidence rules without a guest, network or personal profile."""
 from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import io
@@ -58,6 +58,29 @@ class DeviceTests(unittest.TestCase):
             expected = prefix + nodes + bytes([counter])
             self.assertEqual(len(expected), 95)
             self.assertEqual(fixture["pocket_record"](site, counter), expected)
+
+    def test_self_apk_requires_the_header_and_length_of_this_signed_version(self):
+        for options in [("--self-apk",), ("--self-apk", "--arm")]:
+            self.assertEqual(arguments(*options).example, "selfapk")
+        with self.assertRaises(SystemExit):
+            arguments("--self-apk", "--pocket")
+        with self.assertRaises(RuntimeError), redirect_stdout(io.StringIO()):
+            fixture["counter"](SimpleNamespace(endpoint="/other.apk"))
+        for name in ("SelfApk.apk", "SelfApk-v2.apk"):
+            body = (fixture["pin"]["FIXTURES"] / "selfapk" / name).read_bytes()
+            site = SimpleNamespace(endpoint="/selfapk.apk", body=body)
+            path, record = fixture["counter"](site)
+            self.assertEqual(path, "/home/user/Android/.storage/dev.orbita.selfapk.prs")
+            self.assertEqual(body[:4], b"PK\x03\x04")
+            for count in (1, 2):
+                expected = bytearray(b"ORBPREF\x01\x12dev.orbita.selfapk")
+                expected.extend(hashlib.sha256(body).digest())
+                expected.append(3)
+                for key, value in [(b"bytes", len(body)), (b"header", 0x04034B50), (b"reads", count)]:
+                    expected.extend(b"\x05proof" + bytes([len(key)]) + key + b"\x00")
+                    expected.extend(value.to_bytes(4, "little"))
+                self.assertEqual(len(expected), 112)
+                self.assertEqual(record(site, count), expected)
 
     def test_install_and_restore_wait_for_open_and_require_native_computation(self):
         events = [(2000, 2, 2), (2000, 17, 23), (2000, 23, 41)]

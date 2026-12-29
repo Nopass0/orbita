@@ -911,7 +911,21 @@ impl Package {
         {
             return Err(Error::Changed);
         }
-        Activity::new(self.program?, prefs)
+        let program = self.program?;
+        #[cfg(feature = "storage")]
+        let program = {
+            let mut program = program;
+            if program.reads_source {
+                let bound = prefs.binding.as_ref().ok_or(Error::Storage)?;
+                program.source = Some(bound.open_source()?);
+            }
+            program
+        };
+        #[cfg(not(feature = "storage"))]
+        if program.reads_source {
+            return Err(Error::Storage);
+        }
+        Activity::new(program, prefs)
     }
 }
 

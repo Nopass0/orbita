@@ -625,6 +625,9 @@ pub(super) struct Program {
     pub screen_names: Option<alloc::collections::BTreeMap<usize, String>>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
+    pub reads_source: bool,
+    #[cfg(feature = "storage")]
+    pub source: Option<orbita_fs::FileVersionView>,
     pub requires_internet: bool,
     pub camera_declared: bool,
     pub web_alert: Option<usize>,

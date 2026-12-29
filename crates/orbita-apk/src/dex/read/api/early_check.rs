@@ -234,7 +234,12 @@ fn framework_field(
     let ty = unit.class(d.u16(row + 2)?)?;
     let name = symbols.symbol(d.word(row + 4)?)?;
     if member {
-        if owner == INFO && ty == STRING && matches!(name.as_str(), "sourceDir" | "dataDir") {
+        // Match the same owner, field and descriptor as the installed
+        // package service. A successful link never grants the probe a path.
+        if matches!(
+            crate::dex::catalog::field(owner, &name, ty),
+            Some(Field::Package(Member::SourceDir | Member::DataDir))
+        ) {
             return Ok(None);
         }
     } else if owner == VERSION

@@ -123,6 +123,7 @@ impl DesktopFiles<'_> {
         file.data = MemoryNodeData::File(FileData::Resident(version));
         file.metadata.generation = revision;
         self.fs.revision = revision;
+        self.fs.watched.invalidate(moved);
         self.fs.retire_file(retired, plan);
         Ok(())
     }

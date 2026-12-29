@@ -6,15 +6,42 @@ use alloc::format;
 pub(crate) mod tree;
 use tree::{Node as Entry, Tree};
 
-// A package directory has no backing Tree of its own. Keeping it separate
-// makes it impossible to open, rename or mutate it as a stored path.
+// Neither virtual root belongs to the writable private tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Location {
     Data,
+    Source,
     Stored(Path),
 }
 
 const PREFIX: &str = "/data/user/0/";
+const APPS: &str = "/data/app/";
+
+fn source_path(package: &str) -> Result<String> {
+    if !crate::valid_id(package) {
+        return Err(Bad);
+    }
+    Ok(format!("{APPS}{package}/base.apk"))
+}
+
+impl Program {
+    fn source_bytes<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        #[cfg(feature = "storage")]
+        {
+            self.source.as_ref()?.with_bytes(read).ok()
+        }
+        #[cfg(not(feature = "storage"))]
+        {
+            let _ = read;
+            None
+        }
+    }
+
+    pub(super) fn code_path(&self) -> Result<Option<String>> {
+        self.source_bytes(|_| source_path(&self.package_name))
+            .transpose()
+    }
+}
 
 pub(super) fn data_dir(package: &str) -> Result<String> {
     if !crate::valid_id(package) {
@@ -25,6 +52,13 @@ pub(super) fn data_dir(package: &str) -> Result<String> {
 
 impl Location {
     fn parse(package: &str, path: &str) -> Result<Self> {
+        if let Some(rest) = path.strip_prefix(APPS) {
+            return if crate::valid_id(package) && rest.strip_prefix(package) == Some("/base.apk") {
+                Ok(Self::Source)
+            } else {
+                Err(Error::Framework)
+            };
+        }
         let tail = path
             .strip_prefix(PREFIX)
             .and_then(|s| s.strip_prefix(package))
@@ -37,6 +71,9 @@ impl Location {
     }
 
     fn child(&self, name: &str) -> Result<Self> {
+        if self == &Self::Source {
+            return Err(Error::Framework);
+        }
         if let Self::Stored(path) = self {
             return Ok(Self::Stored(path.child(name)?));
         }
@@ -138,11 +175,31 @@ impl Path {
     }
 }
 
+enum Input {
+    Private(Arc<Vec<u8>>),
+    Source,
+}
+
+impl Input {
+    // No reference to a backing allocation crosses the service boundary.
+    // A source stream retains only its cursor between calls.
+    fn with_bytes<T>(
+        &self,
+        p: &Program,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> core::result::Result<T, Failure> {
+        match self {
+            Self::Private(bytes) => Ok(read(bytes)),
+            Self::Source => p.source_bytes(read).ok_or(Failure::Checked(Fault::Io)),
+        }
+    }
+}
+
 enum Handle {
     Empty(Flavor),
     File(Location),
     Listing(Vec<Path>),
-    Reader(Arc<Vec<u8>>, usize),
+    Reader(Input, usize),
     Writer(Path, Arc<Vec<u8>>),
     Closed(Flavor),
 }
@@ -177,6 +234,12 @@ impl Handles {
     }
     fn is_data(&self, v: Value) -> bool {
         matches!(v, Value::Private(i) if matches!(self.0.get(usize::from(i)), Some(Handle::File(Location::Data))))
+    }
+    fn is_source(&self, v: Value) -> bool {
+        matches!(v, Value::Private(i) if matches!(self.0.get(usize::from(i)), Some(Handle::File(Location::Source))))
+    }
+    fn is_virtual(&self, v: Value) -> bool {
+        self.is_data(v) || self.is_source(v)
     }
     fn file(&self, v: Value) -> Result<&Path> {
         match v {
@@ -290,6 +353,9 @@ impl Budget {
 
 impl State {
     fn private_path(&self, p: &Program, arg: Value, b: &mut Budget) -> Result<Location> {
+        if b.files.is_source(arg) {
+            return Ok(Location::Source);
+        }
         if b.files.is_data(arg) {
             return Ok(Location::Data);
         }
@@ -314,6 +380,14 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
         let answer = match op {
+            CodePath if matches!(first, This | Value::Application) => {
+                if let Some(path) = p.code_path()? {
+                    b.charge(path.len())?;
+                    self.keep_text(&path, &mut b.live)?
+                } else {
+                    Int(0)
+                }
+            }
             DataDir
                 if matches!(first, This | Value::Application)
                     && crate::valid_id(&p.package_name) =>
@@ -326,6 +400,7 @@ impl State {
             ContextList if matches!(first, This | Value::Application) => {
                 self.directory_list(&Path::root(false), false, b)?
             }
+            List | ListFiles if b.files.is_source(first) => Int(0),
             List | ListFiles if b.files.is_data(first) => {
                 // Only these two roots have storage. Never enumerate the
                 // profile, other packages, preferences or granted documents.
@@ -381,12 +456,21 @@ impl State {
                 return Ok(None);
             }
             SameFile => {
-                if !b.files.is_data(first) {
+                if !b.files.is_virtual(first) {
                     b.files.file(first)?;
                 }
                 first
             }
-            Parent | ParentName if b.files.is_data(first) => Int(0),
+            Parent | ParentName if b.files.is_virtual(first) => Int(0),
+            Name | Absolute if b.files.is_source(first) => {
+                let text = if op == Name {
+                    String::from("base.apk")
+                } else {
+                    source_path(&p.package_name)?
+                };
+                b.charge(text.len())?;
+                self.keep_text(&text, &mut b.live)?
+            }
             Name | Absolute if b.files.is_data(first) => {
                 let text = if op == Name {
                     p.package_name.clone()
@@ -417,6 +501,9 @@ impl State {
                 b.charge(text.len())?;
                 self.keep_text(&text, &mut b.live)?
             }
+            Length if b.files.is_source(first) => {
+                Value::Long(p.source_bytes(|s| s.len() as i64).unwrap_or(0))
+            }
             Length if b.files.is_data(first) => Value::Long(0),
             Length => {
                 let path = b.files.file(first)?;
@@ -433,9 +520,9 @@ impl State {
                 });
                 Value::Long(size as i64)
             }
-            Rename if b.files.is_data(first) || b.files.is_data(arg(1)?) => {
+            Rename if b.files.is_virtual(first) || b.files.is_virtual(arg(1)?) => {
                 for item in [first, arg(1)?] {
-                    if !b.files.is_data(item) {
+                    if !b.files.is_virtual(item) {
                         b.files.file(item)?;
                     }
                 }
@@ -445,6 +532,14 @@ impl State {
                 let from = b.files.file(first)?;
                 let to = b.files.file(arg(1)?)?;
                 Int(i32::from(b.files.rename(&mut self.preferences, from, to)))
+            }
+            Exists | CanRead | CanWrite | IsHidden | IsFile | IsDirectory | MakeDir | MakeDirs
+            | Delete
+                if b.files.is_source(first) =>
+            {
+                Int(i32::from(
+                    matches!(op, Exists | CanRead | IsFile) && p.source_bytes(|_| ()).is_some(),
+                ))
             }
             Exists | CanRead | CanWrite | IsHidden | IsFile | IsDirectory | MakeDir | MakeDirs
             | Delete
@@ -483,8 +578,14 @@ impl State {
                 Int(i32::from(changed))
             }
             StartInput | StartOutput => {
-                let Location::Stored(path) = self.private_path(p, arg(1)?, b)? else {
-                    return Err(Failure::Checked(Fault::Missing));
+                let path = match self.private_path(p, arg(1)?, b)? {
+                    Location::Stored(path) => path,
+                    Location::Source if op == StartInput && p.source_bytes(|_| ()).is_some() => {
+                        b.files
+                            .init(first, Flavor::Input, Reader(Input::Source, 0))?;
+                        return Ok(None);
+                    }
+                    _ => return Err(Failure::Checked(Fault::Missing)),
                 };
                 let (kind, stream) = if op == StartInput {
                     (Flavor::Input, self.private_reader(path)?)
@@ -502,7 +603,8 @@ impl State {
             ReadBlock => {
                 let (id, range) = b.block(&args[1..])?;
                 match b.files.slot(first)? {
-                    Reader(data, pos) => bytes::read(&mut b.bytes[id][range], data, pos)?,
+                    Reader(input, pos) => input
+                        .with_bytes(p, |data| bytes::read(&mut b.bytes[id][range], data, pos))??,
                     Closed(Flavor::Input) => return Err(Failure::Checked(Fault::Io)),
                     _ => return Err(Bad.into()),
                 }
@@ -522,14 +624,16 @@ impl State {
                 return Ok(None);
             }
             Read | Available => match b.files.slot(first)? {
-                Reader(data, pos) if op == Available => Int((data.len() - *pos) as i32),
-                Reader(data, pos) => match data.get(*pos) {
+                Reader(input, pos) if op == Available => {
+                    input.with_bytes(p, |data| Int((data.len() - *pos) as i32))?
+                }
+                Reader(input, pos) => input.with_bytes(p, |data| match data.get(*pos) {
                     Some(&x) => {
                         *pos += 1;
                         Int(i32::from(x))
                     }
                     None => Int(-1),
-                },
+                })?,
                 Closed(Flavor::Input) => return Err(Failure::Checked(Fault::Io)),
                 _ => return Err(Bad.into()),
             },
@@ -627,7 +731,7 @@ impl State {
         let Some(Entry::File(data)) = path.entries(&self.preferences).get(&path.name) else {
             return Err(Failure::Checked(Fault::Missing));
         };
-        Ok(Handle::Reader(data.clone(), 0))
+        Ok(Handle::Reader(Input::Private(data.clone()), 0))
     }
 
     fn private_writer(
@@ -681,6 +785,9 @@ mod tests {
 
 #[cfg(test)]
 mod data;
+
+#[cfg(all(test, feature = "storage"))]
+mod source;
 
 #[cfg(test)]
 mod moves;

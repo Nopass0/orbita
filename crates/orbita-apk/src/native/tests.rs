@@ -1336,3 +1336,50 @@ fn signed_pocket_uses_the_owner_field_and_data_directory_in_both_native_images()
     }
     assert_eq!(counts, [1, 1, 2, 3]);
 }
+
+#[test]
+fn signed_installed_apk_paths_and_reads_are_services_in_both_native_images() {
+    use crate::dex::{Call, FileOp, Member};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/selfapk/SelfApk.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let services = inherited_services(program);
+    let mut seen = [false; 5];
+    for (slot, method) in program.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (ip, op) in body.ops.iter().enumerate() {
+            let index = match op {
+                Op::PackageRead {
+                    member: Member::SourceDir,
+                    ..
+                } => 0,
+                Op::Invoke {
+                    target: Call::File(FileOp::CodePath),
+                    argc: 1,
+                    ..
+                } => 1,
+                Op::Invoke {
+                    target: Call::File(FileOp::StartInput),
+                    argc: 2,
+                    ..
+                } => 2,
+                Op::Invoke {
+                    target: Call::File(FileOp::ReadBlock),
+                    argc: 2,
+                    ..
+                } => 3,
+                Op::Invoke {
+                    target: Call::File(FileOp::Read),
+                    argc: 1,
+                    ..
+                } => 4,
+                _ => continue,
+            };
+            assert!(services[slot][ip]);
+            seen[index] = true;
+        }
+    }
+    assert!(seen.into_iter().all(|present| present));
+}

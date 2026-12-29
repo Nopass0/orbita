@@ -12,6 +12,7 @@ pub(crate) enum Member {
     Id,
     AppId,
     DataDir,
+    SourceDir,
     Version,
     Code,
     Application,
@@ -44,6 +45,7 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
         (INFO, "packageName", STRING) => Id,
         (APP, "packageName", STRING) => AppId,
         (APP, "dataDir", STRING) => DataDir,
+        (APP, "sourceDir", STRING) => SourceDir,
         (INFO, "versionName", STRING) => Version,
         (INFO, "versionCode", "I") => Code,
         (INFO, "applicationInfo", APP) => Application,
@@ -97,4 +99,32 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         is_static: false,
         returns: true,
     })
+}
+
+#[test]
+fn package_paths_require_application_info_and_the_exact_string_field() {
+    for (name, member) in [
+        ("sourceDir", Member::SourceDir),
+        ("dataDir", Member::DataDir),
+    ] {
+        assert_eq!(field(APP, name, STRING), Some(Field::Package(member)));
+        for (owner, ty) in [
+            (INFO, STRING),
+            (MANAGER, STRING),
+            (APPLICATION, STRING),
+            (APP, "Ljava/io/File;"),
+            (APP, "[Ljava/lang/String;"),
+            (APP, "I"),
+        ] {
+            assert_eq!(field(owner, name, ty), None);
+        }
+    }
+    for name in [
+        "SourceDir",
+        "sourceDir ",
+        "publicSourceDir",
+        "splitSourceDirs",
+    ] {
+        assert_eq!(field(APP, name, STRING), None);
+    }
 }

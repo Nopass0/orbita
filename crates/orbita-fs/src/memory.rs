@@ -2,6 +2,8 @@ mod desktop;
 pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle};
 mod session;
 mod source;
+mod watch;
+pub use watch::{FileVersionWatch, FileVersionView};
 pub use source::{FileRead, FileSource};
 use source::FileData;
 
@@ -200,6 +202,7 @@ pub struct MemoryVolume {
     desktop_orphans: Vec<desktop::Orphan>,
     desktop_orphan_sweep: Arc<core::sync::atomic::AtomicBool>,
     desktop_lease_sweep: usize,
+    watched: watch::Watches,
     // Only the borrowed-slice API needs a volume-owned read pin.
     borrowed: spin::Mutex<Vec<InodeId>>,
 }
@@ -275,6 +278,7 @@ impl MemoryVolume {
             desktop_orphans: Vec::new(),
             desktop_orphan_sweep: Arc::new(core::sync::atomic::AtomicBool::new(false)),
             desktop_lease_sweep: 256,
+            watched: watch::Watches::default(),
             borrowed: spin::Mutex::new(Vec::new()),
         }
     }
@@ -505,6 +509,7 @@ impl MemoryVolume {
             return Err(FsError::IsDirectory);
         };
         edit(file.editable(size, preserve)?);
+        self.watched.invalidate(inode);
         self.revision = self.revision.wrapping_add(1);
         node.metadata.generation = self.revision;
         Self::update_file_blocks(node, block_size);
@@ -681,6 +686,7 @@ impl MemoryVolume {
             }
             _ => return Err(FsError::NotDirectory),
         }
+        self.watched.invalidate(inode);
         self.aliases.entry(inode).or_default().push(new_parent);
         self.nodes.get_mut(&inode).ok_or(FsError::Corrupted)?.desktop_names = names;
         Ok(())
@@ -1298,6 +1304,7 @@ impl MemoryVolume {
         self.release_borrows();
         self.session_access(inode, true)?;
         let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        self.watched.invalidate(inode);
         self.revision = self.revision.wrapping_add(1);
         node.metadata.generation = self.revision;
         Ok(node)
@@ -1693,6 +1700,7 @@ impl FilesystemVolume for MemoryVolume {
                 return Err(FsError::NotDirectory);
             }
         }
+        self.watched.invalidate(child_inode);
         if let Some(aliases) = self.aliases.get_mut(&child_inode) {
             let child = self.nodes.get_mut(&child_inode).ok_or(FsError::Corrupted)?;
             if child.parent == Some(parent_inode) {
@@ -1743,6 +1751,9 @@ impl FilesystemVolume for MemoryVolume {
 
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
+        }
+        if moved.metadata.is_directory() {
+            self.watched.moved(moved_inode);
         }
         {
             let old_parent_node = self.node_mut(old_parent_inode)?;

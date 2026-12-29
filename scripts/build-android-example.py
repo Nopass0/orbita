@@ -62,6 +62,7 @@ EXAMPLES = {
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
+    "selfapk": ("SelfApk", "SelfApkActivity"),
     "route": ("Route", "RouteActivity"),
     "fetch": ("Fetch", "FetchActivity"),
     "details": ("Details", "DetailsActivity"),
@@ -236,7 +237,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             text = manifest.read_text(encoding="utf-8")
             old = 'android:versionCode="1" android:versionName="1.0"'
             if text.count(old) != 1:
-                raise ValueError("expected the Jot v1 manifest")
+                raise ValueError("expected the version 1 manifest")
             next_manifest.write_text(text.replace(old, 'android:versionCode="2" android:versionName="2.0"'),
                                      encoding="utf-8")
             run(*(upgraded if arg == app else next_manifest if arg == manifest else arg for arg in link))
@@ -332,6 +333,8 @@ if __name__ == "__main__":
                          help="compile the UTF-8 and byte-array file example")
     samples.add_argument("--pocket", action="store_const", dest="example", const="pocket",
                          help="compile a private java.io.File byte stream example")
+    samples.add_argument("--self-apk", action="store_const", dest="example", const="selfapk",
+                         help="read an installed package's own APK header")
     samples.add_argument("--versions", action="store_const", dest="example", const="versions",
                          help="compile a named package lookup and NameNotFoundException example")
     samples.add_argument("--catalog", action="store_const", dest="example", const="catalog",
@@ -378,7 +381,7 @@ if __name__ == "__main__":
     certificates.add_argument("--legacy-cert", action="store_true",
                         help="use OpenSSL req -x509v1 to create a disposable RSA-4096 certificate")
     parser.add_argument("--update", type=Path,
-                        help="with --jot sign a second APK as version 2 using the same test certificate")
+                        help="with --jot or --self-apk sign version 2 using the same test certificate")
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")
     args = parser.parse_args()
     if (args.legacy_cert or args.ecdsa) and args.verify_only:
@@ -405,8 +408,8 @@ if __name__ == "__main__":
         if args.out.exists():
             parser.error("choose a fresh --out file to preserve the previous test package")
     if args.update:
-        if args.example != "jot" or args.multidex or args.verify_only:
-            parser.error("--update requires a fresh single-DEX --jot build")
+        if args.example not in {"jot", "selfapk"} or args.multidex or args.verify_only:
+            parser.error("--update requires a fresh single-DEX --jot or --self-apk build")
         if args.update.exists() or args.update.resolve() == args.out.resolve():
             parser.error("choose a separate fresh --update file")
         args.update.parent.mkdir(parents=True, exist_ok=True)

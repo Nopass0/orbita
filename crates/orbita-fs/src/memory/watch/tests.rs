@@ -1,0 +1,200 @@
+use super::*;
+use alloc::vec;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+const APP: &str = "/home/user/apps/base.apk";
+
+fn volume() -> MemoryVolume {
+    let block_size = BlockSize(512);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        128,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    );
+    fs.create_dir_all("/home/user/apps").unwrap();
+    fs
+}
+
+fn revoked(watch: &FileVersionWatch, view: &FileVersionView) {
+    assert!(matches!(watch.open(), Err(FsError::InvalidHandle)));
+    assert_eq!(
+        view.with_bytes(|_| panic!("stale file")),
+        Err::<(), _>(FsError::InvalidHandle)
+    );
+    assert!(view.pin.lock().is_none());
+}
+
+#[test]
+fn exact_literal_version_only_and_no_extra_payload_owned_by_watches() {
+    let mut fs = volume();
+    let data = Arc::new(b"base".to_vec());
+    fs.install_version(APP, data.clone()).unwrap();
+    fs.create_symlink_path("/home/user/ref", "/home/user/apps")
+        .unwrap();
+    fs.create_symlink_path("/home/user/file", APP).unwrap();
+    for path in [
+        "/home/user/ref/base.apk",
+        "/home/user/file",
+        "home/user/apps/base.apk",
+        "/home/user/apps/../apps/base.apk",
+        "/home/user/apps//base.apk",
+    ] {
+        assert!(fs.watch_file_version(path, &data).is_err());
+    }
+    assert!(
+        fs.watch_file_version(APP, &Arc::new((*data).clone()))
+            .is_err()
+    );
+    let first = fs.watch_file_version(APP, &data).unwrap();
+    let second = fs.watch_file_version(APP, &data).unwrap();
+    assert_eq!(Arc::strong_count(&data), 2);
+    let a = first.open().unwrap();
+    let b = second.open().unwrap();
+    assert!(Arc::ptr_eq(&a.pin, &b.pin));
+    assert_eq!(Arc::strong_count(&data), 3);
+    assert!(
+        a.with_bytes(|slice| core::ptr::eq(slice, data.as_slice()))
+            .unwrap()
+    );
+    drop((a, b));
+    assert_eq!(Arc::strong_count(&data), 2);
+    drop(fs);
+    assert!(first.open().is_err());
+    assert!(second.open().is_err());
+    assert_eq!(Arc::strong_count(&data), 1);
+}
+
+#[test]
+fn unlink_same_bytes_replacement_write_and_moves_revoke_without_rebinding() {
+    for case in 0..6 {
+        let mut fs = volume();
+        let data = Arc::new(b"apk".to_vec());
+        fs.install_version(APP, data.clone()).unwrap();
+        let watch = fs.watch_file_version(APP, &data).unwrap();
+        let view = watch.open().unwrap();
+        fs.create_file_path("/home/user/apps/save", b"data")
+            .unwrap();
+        assert!(fs.install_version(APP, Arc::new(vec![0; 100000])).is_err());
+        assert_eq!(view.with_bytes(|s| s[0]), Ok(b'a'));
+        match case {
+            0 => {
+                fs.remove_path(APP).unwrap();
+                fs.install_version(APP, data.clone()).unwrap();
+            }
+            1 => fs.install_version(APP, data.clone()).unwrap(),
+            2 => fs
+                .write_file_at(fs.resolve_regular_file(APP).unwrap(), 0, b"z")
+                .unwrap(),
+            3 => {
+                fs.rename_path(APP, "/home/user/old").unwrap();
+                fs.rename_path("/home/user/old", APP).unwrap();
+            }
+            4 => {
+                fs.rename_path("/home/user/apps", "/home/user/old").unwrap();
+                fs.rename_path("/home/user/old", "/home/user/apps").unwrap();
+            }
+            _ => {
+                fs.create_hard_link_path(APP, "/home/user/other").unwrap();
+                assert!(fs.watch_file_version(APP, &data).is_err());
+                fs.remove_path("/home/user/other").unwrap();
+            }
+        }
+        revoked(&watch, &view);
+        assert_eq!(data.as_slice(), b"apk");
+        let fresh = fs.file_version(APP).unwrap();
+        assert!(fs.watch_file_version(APP, &fresh).unwrap().open().is_ok());
+    }
+}
+
+#[test]
+fn desktop_unlink_or_replacement_revokes_both_names() {
+    let mut fs = volume();
+    let old = Arc::new(b"old".to_vec());
+    let new = Arc::new(b"new".to_vec());
+    let tmp = "/home/user/tmp";
+    fs.install_version(APP, old.clone()).unwrap();
+    fs.install_version(tmp, new.clone()).unwrap();
+    let original = fs.watch_file_version(APP, &old).unwrap();
+    let update = fs.watch_file_version(tmp, &new).unwrap();
+    let views = (original.open().unwrap(), update.open().unwrap());
+    DesktopFiles::bind(&mut fs, 1000)
+        .unwrap()
+        .rename_posix(tmp, APP, true)
+        .unwrap();
+    revoked(&original, &views.0);
+    revoked(&update, &views.1);
+    let current = fs.watch_file_version(APP, &new).unwrap();
+    let view = current.open().unwrap();
+    DesktopFiles::bind(&mut fs, 1000)
+        .unwrap()
+        .unlink_file(APP)
+        .unwrap();
+    revoked(&current, &view);
+}
+
+#[test]
+fn another_profile_same_profile_again_logout_and_drop_all_revoke() {
+    let mut fs = volume();
+    let data = Arc::new(b"apk".to_vec());
+    fs.install_version(APP, data.clone()).unwrap();
+    for case in 0..4 {
+        let watch = fs.watch_file_version(APP, &data).unwrap();
+        let view = watch.open().unwrap();
+        match case {
+            0 | 1 => fs.select_desktop_home(1000, [0; 16], false).unwrap(),
+            2 => {
+                fs.select_desktop_home(1001, [1; 16], false).unwrap();
+                fs.select_desktop_home(1000, [0; 16], false).unwrap();
+            }
+            _ => fs.leave_desktop_home(),
+        }
+        revoked(&watch, &view);
+    }
+    let watch = fs.watch_file_version(APP, &data).unwrap();
+    let view = watch.open().unwrap();
+    drop(fs);
+    revoked(&watch, &view);
+}
+
+#[derive(Default)]
+struct Medium {
+    loads: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl FileSource for Medium {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        self.loads.fetch_add(1, Relaxed);
+        Ok(Arc::new(b"apk".to_vec()))
+    }
+    fn range_failed(&self) -> bool {
+        self.failed.load(Relaxed)
+    }
+}
+
+#[test]
+fn never_load_a_cold_file_or_reopen_a_dead_medium() {
+    let mut fs = volume();
+    let source = Arc::new(Medium::default());
+    fs.install_source(APP, 3, source.clone()).unwrap();
+    assert!(
+        fs.watch_file_version(APP, &Arc::new(b"apk".to_vec()))
+            .is_err()
+    );
+    assert_eq!(source.loads.load(Relaxed), 0);
+    let verified = fs.file_version(APP).unwrap();
+    let weak = Arc::downgrade(&verified);
+    let watch = fs.watch_file_version(APP, &verified).unwrap();
+    let view = watch.open().unwrap();
+    drop(verified);
+    assert_eq!(watch.open().unwrap().with_bytes(|s| s.len()), Ok(3));
+    assert!(weak.upgrade().is_some());
+    source.failed.store(true, Relaxed);
+    revoked(&watch, &view);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(source.loads.load(Relaxed), 1);
+}

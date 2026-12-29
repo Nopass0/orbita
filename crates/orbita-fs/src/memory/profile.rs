@@ -424,6 +424,7 @@ impl Profile {
         if nodes.values().map(|n| n.metadata.blocks).sum::<u64>() > fs.geometry.block_count {
             return Err("invalid Live tree size");
         }
+        fs.watched.clear();
         fs.nodes = nodes;
         fs.aliases = aliases;
         fs.borrowed.get_mut().clear();

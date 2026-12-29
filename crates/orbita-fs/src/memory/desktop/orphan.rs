@@ -88,6 +88,7 @@ impl MemoryVolume {
     }
 
     pub(super) fn retire_file(&mut self, inode: InodeId, plan: Option<Detach>) {
+        self.watched.invalidate(inode);
         let mut node = self.nodes.remove(&inode).expect("validated regular file");
         self.desktop_leases.remove(&inode);
         if let Some(Detach {

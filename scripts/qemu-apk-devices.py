@@ -117,6 +117,7 @@ def palette(phone, initial):
 
 
 POCKET = "/home/user/Android/.storage/dev.orbita.pocket.prs"
+SELF_APK = "/home/user/Android/.storage/dev.orbita.selfapk.prs"
 
 
 def pocket_record(site, value):
@@ -129,10 +130,29 @@ def pocket_record(site, value):
             + bytes([0, len(name)]) + name + bytes([1, 1, 0, value]))
 
 
-def pocket_save(phone, site, frame, expect, value):
+def proof_record(site, count):
+    # The SHA binds this snapshot to one exact installation. The three
+    # integers must also come from DEX code reading the original APK.
+    package = b"dev.orbita.selfapk"
+    return (b"ORBPREF\x01" + bytes([len(package)]) + package
+            + hashlib.sha256(site.body).digest() + b"\x03"
+            + b"\x05proof\x05bytes\x00" + len(site.body).to_bytes(4, "little")
+            + b"\x05proof\x06header\x00" + site.body[:4]
+            + b"\x05proof\x05reads\x00" + count.to_bytes(4, "little"))
+
+
+def counter(site):
+    if site.endpoint == "/selfapk.apk":
+        return SELF_APK, proof_record
+    require(site.endpoint == "/pocket.apk", "not a counter fixture")
+    return POCKET, pocket_record
+
+
+def counter_save(phone, site, frame, expect, value):
     row = pin["buttons"](frame)[0]
     tap(phone, 240, row, 3)
-    expect(POCKET, pocket_record(site, value))
+    path, record = counter(site)
+    expect(path, record(site, value))
     phone.frame("counter-" + str(value), lambda f: pin["buttons"](f) == [row]
                 and fraction(f, frame, (39, row - 98, 244, row - 28), 25) > .001)
 
@@ -195,9 +215,10 @@ def exercise(phone, site, read, expect, key, line, station, *, arm=False):
         envelope(phone, initial)
     elif site.endpoint == "/tint.apk":
         palette(phone, initial)
-    elif site.endpoint == "/pocket.apk":
-        require(read(POCKET) is None, "private files before Save")
-        pocket_save(phone, site, initial, expect, 1)
+    elif site.endpoint in ("/pocket.apk", "/selfapk.apk"):
+        path, _ = counter(site)
+        require(read(path) is None, "private state before Save")
+        counter_save(phone, site, initial, expect, 1)
     elif site.endpoint == "/bytes.apk":
         require(read(NOTE) is None, "unexpected note before Save")
         row = pin["buttons"](initial)[0]
@@ -245,8 +266,9 @@ def restore_counter(phone, site, read, expect):
     row = pin["buttons"](prior)[0]
     frame = phone.frame("restored", lambda f: pin["buttons"](f) == [row]
                         and fraction(f, prior, (39, row - 98, 244, row - 28), 25) < .0008)
-    require(read(POCKET) == pocket_record(site, 1), "lost private file")
-    pocket_save(phone, site, frame, expect, 2)
+    path, record = counter(site)
+    require(read(path) == record(site, 1), "lost private state")
+    counter_save(phone, site, frame, expect, 2)
     require(site.requests == [site.endpoint], "unexpected second download")
 
 
@@ -272,9 +294,10 @@ def arm_events(text, *, offline, review_only=False):
     return rows
 
 
-def arm_pocket(args, site):
+def arm_counter(args, site):
     """Install from the browser once, then re-read the same OrbitaFS without a NIC."""
-    with tempfile.TemporaryDirectory(prefix="orbita-pocket-") as tmp:
+    path, record = counter(site)
+    with tempfile.TemporaryDirectory(prefix="orbita-" + args.example + "-") as tmp:
         root = Path(tmp)
         web["create"](root / "phone.img", 32)
         results = {}
@@ -282,7 +305,7 @@ def arm_pocket(args, site):
             offline = online is None
             if offline:
                 (root / "serial.log").write_bytes(b"")
-            with web["arm"]["boot"](args, root, "pocket-" + name, online) as base:
+            with web["arm"]["boot"](args, root, args.example + "-" + name, online) as base:
                 guest = arm_fixture.Guest(args, root, base)
                 phone = guest.phone
                 if not offline:
@@ -293,7 +316,7 @@ def arm_pocket(args, site):
                     guest.expect(path, lambda got: got == data)
 
                 if offline:
-                    require(guest.read(POCKET) == pocket_record(site, 1), "wrong file after reboot")
+                    require(guest.read(path) == record(site, 1), "wrong state after reboot")
                     require(guest.read(site.installed) == guest.read(web["source"]) == site.body,
                             "APK missing or altered on reboot")
                     android["review"](phone, True)
@@ -302,7 +325,7 @@ def arm_pocket(args, site):
                     restore_counter(phone, site, guest.read, expect)
                 else:
                     exercise(phone, site, guest.read, expect, guest.key, guest.line, None, arm=True)
-                require(guest.read(POCKET) == pocket_record(site, 2 if offline else 1),
+                require(guest.read(path) == record(site, 2 if offline else 1),
                         "wrong private record after save")
                 require(guest.read(site.installed) == guest.read(web["source"]) == site.body,
                         "APK changed after save")
@@ -310,14 +333,16 @@ def arm_pocket(args, site):
         require(site.requests == [site.endpoint], "expected one APK request across two boots")
         require(results["install"][0][0] == results["reopen"][0][0], "native image size changed")
         results["apk_sha256"] = hashlib.sha256(site.body).hexdigest()
-        results["record_bytes"] = len(pocket_record(site, 2))
+        results["record_bytes"] = len(record(site, 2))
         (args.out / "result.json").write_text(json.dumps(results, indent=2) + "\n")
-        print("ARM64_APK_PRIVATE_FILES_REBOOT_PASS", flush=True)
+        marker = "OWN_SOURCE" if args.example == "selfapk" else "PRIVATE_FILES"
+        print(f"ARM64_APK_{marker}_REBOOT_PASS", flush=True)
 
 
 def run(args):
     name = args.example
-    fixture = pin["FIXTURES"] / name / f"{name.title()}.apk"
+    filename = "SelfApk.apk" if name == "selfapk" else f"{name.title()}.apk"
+    fixture = pin["FIXTURES"] / name / filename
     installed = f"/home/user/Android/dev.orbita.{name}.apk"
     with ExitStack() as stack:
         site = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]))
@@ -371,13 +396,14 @@ def run(args):
                 android["check_log"](phone)
                 print(f"APK_{name.upper()}_REBOOT_PASS", flush=True)
                 return
-            if name == "pocket":
+            if name in ("pocket", "selfapk"):
                 _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
                 restore_counter(phone, site, disk.read,
                                 lambda path, data: check(path.removeprefix("/home/user/"), data))
                 disk.expect(True)
                 android["check_log"](phone)
-                print("APK_PRIVATE_FILES_REBOOT_PASS", flush=True)
+                marker = "OWN_SOURCE" if name == "selfapk" else "PRIVATE_FILES"
+                print(f"APK_{marker}_REBOOT_PASS", flush=True)
                 return
             frame = phone.frame("offline", lambda f: route_text(f, False))
             online = gui_fixture.gui["read_ppm"](out / "ethernet.ppm")[2]
@@ -395,12 +421,12 @@ def run(args):
         host.start()
         try:
             if args.arm:
-                arm_pocket(args, site)
+                arm_counter(args, site)
                 return
+            reboot = name in ("route", "pocket", "selfapk", "bytes", "application")
             gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
                             devices=devices, pass_fds=fds,
-                            reboot=offline if name in ("route", "pocket", "bytes", "application") else None,
-                            offline_reboot=name in ("route", "pocket", "bytes", "application"))
+                            reboot=offline if reboot else None, offline_reboot=reboot)
         finally:
             site.shutdown()
             host.join(timeout=3)
@@ -417,6 +443,8 @@ def arguments():
                       help="verify raw UTF-8 file bytes and the same note after cold restart")
     mode.add_argument("--application", action="store_const", dest="example", const="application",
                       help="verify Application.onCreate across two Activities and a cold restart")
+    mode.add_argument("--self-apk", action="store_const", dest="example", const="selfapk",
+                      help="read the installed APK on two boots and check the exact ZIP header")
     mode.add_argument("--pocket", action="store_const", dest="example", const="pocket",
                       help="write a private file, reboot offline and verify it before a second write")
     mode.add_argument("--route", action="store_const", dest="example", const="route",
@@ -428,8 +456,8 @@ def arguments():
     mode.add_argument("--tint", action="store_const", dest="example", const="tint",
                       help="test a signed DEX foreground-colored Toast")
     args = web["release"]["parse"](parser)
-    if args.arm and args.example != "pocket":
-        parser.error("ARM64 requires --pocket")
+    if args.arm and args.example not in ("pocket", "selfapk"):
+        parser.error("ARM64 requires --pocket or --self-apk")
     return args
 
 

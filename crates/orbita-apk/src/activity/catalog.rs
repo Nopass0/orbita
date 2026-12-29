@@ -189,7 +189,7 @@ impl State {
         b: &mut Budget,
     ) -> Result<Value> {
         let index = match (actor, member) {
-            (Value::ApplicationInfo(i), Member::AppId | Member::DataDir) => i,
+            (Value::ApplicationInfo(i), Member::AppId | Member::DataDir | Member::SourceDir) => i,
             (
                 Value::PackageInfo(i),
                 Member::Id | Member::Version | Member::Code | Member::Application,
@@ -202,11 +202,15 @@ impl State {
             Member::Id | Member::AppId => self.public_text(b, &row.id),
             // A selected archive may have the same id as this installation.
             // Visibility never grants a path, even to that archive.
-            Member::DataDir if index != 0 => Ok(Value::Int(0)),
+            Member::DataDir | Member::SourceDir if index != 0 => Ok(Value::Int(0)),
+            Member::SourceDir if row.id == p.package_name => match p.code_path()? {
+                Some(path) => self.public_text(b, &path),
+                None => Ok(Value::Int(0)),
+            },
             Member::DataDir if row.id == p.package_name => {
                 self.public_text(b, &files::data_dir(&row.id)?)
             }
-            Member::DataDir => Err(Bad),
+            Member::DataDir | Member::SourceDir => Err(Bad),
             Member::Application => Ok(Value::ApplicationInfo(index)),
             Member::Version if row.version.is_empty() => Ok(Value::Int(0)),
             Member::Version => self.public_text(b, &row.version),

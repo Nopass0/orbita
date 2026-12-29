@@ -294,6 +294,9 @@ impl Program {
             screen_names: None,
             xml_clicks: BTreeMap::new(),
             persistent: false,
+            reads_source: false,
+            #[cfg(feature = "storage")]
+            source: None,
             requires_internet: false,
             camera_declared: false,
             web_alert: None,
@@ -1023,24 +1026,45 @@ impl<'a> Tables<'a> {
         for text in arrays.iter_mut().flatten() {
             *text += bases.strings;
         }
-        out.persistent |= targets
+        // An unused table entry alone must never request access to the
+        // installed source. Check the same decoded sites as the catalogue.
+        if fields
             .iter()
-            .any(|t| matches!(t.call, Call::Preferences(_) | Call::File(_)));
-        out.arrays.extend(arrays);
-        out.screens.extend(screens);
-        out.fields.extend(fields);
-        if targets.iter().any(|t| matches!(t.call, Call::Catalog(_))) {
+            .any(|f| matches!(f, Field::Package(Member::SourceDir)))
+            || targets
+                .iter()
+                .any(|t| matches!(t.call, Call::Catalog(_) | Call::File(FileOp::CodePath)))
+        {
             for op in compiled.iter().flatten().flat_map(|method| &method.ops) {
-                if let Op::Invoke {
-                    target: Call::Catalog(kind),
-                    ..
-                } = op
-                {
-                    out.reads_catalog |= *kind == CatalogOp::Installed || kind.lookup();
-                    out.reads_owner |= *kind == CatalogOp::Owner;
+                match op {
+                    Op::Invoke {
+                        target: Call::Catalog(kind),
+                        ..
+                    } => {
+                        out.reads_catalog |= *kind == CatalogOp::Installed || kind.lookup();
+                        out.reads_owner |= *kind == CatalogOp::Owner;
+                    }
+                    Op::PackageRead {
+                        member: Member::SourceDir,
+                        ..
+                    }
+                    | Op::Invoke {
+                        target: Call::File(FileOp::CodePath),
+                        ..
+                    } => {
+                        out.reads_source = true;
+                    }
+                    _ => {}
                 }
             }
         }
+        out.persistent |= out.reads_source
+            || targets
+                .iter()
+                .any(|t| matches!(t.call, Call::Preferences(_) | Call::File(_)));
+        out.arrays.extend(arrays);
+        out.screens.extend(screens);
+        out.fields.extend(fields);
         out.methods.extend(compiled);
         Ok(())
     }

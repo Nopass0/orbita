@@ -38,6 +38,7 @@ impl MemoryVolume {
         match result {
             Ok(view) => {
                 self.session = Some(view);
+                self.watched.clear();
                 self.desktop_orphans.clear();
                 self.session_epoch = self.session_epoch.wrapping_add(1);
                 if previous.is_none_or(|v| v.active != view.active) {
@@ -61,6 +62,7 @@ impl MemoryVolume {
     /// disables login with no secondary users. No files are deleted.
     pub fn leave_desktop_home(&mut self) {
         if self.session.take().is_some() {
+            self.watched.clear();
             self.desktop_orphans.clear();
             self.session_epoch = self.session_epoch.wrapping_add(1);
             self.handles.clear();

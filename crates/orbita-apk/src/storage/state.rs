@@ -17,9 +17,18 @@ pub(crate) struct Binding {
     profile: (usize, u64),
     package: Stamp,
     saved: Option<Stamp>,
+    source: Option<orbita_fs::FileVersionWatch>,
 }
 
 impl Binding {
+    pub(crate) fn open_source(&self) -> Result<orbita_fs::FileVersionView> {
+        self.source
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .open()
+            .map_err(|_| Error::Changed)
+    }
+
     pub(crate) fn matches(&self, p: &Package) -> bool {
         self.id == p.info().id && Some(self.fingerprint) == p.fingerprint
     }
@@ -107,6 +116,17 @@ pub(super) fn migration(
 /// The SHA-256 here identifies the entire reviewed APK, not its publisher.
 pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
     p.installable()?;
+    // A source reader must refer to the installed verification buffer.
+    // Reject a replaced or cold file before current() could load it.
+    let source = if p.program.as_ref().is_ok_and(|program| program.reads_source) {
+        let path = installed_path(&p.info().id).ok_or(Error::Storage)?;
+        Some(
+            fs.watch_file_version(&path, &p.bytes)
+                .map_err(|_| Error::Changed)?,
+        )
+    } else {
+        None
+    };
     current(fs, p)?;
     let Some(fingerprint) = p.fingerprint else {
         return Ok(Preferences::default());
@@ -125,6 +145,7 @@ pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
         profile: fs.desktop_epoch(),
         package,
         saved,
+        source,
     });
     Ok(prefs)
 }

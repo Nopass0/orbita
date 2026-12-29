@@ -153,6 +153,29 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
     assert!(!e.allows(hook, 9, 49, 3, 1 << 1));
     assert!(!e.allows(hook, 9, 49, 3, 1 << 8));
     assert_eq!(service(ops[11], &[8]), Service::UnlinkedLookup);
+    // Both fields in the signed method must resolve to the exact Android
+    // contracts used by installed programs, even on the unselected edge.
+    let fields: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Startup(StartupOp::ReadMember { field, .. }) => Some(*field),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fields, [5, 4]);
+    let mut budget = SYMBOL_BYTES;
+    let mut symbols = Symbols::checked(&unit.d, &mut budget).unwrap();
+    let table = Table::read(&unit.d, 80, 8).unwrap();
+    for (id, member) in fields.into_iter().zip([Member::SourceDir, Member::DataDir]) {
+        let row = table.at(usize::from(id)).unwrap();
+        let owner = unit.class(unit.d.u16(row).unwrap()).unwrap();
+        let ty = unit.class(unit.d.u16(row + 2).unwrap()).unwrap();
+        let name = symbols.symbol(unit.d.word(row + 4).unwrap()).unwrap();
+        assert_eq!(
+            crate::dex::catalog::field(owner, &name, ty),
+            Some(Field::Package(member))
+        );
+    }
     let Op::Startup(StartupOp::Range { method, .. }) = ops[27] else {
         panic!()
     };
