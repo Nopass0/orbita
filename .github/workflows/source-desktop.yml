@@ -10,6 +10,10 @@ on:
         description: Reuse the verified system allocation for this launch
         type: boolean
         default: false
+      scheduler_pair:
+        description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
+        type: boolean
+        default: false
       archive_pair:
         description: Compare measured 64 and 256 KiB reads of the identical indexed AHCI archive
         type: boolean
@@ -49,6 +53,7 @@ jobs:
       RESPONSE: ${{ inputs.response }}
       OWNER: ${{ inputs.owner }}
       FORK_PAIR: ${{ inputs.fork_pair }}
+      SCHEDULER_PAIR: ${{ inputs.scheduler_pair }}
       ARCHIVE_PAIR: ${{ inputs.archive_pair }}
       INDEX_PAIR: ${{ inputs.index_pair }}
       USB: ${{ inputs.usb }}
@@ -69,6 +74,10 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
+          if [[ "$SCHEDULER_PAIR" == true && ("$DISK" != true || "$USB" == true || "$VERIFIED" != true || "$OWNER" != compact || "$RESPONSE" != true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true) ]]; then
+            echo "Worker comparison requires AHCI, verified transfer, compact owner and response only" >&2
+            exit 2
+          fi
           if [[ "$ARCHIVE_PAIR" == true && ("$DISK" != true || "$USB" == true || "$OWNER" == gdtr-pair || "$INDEX_PAIR" == true || "$FORK_PAIR" == true) ]]; then
             echo "The archive transfer comparison requires only the immutable AHCI disk pair" >&2
             exit 2
@@ -103,6 +112,7 @@ jobs:
           esac
           if [[ "$VERIFIED" == true || "$INDEX_PAIR" == true ]]; then features+=,test-source-desktop-volume; fi
           if [[ "$USB" == true ]]; then features+=,test-source-desktop-usb; fi
+          if [[ "$SCHEDULER_PAIR" == true ]]; then features+=,test-source-slice; fi
           if [[ "$ARCHIVE_PAIR" == true ]]; then features+=,test-source-archive-profile; fi
           if [[ "$RESPONSE" == true ]]; then features+=,test-source-response; fi
           case "$OWNER" in
@@ -119,6 +129,7 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
           }
           build_trial base "$features"
+          if [[ "$SCHEDULER_PAIR" == true ]]; then build_trial repeat "$features,test-source-repeat"; fi
           if [[ "$ARCHIVE_PAIR" == true ]]; then build_trial batch "$features,test-source-archive-batch"; fi
           if [[ "$OWNER" == gdtr-pair ]]; then build_trial gdtr "$features,test-source-owner-gdtr"; fi
           if [[ "$INDEX_PAIR" == true ]]; then build_trial index "$features,source-desktop-index"; fi
@@ -145,6 +156,10 @@ jobs:
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
           if [[ "$RESPONSE" == true ]]; then abi+=,input-profile; fi
           if [[ "$VERIFIED" == true || "$USB" == true ]]; then abi+=,source-desktop-volume; fi
+          if [[ "$SCHEDULER_PAIR" == true ]]; then
+            abi+=,repeat-handoff
+            cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- runtime::wayland::tests::startup
+          fi
           if [[ "$ARCHIVE_PAIR" == true ]]; then
             abi+=,archive-batch
             cargo test --locked -p orbita-fs --lib --features archive-batch
@@ -206,7 +221,15 @@ jobs:
               --out "target/source-proof/$name" "${args[@]}" "$@"
           }
           for trial in first second third; do
-            if [[ "$ARCHIVE_PAIR" == true ]]; then
+            if [[ "$SCHEDULER_PAIR" == true ]]; then
+              if [[ "$trial" == second ]]; then
+                launch "$trial-repeat" repeat --scheduler repeat
+                launch "$trial-plain" base --scheduler plain
+              else
+                launch "$trial-plain" base --scheduler plain
+                launch "$trial-repeat" repeat --scheduler repeat
+              fi
+            elif [[ "$ARCHIVE_PAIR" == true ]]; then
               if [[ "$trial" == second ]]; then
                 launch "$trial-batch" batch --archive-io batch
                 launch "$trial-plain" base --archive-io plain
@@ -240,6 +263,31 @@ jobs:
               launch "$trial-cow" cow --fork cow
             fi
           done
+      - name: Compare full cold starts and post-read response on one runner
+        if: ${{ inputs.scheduler_pair }}
+        run: |
+          python3 -B - <<'PYTHON'
+          import json, statistics
+          from pathlib import Path
+          for policy in ("plain", "repeat"):
+              rows = []
+              for rank in ("first", "second", "third"):
+                  record = Path("target/source-proof", f"{rank}-{policy}", "results.json")
+                  result = json.loads(record.read_text())
+                  stats, costs = result["scheduler"], result["runtime_us"]
+                  if (stats["repeat"] != int(policy == "repeat") or result["clicks"] != 1
+                          or not result["verified_transfer"] or result["owner"]["compact"] != 1):
+                      raise ValueError("unmatched cold desktop scheduler trial")
+                  row = dict(first_us=result["acquisition_to_frame_us"],
+                             queue_us=result["acquisition_to_queue_us"],
+                             from_queue_us=result["queue_to_frame_us"],
+                             release_accepted_ns=result["response"]["release_accepted_ns"],
+                             disk_wait_ns=result["disk"]["first"]["wait_ns"],
+                             first_calls=result["first_calls"], **stats, **costs)
+                  rows.append(row)
+                  print(policy, rank, row)
+              print(policy, "medians", {k: statistics.median(row[k] for row in rows) for k in rows[0]})
+          PYTHON
       - name: Compare cold first frame, requests and sectors on one runner
         if: ${{ inputs.archive_pair }}
         run: |

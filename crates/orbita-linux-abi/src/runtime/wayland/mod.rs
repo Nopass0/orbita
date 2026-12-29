@@ -54,6 +54,14 @@ const REFRESH_HZ: u32 = 60;
 #[cfg(not(feature = "tools"))]
 pub const WORKER_HANDOFF_LIMIT: u16 = if cfg!(feature = "extended-batch") { 256 } else { 128 };
 
+/// Active policy, not merely the build request. Other scheduler experiments
+/// keep their original behaviour if features are unified.
+#[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+pub const REPEAT_HANDOFF: bool = cfg!(feature = "repeat-handoff") && !cfg!(any(
+    feature = "parallel-quantum", feature = "baseline-rotation", feature = "baseline-batch",
+    feature = "extended-batch", feature = "batch-turn",
+));
+
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
 pub struct Frame {

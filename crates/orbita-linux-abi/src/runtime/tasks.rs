@@ -5,6 +5,8 @@ use crate::prelude::*;
 use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use alloc::collections::VecDeque;
 use crate::time::Duration;
+#[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+use super::launch::Repeat;
 
 // Keep the paired controls and the parallel scheduler independent.
 #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
@@ -78,6 +80,10 @@ pub(super) struct Tasks {
     // qualify. Consume this on the next selection, even if it fails.
     #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
     after_batch: Option<u64>,
+    // (worker, syscall) for one ordinary return from the leader. Never
+    // across a process switch, wait, desktop boundary or different peer.
+    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    repeat: Option<(u64, u64)>,
     reschedule: bool,
     extended: bool,
     exiting: Option<i32>,
@@ -134,6 +140,11 @@ impl Tasks {
     #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
     pub(super) fn cancel_batch_turn(&mut self) {
         self.after_batch = None;
+    }
+
+    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    pub(super) fn cancel_repeat(&mut self) {
+        self.repeat = None;
     }
 
     pub(super) fn take_io_retry(&mut self) -> bool {
@@ -619,11 +630,35 @@ impl Machine<'_> {
         self.exit = Some(128 + signal as i32);
     }
 
-    // A run of consecutive local queries can outlive many other useful
-    // quanta before the next timer. At a real full-batch stop, give the
-    // regular thread queue one chance to run if the window builder is ready.
-    // Do not emulate a tick, select a TID out of order or switch roots.
-    #[cfg(not(feature = "tools"))]
+    // Take the offer before ring 3. Only a normal, unfiltered worker entry
+    // can use it. A timer, fault or deferred operation consumes this chance
+    // without affecting any future entry. A queued signal always wins.
+    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    pub(super) fn take_repeat(&mut self, local: bool) -> Option<(u64, u64)> {
+        if self.tid == 1 {
+            return None;
+        }
+        let key = self.tasks.repeat.take()?;
+        if !local || key.0 != self.tid || self.family.pid() != 1
+            || self.tasks.reschedule || self.family.rotate
+            || self.exit.is_some() || self.tasks.exiting.is_some()
+            || self.tasks.wait.is_some() || self.local.ready_signals() != 0
+            || self.should_pause() || self.expires.is_some_and(|limit| Instant::now() >= limit)
+            || !self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
+            || !self.tasks.pending.iter().any(|t| t.tid == 1 && t.wait.is_none()
+                && !t.was_blocked && t.local.ready_signals() == 0)
+        {
+            return None;
+        }
+        self.launch.repeat(Repeat::Eligible);
+        if !super::wayland::REPEAT_HANDOFF {
+            return None;
+        }
+        self.launch.repeat(Repeat::Issued);
+        Some(key)
+    }
+
+    #[cfg(all(test, not(feature = "tools")))]
     pub(super) fn after_syscall(
         &mut self,
         r: &mut Registers,
@@ -631,10 +666,35 @@ impl Machine<'_> {
         number: u64,
         success: bool,
     ) -> core::result::Result<(), String> {
+        self.after_entry(r, completed, number, success, #[cfg(feature = "repeat-profile")] None)
+    }
+
+    // A run of consecutive local queries can outlive many other useful
+    // quanta before the next timer. At a real full-batch stop, give the
+    // regular thread queue one chance to run if the window builder is ready.
+    // Do not emulate a tick, select a TID out of order or switch roots.
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn after_entry(
+        &mut self,
+        r: &mut Registers,
+        completed: u16,
+        number: u64,
+        success: bool,
+        #[cfg(feature = "repeat-profile")] repeat: Option<(u64, u64)>,
+    ) -> core::result::Result<(), String> {
         use crate::kernel::LocalCalls;
 
+        #[cfg(feature = "repeat-profile")]
+        let early = super::wayland::REPEAT_HANDOFF && completed == 0 && success
+            && repeat == Some((self.tid, number)) && LocalCalls::accepts(number);
+        #[cfg(feature = "repeat-profile")]
+        if early {
+            self.launch.repeat(Repeat::Matched);
+        }
+        #[cfg(not(feature = "repeat-profile"))]
+        let early = false;
         if !cfg!(any(feature = "baseline-batch", feature = "baseline-rotation"))
-            && LocalCalls::full(completed)
+            && (LocalCalls::full(completed) || early)
             && success && LocalCalls::accepts(number)
             && self.tid != 1 && self.family.pid() == 1
             && !self.tasks.reschedule && !self.family.rotate
@@ -647,6 +707,8 @@ impl Machine<'_> {
         {
             #[cfg(feature = "batch-turn")]
             let eligible = BATCH_TURN && !_main.was_blocked && _main.local.ready_signals() == 0;
+            #[cfg(feature = "repeat-profile")]
+            let offer = !early && !_main.was_blocked && _main.local.ready_signals() == 0;
             self.preempt_thread(r)?;
             let worker = self.tid;
             self.schedule(r, true, false)?;
@@ -656,6 +718,17 @@ impl Machine<'_> {
                 && let Some(display) = self.display.as_deref_mut()
             {
                 display.record_batch_handoff();
+                // A short stop consumes the same display budget as a full
+                // batch and cannot create another offer. No peer is skipped.
+                #[cfg(feature = "repeat-profile")]
+                if early {
+                    self.launch.repeat(Repeat::Handoff);
+                    if self.tid == 1 {
+                        self.launch.repeat(Repeat::Leader);
+                    }
+                } else if offer && self.tid == 1 {
+                    self.tasks.repeat = Some((worker, number));
+                }
                 // No bypass of an earlier peer or of an already ready
                 // second thread, including a partially retried I/O call.
                 #[cfg(feature = "batch-turn")]
@@ -741,6 +814,8 @@ impl Machine<'_> {
         }
         #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
         self.tasks.cancel_batch_turn();
+        #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+        self.tasks.cancel_repeat();
         if dead.is_some() || swap && self.family.count() != 0 {
             self.switch_process(dead)?;
         }
@@ -792,6 +867,9 @@ impl Machine<'_> {
         let standard = can_extend && !self.tasks.extended;
         #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
         let worker = self.tasks.after_batch.take();
+        #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+        let repeat = self.tasks.repeat.take()
+            .filter(|_| can_extend && self.local.ready_signals() == 0);
         self.tasks.extended = false;
         let mut checked = 0;
         loop {
@@ -828,6 +906,18 @@ impl Machine<'_> {
                     && self.tasks.next_polled.is_none() && self.local.ready_signals() == 0;
                 #[cfg(not(all(feature = "batch-turn", not(feature = "tools"))))]
                 let same_worker = false;
+                // Only a normal timer choosing the very same, continuously
+                // runnable worker can preserve the offer. The usual first
+                // leader extension and the subsequent FIFO poll are unchanged.
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                if let Some(key) = repeat {
+                    let next = &self.tasks.pending[i];
+                    if key.0 == next.tid && next.wait.is_none() && !next.was_blocked
+                        && next.local.ready_signals() == 0
+                    {
+                        self.tasks.repeat = Some(key);
+                    }
+                }
                 if (standard || same_worker)
                     && !self.tasks.pending[i].was_blocked
                     && self.tasks.pending[i].local.ready_signals() == 0

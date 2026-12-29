@@ -48,6 +48,10 @@ pub struct LaunchProfile {
     /// configure, buffer snapshot and acceptance by the window owner.
     /// Each row excludes the preceding rows.
     pub by_wayland: [WaylandStats; 4],
+    /// Eligible entries, short entries issued, matching successful stops,
+    /// completed short FIFO transfers and those won by the primary leader.
+    #[cfg(feature = "repeat-profile")]
+    pub repeat: [u16; 5],
     /// Linux syscall handlers, including retries of deferred operations.
     pub dispatch: u64,
     /// Wayland service and the notification pump, outside syscall handlers.
@@ -208,7 +212,24 @@ pub(super) struct Monitor {
     active: Option<Box<Active>>,
 }
 
+#[cfg(feature = "repeat-profile")]
+pub(super) enum Repeat {
+    Eligible,
+    Issued,
+    Matched,
+    Handoff,
+    Leader,
+}
+
 impl Monitor {
+    #[cfg(feature = "repeat-profile")]
+    pub(super) fn repeat(&mut self, event: Repeat) {
+        if let Some(active) = &mut self.active {
+            let count = &mut active.report.repeat[event as usize];
+            *count = count.saturating_add(1);
+        }
+    }
+
     pub(super) fn loaded(&mut self, primary: Range<u64>, interpreter: Range<u64>) {
         self.primary = primary;
         self.interpreter = interpreter;

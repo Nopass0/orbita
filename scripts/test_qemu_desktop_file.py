@@ -184,6 +184,56 @@ class DesktopLaunch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize(TRACE + line, changed, response=expected)
 
+    def test_scheduler_requires_real_opportunities_transfers_and_clicks_on_one_disk(self):
+        response = ("linux: Wayland response first at_press=3 at_release=4 first_commit=5 accepted_commit=6 "
+                    "release_read_ns=12 release_commit_ns=29 release_accepted_ns=70 possible_animation=1\n")
+        histogram = "[" + ", ".join(["(0, 0)"] * 8) + "]"
+        runtime = ("linux: Wayland runtime us first enter=10000 dispatch=26 service=23 rotate_timer=10 "
+                   f"rotate_syscall=12 parked=4 forks=1 max_anon_bytes=32768 top={histogram}\n")
+        header = ("linux: Wayland leader first turns=118 batches=12 limit=128\n"
+                  "linux: Wayland local first calls=800\n")
+        marker = "desktop: native window opened"
+        def trial(mode):
+            counts = "issued=8 matched=7 handed=4 leader=3" if mode else "issued=0 matched=0 handed=0 leader=0"
+            sample = (f"linux: Wayland scheduler first repeat={mode} eligible=8 {counts} "
+                      "configure_main_us=8400 configure_workers_us=1500 queued_us=1200 "
+                      "queued_full_us=600 peer_us=3700\n")
+            return (RANGES.replace("calls=70", "calls=1000")
+                    .replace(marker, header + sample + runtime + marker) + response)
+        def parse(text, mode="repeat", response=True):
+            return API["summarize"](text, .26, disk=True, response=response, scheduler=mode)
+        for policy, mode in (("plain", 0), ("repeat", 1)):
+            log = trial(mode)
+            parsed = parse(log, policy)
+            self.assertEqual(parsed["scheduler"]["leader"], 3 * mode)
+            self.assertEqual(parsed["runtime_us"]["enter"], 10000)
+            self.assertNotIn("top", parsed["runtime_us"])
+            self.assertEqual(parsed["response"]["release_accepted_ns"], 70)
+            for other in (None, "plain" if mode else "repeat", "unknown"):
+                with self.assertRaises(ValueError):
+                    parse(log, other)
+            for invalid in (log.replace(response, ""), log.replace(runtime, ""),
+                            log.replace(runtime, runtime * 2), log.replace(header, header * 2),
+                            log.replace(header, "dual " + header), log.replace(runtime, "") + runtime):
+                with self.assertRaises(ValueError):
+                    parse(invalid, policy)
+        log = trial(1)
+        with self.assertRaises(ValueError):
+            parse(log.replace(response, ""), response=False)
+        for old, new in (("eligible=8", "eligible=0"), ("issued=8", "issued=7"),
+                         ("matched=7", "matched=9"), ("handed=4", "handed=8"),
+                         ("leader=3", "leader=0"), ("leader=3", "leader=5"),
+                         ("turns=118", "turns=513"), ("batches=12", "batches=11"),
+                         ("limit=128", "limit=256"), ("calls=800", "calls=490"),
+                         ("calls=800", "calls=990"), ("peer_us=3700", "peer_us=8500"),
+                         ("queued_us=1200", "queued_us=200"), ("queued_us=1200", "queued_us=1600"),
+                         ("enter=10000", "enter=500"), ("enter=10000", "enter=600000"),
+                         ("forks=1", "forks=0"), ("(0, 0)", "unknown"),
+                         ("scheduler first", "scheduler running"), ("leader=3", "leader=3 extra=1"),
+                         ("issued=8", "issued=08"), ("turns=118", "turns=0118")):
+            with self.assertRaises(ValueError, msg=old):
+                parse(log.replace(old, new))
+
     def test_fork_profile_proves_page_sharing_and_complete_timer_accounting(self):
         fork = API["fork_activity"]
         copy = ("linux: Wayland fork memory first cow=0 attempts=1 completed=1 us=17 "

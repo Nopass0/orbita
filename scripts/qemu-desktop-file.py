@@ -15,7 +15,7 @@ import time
 import desktop_usb
 import elf_telegram as tg
 from source_desktop_profile import (ARCHIVE_IO, RESPONSE, archive_transfers, fork_activity,
-                                    response_activity, response_ready)
+                                    response_activity, response_ready, scheduler_activity)
 from gui_fixture import actions, arguments, gui, run
 
 PROGRAM = (279234536, "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2")
@@ -161,7 +161,8 @@ def media_stats(qmp):
     return rows[0]["rd_bytes"]
 
 
-def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=False, archive_io=None):
+def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=False,
+              archive_io=None, scheduler=None):
     """Require a reader, a checked system and one interactive unregistered window."""
     if indexed and not disk:
         raise ValueError("indexed launch requires a protected program medium")
@@ -238,6 +239,9 @@ def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=Fa
             or -1 in places or places != sorted(places) or log.count("packages: acquisition ") != (1 if disk else 2)):
         raise ValueError("source window did not reach a verified interactive frame")
     observation = response_activity(log, response)
+    if scheduler is not None and (not disk or usb or indexed or not response):
+        raise ValueError("scheduler comparison requires the AHCI system volume and click timing")
+    observation.update(scheduler_activity(log, scheduler, calls, frame - queued))
     observation.update(archive_transfers(log, archive_io, frame, None if usb else source.get("archive")))
     return dict(**observation, source_bytes=PROGRAM[0], sha256=PROGRAM[1], system_bytes=SYSTEM[0],
                 **source, acquisition_to_frame_us=frame-start,
@@ -331,7 +335,7 @@ def checkpoints(out):
 
 
 def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None,
-             indexed=False, response=False, archive_io=None):
+             indexed=False, response=False, archive_io=None, scheduler=None):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -395,7 +399,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
         raise TimeoutError("missing visible transition or requested input measurement")
     final = current()
     result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed,
-                       response=response, archive_io=archive_io)
+                       response=response, archive_io=archive_io, scheduler=scheduler)
     result.update(owner_activity(final, owner))
     result.update(transfer_stats(final, verified, protected=usb))
     result.update(fork_activity(final, fork))
@@ -432,7 +436,12 @@ def main():
                         help="also require a same-surface sample after stream drain (animation possible)")
     parser.add_argument("--archive-io", choices=("plain", "batch"),
                         help="require measured AHCI commands for the indexed system archive")
+    parser.add_argument("--scheduler", choices=("plain", "repeat"),
+                        help="compare startup FIFO handoffs on a fresh one-CPU KVM boot")
     args = parser.parse_args()
+    if args.scheduler and (args.cpu_accelerator != "kvm" or not args.disk or not args.verified_transfer
+                           or args.owner != "compact" or not args.response or args.fork):
+        parser.error("--scheduler needs KVM, --disk, --verified-transfer, --owner compact, --response and no --fork")
     if args.archive_io and (args.index is None or not args.disk):
         parser.error("--archive-io requires --disk and --index")
     if args.index is not None and not (args.disk or args.usb):
@@ -443,7 +452,7 @@ def main():
         exercise(*values, disk="usb" if args.usb else args.cpu_accelerator if args.disk else None,
                  owner=args.owner, verified=args.verified_transfer or (args.usb and args.index is None),
                  indexed=args.index is not None, fork=args.fork, response=args.response,
-                 archive_io=args.archive_io)
+                 archive_io=args.archive_io, scheduler=args.scheduler)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk, usb_boot=args.usb)
     finally:

@@ -75,6 +75,10 @@ baseline-batch = ["launch-profile"]
 extended-batch = ["launch-profile"]
 # Test a third leader interval after a single busy worker returned to the queue.
 batch-turn = ["launch-profile"]
+# Observe a worker returning from a full batch, then optionally shorten
+# just its next local reply budget. The controls still use the same FIFO.
+repeat-profile = ["launch-profile"]
+repeat-handoff = ["repeat-profile"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

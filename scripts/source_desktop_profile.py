@@ -114,3 +114,57 @@ def archive_transfers(log, policy, frame, archive):
             or not 136 * large <= bulk <= 512 * large):
         raise ValueError("inconsistent archive transfers")
     return dict(archive_io=data)
+
+
+def scheduler_activity(log, policy, calls, elapsed):
+    """Prove one bounded, pre-configure scheduling experiment on real stops."""
+    marker = "linux: Wayland scheduler"
+    if policy is None:
+        if marker in log:
+            raise ValueError("unrequested scheduler profile")
+        return {}
+    if policy not in ("plain", "repeat"):
+        raise ValueError("unknown scheduler policy")
+    data = counters(log, "scheduler", "repeat eligible issued matched handed leader "
+                    "configure_main_us configure_workers_us queued_us queued_full_us peer_us")
+    leader = counters(log, "leader", "turns batches limit")
+    local = re.findall(r"^linux: Wayland local first calls=(0|[1-9][0-9]{0,19})$", log, re.M)
+    # Keep only stage totals. Validate the trailing fixed-width numeric
+    # histogram too, without copying any unparsed serial payload.
+    runtime = "linux: Wayland runtime us first "
+    fields = "enter dispatch service rotate_timer rotate_syscall parked forks max_anon_bytes".split()
+    num = r"(0|[1-9][0-9]{0,19})"
+    pair = r"\([0-9]{1,3}, [0-9]{1,20}\)"
+    pattern = (runtime + " ".join(k + "=" + num for k in fields)
+               + r" top=\[" + pair + "(?:, " + pair + r"){7}\]")
+    durations = re.findall("^" + pattern + "$", log, re.M)
+    sequence = ["source-window: frame_us=", "linux: Wayland first ", "linux: Wayland leader first ",
+                "linux: Wayland local first ", marker, runtime, "desktop: native window opened wayland "]
+    places = [log.find(tag) for tag in sequence]
+    if (len(durations) != 1 or len(local) != 1 or places != sorted(places)
+            or any(log.count(tag) != 1 for tag in sequence)):
+        raise ValueError("missing or displaced scheduler accounting")
+    totals = dict(zip(fields, map(int, durations[0]), strict=True))
+    for name, row in (("scheduler", data), ("leader", leader)):
+        line = f"linux: Wayland {name} first " + " ".join(f"{key}={n}" for key, n in row.items())
+        if line not in log.splitlines():
+            raise ValueError("noncanonical scheduler record")
+    local_calls = int(local[0])
+    batches, handed = leader["batches"], data["handed"]
+    normal = batches - handed
+    repeat = policy == "repeat"
+    # Each early handoff is preceded by a distinct full 64-reply batch.
+    # The baseline observes the same opportunities without changing policy.
+    if (data["repeat"] != int(repeat) or leader["limit"] != 128 or leader["turns"] > 512
+            or max(elapsed, calls) >= 2**64
+            or not 0 < data["eligible"] <= normal <= batches <= leader["limit"]
+            or data["issued"] != (data["eligible"] if repeat else 0)
+            or not int(repeat) <= data["leader"] <= handed <= data["matched"] <= data["issued"]
+            or not normal * 64 <= local_calls <= calls - batches
+            or not data["queued_full_us"] <= data["queued_us"] <= data["configure_workers_us"]
+            or data["peer_us"] > data["configure_main_us"]
+            or not 0 < data["configure_main_us"] + data["configure_workers_us"] <= totals["enter"]
+            or not 0 < totals["enter"] <= elapsed or totals["forks"] != 1
+            or any(n >= 2**64 for n in totals.values())):
+        raise ValueError("inconsistent scheduler handoff, timer or CPU counters")
+    return dict(scheduler=dict(data, **leader, local_calls=local_calls), runtime_us=totals)

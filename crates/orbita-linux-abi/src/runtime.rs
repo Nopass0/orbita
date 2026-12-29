@@ -907,6 +907,8 @@ impl<'a> Machine<'a> {
             // Never carry a candidate across a return to the desktop.
             #[cfg(feature = "batch-turn")]
             self.tasks.cancel_batch_turn();
+            #[cfg(feature = "repeat-profile")]
+            self.tasks.cancel_repeat();
         }
         #[cfg(not(feature = "tools"))]
         let mut remaining = 4096u32;
@@ -945,10 +947,16 @@ impl<'a> Machine<'a> {
             // A retry resumes an earlier blocking call. It has no reply batch.
             #[cfg(not(feature = "tools"))]
             let mut local_replies = 0;
+            #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+            let mut repeat = None;
             if !self.tasks.take_io_retry() {
                 #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
                 if self.local.ready_signals() != 0 {
                     self.tasks.cancel_batch_turn();
+                }
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                if self.local.ready_signals() != 0 {
+                    self.tasks.cancel_repeat();
                 }
                 self.deliver(regs)
                     .map_err(|e| format!("invalid signal frame errno={e}"))?;
@@ -976,6 +984,13 @@ impl<'a> Machine<'a> {
                 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
                 self.vm.prepare_primary_pc(regs.rip).map_err(|_| "primary entry unavailable")?;
                 let local = self.linux_labels();
+                // Force a real trap through the ordinary dispatcher for
+                // exactly one entry. Do not change labels or reply counts.
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                let local = {
+                    repeat = self.take_repeat(local.is_some());
+                    if repeat.is_some() { None } else { local }
+                };
                 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
                 let start_pc = regs.rip;
                 // SAFETY: only approved programs in our private sparse area.
@@ -1083,7 +1098,10 @@ impl<'a> Machine<'a> {
             }
             regs.rax = result.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
             #[cfg(not(feature = "tools"))]
-            launch_time!(self, RotateSyscall, self.after_syscall(regs, local_replies, n, result.is_ok()))?;
+            launch_time!(self, RotateSyscall, self.after_entry(
+                regs, local_replies, n, result.is_ok(),
+                #[cfg(feature = "repeat-profile")] repeat,
+            ))?;
             #[cfg(feature = "tools")]
             launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
         }

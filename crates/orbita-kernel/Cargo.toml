@@ -125,6 +125,9 @@ command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-s
 test-owner-profile = ["test-kit", "command-pages"]
 # Compare CPUID and the published BSP GDT without changing stack handling.
 test-source-owner-gdtr = ["test-owner-profile", "orbita-arch-x86_64/owner-gdtr"]
+# Cold source window experiment, independent of owner and storage choices.
+test-source-slice = ["test-owner-profile", "orbita-linux-abi/repeat-profile"]
+test-source-repeat = ["test-source-slice", "orbita-linux-abi/repeat-handoff"]
 test-compact-owner = ["test-owner-profile"]
 # Only for directly owned v5 PIE and verified primary desktop experiments.
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]

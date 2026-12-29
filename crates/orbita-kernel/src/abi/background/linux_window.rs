@@ -638,6 +638,17 @@ impl Session {
                 }
             }
             if cfg!(any(feature = "test-owner-profile", feature = "test-fork-profile")) && !self.telegram() {
+                #[cfg(feature = "test-source-slice")]
+                {
+                    let [eligible, issued, matched, handed, leader] = profile.repeat;
+                    let mode = u8::from(orbita_linux_abi::runtime::wayland::REPEAT_HANDOFF);
+                    let phase = &profile.by_wayland[1];
+                    report.line(format_args!(
+                        "linux: Wayland scheduler first repeat={mode} eligible={eligible} issued={issued} matched={matched} handed={handed} leader={leader} configure_main_us={} configure_workers_us={} queued_us={} queued_full_us={} peer_us={}",
+                        phase.role_us[0], phase.role_us[1], phase.worker_wait_us[0],
+                        phase.queued_full_us, phase.main_with_ready_peer_us,
+                    ));
+                }
                 report.line(format_args!(
                     "linux: Wayland runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} forks={} max_anon_bytes={} top={:?}",
                     profile.enter, profile.dispatch, profile.service,
