@@ -29,6 +29,13 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// Stable length for a source that can serve exact immutable ranges
+    /// without first loading the file. This query may not perform I/O.
+    /// A transient whole-file cache does not confer this capability.
+    fn range_len(&self) -> Option<usize> {
+        None
+    }
+
     /// Read a range of the same immutable version as [Self::load].
     ///
     /// Sources must opt in only when they can guarantee both the version
@@ -49,6 +56,10 @@ pub(super) struct CheckedSource {
 }
 
 impl FileSource for CheckedSource {
+    fn range_len(&self) -> Option<usize> {
+        self.source.range_len().filter(|&len| len == self.size)
+    }
+
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {
         let end = offset.checked_add(out.len()).ok_or(FsError::Corrupted)?;
         if end > self.size {

@@ -1,0 +1,245 @@
+//! Metadata-only FAT16 indexing for one immutable read-only volume.
+//! A run list cannot authenticate a mutable or substituted device.
+use super::{FatDirEntry, FatError, FatKind, FatVolume, SECTOR, SectorDevice};
+use FatError::{BadClusterChain as Bad, Io, UnsupportedGeometry};
+use alloc::vec::Vec;
+
+const BATCH: usize = 128; // Stay within the ordinary 64 KiB transport.
+
+struct Run {
+    sector: u32,
+    lba: u32,
+}
+
+/// Checked logical-to-physical sector runs without file data or a device
+/// borrow. Valid only on the same immutable volume as [FatVolume::map_file].
+pub struct FatFileMap {
+    len: usize,
+    runs: Vec<Run>,
+}
+
+impl FatFileMap {
+    /// Exact file length, excluding final-sector and final-cluster padding.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The index only admits nonempty regular files.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Number of linear runs retained after discarding the temporary FAT.
+    pub fn extents(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// Read the entire requested interval on the original immutable device.
+    /// A request past EOF fails before I/O. Discard all of `dst` on error.
+    /// There is no path resolution, heap allocation or metadata I/O here.
+    pub fn read_at(
+        &self,
+        disk: &mut dyn SectorDevice,
+        offset: usize,
+        mut dst: &mut [u8],
+    ) -> Result<usize, FatError> {
+        let size = dst.len();
+        let end = offset.checked_add(size).filter(|&n| n <= self.len).ok_or(Bad)?;
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        let mut sector = (offset / SECTOR) as u32;
+        let mut skip = offset % SECTOR;
+        let mut i = self.runs.partition_point(|run| run.sector <= sector) - 1;
+        let limit = end.div_ceil(SECTOR) as u32;
+        while !dst.is_empty() {
+            let run = &self.runs[i];
+            let lba = run.lba.checked_add(sector - run.sector).ok_or(Bad)?;
+            let next = self.runs.get(i + 1).map_or(limit, |r| r.sector.min(limit));
+            if skip != 0 || dst.len() < SECTOR {
+                let mut buf = [0u8; SECTOR];
+                if !disk.read_sector(lba, &mut buf) {
+                    return Err(Io);
+                }
+                let n = dst.len().min(SECTOR - skip);
+                dst[..n].copy_from_slice(&buf[skip..skip + n]);
+                dst = &mut dst[n..];
+                skip = 0;
+                sector += 1;
+            } else {
+                let n = ((next - sector) as usize).min(dst.len() / SECTOR);
+                let (batch, rest) = dst.split_at_mut(n * SECTOR);
+                transfer(disk, lba, batch)?;
+                dst = rest;
+                sector += n as u32;
+            }
+            if sector == next {
+                i += 1;
+            }
+        }
+        Ok(size)
+    }
+}
+
+fn transfer(disk: &mut dyn SectorDevice, first: u32, dst: &mut [u8]) -> Result<(), FatError> {
+    if !crate::diskfs::transfer_fits(first, dst.len()) {
+        return Err(Bad);
+    }
+    let sectors = disk.preferred_read_sectors().clamp(1, BATCH);
+    for (i, part) in dst.chunks_mut(sectors * SECTOR).enumerate() {
+        if !disk.read_sectors(first + (i * sectors) as u32, part) {
+            return Err(Io);
+        }
+    }
+    Ok(())
+}
+
+impl FatVolume<'_> {
+    /// Check the original directory binding and all live FAT16 chains,
+    /// retaining only the selected file's runs. Reads metadata only and
+    /// rejects shared clusters. The caller must guarantee the same immutable
+    /// device version here and on every subsequent [FatFileMap::read_at].
+    pub fn map_file(&mut self, path: &str, expected: &FatDirEntry) -> Result<FatFileMap, FatError> {
+        if self.kind() != FatKind::Fat16 || self.media.fat16_sectors == 0
+            || self.media.root_entries == 0 || !self.media.root_entries.is_multiple_of(16)
+        {
+            return Err(UnsupportedGeometry);
+        }
+        if expected.is_dir || expected.size == 0 {
+            return Err(Bad);
+        }
+        let mut table = Table::read(self)?;
+        // Claim the selected chain before visiting any subdirectory. Even
+        // a directory alias into this file must not read its payload.
+        let mut map = FatFileMap { len: expected.size as usize, runs: Vec::new() };
+        table.claim(expected, Some(&mut map))?;
+        table.check_tree(self, expected)?;
+        self.find_file(path, Some(expected))?;
+        Ok(map)
+    }
+}
+
+// A FAT16 table occupies at most 128 KiB. Clearing claimed links rejects
+// cycles and shared tails without another allocation per file or cluster.
+struct Table {
+    links: Vec<u8>,
+    data: u64,
+    sectors: u32,
+}
+
+impl Table {
+    fn read(volume: &mut FatVolume<'_>) -> Result<Self, FatError> {
+        let media = &volume.media;
+        let first = u32::try_from(media.fat_start_lba).map_err(|_| Bad)?;
+        let stride = u32::from(media.fat16_sectors);
+        let copies = (media.root_dir_lba - media.fat_start_lba) / u64::from(stride);
+        let bytes = (media.total_clusters as usize + 2) * 2;
+        let mut links = Vec::new();
+        let padded = bytes.next_multiple_of(SECTOR);
+        links.try_reserve_exact(padded).map_err(|_| Io)?;
+        links.resize(padded, 0);
+        transfer(volume.device, first, &mut links)?;
+        if copies > 1 {
+            let mut tmp = Vec::new();
+            let size = padded.min(BATCH * SECTOR);
+            tmp.try_reserve_exact(size).map_err(|_| Io)?;
+            tmp.resize(size, 0);
+            for copy in 1..copies as u32 {
+                for (i, part) in links.chunks(size).enumerate() {
+                    let at = first + copy * stride + (i * size / SECTOR) as u32;
+                    let buf = &mut tmp[..part.len()];
+                    transfer(volume.device, at, buf)?;
+                    if buf != part {
+                        return Err(Bad);
+                    }
+                }
+            }
+        }
+        links.truncate(bytes);
+        Ok(Self { links, data: media.data_start_lba, sectors: media.sectors_per_cluster as u32 })
+    }
+
+    fn claim(
+        &mut self, entry: &FatDirEntry, mut target: Option<&mut FatFileMap>,
+    ) -> Result<(), FatError> {
+        if entry.is_dir && entry.size != 0 {
+            return Err(Bad);
+        }
+        if !entry.is_dir && entry.size == 0 {
+            return if entry.first_cluster == 0 { Ok(()) } else { Err(Bad) };
+        }
+        let count = entry.size.div_ceil(self.sectors * SECTOR as u32);
+        let mut cluster = entry.first_cluster;
+        let mut previous = 0;
+        let mut n = 0;
+        loop {
+            if !(2..0xfff0).contains(&cluster) {
+                return Err(Bad);
+            }
+            let at = cluster as usize * 2;
+            let link = self.links.get_mut(at..at + 2).ok_or(Bad)?;
+            let next = u16::from_le_bytes([link[0], link[1]]) as u32;
+            link.fill(0);
+            if cluster != previous + 1 && let Some(map) = target.as_deref_mut() {
+                let lba = self.data + u64::from((cluster - 2) * self.sectors);
+                map.runs.try_reserve(1).map_err(|_| Io)?;
+                map.runs.push(Run {
+                    sector: n * self.sectors,
+                    lba: u32::try_from(lba).map_err(|_| Bad)?,
+                });
+            }
+            n += 1;
+            if next >= 0xfff8 {
+                return if entry.is_dir || n == count { Ok(()) } else { Err(Bad) };
+            }
+            if !entry.is_dir && n == count {
+                return Err(Bad);
+            }
+            previous = cluster;
+            cluster = next;
+        }
+    }
+
+    fn check_tree(&mut self, volume: &mut FatVolume<'_>, selected: &FatDirEntry) -> Result<(), FatError> {
+        let mut pending = Vec::<u16>::new();
+        let mut found = false;
+        let mut parent = None;
+        loop {
+            let mut status = Ok(());
+            volume.visit_directory(parent, |e| {
+                if status.is_err() {
+                    return;
+                }
+                if e == selected && !found {
+                    found = true;
+                    return;
+                }
+                status = self.claim(e, None);
+                if status.is_ok() && e.is_dir {
+                    if pending.try_reserve(1).is_err() {
+                        status = Err(Io);
+                    } else {
+                        pending.push(e.first_cluster as u16);
+                    }
+                }
+            })?;
+            status?;
+            let Some(next) = pending.pop() else { break };
+            parent = Some(u32::from(next));
+        }
+        if !found {
+            return Err(FatError::NotFound);
+        }
+        // A clean, read-only volume has no unreachable allocated chain
+        // which could otherwise contain a hidden link into the file.
+        for link in self.links[4..].as_chunks::<2>().0 {
+            if !matches!(u16::from_le_bytes(*link), 0 | 0xfff7) {
+                return Err(Bad);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

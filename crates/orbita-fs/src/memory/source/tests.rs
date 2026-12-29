@@ -420,6 +420,10 @@ fn stale_descriptor_pins_drop_even_if_the_new_read_fails_or_is_at_eof() {
 fn checked_ranges_are_exact_versioned_and_never_trigger_a_full_load() {
     struct Parts(AtomicUsize);
     impl FileSource for Parts {
+        fn range_len(&self) -> Option<usize> {
+            Some(6)
+        }
+
         fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
             panic!("a range request must not load a whole file");
         }
@@ -437,9 +441,12 @@ fn checked_ranges_are_exact_versioned_and_never_trigger_a_full_load() {
     }
     let mut fs = volume();
     let file = Arc::new(Parts(AtomicUsize::new(0)));
+    fs.install_source("/wrong", 5, file.clone()).unwrap();
+    assert_eq!(fs.file_source("/wrong").unwrap().range_len(), None);
     fs.install_source("/s", 6, file.clone()).unwrap();
     let source = fs.file_source("/s").unwrap();
     let mut out = [0; 2];
+    assert_eq!(source.range_len(), Some(6));
     assert_eq!(source.read_at(6, &mut []), Ok(0));
     for at in [5, 6, usize::MAX] {
         assert_eq!(source.read_at(at, &mut out), Err(FsError::Corrupted));
@@ -464,7 +471,9 @@ fn ranges_of_a_load_only_source_share_an_existing_pin_or_fail_without_io() {
     let mut out = [0; 3];
     assert_eq!(source.read_at(1, &mut out), Err(FsError::Unsupported));
     assert_eq!(raw.calls(), 0);
+    assert_eq!(source.range_len(), None);
     let pin = source.load().unwrap();
+    assert_eq!(source.range_len(), None);
     assert_eq!(source.read_at(1, &mut out), Ok(3));
     assert_eq!(&out, b"res");
     drop(pin);

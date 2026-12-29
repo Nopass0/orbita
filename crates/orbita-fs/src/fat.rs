@@ -14,8 +14,10 @@ use alloc::vec::Vec;
 use crate::diskfs::SectorDevice;
 
 mod extent;
+mod map;
 mod reader;
 
+pub use map::FatFileMap;
 pub use reader::FatReader;
 
 #[cfg(test)]
@@ -156,6 +158,7 @@ pub struct FatVolume<'d> {
 struct Media {
     kind: FatKind,
     fat_start_lba: u64,
+    fat16_sectors: u16,
     root_dir_lba: u64,
     /// FAT12/16: entry count; FAT32: unused (root is a cluster chain).
     root_entries: usize,
@@ -261,6 +264,7 @@ impl<'d> FatVolume<'d> {
             media: Media {
                 kind,
                 fat_start_lba,
+                fat16_sectors: fat_sectors_16 as u16,
                 root_dir_lba,
                 root_entries,
                 root_cluster,
