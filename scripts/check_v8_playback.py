@@ -78,15 +78,66 @@ def check_dom(worker, enabled):
         [(0, "console.assert(false)")],
         [(0, "1")],
     ])
-    # A large delta keeps the old total. Its classification never leaks
-    # into the next frame even when console lines are deferred.
-    expected = {1: [1, 1, 1, 0, 0, 0, 0], 2: [0, 0, 0, 1, 0, 0, 0], 4: [0, 1, 0, 0, 0, 0, 0]}
+    # A large delta may defer console lines. Keep its own error counts.
+    expected = {1: [1, 1, 1, 0, 0, 0, 0], 2: [0, 0, 0, 1, 0, 0, 0],
+                3: [1, 0, 0, 0, 0, 0, 0], 4: [0, 1, 0, 0, 0, 0, 0]}
     require([frame[7] for frame in frames] == [3, 1, 1, 1, 0], "changed DOM totals")
     for index, frame in enumerate(frames, 1):
         if enabled and index in expected:
             require(frame[11:] == [[0] * 12, expected[index]], "incorrect DOM breakdown")
         else:
             require(len(frame) <= 11, "unexpected DOM breakdown")
+
+
+def check_dom_boundaries(worker):
+    """Size the complete UTF-8 response including every negotiated trailer."""
+    from check_v8_globals import CLUES, FLAGS, MISSES, RECEIVER, TIMING, site_request
+    from check_v8_timing import REPORT
+    mount = json.loads(MOUNT)
+    mount[3] += [100, 0, 0, 800, True, "US"]
+    mount += [False, None, "UTF-8", True]
+    suffix = (bytes(8) + b"\xfe" + bytes(8) + b"\xfd" + bytes(1) + b"\xfc"
+              + bytes(8) + b"\xfb" + bytes(5) + b"\xfa")
+
+    def sample(unit, length, fits):
+        count, rest = divmod(length, len(unit.encode("utf-8")))
+        boot = BOOT.copy()
+        boot[1] = (4, json.dumps(mount))
+        boot += [(0, f"""
+            if("__orbitaCodec" in globalThis) throw 1;
+            Object.defineProperty(globalThis,"__orbitaCodec",{{get(){{throw 1}}}});
+            const t=new EventTarget();
+            for(let i=0;i<21;++i)t.addEventListener("ready",()=>{{throw 1}});
+            t.dispatchEvent(new Event("ready"));
+            document.body.appendChild(document.createTextNode(
+                {json.dumps(unit)}.repeat({count}) + "x".repeat({rest})));
+        """), (4, "[2]")]
+        flags = FLAGS | CLUES | RECEIVER | MISSES | TIMING | FLUSH
+        command = bytearray(site_request(1, flags, boot))
+        command[15] |= 0x60  # read and filter
+        out = run(worker, bytes(command) + REPLY)
+        require(out.startswith(LOOKUP), "unexpected callback")
+        raw = out[len(LOOKUP):]
+        size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+        require(size == len(raw) - 4 and size <= 512 << 10 and magic == b"OBV1"
+                and seq == 1 and not kind and not errors, "incorrect DOM boundary frame")
+        require(raw.endswith(suffix) and raw[-len(suffix)-1] == 255, "missing API or timing data")
+        rest = raw[:-(len(suffix) + REPORT.size)]
+        require(rest.endswith(bytes(29)), "missing exception counts")
+        frame = json.loads(rest[17:-29])
+        require(frame[7] == 21 and frame[11:] == ([[0] * 12, [0, 0, 21, 0, 0, 0, 0]] if fits else []),
+                "incorrect attribution at DOM frame limit")
+        return size
+
+    # Measure the fixed size above the console deferral threshold. Vary
+    # only the text payload. At +1 omit the optional JSON counters alone.
+    fixed = sample("x", 100000, True) - 100000
+    for unit in ("x", "\u03bb", "\u9b5a", "\U0001f30d"):
+        for delta in (-1, 0, 1):
+            target = (512 << 10) + delta
+            actual = sample(unit, target - fixed, delta <= 0)
+            require(actual == target if delta <= 0 else actual < target - 1,
+                    "incorrect UTF-8 boundary")
 
 
 def check(worker, enabled):
@@ -139,4 +190,5 @@ if __name__ == "__main__":
     check(binary, True)
     check_dom(binary, False)
     check_dom(binary, True)
+    check_dom_boundaries(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

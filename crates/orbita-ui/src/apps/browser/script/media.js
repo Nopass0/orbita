@@ -17,13 +17,33 @@ function countPlayback(index) {
         playbackDirty=true;
     }
 }
+// OBV1 done header and errors, then the maximum optional trailers for
+// kinds, timing, globals, clues, receiver, misses and prototype site.
+const domReplyBytes=512*1024-(13+29+57+9+9+2+9+6);
+const replySlice=Function.prototype.call.bind(String.prototype.slice);
+function counterArray(values) {
+    // These are private dense arrays of small integers. Do not invoke a
+    // page-installed Array.prototype.toJSON on the diagnostic counters.
+    let result="[";
+    for(let i=0;i<values.length;i++) result+=(i?",":"")+values[i];
+    return result+"]";
+}
 function playbackPacket(message,fields,sites) {
     // Only playback counters carry over. Oversized DOM diagnostics stay
     // counted by slot 7 of this reply, never attributed to a later reply.
-    if(!(playbackDirty || sites) || message.length>96*1024) return message;
+    if(!sites && (!playbackDirty || message.length>96*1024)) return message;
+    if(message.length>domReplyBytes) return message;
     const prefix=fields===11?",":fields===10?",[],":fields===9?",[],[],":",null,[],[],";
-    const result=message.slice(0,-1)+prefix+stringify(playbackCounters)+
-        (sites?","+stringify(sites):"")+"]";
+    const result=replySlice(message,0,-1)+prefix+counterArray(playbackCounters)+
+        (sites?","+counterArray(sites):"")+"]";
+    // One UTF-16 code unit needs at most three UTF-8 bytes. For larger
+    // replies measure the complete final JSON, including every separator.
+    // Older workers and QuickJS do not provide a length for mode 7.
+    if(result.length*3>domReplyBytes) {
+        if(result.length>domReplyBytes || typeof codec!=="function") return message;
+        const bytes=codec(7,result);
+        if(typeof bytes!=="number" || !(bytes>=result.length && bytes<=domReplyBytes)) return message;
+    }
     for(let i=0;i<12;++i) playbackCounters[i]=0;
     playbackDirty=false;
     return result;

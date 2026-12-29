@@ -63,6 +63,14 @@ inline void codec(Args args) {
     const auto mode = args[0].As<v8::Uint32>()->Value();
     auto *vm = args.GetIsolate();
     Bytes input, output;
+    // Private bridge sizing only. Use the same operation as utf8() in the
+    // final write, without converting page objects or allocating byte views.
+    if (mode == 7) {
+        if (!args[1]->IsString()) return;
+        const auto text = args[1].As<v8::String>();
+        if (text->Length() > int(kBody)) return;
+        return args.GetReturnValue().Set(static_cast<std::uint32_t>(text->Utf8Length(vm)));
+    }
     if (mode == 0) {
         if (!utf8(vm, args[1], kBody * 3, input) || args[1].As<v8::String>()->Length() > int(kBody))
             return invalid(args);

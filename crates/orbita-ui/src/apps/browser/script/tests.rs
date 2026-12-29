@@ -2,6 +2,7 @@ use alloc::string::String;
 use core::task::Poll;
 use orbita_js::{Mode, Realm};
 
+mod dom_budget;
 mod large;
 mod messages;
 mod performance;
