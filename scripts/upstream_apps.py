@@ -475,6 +475,22 @@ def android_reference(path, apksigner, inspected):
     return summary
 
 
+# The shortest encoding in each reported DEX opcode family. The host
+# reader checks the exact width without copying any application operand.
+CREATE_NEXT = {
+    "absent": 0, "unknown": 0,
+    "nop": 1, "move": 1, "result": 1, "exception": 1, "return": 1,
+    "const": 1, "const_wide": 2, "const_string": 2, "const_class": 2,
+    "monitor_enter": 1, "monitor_exit": 1, "check_cast": 2, "instance_of": 2,
+    "array_length": 1, "new_instance": 2, "new_array": 2, "filled_array": 3,
+    "fill_array_data": 3, "throw": 1, "branch": 1, "compare": 2,
+    "array_read": 2, "array_write": 2, "field_read": 2, "field_write": 2,
+    "static_read": 2, "static_write": 2, "invoke": 3, "unary": 1,
+    "binary": 1, "invoke_polymorphic": 4, "invoke_custom": 3,
+    "method_handle": 2, "method_type": 2, "other": 1,
+}
+
+
 def android_attachment(path, reader, digest, files):
     """Fixed vocabulary only. This static reference grants no permissions."""
     result = subprocess.run([reader, "--attachment-reference", digest, path],
@@ -484,7 +500,7 @@ def android_attachment(path, reader, digest, files):
         r"attach=(inherited|other|super_only|super_(?:androidx|support)_(?:self|context)) "
         r"file=(\d{1,2}) units=(\d{1,8}) create_file=(\d{1,2}) create_units=(\d{1,8}) "
         r"detail=([a-z_]{4,20}) create_start=([a-z_]{5,22}) create_prefix=(0|2|3|11|13) "
-        r"create_next=(absent|unknown|return|branch|static_read|static_write|invoke|other)\n",
+        r"create_next=([a-z_]{3,20})\n",
         result.stdout, re.ASCII)
     if result.returncode or result.stderr or not match:
         raise ValueError("unexpected Android attachment reference")
@@ -515,7 +531,7 @@ def android_attachment(path, reader, digest, files):
     prefix = int(prefix)
     if (widths.get(start) != prefix or (not create) != (start == "inherited")
             or (following == "absent") != (not create) or following == "unknown" and start != "other"
-            or following not in {"absent", "unknown"} and size <= prefix
+            or following not in CREATE_NEXT or size - prefix < CREATE_NEXT[following]
             or prefix and size < 4):
         raise ValueError("inconsistent Android creation reference")
     return dict(min_sdk=minimum or None, dex_files=count, hook=body, hook_detail=detail, hook_dex=slot or None,

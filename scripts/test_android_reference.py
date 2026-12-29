@@ -182,6 +182,22 @@ class AttachmentReference(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.parse(sample(*args))
 
+    def test_opcode_categories_do_not_accept_operands_or_truncated_spans(self):
+        base = self.line.replace("start=super", "start=other").replace("prefix=3", "prefix=0")
+        for label, width in [("nop", 1), ("const", 1), ("monitor_enter", 1), ("new_instance", 2),
+                             ("const_string", 2), ("field_read", 2), ("const_class", 2),
+                             ("filled_array", 3), ("invoke_custom", 3), ("invoke_polymorphic", 4)]:
+            line = base.replace("next=invoke", f"next={label}")
+            with self.subTest(label=label):
+                self.assertEqual(self.parse(line.replace("units=32", f"units={width}"))["on_create_next"],
+                                 label)
+                with self.assertRaises(ValueError):
+                    self.parse(line.replace("units=32", f"units={width - 1}"))
+        for untrusted in ("const_string_extra", "const_string 42", "new_instance private", "const_4",
+                          "method_type\nprivate", "method_name"):
+            with self.assertRaises(ValueError):
+                self.parse(base.replace("next=invoke", f"next={untrusted}"))
+
     def test_no_ambiguous_output_untrusted_strings_or_impossible_code_spans(self):
         for bad in ["", self.line * 2, self.line.replace("file=1", "file=0"),
                     self.line.replace("dex=4", "dex=2"), self.line.replace("file=2", "file=5"),

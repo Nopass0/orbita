@@ -30,13 +30,58 @@ pub(super) fn overrides_context(class: &DexClass) -> bool {
 // Classify just the opcode following the prefix. No operands or symbols
 // outside that prefix are interpreted.
 fn reached(code: &File<'_>, form: &'static str, words: usize) -> Result<Prefix> {
-    let next = match code.u16(words * 2)? & 0xff {
-        0x0e..=0x11 => "return",
-        0x28..=0x2c | 0x32..=0x3d => "branch",
-        0x60..=0x66 => "static_read",
-        0x67..=0x6d => "static_write",
-        0x6e..=0x72 | 0x74..=0x78 => "invoke",
-        _ => "other",
+    let word = code.u16(words * 2)?;
+    let (label, width) = match word & 0xff {
+        0 if word == 0 => ("nop", 1), // Exclude embedded switch and array payloads.
+        0x01 | 0x04 | 0x07 => ("move", 1),
+        0x02 | 0x05 | 0x08 => ("move", 2),
+        0x03 | 0x06 | 0x09 => ("move", 3),
+        0x0a..=0x0c => ("result", 1),
+        0x0d => ("exception", 1),
+        0x0e..=0x11 => ("return", 1),
+        0x12 => ("const", 1),
+        0x13 | 0x15 => ("const", 2),
+        0x14 => ("const", 3),
+        0x16 | 0x19 => ("const_wide", 2),
+        0x17 => ("const_wide", 3),
+        0x18 => ("const_wide", 5),
+        0x1a => ("const_string", 2),
+        0x1b => ("const_string", 3),
+        0x1c => ("const_class", 2),
+        0x1d => ("monitor_enter", 1),
+        0x1e => ("monitor_exit", 1),
+        0x1f => ("check_cast", 2),
+        0x20 => ("instance_of", 2),
+        0x21 => ("array_length", 1),
+        0x22 => ("new_instance", 2),
+        0x23 => ("new_array", 2),
+        0x24 | 0x25 => ("filled_array", 3),
+        0x26 => ("fill_array_data", 3),
+        0x27 => ("throw", 1),
+        0x28 => ("branch", 1),
+        0x29 | 0x32..=0x3d => ("branch", 2),
+        0x2a..=0x2c => ("branch", 3),
+        0x2d..=0x31 => ("compare", 2),
+        0x44..=0x4a => ("array_read", 2),
+        0x4b..=0x51 => ("array_write", 2),
+        0x52..=0x58 => ("field_read", 2),
+        0x59..=0x5f => ("field_write", 2),
+        0x60..=0x66 => ("static_read", 2),
+        0x67..=0x6d => ("static_write", 2),
+        0x6e..=0x72 | 0x74..=0x78 => ("invoke", 3),
+        0x7b..=0x8f => ("unary", 1),
+        0x90..=0xaf | 0xd0..=0xe2 => ("binary", 2),
+        0xb0..=0xcf => ("binary", 1),
+        0xfa | 0xfb => ("invoke_polymorphic", 4),
+        0xfc | 0xfd => ("invoke_custom", 3),
+        0xfe => ("method_handle", 2),
+        0xff => ("method_type", 2),
+        _ => ("other", 1),
+    };
+    let next = if code.0.len() / 2 - words >= width {
+        label
+    } else {
+        "other"
     };
     Ok(Prefix { form, words, next })
 }
@@ -214,6 +259,60 @@ fn protection(d: &File<'_>, at: usize, units: usize) -> Result<Protection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_reference_never_discloses_operands_or_trusts_a_truncated_opcode() {
+        let read = |bytes: &[u8]| reached(&File(bytes), "other", 0).unwrap().next;
+        for (op, width, expected) in [
+            (0x12, 1, "const"),
+            (0x15, 2, "const"),
+            (0x18, 5, "const_wide"),
+            (0x1a, 2, "const_string"),
+            (0x1b, 3, "const_string"),
+            (0x1c, 2, "const_class"),
+            (0x1d, 1, "monitor_enter"),
+            (0x22, 2, "new_instance"),
+            (0x23, 2, "new_array"),
+            (0x54, 2, "field_read"),
+            (0x69, 2, "static_write"),
+            (0x77, 3, "invoke"),
+            (0xfa, 4, "invoke_polymorphic"),
+            (0xfd, 3, "invoke_custom"),
+        ] {
+            for fill in [0, 0xff] {
+                let mut data = [fill; 10];
+                data[0] = op;
+                assert_eq!(read(&data[..width * 2]), expected);
+                if width > 1 {
+                    assert_eq!(read(&data[..width * 2 - 2]), "other");
+                }
+            }
+        }
+        assert_eq!(read(&[0, 0]), "nop");
+        for reserved in [[0, 1], [0, 2], [0, 3], [0x73, 0], [0xe3, 0]] {
+            assert_eq!(read(&reserved), "other");
+        }
+
+        let index = DexIndex::inspect(include_bytes!(
+            "../../../../tests/application/Application.apk"
+        ))
+        .unwrap();
+        let class = index
+            .class("Ldev/orbita/application/JournalApplication;")
+            .unwrap()
+            .unwrap();
+        let method = class.method("onCreate", "()V").unwrap();
+        let base = method.code_offset.unwrap() + 16;
+        let code = File(&index.parts[class.file - 1][base..base + method.code_units * 2]);
+        for (pc, label) in [
+            (0, "invoke"),
+            (6, "result"),
+            (7, "const_string"),
+            (9, "const"),
+        ] {
+            assert_eq!(reached(&code, "other", pc).unwrap().next, label);
+        }
+    }
 
     #[test]
     fn creation_reference_requires_this_and_the_platform_super_method() {
