@@ -521,9 +521,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
-                        Call::Instance(_, _, InstanceResult::Init) | Call::ObjectInit => {
-                            !matches!(code, 0x70 | 0x76)
-                        }
+                        Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)
+                        | Call::ObjectInit => !matches!(code, 0x70 | 0x76),
                         Call::Instance(..) => !matches!(code, 0x6e | 0x74),
                         _ => false,
                     } {
@@ -534,10 +533,22 @@ impl Compiler<'_> {
                     }
                     if matches!(
                         info.call,
-                        Call::File(FileOp::Length)
-                            | Call::Drop(
-                                DropOp::OpenAsset | DropOp::AssetLength | DropOp::CloseAsset
-                            )
+                        Call::File(
+                            FileOp::Length
+                                | FileOp::Read
+                                | FileOp::ReadBlock
+                                | FileOp::CloseInput
+                                | FileOp::Available
+                        ) | Call::Drop(
+                            DropOp::OpenAsset
+                                | DropOp::AssetLength
+                                | DropOp::AssetInput
+                                | DropOp::CloseAsset
+                                | DropOp::Read
+                                | DropOp::ReadBlock
+                                | DropOp::Close
+                                | DropOp::Available
+                        )
                     ) && !matches!(code, 0x6e | 0x74)
                     {
                         return Err(Bad);
@@ -653,21 +664,26 @@ impl Compiler<'_> {
                 continue;
             };
             let index = starts[usize::from(word)];
-            // move-result consumes the preceding call. A local object call
-            // likewise consumes the checked allocation or direct field read.
-            // Never let a second edge bypass either producer.
-            if index == u16::MAX
-                || matches!(
-                    ops[usize::from(index)],
-                    Op::Result(_)
-                        | Op::WideResult(_)
-                        | Op::Invoke {
-                            target: Call::Instance(..),
-                            ..
-                        }
-                )
-            {
+            // Never skip the producer of a reference or a pending result.
+            // A delegate can merge paths just before its own this(...).
+            if index == u16::MAX {
                 return Err(Bad);
+            }
+            match ops[usize::from(index)] {
+                Op::Result(_) | Op::WideResult(_) => return Err(Bad),
+                Op::Invoke {
+                    target: Call::Instance(class, _, result),
+                    ..
+                } if !result.constructor()
+                    || self
+                        .types
+                        .get(self.owner)
+                        .and_then(|name| self.instances.get(name))
+                        != Some(&class) =>
+                {
+                    return Err(Bad);
+                }
+                _ => {}
             }
             match &mut ops[i] {
                 Op::Goto(to) | Op::If { target: to, .. } | Op::Case { target: to, .. } => {
@@ -770,10 +786,11 @@ mod tests {
         }];
         for result in [
             InstanceResult::Init,
+            InstanceResult::Marker,
             InstanceResult::Int,
             InstanceResult::Boolean,
         ] {
-            let init = result == InstanceResult::Init;
+            let init = result.constructor();
             let targets = [Target {
                 call: Call::Instance(0, 2, result),
                 argc: 1,

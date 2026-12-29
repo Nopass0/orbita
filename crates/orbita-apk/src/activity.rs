@@ -1595,6 +1595,9 @@ impl State {
                         (Call::Drop(kind), Some(Value::Private(_))) => {
                             Call::File(crate::dex::FileOp::input(kind).ok_or(Bad)?)
                         }
+                        (Call::File(kind), Some(Value::Transfer(drops::Ref::Stream(id)))) => {
+                            Call::Drop(budget.transfer.as_ref().ok_or(Bad)?.asset_op(*id, kind)?)
+                        }
                         (
                             Call::Navigate(op),
                             Some(Value::ArchiveUri | Value::Transfer(drops::Ref::Uri)),
@@ -1671,7 +1674,11 @@ impl State {
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::Instance(class, slot, result) => {
-                            Some(self.instance_frame(p, class, slot, result, params)?)
+                            let mut next = self.instance_frame(p, class, slot, result, params)?;
+                            if let Some(caller) = &frame.member {
+                                next.member.as_mut().ok_or(Bad)?.delegate(caller)?;
+                            }
+                            Some(next)
                         }
                         Call::ObjectInit if frame.member.is_some() => {
                             self.instance_parent(frame, params)?;

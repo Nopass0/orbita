@@ -177,3 +177,144 @@ fn telegram_x_instance_methods_compile_without_execution() {
         }
     }
 }
+
+// Restrict the symbol table to the *one* real this(...) edge. The terminal
+// constructor uses unsupported arrays, so no executable class is created.
+fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usize) {
+    let class = index.class(owner).unwrap().unwrap();
+    let d = File(&index.parts[class.file - 1]);
+    let row = index.find(owner).unwrap().offset(&d).unwrap();
+    assert!(!instances::candidate(&d, row, owner, class.parent.as_deref().unwrap()).unwrap());
+    let id = d.word(row).unwrap();
+    let mut work = TEXT;
+    let mut symbols = Symbols::checked(&d, &mut work).unwrap();
+    let method = class.method("<init>", sig).unwrap();
+    let callee = class.method("<init>", next).unwrap();
+    assert!(method.direct && callee.direct);
+    let p = method.code_offset.unwrap();
+    let registers = d.u16(p).unwrap();
+    let params = d.u16(p + 2).unwrap();
+    let outs = d.u16(p + 4).unwrap();
+    assert_eq!(d.u16(p + 6).unwrap(), 0);
+    assert!((1..=MAX_REGISTERS).contains(&registers));
+    assert!((1..=registers).contains(&params) && (1..=5).contains(&outs));
+    let words = d.at(p + 16, 2 * method.code_units).unwrap();
+    let at = p + 16 + 2 * (method.code_units - 4);
+    assert_eq!(d.u16(at).unwrap() & 255, 0x70);
+    let slot = d.u16(at + 2).unwrap();
+    let m = symbols.methods.at(slot).unwrap();
+    assert_eq!(d.u16(m).unwrap(), id);
+    let (name, proto) = symbols.signature(m).unwrap();
+    assert_eq!((name.as_str(), proto.descriptor.as_str()), ("<init>", next));
+    let child = instances::target(0, slot, &name, &proto, callee.access).unwrap();
+    assert_eq!(usize::from(child.argc), outs);
+    let target_sig = Proto {
+        descriptor: sig.into(),
+        count: u8::try_from(params - 1).unwrap(),
+    };
+    let target = instances::target(0, 0, "<init>", &target_sig, method.access).unwrap();
+    let mut methods = Vec::new();
+    methods.resize_with(slot + 1, || Ref {
+        class: usize::MAX,
+        name: 0,
+        signature: 0,
+    });
+    methods[slot].class = id;
+    let mut targets = vec![
+        Target {
+            call: Call::Initializer,
+            ..child
+        };
+        slot + 1
+    ];
+    targets[slot] = child;
+    let mut types = vec![""; d.word(64).unwrap()];
+    types[id] = owner;
+    let (ops, guard) = code::Compiler {
+        owner: id,
+        application: None,
+        listeners: &Default::default(),
+        instances: &BTreeMap::from([(owner, 0)]),
+        method: 0,
+        client: None,
+        client_init: None,
+        launcher: usize::MAX,
+        file_callback: false,
+        screens: &Default::default(),
+        methods: &methods,
+        field_owners: &[],
+        inherited: None,
+        words,
+        registers: registers as u8,
+        outs: outs as u8,
+        types: &types,
+        targets: &targets,
+        fields: &[],
+        strings: &[],
+        returns: false,
+        wide_return: false,
+        widths: &[Widths::default()],
+    }
+    .compile(None)
+    .unwrap();
+    let check = instances::Check {
+        target,
+        constructor: false,
+        local_parent: false,
+        screen: false,
+        owner: id,
+        fields: &[],
+        field_owners: &[],
+        registers,
+        params,
+        code: words,
+        guarded: guard.is_some(),
+    };
+    check.validate(&ops).unwrap();
+    assert_eq!(ops.len(), count);
+    assert!(matches!(ops[count-2],Op::Invoke{target,..} if target==child.call));
+    let mut expected = vec![false; count];
+    expected[count - 2..].fill(true);
+    let (x86, arm) = crate::native::method_sizes(
+        Method {
+            registers: registers as u8,
+            params: params as u8,
+            pairs: 0,
+            ops,
+            guard,
+        },
+        expected,
+    );
+    let to = callee.code_offset.unwrap();
+    std::println!(
+        "DEX{} {owner}-><init>{sig} @{p:#x} -> {next} @{to:#x} ops={count} x86_64={x86} aarch64={arm}",
+        class.file
+    );
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_delegating_activity_field_constructors_compile_without_execution() {
+    for (source, older) in [
+        ("ORBITA_TELEGRAM_X_APK", false),
+        ("ORBITA_TELEGRAM_X_1752_APK", true),
+    ] {
+        let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+        let index = DexIndex::inspect(&bytes).unwrap();
+        std::println!("{source} {} bytes", bytes.len());
+        let links = ActivityLinks::read_at(bytes.len(), |at, out| {
+            out.copy_from_slice(bytes.get(at..at + out.len())?);
+            Some(out.len())
+        })
+        .unwrap();
+        let field = links.initial_field.unwrap();
+        if older {
+            assert_eq!(field.class, "Lg0/l;");
+            delegate(&index, &field.class, &field.prototype, "(IILX5/g;)V", 5);
+            delegate(&index, &field.class, "(IILX5/g;)V", "(I)V", 5);
+        } else {
+            assert_eq!(field.class, "Lye5;");
+            delegate(&index, &field.class, &field.prototype, "(I)V", 3);
+        }
+    }
+}

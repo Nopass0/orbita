@@ -1,4 +1,4 @@
-"""Check offline Measure inputs, result bytes and evidence checks without a guest."""
+"""Check offline Measure and Blocks inputs, result bytes and evidence checks without a guest."""
 from contextlib import redirect_stdout
 import hashlib
 import io
@@ -42,6 +42,42 @@ class MeasureTests(unittest.TestCase):
             self.assertEqual(params["source"], "/home/user/Загрузки/Measure.apk")
             self.assertEqual(params["saved"], "/home/user/Android/dev.orbita.measure.apk")
             self.assertEqual(params["runner"].keywords, {"arm": arm})
+
+    def test_blocks_uses_its_own_apk_seed_and_event_sequence(self):
+        for arm in (True, False):
+            runner = Mock()
+            argv = ["measure", "--blocks", "--out", "test"]
+            if arm:
+                argv.append("--arm")
+            with patch.dict(measure["release"], check=runner), patch.object(sys, "argv", argv):
+                measure["main"]()
+            args, params = runner.call_args
+            self.assertEqual(args[0].arm, arm)
+            self.assertEqual(args[2], HERE.parent / "crates/orbita-apk/tests/blocks/Blocks.apk")
+            self.assertEqual(params["seed"], "seed-android-blocks")
+            self.assertEqual(params["source"], "/home/user/Загрузки/Blocks.apk")
+            self.assertEqual(params["saved"], "/home/user/Android/dev.orbita.blocks.apk")
+            self.assertEqual(params["runner"].keywords, {"arm": arm, "blocks": True})
+            events = measure["events"]
+            records = measure["BLOCK_EVENTS"]
+            with redirect_stdout(io.StringIO()):
+                rows = events(serial(arm, records), arm, blocks=True)
+                self.assertEqual([row[1:] for row in rows], list(records))
+                for sequence in [measure["EVENTS"], records[:-1], records[::-1]]:
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        events(serial(arm, sequence), arm, blocks=True)
+                with self.assertRaises((RuntimeError, ValueError)):
+                    events(serial(arm, records), arm)
+
+    def test_blocks_report_is_bound_to_the_package_and_both_units(self):
+        apk = measure["BLOCKS_APK"].read_bytes()
+        head = b"ORBPREF\x02\x11dev.orbita.blocks" + hashlib.sha256(apk).digest()
+        for n, small, large in [(0, 0, 0), (4096, 1, 1), (4097, 2, 1), (65536, 16, 1),
+                                (65537, 17, 2), (170438, 42, 3), (4 << 20, 1024, 64)]:
+            value = f"{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n".encode()
+            raw = measure["record"](apk, n, blocks=True)
+            self.assertEqual(raw, head + b"\x00\x01\x0ablocks.txt\x01" +
+                             len(value).to_bytes(2, "little") + value)
 
     def test_private_record_binds_only_rounded_report_to_exact_apk(self):
         apk = measure["APK"].read_bytes()

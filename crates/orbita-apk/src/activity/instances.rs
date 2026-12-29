@@ -19,8 +19,19 @@ pub(super) struct Instance {
 
 #[derive(Clone, Copy)]
 pub(super) struct Invocation {
+    nested: bool,
     slot: u8,
     result: InstanceResult,
+}
+
+impl Invocation {
+    pub(super) fn delegate(&mut self, caller: &Self) -> Result<()> {
+        if self.slot != caller.slot || !self.result.constructor() || !caller.result.constructor() {
+            return Err(Bad);
+        }
+        self.nested = true;
+        Ok(())
+    }
 }
 
 impl State {
@@ -53,17 +64,20 @@ impl State {
             return Err(Bad);
         };
         let object = self.instance(*slot)?;
-        let valid = match result {
-            InstanceResult::Init => {
-                object.phase == Phase::Allocated && rest.iter().all(|v| matches!(v, Value::Int(_)))
-            }
-            _ => object.phase == Phase::Ready && rest.is_empty(),
-        };
+        let valid = rest.iter().all(|v| matches!(v, Value::Int(_)))
+            && match result {
+                InstanceResult::Init => object.phase == Phase::Allocated,
+                InstanceResult::Marker => {
+                    object.phase == Phase::Allocated && rest.last() == Some(&Value::Int(0))
+                }
+                _ => object.phase == Phase::Ready && rest.len() <= 1,
+            };
         if !valid || object.class != class {
             return Err(Bad);
         }
         let mut frame = Frame::new(p, usize::from(method), args)?;
         frame.member = Some(Invocation {
+            nested: false,
             slot: *slot,
             result,
         });
@@ -74,6 +88,7 @@ impl State {
         let Some(Invocation {
             slot,
             result: InstanceResult::Init,
+            ..
         }) = frame.member
         else {
             return Err(Bad);
@@ -93,8 +108,14 @@ impl State {
     ) -> Result<()> {
         let object = self.instance(method.slot)?;
         match (method.result, value) {
-            (InstanceResult::Init, None) if object.phase == Phase::Initializing => {
-                object.phase = Phase::Ready;
+            (InstanceResult::Init | InstanceResult::Marker, None)
+                if object.phase == Phase::Initializing =>
+            {
+                // The terminal constructor initializes fields. Only the
+                // outermost return makes the instance observable.
+                if !method.nested {
+                    object.phase = Phase::Ready;
+                }
             }
             (InstanceResult::Int, Some(Value::Int(_)))
             | (InstanceResult::Boolean, Some(Value::Int(0 | 1)))
@@ -208,6 +229,74 @@ mod tests {
     }
 
     #[test]
+    fn delegated_constructor_keeps_the_same_slot_private_until_the_outer_return() {
+        use InstanceResult::*;
+        let mut app =
+            crate::Package::inspect(include_bytes!("../../tests/blocks/Blocks.apk").to_vec())
+                .unwrap()
+                .launch()
+                .unwrap();
+        let p = &app.program;
+        let state = &mut app.state;
+        let (class, method) = p.methods[p.screens[&p.entry].init]
+            .as_ref()
+            .unwrap()
+            .ops
+            .iter()
+            .find_map(|op| {
+                if let Op::Invoke {
+                    target: Call::Instance(class, id, Marker),
+                    ..
+                } = op
+                {
+                    Some((*class, *id))
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let fresh = state.allocate_instance(class).unwrap();
+        for bad in [
+            Value::Int(1),
+            Value::Int(-1),
+            Value::This,
+            Value::Instance(0),
+        ] {
+            assert!(
+                state
+                    .instance_frame(p, class, method, Marker, &[fresh, bad])
+                    .is_err()
+            );
+        }
+        let outer = state
+            .instance_frame(p, class, method, Marker, &[fresh, Value::Int(0)])
+            .unwrap()
+            .member
+            .unwrap();
+        let mut nested = Invocation {
+            result: Init,
+            ..outer
+        };
+        assert!(nested.delegate(&Invocation { slot: 0, ..outer }).is_err());
+        assert!(
+            nested
+                .delegate(&Invocation {
+                    result: Int,
+                    ..outer
+                })
+                .is_err()
+        );
+        nested.delegate(&outer).unwrap();
+        assert!(state.finish_instance(nested, None).is_err());
+        state.instance(outer.slot).unwrap().phase = Phase::Initializing;
+        state.finish_instance(nested, None).unwrap();
+        assert!(state.instance(outer.slot).unwrap().phase == Phase::Initializing);
+        state.finish_instance(outer, None).unwrap();
+        assert!(state.instance(outer.slot).unwrap().phase == Phase::Ready);
+        assert!(state.finish_instance(outer, None).is_err());
+    }
+
+    #[test]
     fn pending_wrong_class_and_repeated_instance_operations_are_denied() {
         let mut app = launch();
         let p = &app.program;
@@ -281,6 +370,7 @@ mod tests {
                 .finish_instance(
                     Invocation {
                         slot: 0,
+                        nested: false,
                         result: InstanceResult::Boolean
                     },
                     Some(Value::Int(2))

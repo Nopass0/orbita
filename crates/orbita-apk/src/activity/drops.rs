@@ -2,7 +2,7 @@
 //! interpreter receives owned bytes and a MIME type, never a path, file
 //! descriptor, directory, callback into the filesystem or reusable token.
 use super::*;
-use crate::dex::DropOp;
+use crate::dex::{DropOp, FileOp};
 
 /// Maximum number of bytes in a single confirmed Android drop.
 pub const MAX_DROP_BYTES: usize = 4 * 1024 * 1024;
@@ -30,6 +30,7 @@ pub(super) struct Grant {
     positions: [Option<usize>; STREAMS],
     opened: usize,
     assets: [bool; STREAMS],
+    asset_streams: [Option<u8>; STREAMS],
     issued_assets: usize,
 }
 
@@ -51,6 +52,7 @@ impl Grant {
             positions: [None; STREAMS],
             opened: 0,
             assets: [false; STREAMS],
+            asset_streams: [None; STREAMS],
             issued_assets: 0,
         })
     }
@@ -80,6 +82,7 @@ impl Grant {
             positions: [None; STREAMS],
             opened: 0,
             assets: [false; STREAMS],
+            asset_streams: [None; STREAMS],
             issued_assets: 0,
         })
     }
@@ -111,6 +114,30 @@ impl Grant {
         Ok(whole)
     }
 
+    // Both entry points spend the same event budget. Never recycle an ID
+    // while an earlier Java reference could still be reachable.
+    fn open_stream(&mut self) -> Result<u8> {
+        let id = self.opened;
+        *self.positions.get_mut(id).ok_or(Error::Budget)? = Some(0);
+        self.opened += 1;
+        Ok(id as u8)
+    }
+
+    // FileInputStream is the declared return class of createInputStream.
+    // Only that specific receiver can use the concrete stream methods.
+    pub(super) fn asset_op(&self, id: u8, op: FileOp) -> Result<DropOp> {
+        if self.action != DROP || !self.asset_streams.contains(&Some(id)) {
+            return Err(Bad);
+        }
+        Ok(match op {
+            FileOp::Read => DropOp::Read,
+            FileOp::ReadBlock => DropOp::ReadBlock,
+            FileOp::Available => DropOp::Available,
+            FileOp::CloseInput => DropOp::Close,
+            _ => return Err(Bad),
+        })
+    }
+
     fn read_op(&mut self, id: u8, op: DropOp) -> Result<Option<Value>> {
         if self.action != DROP {
             return Err(Bad);
@@ -119,6 +146,11 @@ impl Grant {
         if op == DropOp::Close && usize::from(id) < self.opened {
             // Closeable.close() is idempotent for an issued stream.
             *slot = None;
+            // The stream returned by createInputStream owns the same
+            // descriptor. Closing either side also closes its peer.
+            if let Some(asset) = self.asset_streams.iter().position(|peer| *peer == Some(id)) {
+                self.assets[asset] = false;
+            }
             return Ok(None);
         }
         let cursor = slot.as_mut().ok_or(Bad)?;
@@ -290,7 +322,7 @@ impl State {
                 self.keep_text(s, &mut b.live)?
             }
             (OpenAsset, [Value::Resolver, Obj(Ref::Uri), mode]) => {
-                // Only the current grant can create this opaque length handle.
+                // Only the current grant can create this opaque read handle.
                 // No path, native descriptor, write access or persisted grant.
                 if mode.string_ref(p, self)?.as_ref() != "r" {
                     return Err(Error::Framework);
@@ -305,18 +337,28 @@ impl State {
             {
                 Value::Long(grant.bytes.len() as i64)
             }
+            (AssetInput, [Obj(Ref::Asset(id))]) => {
+                let asset = usize::from(*id);
+                if grant.assets.get(asset) != Some(&true) || grant.asset_streams[asset].is_some() {
+                    return Err(Bad);
+                }
+                let stream = grant.open_stream()?;
+                grant.asset_streams[asset] = Some(stream);
+                Obj(Ref::Stream(stream))
+            }
             (CloseAsset, [Obj(Ref::Asset(id))]) if usize::from(*id) < grant.issued_assets => {
-                grant.assets[usize::from(*id)] = false;
+                let asset = usize::from(*id);
+                grant.assets[asset] = false;
+                if let Some(stream) = grant.asset_streams[asset] {
+                    grant.positions[usize::from(stream)] = None;
+                }
                 return Ok(None);
             }
             (Open, [Value::Resolver, key])
                 if matches!(key, Obj(Ref::Uri))
                     || (*key == Value::ArchiveUri && mime == APK_MIME) =>
             {
-                let id = grant.opened;
-                *grant.positions.get_mut(id).ok_or(Error::Budget)? = Some(0);
-                grant.opened += 1;
-                Obj(Ref::Stream(id as u8))
+                Obj(Ref::Stream(grant.open_stream()?))
             }
             (Read | Close | Available, [Obj(Ref::Stream(id))]) => {
                 return grant.read_op(*id, op);
@@ -516,6 +558,72 @@ mod tests {
         b.transfer = None;
         assert_eq!(call(&mut b, OpenAsset, &open), Err(Bad));
         assert_eq!(call(&mut b, AssetLength, &[Obj(Ref::Asset(0))]), Err(Bad));
+    }
+
+    #[test]
+    fn asset_and_input_share_one_lifetime_and_the_existing_stream_budget() {
+        use DropOp::*;
+        use Value::{Int, Platform as S, Resolver, Transfer as Obj};
+        let mut app = reader();
+        let mut b = Budget::new(&app.state).unwrap();
+        let open = [Resolver, Obj(Ref::Uri), S("r")];
+        let mut call =
+            |b: &mut Budget, op, args: &[Value]| app.state.drop_call(&app.program, op, args, b);
+        let a = Obj(Ref::Asset(0));
+        let s = Obj(Ref::Stream(0));
+        assert_eq!(call(&mut b, AssetInput, &[a]), Err(Bad));
+        b.transfer = Some(Grant::selection("image/png", vec![90, 91]).unwrap());
+        assert_eq!(call(&mut b, AssetInput, &[a]), Err(Bad));
+        assert_eq!(call(&mut b, OpenAsset, &open), Ok(Some(a)));
+        for wrong in [Obj(Ref::Uri), s, Value::ArchiveUri, Obj(Ref::Asset(255))] {
+            assert_eq!(call(&mut b, AssetInput, &[wrong]), Err(Bad));
+        }
+        assert_eq!(call(&mut b, AssetInput, &[a]), Ok(Some(s)));
+        let grant = b.transfer.as_ref().unwrap();
+        for op in [Read, ReadBlock, Available, Close] {
+            assert_eq!(grant.asset_op(0, FileOp::input(op).unwrap()), Ok(op));
+        }
+        for op in [
+            FileOp::StartInput,
+            FileOp::Write,
+            FileOp::CloseOutput,
+            FileOp::Length,
+        ] {
+            assert_eq!(grant.asset_op(0, op), Err(Bad));
+        }
+        assert_eq!(call(&mut b, Read, &[s]), Ok(Some(Int(90))));
+        assert_eq!(call(&mut b, AssetInput, &[a]), Err(Bad));
+        let second = call(&mut b, OpenAsset, &open).unwrap().unwrap();
+        let stream = call(&mut b, AssetInput, &[second]).unwrap().unwrap();
+        assert_ne!(stream, s);
+        assert_eq!(call(&mut b, Read, &[stream]), Ok(Some(Int(90))));
+        assert_eq!(call(&mut b, CloseAsset, &[a]), Ok(None));
+        assert_eq!(call(&mut b, Read, &[s]), Err(Bad));
+        assert_eq!(call(&mut b, Close, &[s]), Ok(None));
+        assert_eq!(call(&mut b, AssetInput, &[a]), Err(Bad));
+        assert_eq!(call(&mut b, Read, &[stream]), Ok(Some(Int(91))));
+        assert_eq!(call(&mut b, Read, &[stream]), Ok(Some(Int(-1))));
+        assert_eq!(call(&mut b, Close, &[stream]), Ok(None));
+        assert_eq!(call(&mut b, AssetLength, &[second]), Err(Bad));
+        assert_eq!(call(&mut b, AssetInput, &[second]), Err(Bad));
+        assert_eq!(call(&mut b, CloseAsset, &[second]), Ok(None));
+        for _ in 2..STREAMS {
+            let bare = call(&mut b, Open, &open[..2]).unwrap().unwrap();
+            let Obj(Ref::Stream(id)) = bare else {
+                unreachable!()
+            };
+            assert_eq!(
+                b.transfer.as_ref().unwrap().asset_op(id, FileOp::Read),
+                Err(Bad)
+            );
+            assert_eq!(call(&mut b, Close, &[bare]), Ok(None));
+        }
+        let third = call(&mut b, OpenAsset, &open).unwrap().unwrap();
+        assert_eq!(call(&mut b, AssetInput, &[third]), Err(Error::Budget));
+        assert_eq!(call(&mut b, Open, &open[..2]), Err(Error::Budget));
+        b.transfer = None;
+        assert_eq!(call(&mut b, AssetInput, &[third]), Err(Bad));
+        assert_eq!(call(&mut b, Read, &[s]), Err(Bad));
     }
 
     #[test]

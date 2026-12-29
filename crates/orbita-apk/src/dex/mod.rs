@@ -205,8 +205,16 @@ pub(super) enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceResult {
     Init,
+    // Final argument is a literal null marker, never an object capability.
+    Marker,
     Int,
     Boolean,
+}
+
+impl InstanceResult {
+    pub(crate) fn constructor(self) -> bool {
+        matches!(self, Self::Init | Self::Marker)
+    }
 }
 
 pub(crate) const INSTANCE_FIELDS: usize = 4;

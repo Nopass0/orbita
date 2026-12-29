@@ -440,7 +440,7 @@ fn main() {
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
-        | "seed-android-measure" | "seed-android-intervals" => {
+        | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -453,12 +453,16 @@ fn main() {
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
             } else if action == "seed-android-intervals" {
                 ("/home/user/Загрузки/Intervals.apk", include_bytes!("../../orbita-apk/tests/intervals/Intervals.apk"))
-            } else if action == "seed-android-measure" {
+            } else if matches!(action.as_str(), "seed-android-measure" | "seed-android-blocks") {
                 let png = &include_bytes!("../../../assets/wallpapers/glacier-arc.png")[..];
                 let file = "/home/user/Изображения/Glacier.png";
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
-                ("/home/user/Загрузки/Measure.apk", include_bytes!("../../orbita-apk/tests/measure/Measure.apk"))
+                if action == "seed-android-blocks" {
+                    ("/home/user/Загрузки/Blocks.apk", include_bytes!("../../orbita-apk/tests/blocks/Blocks.apk"))
+                } else {
+                    ("/home/user/Загрузки/Measure.apk", include_bytes!("../../orbita-apk/tests/measure/Measure.apk"))
+                }
             } else if action == "seed-android-tickets" {
                 ("/home/user/Загрузки/Tickets.apk", include_bytes!("../../orbita-apk/tests/atomic/Tickets.apk"))
             } else if action == "seed-android-launchcount" {

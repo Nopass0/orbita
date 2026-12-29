@@ -260,6 +260,7 @@ impl Program {
             unit.compile(syms, &links, &mut out, string_base, &mut budget, &mut app)?;
             string_base += unit.strings.len();
         }
+        instances::chains(links.members.values().map(|t| t.call), &out.methods)?;
         out.application = app.finish(&mut out.methods, &links)?;
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
             return Err(Error::Framework);

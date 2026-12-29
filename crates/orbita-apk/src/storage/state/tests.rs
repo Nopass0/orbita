@@ -298,3 +298,105 @@ fn measure_saves_only_the_selected_size_and_delay_to_the_installed_profile() {
     assert!(fs.read_file_path(&name).is_err());
     assert_eq!(fs.read_file_path(source).unwrap(), image);
 }
+
+#[test]
+fn signed_blocks_checks_the_first_chunk_and_exact_boundaries_in_the_apk() {
+    let mut app = Package::inspect(include_bytes!("../../../tests/blocks/Blocks.apk").to_vec())
+        .unwrap()
+        .with_language("en")
+        .launch()
+        .unwrap();
+    let png = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
+    for n in [4096, 4097, 65536, 65537, crate::MAX_DROP_BYTES] {
+        let mut bytes = png[..33].to_vec();
+        bytes.resize(n, 0);
+        app.click(2).unwrap();
+        app.media_result(Some(("image/png", bytes))).unwrap();
+        assert_eq!(
+            app.views()[0].text,
+            format!("{} blocks of 4 KiB", n.div_ceil(4096))
+        );
+        assert_eq!(
+            app.views()[1].text,
+            format!("{} blocks of 64 KiB", n.div_ceil(65536))
+        );
+        assert!(!app.needs_save());
+    }
+    // These pass the picker's PNG signature check. The unchanged DEX
+    // reads the chunk header, rejects a malformed IHDR and clears the report.
+    for offset in 8..=16 {
+        let mut bytes = png[..33].to_vec();
+        if offset == 16 {
+            bytes.truncate(15);
+        } else {
+            bytes[offset] ^= 1;
+        }
+        app.click(2).unwrap();
+        app.media_result(Some(("image/png", bytes))).unwrap();
+        assert_eq!(app.views()[0].text, "Size unavailable");
+        app.click(3).unwrap();
+        assert!(!app.needs_save());
+    }
+    app.click(2).unwrap();
+    assert!(
+        app.media_result(Some(("image/png", alloc::vec![0; 64])))
+            .is_err()
+    );
+    assert!(app.media_result(Some(("image/png", png.to_vec()))).is_err());
+    assert!(!app.needs_save());
+}
+
+#[test]
+fn signed_blocks_uses_delegated_constructors_for_one_confirmed_file() {
+    let apk = include_bytes!("../../../tests/blocks/Blocks.apk");
+    let image = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
+    let source = "/home/user/Изображения/Glacier.png";
+    let supplied = "/home/user/Blocks.apk";
+    let mut fs = volume();
+    fs.create_dir_all("/home/user/Изображения").unwrap();
+    fs.create_file_path(source, image).unwrap();
+    fs.create_file_path(supplied, apk).unwrap();
+    let pkg = Package::inspect_snapshot(super::super::snapshot(&fs, supplied).unwrap()).unwrap();
+    assert!(pkg.info().permissions.is_empty());
+    assert_eq!(pkg.info().dex_files, 2);
+    assert!(matches!(pkg.signature(), crate::Signature::V2(_)));
+    assert_eq!(pkg.compatible(), Ok(()));
+    pkg.installable().unwrap();
+    install(&mut fs, &pkg).unwrap();
+    let installed = crate::installed_path(&pkg.info().id).unwrap();
+    let name = path(&pkg.info().id).unwrap();
+    let package = |fs: &orbita_fs::MemoryVolume| {
+        Package::inspect_snapshot(super::super::snapshot(fs, &installed).unwrap()).unwrap()
+    };
+    let pkg = package(&fs);
+    let mut app = pkg
+        .with_language("en")
+        .launch_with(preferences(&fs, &package(&fs)).unwrap())
+        .unwrap();
+    app.click(2).unwrap();
+    app.media_result(None).unwrap();
+    assert_eq!(app.views()[0].text, "No file selected");
+    assert!(!app.needs_save());
+    app.click(2).unwrap();
+    let selected = fs.read_file_path(source).unwrap();
+    app.media_result(Some(("image/png", selected))).unwrap();
+    assert!(fs.read_file_path(&name).is_err());
+    assert!(!app.needs_save());
+    let n = image.len();
+    let (small, large) = (n.div_ceil(4096), n.div_ceil(65536));
+    assert_eq!(app.views()[0].text, format!("{small} blocks of 4 KiB"));
+    assert_eq!(app.views()[1].text, format!("{large} blocks of 64 KiB"));
+    app.click(3).unwrap();
+    assert_eq!(app.views()[1].text, "Saved blocks.txt");
+    save_preferences(&mut fs, &mut app).unwrap();
+    let report = format!("{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n").into_bytes();
+    let saved = preferences(&fs, &package(&fs)).unwrap();
+    assert!(saved.data.is_empty() && saved.cache.is_empty());
+    assert_eq!(saved.files.len(), 1);
+    assert_eq!(saved.files["blocks.txt"], Node::File(Arc::new(report)));
+    let pkg = package(&fs);
+    remove(&mut fs, &pkg).unwrap();
+    assert!(fs.read_file_path(&name).is_err());
+    assert_eq!(fs.read_file_path(source).unwrap(), image);
+    assert_eq!(fs.read_file_path(supplied).unwrap(), apk);
+}

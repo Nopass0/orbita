@@ -6,7 +6,7 @@ use super::*;
 pub(super) fn layout(statics: usize, fields: usize, direct: usize, virtuals: usize) -> bool {
     statics == 0
         && (1..=INSTANCE_FIELDS).contains(&fields)
-        && direct == 1
+        && (1..=4).contains(&direct)
         && (1..=8).contains(&virtuals)
 }
 
@@ -44,20 +44,30 @@ pub(super) fn declaration(
     access: usize,
 ) -> Result<InstanceResult> {
     if direct {
-        if name != "<init>"
-            || !matches!(access, 0x10001 | 0x11001)
-            || !matches!(descriptor, "()V" | "(I)V" | "(II)V" | "(III)V" | "(IIII)V")
-        {
+        if name != "<init>" || !matches!(access, 0x10001 | 0x11001) {
             return Err(Error::Framework);
         }
-        return Ok(InstanceResult::Init);
+        if matches!(descriptor, "()V" | "(I)V" | "(II)V" | "(III)V" | "(IIII)V") {
+            return Ok(InstanceResult::Init);
+        }
+        // Only a literal null can stand for a marker. It is not an int,
+        // and the delegated body may overwrite it but never inspect it.
+        let marker = descriptor
+            .strip_suffix(")V")
+            .and_then(|s| s.strip_prefix("(II").or_else(|| s.strip_prefix('(')))
+            .ok_or(Error::Framework)?;
+        if marker == "Ljava/lang/Object;" || (access == 0x11001 && inheritance::valid_base(marker))
+        {
+            return Ok(InstanceResult::Marker);
+        }
+        return Err(Error::Framework);
     }
     if !callback_name(name) || !matches!(access, 1 | 0x11) {
         return Err(Error::Framework);
     }
     match descriptor {
-        "()I" => Ok(InstanceResult::Int),
-        "()Z" => Ok(InstanceResult::Boolean),
+        "()I" | "(I)I" => Ok(InstanceResult::Int),
+        "()Z" | "(I)Z" => Ok(InstanceResult::Boolean),
         _ => Err(Error::Framework),
     }
 }
@@ -74,8 +84,72 @@ pub(super) fn target(
         call: Call::Instance(class, u16::try_from(slot).map_err(|_| Bad)?, result),
         argc: 1 + p.count,
         is_static: false,
-        returns: result != InstanceResult::Init,
+        returns: !result.constructor(),
     })
+}
+
+fn constructor_args(result: InstanceResult, args: &[u8], ints: u64, null: u64) -> bool {
+    let Some((_, params)) = args.split_first() else {
+        return false;
+    };
+    result.constructor()
+        && params.iter().all(|r| ints & (1 << r) != 0)
+        && (result != InstanceResult::Marker || params.last().is_some_and(|r| null & (1 << r) != 0))
+}
+
+// Check all constructors, including ones never reached by the launcher.
+// At most four declarations are admitted. A fifth visit implies a cycle.
+pub(super) fn chains(calls: impl Iterator<Item = Call>, methods: &[Option<Method>]) -> Result<()> {
+    let mut nodes = BTreeMap::new();
+    for call in calls {
+        let Call::Instance(class, slot, result) = call else {
+            return Err(Bad);
+        };
+        if result.constructor() && nodes.insert(slot, (class, result)).is_some() {
+            return Err(Bad);
+        }
+    }
+    for (&start, &(owner, kind)) in &nodes {
+        let mut current = (start, kind);
+        for depth in 0..4 {
+            let (slot, result) = current;
+            if nodes.get(&slot) != Some(&(owner, result)) {
+                return Err(Bad);
+            }
+            let body = methods
+                .get(usize::from(slot))
+                .and_then(Option::as_ref)
+                .ok_or(Bad)?;
+            if matches!(
+                body.ops.first(),
+                Some(Op::Invoke {
+                    target: Call::ObjectInit,
+                    ..
+                })
+            ) {
+                if result != InstanceResult::Init {
+                    return Err(Bad);
+                }
+                break;
+            }
+            let [
+                ..,
+                Op::Invoke {
+                    target: Call::Instance(class, next, kind),
+                    ..
+                },
+                Op::Return(None),
+            ] = body.ops.as_slice()
+            else {
+                return Err(Bad);
+            };
+            if depth == 3 || *class != owner {
+                return Err(Bad);
+            }
+            current = (*next, *kind);
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct Check<'a> {
@@ -113,6 +187,22 @@ impl Check<'_> {
             if self.guarded || self.target.is_static || self.params != self.target.argc as usize {
                 return Err(Bad);
             }
+            if result.constructor()
+                && !matches!(
+                    ops.first(),
+                    Some(Op::Invoke {
+                        target: Call::ObjectInit,
+                        ..
+                    })
+                )
+            {
+                // No field or external access is permitted in a delegate.
+                // Only the terminal body receives the object's field map.
+                let [body @ .., Op::Return(None)] = ops else {
+                    return Err(Bad);
+                };
+                return self.integers(class, body, Some(result));
+            }
             let n = self
                 .fields
                 .iter()
@@ -121,10 +211,13 @@ impl Check<'_> {
             if !(1..=INSTANCE_FIELDS).contains(&n) {
                 return Err(Bad);
             }
-            return if result == InstanceResult::Init {
-                self.init(class, n, ops)
+            return if !result.constructor() {
+                self.integers(class, ops, None)
             } else {
-                self.query(class, ops)
+                if result != InstanceResult::Init {
+                    return Err(Bad);
+                }
+                self.init(class, n, ops)
             };
         }
 
@@ -146,8 +239,8 @@ impl Check<'_> {
         let mut pending = None;
         for &op in ops {
             if let Some((expected, dst)) = pending.take() {
-                if !matches!(op, Op::Invoke { target: Call::Instance(class, _, InstanceResult::Int | InstanceResult::Boolean), argc: 1, args }
-                    if class == expected && args[0] == dst)
+                if !matches!(op, Op::Invoke { target: Call::Instance(class, _, InstanceResult::Int | InstanceResult::Boolean), argc: argc @ 1..=2, args }
+                    if class == expected && args[0] == dst && (argc == 1 || args[1] != dst))
                 {
                     return Err(Bad);
                 }
@@ -219,16 +312,22 @@ impl Check<'_> {
             }
             rest = tail;
             let mut ints = 0u64;
-            while let [Op::Const(i, _), tail @ ..] = rest {
+            let mut null = 0u64;
+            while let [Op::Const(i, value), tail @ ..] = rest {
                 if *i == *dst || *i == this {
                     return Err(Bad);
                 }
                 ints |= 1 << i;
+                if *value == 0 {
+                    null |= 1 << i;
+                } else {
+                    null &= !(1 << i);
+                }
                 rest = tail;
             }
             let [
                 Op::Invoke {
-                    target: Call::Instance(id, _, InstanceResult::Init),
+                    target: Call::Instance(id, _, result),
                     argc,
                     args,
                 },
@@ -247,11 +346,12 @@ impl Check<'_> {
                 || args[0] != *dst
                 || *actor != this
                 || register != dst
-                || !args
-                    .get(1..usize::from(*argc))
-                    .ok_or(Bad)?
-                    .iter()
-                    .all(|i| ints & (1 << i) != 0)
+                || !constructor_args(
+                    *result,
+                    args.get(..usize::from(*argc)).ok_or(Bad)?,
+                    ints,
+                    null,
+                )
                 || self.field(*field)? != Field::Instance(*class)
                 || !written.insert(*field)
             {
@@ -312,15 +412,18 @@ impl Check<'_> {
 
     // Only pure int operations and forward edges. Intersect the incoming
     // register types so a value must be defined along every incoming path.
-    fn query(&self, class: u8, ops: &[Op]) -> Result<()> {
-        if self.params != 1 || !(1..=256).contains(&ops.len()) {
+    fn integers(&self, class: u8, ops: &[Op], delegate: Option<InstanceResult>) -> Result<()> {
+        let maximum = if delegate.is_some() { 5 } else { 2 };
+        if self.params > maximum || !(1..=256).contains(&ops.len()) {
             return Err(Bad);
         }
         let this = self.receiver()?;
         let mut incoming = alloc::vec![None; ops.len()];
-        incoming[0] = Some((0u64, true));
+        let high = self.registers - usize::from(delegate == Some(InstanceResult::Marker));
+        let inputs = ((1u64 << high) - 1) & !((1u64 << (this + 1)) - 1);
+        incoming[0] = Some((inputs, true, 0u64));
         for (pc, &op) in ops.iter().enumerate() {
-            let (mut ints, mut receiver) = incoming[pc].ok_or(Bad)?;
+            let (mut ints, mut receiver, mut null) = incoming[pc].ok_or(Bad)?;
             let int = |r: u8| ints & (1 << r) != 0;
             let dest = match op {
                 Op::Const(r, _) => Some(r),
@@ -329,7 +432,8 @@ impl Check<'_> {
                     actor,
                     register,
                     field,
-                } if receiver
+                } if delegate.is_none()
+                    && receiver
                     && actor == this
                     && matches!(self.field(field)?, Field::MemberInt(id,_) if id == class) =>
                 {
@@ -351,11 +455,34 @@ impl Check<'_> {
                 Op::If { left, right, .. } if int(left) && right.is_none_or(int) => None,
                 Op::Case { register, .. } if int(register) => None,
                 Op::Goto(_) | Op::Nop => None,
-                Op::Return(Some(r)) if int(r) => continue,
+                Op::Return(Some(r)) if delegate.is_none() && int(r) => continue,
+                Op::Invoke {
+                    target: Call::Instance(id, _, result),
+                    argc,
+                    args,
+                } if delegate.is_some()
+                    && pc + 1 == ops.len()
+                    && id == class
+                    && receiver
+                    && args[0] == this
+                    && constructor_args(
+                        result,
+                        args.get(..usize::from(argc)).ok_or(Bad)?,
+                        ints,
+                        null,
+                    ) =>
+                {
+                    continue;
+                }
                 _ => return Err(Bad),
             };
             if let Some(dst) = dest {
                 ints |= 1 << dst;
+                if matches!(op, Op::Const(_, 0)) {
+                    null |= 1 << dst;
+                } else {
+                    null &= !(1 << dst);
+                }
                 receiver &= dst != this;
             }
             let mut merge = |index: usize| -> Result<()> {
@@ -363,9 +490,10 @@ impl Check<'_> {
                     return Err(Bad);
                 }
                 let slot = incoming.get_mut(index).ok_or(Bad)?;
-                let old = slot.get_or_insert((ints, receiver));
+                let old = slot.get_or_insert((ints, receiver, null));
                 old.0 &= ints;
                 old.1 &= receiver;
+                old.2 &= null;
                 Ok(())
             };
             if let Some(t) = op.branch_target() {
@@ -384,7 +512,7 @@ mod tests {
     use super::*;
 
     fn check(kind: InstanceResult) -> Check<'static> {
-        let init = kind == InstanceResult::Init;
+        let init = kind.constructor();
         Check {
             target: Target {
                 call: Call::Instance(3, 2, kind),
@@ -417,11 +545,17 @@ mod tests {
     #[test]
     fn instance_declarations_do_not_admit_static_state_or_framework_callbacks() {
         assert!(layout(0, 4, 1, 8));
-        for (s, i, d, v) in [(1, 1, 1, 1), (0, 5, 1, 1), (0, 1, 2, 1), (0, 1, 1, 9)] {
+        for (s, i, d, v) in [(1, 1, 1, 1), (0, 5, 1, 1), (0, 1, 5, 1), (0, 1, 1, 9)] {
             assert!(!layout(s, i, d, v));
         }
         for (name, sig, direct, flags) in [
             ("<init>", "(J)V", true, 0x10001),
+            ("<init>", "(IILX5/g;)V", true, 0x10001),
+            ("<init>", "(IILandroid/os/Bundle;)V", true, 0x11001),
+            ("<init>", "(Ljava/lang/String;)V", true, 0x11001),
+            ("<init>", "(ILjava/lang/Object;)V", true, 0x10001),
+            ("<init>", "(Ljava/lang/Object;I)V", true, 0x10001),
+            ("a", "(II)I", false, 1),
             ("<init>", "()V", true, 0x10002),
             ("<init>", "(II)V", false, 0x10001),
             ("a", "()I", false, 9),
@@ -435,6 +569,106 @@ mod tests {
         for access in [8, 0x19, 0x41, 0x81, 3] {
             assert!(integer(1, 0, access).is_err());
         }
+    }
+
+    #[test]
+    fn all_constructor_chains_must_reach_one_terminal_in_the_same_class() {
+        use InstanceResult::*;
+        let init = |id| Call::Instance(3, id, Init);
+        let body = |target| {
+            Some(Method {
+                registers: 1,
+                params: 1,
+                pairs: 0,
+                guard: None,
+                ops: alloc::vec![
+                    Op::Invoke {
+                        target,
+                        argc: 1,
+                        args: [0; 5]
+                    },
+                    Op::Return(None)
+                ],
+            })
+        };
+        let root = Call::ObjectInit;
+        chains(
+            (0..4).map(init),
+            &[body(init(1)), body(init(2)), body(init(3)), body(root)],
+        )
+        .unwrap();
+        assert!(
+            chains(
+                (0..5).map(init),
+                &[
+                    body(init(1)),
+                    body(init(2)),
+                    body(init(3)),
+                    body(init(4)),
+                    body(root)
+                ]
+            )
+            .is_err()
+        );
+        for target in [
+            init(0),
+            init(1),
+            init(9),
+            Call::Instance(4, 0, Init),
+            Call::Instance(3, 0, Marker),
+            Call::Instance(3, 0, Int),
+        ] {
+            assert!(chains((0..2).map(init), &[body(init(1)), body(target)]).is_err());
+        }
+        assert!(chains([init(0), init(0)].into_iter(), &[body(root)]).is_err());
+        assert!(chains([init(0)].into_iter(), &[None]).is_err());
+        assert!(chains([Call::Instance(3, 0, Marker)].into_iter(), &[body(root)]).is_err());
+    }
+
+    #[test]
+    fn delegates_accept_only_one_typed_tail_call_and_literal_null_markers() {
+        use InstanceResult::*;
+        let mut init = check(Marker);
+        init.target.argc = 2;
+        init.registers = 2;
+        init.params = 2;
+        let call = |class, result| Op::Invoke {
+            target: Call::Instance(class, 3, result),
+            argc: 2,
+            args: [0, 1, 0, 0, 0],
+        };
+        let next = call(3, Init);
+        let marker = call(3, Marker);
+        let zero = Op::Const(1, 0);
+        let value = Op::Const(1, 10);
+        let end = Op::Return(None);
+        init.validate(&[value, next, end]).unwrap();
+        init.validate(&[zero, marker, end]).unwrap();
+        for ops in [
+            [Op::Nop, next, end],
+            [Op::Move(1, 1), next, end],
+            [Op::Const(0, 10), next, end],
+            [field(false, 0, 1, 0), next, end],
+            [zero, call(4, Init), end],
+            [zero, call(3, Int), end],
+            [value, marker, end],
+            [zero, Op::Nop, end],
+            [next, next, end],
+            [value, next, Op::Return(Some(1))],
+        ] {
+            assert!(init.validate(&ops).is_err());
+        }
+        let branch = Op::If {
+            left: 1,
+            right: None,
+            target: 3,
+            condition: 0,
+        };
+        init.validate(&[zero, branch, zero, marker, end]).unwrap();
+        assert!(init.validate(&[zero, branch, value, marker, end]).is_err());
+        assert!(init.validate(&[zero, branch, next, end]).is_err());
+        assert!(init.validate(&[zero, next, next, end]).is_err());
+        assert!(init.validate(&[zero, next, Op::Nop, end]).is_err());
     }
 
     #[test]

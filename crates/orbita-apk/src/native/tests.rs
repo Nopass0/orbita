@@ -477,6 +477,56 @@ fn signed_intervals_enters_real_member_bodies_on_both_native_targets() {
 }
 
 #[test]
+fn signed_blocks_compiles_delegation_and_stream_reads_on_both_targets() {
+    use crate::dex::{Call, DropOp, FileOp, InstanceResult};
+    let apk = include_bytes!("../../tests/blocks/Blocks.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let mut instances = Vec::new();
+    let mut stream = Vec::new();
+    let mut concrete = Vec::new();
+    let mut divisions = 0;
+    for (slot, method) in p.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match *op {
+                Op::Math { operation: 3, .. } => {
+                    assert!(!services[slot][i]);
+                    divisions += 1;
+                }
+                Op::Invoke { target, .. } => {
+                    assert!(services[slot][i]);
+                    match target {
+                        Call::Drop(op) => stream.push(op),
+                        Call::File(op @ (FileOp::Read | FileOp::CloseInput)) => concrete.push(op),
+                        Call::Instance(_, _, kind) => instances.push(kind),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let count = |kind| instances.iter().filter(|&&v| v == kind).count();
+    assert_eq!(count(InstanceResult::Init), 3);
+    assert_eq!(count(InstanceResult::Marker), 2);
+    assert_eq!(count(InstanceResult::Int), 2);
+    assert_eq!(divisions, 1);
+    assert_eq!(stream.iter().filter(|&&op| op == DropOp::Read).count(), 15);
+    assert_eq!(concrete, [FileOp::Read, FileOp::CloseInput]);
+    for kind in [
+        DropOp::OpenAsset,
+        DropOp::AssetLength,
+        DropOp::AssetInput,
+        DropOp::CloseAsset,
+    ] {
+        assert_eq!(stream.iter().filter(|&&op| op == kind).count(), 1);
+    }
+}
+
+#[test]
 fn signed_measure_compiles_long_math_and_scoped_services_on_both_targets() {
     use crate::dex::{Call, DropOp, FileOp, Long};
     let apk = include_bytes!("../../tests/measure/Measure.apk");

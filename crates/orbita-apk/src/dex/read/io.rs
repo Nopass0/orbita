@@ -211,6 +211,7 @@ impl Pending {
                         target: Call::Drop(
                             DropOp::Open
                                 | DropOp::OpenAsset
+                                | DropOp::AssetInput
                                 | DropOp::CloseAsset
                                 | DropOp::Read
                                 | DropOp::ReadBlock
