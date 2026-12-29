@@ -99,14 +99,20 @@ class Boot(unittest.TestCase):
                 if lock:
                     (root / (lock + ".lock")).write_text("%d %s\n" % client[key])
             shapes = []
-            for count, index in [(0, None), (12345, root / "desktop.idx")]:
+            shared = []
+            for count, index in [(0, None), (12345, root / "desktop.idx"), (789, root / "desktop.idx")]:
                 efi = root / "loader.efi"
                 efi.write_bytes(sample_efi() + b"usb: protected BOT capacity=" + bytes(count))
                 image = root / f"{count}.img"
                 result = build(image, efi, root / "desktop.tar", index, [root / "Telegram"],
-                               first=check.inputs(client))
+                               first=check.inputs(client, shared_index=index is not None))
                 check.check_files(client, result["files"], BUILD["LOADER"], index is not None)
                 shapes.append(check.allocation(image, client))
+                if index:
+                    shared.append(check.allocation(image, client, shared_index=True))
+                image.unlink()
+            self.assertEqual(shared[0], shared[1])
+            self.assertEqual(shared[0]["program"][1] + 1, shared[0]["index"][0])
             self.assertEqual(shapes[0], shapes[1])
             self.assertEqual(shapes[0]["archive"][1] + 1, shapes[0]["program"][0])
 

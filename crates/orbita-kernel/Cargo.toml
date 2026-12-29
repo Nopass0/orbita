@@ -76,6 +76,8 @@ desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-p
 # Optional low-memory profile. Verify each requested library page against
 # the authenticated index on the same write-protected partition.
 desktop-usb-index = ["desktop-usb-files", "orbita-linux-abi/source-desktop-index"]
+# Count verified archive page overlap only until the first application frame.
+desktop-usb-index-reads = ["desktop-usb-index", "orbita-linux-abi/source-index-reads"]
 # Independent supplemental tar and index for checked four-span USB sources.
 desktop-usb-extra = [
     "desktop-usb-index", "orbita-linux-abi/source-desktop-extra",

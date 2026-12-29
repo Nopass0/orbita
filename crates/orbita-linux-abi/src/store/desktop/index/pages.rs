@@ -76,6 +76,17 @@ impl<const BYTES: usize> Indexed<BYTES> {
 }
 
 impl<const BYTES: usize> Reader for Indexed<BYTES> {
+    #[cfg(feature = "source-index-reads")]
+    fn index_reads(&self) -> Option<super::reads::Report> {
+        if self.failed() { return None; }
+        self.reads.finish()
+    }
+
+    #[cfg(feature = "source-index-reads")]
+    fn index_promoted(&self, bytes: usize) {
+        self.reads.promote(bytes);
+    }
+
     fn io_usage(&self) -> Option<(u64, u64)> {
         self.file.io_usage()
     }
@@ -108,7 +119,13 @@ impl<const BYTES: usize> Reader for Indexed<BYTES> {
         {
             return Ok(None);
         }
-        self.copy(member.start + range.start..member.start + range.end)
-            .map(Some)
+        let absolute = member.start + range.start..member.start + range.end;
+        let data = self.copy(absolute.clone())?;
+        #[cfg(feature = "source-index-reads")]
+        self.reads.read(
+            super::reads::Role::for_read(library(name), member.len(), &range, rights.is_some()),
+            absolute, || self.file.io_usage(),
+        );
+        Ok(Some(data))
     }
 }

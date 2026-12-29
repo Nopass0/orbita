@@ -25,6 +25,9 @@ WITH_AP = COMBINED + "-smp"
 FAST_FULL = "fast-full"
 FAST_INDEX = "fast-index"
 INDEX_POLICIES = (FAST_FULL, FAST_INDEX)
+FAST_READS = "fast-index-reads"
+ARCHIVE_TRIALS = (FAST_INDEX, FAST_READS)
+ARCHIVE_MODES = (FAST_FULL, *ARCHIVE_TRIALS)
 FAST_PORT = "fast-port"
 FULL_TRIALS = (FAST_PORT,)
 
@@ -48,6 +51,7 @@ PAIRS = {
     "gdtr-cow-media": Pair(MEDIA, "gdtr-cow", BOTH),
     COMBINED: Pair(FAST, switch="--base-media-pair"),
     FAST_INDEX: Pair("desktop-usb-index", FAST_FULL, FAST, "--fast-index-pair"),
+    FAST_READS: Pair("desktop-usb-index-reads", FAST_INDEX, FAST + ",desktop-usb-index", "--index-reads-pair"),
     FAST_PORT: Pair("desktop-usb-port", FAST_FULL, FAST, "--fast-port-pair"),
 }
 
@@ -80,10 +84,10 @@ def valid_sample(name, switches, *, profile, full, run):
         if name == trial or option in switches:
             return (name in (FAST_FULL, trial) and run and full is True and not profile
                     and switches == {option})
-    index_switch = PAIRS[FAST_INDEX].switch
-    if name in INDEX_POLICIES or index_switch in switches:
-        return (name in INDEX_POLICIES and run and not profile and switches == {index_switch}
-                and full is (name == FAST_FULL))
+    if name in ARCHIVE_MODES or any(PAIRS[v].switch in switches for v in ARCHIVE_TRIALS):
+        return (run and not profile and full is (name == FAST_FULL)
+                and any(name in (v, PAIRS[v].control) and switches == {PAIRS[v].switch}
+                        for v in ARCHIVE_TRIALS))
     if (profile or switches or name in MEDIA_POLICIES) and not (full and run):
         return False
     if name is None:

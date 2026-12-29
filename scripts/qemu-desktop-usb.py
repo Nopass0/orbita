@@ -23,6 +23,7 @@ import desktop_usb_csw as stages
 import desktop_usb_r128 as data_groups
 import desktop_usb_pairs as cases
 import desktop_usb_index as index_check
+import desktop_usb_index_reads as index_reads
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -52,13 +53,13 @@ def boot_state(text, *, sectors=desktop_usb.SECTORS):
 
 def cold(text, *, sectors=desktop_usb.SECTORS):
     boot_state(text, sectors=sectors)
-    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text or replies.TAG in text or sizes.TAG in text or stages.TAG in text or data_groups.TAG in text:
+    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text or replies.TAG in text or sizes.TAG in text or stages.TAG in text or data_groups.TAG in text or index_reads.TAG in text:
         raise ValueError("program ran before activation in Files")
 
 
 def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False,
            usb_touch=False, usb_local=False, direct=False, usb_groups=False, narrow=False,
-           usb_csw=False, staged=False, usb_r128=False, wide=False):
+           usb_csw=False, staged=False, usb_r128=False, wide=False, archive_probe=False):
     """Correlate the release admission and window, independent of test logging."""
     cold(before)
     boot_state(after)
@@ -76,6 +77,9 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
         raise ValueError("window does not belong to the launched program")
     if usb_profile and not (run_button and full_system):
         raise ValueError("USB launch measurements require a full system and Run")
+    if archive_probe and (not run_button or full_system):
+        raise ValueError("index read measurements require an indexed system and Run")
+    archive = index_reads.read(before, after, pid, reads, CLIENT, expected=archive_probe)
     guest = profile.read(before, after, pid, 1, CLIENT["SYSTEM"][0], expected=usb_profile)
     activity = work.read(before, after, guest, expected=usb_work)
     probe = survey.read(before, after, guest, activity, expected=usb_touch)
@@ -89,6 +93,7 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
     status = stages.read(before, after, guest, activity, groups, expected=usb_csw, staged=staged)
     proof = reader.read(before, after, guest, expected=usb_reader)
     return dict(program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], pid=pid,
+                **({"guest_index_reads": archive} if archive else {}),
                 **({"guest_work": activity} if activity else {}),
                 **({"guest_touch": probe} if probe else {}),
                 **({"guest_local": local} if local else {}),
@@ -309,14 +314,15 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     if len(set(hashes.values())) != 2:
         raise ValueError("comparison requires different release kernels")
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
-    mixed = variant == cases.FAST_INDEX
+    mixed = variant in cases.ARCHIVE_TRIALS
     fixed = mixed or variant in cases.FULL_TRIALS
     if (mixed and (not run_button or full_system is not None)) or (not mixed and type(full_system) is not bool):
-        raise ValueError("only fast-index compares different system modes and requires Run")
+        raise ValueError("archive pairs require explicit per-policy system modes and Run")
     allocation = None
-    indices = {policy: policy == cases.FAST_INDEX if mixed else not full_system for policy in hashes}
+    indices = {policy: policy != cases.FAST_FULL if mixed else not full_system for policy in hashes}
     samples, frames = {}, {}
     guest, activities, probes = [], [], []
+    archive_samples = []
     by_policy = {p: [] for p in hashes}
     local = {p: [] for p in hashes}
     groups = {p: [] for p in hashes}
@@ -335,7 +341,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
             folder = out / (sample + ("-smp" if cpus == 2 else ""))
             data = json.loads((folder / "results.json").read_text())
             if fixed:
-                located = index_check.checked(data.get("common_fat"), CLIENT)
+                located = index_check.checked(data.get("common_fat"), CLIENT,
+                                               shared_index=variant == cases.FAST_READS)
                 if (allocation is not None and located != allocation
                         or data.get("system_files") != index_check.metadata(CLIENT, expected_index)):
                     raise ValueError("different USB allocation or unmatched system pins")
@@ -366,6 +373,11 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 operations[policy].append(dict(bytes=count, operations=ops))
             elif "device_read_operations_after_selection" in data:
                 raise ValueError("unexpected USB pair sample")
+            if policy == cases.FAST_READS:
+                archive_samples.append(index_reads.check(data.get("guest_index_reads"), data.get("pid"),
+                                                          data["device_reads_after_selection_bytes"], CLIENT))
+            elif "guest_index_reads" in data:
+                raise ValueError("unexpected indexed USB counters")
             if policy in MEASURED:
                 guest.append(profile.check(data.get("guest_start"), data.get("pid"), 1, CLIENT["SYSTEM"][0]))
                 starts[policy].append(guest[-1])
@@ -451,6 +463,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         report.update(topology=topology, device_pair=device,
                       paired_spread=dict(host_ns=replies.spread(changes),
                                          device=replies.spread(device["paired_changes"])))
+    if variant == cases.FAST_READS:
+        report["index_reads"] = index_reads.summary(archive_samples)
     if variant == "usb-work":
         report["guest_work"] = activities
         report["guest_work_median"] = {k: median(row[k] for row in activities)
@@ -484,7 +498,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
 
 def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False,
              emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False, csw_pair=False, r128_pair=False,
-             check_cpus=None):
+             check_cpus=None, shared_index=False):
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
@@ -579,7 +593,8 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
                     usb_local=local_pair, direct=policy == "usb-local",
                     usb_groups=group_pair or csw_pair or r128_pair, narrow=policy == "usb-rx32",
                     usb_csw=csw_pair, staged=policy == "usb-csw",
-                    usb_r128=r128_pair, wide=policy == "usb-r128")
+                    usb_r128=r128_pair, wide=policy == "usb-r128",
+                    archive_probe=policy == cases.FAST_READS)
     if check_cpus is not None:
         report["topology"] = cases.confirm(before, receipts, check_cpus)
     if usb_pair:
@@ -602,8 +617,8 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:
         BUILD["require_archive_only"](volume)
-    if policy in cases.INDEX_POLICIES or policy in cases.FULL_TRIALS:
-        report.update(common_fat=index_check.allocation(root / "packages.img", CLIENT),
+    if policy in cases.ARCHIVE_MODES or policy in cases.FULL_TRIALS:
+        report.update(common_fat=index_check.allocation(root / "packages.img", CLIENT, shared_index=shared_index),
                       system_files=index_check.metadata(CLIENT, not full_system))
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_USB_FILES_PASS", json.dumps(report), flush=True)
@@ -613,13 +628,14 @@ def boot_trial(args):
     # Bind the sample to the program and EFI verified on FAT readback.
     # No guest-supplied label or filename reaches the report.
     loaded = {}
-    fixed = getattr(args, "fast_index_pair", False) or any(
-        cases.PAIRS[trial].switch in switches(args) for trial in cases.FULL_TRIALS)
+    shared_index = getattr(args, "index_reads_pair", False)
+    fixed = any(cases.PAIRS[trial].switch in switches(args)
+                for trial in (*cases.ARCHIVE_TRIALS, *cases.FULL_TRIALS))
 
     def media(path):
         if loaded:
             raise ValueError("one USB boot per sample")
-        order = dict(first=index_check.inputs(CLIENT)) if fixed else {}
+        order = dict(first=index_check.inputs(CLIENT, shared_index=shared_index)) if fixed else {}
         data = BUILD["build"](path, args.efi, args.system, args.index, [args.program], **order)
         files = data["files"]
         if fixed:
@@ -635,6 +651,8 @@ def boot_trial(args):
         paired = {key: True for key in ("local_pair", "group_pair", "csw_pair", "r128_pair") if getattr(args, key, False)}
         if fixed:
             paired["check_cpus"] = 1
+            if shared_index:
+                paired["shared_index"] = True
         elif getattr(args, "base_media_pair", False):
             paired["check_cpus"] = 2 if args.check_ap else 1
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
@@ -676,6 +694,8 @@ def main():
     for trial in cases.FULL_TRIALS:
         parser.add_argument(cases.PAIRS[trial].switch, action="store_true",
                             help=f"compare {trial} with the fast full archive on a matched layout")
+    parser.add_argument("--index-reads-pair", action="store_true",
+                        help="compare identical indexed systems with read counters in one kernel")
     parser.add_argument("--fast-index-pair", action="store_true",
                         help="compare the pinned archive and per-page index at the same physical file offsets")
     parser.add_argument("--base-media-pair", action="store_true",

@@ -19,6 +19,10 @@ pub(crate) struct Installed {
 }
 
 pub(crate) trait Reader {
+    #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
+    fn index_reads(&self) -> Option<super::desktop::index::reads::Report> { None }
+    #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
+    fn index_promoted(&self, _bytes: usize) {}
     // Cumulative device wait nanoseconds and successful 512-byte reads.
     // In-memory snapshots never wait for storage.
     fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
@@ -137,6 +141,8 @@ impl Member {
         }
         let file: Bytes = Rc::new(bytes.into());
         self.ready.set(file.clone()).map_err(|_| 5)?;
+        #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
+        self.reader.index_promoted(self.len);
         Ok(file)
     }
 

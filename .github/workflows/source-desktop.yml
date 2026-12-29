@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-port]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-port)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -220,8 +220,9 @@ jobs:
             cargo test --locked -p orbita-fs --lib --features archive-batch
             cargo test --locked -p orbita-hw --lib --features archive-batch -- ahci
           fi
-          if [[ "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$RELEASE_PAIR" == fast-index ]]; then
+          if [[ "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$RELEASE_PAIR" == fast-index* ]]; then
             abi+=,source-desktop-index
+            if [[ "$RELEASE_PAIR" == fast-index-reads ]]; then abi+=,source-index-reads; fi
             python3 -B scripts/build-source-desktop-index.py target/desktop.tar target/desktop.idx
             export ORBITA_DESKTOP_SYSTEM_INDEX="$PWD/target/desktop.idx"
             ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
@@ -229,7 +230,7 @@ jobs:
           fi
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
             -p orbita-linux-abi --lib --features "$abi" -- --ignored store::desktop
-          if [[ "$ARCHIVE_PAIR" == true || "$RELEASE_PAIR" == fast-index ]]; then
+          if [[ "$ARCHIVE_PAIR" == true || "$RELEASE_PAIR" == fast-index* ]]; then
             cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- store::desktop::index
           fi
           if [[ "$RESPONSE" == true ]]; then
@@ -307,12 +308,12 @@ jobs:
                 cargo test --locked -p orbita-hw --lib --features protected-csw -- usb_storage::
               fi
               ;;
-            fast-index|fast-port)
+            fast-index|fast-index-reads|fast-port)
               command -v mshowfat
               if [[ "$variant" == fast-port ]]; then
                 cargo test --locked -p orbita-hw --lib --features protected-usb -- usb_storage
               fi
-              PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_index test_desktop_usb_pairs test_qemu_desktop_usb
+              PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_index test_desktop_usb_index_reads test_desktop_usb_pairs test_qemu_desktop_usb
               ;;
             media-gdtr|gdtr-cow-media|base-gdtr-cow-media)
               cargo test --locked -p orbita-arch-x86_64 --lib --features owner-gdtr -- gdt::tests
@@ -442,7 +443,7 @@ jobs:
           boot_release() {
             local sample="$1-$2" suffix=
             local -a measure=() system=(--full-system)
-            if [[ "$2" == fast-index ]]; then system=(--index target/desktop.idx); fi
+            if [[ "$2" == fast-index* ]]; then system=(--index target/desktop.idx); fi
             if [[ "$switch" != - ]]; then measure+=("$switch"); fi
             if [[ "$scope" == both || ( "$scope" == trial && "$2" == "$variant" ) ]]; then
               measure+=(--usb-profile)
@@ -475,7 +476,7 @@ jobs:
           control = pair["control_policy"](variant)
           summary = pair["compare"](out, variant, Path(f"target/desktop-{control}.efi"),
                                     Path(f"target/desktop-{variant}.efi"), run_button=True,
-                                    full_system=None if variant == cases.FAST_INDEX else True, cpus=cpus)
+                                    full_system=None if variant in cases.ARCHIVE_TRIALS else True, cpus=cpus)
           if cpus == 2:
               prior = json.loads((out / "summary/results.json").read_text())
               if prior["efi_sha256"] != summary["efi_sha256"] or prior["topology"]["cpus"] != 1:

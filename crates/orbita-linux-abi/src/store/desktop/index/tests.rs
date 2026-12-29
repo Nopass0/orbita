@@ -37,6 +37,8 @@ fn synthetic() -> (Arc<Synthetic>, Indexed) {
             prefixes: BTreeMap::new(),
             file,
             failed: Cell::new(false),
+            #[cfg(feature = "source-index-reads")]
+            reads: reads::Probe::new(VOLUME_BYTES),
         },
     )
 }
@@ -193,6 +195,8 @@ fn extra_range_limits_are_independent_and_either_owner_can_stop_the_pair() {
         prefixes: BTreeMap::new(),
         file: DesktopFile::open(more.clone()).unwrap(),
         failed: Cell::new(false),
+        #[cfg(feature = "source-index-reads")]
+        reads: reads::Probe::default(),
     });
     assert!(extra.copy(EXTRA_BYTES - 1..EXTRA_BYTES + 1).is_err());
     assert_eq!(more.totals(), (0, 0));
@@ -220,6 +224,13 @@ mod real {
     }
 
     impl FileSource for Medium {
+        #[cfg(feature = "source-index-reads")]
+        fn range_usage(&self) -> Option<(u64, u64)> {
+            // A deterministic tick per transfer, never a wall-clock measurement.
+            let (operations, bytes) = self.counts();
+            Some((operations as u64, (bytes / 512) as u64))
+        }
+
         fn range_len(&self) -> Option<usize> {
             self.file.metadata().ok().map(|m| m.len() as usize)
         }
@@ -442,6 +453,14 @@ mod real {
             crate::image::validate_library(&bytes).unwrap();
         }
         let required = medium.counts();
+        #[cfg(feature = "source-index-reads")]
+        {
+            let reader = fs.pending.system.as_ref().unwrap();
+            let report = reader.index_reads().unwrap();
+            report.check_pinned(required, REQUIRED.len());
+            assert!(reader.index_reads().is_none());
+            assert_eq!(medium.counts(), required);
+        }
         let mut checked = 0;
         for (path, member) in &fs.pending.files {
             if path.starts_with("/usr/bin/") {

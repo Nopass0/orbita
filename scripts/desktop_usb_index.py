@@ -10,8 +10,15 @@ import subprocess
 import desktop_usb as disk
 
 
-def inputs(client):
-    return client["LIBRARIES"], client["MAIN"]
+def payloads(client, shared_index):
+    files = {"archive": ("LIBRARIES", "SYSTEM"), "program": ("MAIN", "PROGRAM")}
+    if shared_index:
+        files["index"] = ("DIRECTORY", "INDEX")
+    return {name: (client[path], client[pin][0]) for name, (path, pin) in files.items()}
+
+
+def inputs(client, *, shared_index=False):
+    return tuple(path for path, _ in payloads(client, shared_index).values())
 
 
 def metadata(client, indexed):
@@ -40,9 +47,10 @@ def chain(volume, key):
     return [int(x) for x in match.groups()]
 
 
-def checked(value, client):
+def checked(value, client, *, shared_index=False):
     """Check the physical addressing as well as the cluster numbers."""
-    fields = {"sectors_per_cluster", "first_data_lba", "archive", "program"}
+    files = payloads(client, shared_index)
+    fields = {"sectors_per_cluster", "first_data_lba", *files}
     if (type(value) is not dict or set(value) != fields
             or type(value["sectors_per_cluster"]) is not int
             or value["sectors_per_cluster"] != disk.cluster_sectors(disk.SECTORS)
@@ -55,7 +63,7 @@ def checked(value, client):
     if fats <= 0 or fats % 2 or clusters < 65525 or (clusters + 2) * 4 > min(fats * 256, 16 << 20):
         raise ValueError("invalid USB data region")
     prior = None
-    for key, length in (("archive", client["SYSTEM"][0]), ("program", client["PROGRAM"][0])):
+    for key, (_, length) in files.items():
         run = value[key]
         if (type(run) is not list or len(run) != 2 or any(type(n) is not int for n in run)
                 or not 2 <= run[0] <= run[1] < clusters + 2
@@ -66,7 +74,7 @@ def checked(value, client):
     return value
 
 
-def allocation(image, client):
+def allocation(image, client, *, shared_index=False):
     if image.stat().st_size != disk.CAPACITY * 512:
         raise ValueError("different USB capacity")
     with image.open("rb") as stream:
@@ -75,9 +83,9 @@ def allocation(image, client):
         physical = disk.verify_fat32(stream, boot, disk.SECTORS)
         first_data = disk.START + 32 + 2 * struct.unpack_from("<I", boot, 36)[0]
     volume = disk.partition(image)
-    archive, program = inputs(client)
+    runs = {key: chain(volume, path) for key, (path, _) in payloads(client, shared_index).items()}
     return checked(dict(sectors_per_cluster=physical["sectors_per_cluster"], first_data_lba=first_data,
-                        archive=chain(volume, archive), program=chain(volume, program)), client)
+                        **runs), client, shared_index=shared_index)
 
 
 def read_floor(client, indexed):

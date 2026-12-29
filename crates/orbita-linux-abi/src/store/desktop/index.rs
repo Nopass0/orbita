@@ -17,6 +17,8 @@ use orbita_fs::FileSource;
 use sha2::{Digest, Sha256};
 
 mod pages;
+#[cfg(feature = "source-index-reads")]
+pub(crate) mod reads;
 #[cfg(feature = "source-desktop-extra")]
 mod extra;
 #[cfg(test)]
@@ -80,6 +82,8 @@ struct Indexed<const BYTES: usize = VOLUME_BYTES> {
     prefixes: BTreeMap<usize, Range<usize>>,
     file: DesktopFile,
     failed: Cell<bool>,
+    #[cfg(feature = "source-index-reads")]
+    reads: reads::Probe,
 }
 
 impl<const BYTES: usize> Indexed<BYTES> {
@@ -138,6 +142,8 @@ impl<const BYTES: usize> Indexed<BYTES> {
             prefixes,
             file,
             failed: Cell::new(false),
+            #[cfg(feature = "source-index-reads")]
+            reads: reads::Probe::new(BYTES),
         })
     }
 
@@ -201,9 +207,10 @@ pub(super) fn mount(
     reader.verify()?;
     #[cfg(feature = "source-desktop-extra")]
     let extra = supplement.map(|pair| extra::open(&reader, pair)).transpose()?;
-    let linker = reader
-        .copy(reader.directory.file(LOADER)?)
-        .map_err(|_| BAD)?;
+    let extent = reader.directory.file(LOADER)?;
+    let linker = reader.copy(extent.clone()).map_err(|_| BAD)?;
+    #[cfg(feature = "source-index-reads")]
+    reader.reads.read(reads::Role::Linker, extent, || reader.file.io_usage());
     let mut store = Store::new();
     for (name, target) in &reader.directory.links {
         store.mkdir_all(parent(name));

@@ -1040,6 +1040,12 @@ impl Session {
                 if self.frames == 0 && let Source::Window(window, ..) = &mut self.source {
                     window.stop_work(app);
                 }
+                #[cfg(feature = "desktop-usb-index-reads")]
+                if self.frames == 0 && let Some(row) = app.finish_index_reads()
+                    && let Some(owner) = port(|bridge| bridge.owner)
+                {
+                    orbita_platform::log_record_fmt(format_args!("usb-index: pid={owner} {row}"));
+                }
                 // Only an accepted snapshot can seed a later partial update.
                 app.recycle(frame);
                 self.frames += 1;

@@ -524,6 +524,13 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Take one aggregate of authenticated system reads for this family.
+    /// The optional probe retains no file content, names or page numbers.
+    #[cfg(all(feature = "source-index-reads", not(any(feature = "tools", target_os = "orbita"))))]
+    pub fn finish_index_reads(&self) -> Option<impl core::fmt::Display> {
+        self.machine.fs.pending.system.as_ref()?.index_reads()
+    }
+
     /// Enable aggregate syscall-number counts on scheduler stops. No
     /// timestamps, arguments, memory addresses or input values are recorded.
     pub fn count_scheduled_calls(&mut self) {

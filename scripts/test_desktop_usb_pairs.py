@@ -56,7 +56,7 @@ class Pairs(unittest.TestCase):
             flags = {pair.switch} if pair.switch else set()
             for name in (variant, pair.control):
                 profile = name in api["MEASURED"]
-                full = name != cases.FAST_INDEX
+                full = name not in cases.ARCHIVE_TRIALS
                 self.assertTrue(cases.valid_sample(name, flags, profile=profile, full=full, run=True))
                 self.assertFalse(cases.valid_sample(name, flags, profile=not profile, full=full, run=True))
                 if pair.switch:
