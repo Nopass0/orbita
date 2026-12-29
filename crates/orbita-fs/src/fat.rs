@@ -169,6 +169,8 @@ struct Media {
     data_start_lba: u64,
     sectors_per_cluster: u64,
     total_clusters: u32,
+    #[cfg(feature = "protected-archive-links")]
+    archive_links: bool,
     // One-FAT-sector cache for cluster traversal.
     cache_lba: u64,
     cache: Vec<u8>,
@@ -283,6 +285,8 @@ impl<'d> FatVolume<'d> {
                 data_start_lba,
                 sectors_per_cluster,
                 total_clusters,
+                #[cfg(feature = "protected-archive-links")]
+                archive_links: false,
                 cache_lba: u64::MAX,
                 cache: boot,
             },

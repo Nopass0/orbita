@@ -152,6 +152,7 @@ class Recording(unittest.TestCase):
         launch = step("Measure three short")
         self.assertIn("--runs 3", launch)
         self.assertIn("target/Telegram", launch)
+        self.assertIn("QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh", launch)
         self.assertIn("== fast-short-video ]]; then options+=(--record)", launch)
         uploaded = step("Save offline short-click")
         self.assertIn("always()", uploaded)

@@ -3,6 +3,9 @@
 use super::{FatDirEntry, FatError, FatVolume, Media, Observer, SECTOR, SectorDevice};
 use alloc::vec::Vec;
 
+#[cfg(feature = "protected-archive-links")]
+mod links;
+
 /// A checked, single-use reader on a stable, read-only FAT device.
 /// Drop it to cancel. The device, cache and any partial data are then released.
 pub struct FatReader<D: SectorDevice> {
@@ -99,6 +102,8 @@ struct FileCursor {
     checkpoint: u32,
     run_bytes: usize,
     strict: bool,
+    #[cfg(feature = "protected-archive-links")]
+    links: Option<links::Window>,
 }
 
 impl FileCursor {
@@ -130,6 +135,10 @@ impl FileCursor {
             checkpoint: cluster,
             run_bytes: (batch / cluster_bytes).max(1) * cluster_bytes,
             strict,
+            #[cfg(feature = "protected-archive-links")]
+            links: links::Window::reserve(
+                volume, &mode, cluster, size.div_ceil(cluster_bytes), Vec::try_reserve_exact,
+            ),
         })
     }
 
@@ -158,6 +167,10 @@ impl FileCursor {
                 break;
             }
             let previous = self.cluster;
+            #[cfg(feature = "protected-archive-links")]
+            if let Some(links) = &mut self.links {
+                links.prime(volume, previous)?;
+            }
             let next = volume
                 .next_cluster(previous)?
                 .ok_or(FatError::BadClusterChain)?;
@@ -171,6 +184,10 @@ impl FileCursor {
             }
             self.cluster = next;
             self.within = 0;
+            #[cfg(feature = "protected-archive-links")]
+            if next != previous + 1 {
+                self.links = None;
+            }
             if bytes == limit || next != previous + 1 {
                 break;
             }

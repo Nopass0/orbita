@@ -182,6 +182,20 @@ impl<D: ReadPartition> FatReadMount<D> {
         self.inner.access(None, |view| read(&mut view.volume()?))
     }
 
+    /// Like [Self::with_volume], allowing each observed file to batch a
+    /// bounded run of FAT32 sectors on its first link cache miss. No
+    /// metadata survives the file read. Authenticate all returned data.
+    #[cfg(feature = "protected-archive-links")]
+    pub fn with_archive_links<T>(
+        &self, read: impl FnOnce(&mut FatVolume<'_>) -> Result<T, FsError>,
+    ) -> Result<T, FsError> {
+        self.inner.access(None, |view| {
+            let mut volume = view.volume()?;
+            volume.media.archive_links = true;
+            read(&mut volume)
+        })
+    }
+
     /// Permanently invalidate this mount and every file it issued.
     pub fn retire(&self) {
         self.inner.retire();

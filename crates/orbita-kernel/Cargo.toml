@@ -100,6 +100,8 @@ desktop-usb-csw = ["desktop-usb-files", "orbita-hw/protected-csw"]
 desktop-csw-profile = ["desktop-group-profile", "orbita-hw/protected-csw"]
 # Attribute fault cost and sampled primary use on the stopped desktop only.
 desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
+# Batch FAT32 metadata on an already requested protected USB archive.
+desktop-usb-links = ["desktop-usb-files", "orbita-fs/protected-archive-links"]
 # Optional two-stage READ(10) on the protected USB system archive only.
 desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-pair"]
 # Group up to four DMA stages for an observed full archive, never a program read.

@@ -172,7 +172,11 @@ impl FileSource for Libraries {
         let (pending, _reads) = self
             .mount
             .with_paired_volume(|fat| DesktopTransfer::read(fat, &self.entry))?;
-        #[cfg(not(feature = "desktop-usb-pair"))]
+        #[cfg(all(feature = "desktop-usb-links", not(feature = "desktop-usb-pair")))]
+        let pending = self
+            .mount
+            .with_archive_links(|fat| DesktopTransfer::read(fat, &self.entry))?;
+        #[cfg(not(any(feature = "desktop-usb-pair", feature = "desktop-usb-links")))]
         let pending = self
             .mount
             .with_volume(|fat| DesktopTransfer::read(fat, &self.entry))?;

@@ -170,6 +170,18 @@ class Summary(unittest.TestCase):
         self.assertFalse(cases.valid_sample(trial, {"--fast-archive-pair"},
                                             run=True, full=True, profile=False))
 
+    def test_observed_archive_links_are_separate_from_payload_and_default_features(self):
+        trial, flag = cases.FAST_ARCHIVE_LINKS, "--fast-archive-links"
+        self.check_full_pair(trial, flag, "desktop-usb-links")
+        root = Path(__file__).resolve().parents[1]
+        kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
+        fs = tomllib.loads((root / "crates/orbita-fs/Cargo.toml").read_text())["features"]
+        self.assertEqual(kernel["desktop-usb-links"], ["desktop-usb-files", "orbita-fs/protected-archive-links"])
+        self.assertEqual(fs["protected-archive-links"], [])
+        self.assertNotIn("desktop-usb-links", kernel[cases.FAST])
+        for name in (cases.FAST_ARCHIVE_PAIR, cases.FAST_ARCHIVE_QUAD, cases.FAST_FORK_SCALAR):
+            self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
+
     def test_scalar_and_batched_fork_keep_the_same_private_fork_and_archive(self):
         trial, flag = cases.FAST_FORK_SCALAR, "--fast-fork-scalar"
         self.check_full_pair(trial, flag, "desktop-fork-scalar")
