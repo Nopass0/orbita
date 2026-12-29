@@ -33,6 +33,11 @@ test-source-desktop-volume = ["test-source-desktop", "package-pipeline", "orbita
 source-desktop-index = [
     "test-source-desktop-disk", "test-source-desktop-volume", "orbita-linux-abi/source-desktop-index",
 ]
+# Same post-frame counters in both arms of the frozen AHCI archive trial.
+test-source-archive-profile = ["source-desktop-index"]
+test-source-archive-batch = [
+    "test-source-archive-profile", "orbita-linux-abi/archive-batch", "orbita-hw/archive-batch",
+]
 # Read original files directly from a protected, single-LUN USB boot device.
 test-source-desktop-usb = [
     "live-usb", "test-source-desktop-disk", "test-source-desktop-volume",
@@ -66,6 +71,8 @@ test-shared-read = ["test-kit"]
 test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
 # Observe both sides of a cold comparison without changing fork policy.
 test-fork-profile = ["test-kit", "orbita-linux-abi/fork-profile"]
+# Time one drained pointer release through a real, accepted source-window snapshot.
+test-source-response = ["test-source-window", "orbita-linux-abi/input-profile"]
 # Place just the pinned, position-independent source reader in sparse RX.
 test-source-high-page = ["test-source-plan", "orbita-compat/source-high-page"]
 # Initialize non-page-aligned sparse command data in fresh private frames.
@@ -116,6 +123,8 @@ test-page-gdtr = ["test-demand-stack", "orbita-arch-x86_64/page-gdtr"]
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
 # Paired, aggregate stopped-owner costs in the same sparse window profile.
 test-owner-profile = ["test-kit", "command-pages"]
+# Compare CPUID and the published BSP GDT without changing stack handling.
+test-source-owner-gdtr = ["test-owner-profile", "orbita-arch-x86_64/owner-gdtr"]
 test-compact-owner = ["test-owner-profile"]
 # Only for directly owned v5 PIE and verified primary desktop experiments.
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]

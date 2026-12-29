@@ -38,6 +38,28 @@ impl FatFileMap {
         self.runs.len()
     }
 
+    /// First sector of an exact, nonempty interval in one verified run.
+    /// An unaligned or fragmented interval must use the ordinary reader.
+    /// The number is valid only on the same immutable device as this map.
+    #[cfg(feature = "archive-batch")]
+    pub fn contiguous_lba(&self, offset: usize, bytes: usize) -> Result<Option<u32>, FatError> {
+        let end = offset.checked_add(bytes).filter(|&n| n <= self.len).ok_or(Bad)?;
+        if bytes == 0 || !offset.is_multiple_of(SECTOR) || !bytes.is_multiple_of(SECTOR) {
+            return Ok(None);
+        }
+        let sector = u32::try_from(offset / SECTOR).map_err(|_| Bad)?;
+        let next = self.runs.partition_point(|r| r.sector <= sector);
+        if self.runs.get(next).is_some_and(|r| end / SECTOR > r.sector as usize) {
+            return Ok(None);
+        }
+        let run = self.runs.get(next.checked_sub(1).ok_or(Bad)?).ok_or(Bad)?;
+        let lba = run.lba.checked_add(sector - run.sector).ok_or(Bad)?;
+        if !crate::diskfs::transfer_fits(lba, bytes) {
+            return Err(Bad);
+        }
+        Ok(Some(lba))
+    }
+
     /// Read the entire requested interval on the original immutable device.
     /// A request past EOF fails before I/O. Discard all of `dst` on error.
     /// There is no path resolution, heap allocation or metadata I/O here.

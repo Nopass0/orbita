@@ -96,7 +96,7 @@ impl Display {
                 let sx = (u32::from(x) + left) << 8;
                 let sy = (u32::from(y) + top) << 8;
                 let accepted = client.pointer(id, owner, sx, sy, ms, input)?;
-                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
                 if accepted && input != Input::Move && let Some(stats) = &self.frame.metrics {
                     self.frame.input.button(input, owner, &client.socket, client.output.len(), stats.commits);
                 }

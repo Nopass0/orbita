@@ -4,6 +4,39 @@ use super::{Local, pointer::Input};
 use crate::runtime::unix::receipt::{Receipt, State};
 use alloc::rc::{Rc, Weak};
 use core::fmt;
+#[cfg(feature = "input-profile")]
+use crate::time::Instant;
+
+#[cfg(feature = "input-profile")]
+#[derive(Default)]
+struct Timing {
+    release: Option<Instant>,
+    commit: Option<Instant>,
+    accepted: Option<Instant>,
+}
+
+#[cfg(feature = "input-profile")]
+struct Sample {
+    at_press: u64,
+    at_release: u64,
+    first_commit: u64,
+    accepted_commit: u64,
+    read_ns: u64,
+    commit_ns: u64,
+    accepted_ns: u64,
+}
+
+// A clock interval after stream consumption includes any background animation.
+// Even a snapshot of the same surface is not proof of application intent.
+#[cfg(feature = "input-profile")]
+impl fmt::Display for Sample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "at_press={} at_release={} first_commit={} accepted_commit={}",
+            self.at_press, self.at_release, self.first_commit, self.accepted_commit)?;
+        write!(f, " release_read_ns={} release_commit_ns={} release_accepted_ns={} possible_animation=1",
+            self.read_ns, self.commit_ns, self.accepted_ns)
+    }
+}
 
 struct Event {
     at: u64,
@@ -15,6 +48,8 @@ pub(super) struct Gesture {
     press: Event,
     release: Option<Event>,
     interrupted: bool,
+    #[cfg(feature = "input-profile")]
+    timing: Timing,
     first_commit: u64,
     accepted_commit: u64,
 }
@@ -23,6 +58,34 @@ pub(super) struct Gesture {
 pub(super) struct Trace(Option<Gesture>);
 
 impl Trace {
+    #[cfg(feature = "input-profile")]
+    pub(super) fn response(&self) -> Option<impl fmt::Display> {
+        let g = self.0.as_ref()?;
+        let event = g.release.as_ref()?;
+        let release = g.timing.release?;
+        let read = event.delivery.read_at()?;
+        let commit = g.timing.commit?;
+        let accepted = g.timing.accepted?;
+        if g.press.delivery.state() != State::Drained || event.delivery.state() != State::Drained
+            || g.press.at > event.at || event.at >= g.first_commit
+            || g.first_commit > g.accepted_commit
+            || release >= read || read > commit || commit > accepted
+        {
+            return None;
+        }
+        let elapsed = |t: Instant| u64::try_from(t.saturating_duration_since(release).as_nanos()).ok();
+        Some(Sample {
+            at_press: g.press.at,
+            at_release: event.at,
+            first_commit: g.first_commit,
+            accepted_commit: g.accepted_commit,
+            read_ns: elapsed(read)?,
+            commit_ns: elapsed(commit)?,
+            accepted_ns: elapsed(accepted)?,
+        })
+    }
+
+    #[cfg(any(test, feature = "syscall-tail"))]
     pub(super) fn report(&self) -> Option<&Gesture> {
         self.0.as_ref()
     }
@@ -42,6 +105,8 @@ impl Trace {
         if input != Input::Release {
             if let Some(g) = &mut self.0 {
                 g.interrupted = true;
+                #[cfg(feature = "input-profile")]
+                { g.timing.release = None; }
                 return;
             }
             let Some(press) = event() else { return };
@@ -50,6 +115,8 @@ impl Trace {
                 press,
                 release: None,
                 interrupted: false,
+                #[cfg(feature = "input-profile")]
+                timing: Timing::default(),
                 first_commit: 0,
                 accepted_commit: 0,
             });
@@ -60,6 +127,14 @@ impl Trace {
             g.interrupted = true;
             if g.same(owner) {
                 g.release = event();
+                // The release has been enqueued. Its bytes have not yet been
+                // flushed to the guest. Combined clicks cannot start a timer.
+                #[cfg(feature = "input-profile")]
+                if input == Input::Release && let Some(release) = &g.release
+                    && release.delivery.watch_read()
+                {
+                    g.timing.release = Some(Instant::now());
+                }
             }
         }
     }
@@ -73,6 +148,10 @@ impl Trace {
             && release.delivery.state() == State::Drained
         {
             g.first_commit = at;
+            #[cfg(feature = "input-profile")]
+            if g.timing.release.is_some() {
+                g.timing.commit = Some(Instant::now());
+            }
         }
     }
 
@@ -86,6 +165,10 @@ impl Trace {
             && owner.is_some_and(|o| g.same(o))
         {
             g.accepted_commit = at;
+            #[cfg(feature = "input-profile")]
+            if g.timing.commit.is_some() {
+                g.timing.accepted = Some(Instant::now());
+            }
         }
     }
 }

@@ -127,7 +127,7 @@ impl Queue {
             && let Some((latest, returned)) = self.history.issued.as_ref().zip(ticket.as_ref())
             && Rc::ptr_eq(latest, returned)
         {
-            #[cfg(feature = "syscall-tail")]
+            #[cfg(any(feature = "syscall-tail", feature = "input-profile"))]
             if let Some(stats) = &self.metrics {
                 self.input.accepted(snapshot.owner.as_ref(), stats.commits);
             }

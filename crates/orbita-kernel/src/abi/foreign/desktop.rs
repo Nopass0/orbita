@@ -26,7 +26,7 @@ pub(in crate::abi) use primary::OwnerTiming;
 
 // Sample the actual stopped-owner gate at presentation and independently
 // check its identity with CPUID outside the entry loop.
-#[cfg(feature = "test-page-gdtr")]
+#[cfg(any(feature = "test-page-gdtr", feature = "test-source-owner-gdtr"))]
 pub(in crate::abi) fn gdtr_matches_bsp_owner() -> bool {
     primary::stack_owner() && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
 }

@@ -153,6 +153,37 @@ class DesktopLaunch(unittest.TestCase):
         with self.assertRaises(ValueError):
             API["session_start"](BOOT + FIXTURE + BEGIN)
 
+    def test_release_timing_requires_one_visible_change_and_one_post_read_live_ticket(self):
+        summarize = API["summarize"]
+        line = ("linux: Wayland response first at_press=3 at_release=4 first_commit=5 accepted_commit=6 "
+                "release_read_ns=12 release_commit_ns=29 release_accepted_ns=70 possible_animation=1\n")
+        self.assertNotIn("response", summarize(TRACE, .30))
+        self.assertFalse(API["response_ready"](TRACE + line.rstrip()))
+        self.assertTrue(API["response_ready"](TRACE + line))
+        for base, disk in ((TRACE, False), (RANGES, True)):
+            observation = summarize(base + line, .30, disk=disk, response=True)["response"]
+            self.assertEqual(observation, dict(at_press=3, at_release=4, first_commit=5, accepted_commit=6,
+                             release_read_ns=12, release_commit_ns=29, release_accepted_ns=70,
+                             read_commit_ns=17, commit_accepted_ns=41, possible_animation=1))
+        click = "linux: Wayland view updated after pointer input\n"
+        for log in (TRACE, TRACE + line * 2, TRACE + line + "linux: Wayland response",
+                    TRACE + line + click, TRACE.replace(click, line + click),
+                    TRACE.replace(click, line), line + TRACE, TRACE.replace("releases=0", "releases=1") + line):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                summarize(log, .30, response=True)
+        for old, new in (("at_press=3", "at_press=0"), ("at_press=3", "at_press=5"),
+                         ("at_release=4", "at_release=5"), ("first_commit=5", "first_commit=7"),
+                         ("accepted_commit=6", "accepted_commit=18446744073709551616"),
+                         ("read_ns=12", "read_ns=0"), ("read_ns=12", "read_ns=30"),
+                         ("read_ns=12", "read_ns=012"), ("accepted_ns=70", "accepted_ns=20"),
+                         ("animation=1", "animation=0"), ("animation=1", "animation=1 extra"),
+                         ("response first", "response running")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                summarize(TRACE + line.replace(old, new), .30, response=True)
+        for expected, changed in ((False, .30), (True, .025)):
+            with self.assertRaises(ValueError):
+                summarize(TRACE + line, changed, response=expected)
+
     def test_fork_profile_proves_page_sharing_and_complete_timer_accounting(self):
         fork = API["fork_activity"]
         copy = ("linux: Wayland fork memory first cow=0 attempts=1 completed=1 us=17 "
@@ -209,6 +240,28 @@ class DesktopLaunch(unittest.TestCase):
                                    (record * 2, mode), (record.replace("faults=2", "faults=1"), mode)]:
                 with self.assertRaises(ValueError):
                     activity(text, selected)
+
+    def test_stopped_owner_gdtr_requires_cpuid_cross_check_and_all_baseline_checks(self):
+        activity = API["owner_activity"]
+        line = ("linux: Wayland owner first compact=0 entries=10 checks=34 "
+                "check_ns=40 faults=2 resolve_ns=50\n")
+        proof = "linux: Wayland page gdtr first owner=1\n"
+        record = line + proof
+        self.assertEqual(activity(record, "gdtr"), dict(owner=dict(
+            compact=0, entries=10, checks=34, check_ns=40, faults=2, resolve_ns=50, gdtr=True)))
+        for mode in [None, "plain", "compact", "profile", "unknown"]:
+            with self.assertRaises(ValueError):
+                activity(record, mode)
+        for invalid in [line, proof, proof + line, line + "other\n" + proof, record + proof,
+                        record.replace("owner=1", "owner=0"),
+                        record.replace("owner=1", "owner=01"),
+                        record.replace("owner=1", "owner=1 extra"),
+                        record.replace("compact=0", "compact=1").replace("checks=34", "checks=24"),
+                        record.replace("check_ns=40", "check_ns=0"),
+                        record.replace("resolve_ns=50", "resolve_ns=0"),
+                        record.replace("checks=34", "checks=30").replace("faults=2", "faults=0")]:
+            with self.assertRaises(ValueError):
+                activity(invalid, "gdtr")
 
     def test_checkpoints_do_not_export_guest_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,6 +320,48 @@ class DesktopLaunch(unittest.TestCase):
         for extra in (counts[0], ready):
             with self.assertRaises(ValueError):
                 API["session_start"](BOOT + extra)
+
+    def test_only_actual_same_frame_archive_batches_can_satisfy_the_selected_policy(self):
+        index = API["INDEX"][0]
+        start = "desktop-archive: stage=begin time_us=11000 sectors=0 wait_ns=0\n"
+        checked = "desktop-archive: stage=checked time_us=12600 sectors=0 wait_ns=0\n"
+        first = "desktop-archive: stage=first time_us=521910 sectors=1024 wait_ns=341000\n"
+        ready = f"desktop-volume: verified_index={index}\n"
+        raw = (RANGES.replace("bytes=51363840 cluster", f"bytes={index} cluster")
+               .replace(BEGIN, BEGIN + start).replace(CHECKED, CHECKED + checked)
+               .replace(FIRST, FIRST + first).replace("desktop: load wayland", ready + "desktop: load wayland"))
+        tag = ("desktop-archive-io: first time_us=521910 batch=1 metadata_commands=4 metadata_sectors=128 "
+               "commands=4 sectors=896 reads=4 bytes=458752 extents=1 large_commands=1 large_sectors=512 errors=0\n")
+        small = (tag.replace("batch=1", "batch=0").replace(" commands=4", " commands=7")
+                 .replace(" reads=4", " reads=7").replace("large_commands=1 large_sectors=512",
+                                                       "large_commands=0 large_sectors=0"))
+
+        def read(marker, mode="batch"):
+            return API["summarize"](raw.replace(first, first + marker), .22, disk=True,
+                                    indexed=True, archive_io=mode)["archive_io"]
+
+        self.assertEqual(read(tag)["commands"], 4)
+        self.assertEqual(read(small, "plain")["commands"], 7)
+        for marker in ("", small, tag + tag, tag + "desktop-archive-io: ", tag.replace("first", "other"),
+                       tag.replace("time_us=521910", "time_us=521911"), tag.replace("bytes=45", "bytes=35"),
+                       tag.replace("large_commands=1", "large_commands=0"),
+                       tag.replace("large_sectors=512", "large_sectors=520"),
+                       tag.replace("large_sectors=512", "large_sectors=128"),
+                       tag.replace("reads=4", "reads=5"), tag.replace("errors=0", "errors=1"),
+                       tag.replace("metadata_sectors=128", "metadata_sectors=120"),
+                       tag.replace("batch=1", "batch=01"), tag.replace("extents=1", "extents=0"),
+                       tag.replace("errors=0", "errors=0 extra")):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                read(marker)
+        for mode in (None, "plain", "invalid"):
+            with self.assertRaises(ValueError):
+                read(tag, mode)
+        with self.assertRaises(ValueError):
+            API["summarize"](raw + tag, .22, disk=True, indexed=True, archive_io="batch")
+        with self.assertRaises(ValueError):
+            API["summarize"](RANGES + tag, .22, disk=True, archive_io="batch")
+        with self.assertRaises(ValueError):
+            API["session_start"](BOOT + tag)
 
     def test_device_counters_require_one_read_only_program_disk(self):
         def stats(*rows):

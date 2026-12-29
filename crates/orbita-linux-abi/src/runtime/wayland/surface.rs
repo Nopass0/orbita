@@ -163,7 +163,7 @@ impl Client {
                             }
                         }
                         image.owner = s.owner.clone();
-                        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                        #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
                         if let Some(stats) = &frame.metrics {
                             frame.input.committed(s.owner.as_ref(), stats.commits);
                         }

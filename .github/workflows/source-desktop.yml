@@ -10,6 +10,10 @@ on:
         description: Reuse the verified system allocation for this launch
         type: boolean
         default: false
+      archive_pair:
+        description: Compare measured 64 and 256 KiB reads of the identical indexed AHCI archive
+        type: boolean
+        default: false
       index_pair:
         description: Compare the verified full volume and page reads on the same runner
         type: boolean
@@ -22,10 +26,14 @@ on:
         description: Compare copying with copy-on-write on six fresh boots of the same runner
         type: boolean
         default: false
+      response:
+        description: Measure a post-read same-surface frame (animation possible)
+        type: boolean
+        default: false
       owner:
-        description: Measure entry checks or test a single initial decision
+        description: Compare entry checks, including a paired BSP identity check with GDTR
         type: choice
-        options: [plain, profile, compact]
+        options: [plain, profile, compact, gdtr, gdtr-pair]
         default: plain
 
 permissions:
@@ -38,8 +46,10 @@ jobs:
     env:
       DISK: ${{ inputs.disk }}
       VERIFIED: ${{ inputs.verified_transfer }}
+      RESPONSE: ${{ inputs.response }}
       OWNER: ${{ inputs.owner }}
       FORK_PAIR: ${{ inputs.fork_pair }}
+      ARCHIVE_PAIR: ${{ inputs.archive_pair }}
       INDEX_PAIR: ${{ inputs.index_pair }}
       USB: ${{ inputs.usb }}
     steps:
@@ -59,6 +69,14 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
+          if [[ "$ARCHIVE_PAIR" == true && ("$DISK" != true || "$USB" == true || "$OWNER" == gdtr-pair || "$INDEX_PAIR" == true || "$FORK_PAIR" == true) ]]; then
+            echo "The archive transfer comparison requires only the immutable AHCI disk pair" >&2
+            exit 2
+          fi
+          if [[ "$OWNER" == gdtr-pair && ("$FORK_PAIR" == true || "$INDEX_PAIR" == true) ]]; then
+            echo "The GDTR comparison requires a single fork policy and archive mode" >&2
+            exit 2
+          fi
           if [[ "$INDEX_PAIR" == true && ("$DISK" != true || "$FORK_PAIR" == true) ]]; then
             echo "The archive comparison requires range reads and a single fork policy" >&2
             exit 2
@@ -85,9 +103,12 @@ jobs:
           esac
           if [[ "$VERIFIED" == true || "$INDEX_PAIR" == true ]]; then features+=,test-source-desktop-volume; fi
           if [[ "$USB" == true ]]; then features+=,test-source-desktop-usb; fi
+          if [[ "$ARCHIVE_PAIR" == true ]]; then features+=,test-source-archive-profile; fi
+          if [[ "$RESPONSE" == true ]]; then features+=,test-source-response; fi
           case "$OWNER" in
             plain) ;;
-            profile) features+=,test-owner-profile ;;
+            profile|gdtr-pair) features+=,test-owner-profile ;;
+            gdtr) features+=,test-source-owner-gdtr ;;
             compact) features+=,test-compact-owner ;;
             *) exit 2 ;;
           esac
@@ -98,6 +119,8 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
           }
           build_trial base "$features"
+          if [[ "$ARCHIVE_PAIR" == true ]]; then build_trial batch "$features,test-source-archive-batch"; fi
+          if [[ "$OWNER" == gdtr-pair ]]; then build_trial gdtr "$features,test-source-owner-gdtr"; fi
           if [[ "$INDEX_PAIR" == true ]]; then build_trial index "$features,source-desktop-index"; fi
           if [[ "$FORK_PAIR" == true ]]; then build_trial cow "$features,test-private-fork"; fi
           cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
@@ -120,8 +143,14 @@ jobs:
             --modules target/release/examples/source_module
           abi=source-desktop-pages
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
+          if [[ "$RESPONSE" == true ]]; then abi+=,input-profile; fi
           if [[ "$VERIFIED" == true || "$USB" == true ]]; then abi+=,source-desktop-volume; fi
-          if [[ "$INDEX_PAIR" == true ]]; then
+          if [[ "$ARCHIVE_PAIR" == true ]]; then
+            abi+=,archive-batch
+            cargo test --locked -p orbita-fs --lib --features archive-batch
+            cargo test --locked -p orbita-hw --lib --features archive-batch -- ahci
+          fi
+          if [[ "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true ]]; then
             abi+=,source-desktop-index
             python3 -B scripts/build-source-desktop-index.py target/desktop.tar target/desktop.idx
             export ORBITA_DESKTOP_SYSTEM_INDEX="$PWD/target/desktop.idx"
@@ -130,6 +159,13 @@ jobs:
           fi
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
             -p orbita-linux-abi --lib --features "$abi" -- --ignored store::desktop
+          if [[ "$ARCHIVE_PAIR" == true ]]; then
+            cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- store::desktop::index
+          fi
+          if [[ "$RESPONSE" == true ]]; then
+            cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- \
+              runtime::unix::receipt runtime::wayland::tests::damage
+          fi
       - name: Verify and copy the unmodified release executable
         run: |
           python3 -B - <<'PY'
@@ -153,11 +189,14 @@ jobs:
       - name: Open the release and click once on each new system
         run: |
           mkdir target/source-proof
-          args=(--owner "$OWNER")
+          args=()
+          if [[ "$RESPONSE" == true ]]; then args+=(--response); fi
+          if [[ "$OWNER" != gdtr-pair ]]; then args+=(--owner "$OWNER"); fi
           if [[ "$USB" == true ]]; then args+=(--usb)
           elif [[ "$DISK" == true ]]; then args+=(--disk)
           fi
-          if [[ "$VERIFIED" == true && "$INDEX_PAIR" != true ]]; then args+=(--verified-transfer); fi
+          if [[ "$VERIFIED" == true && "$INDEX_PAIR" != true && "$ARCHIVE_PAIR" != true ]]; then args+=(--verified-transfer); fi
+          if [[ "$ARCHIVE_PAIR" == true ]]; then args+=(--index target/desktop.idx); fi
           launch() {
             local name=$1 image=$2
             shift 2
@@ -167,7 +206,23 @@ jobs:
               --out "target/source-proof/$name" "${args[@]}" "$@"
           }
           for trial in first second third; do
-            if [[ "$INDEX_PAIR" == true ]]; then
+            if [[ "$ARCHIVE_PAIR" == true ]]; then
+              if [[ "$trial" == second ]]; then
+                launch "$trial-batch" batch --archive-io batch
+                launch "$trial-plain" base --archive-io plain
+              else
+                launch "$trial-plain" base --archive-io plain
+                launch "$trial-batch" batch --archive-io batch
+              fi
+            elif [[ "$OWNER" == gdtr-pair ]]; then
+              if [[ "$trial" == second ]]; then
+                launch "$trial-gdtr" gdtr --owner gdtr
+                launch "$trial-profile" base --owner profile
+              else
+                launch "$trial-profile" base --owner profile
+                launch "$trial-gdtr" gdtr --owner gdtr
+              fi
+            elif [[ "$INDEX_PAIR" == true ]]; then
               if [[ "$trial" == second ]]; then
                 launch "$trial-index" index --index target/desktop.idx
                 launch "$trial-full" base --verified-transfer
@@ -185,6 +240,32 @@ jobs:
               launch "$trial-cow" cow --fork cow
             fi
           done
+      - name: Compare cold first frame, requests and sectors on one runner
+        if: ${{ inputs.archive_pair }}
+        run: |
+          python3 -B - <<'PYTHON'
+          import json, statistics
+          from pathlib import Path
+          for policy in ("plain", "batch"):
+              measurements = []
+              for rank in ("first", "second", "third"):
+                  record = Path("target/source-proof", f"{rank}-{policy}", "results.json")
+                  result = json.loads(record.read_text())
+                  io = result["archive_io"]
+                  frame = result["archive"]["first"]
+                  if io["batch"] != int(policy == "batch") or result["clicks"] != 1:
+                      raise ValueError("unmatched cold launch")
+                  row = dict(first_us=result["acquisition_to_frame_us"], queue_us=result["acquisition_to_queue_us"],
+                             commands=io["commands"], reads=io["reads"], sectors=io["sectors"],
+                             extents=io["extents"], large_commands=io["large_commands"],
+                             archive_total_sectors=frame["sectors"], archive_wait_ns=frame["wait_ns"])
+                  if "response" in result:
+                      row["release_accepted_ns"] = result["response"]["release_accepted_ns"]
+                  measurements.append(row)
+                  print(policy, rank, row)
+              print(policy, "medians", {k: statistics.median(row[k] for row in measurements)
+                                        for k in measurements[0]})
+          PYTHON
       - name: Convert the captured frames
         if: always()
         run: |

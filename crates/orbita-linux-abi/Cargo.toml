@@ -29,6 +29,8 @@ source-desktop = ["source-window", "orbita-compat/source-desktop"]
 source-desktop-volume = ["source-desktop"]
 # Verified 4 KiB pages of the original system archive and an independently pinned index.
 source-desktop-index = ["source-desktop-disk", "source-desktop-volume"]
+# Group only already requested consecutive pages on an explicitly capable source.
+archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 source-desktop-pages = ["source-desktop", "command-pages"]
 # Verify completed owned pairs without a second full block copy.
@@ -59,6 +61,8 @@ launch-profile = []
 fork-profile = ["launch-profile"]
 # On a failed native entry, include only bounded syscall/errno categories.
 syscall-tail = []
+# Time one pointer release and same-surface capture without collecting a syscall tail.
+input-profile = []
 # Two isolated native user frames per turn, only for the kernel test kit.
 parallel-quantum = ["launch-profile"]
 # Stopped, one-CPU private fork experiment for direct UEFI roots.

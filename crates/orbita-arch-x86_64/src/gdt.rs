@@ -184,10 +184,10 @@ struct GdtPointer {
 
 // Only install_kernel_gdt on the BSP installs GDT. The AP trampoline
 // has its own table and ap_user::install loads a private table per AP.
-#[cfg(feature = "page-gdtr")]
+#[cfg(any(feature = "page-gdtr", feature = "owner-gdtr"))]
 static BSP_APIC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
 
-#[cfg(feature = "page-gdtr")]
+#[cfg(any(feature = "page-gdtr", feature = "owner-gdtr"))]
 fn registered_bsp(table: GdtPointer, apic: u32) -> Option<u32> {
     (apic <= u8::MAX as u32
         && table.base == core::ptr::addr_of!(GDT) as u64
@@ -198,7 +198,7 @@ fn registered_bsp(table: GdtPointer, apic: u32) -> Option<u32> {
 /// APIC identity bound to the current hardware GDTR by BSP installation.
 /// An unpublished, shortened or foreign descriptor table cannot identify
 /// the boot CPU, even when it has identical descriptor contents.
-#[cfg(feature = "page-gdtr")]
+#[cfg(any(feature = "page-gdtr", feature = "owner-gdtr"))]
 #[inline]
 pub fn current_bsp_apic() -> Option<u32> {
     let mut table = GdtPointer { limit: 0, base: 0 };
@@ -285,7 +285,7 @@ pub fn install_kernel_gdt() -> GdtReport {
         let tss_sel = TSS_SELECTOR;
         asm!("ltr {0:x}", in(reg) tss_sel, options(nostack, preserves_flags));
 
-        #[cfg(feature = "page-gdtr")]
+        #[cfg(any(feature = "page-gdtr", feature = "owner-gdtr"))]
         BSP_APIC.store(crate::smp_ap::apic_id(), core::sync::atomic::Ordering::Release);
         GdtReport {
             selectors: GDT_ENTRIES,
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(flat_user32(false), 0x00cf_f300_0000_ffff);
     }
 
-    #[cfg(feature = "page-gdtr")]
+    #[cfg(any(feature = "page-gdtr", feature = "owner-gdtr"))]
     #[test]
     fn only_the_published_boot_table_can_supply_the_initial_apic_number() {
         let boot = GdtPointer { limit: 63, base: core::ptr::addr_of!(GDT) as u64 };

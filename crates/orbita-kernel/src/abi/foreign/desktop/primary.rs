@@ -19,9 +19,9 @@ fn page_owner() -> Option<u64> {
         // Slice::start and the fault trap still read CPUID directly. A
         // stopped entry can verify the boot CPU via its immutable GDTR
         // binding. Refuse an unpublished or foreign table without retry.
-        #[cfg(feature = "test-page-gdtr")]
+        #[cfg(any(feature = "test-page-gdtr", feature = "test-source-owner-gdtr"))]
         let cpu = orbita_arch_x86_64::gdt::current_bsp_apic()?;
-        #[cfg(not(feature = "test-page-gdtr"))]
+        #[cfg(not(any(feature = "test-page-gdtr", feature = "test-source-owner-gdtr")))]
         let cpu = smp_ap::apic_id();
         if cpu != BSP.load(Ordering::Acquire) || FIXED.load(Ordering::Relaxed)
             || syscall::switch_pending()
@@ -37,7 +37,7 @@ fn page_owner() -> Option<u64> {
     }
 }
 
-#[cfg(feature = "test-demand-stack")]
+#[cfg(any(feature = "test-demand-stack", feature = "test-source-owner-gdtr"))]
 pub(super) fn stack_owner() -> bool {
     !cfg!(feature = "parallel-quantum") && page_owner().is_some()
 }

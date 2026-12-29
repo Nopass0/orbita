@@ -7,6 +7,8 @@ use core::cell::Cell;
 pub(super) struct Cursor {
     sent: u64,
     drained: u64,
+    #[cfg(feature = "input-profile")]
+    watch: Option<(u64, Option<crate::time::Instant>)>,
 }
 
 impl Cursor {
@@ -17,7 +19,18 @@ impl Cursor {
 
     pub(super) fn drained(cursor: &Cell<Self>, n: usize) {
         let old = cursor.get();
-        cursor.set(Self { drained: old.drained.saturating_add(n as u64), ..old });
+        let next = Self { drained: old.drained.saturating_add(n as u64), ..old };
+        // Mark only the first non-peeking removal through the release.
+        // Short writes and reads may split this batch arbitrarily.
+        #[cfg(feature = "input-profile")]
+        let next = match next.watch {
+            Some((end, None)) if next.drained >= end => Self {
+                watch: Some((end, Some(crate::time::Instant::now()))),
+                ..next
+            },
+            _ => next,
+        };
+        cursor.set(next);
     }
 }
 
@@ -34,6 +47,22 @@ pub(in crate::runtime) enum State {
 }
 
 impl Receipt {
+    #[cfg(feature = "input-profile")]
+    pub(in crate::runtime) fn watch_read(&self) -> bool {
+        let cursor = self.cursor.get();
+        if cursor.watch.is_some() || cursor.drained >= self.through {
+            return false;
+        }
+        self.cursor.set(Cursor { watch: Some((self.through, None)), ..cursor });
+        true
+    }
+
+    #[cfg(feature = "input-profile")]
+    pub(in crate::runtime) fn read_at(&self) -> Option<crate::time::Instant> {
+        let (end, at) = self.cursor.get().watch?;
+        at.filter(|_| end == self.through)
+    }
+
     // Removal from the queue is not proof of successful guest processing.
     pub(in crate::runtime) fn state(&self) -> State {
         let p = self.cursor.get();
@@ -60,7 +89,12 @@ impl Local {
             return None;
         }
         let sent = q.bytes as u64;
-        let cursor = q.delivery.get_or_insert_with(|| Rc::new(Cell::new(Cursor { sent, drained: 0 })));
+        let cursor = q.delivery.get_or_insert_with(|| Rc::new(Cell::new(Cursor {
+            sent,
+            drained: 0,
+            #[cfg(feature = "input-profile")]
+            watch: None,
+        })));
         Some(Receipt {
             through: cursor.get().sent.checked_add(buffered as u64)?,
             cursor: cursor.clone(),
@@ -73,6 +107,30 @@ mod tests {
     use super::*;
     use super::super::{DGRAM, MAX_QUEUED};
     use crate::prelude::*;
+
+    #[cfg(feature = "input-profile")]
+    #[test]
+    fn a_single_release_boundary_survives_partial_transfer_and_is_never_retimed() {
+        let (writer, reader) = Local::pair(STREAM).unwrap();
+        writer.send(b"a").unwrap();
+        let press = writer.receipt(1).unwrap();
+        let release = writer.receipt(3).unwrap();
+        assert!(release.watch_read());
+        assert!(!press.watch_read());
+        writer.send(b"bc").unwrap();
+        assert_eq!(reader.recv(&mut [0; 3], false), Ok(3));
+        assert_eq!(press.state(), State::Drained);
+        assert!(release.read_at().is_none());
+        writer.send(b"de").unwrap();
+        assert_eq!(reader.recv(&mut [0; 2], true), Ok(2));
+        assert!(release.read_at().is_none());
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
+        let mark = release.read_at().unwrap();
+        assert!(press.read_at().is_none());
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
+        assert_eq!(release.read_at(), Some(mark));
+        assert!(!release.watch_read());
+    }
 
     #[test]
     fn short_writes_peeks_and_other_streams_do_not_complete_a_receipt() {

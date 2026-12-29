@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Require a single DMA for an already requested contiguous archive span.
+archive-batch = []
 # Strictly read-only, fixed-medium BOT admission for a selected boot device.
 test-source-desktop-usb = []
 # Transfer completed AHCI pairs with an independently reserved replacement.

@@ -72,7 +72,7 @@ fn initial(m: &mut Machine<'_>, stream: &Local) {
     accept(m, first);
 }
 
-#[cfg(feature = "syscall-tail")]
+#[cfg(any(feature = "syscall-tail", feature = "input-profile"))]
 #[test]
 fn gesture_distinguishes_stream_drain_and_actual_frame_acceptance() {
     use pointer::Input;
@@ -113,8 +113,66 @@ fn gesture_distinguishes_stream_drain_and_actual_frame_acceptance() {
     let accepted = take(&mut m);
     accept(&mut m, skipped);
     assert!(trace(&m).ends_with(" first_commit=3 accepted_commit=0"));
+    #[cfg(feature = "input-profile")]
+    assert!(m.display.as_ref().unwrap().frame.input.response().is_none());
     accept(&mut m, accepted);
     assert!(trace(&m).ends_with(" first_commit=3 accepted_commit=4"));
+    #[cfg(feature = "input-profile")]
+    {
+        let snapshot = |m: &Machine<'_>| {
+            m.display.as_ref().unwrap().frame.input.response().unwrap().to_string()
+        };
+        let measured = snapshot(&m);
+        assert!(measured.starts_with("at_press=1 at_release=1 first_commit=3 accepted_commit=4 "));
+        assert!(measured.ends_with(" possible_animation=1"));
+        let elapsed: Vec<u64> = measured.split_whitespace().skip(4).take(3)
+            .map(|item| item.split_once('=').unwrap().1.parse().unwrap()).collect();
+        assert!(elapsed[0] <= elapsed[1] && elapsed[1] <= elapsed[2] && elapsed[2] != 0);
+        submit(&mut m, &stream, 7, 11, 0, &[]);
+        let later = take(&mut m);
+        accept(&mut m, later);
+        assert_eq!(snapshot(&m), measured);
+    }
+}
+
+#[cfg(feature = "input-profile")]
+#[test]
+fn a_combined_click_or_a_different_surface_cannot_supply_a_response() {
+    use pointer::Input;
+    for combined in [true, false] {
+        let mut fs = Store::new();
+        let (mut m, stream, _) = setup(&mut fs);
+        send(&stream, &[Word(4), Text("wl_seat"), Word(4), Word(30)], 2, 0);
+        send(&stream, &[Word(31)], 30, 0);
+        output(&mut m, &stream);
+        submit(&mut m, &stream, 7, 11, 0, &[]);
+        let d = m.display.as_mut().unwrap();
+        let mut shown = None;
+        let first = d.frame.take_window(&mut shown).unwrap();
+        d.frame.recycle_window(first);
+        let owner = shown.unwrap();
+        if combined {
+            assert!(d.click(&owner, 1, 1).unwrap());
+        } else {
+            assert!(d.pointer(&owner, 1, 1, Input::Press).unwrap());
+            assert!(d.pointer(&owner, 1, 1, Input::Release).unwrap());
+        }
+        assert!(!output(&mut m, &stream).is_empty());
+        if combined {
+            submit(&mut m, &stream, 7, 13, 0, &[]);
+            let next = take(&mut m);
+            accept(&mut m, next);
+        } else {
+            let other = Rc::new(*owner);
+            let trace = &mut m.display.as_mut().unwrap().frame.input;
+            trace.committed(Some(&other), 2);
+            trace.accepted(Some(&owner), 2);
+            assert!(trace.response().is_none());
+            trace.committed(Some(&owner), 3);
+            trace.accepted(Some(&other), 3);
+        }
+        assert!(m.display.as_ref().unwrap().frame.input.response().is_none());
+    }
 }
 
 #[test]

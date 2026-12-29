@@ -32,6 +32,28 @@ impl<'a> Port<'a> {
         Ok(Self { owner, device, counts, metadata: true })
     }
 
+    // None is a refusal before the first command. Any actual device
+    // failure, including a short PRDBC, revokes the archive version.
+    #[cfg(feature = "test-source-archive-batch")]
+    pub(super) fn archive(&mut self, lba: u32, out: &mut [u8]) -> Result<bool, FsError> {
+        #[cfg(not(any(feature = "installed", feature = "live-usb")))]
+        if let Reader::Ahci(port) = &mut self.device {
+            let n = out.len() / 512;
+            if self.metadata || !out.len().is_multiple_of(512)
+                || n <= orbita_hw::AhciDisk::READ_SECTORS || n > orbita_hw::AhciDisk::BATCH_SECTORS
+                || u64::from(lba) + n as u64 > super::SECTORS
+            {
+                return Err(FsError::Corrupted);
+            }
+            let start = crate::gui::between::now_ns();
+            let Some(ok) = port.try_read_one_batch(lba, out) else { return Ok(false) };
+            self.counts.command(false, n as u64, ok, start, crate::gui::between::now_ns());
+            return if ok { Ok(true) } else { Err(FsError::Device(orbita_fs::BlockDeviceError::IoError)) };
+        }
+        let _ = (lba, out);
+        Err(FsError::PermissionDenied)
+    }
+
     pub(super) fn payload(&mut self, extents: usize) {
         self.metadata = false;
         self.counts.extents = extents as u64;

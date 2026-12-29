@@ -446,6 +446,13 @@ impl<'a> Desktop<'a> {
         None
     }
 
+    /// Release through stream consumption, first same-surface snapshot
+    /// and first accepted live ticket. Background animation can qualify.
+    #[cfg(feature = "input-profile")]
+    pub fn input_response(&self) -> Option<impl core::fmt::Display + '_> {
+        self.machine.display.as_ref()?.frame.input.response()
+    }
+
     /// First private pointer gesture and later same-surface snapshots.
     /// Drained means removed from the socket queue, not processed by an
     /// application. No timing, coordinates or surface IDs are recorded.

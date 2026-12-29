@@ -17,6 +17,8 @@ primary-stop = []
 stack-stop = ["primary-stop"]
 # Verify the BSP-local descriptor table inside the stopped-stack gate.
 page-gdtr = ["stack-stop"]
+# Verify the same descriptor table without changing the accepted fault classes.
+owner-gdtr = []
 
 [dependencies]
 spin.workspace = true

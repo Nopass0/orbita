@@ -27,12 +27,13 @@ impl Indexed {
         // The same bounded, synchronous BSP transport as the primary file.
         // Abort at the first damaged group. Do not publish a valid prefix.
         let mut offset = begin;
-        for batch in bytes.chunks_mut(super::super::file::CHUNK) {
-            if self.file.read(offset, batch).is_err() {
+        while offset < end {
+            let remaining = &mut bytes[offset - begin..];
+            let Ok(n) = self.file.archive_group(offset, remaining) else {
                 self.failed.set(true);
                 return Err(IO);
-            }
-            for page in batch.chunks(PAGE) {
+            };
+            for page in remaining[..n].chunks(PAGE) {
                 let at = HEADER + offset / PAGE * 32;
                 if Sha256::digest(page)[..] != self.index[at..at + 32] {
                     self.failed.set(true);

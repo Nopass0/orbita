@@ -66,6 +66,35 @@ impl DesktopFile {
         Ok(())
     }
 
+    // One exact range on the archive only. No read-ahead. Both paths
+    // return after a single group so the caller can check every page
+    // before we touch the next one. Never retry a transfer that was issued.
+    #[cfg(feature = "source-desktop-index")]
+    pub(super) fn archive_group(&self, offset: usize, out: &mut [u8]) -> Result<usize> {
+        #[cfg(feature = "archive-batch")]
+        if out.len() > CHUNK {
+            let n = out.len().min(4 * CHUNK);
+            if offset.checked_add(n).is_none_or(|end| end > self.len) || !self.authorized() {
+                return Err(IO);
+            }
+            let status = self.source.try_read_batch_at(offset, &mut out[..n]);
+            if !self.authorized() {
+                return Err(IO);
+            }
+            match status {
+                Ok(None) => {}
+                Ok(Some(done)) if done == n => return Ok(n),
+                _ => {
+                    self.failed.set(true);
+                    return Err(IO);
+                }
+            }
+        }
+        let n = out.len().min(CHUNK);
+        self.read(offset, &mut out[..n])?;
+        Ok(n)
+    }
+
     // One reusable scratch buffer per primary, never a segment-sized copy.
     // The callback sees the complete range only after a successful read.
     pub(crate) fn visit<T>(

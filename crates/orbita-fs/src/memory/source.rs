@@ -51,6 +51,14 @@ pub trait FileSource: Send + Sync {
         false
     }
 
+    /// Try one contiguous, exact transfer on this same immutable version.
+    /// None means no data I/O was issued and the ordinary read remains
+    /// available. A failed or partial transfer must never be retried.
+    #[cfg(feature = "archive-batch")]
+    fn try_read_batch_at(&self, _offset: usize, _out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        Ok(None)
+    }
+
     /// Read a range of the same immutable version as [Self::load].
     ///
     /// Sources must opt in only when they can guarantee both the version
@@ -82,6 +90,31 @@ impl FileSource for CheckedSource {
 
     fn range_failed(&self) -> bool {
         self.source.range_failed() || self.source.range_len().is_some_and(|len| len != self.size)
+    }
+
+    #[cfg(feature = "archive-batch")]
+    fn try_read_batch_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        if offset.checked_add(out.len()).is_none_or(|end| end > self.size) {
+            return Err(FsError::Corrupted);
+        }
+        // No lock, weak-buffer promotion or whole-file fallback over DMA.
+        let mut read = || {
+            self.ensure_live()?;
+            if out.is_empty() || self.range_len().is_none() {
+                return Ok(None);
+            }
+            let result = self.source.try_read_batch_at(offset, out)?;
+            self.ensure_live()?;
+            if self.range_len() != Some(self.size) || result.is_some_and(|n| n != out.len()) {
+                return Err(FsError::Corrupted);
+            }
+            Ok(result)
+        };
+        let result = read();
+        if result.is_err() {
+            out.fill(0);
+        }
+        result
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

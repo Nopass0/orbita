@@ -90,6 +90,8 @@ struct Registered {
     program: Weak<Program>,
     #[cfg(feature = "source-desktop-index")]
     system: super::index::System,
+    #[cfg(feature = "test-source-archive-profile")]
+    archive_program: Weak<Program>,
 }
 static SOURCE: Once<Registered> = Once::new();
 
@@ -163,12 +165,18 @@ pub(super) fn install_indexed(
         disk: disk.clone(), entry: entry.clone(), state: Mutex::new(State::default()),
     });
     let program = ranges(main);
+    #[cfg(feature = "test-source-archive-profile")]
+    let archive_program = ranges(tar);
     let mut installed = 0;
     let result = (|| {
         for path in targets {
             let mode = match path {
                 LIBRARIES => {
-                    fs.install_source(path, tar.size as usize, ranges(tar))?;
+                    #[cfg(feature = "test-source-archive-profile")]
+                    let source = archive_program.clone();
+                    #[cfg(not(feature = "test-source-archive-profile"))]
+                    let source = ranges(tar);
+                    fs.install_source(path, tar.size as usize, source)?;
                     0o444
                 }
                 INDEX => {
@@ -189,6 +197,8 @@ pub(super) fn install_indexed(
         let index = fs.file_source(INDEX)?;
         let live = SOURCE.call_once(|| Registered {
             checked: Arc::downgrade(&checked), program: Arc::downgrade(&program),
+            #[cfg(feature = "test-source-archive-profile")]
+            archive_program: Arc::downgrade(&archive_program),
             system: super::index::System {
                 archive: Arc::downgrade(&archive), index: Arc::downgrade(&index),
             },
@@ -303,6 +313,10 @@ pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
     #[cfg(feature = "source-desktop-index")]
     if let Some(slot) = SOURCE.get() {
         slot.system.report(stage, time);
+        #[cfg(feature = "test-source-archive-profile")]
+        if stage == "first" && let Some(body) = slot.archive_program.upgrade() {
+            body.report_archive(time);
+        }
     }
 }
 
@@ -318,6 +332,56 @@ struct State {
     counts: DiskCounts,
     busy: bool,
     failure: Option<FsError>,
+    #[cfg(feature = "test-source-archive-profile")]
+    large_commands: u64,
+    #[cfg(feature = "test-source-archive-profile")]
+    large_sectors: u64,
+}
+
+#[cfg(feature = "test-source-archive-profile")]
+impl Program {
+    // Capture only after the existing first-client-frame timestamp.
+    // No per-read output, filenames, sector addresses or untrusted text.
+    fn report_archive(&self, time: u64) {
+        let (c, large, sectors) = {
+            let Some(state) = self.state.try_lock() else { return };
+            if state.busy || state.failure.is_some() || state.counts.clock_lost {
+                return;
+            }
+            (state.counts, state.large_commands, state.large_sectors)
+        };
+        let batch = u8::from(cfg!(feature = "test-source-archive-batch"));
+        log_record_fmt(format_args!(
+            "desktop-archive-io: first time_us={time} batch={batch} metadata_commands={} metadata_sectors={} commands={} sectors={} reads={} bytes={} extents={} large_commands={large} large_sectors={sectors} errors={}",
+            c.metadata_commands, c.metadata_sectors, c.commands, c.sectors, c.reads, c.bytes, c.extents, c.errors,
+        ));
+    }
+}
+
+#[cfg(feature = "test-source-archive-batch")]
+impl State {
+    fn complete_batch(
+        &mut self, counts: DiskCounts, outcome: Result<bool, FsError>, out: &mut [u8],
+    ) -> Result<Option<usize>, FsError> {
+        self.counts = counts;
+        self.busy = false;
+        match outcome {
+            Ok(false) => Ok(None),
+            Ok(true) => {
+                self.large_commands = self.large_commands.saturating_add(1);
+                self.large_sectors = self.large_sectors.saturating_add((out.len() / 512) as u64);
+                self.counts.reads = self.counts.reads.saturating_add(1);
+                self.counts.bytes = self.counts.bytes.saturating_add(out.len() as u64);
+                Ok(Some(out.len()))
+            }
+            Err(error) => {
+                out.fill(0);
+                self.failure = Some(error);
+                self.counts.errors = self.counts.errors.saturating_add(1);
+                Err(error)
+            }
+        }
+    }
 }
 
 impl FileSource for Program {
@@ -342,6 +406,49 @@ impl FileSource for Program {
 
     fn begin(self: Arc<Self>) -> Result<Option<Box<dyn FileRead>>, FsError> {
         Err(FsError::Unsupported)
+    }
+
+    // No new authority. Use the frozen archive's existing checked map.
+    // Fall back before DMA only. First contact builds the FAT map through
+    // the ordinary reader, including the full tree and mirror checks.
+    #[cfg(feature = "test-source-archive-batch")]
+    fn try_read_batch_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        if !self.entry.name.eq_ignore_ascii_case("desktop.tar") || self.entry.is_dir
+            || self.entry.size as usize != orbita_linux_abi::VOLUME_BYTES
+            || !offset.is_multiple_of(4096) || !out.len().is_multiple_of(4096)
+            || out.len() <= 64 << 10 || out.len() > 256 << 10
+        {
+            return Ok(None);
+        }
+        if offset.checked_add(out.len()).is_none_or(|end| end > self.entry.size as usize) {
+            return Err(FsError::Corrupted);
+        }
+        let (lba, extents, mut counts) = {
+            let mut state = self.state.lock();
+            if let Some(error) = state.failure {
+                return Err(error);
+            }
+            if state.busy {
+                return Err(FsError::Busy);
+            }
+            let Some(file) = state.map.as_ref() else { return Ok(None) };
+            let Some(lba) = file.contiguous_lba(offset, out.len()).map_err(medium_error)?
+            else { return Ok(None) };
+            let extents = file.extents();
+            state.busy = true;
+            (lba, extents, state.counts)
+        };
+        // The destination is the caller's existing unpublished allocation.
+        // Release the lease before publishing counters or returning an error.
+        let outcome = port::Port::take(&self.disk, &mut counts).and_then(|mut port| {
+            port.payload(extents);
+            port.archive(lba, out)
+        });
+        let result = self.state.lock().complete_batch(counts, outcome, out);
+        if result.is_err() {
+            log_record_fmt(format_args!("desktop-disk: failed stage=archive-batch"));
+        }
+        result
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {
@@ -372,7 +479,11 @@ impl FileSource for Program {
             let stage = if map.is_some() { "data" } else { "map" };
             log_record_fmt(format_args!("desktop-disk: failed stage={stage} error={error:?}"));
         }
-        *self.state.lock() = State { map, counts, busy: false, failure: result.err() };
+        let mut state = self.state.lock();
+        state.map = map;
+        state.counts = counts;
+        state.busy = false;
+        state.failure = result.err();
         result
     }
 }

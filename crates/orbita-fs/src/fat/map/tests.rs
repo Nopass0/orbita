@@ -220,3 +220,25 @@ fn a_large_sequential_file_needs_one_run_and_only_requested_sectors() {
         assert_eq!(disk.reads[0].0, lba(10) + 128);
     }
 }
+
+#[cfg(feature = "archive-batch")]
+#[test]
+fn one_transfer_cannot_cover_a_gap_a_partial_sector_or_a_wrapped_run() {
+    let mut file = FatFileMap {
+        len: 1024 * SECTOR + 17,
+        runs: vec![Run { sector: 0, lba: 7 }, Run { sector: 512, lba: 900 }],
+    };
+    let batch = 512 * SECTOR;
+    assert_eq!(file.contiguous_lba(0, batch), Ok(Some(7)));
+    assert_eq!(file.contiguous_lba(128 * SECTOR, batch - 128 * SECTOR), Ok(Some(135)));
+    assert_eq!(file.contiguous_lba(SECTOR, batch), Ok(None));
+    assert_eq!(file.contiguous_lba(batch, batch), Ok(Some(900)));
+    assert_eq!(file.contiguous_lba(0, 0), Ok(None));
+    assert_eq!(file.contiguous_lba(1, batch), Ok(None));
+    assert_eq!(file.contiguous_lba(2 * batch, 17), Ok(None));
+    assert!(file.contiguous_lba(2 * batch, SECTOR).is_err());
+    assert!(file.contiguous_lba(usize::MAX, 2).is_err());
+    file.runs[1].lba = u32::MAX;
+    assert!(file.contiguous_lba(batch, 2 * SECTOR).is_err());
+    assert!(file.contiguous_lba(batch + SECTOR, SECTOR).is_err());
+}

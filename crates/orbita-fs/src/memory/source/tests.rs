@@ -631,3 +631,55 @@ fn desktop_range_retries_a_failed_load_and_tracks_the_live_inode() {
     assert_eq!(view.version(file), Err(FsError::InvalidHandle));
     assert_eq!(next.calls(), 1);
 }
+
+#[cfg(feature = "archive-batch")]
+#[test]
+fn exact_batches_never_retry_after_a_short_transfer_or_revocation() {
+    struct Medium {
+        state: AtomicUsize,
+        mode: usize,
+    }
+    impl FileSource for Medium {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+            panic!("no full load")
+        }
+
+        fn range_len(&self) -> Option<usize> {
+            Some(512)
+        }
+
+        fn range_failed(&self) -> bool {
+            self.mode == 3 && self.state.load(Ordering::Relaxed) != 0
+        }
+
+        fn try_read_batch_at(&self, _: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+            assert_eq!(self.state.fetch_add(1, Ordering::Relaxed), 0);
+            if self.mode == 0 {
+                return Ok(None);
+            }
+            out.fill(0x7a);
+            if self.mode == 4 {
+                return Err(IO);
+            }
+            Ok(Some(out.len() - usize::from(self.mode == 2)))
+        }
+    }
+    for mode in 0..=4 {
+        let medium = Arc::new(Medium { state: AtomicUsize::new(0), mode });
+        let mut fs = volume();
+        fs.install_source("/data", 512, medium.clone()).unwrap();
+        let handle = fs.file_source("/data").unwrap();
+        let mut out = [0; 512];
+        assert!(handle.try_read_batch_at(1, &mut out).is_err());
+        assert!(handle.try_read_batch_at(usize::MAX, &mut out).is_err());
+        assert_eq!(medium.state.load(Ordering::Relaxed), 0);
+        let result = handle.try_read_batch_at(0, &mut out);
+        match mode {
+            0 => assert_eq!(result, Ok(None)),
+            1 => assert_eq!(result, Ok(Some(512))),
+            _ => assert!(result.is_err()),
+        }
+        assert!(out.iter().all(|&b| b == if mode == 1 { 0x7a } else { 0 }));
+        assert_eq!(medium.state.load(Ordering::Relaxed), 1);
+    }
+}

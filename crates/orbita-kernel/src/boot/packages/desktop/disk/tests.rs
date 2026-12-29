@@ -79,3 +79,49 @@ fn a_regular_transport_has_no_range_or_whole_file_authority() {
     program.state.lock().counts.command(false, 1, true, 999, 1);
     assert_eq!(program.range_usage(), None);
 }
+
+#[cfg(feature = "test-source-archive-batch")]
+#[test]
+fn wide_reads_need_the_frozen_archive_and_an_existing_map() {
+    let mut source = Program {
+        disk: Packages::new(Other),
+        entry: FatDirEntry {
+            name: "Telegram".into(), size: LENGTH as u32, first_cluster: 17, is_dir: false,
+        },
+        state: Mutex::new(State::default()),
+    };
+    let mut bytes = alloc::vec![0x45; 256 << 10];
+    assert_eq!(source.try_read_batch_at(0, &mut bytes), Ok(None));
+    source.entry.name = "desktop.tar".into();
+    source.entry.size = orbita_linux_abi::VOLUME_BYTES as u32;
+    assert_eq!(source.try_read_batch_at(0, &mut bytes), Ok(None));
+    assert_eq!(source.try_read_batch_at(1, &mut bytes), Ok(None));
+    assert_eq!(source.try_read_batch_at(0, &mut bytes[..65536]), Ok(None));
+    assert_eq!(source.try_read_batch_at(orbita_linux_abi::VOLUME_BYTES, &mut bytes), Err(FsError::Corrupted));
+    source.state.lock().busy = true;
+    assert_eq!(source.try_read_batch_at(0, &mut bytes), Err(FsError::Busy));
+    assert_eq!(source.range_usage(), None);
+    {
+        let mut state = source.state.lock();
+        let mut c = DiskCounts::default();
+        assert_eq!(state.complete_batch(c, Ok(false), &mut bytes), Ok(None));
+        assert!(!state.busy && state.failure.is_none() && state.large_commands == 0);
+        assert!(bytes.iter().all(|&b| b == 0x45));
+        state.busy = true;
+        c.command(false, 512, true, 1, 3);
+        assert_eq!(state.complete_batch(c, Ok(true), &mut bytes), Ok(Some(256 << 10)));
+        assert_eq!((state.large_commands, state.large_sectors), (1, 512));
+        assert_eq!((state.counts.reads, state.counts.bytes), (1, 256 << 10));
+        state.busy = true;
+        c = state.counts;
+        c.command(false, 512, false, 3, 8);
+        assert_eq!(state.complete_batch(c, Err(FsError::Corrupted), &mut bytes), Err(FsError::Corrupted));
+        assert!(bytes.iter().all(|&b| b == 0));
+        assert!(!state.busy && state.failure.is_some());
+        assert_eq!((state.counts.commands, state.counts.errors), (2, 1));
+        assert_eq!((state.large_commands, state.large_sectors), (1, 512));
+    }
+    assert_eq!(source.range_usage(), Some((7, 512)));
+    assert_eq!(source.try_read_batch_at(0, &mut bytes), Err(FsError::Corrupted));
+    assert_eq!(source.read_at(0, &mut bytes[..1]), Err(FsError::Corrupted));
+}

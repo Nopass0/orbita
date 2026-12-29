@@ -115,7 +115,7 @@ pub(super) struct Buffer {
 /// complete snapshot in a GUI slice needs conversion for presentation.
 #[derive(Default)]
 pub(super) struct Queue {
-    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
     pub(super) input: super::gesture::Trace,
     pending: Option<Snapshot>,
     spare: Vec<u8>,

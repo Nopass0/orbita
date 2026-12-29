@@ -339,6 +339,8 @@ pub(super) struct Session {
     presses: u64,
     keys: u64,
     click_pending: bool,
+    #[cfg(feature = "test-source-response")]
+    response_reported: bool,
     last_report: u64,
 }
 
@@ -384,6 +386,8 @@ impl Session {
             presses: 0,
             keys: 0,
             click_pending: false,
+            #[cfg(feature = "test-source-response")]
+            response_reported: false,
             last_report: 0,
         }
     }
@@ -596,6 +600,15 @@ impl Session {
         #[cfg(feature = "test-owner-profile")]
         if phase == "first" && self.owner.active() {
             report.line(format_args!("linux: {label} owner first {}", self.owner));
+            // The owner timer is already stopped. Independently compare
+            // the installed BSP table with CPUID at the accepted frame.
+            #[cfg(feature = "test-source-owner-gdtr")]
+            if !self.telegram() {
+                report.line(format_args!(
+                    "linux: Wayland page gdtr first owner={}",
+                    u8::from(desktop::gdtr_matches_bsp_owner())
+                ));
+            }
         }
         #[cfg(feature = "test-kit")]
         if phase == "first"
@@ -1010,6 +1023,18 @@ impl Session {
                     if self.source.diagnostics() {
                         log_line("linux: Wayland view updated after pointer input");
                     }
+                }
+                // The next submitted frame can precede socket consumption.
+                // Wait independently for a live ticket on that exact surface.
+                #[cfg(feature = "test-source-response")]
+                if !self.response_reported && self.presses == 1
+                    && matches!(&self.source, Source::Window(file::Window::Source { .. }, ..))
+                    && self.source.diagnostics()
+                    && let Some(app) = self.app.as_ref()
+                    && let Some(response) = app.input_response()
+                {
+                    self.response_reported = true;
+                    orbita_platform::log_record_fmt(format_args!("linux: Wayland response first {response}"));
                 }
             }
         }

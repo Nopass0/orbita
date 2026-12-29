@@ -20,7 +20,7 @@ fn only_the_pinned_index_and_size_can_cross_the_queue() {
 fn synthetic() -> (Arc<Synthetic>, Indexed) {
     let source = Synthetic::new(VOLUME_BYTES);
     let mut index = vec![0; TABLE_END];
-    for i in 0..20 {
+    for i in 0..144 {
         let mut page = [i as u8 + 1; PAGE];
         if i == 0 {
             page[..4].copy_from_slice(b"\x7fELF");
@@ -78,6 +78,105 @@ fn bad_page_short_read_replaced_length_and_owner_change_revoke_the_reader() {
     }
 }
 
+#[cfg(feature = "archive-batch")]
+mod batch {
+    use super::*;
+    use core::sync::atomic::AtomicUsize;
+    use orbita_fs::FsError;
+
+    struct Batch {
+        small: Arc<Synthetic>,
+        attempts: AtomicUsize,
+        bytes: AtomicUsize,
+        mode: usize,
+    }
+
+    impl FileSource for Batch {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+            panic!("whole file requested")
+        }
+
+        fn range_len(&self) -> Option<usize> {
+            self.small.range_len()
+        }
+
+        fn read_at(&self, at: usize, out: &mut [u8]) -> Result<usize, FsError> {
+            self.small.read_at(at, out)
+        }
+
+        fn try_read_batch_at(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+            assert!(at.is_multiple_of(PAGE) && out.len().is_multiple_of(PAGE));
+            assert!(out.len() > 64 << 10 && out.len() <= 256 << 10);
+            let call = self.attempts.fetch_add(1, Relaxed);
+            if self.mode == 1 {
+                return Ok(None);
+            }
+            self.bytes.fetch_add(out.len(), Relaxed);
+            for (i, page) in out.chunks_mut(PAGE).enumerate() {
+                page.fill((at / PAGE + i + 1) as u8);
+            }
+            if at == 0 {
+                out[..4].copy_from_slice(b"\x7fELF");
+            }
+            if call == 1 {
+                match self.mode {
+                    2 => return Err(FsError::Corrupted),
+                    3 => return Ok(Some(out.len() - 1)),
+                    4 => *out.last_mut().unwrap() ^= 1,
+                    5 => TEST_ROOT.set(Some(8192)),
+                    6 => self.small.len.store(VOLUME_BYTES - 1, Relaxed),
+                    _ => {}
+                }
+            }
+            Ok(Some(out.len()))
+        }
+    }
+
+    fn open(mode: usize) -> (Arc<Batch>, Indexed) {
+        let (small, mut reader) = synthetic();
+        let medium = Arc::new(Batch {
+            small, attempts: AtomicUsize::new(0), bytes: AtomicUsize::new(0), mode,
+        });
+        reader.file = DesktopFile::open(medium.clone()).unwrap();
+        (medium, reader)
+    }
+
+    #[test]
+    fn one_range_keeps_the_same_page_cover_for_wide_and_declined_reads() {
+        let span = PAGE + 123..PAGE * 131 - 99;
+        let (ordinary, narrow) = synthetic();
+        let expected = narrow.copy(span.clone()).unwrap();
+        assert_eq!(ordinary.totals(), (9, 130 * PAGE));
+        for mode in [0, 1] {
+            let (medium, reader) = open(mode);
+            for pass in 1..=2 {
+                assert_eq!(reader.copy(span.clone()).unwrap(), expected);
+                let (small, bytes) = medium.small.totals();
+                let wide = medium.bytes.load(Relaxed);
+                assert_eq!(bytes + wide, pass * 130 * PAGE);
+                assert_eq!(small, pass * if mode == 0 { 1 } else { 9 });
+                assert_eq!(medium.attempts.load(Relaxed), pass * if mode == 0 { 2 } else { 8 });
+                assert_eq!(wide, if mode == 0 { pass * 128 * PAGE } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn reject_an_entire_range_after_a_damaged_late_batch_with_no_retry_or_prefix() {
+        for mode in 2..=6 {
+            let (medium, reader) = open(mode);
+            assert_eq!(reader.copy(0..PAGE * 130), Err(5));
+            assert!(reader.failed());
+            TEST_ROOT.set(Some(4096));
+            medium.small.len.store(VOLUME_BYTES, Relaxed);
+            assert_eq!(reader.copy(0..PAGE), Err(5));
+            assert_eq!(medium.attempts.load(Relaxed), 2);
+            assert_eq!(medium.bytes.load(Relaxed), 128 * PAGE);
+            assert_eq!(medium.small.totals(), (0, 0));
+        }
+    }
+}
+
 #[cfg(unix)]
 mod real {
     use super::*;
@@ -90,6 +189,8 @@ mod real {
         reads: AtomicUsize,
         total: AtomicUsize,
         corrupt: AtomicUsize,
+        #[cfg(feature = "archive-batch")]
+        wide: bool,
     }
 
     impl FileSource for Medium {
@@ -103,6 +204,22 @@ mod real {
 
         fn read_at(&self, position: usize, out: &mut [u8]) -> Result<usize, FsError> {
             assert!(position.is_multiple_of(PAGE) && out.len() <= 64 << 10);
+            self.transfer(position, out)
+        }
+
+        #[cfg(feature = "archive-batch")]
+        fn try_read_batch_at(&self, position: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+            if !self.wide || self.reads.load(Relaxed) == 0 {
+                return Ok(None);
+            }
+            assert!(position.is_multiple_of(PAGE) && out.len().is_multiple_of(PAGE));
+            assert!(out.len() > 64 << 10 && out.len() <= 256 << 10);
+            self.transfer(position, out).map(Some)
+        }
+    }
+
+    impl Medium {
+        fn transfer(&self, position: usize, out: &mut [u8]) -> Result<usize, FsError> {
             self.file
                 .read_exact_at(out, position as u64)
                 .map_err(|_| FsError::Corrupted)?;
@@ -113,12 +230,49 @@ mod real {
             }
             Ok(out.len())
         }
-    }
 
-    impl Medium {
         fn counts(&self) -> (usize, usize) {
             (self.reads.load(Relaxed), self.total.load(Relaxed))
         }
+    }
+
+    #[cfg(feature = "archive-batch")]
+    #[test]
+    #[ignore = "requires ORBITA_DESKTOP_SYSTEM_VOLUME and ORBITA_DESKTOP_SYSTEM_INDEX"]
+    fn every_system_member_matches_with_fewer_requests_for_the_same_pages() {
+        let index = Arc::new(std::fs::read(std::env::var_os("ORBITA_DESKTOP_SYSTEM_INDEX").unwrap()).unwrap());
+        let open = |wide| {
+            let medium = Arc::new(Medium {
+                file: File::open(std::env::var_os("ORBITA_DESKTOP_SYSTEM_VOLUME").unwrap()).unwrap(),
+                reads: AtomicUsize::new(0),
+                total: AtomicUsize::new(0),
+                corrupt: AtomicUsize::new(0),
+                wide,
+            });
+            let system: DesktopSystem = DesktopArchive::new(medium.clone(), index.clone()).unwrap().into();
+            assert_eq!(medium.counts(), (0, 0));
+            let fs = system.mount_file("/usr/bin/Viewer", Synthetic::new(2 << 20)).unwrap();
+            (medium, fs)
+        };
+        let (small, a) = open(false);
+        let (large, b) = open(true);
+        assert!(a.file(INTERPRETER).unwrap() == b.file(INTERPRETER).unwrap());
+        let loaders = (small.counts(), large.counts());
+        assert!(loaders.1.0 < loaders.0.0 && loaders.0.1 == loaders.1.1);
+        let mut checked = 0;
+        for (path, member) in &a.pending.files {
+            if path.starts_with("/usr/bin/") {
+                continue;
+            }
+            let other = b.pending.files.get(path).unwrap();
+            assert_eq!(member.len, other.len);
+            assert!(member.read(0, member.len).unwrap() == other.read(0, other.len).unwrap());
+            checked += 1;
+        }
+        assert_eq!(checked, 679);
+        let (narrow, wide) = (small.counts(), large.counts());
+        assert!(wide.0 < narrow.0 && wide.1 == narrow.1);
+        std::println!("loader (requests, bytes)={loaders:?} all narrow={narrow:?} wide={wide:?}");
     }
 
     #[test]
@@ -129,6 +283,8 @@ mod real {
             reads: AtomicUsize::new(0),
             total: AtomicUsize::new(0),
             corrupt: AtomicUsize::new(0),
+            #[cfg(feature = "archive-batch")]
+            wide: false,
         });
         let mut metadata =
             std::fs::read(std::env::var_os("ORBITA_DESKTOP_SYSTEM_INDEX").unwrap()).unwrap();

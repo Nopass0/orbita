@@ -448,6 +448,36 @@ impl AhciDisk {
     /// Maximum sectors in an ordinary batch without a reserved paired window.
     pub const BATCH_SECTORS: usize = BATCH_BYTES / SECTOR_BYTES;
 
+    /// One large READ DMA EXT in the existing optional window. None
+    /// declines before any command. Only that case permits a small read.
+    #[cfg(feature = "archive-batch")]
+    pub fn try_read_one_batch(&mut self, lba: u32, buf: &mut [u8]) -> Option<bool> {
+        self.try_read_one_batch_with(lba, buf, &mut || {})
+    }
+
+    #[cfg(feature = "archive-batch")]
+    fn try_read_one_batch_with(
+        &mut self,
+        lba: u32,
+        buf: &mut [u8],
+        work: &mut dyn FnMut(),
+    ) -> Option<bool> {
+        if buf.len() <= Self::READ_SECTORS * SECTOR_BYTES || buf.len() > BATCH_BYTES
+            || !batch_fits(lba, buf.len(), self.sectors)
+        {
+            return Some(false);
+        }
+        let dma64 = self.dma64;
+        self.batch.get_or_insert_with(|| batch_memory(dma64, BATCH_BYTES));
+        if !self.has_window(BATCH_BYTES) {
+            return None;
+        }
+        // Each full optional window supports all requests up to BATCH_BYTES,
+        // including those crossing a PRD boundary. Reuse the normal status
+        // and PRDBC gate and never expose a short result or reissue a failure.
+        Some(self.read_batch_with_work(lba, buf, work))
+    }
+
     /// Read up to 256 KiB from a consecutive range of 512-byte sectors.
     /// Only large requests allocate a separate DMA window. If that fails,
     /// use normal requests. Never retry a failed or incomplete DMA command.
@@ -830,6 +860,48 @@ mod dma_layout_tests {
     #[test]
     fn quad_command_checks_full_prdbc_and_never_retries_with_a_smaller_window() {
         check_stream_command(QUAD_BYTES);
+    }
+
+    #[cfg(feature = "archive-batch")]
+    #[test]
+    fn unavailable_single_batch_declines_before_dma_and_partial_completion_is_final() {
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        disk.sectors = 1024;
+        disk.batch = Some(Vec::new());
+        let mut dst = vec![0x7b; BATCH_BYTES];
+        assert_eq!(disk.try_read_one_batch_with(42, &mut dst, &mut || panic!()), None);
+        assert_eq!(disk.try_read_one_batch_with(513, &mut dst, &mut || panic!()), Some(false));
+        assert_eq!(disk.try_read_one_batch_with(0, &mut dst[1..], &mut || panic!()), Some(false));
+        assert_eq!(disk.try_read_one_batch_with(0, &mut dst[..65536], &mut || panic!()), Some(false));
+        disk.batch = Some(vec![0x6464; BATCH_BYTES / 2]);
+        for (len, transferred, status) in [
+            (BATCH_BYTES, BATCH_BYTES - 2, 0),
+            (BATCH_BYTES, BATCH_BYTES, 1),
+            (BATCH_BYTES, BATCH_BYTES, 0),
+            (69632, 69632, 0),
+        ] {
+            let port = disk.port_regs;
+            let header = disk.cmd_list.cast::<u32>();
+            let table = disk.cmd_table.cast::<u32>();
+            let mut calls = 0;
+            dst.fill(0x7b);
+            let result = disk.try_read_one_batch_with(42, &mut dst[..len], &mut || {
+                calls += 1;
+                // SAFETY: only the host test fixture's command and register memory.
+                unsafe {
+                    assert_eq!(table.add(3).read_volatile(), (len / SECTOR_BYTES) as u32);
+                    header.add(1).write_volatile(transferred as u32);
+                    port.add(REG_PXIS_OFF / 4).write_volatile(1);
+                    port.add(REG_PXTFD_OFF / 4).write_volatile(status);
+                }
+            });
+            let ok = transferred == len && status == 0;
+            assert_eq!(calls, 1);
+            assert_eq!(result, Some(ok));
+            assert!(dst[..len].iter().all(|&b| b == if ok { 0x64 } else { 0x7b }));
+            assert!(dst[len..].iter().all(|&b| b == 0x7b));
+        }
     }
 
     #[test]

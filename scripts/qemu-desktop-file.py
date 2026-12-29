@@ -14,7 +14,8 @@ import time
 
 import desktop_usb
 import elf_telegram as tg
-from source_desktop_profile import fork_activity
+from source_desktop_profile import (ARCHIVE_IO, RESPONSE, archive_transfers, fork_activity,
+                                    response_activity, response_ready)
 from gui_fixture import actions, arguments, gui, run
 
 PROGRAM = (279234536, "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2")
@@ -87,7 +88,7 @@ def session_start(before):
     if (before.count("UEFI entry reached") != 1
             or before.count("desktop-volume: programs=1 deferred=true") != 1
             or "desktop-disk: stage=" in before or "desktop-archive:" in before
-            or "desktop-volume: verified_" in before
+            or "desktop-volume: verified_" in before or ARCHIVE_IO in before
             or any(tag in before for tag in (*STOP, "desktop-reader:", "desktop-source:",
                                              "packages: read on demand ", "packages: acquisition ", "native: ", "shell-clock:",
                                              "desktop: load wayland ", "linux: Wayland content "))):
@@ -160,7 +161,7 @@ def media_stats(qmp):
     return rows[0]["rd_bytes"]
 
 
-def summarize(log, changed, *, disk=False, usb=False, indexed=False):
+def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=False, archive_io=None):
     """Require a reader, a checked system and one interactive unregistered window."""
     if indexed and not disk:
         raise ValueError("indexed launch requires a protected program medium")
@@ -236,7 +237,9 @@ def summarize(log, changed, *, disk=False, usb=False, indexed=False):
     if (not start or not calls or not frames or frame <= queued or stages != sorted(stages)
             or -1 in places or places != sorted(places) or log.count("packages: acquisition ") != (1 if disk else 2)):
         raise ValueError("source window did not reach a verified interactive frame")
-    return dict(source_bytes=PROGRAM[0], sha256=PROGRAM[1], system_bytes=SYSTEM[0],
+    observation = response_activity(log, response)
+    observation.update(archive_transfers(log, archive_io, frame, None if usb else source.get("archive")))
+    return dict(**observation, source_bytes=PROGRAM[0], sha256=PROGRAM[1], system_bytes=SYSTEM[0],
                 **source, acquisition_to_frame_us=frame-start,
                 acquisition_to_queue_us=queued-start, queue_to_frame_us=frame-queued,
                 reader_us=stopped-began, admitted_us=checked-stopped,
@@ -271,6 +274,11 @@ def transfer_stats(log, verified):
 def owner_activity(log, mode):
     """One owner sample per first frame. Do not export arbitrary serial text."""
     prefix = "linux: Wayland owner first "
+    gdtr = "linux: Wayland page gdtr"
+    if mode not in (None, "plain", "profile", "compact", "gdtr"):
+        raise ValueError("unknown owner mode")
+    if mode != "gdtr" and gdtr in log:
+        raise ValueError("unexpected GDTR owner report")
     if mode is None and prefix not in log:
         return {}
     if mode == "plain":
@@ -285,8 +293,19 @@ def owner_activity(log, mode):
     if (mode is not None and (mode == "compact") != bool(compact)
             or not entries or checks != (3-compact)*entries + 2*faults):
         raise ValueError("inconsistent owner profile")
-    return dict(owner=dict(compact=compact, entries=entries, checks=checks, check_ns=check_ns,
-                           faults=faults, resolve_ns=resolve_ns))
+    owner = dict(compact=compact, entries=entries, checks=checks, check_ns=check_ns,
+                 faults=faults, resolve_ns=resolve_ns)
+    if mode == "gdtr":
+        # Require the ordinary check count, no compact shortcut, and a
+        # second hardware observation after the owner counters closed.
+        lines = log.splitlines()
+        position = next(i for i, line in enumerate(lines) if line.startswith(prefix))
+        if (log.count(gdtr) != 1 or position + 1 >= len(lines)
+                or lines[position + 1] != gdtr + " first owner=1"
+                or not faults or not check_ns or not resolve_ns):
+            raise ValueError("missing or inconsistent GDTR owner report")
+        owner["gdtr"] = True
+    return dict(owner=owner)
 
 
 def checkpoints(out):
@@ -306,7 +325,8 @@ def checkpoints(out):
     (out / "checkpoints.json").write_text(json.dumps(progress, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None, indexed=False):
+def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None,
+             indexed=False, response=False, archive_io=None):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -352,7 +372,8 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
         previous = button
     else:
         raise TimeoutError("no stable Telegram welcome button")
-    if "view updated after pointer input" in current():
+    before_click = current()
+    if "view updated after pointer input" in before_click or RESPONSE in before_click:
         raise RuntimeError("unexpected input before welcome click")
     tg.welcome_input(qmp, *button[:2], quick=False)
     deadline = time.monotonic() + 200
@@ -360,13 +381,16 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
         current()
         after = capture("after-click")
         changed = tg.transition(frame, after, button)
+        observed = current()
         if (changed > .04 and tg.past_header(after, button)
-                and "view updated after pointer input" in current()):
+                and "view updated after pointer input" in observed
+                and (not response or response_ready(observed))):
             break
     else:
-        raise TimeoutError("no change after a single click")
+        raise TimeoutError("missing visible transition or requested input measurement")
     final = current()
-    result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed)
+    result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed,
+                       response=response, archive_io=archive_io)
     result.update(owner_activity(final, owner))
     result.update(transfer_stats(final, verified))
     result.update(fork_activity(final, fork))
@@ -392,14 +416,20 @@ def main():
     media = parser.add_mutually_exclusive_group()
     media.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
     media.add_argument("--usb", action="store_true", help="boot the loader and source on one protected FAT32 USB disk")
-    parser.add_argument("--owner", choices=("plain", "profile", "compact"),
+    parser.add_argument("--owner", choices=("plain", "profile", "compact", "gdtr"),
                         help="verify the selected owner profile at the first frame")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--index", type=Path, help="require page-verified demand reads of the system tar")
     mode.add_argument("--verified-transfer", action="store_true",
                         help="require admission to reuse the authenticated system allocation")
     parser.add_argument("--fork", choices=("copy", "cow"), help="require a profiled cold fork")
+    parser.add_argument("--response", action="store_true",
+                        help="also require a same-surface sample after stream drain (animation possible)")
+    parser.add_argument("--archive-io", choices=("plain", "batch"),
+                        help="require measured AHCI commands for the indexed system archive")
     args = parser.parse_args()
+    if args.archive_io and (args.index is None or not args.disk):
+        parser.error("--archive-io requires --disk and --index")
     if args.index is not None and not (args.disk or args.usb):
         parser.error("--index requires --disk or --usb")
     args.pkg = lambda image: medium(image, args.program, args.system, index=args.index,
@@ -407,7 +437,8 @@ def main():
     def trial(*values):
         exercise(*values, disk="usb" if args.usb else args.cpu_accelerator if args.disk else None,
                  owner=args.owner, verified=args.verified_transfer or (args.usb and args.index is None),
-                 indexed=args.index is not None, fork=args.fork)
+                 indexed=args.index is not None, fork=args.fork, response=args.response,
+                 archive_io=args.archive_io)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk, usb_boot=args.usb)
     finally:

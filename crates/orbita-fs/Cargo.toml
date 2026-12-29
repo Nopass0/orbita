@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# One optional large, contiguous transfer on a frozen file handle.
+archive-batch = []
+
 [dependencies]
 spin.workspace = true
