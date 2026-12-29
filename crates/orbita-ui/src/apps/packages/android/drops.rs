@@ -97,7 +97,7 @@ pub(super) fn extension(path: &str) -> Option<&str> {
     Some(filename.rsplit_once('.')?.1)
 }
 
-fn mime_type(path: &str) -> Option<&'static str> {
+pub(super) fn mime_type(path: &str) -> Option<&'static str> {
     let ext = extension(path)?;
     Some(match ext.to_ascii_lowercase().as_str() {
         "txt" => "text/plain",
@@ -354,8 +354,8 @@ impl Android {
             let picture = image
                 .as_ref()
                 .and_then(|(_, surface)| surface.android_media_bitmap());
-            activity
-                .media_result_with_bitmap(Some((offer.mime, core::mem::take(data))), picture)?;
+            let name = offer.path.rsplit('/').next().ok_or(Error::Changed)?;
+            activity.media_document(name, offer.mime, core::mem::take(data), picture)?;
             self.attachment = activity.media_view().and(image);
             if activity.needs_save() {
                 sys.android_save(activity)?;

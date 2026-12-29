@@ -110,3 +110,96 @@ fn picker_bitmap_factory_and_image_uri_only_display_the_confirmed_image() {
     assert_eq!(app.views()[0].text, "No selection");
     assert_eq!(app.media_view(), None);
 }
+
+#[test]
+fn attachment_rejects_unsafe_names_wrong_types_oversize_and_late_results() {
+    let mut app = start();
+    let before = app.views().to_vec();
+    for bad in [
+        "",
+        ".",
+        "..",
+        ".key",
+        " note.txt",
+        "x\\file.txt",
+        "x/y",
+        "a\0b",
+        "x\u{202e}txt",
+        &"z".repeat(256),
+    ] {
+        app.click(4).unwrap();
+        assert!(
+            app.media_document(bad, "text/plain", b"safe".to_vec(), None)
+                .is_err()
+        );
+        assert!(app.media_request().is_none());
+        assert_eq!(app.views(), before);
+    }
+    for (mime, data) in [
+        ("text/plain", b"bad\0".to_vec()),
+        ("text/csv", vec![0xff]),
+        ("application/pdf", b"%PDF-1.6 truncated".to_vec()),
+        (
+            APK_MIME,
+            include_bytes!("../../tests/counter/Counter.apk").to_vec(),
+        ),
+        ("application/zip", vec![1, 2]),
+    ] {
+        app.click(4).unwrap();
+        assert!(app.media_document("data", mime, data, None).is_err());
+        assert_eq!(app.views(), before);
+    }
+    app.click(4).unwrap();
+    assert_eq!(
+        app.media_document(
+            "file.txt",
+            "text/plain",
+            vec![b'X'; MAX_DROP_BYTES + 1],
+            None
+        ),
+        Err(Error::Budget)
+    );
+    assert!(
+        app.media_document("file.txt", "text/plain", b"retry".to_vec(), None)
+            .is_err()
+    );
+    app.click(4).unwrap();
+    assert!(
+        app.media_result(Some(("text/plain", b"no name".to_vec())))
+            .is_err()
+    );
+    assert_eq!(app.views(), before);
+    app.click(4).unwrap();
+    app.revoke_media();
+    assert!(
+        app.media_document("file.txt", "text/plain", b"late".to_vec(), None)
+            .is_err()
+    );
+    assert_eq!(app.views(), before);
+}
+
+#[test]
+fn signed_attachment_reads_a_unicode_name_and_the_exact_local_limit() {
+    let mut app = start();
+    for (name, mime, data) in [
+        ("План.md", "text/markdown", "# План\n".as_bytes().to_vec()),
+        ("rows.csv", "text/csv", b"x,y\r\n1,3\r\n".to_vec()),
+        ("a.pdf", "application/pdf", b"%PDF-1.7\n...\n%%EOF".to_vec()),
+        ("max.txt", "text/plain", vec![b'X'; MAX_DROP_BYTES]),
+    ] {
+        app.click(4).unwrap();
+        let length = data.len();
+        let prefix = format!(
+            "Prefix {} · {} · {} · {}",
+            data[0], data[1], data[2], data[3]
+        );
+        app.media_document(name, mime, data, None).unwrap();
+        assert_eq!(app.views()[0].text, format!("{mime} · {length} bytes"));
+        assert_eq!(app.views()[1].text, prefix);
+        assert_eq!(app.views()[5].text, name);
+        assert!(!app.needs_save());
+        app.click(4).unwrap();
+        app.media_result(None).unwrap();
+        assert!(app.views()[5].text.is_empty());
+    }
+}

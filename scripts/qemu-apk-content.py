@@ -43,8 +43,11 @@ def choices(frame, preview=False):
 
 
 def choose(phone, before, name, alternate, confirm, preview=False):
-    first, second = choices(before, preview)
-    tap(phone, 235, second if alternate else first, 3)
+    buttons = choices(before, preview)
+    index = int(alternate)
+    require(len(buttons) in (2, 3) and 0 <= index < len(buttons), "missing attachment button")
+    first = buttons[0]
+    tap(phone, 235, buttons[index], 3)
     picker = phone.frame(name + "-picker", lambda f: not choices(f, preview)
                          and android["contrast"](f, item, 45) > 130)
     tap(phone, 196, 277, 3)
@@ -54,7 +57,7 @@ def choose(phone, before, name, alternate, confirm, preview=False):
     require(len(rows) == 1, "no distinct confirmation control")
     tap(phone, 352 if confirm else 126, rows[0], 3)
     label = (62, first - 135, 418, first - 30)
-    return phone.frame(name, lambda f: len(choices(f, preview)) == 2
+    return phone.frame(name, lambda f: len(choices(f, preview)) == len(buttons)
                        and (preview or not primary(f, confirmation))
                        and fraction(f, before, label, 35) > 0.01)
 
@@ -88,7 +91,8 @@ def exercise(phone, site, read, expect, key, line):
     expect(saved, site.body)
     installed = phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
     tap(phone, 340, 944, 4)
-    opened = phone.frame("app", lambda f: len(choices(f, preview)) == 2 and not primary(f, action))
+    count = 2 if preview else 3
+    opened = phone.frame("app", lambda f: len(choices(f, preview)) == count and not primary(f, action))
     if preview:
         direct = choose(phone, opened, "uri", False, True, True)
         check_picture(direct)

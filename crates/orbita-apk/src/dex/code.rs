@@ -82,10 +82,18 @@ impl Compiler<'_> {
                 0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
                 0x0a if matches!(
                     ops.last(),
-                    Some(Op::Invoke {
-                        target: Call::GetClass | Call::ClassName | Call::FilledInts,
-                        ..
-                    })
+                    Some(
+                        Op::Query(_)
+                            | Op::Invoke {
+                                target: Call::GetClass
+                                    | Call::ClassName
+                                    | Call::FilledInts
+                                    | Call::Drop(
+                                        DropOp::Projection | DropOp::Cursor(CursorOp::Text)
+                                    ),
+                                ..
+                            }
+                    )
                 ) =>
                 {
                     return Err(Bad);
@@ -93,7 +101,13 @@ impl Compiler<'_> {
                 0x0c if matches!(
                     ops.last(),
                     Some(Op::Invoke {
-                        target: Call::Instance(..),
+                        target: Call::Instance(..)
+                            | Call::Drop(DropOp::Cursor(
+                                CursorOp::First
+                                    | CursorOp::Count
+                                    | CursorOp::Column
+                                    | CursorOp::Int
+                            )),
                         ..
                     })
                 ) =>
@@ -267,6 +281,7 @@ impl Compiler<'_> {
                     match ty {
                         Some("[B") => Op::NewBytes(x()?, y()?),
                         Some("[I") if member.is_some() => Op::NewInts(x()?, y()?),
+                        Some(STRING_ARRAY) => Op::NewProjection(x()?, y()?),
                         Some("[Ljava/lang/Object;") => Op::NewArray(x()?, y()?),
                         Some("[Landroid/net/Uri;") if self.file_callback => {
                             Op::NewArray(x()?, y()?)
@@ -459,6 +474,9 @@ impl Compiler<'_> {
                             Some("[Ljava/lang/Object;") => Call::FilledArray,
                             Some("[I") if member.is_some() => Call::FilledInts,
                             Some(STRING_ARRAY) if argc == 1 => Call::Camera(CameraOp::Names),
+                            Some(STRING_ARRAY) if (2..=3).contains(&argc) => {
+                                Call::Drop(DropOp::Projection)
+                            }
                             _ => return Err(Error::Framework),
                         };
                         Target {
@@ -525,6 +543,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
+                        Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
+                        Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)
                         | Call::ObjectInit => !matches!(code, 0x70 | 0x76),
                         Call::Instance(..) => !matches!(code, 0x6e | 0x74),
@@ -566,38 +586,54 @@ impl Compiler<'_> {
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
                             && !matches!(code, 0x6f | 0x75))
                         || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
-                        || argc > 5
+                        || (argc > 5 && info.call != Call::Drop(DropOp::Query))
                         || argc != info.argc
                         || (!array && argc > self.outs)
                         || info.is_static != (array || matches!(code, 0x71 | 0x77))
                     {
                         return Err(Bad);
                     }
-                    let mut args = [0; 5];
-                    for (i, arg) in args.iter_mut().take(usize::from(argc)).enumerate() {
-                        let index = if range {
-                            packed.checked_add(i as u16).ok_or(Bad)?
-                        } else if i == 4 {
-                            high & 15
-                        } else {
-                            (packed >> (4 * i)) & 15
-                        };
-                        *arg = self.reg(index)?;
-                    }
-                    let width = if array {
-                        Widths::default()
-                    } else {
-                        *self
+                    // Only the exact query descriptor can consume six registers.
+                    // Keep general invocation and local method limits unchanged.
+                    if info.call == Call::Drop(DropOp::Query) {
+                        let first = self.reg(packed)?;
+                        self.reg(packed.checked_add(5).ok_or(Bad)?)?;
+                        let width = self
                             .widths
                             .get(self.methods[usize::from(method)].signature)
-                            .ok_or(Bad)?
-                    };
-                    width.check_words(info.is_static, &args[..usize::from(argc)])?;
-                    has_result = info.returns.then_some(width.result);
-                    Op::Invoke {
-                        target: info.call,
-                        argc,
-                        args,
+                            .ok_or(Bad)?;
+                        if width.result || width.pairs(false) != 0 || !info.returns {
+                            return Err(Bad);
+                        }
+                        has_result = Some(false);
+                        Op::Query(first)
+                    } else {
+                        let mut args = [0; 5];
+                        for (i, arg) in args.iter_mut().take(usize::from(argc)).enumerate() {
+                            let index = if range {
+                                packed.checked_add(i as u16).ok_or(Bad)?
+                            } else if i == 4 {
+                                high & 15
+                            } else {
+                                (packed >> (4 * i)) & 15
+                            };
+                            *arg = self.reg(index)?;
+                        }
+                        let width = if array {
+                            Widths::default()
+                        } else {
+                            *self
+                                .widths
+                                .get(self.methods[usize::from(method)].signature)
+                                .ok_or(Bad)?
+                        };
+                        width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        has_result = info.returns.then_some(width.result);
+                        Op::Invoke {
+                            target: info.call,
+                            argc,
+                            args,
+                        }
                     }
                 }
                 0x7d => long(Long::Neg(x()?, y()?))?,
@@ -773,6 +809,114 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn query_is_the_only_six_word_invoke_and_requires_a_checked_virtual_range() {
+        let proto = Proto {
+            descriptor: "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;".into(),
+            count: 5,
+        };
+        let owner = "Landroid/content/ContentResolver;";
+        let query = Target::framework(owner, false, "query", &proto).unwrap();
+        assert_eq!(query.call, Call::Drop(DropOp::Query));
+        assert_eq!(query.argc, 6);
+        assert!(Target::framework(owner, false, "delete", &proto).is_err());
+        assert!(Target::framework("Landroid/content/Context;", false, "query", &proto).is_err());
+        let compile = |target, outs, words: &[u16]| {
+            let bytes = words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>();
+            Compiler {
+                owner: 0,
+                listeners: &Default::default(),
+                instances: &Default::default(),
+                method: 0,
+                client: None,
+                client_init: None,
+                launcher: 0,
+                file_callback: false,
+                screens: &Default::default(),
+                application: None,
+                methods: &[Ref {
+                    class: 0,
+                    name: 0,
+                    signature: 0,
+                }],
+                field_owners: &[],
+                inherited: None,
+                words: &bytes,
+                registers: 8,
+                outs,
+                types: &[owner],
+                targets: &[target],
+                fields: &[],
+                strings: &[],
+                returns: false,
+                wide_return: false,
+                widths: &[Widths::default()],
+            }
+            .compile(None)
+            .map(|(ops, _)| ops)
+        };
+        let valid = [0x0674, 0, 2, 0x010c, 0x0e];
+        assert!(matches!(
+            compile(query, 6, &valid).unwrap().as_slice(),
+            [Op::Query(2), Op::Result(1), Op::Return(None)]
+        ));
+        for first in [
+            0x066e, 0x0474, 0x0574, 0x0774, 0x0675, 0x0676, 0x0677, 0x0678,
+        ] {
+            assert!(compile(query, 6, &[first, 0, 2, 0x010c, 0x0e]).is_err());
+        }
+        for register in [3, u16::MAX] {
+            assert!(compile(query, 6, &[0x0674, 0, register, 0x010c, 0x0e]).is_err());
+        }
+        for result in [0x010a, 0x010b, 0x080c] {
+            assert!(compile(query, 6, &[0x0674, 0, 2, result, 0x0e]).is_err());
+        }
+        assert!(compile(query, 5, &valid).is_err());
+        assert!(
+            compile(
+                Target {
+                    call: Call::Resolver,
+                    ..query
+                },
+                6,
+                &valid
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cursor_uses_interface_invokes_with_the_declared_result_kind() {
+        let methods = [Ref {
+            class: 0,
+            name: 0,
+            signature: 0,
+        }];
+        for (name, sig, result) in [
+            ("getInt", "(I)I", 0x010a),
+            ("getString", "(I)Ljava/lang/String;", 0x010c),
+        ] {
+            let target = Target::framework(
+                "Landroid/database/Cursor;",
+                false,
+                name,
+                &Proto {
+                    descriptor: sig.into(),
+                    count: 1,
+                },
+            )
+            .unwrap();
+            let test = |op, arg, r| decode(&[op, 0, arg, r, 0x0e], &[], &methods, &[target]);
+            assert!(test(0x2072, 0x10, result).is_ok());
+            assert!(test(0x0278, 0, result).is_ok());
+            assert!(test(0x206e, 0x10, result).is_err());
+            assert!(test(0x2072, 0x10, result ^ 6).is_err());
+        }
     }
 
     #[test]

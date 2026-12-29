@@ -61,12 +61,15 @@ impl Budget {
     }
 
     pub(super) fn store(&mut self, array: Value, index: i32, value: Value) -> Result<()> {
-        let Value::Array(key) = array else {
-            return Err(Bad);
+        let key = match array {
+            Value::Array(key)
+                if value.matches(Field::String) || matches!(value, Value::Integer(_)) =>
+            {
+                key
+            }
+            Value::Projection(key) if value.matches(Field::String) && value != Value::Int(0) => key,
+            _ => return Err(Bad),
         };
-        if !value.matches(Field::String) && !matches!(value, Value::Integer(_)) {
-            return Err(Bad);
-        }
         let n = usize::try_from(index).map_err(|_| Bad)?;
         *self
             .arrays

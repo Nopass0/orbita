@@ -17,7 +17,7 @@ pub(crate) use display::{Attribute, DisplayOp};
 mod download;
 pub(crate) use download::DownloadOp;
 mod drops;
-pub(crate) use drops::DropOp;
+pub(crate) use drops::{CursorOp, DropOp};
 mod intents;
 pub(crate) use intents::{Navigation, UriPart, bundle::BundleOp};
 mod keys;
@@ -396,6 +396,9 @@ pub(super) enum Op {
         field: u16,
     },
     NewArray(u8, u8),
+    NewProjection(u8, u8),
+    // ContentResolver.query is an exact six-word invoke-virtual/range.
+    Query(u8),
     NewInts(u8, u8),
     PutInt(u8, u8, u8),
     NewGroup(u8, GroupKind),

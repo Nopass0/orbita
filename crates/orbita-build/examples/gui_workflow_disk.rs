@@ -442,7 +442,7 @@ fn main() {
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
-        | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
+        | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -453,6 +453,12 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-android-document" {
+                let text = &b"Orbita\nLocal document\n"[..];
+                let file = "/home/user/Документы/Note.txt";
+                assert!(fs.write_file(&mut image, file, text));
+                assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(text));
+                ("/home/user/Загрузки/Attachment.apk", include_bytes!("../../orbita-apk/tests/attach/Attachment.apk"))
             } else if action == "seed-android-intervals" {
                 ("/home/user/Загрузки/Intervals.apk", include_bytes!("../../orbita-apk/tests/intervals/Intervals.apk"))
             } else if matches!(action.as_str(), "seed-android-measure" | "seed-android-blocks" | "seed-android-png-info") {

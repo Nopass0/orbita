@@ -6,8 +6,20 @@ const DESCRIPTION: &str = "Landroid/content/ClipDescription;";
 const CLIP: &str = "Landroid/content/ClipData;";
 const ITEM: &str = "Landroid/content/ClipData$Item;";
 const RESOLVER: &str = "Landroid/content/ContentResolver;";
+const CURSOR: &str = "Landroid/database/Cursor;";
 const STREAM: &str = "Ljava/io/InputStream;";
 const ASSET: &str = "Landroid/content/res/AssetFileDescriptor;";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CursorOp {
+    First,
+    Count,
+    Column,
+    Text,
+    Int,
+    Long,
+    Close,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DropOp {
@@ -28,6 +40,9 @@ pub(crate) enum DropOp {
     Path,
     String,
     Type,
+    Query,
+    Projection,
+    Cursor(CursorOp),
     Open,
     OpenAsset,
     AssetLength,
@@ -70,6 +85,18 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (ITEM, "getText", "()Ljava/lang/CharSequence;") => Text,
         (ITEM, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;") => Coerce,
         (RESOLVER, "getType", "(Landroid/net/Uri;)Ljava/lang/String;") => Type,
+        (
+            RESOLVER,
+            "query",
+            "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+        ) => Query,
+        (CURSOR, "moveToFirst", "()Z") => Cursor(CursorOp::First),
+        (CURSOR, "getCount", "()I") => Cursor(CursorOp::Count),
+        (CURSOR, "getColumnIndex", "(Ljava/lang/String;)I") => Cursor(CursorOp::Column),
+        (CURSOR, "getString", "(I)Ljava/lang/String;") => Cursor(CursorOp::Text),
+        (CURSOR, "getInt", "(I)I") => Cursor(CursorOp::Int),
+        (CURSOR, "getLong", "(I)J") => Cursor(CursorOp::Long),
+        (CURSOR, "close", "()V") => Cursor(CursorOp::Close),
         (RESOLVER, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;") => Open,
         (
             RESOLVER,

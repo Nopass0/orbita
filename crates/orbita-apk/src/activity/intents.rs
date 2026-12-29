@@ -477,6 +477,25 @@ impl State {
                 return self.document_call(p, op, args, b);
             }
             (PutFlag, Value::Intent(i))
+                if matches!(b.intents.get(usize::from(i)), Some(Some(Draft::Media(_)))) =>
+            {
+                // These are chooser preferences. A provider may return a single
+                // Uri even when the caller permits more. Neither hint adds
+                // directories, persistent rights or an extra result.
+                let [_, key, Value::Int(0 | 1)] = args else {
+                    return Err(Bad);
+                };
+                let key = key.string_ref(p, self)?;
+                b.charge(key.len())?;
+                if !matches!(
+                    key.as_ref(),
+                    "android.intent.extra.ALLOW_MULTIPLE" | "android.content.extra.SHOW_ADVANCED"
+                ) {
+                    return Err(Bad);
+                }
+                receiver
+            }
+            (PutFlag, Value::Intent(i))
                 if matches!(b.intents.get(usize::from(i)), Some(Some(Draft::Files(_)))) =>
             {
                 return self.document_call(p, op, args, b);

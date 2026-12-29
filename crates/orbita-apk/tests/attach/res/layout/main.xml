@@ -11,4 +11,8 @@
         android:layout_width="match_parent" android:text="@string/photo" />
     <Button android:id="@+id/video" android:layout_height="wrap_content"
         android:layout_width="match_parent" android:text="@string/video" />
+    <Button android:id="@+id/document" android:layout_height="wrap_content"
+        android:layout_width="match_parent" android:text="@string/document" />
+    <TextView android:id="@+id/filename" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" />
 </LinearLayout>

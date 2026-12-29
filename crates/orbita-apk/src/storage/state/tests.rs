@@ -470,3 +470,57 @@ fn signed_png_info_matches_both_entries_and_rejects_bad_header_values() {
         assert!(!app.needs_save());
     }
 }
+
+#[test]
+fn signed_attachment_queries_one_confirmed_document_without_persisting_data() {
+    let apk = include_bytes!("../../../tests/attach/Attachment.apk");
+    let origin = "/home/user/Attachment.apk";
+    let file = "/home/user/Документы/Note.txt";
+    let bytes = b"Orbita\nLocal document\n";
+    let mut fs = volume();
+    fs.create_dir_all("/home/user/Документы").unwrap();
+    fs.create_file_path(file, bytes).unwrap();
+    fs.create_file_path(origin, apk).unwrap();
+    let pkg = Package::inspect_snapshot(super::super::snapshot(&fs, origin).unwrap()).unwrap();
+    assert_eq!(pkg.info().id, "dev.orbita.attach");
+    assert!(pkg.info().permissions.is_empty());
+    assert!(matches!(pkg.signature(), crate::Signature::V2(_)));
+    assert_eq!(pkg.compatible(), Ok(()));
+    pkg.installable().unwrap();
+    install(&mut fs, &pkg).unwrap();
+    let installed = crate::installed_path(&pkg.info().id).unwrap();
+    let state = path(&pkg.info().id).unwrap();
+    let pkg = Package::inspect_snapshot(super::super::snapshot(&fs, &installed).unwrap()).unwrap();
+    let mut app = pkg.with_language("en").launch().unwrap();
+    assert_eq!(app.views()[4].text, "Choose file");
+    app.click(4).unwrap();
+    assert_eq!(app.media_request().unwrap().mime(), "*/*");
+    assert!(app.views()[5].text.is_empty());
+    app.media_result(None).unwrap();
+    assert_eq!(app.views()[0].text, "Selection cancelled");
+    assert!(app.views()[1].text.is_empty() && app.views()[5].text.is_empty());
+    app.click(4).unwrap();
+    app.media_document(
+        "Note.txt",
+        "text/plain",
+        fs.read_file_path(file).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        app.views()[0].text,
+        format!("text/plain · {} bytes", bytes.len())
+    );
+    assert_eq!(app.views()[1].text, "Prefix 79 · 114 · 98 · 105");
+    assert_eq!(app.views()[5].text, "Note.txt");
+    assert!(!app.needs_save());
+    assert!(app.media_request().is_none());
+    assert!(
+        app.media_document("second.txt", "text/plain", bytes.to_vec(), None)
+            .is_err()
+    );
+    assert_eq!(fs.read_file_path(file).unwrap(), bytes);
+    assert_eq!(fs.read_file_path(origin).unwrap(), apk);
+    assert_eq!(fs.read_file_path(&installed).unwrap(), apk);
+    assert!(fs.read_file_path(&state).is_err());
+}

@@ -609,3 +609,7 @@ mod long_tests;
 #[cfg(all(test, any(unix, windows)))]
 #[path = "instance_tests.rs"]
 mod instance_tests;
+
+#[cfg(all(test, any(unix, windows)))]
+#[path = "document_tests.rs"]
+mod document_tests;

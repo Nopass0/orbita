@@ -197,3 +197,43 @@ fn image_view_never_reuses_a_bitmap_after_user_lock_or_apk_replacement() {
     assert!(p.android.attachment.is_none());
     assert!(matches!(p.android.page, Page::Failed(Error::Changed)));
 }
+
+#[test]
+fn native_picker_confirms_a_document_before_disclosing_its_basename_or_bytes() {
+    let mut d = setup();
+    let mut req = Vec::new();
+    let mut cx = context(&mut d, &mut req);
+    let mut p = open(&mut cx);
+    let app = &mut p.android;
+    let file = "/home/user/Документы/00-Note.txt";
+    let contents = b"Orbita\nLocal document\n";
+    cx.sys.write_file(file, contents).unwrap();
+    for allow in [false, true] {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Click(4));
+        let request = running(app).media_request().unwrap();
+        assert_eq!(request.mime(), "*/*");
+        assert!(!request.accepts(orbita_apk::APK_MIME));
+        for _ in 0..10 {
+            frame(app, &mut cx, false);
+        }
+        frame(app, &mut cx, true);
+        frame(app, &mut cx, false);
+        assert!(app.offer.is_some());
+        assert!(running(app).views()[5].text.is_empty());
+        frame(app, &mut cx, false);
+        cx.ui.now += 1.;
+        app.resolve_drop(&mut cx, allow);
+        assert!(app.offer.is_none() && running(app).media_request().is_none());
+        if allow {
+            let rows = running(app).views();
+            assert!(rows[0].text.starts_with("text/plain · 22 "));
+            assert!(rows[1].text.ends_with("79 · 114 · 98 · 105"));
+            assert_eq!(rows[5].text, "00-Note.txt");
+        } else {
+            assert!(running(app).views()[1].text.is_empty());
+            assert!(running(app).views()[5].text.is_empty());
+        }
+    }
+    assert_eq!(cx.sys.read_file(file).unwrap(), contents);
+}

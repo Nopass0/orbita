@@ -82,9 +82,15 @@ fn chooser_rejects_non_web_authority_fragments_credentials_and_incomplete_reques
         Draft::Media(None),
         Draft::Media(Some(APK_MIME)),
         Draft::Media(Some("image/unknown")),
-        Draft::Media(Some("*/*")),
+        Draft::Media(Some("*/* ")),
     ] {
         assert!(draft.chooser_kind().is_err());
+    }
+    for mime in ["*/*", "text/*", "application/pdf"] {
+        assert!(matches!(
+            Draft::Media(Some(mime)).chooser_kind(),
+            Ok(Kind::Media)
+        ));
     }
     let long = alloc::format!("https://example.org/{}", "x".repeat(2000));
     let intent = Draft::Web {
@@ -112,6 +118,7 @@ fn chooser_never_turns_a_media_request_into_an_archive_or_a_camera_grant() {
     assert_eq!(call(InitAction, &[source, S(content::ACTION)]), Ok(None));
     assert_eq!(call(CreateChooser, &[source, Int(0)]), Err(Bad));
     assert_eq!(call(SetType, &[source, S("image/*")]), Ok(Some(source)));
+    assert_eq!(call(SetType, &[source, S("*/*")]), Ok(Some(source)));
     let sheet = call(CreateChooser, &[source, Int(0)]).unwrap().unwrap();
     assert_eq!(call(Start, &[This, sheet]), Err(Bad));
     assert_eq!(call(SetType, &[sheet, S("image/*")]), Err(Bad));

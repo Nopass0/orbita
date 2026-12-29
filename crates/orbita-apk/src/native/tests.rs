@@ -1125,3 +1125,45 @@ fn type_names_class_comparisons_take_the_expected_metered_paths() {
         assert_eq!(count(clicks[callback], &[true]), (9, 10));
     }
 }
+
+#[test]
+fn signed_attachment_compiles_the_document_query_and_typed_cursor_on_both_targets() {
+    use crate::dex::{Call, CursorOp, DropOp};
+    let apk = include_bytes!("../../tests/attach/Attachment.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let callback = p.screens[&p.entry].activity_result.unwrap();
+    let method = p.methods[callback].as_ref().unwrap();
+    let mut calls = Vec::new();
+    let mut queries = 0;
+    let mut projection = 0;
+    for (i, op) in method.ops.iter().enumerate() {
+        match *op {
+            Op::NewProjection(..) => projection += 1,
+            Op::Query(first) => {
+                assert!(first + 6 <= method.registers);
+                queries += 1;
+            }
+            Op::Invoke {
+                target: Call::Drop(DropOp::Cursor(kind)),
+                ..
+            } => calls.push(kind),
+            _ => continue,
+        }
+        assert!(services[callback][i]);
+    }
+    assert_eq!((queries, projection), (1, 1));
+    assert_eq!(
+        calls,
+        [
+            CursorOp::First,
+            CursorOp::Close,
+            CursorOp::Text,
+            CursorOp::Int,
+            CursorOp::Text,
+            CursorOp::Close
+        ]
+    );
+}

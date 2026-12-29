@@ -749,7 +749,11 @@ impl<'a> Tables<'a> {
             let outs = d.u16(p + 4)?;
             let count = d.word(p + 12)?;
             let tries = d.u16(p + 6)?;
-            if tries > 1 || outs > 5 || registers > MAX_REGISTERS {
+            if tries > 1
+                || outs > 6
+                || (outs == 6 && (resource_inits.contains(&i) || clinit == Some(i)))
+                || registers > MAX_REGISTERS
+            {
                 return Err(Error::Version);
             }
             if params != usize::from(targets[i].argc) || params > registers || count == 0 {
@@ -830,6 +834,9 @@ impl<'a> Tables<'a> {
                 widths,
             }
             .compile(guard)?;
+            if outs == 6 && !ops.iter().any(|op| matches!(op, Op::Query(_))) {
+                return Err(Error::Version);
+            }
             if let Some(g) = guard
                 && matches!(g.kind, Fault::Io | Fault::Missing)
                 && !screens.values().any(|screen| {

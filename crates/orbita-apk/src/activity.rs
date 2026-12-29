@@ -404,6 +404,7 @@ enum Value {
     Integer(i32),
     Platform(&'static str),
     Array(u8),
+    Projection(u8),
     Bytes(u8),
     NewString(u8),
     Utf8,
@@ -1418,6 +1419,12 @@ impl State {
                     frame.get(index)?.int()?,
                     frame.get(value)?.int()?,
                 )?,
+                Op::NewProjection(dst, count) => {
+                    frame.put(dst, budget.projection(frame.get(count)?.int()?)?);
+                }
+                Op::Query(first) => {
+                    frame.result = Some(self.query_document(p, budget, frame, first)?);
+                }
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
                     frame.put(dst, budget.array(n)?);
@@ -1618,6 +1625,14 @@ impl State {
                     // receiver before applying the callback restrictions below.
                     // A parsed "content:" string cannot become a picker grant.
                     let target = match (target, params.first()) {
+                        // D8 uses the same one-element String[] instruction for
+                        // permission names and document projections. A document
+                        // callback never becomes a permission request.
+                        (Call::Camera(crate::dex::CameraOp::Names), _)
+                            if budget.selected && budget.archive.is_none() =>
+                        {
+                            Call::Drop(crate::dex::DropOp::Projection)
+                        }
                         (Call::Drop(kind), Some(Value::Private(_))) => {
                             Call::File(crate::dex::FileOp::input(kind).ok_or(Bad)?)
                         }

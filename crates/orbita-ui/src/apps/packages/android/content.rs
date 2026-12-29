@@ -13,6 +13,26 @@ const FOLDERS: &[&str] = &[
     "/home/user",
 ];
 const DOWNLOADS: &[&str] = &["/home/user/Загрузки", "/home/user/Downloads"];
+const DOCUMENTS: &[&str] = &[
+    "/home/user/Документы",
+    "/home/user/Documents",
+    "/home/user/Загрузки",
+    "/home/user/Downloads",
+    "/home/user/Рабочий стол",
+    "/home/user",
+    "/home/user/Изображения",
+    "/home/user/Видео",
+];
+
+fn folders(mime: &str) -> &'static [&'static str] {
+    match mime {
+        APK_MIME => DOWNLOADS,
+        "*/*" | "application/pdf" => DOCUMENTS,
+        _ if mime.starts_with("text/") => DOCUMENTS,
+        _ => FOLDERS,
+    }
+}
+
 const MAX_ITEMS: usize = 96;
 
 pub(super) fn download(path: &str) -> bool {
@@ -45,12 +65,10 @@ fn media_type(path: &str) -> Option<&'static str> {
     Some(
         match drops::extension(path)?.to_ascii_lowercase().as_str() {
             "apk" if download(path) => APK_MIME,
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
             "webp" => "image/webp",
             "avi" => "video/x-msvideo",
             "mp4" => "video/mp4",
-            _ => return None,
+            _ => return drops::mime_type(path),
         },
     )
 }
@@ -69,11 +87,7 @@ impl Picker {
     // Inspect at most one of the native library's folders per frame. Keep
     // row order stable even as more directories finish loading.
     fn advance(&mut self, cx: &mut AppCx, request: MediaRequest) {
-        let folders = if request.mime() == APK_MIME {
-            DOWNLOADS
-        } else {
-            FOLDERS
-        };
+        let folders = folders(request.mime());
         if self.items.len() >= MAX_ITEMS {
             self.next = folders.len();
         }
@@ -188,14 +202,15 @@ impl Picker {
         let (head, rest) = card.inset(s.inset).split_top(s.control);
         let (caption, content) = rest.split_top(26.);
         let (list, button) = content.split_bottom(s.button + s.gap);
-        let picture = request.mime().starts_with("image/");
         let archive = request.mime() == APK_MIME;
         let title = if archive {
             lang.text("Выберите APK", "Choose an APK")
-        } else if picture {
+        } else if request.mime().starts_with("image/") {
             lang.text("Выберите фото", "Choose a photo")
-        } else {
+        } else if request.mime().starts_with("video/") {
             lang.text("Выберите видео", "Choose a video")
+        } else {
+            lang.text("Выберите один файл", "Choose one file")
         };
         let (label, limit) = head.split_right(78.);
         view::text_line(cx.ui, label, &text::TITLE_MD, title, t.ink, 0.);
@@ -215,8 +230,8 @@ impl Picker {
                 lang.text("Поиск в загрузках…", "Checking Downloads…")
             } else if archive {
                 lang.text("В загрузках нет APK", "No APKs in Downloads")
-            } else if self.next < FOLDERS.len() {
-                lang.text("Поиск в медиатеке…", "Looking in your library…")
+            } else if self.next < folders(request.mime()).len() {
+                lang.text("Поиск файлов…", "Looking for files…")
             } else {
                 lang.text("Подходящих файлов нет", "No matching files")
             };
@@ -252,6 +267,7 @@ impl Picker {
                 Paint::Solid(t.accent.fade(0.08 * amount + 0.11 * press)),
             );
             let (thumb, info) = rect.inset(6.).split_left(76.);
+            let picture = file.mime.starts_with("image/");
             if let Some(image) = &file.image {
                 cx.ui
                     .p
@@ -262,8 +278,10 @@ impl Picker {
                         Icon::IArchive
                     } else if picture {
                         Icon::IImage
-                    } else {
+                    } else if file.mime.starts_with("video/") {
                         Icon::IFilmstrip
+                    } else {
+                        Icon::IFile
                     },
                     thumb.center_box(26., 26.),
                     t.accent_text,

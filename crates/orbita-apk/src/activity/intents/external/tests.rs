@@ -224,3 +224,64 @@ fn copy_rejects_addressed_send_capabilities_bad_slots_and_nested_choosers() {
     assert_eq!(e.call(Copy, &[c, c]), Err(Bad));
     assert_eq!(e.b.allocate_intent(), Err(Error::Budget));
 }
+
+#[test]
+fn get_content_provider_can_return_a_single_document_without_broader_access() {
+    let mut e = Event::new(ALBUM);
+    let i = e.intent();
+    let code = Int(105);
+    assert_eq!(e.call(InitAction, &[i, S(content::ACTION)]), Ok(None));
+    assert_eq!(e.call(AddCategory, &[i, S(content::OPENABLE)]), Ok(Some(i)));
+    assert_eq!(e.call(SetType, &[i, S("*/*")]), Ok(Some(i)));
+    let hint = S("android.intent.extra.ALLOW_MULTIPLE");
+    let advanced = S("android.content.extra.SHOW_ADVANCED");
+    for key in [hint, advanced] {
+        for flag in [Int(1), Int(0), Int(1)] {
+            assert_eq!(e.call(PutFlag, &[i, key, flag]), Ok(Some(i)));
+        }
+        for bad in [Int(-1), Int(2), S("true")] {
+            assert_eq!(e.call(PutFlag, &[i, key, bad]), Err(Bad));
+        }
+        assert!(e.call(PutInt, &[i, key, Int(1)]).is_err());
+    }
+    for key in [
+        S("android.intent.extra.STREAM"),
+        S("android.intent.extra.ALLOW_MULTIPLE "),
+        S("x"),
+    ] {
+        assert!(e.call(PutFlag, &[i, key, Int(1)]).is_err());
+    }
+    assert!(e.call(AddFlags, &[i, Int(3)]).is_err());
+    assert!(e.call(StartForResult, &[This, i, code]).is_err());
+    assert!(e.app.media_request().is_none());
+    e.b.gesture = true;
+    assert_eq!(e.call(StartForResult, &[This, i, code]), Ok(None));
+    assert!(!e.b.gesture);
+    assert!(e.call(StartForResult, &[This, i, code]).is_err());
+    let request = e.app.media_request().unwrap();
+    assert_eq!(request.mime(), "*/*");
+    assert_eq!(request.code, 105);
+    assert!(!request.accepts(APK_MIME));
+    assert!(e.b.transfer.is_none());
+    e.app.revoke_media();
+    assert!(
+        e.app
+            .media_result(Some(("text/plain", b"revoked".to_vec())))
+            .is_err()
+    );
+}
+
+#[test]
+fn document_chooser_preferences_consume_the_event_text_budget() {
+    let mut e = Event::new(ALBUM);
+    let i = e.intent();
+    e.call(InitAction, &[i, S(content::ACTION)]).unwrap();
+    e.b.text_bytes = 1;
+    assert_eq!(
+        e.call(
+            PutFlag,
+            &[i, S("android.intent.extra.ALLOW_MULTIPLE"), Int(1)]
+        ),
+        Err(Error::Budget)
+    );
+}

@@ -3,6 +3,7 @@
 //! descriptor, directory, callback into the filesystem or reusable token.
 use super::*;
 use crate::dex::{DropOp, FileOp};
+mod query;
 
 /// Maximum number of bytes in a single confirmed Android drop.
 pub const MAX_DROP_BYTES: usize = 4 * 1024 * 1024;
@@ -21,6 +22,7 @@ pub(super) enum Ref {
     Uri,
     Stream(u8),
     Asset(u8),
+    Cursor(u8),
 }
 
 pub(super) struct Grant {
@@ -32,6 +34,7 @@ pub(super) struct Grant {
     assets: [bool; STREAMS],
     asset_streams: [Option<u8>; STREAMS],
     issued_assets: usize,
+    document: Option<query::Document>,
 }
 
 impl Grant {
@@ -54,6 +57,7 @@ impl Grant {
             assets: [false; STREAMS],
             asset_streams: [None; STREAMS],
             issued_assets: 0,
+            document: None,
         })
     }
 
@@ -84,6 +88,7 @@ impl Grant {
             assets: [false; STREAMS],
             asset_streams: [None; STREAMS],
             issued_assets: 0,
+            document: None,
         })
     }
 
@@ -253,6 +258,17 @@ impl State {
                 (Uri, [Value::ClipItem(i)]) if usize::from(*i) < b.clips.len() => Int(0),
                 _ => return Err(Bad),
             }));
+        }
+        match op {
+            Projection => {
+                let array = b.projection(args.len() as i32)?;
+                for (i, cell) in args.iter().enumerate() {
+                    b.store(array, i as i32, *cell)?;
+                }
+                return Ok(Some(array));
+            }
+            Cursor(kind) => return self.cursor_call(p, kind, args, b),
+            _ => {}
         }
         if let (ReadBlock, [Obj(Ref::Stream(id)), tail @ ..]) = (op, args) {
             let (array, range) = b.block(tail)?;
