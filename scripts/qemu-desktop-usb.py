@@ -146,7 +146,7 @@ def wait_folder(capture, name):
             raise TimeoutError(f"Files did not display {name} before activation")
 
 
-def select(qmp, serial, key, capture, *, run_button=False):
+def select(qmp, serial, key, capture, *, run_button=False, name="Telegram"):
     gui["wait_ready"](serial, "software", 180)
     move_pointer(qmp, 1770, 120)
     key("ctrl", "shift", "n")
@@ -161,8 +161,8 @@ def select(qmp, serial, key, capture, *, run_button=False):
     wait_folder(capture, "programs")
     key("ctrl", "f")
     key("ctrl", "a")
-    for index, c in enumerate("telegram", start=1):
-        key(c)
+    for index, c in enumerate(name.lower(), start=1):
+        key("minus" if c == "-" else c)
         if index % 3 == 0:
             gui["wait_for_gui_cycles"](serial, 1)
     # The literal filter already selects its sole result and resolves the

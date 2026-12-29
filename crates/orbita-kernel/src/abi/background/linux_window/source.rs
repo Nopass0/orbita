@@ -1,10 +1,10 @@
 //! A private admission retains only its immutable input and the checked system.
 //! The authenticated reader has already exited when the job is queued.
 use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window, queue_window};
-use crate::abi::foreign::source::launch;
+use crate::abi::foreign::source::{Authority, launch};
 #[cfg(feature = "test-source-window")]
 use crate::abi::foreign::source::micros;
-use orbita_compat::native::image::source::{Launch, authorize};
+use orbita_compat::native::image::source::Launch;
 #[cfg(not(feature = "desktop-source-window"))]
 use orbita_fs::diskfs::OrbitaDiskFs;
 use orbita_linux_abi::runtime::console::linked::SourceWindow;
@@ -16,6 +16,7 @@ pub(super) struct Pending {
     uid: u32,
     path: String,
     program: SourceWindow,
+    authority: Option<Authority>,
 }
 
 impl Pending {
@@ -31,7 +32,8 @@ impl Pending {
             )?;
             return Ok(self.program);
         }
-        authorize(fs, self.uid, &self.path, self.program.resident_version()?)
+        self.authority.ok_or("source window authority lost")?
+            .check(fs, self.uid, &self.path, self.program.resident_version()?)
             .map_err(|_| "source window permission revoked")?;
         Ok(self.program)
     }
@@ -42,6 +44,15 @@ pub(crate) fn start_mounted(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String], uid: u32,
     fs: &mut MemoryVolume, grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
+    #[cfg(feature = "desktop-usb-files")]
+    if source.range_len().is_some_and(|len| len < orbita_compat::MAX_FILE) {
+        use orbita_compat::native::image::source::CompactFile;
+        let boot = crate::boot::packages::desktop::disk_source(fs, path)
+            .map_err(|_| "bg: mounted program unavailable")?;
+        let file = CompactFile::read(fs, uid, path, source, &boot)
+            .map_err(|_| "bg: cannot read selected program")?;
+        return start_client(path, file.bytes(), args, uid, fs, grant, Authority::Usb(file));
+    }
     let program = crate::abi::foreign::source::desktop::open_file(fs, uid, path, source)?;
     queue_desktop(path, program, args, uid, fs, grant)
 }
@@ -53,7 +64,7 @@ fn queue_desktop(
 ) -> Result<u32, String> {
     let window = Window::Source {
         name: program.name().into(),
-        pending: Some(Box::new(Pending { uid, path: path.into(), program })),
+        pending: Some(Box::new(Pending { uid, path: path.into(), program, authority: None })),
     };
     let pid = queue_window(window, args, uid, fs, grant)?;
     #[cfg(feature = "test-source-window")]
@@ -78,13 +89,27 @@ pub(crate) fn start_source(
         let program = crate::abi::foreign::source::desktop::open(fs, uid, path, version)?;
         return queue_desktop(path, program, args, uid, fs, grant);
     }
+    start_client(
+        path, version, args, uid, fs,
+        #[cfg(not(feature = "desktop-source-window"))]
+        (system, disk),
+        grant, Authority::Home,
+    )
+}
+
+fn start_client(
+    path: &str, version: Arc<Vec<u8>>, args: &[String], uid: u32, fs: &mut MemoryVolume,
+    #[cfg(not(feature = "desktop-source-window"))]
+    (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
+    grant: Option<DesktopGrant>, authority: Authority,
+) -> Result<u32, String> {
     // The clock and reader markers use the same clock as the first actual
     // snapshot. Charges for module verification and queueing stay separate.
     #[cfg(feature = "test-source-window")]
     let mut counters = (0, 0, 0);
     #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
     let mut counts = None;
-    let pid = launch(fs, uid, path, version, |fs, entry, _records| {
+    let pid = launch(fs, uid, path, version, authority, |fs, entry, _records, authority| {
         let Launch::Linked(main) = entry else {
             return Err("bg: expected a linked Wayland client".into());
         };
@@ -111,7 +136,9 @@ pub(crate) fn start_source(
         }
         let window = Window::Source {
             name: program.name().into(),
-            pending: Some(Box::new(Pending { uid, path: path.into(), program })),
+            pending: Some(Box::new(Pending {
+                uid, path: path.into(), program, authority: Some(authority),
+            })),
         };
         queue_window(window, args, uid, fs, grant)
     })?;

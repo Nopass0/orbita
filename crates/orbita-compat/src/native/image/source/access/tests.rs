@@ -3,6 +3,9 @@ use alloc::vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use orbita_fs::{BlockSize, FileSource, FsCapabilities, InodePermissions, VolumeId};
 
+#[cfg(feature = "source-desktop-disk")]
+mod compact;
+
 const BIN: &str = "/programs/Tg";
 const OWN: &str = "/home/user/Downloads/Telegram";
 const SIZE: usize = 1024 * 1024 + 1;

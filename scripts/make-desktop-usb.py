@@ -23,6 +23,7 @@ VOLUME = "/system/desktop.tar"
 DIRECTORY = "/system/desktop.idx"
 LOADER = "/EFI/BOOT/BOOTX64.EFI"
 MIB = 1024 * 1024
+MIN_PROGRAM = 4096
 
 
 def pinned(name):
@@ -67,8 +68,13 @@ def program_path(source):
 def plan(loader, system, index, programs):
     if not programs:
         raise ValueError("at least one executable is required")
-    locks = {VOLUME: pinned("source-desktop.lock")}
-    entries = [(loader, LOADER), (system, VOLUME)]
+    locks = {}
+    entries = [(loader, LOADER)]
+    if system is not None:
+        locks[VOLUME] = pinned("source-desktop.lock")
+        entries.append((system, VOLUME))
+    elif index is not None:
+        raise ValueError("a system index requires its archive")
     if index is not None:
         locks[DIRECTORY] = pinned("source-desktop-index.lock")
         entries.append((index, DIRECTORY))
@@ -83,8 +89,10 @@ def plan(loader, system, index, programs):
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
-    if any(not MIB <= sizes[target] <= 320 * MIB for _, target in entries[first_program:]):
-        raise ValueError("desktop executables must each be 1 to 320 MiB")
+    if any(not MIN_PROGRAM <= sizes[target] <= 320 * MIB for _, target in entries[first_program:]):
+        raise ValueError("desktop executables must each be 4096 bytes to 320 MiB")
+    if system is None and any(sizes[target] >= MIB for _, target in entries[first_program:]):
+        raise ValueError("programs of 1 MiB or more require a system archive")
     # Reject impossible sets before formatting anything. mkfs/mcopy still
     # enforce the true allocation limits including both FATs and directories.
     if sum(sizes.values()) > desktop_usb.SECTORS * 512:
@@ -107,11 +115,12 @@ def readback(image, name):
     return result
 
 
-def require_archive_only(volume):
+def require_archive_only(volume, *, embedded=False):
     # mdir -a also lists hidden entries. A command error cannot prove absence.
     listing = subprocess.check_output(["mdir", "-a", "-b", "-i", volume, "::/system/"], timeout=20)
-    if listing.lower().splitlines() != [("::" + VOLUME).encode("ascii")]:
-        raise ValueError("expected only the full system archive")
+    expected = [] if embedded else [("::" + VOLUME).encode("ascii")]
+    if listing.lower().splitlines() != expected:
+        raise ValueError("unexpected system directory contents")
 
 
 def build(output, loader, system, index, programs):
@@ -130,7 +139,7 @@ def build(output, loader, system, index, programs):
             if readback(image, name) != pin:
                 raise ValueError(f"FAT readback mismatch for {name}")
         if index is None:
-            require_archive_only(desktop_usb.partition(image))
+            require_archive_only(desktop_usb.partition(image), embedded=system is None)
         with image.open("rb") as stream:
             length, digest = fingerprint(stream)
         if length != desktop_usb.CAPACITY * 512:
@@ -142,8 +151,11 @@ def build(output, loader, system, index, programs):
                 files={name: dict(bytes=size, sha256=sha) for name, (size, sha) in expected.items()})
 
 
-def system_mode(parser):
+def system_mode(parser, *, embedded=False):
     mode = parser.add_mutually_exclusive_group(required=True)
+    if embedded:
+        mode.add_argument("--embedded-system", action="store_true",
+                          help="only programs under 1 MiB using the libraries in the EFI loader")
     mode.add_argument("--full-system", action="store_true",
                       help="use only the archive with desktop-usb-files (without desktop-usb-index)")
     mode.add_argument("--index", type=Path, help="include the pinned system page index")
@@ -152,12 +164,16 @@ def system_mode(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-files UEFI loader")
-    parser.add_argument("--system", required=True, type=Path, help="pinned shared system tar")
-    system_mode(parser)
+    parser.add_argument("--system", type=Path, help="pinned system tar for --full-system or --index")
+    system_mode(parser, embedded=True)
     parser.add_argument("--program", required=True, action="append", type=Path,
-                        help="original Linux executable, repeat to add another")
+                        help="original Linux executable (4096 bytes to 320 MiB), repeat to add another")
     parser.add_argument("--out", required=True, type=Path, help="path to a new image file")
     args = parser.parse_args()
+    if args.embedded_system and args.system is not None:
+        parser.error("--embedded-system excludes --system")
+    if not args.embedded_system and args.system is None:
+        parser.error("--full-system and --index require --system")
     try:
         result = build(args.out, args.efi, args.system, args.index, args.program)
     except (ValueError, OSError, subprocess.SubprocessError) as error:

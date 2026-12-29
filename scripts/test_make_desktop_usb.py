@@ -7,6 +7,7 @@ import hashlib
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -62,12 +63,68 @@ class DesktopUsbTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             API["plan"](self.efi, self.system, self.index, [self.program])
         self.program.write_bytes(b"short")
-        with self.assertRaisesRegex(ValueError, "1 to 320"):
+        with self.assertRaisesRegex(ValueError, "4096 bytes to 320"):
             API["plan"](*values)
         self.program.write_bytes(bytes(MIB))
         self.system.write_bytes(b"Archive")
         with self.assertRaisesRegex(ValueError, "pinned content"):
             API["plan"](*values)
+
+    def test_preserve_original_bytes_on_both_sides_of_the_profile_boundary(self):
+        small = self.root / "SmallProgram"
+        for index in (None, self.index):
+            for size in (4096, 31328, MIB - 1):
+                with self.subTest(indexed=index is not None, size=size):
+                    data = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
+                    small.write_bytes(data)
+                    files, expected = API["plan"](self.efi, self.system, index, [small, self.program])
+                    self.assertEqual(files[-2:], [(small, "/programs/SmallProgram"),
+                                                  (self.program, "/programs/MyProgram")])
+                    self.assertEqual(expected["/programs/SmallProgram"], (size, hashlib.sha256(data).hexdigest()))
+                    self.assertEqual(expected["/programs/MyProgram"][0], MIB)
+            small.write_bytes(bytes(4095))
+            with self.assertRaisesRegex(ValueError, "4096 bytes"):
+                API["plan"](self.efi, self.system, index, [self.program, small])
+
+    def test_embedded_mode_has_no_dependencies_and_excludes_one_mib(self):
+        for path in self.root.glob("*.lock"):
+            path.unlink()
+        other = self.root / "Minimum"
+        other.write_bytes(bytes(4096))
+        self.program.write_bytes(bytes(MIB - 1))
+        files, expected = API["plan"](self.efi, None, None, [other, self.program])
+        self.assertEqual(files, [(other, "/programs/Minimum"), (self.program, "/programs/MyProgram")])
+        self.assertEqual(set(expected), {API["LOADER"], "/programs/Minimum", "/programs/MyProgram"})
+        with self.assertRaisesRegex(ValueError, "index requires"):
+            API["plan"](self.efi, None, self.index, [other])
+        self.program.write_bytes(bytes(MIB))
+        with self.assertRaisesRegex(ValueError, "1 MiB or more"):
+            API["plan"](self.efi, None, None, [other, self.program])
+
+    def test_embedded_mode_excludes_the_archive_and_index_at_the_cli(self):
+        argv = ["usb", "--efi", "efi", "--program", "test", "--out", "new"]
+        for opts in (["--embedded-system", "--system", "tar"], ["--embedded-system", "--index", "idx"],
+                     ["--full-system"], ["--index", "idx"], ["--embedded-system", "--full-system"]):
+            with patch.object(sys, "argv", argv + opts), redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                API["main"]()
+
+    def test_embedded_mode_rejects_unexpected_system_files(self):
+        check = API["require_archive_only"]
+        with patch.object(subprocess, "check_output", return_value=b""):
+            check("disk", embedded=True)
+        with patch.object(subprocess, "check_output", return_value=b"::/system/desktop.tar\n"), \
+                self.assertRaises(ValueError):
+            check("disk", embedded=True)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mdir", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_embedded_only_minimum_program_on_real_fat(self):
+        self.program.write_bytes(bytes(range(256)) * 16)
+        result = BUILD(self.out, self.efi, None, None, [self.program])
+        self.assertEqual(set(result["files"]), {API["LOADER"], "/programs/MyProgram"})
+        API["require_archive_only"](desktop_usb.partition(self.out), embedded=True)
+        self.assertEqual(API["readback"](self.out, "/programs/MyProgram"), API["identify"](self.program, 4096))
 
     def test_archive_only_rejects_missing_extra_or_unreadable_directory_entries(self):
         check = API["require_archive_only"]
@@ -174,11 +231,13 @@ class DesktopUsbTests(unittest.TestCase):
     def test_reopens_the_real_fat_image_with_two_distinct_original_files(self):
         other = self.root / "AnotherExecutable.x86_64"
         other.write_bytes(b"two" * (MIB // 3 + 5))
-        result = self.build(self.program, other)
+        third = self.root / "SmallProgram"
+        third.write_bytes(b"test" * (31328 // 4))
+        result = self.build(self.program, other, third)
         self.assertEqual(result["bytes"], self.out.stat().st_size)
         self.assertTrue(result["write_protection_required"])
-        self.assertEqual(len(result["files"]), 5)
-        for program in (self.program, other):
+        self.assertEqual(len(result["files"]), 6)
+        for program in (self.program, other, third):
             name = "/programs/" + program.name
             actual = API["readback"](self.out, name)
             self.assertEqual(actual, (program.stat().st_size, hashlib.sha256(program.read_bytes()).hexdigest()))

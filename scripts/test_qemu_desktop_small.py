@@ -1,0 +1,174 @@
+"""Offline acceptance and refusal cases for a small release USB application."""
+from hashlib import sha256
+import json
+from pathlib import Path, PurePosixPath
+import runpy
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+API = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-small.py")))
+USB, BUILD, DISK = API["USB"], API["BUILD"], API["DISK"]
+BOOT = """Orbita OS: UEFI entry reached
+usb: protected BOT capacity=921600 partition=2048 sectors=917504 lun=0 fixed=true wp=true
+desktop-volume: programs=1 deferred=true
+"""
+OPEN = """desktop: load wayland pid=2 mapping+image=8ms sdk_pages=0
+desktop: native window opened wayland pid=2 mount_ms=4
+"""
+EXIT = "desktop job wayland exit=0 slices=9 pid=2 ap_ticks=0 ap_calls=0\n"
+
+
+def frame(shift, cx=926, cy=550, *, rings=True):
+    pixels = bytearray(1920 * 1080 * 3)
+    for y in range(cy-300, cy+300):
+        i = (y * 1920 + cx-480) * 3
+        pixels[i:i+2880] = b"\xff" * 2880
+        if abs(y-cy) < 280:
+            pixels[i+60:i+2820] = bytes(2760)
+        if rings and abs(y-cy) < 205:
+            offset = (y * 1920 + cx) * 3
+            for x in range(-205, 206):
+                v = ((x*x + (y-cy)**2) // 12 + shift) % 256
+                i = offset + 3 * x
+                pixels[i:i+3] = bytes((v, 255-v, 20))
+    return 1920, 1080, pixels
+
+
+class SmallRelease(unittest.TestCase):
+    def test_selects_the_literal_filename_in_programs_with_no_terminal(self):
+        select = USB["select"]
+        for name in API["NAMES"]:
+            key, capture, wait = Mock(), Mock(), Mock()
+            serial = Mock(read_text=Mock(return_value=BOOT))
+            with patch.dict(select.__globals__, gui=mock_gui(), move_pointer=Mock(), wait_folder=wait,
+                            run_target=Mock(return_value=(1214, 701))):
+                self.assertEqual(select(Mock(), serial, key, capture, name=name, run_button=True),
+                                 (BOOT, (1214, 701)))
+            self.assertEqual(wait.call_args_list, [call(capture, "home"), call(capture, "programs")])
+            self.assertEqual(key.call_args_list, [
+                call("ctrl", "shift", "n"), call("ctrl", "l"), call("ctrl", "a"), call("slash"),
+                *(call(c) for c in "programs"), call("ret"), call("ctrl", "f"), call("ctrl", "a"),
+                *(call("minus" if c == "-" else c) for c in name)])
+            capture.assert_called_once_with("selected")
+
+    def test_release_pid_and_one_clean_exit_only_after_input(self):
+        check = API["lifecycle"]
+        self.assertEqual(check(BOOT, BOOT + OPEN, BOOT + OPEN + EXIT), 2)
+        for boot in (BOOT + OPEN, BOOT.replace("wp=true", "wp=false"), BOOT + "shell-clock: 1\n",
+                     BOOT + "desktop-volume: programs=2 deferred=true\n", BOOT + "source-window: pid=1\n"):
+            with self.subTest(boot=boot), self.assertRaises(ValueError):
+                check(boot, boot + OPEN, boot + OPEN + EXIT)
+        for opened in (OPEN.replace("pid=2 mount", "pid=3 mount"), OPEN.replace("sdk_pages=0", "sdk_pages=1"),
+                       OPEN + OPEN, OPEN + EXIT, OPEN + "native: Linux ring3\n", "", OPEN + "desktop: load elf "):
+            with self.subTest(opened=opened), self.assertRaises(ValueError):
+                check(BOOT, BOOT + opened, BOOT + opened + EXIT)
+        for end in ("", EXIT + EXIT, EXIT.replace("pid=2", "pid=4"), EXIT.replace("exit=0", "exit=139"),
+                    EXIT + "PANIC: failure", EXIT + "desktop: builtin terminal", EXIT + "UEFI entry reached"):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                check(BOOT, BOOT + OPEN, BOOT + OPEN + end)
+        with self.assertRaises(ValueError):
+            check(BOOT, BOOT + OPEN + "before input\n", BOOT + OPEN + EXIT)
+
+    def test_counts_only_checked_read_operations_after_selection(self):
+        checked = API["verify_reads"]
+        self.assertEqual(checked((512, 1), (33280, 3)), (32768, 2))
+        for current in ((1024, 2), (33280, 1), (33280, 66), (33281, 3)):
+            with self.assertRaises(ValueError):
+                checked((512, 1), current)
+
+    def test_requires_a_stationary_rim_with_changing_concentric_rings(self):
+        first = frame(0)
+        center = API["window"](first)
+        self.assertEqual(center, (926, 550))
+        self.assertIsNone(API["window"](frame(0, rings=False)))
+        self.assertGreater(API["motion"](first, frame(100), center), .12)
+        self.assertEqual(API["motion"](first, frame(100, cx=990), center), 0)
+        pointer = frame(0)
+        pointer[2][:2048] = b"\xff" * 2048
+        self.assertEqual(API["motion"](first, pointer, center), 0)
+        with self.assertRaises(ValueError):
+            API["window"]((1920, 1080, b""))
+
+    def test_only_the_original_payload_or_its_alias_on_the_boot_medium(self):
+        prepare = API["boot_trial"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            loader = root / "boot.efi"
+            loader.write_bytes(b"efi")
+            payload = b"unchanged fixture"
+            pin = (len(payload), sha256(payload).hexdigest())
+            for name in API["NAMES"]:
+                program = root / name
+                program.write_bytes(payload)
+                args = SimpleNamespace(program=program, efi=loader, system=None)
+                with self.assertRaises(ValueError):
+                    prepare(args)
+                with patch.dict(prepare.__globals__, PROGRAM=pin):
+                    for system in (None, root / "desktop.tar"):
+                        args.system = system
+                        expected = {BUILD["LOADER"]: (3, sha256(b"efi").hexdigest()), "/programs/"+name: pin}
+                        if system:
+                            expected[BUILD["VOLUME"]] = DISK["SYSTEM"]
+                        files = {path: dict(bytes=n, sha256=sha) for path, (n, sha) in expected.items()}
+                        build = Mock(return_value=dict(files=files))
+                        with patch.dict(BUILD, build=build):
+                            prepare(args)
+                            args.pkg(root / "disk")
+                            build.assert_called_once_with(root / "disk", loader, system, None, [program])
+                            with self.assertRaises(ValueError):
+                                args.pkg(root / "again")
+                            files["/programs/"+name]["sha256"] = "changed"
+                            prepare(args)
+                            with self.assertRaises(ValueError):
+                                args.pkg(root / "disk")
+                    loader.write_bytes(b"efi" + payload)
+                    prepare(args)
+                    with self.assertRaisesRegex(ValueError, "embedded"):
+                        args.pkg(root / "disk")
+                    loader.write_bytes(b"efi")
+
+    def test_one_run_and_one_escape_with_a_fresh_readback(self):
+        exercise = API["exercise"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            serial = root / "serial.log"
+            serial.write_text(BOOT)
+            qmp = Mock()
+
+            def press(*args):
+                serial.write_text(BOOT + OPEN)
+                return 1, 2
+
+            def esc(key):
+                self.assertEqual(key, "esc")
+                serial.write_text(BOOT + OPEN + EXIT)
+
+            key = Mock(side_effect=esc)
+            press_run = Mock(side_effect=press)
+            capture = Mock(side_effect=["first", "moving", "closed"])
+            run = Mock(return_value=(key, None, capture, None))
+            path = PurePosixPath("/programs/shm")
+            pins = {str(path): API["PROGRAM"], BUILD["LOADER"]: (3, "efi")}
+            readback = Mock(side_effect=lambda _, name: pins[name])
+            with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 551), None]),
+                            motion=Mock(return_value=.85)), patch.dict(
+                    USB, press_run=press_run, select=Mock(return_value=(BOOT, (1214, 701)))), patch.dict(
+                    DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4)])), patch.dict(
+                    BUILD, readback=readback, require_archive_only=Mock()):
+                exercise(qmp, root, root, None, path=path, pins=pins)
+            press_run.assert_called_once_with(qmp, (1214, 701), serial, BOOT)
+            key.assert_called_once_with("esc")
+            self.assertEqual(capture.call_args_list,
+                             [call("first", settle=False), call("moving"), call("closed")])
+            self.assertEqual([e.args[1] for e in readback.call_args_list], list(pins))
+            self.assertEqual(json.loads((root / "results.json").read_text())["program"], str(path))
+
+
+def mock_gui():
+    return dict(wait_ready=Mock(), wait_for_gui_cycles=Mock())
+
+
+if __name__ == "__main__":
+    unittest.main()

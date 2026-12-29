@@ -1,4 +1,4 @@
-//! Only the active, unprivileged desktop owner can request a large program.
+//! Only the active, unprivileged desktop owner can request a mounted program.
 //! Discovering a name or presenting a directory entry never loads the payload.
 use super::{Arc, MAX_DESKTOP_FILE, Vec};
 use orbita_fs::{AccessRequest, DesktopFiles, FsError, MemoryVolume};
@@ -12,10 +12,27 @@ pub fn mounted_program(path: &str) -> bool {
     })
 }
 
+#[cfg(feature = "source-desktop-disk")]
+mod compact;
+#[cfg(feature = "source-desktop-disk")]
+pub use compact::{CompactFile, MIN_COMPACT_FILE};
+
+/// Large applications must still meet the range reader's one MiB floor.
+#[cfg(feature = "source-desktop-disk")]
+pub fn desktop_source(
+    fs: &mut MemoryVolume, uid: u32, path: &str,
+) -> Result<Arc<dyn orbita_fs::FileSource>, FsError> {
+    let source = selected_source(fs, uid, path)?;
+    if source.range_len().is_none_or(|n| n < crate::MAX_FILE) {
+        return Err(FsError::Corrupted);
+    }
+    Ok(source)
+}
+
 /// Resolve the exact, executable boot inode without reading any of its data.
 /// A mutable replacement, different login or revoked permission fails.
 #[cfg(feature = "source-desktop-disk")]
-pub fn desktop_source(
+pub fn selected_source(
     fs: &mut MemoryVolume, uid: u32, path: &str,
 ) -> Result<Arc<dyn orbita_fs::FileSource>, FsError> {
     if !mounted_program(path) {
@@ -27,7 +44,7 @@ pub fn desktop_source(
         return Err(FsError::Corrupted);
     }
     let length = source.range_len().ok_or(FsError::Unsupported)?;
-    if !(1 << 20..=MAX_DESKTOP_FILE).contains(&length)
+    if !(MIN_COMPACT_FILE..=MAX_DESKTOP_FILE).contains(&length)
         || length as u64 != fs.metadata_literal_file(path)?.size_bytes
     {
         return Err(FsError::Corrupted);

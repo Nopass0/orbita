@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,12 +82,12 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
               fi
-              PYTHONPATH=scripts python3 -B -m unittest test_qemu_desktop_usb
+              PYTHONPATH=scripts python3 -B -m unittest test_qemu_desktop_usb test_qemu_desktop_small
               ;;
             *) exit 2 ;;
           esac
@@ -214,6 +214,15 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
+          if [[ "$RELEASE_PAIR" == compact-names ]]; then
+            cargo test --locked -p orbita-compat --lib --features source-window,source-desktop-disk
+            cargo test --locked -p orbita-shell --lib --features source-desktop-disk
+            cargo test --locked -p orbita-ui --lib --no-default-features --features source-desktop-disk -- source_window
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-compact.efi
+            python3 -B scripts/check_v8_native.py target/desktop-compact.efi
+            exit 0
+          fi
           control=base
           case "$RELEASE_PAIR" in
             gdtr) extra=desktop-owner-gdtr ;;
@@ -253,7 +262,24 @@ jobs:
           if images[0] == images[1]:
               raise ValueError("identical release kernels")
           PYTHON
+      - name: Open the same Debian Weston client under two names on fresh USB boots
+        if: inputs.release_pair == 'compact-names'
+        run: |
+          package=weston_14.0.2-1_amd64.deb
+          curl -fLSs --retry 3 "https://deb.debian.org/debian/pool/main/w/weston/$package" -o "target/$package"
+          echo "cb2cddfc082a6f14d15e4682cdbb9778439f9b89123ed41356f108ccb3ebb48e  target/$package" | sha256sum -c -
+          dpkg-deb -x "target/$package" target/weston
+          original=target/weston/usr/bin/weston-simple-shm
+          echo "381e550976bd0060e6d795bf82f35ca9625a15a3779401beb49ad218ed85b43c  $original" | sha256sum -c -
+          cp "$original" target/shm
+          mkdir target/source-proof
+          for program in "$original" target/shm; do
+            bash scripts/qemu-ci-cpu.sh kvm
+            python3 -B scripts/qemu-desktop-small.py --cpu-accelerator kvm \
+              --efi target/desktop-compact.efi --program "$program" --out "target/source-proof/${program##*/}"
+          done
       - name: Verify and copy the unmodified release executable
+        if: inputs.release_pair != 'compact-names'
         run: |
           python3 -B - <<'PY'
           from pathlib import Path
@@ -274,7 +300,7 @@ jobs:
                   raise ValueError("missing Telegram executable")
           PY
       - name: Compare six fresh production USB boots from Files
-        if: ${{ inputs.release_pair != 'disabled' }}
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names'
         run: |
           mkdir target/source-proof
           control=base
@@ -431,7 +457,7 @@ jobs:
         if: always()
         run: |
           shopt -s nullglob
-          for frame in target/source-proof/*/desktop-*.ppm; do
+          for frame in target/source-proof/*/desktop-*.ppm target/source-proof/*/small-*.ppm; do
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Save only public window captures and numeric measurements
@@ -443,10 +469,11 @@ jobs:
           if-no-files-found: warn
           path: |
             target/source-proof/*/desktop-*.png
+            target/source-proof/*/small-*.png
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
       - name: Collect paired measurements and representative frames
-        if: success() && (inputs.release_pair != 'disabled' || inputs.scheduler_pair)
+        if: success() && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names') || inputs.scheduler_pair)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-pair-summary

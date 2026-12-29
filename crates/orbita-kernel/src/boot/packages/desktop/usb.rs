@@ -126,7 +126,8 @@ fn register_system(
 pub(crate) fn system_files(
     fs: &MemoryVolume,
 ) -> Result<(Arc<dyn FileSource>, Arc<dyn FileSource>), FsError> {
-    CATALOG.get().ok_or(FsError::Unsupported)?.system.open(fs)
+    CATALOG.get().and_then(|catalog| catalog.system.as_ref())
+        .ok_or(FsError::Unsupported)?.open(fs)
 }
 
 struct Program {
@@ -136,7 +137,7 @@ struct Program {
 }
 
 struct Catalog {
-    system: System,
+    system: Option<System>,
     entries: Vec<Program>,
 }
 
@@ -202,9 +203,7 @@ impl FileSource for Libraries {
     }
 }
 
-fn inventory(
-    fat: &mut FatVolume<'_>,
-) -> Result<(FatDirEntry, Vec<(String, FatDirEntry)>), FsError> {
+fn archive(fat: &mut FatVolume<'_>) -> Result<FatDirEntry, FsError> {
     let mut candidates = fat
         .list_dir("/system")
         .map_err(|_| FsError::NotFound)?
@@ -214,9 +213,22 @@ fn inventory(
     if system.is_dir || system.size as usize != VOLUME_BYTES || candidates.next().is_some() {
         return Err(FsError::Corrupted);
     }
+    Ok(system)
+}
+
+fn inventory(
+    fat: &mut FatVolume<'_>,
+) -> Result<(Option<FatDirEntry>, Vec<(String, FatDirEntry)>), FsError> {
+    // Only a build with the embedded desktop libraries can run compact
+    // clients. Disk-only test profiles retain their old catalog contract.
+    let minimum = if cfg!(feature = "desktop-usb-files") {
+        orbita_compat::native::image::source::MIN_COMPACT_FILE
+    } else {
+        orbita_compat::MAX_FILE
+    };
     let mut entries = Vec::new();
     for entry in fat.list_dir("/programs").map_err(|_| FsError::NotFound)? {
-        if entry.is_dir || !(1 << 20..=MAX_DESKTOP_FILE).contains(&(entry.size as usize)) {
+        if entry.is_dir || !(minimum..=MAX_DESKTOP_FILE).contains(&(entry.size as usize)) {
             continue;
         }
         let path = format!("/programs/{}", entry.name);
@@ -242,6 +254,10 @@ fn inventory(
     {
         return Err(FsError::Corrupted);
     }
+    // A compact-only medium has no dependency on a separate archive.
+    // A mixed medium keeps all archive and optional index checks.
+    let large = entries.iter().any(|(_, e)| e.size as usize >= orbita_compat::MAX_FILE);
+    let system = if large { Some(archive(fat)?) } else { None };
     Ok((system, entries))
 }
 
@@ -281,9 +297,9 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         .try_reserve_exact(programs.len())
         .map_err(|_| FsError::NoSpace)?;
     #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-    let system = register_system(fs, mount, entry)?;
+    let system = entry.map(|item| register_system(fs, mount, item)).transpose()?;
     #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
-    let system = install(
+    let system = entry.map(|entry| install(
         fs,
         LIBRARIES,
         VOLUME_BYTES,
@@ -293,7 +309,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             entry,
             digest: Once::new(),
         }),
-    )?;
+    )).transpose()?;
     let result = (|| {
         for (path, item) in programs {
             let file = Arc::new(mount.deferred(&path, &item)?);
@@ -313,9 +329,11 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
-        #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-        let _ = fs.remove_path(INDEX);
-        let _ = fs.remove_path(LIBRARIES);
+        if system.is_some() {
+            #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+            let _ = fs.remove_path(INDEX);
+            let _ = fs.remove_path(LIBRARIES);
+        }
         return Err(e);
     }
     let count = entries.len();
@@ -348,17 +366,20 @@ pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileS
         .find(|entry| entry.path == path)
         .ok_or(FsError::PermissionDenied)?;
     let source = fs.file_source(path)?;
-    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-    system_files(fs)?;
-    #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
-    {
-        let system = fs.file_source(LIBRARIES)?;
-        if !catalog.system.ptr_eq(&Arc::downgrade(&system)) || system.range_failed() {
-            return Err(FsError::PermissionDenied);
-        }
-    }
     if !program.checked.ptr_eq(&Arc::downgrade(&source)) || source.range_failed() {
         return Err(FsError::PermissionDenied);
+    }
+    if source.range_len().ok_or(FsError::Unsupported)? >= orbita_compat::MAX_FILE {
+        #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+        system_files(fs)?;
+        #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
+        {
+            let checked = catalog.system.as_ref().ok_or(FsError::Unsupported)?;
+            let system = fs.file_source(LIBRARIES)?;
+            if !checked.ptr_eq(&Arc::downgrade(&system)) || system.range_failed() {
+                return Err(FsError::PermissionDenied);
+            }
+        }
     }
     Ok(source)
 }
@@ -395,7 +416,7 @@ pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
         u8::from(c.clock_ok),
     ));
     #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-    if let Some(catalog) = CATALOG.get() {
-        catalog.system.report(stage, time);
+    if let Some(system) = CATALOG.get().and_then(|catalog| catalog.system.as_ref()) {
+        system.report(stage, time);
     }
 }

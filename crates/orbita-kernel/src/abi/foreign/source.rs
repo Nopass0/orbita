@@ -35,16 +35,41 @@ pub(crate) fn micros() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }
 
+/// The user-facing file and its original authority always travel together.
+/// A boot file can never fall back to home lookup or a package alias.
+pub(crate) enum Authority {
+    Home,
+    #[cfg(feature = "desktop-usb-files")]
+    Usb(source::CompactFile),
+}
+
+impl Authority {
+    pub(crate) fn check(
+        &self, fs: &mut MemoryVolume, uid: u32, path: &str, version: &Arc<Vec<u8>>,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Home => source::authorize(fs, uid, path, version),
+            #[cfg(feature = "desktop-usb-files")]
+            Self::Usb(file) => {
+                let boot = crate::boot::packages::desktop::disk_source(fs, path)
+                    .map_err(|_| DENIED)?;
+                file.authorize(fs, uid, path, version, &boot)
+            }
+        }.map_err(|_| DENIED)
+    }
+}
+
 pub(crate) fn launch<T>(
     fs: &mut MemoryVolume,
     uid: u32,
     path: &str,
     version: Arc<Vec<u8>>,
-    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords) -> Result<T, String>,
+    authority: Authority,
+    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords, Authority) -> Result<T, String>,
 ) -> Result<T, String> {
     #[cfg(feature = "test-source-plan")]
     let begin = micros();
-    source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+    authority.check(fs, uid, path, &version)?;
     #[cfg(feature = "test-source-plan")]
     let checked = micros();
     #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
@@ -88,12 +113,12 @@ pub(crate) fn launch<T>(
         if !Arc::ptr_eq(&image.version(), &version) {
             return Err(DENIED.into());
         }
-        source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+        authority.check(fs, uid, path, &version)?;
         #[cfg(feature = "test-source-plan")]
         let spans = image.regions();
         #[cfg(feature = "test-source-plan")]
         let ready = micros();
-        let result = run(fs, image, &mut records);
+        let result = run(fs, image, &mut records, authority);
         #[cfg(feature = "test-source-plan")]
         {
             // Also drain on admission failure, before printing the summary.

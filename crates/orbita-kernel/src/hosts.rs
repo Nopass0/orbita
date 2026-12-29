@@ -156,7 +156,8 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err("run: foreground execution required".into());
         }
         let uid = env.login_uid().unwrap_or(1000);
-        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, launch, records| {
+        use crate::abi::foreign::source::{Authority, launch};
+        launch(fs, uid, path, source, Authority::Home, |fs, launch, records, _| {
             #[cfg(any(feature = "test-source-dynamic", feature = "desktop-source-window"))]
             if let orbita_compat::native::image::source::Launch::Linked(main) = launch {
                 #[cfg(not(feature = "desktop-source-window"))]

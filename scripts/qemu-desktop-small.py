@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Open the unchanged Debian weston-simple-shm through Files on a release USB boot.
+
+No terminal, test-kit, secondary disk or network. Either use the original
+filename or supply the same bytes under the short name shm.
+"""
+from hashlib import sha256
+import json
+import mmap
+from pathlib import Path, PurePosixPath
+import re
+import runpy
+import time
+
+import desktop_usb
+from gui_fixture import actions, arguments, changed, run
+
+USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
+BUILD, DISK = USB["BUILD"], USB["CLIENT"]
+PROGRAM, NAME = USB["FILES"]["CLIENT"], USB["FILES"]["NAME"]
+EXIT = "desktop job wayland exit="
+NAMES = (NAME, "shm")
+WHITE = re.compile(rb"[\xf0-\xff]{2700,}")
+
+
+def window(frame):
+    """Find Weston's 960x600 buffer by its white rim and concentric moving rings."""
+    w, h, rgb = frame
+    if (w, h) != (1920, 1080) or len(rgb) != w * h * 3:
+        raise ValueError("expected the standard 1080p release desktop")
+
+    def pixel(x, y):
+        i = 3 * (y * w + x)
+        return rgb[i:i+3]
+
+    def distance(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b))
+
+    # The top 20 rows are white. The window may be offset by another
+    # open app. Refine the centre against the pixels on four equal radii.
+    for y in range(50, h - 580, 9):
+        band = WHITE.search(rgb[3*w*y:3*w*(y+1)])
+        if band is None:
+            continue
+        middle = round((band.start() + band.end()) / 6)
+        candidates = []
+        for cx in (middle, middle - 1, middle + 1):
+            if not 480 <= cx <= w-480:
+                continue
+            for cy in range(y + 280, min(y + 302, h - 299)):
+                if any(min(pixel(cx + dx, cy + dy)) < 230
+                       for dx, dy in ((-470, 0), (470, 0), (0, 290), (0, -290))):
+                    continue
+                radii = range(8, 200, 4)
+                rings = [pixel(cx + r, cy) for r in radii]
+                if sum(distance(a, b) > 80 for a, b in zip(rings, rings[1:])) < 20:
+                    continue
+                error = [max(distance(a, pixel(cx + dx, cy + dy))
+                             for dx, dy in ((-r, 0), (0, r), (0, -r))) for a, r in zip(rings, radii)]
+                if sum(d <= 85 for d in error) >= 36:
+                    candidates.append((sum(error), (cx, cy)))
+        if candidates:
+            return min(candidates)[1]
+    return None
+
+
+def motion(first, later, center):
+    """Ignore the title bar, pointer and all changes outside the animated disk."""
+    if center is None or window(later) != center:
+        return 0
+    x, y = center
+    return changed(first, later, (x-160, y-160, x+160, y+160))
+
+
+def lifecycle(before, running, after):
+    """Require one release job between the Files gesture and a single Escape."""
+    USB["cold"](before)
+    USB["boot_state"](running)
+    if not running.startswith(before) or not after.startswith(running):
+        raise ValueError("release session changed")
+    rows = [row for row in after.splitlines() if row.startswith((USB["LOAD"], USB["WINDOW"], EXIT))]
+    if len(rows) != 3 or rows[1] not in running or rows[2] not in after[len(running):]:
+        raise ValueError("unexpected activation, window or exit order")
+    job = re.fullmatch(USB["LOAD"] + r"pid=([1-9]\d*) mapping\+image=\d+ms sdk_pages=0", rows[0])
+    if not job:
+        raise ValueError("expected one private desktop job")
+    pid = int(job[1])
+    if (not re.fullmatch(USB["WINDOW"] + rf"pid={pid} mount_ms=\d+", rows[1])
+            or not re.fullmatch(EXIT + rf"0 slices=\d+ pid={pid} ap_ticks=\d+ ap_calls=\d+", rows[2])
+            or any(after.count(tag) != 1 for tag in (USB["LOAD"], USB["WINDOW"], EXIT))
+            or after.count("desktop-volume: programs=") != 1
+            or any(tag in after for tag in ("desktop: load elf ", "[app] elf:", "unowned frame"))):
+        raise ValueError("job failed or changed identity")
+    USB["boot_state"](after.replace(rows[2], "", 1))
+    return pid
+
+
+def verify_reads(baseline, observed):
+    """QEMU counts the whole protected device, including filesystem metadata."""
+    size, count = (b - a for a, b in zip(baseline, observed, strict=True))
+    if size < PROGRAM[0] or size % 512 or not 0 < count <= size // 512:
+        raise ValueError("missing USB reads or invalid device counters")
+    return size, count
+
+
+def exercise(qmp, out, root, verifier, *, path, pins):
+    serial = root / "serial.log"
+    key, _, capture, _ = actions(qmp, out, root, verifier, "small")
+    before, target = USB["select"](qmp, serial, key, capture, name=path.name, run_button=True)
+    baseline = DISK["media_stats"](qmp, operations=True)
+    start, released = USB["press_run"](qmp, target, serial, before)
+    print("pressed Files Run", path, flush=True)
+
+    def wait(marker, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            text = serial.read_text(errors="replace")
+            complete = text[:text.rfind("\n") + 1]
+            if marker in complete:
+                return
+            USB["boot_state"](complete)
+            time.sleep(.025)
+        raise TimeoutError(f"missing {marker}")
+
+    wait(USB["WINDOW"], 240)
+    opened = time.monotonic_ns()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        first = capture("first", settle=False)
+        visible = time.monotonic_ns()
+        center = window(first)
+        if center:
+            break
+    else:
+        raise TimeoutError("no Weston frame on the desktop")
+    for _ in range(5):
+        second = capture("moving")
+        ratio = motion(first, second, center)
+        if ratio > .12:
+            break
+    else:
+        raise ValueError("no animation inside the Weston client")
+    running = serial.read_text(errors="replace")
+    USB["boot_state"](running)
+    pressed = time.monotonic_ns()
+    key("esc")
+    wait(EXIT, 60)
+    closed = capture("closed")
+    gone = time.monotonic_ns()
+    if window(closed) or not start < released < opened < visible < pressed < gone:
+        raise ValueError("window remained open or host observations reordered")
+    pid = lifecycle(before, running, serial.read_text(errors="replace"))
+    reads, operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
+    medium = root / "packages.img"
+    BUILD["require_archive_only"](desktop_usb.partition(medium), embedded=BUILD["VOLUME"] not in pins)
+    for name, pin in pins.items():
+        if BUILD["readback"](medium, name) != pin:
+            raise ValueError("USB files changed during the run")
+    report = dict(program=str(path), program_bytes=PROGRAM[0], sha256=PROGRAM[1], pid=pid,
+                  efi_sha256=pins[BUILD["LOADER"]][1], system_archive=BUILD["VOLUME"] in pins,
+                  launched_from="files", run_clicks=1, escape_strokes=1, exit=0, network=False,
+                  device_writes=0, device_reads_after_selection_bytes=reads,
+                  device_read_operations_after_selection=operations,
+                  center=center, changed_fraction=round(ratio, 5),
+                  host_observed_ns=dict(press_to_window_log=opened-start, run_hold=released-start,
+                                        press_to_first_frame=visible-start,
+                                        release_to_first_frame=visible-released, escape_to_closed=gone-pressed))
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("DESKTOP_SMALL_FILES_PASS", json.dumps(report), flush=True)
+
+
+def boot_trial(args):
+    if args.program.name not in NAMES:
+        raise ValueError(f"use {NAME} or the short name shm")
+    DISK["validate"](args.program, PROGRAM)
+    path = PurePosixPath(BUILD["program_path"](args.program))
+    pins = {}
+
+    def media(image):
+        if pins:
+            raise ValueError("one fresh USB boot required")
+        BUILD["file_size"](args.efi)
+        with args.efi.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as loader:
+            if loader.find(args.program.read_bytes()) >= 0:
+                raise ValueError("client is already embedded in EFI")
+            expected = {BUILD["LOADER"]: (len(loader), sha256(loader).hexdigest()), str(path): PROGRAM}
+        if args.system is not None:
+            expected[BUILD["VOLUME"]] = DISK["SYSTEM"]
+        files = BUILD["build"](image, args.efi, args.system, None, [args.program])["files"]
+        if files != {name: dict(bytes=size, sha256=digest) for name, (size, digest) in expected.items()}:
+            raise ValueError("unexpected boot medium or wrong client")
+        pins.update(expected)
+
+    args.pkg = media
+    return lambda *a: exercise(*a, path=path, pins=pins)
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.add_argument("--program", required=True, type=Path)
+    parser.add_argument("--system", type=Path, help="optionally include the pinned desktop.tar")
+    args = parser.parse_args()
+    run(args, boot_trial(args), network=False, cpus=1, memory_mib=3072, usb_boot=True)

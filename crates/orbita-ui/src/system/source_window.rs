@@ -54,7 +54,7 @@ impl Selection {
     pub fn capture(fs: &mut MemoryVolume, uid: u32, path: &str) -> Option<Self> {
         #[cfg(feature = "source-desktop-disk")]
         if source::mounted_program(path) {
-            let file = source::desktop_source(fs, uid, path).ok()?;
+            let file = source::selected_source(fs, uid, path).ok()?;
             let meta = fs.metadata_literal_file(path).ok()?;
             return Some(Self {
                 path: path.into(),
@@ -136,7 +136,7 @@ impl Selection {
             return Err(Failure::Access);
         };
         let selected = version.upgrade().ok_or(Failure::Changed)?;
-        let active = source::desktop_source(fs, uid, path).map_err(|_| Failure::Access)?;
+        let active = source::selected_source(fs, uid, path).map_err(|_| Failure::Access)?;
         if !Arc::ptr_eq(&selected, &active) {
             return Err(Failure::Changed);
         }
@@ -218,11 +218,11 @@ mod tests {
         const SIZE: usize = 1 << 20;
 
         #[derive(Default)]
-        struct File(AtomicBool);
+        struct File(AtomicBool, Option<usize>);
 
         impl FileSource for File {
             fn range_len(&self) -> Option<usize> {
-                Some(SIZE)
+                Some(self.1.unwrap_or(SIZE))
             }
             fn range_failed(&self) -> bool {
                 self.0.load(SeqCst)
@@ -240,6 +240,28 @@ mod tests {
             fs.install_source(PROGRAM, SIZE, source).unwrap();
             fs.set_owner_path(PROGRAM, 0, 0).unwrap();
             fs.set_permissions_path(PROGRAM, InodePermissions(0o555)).unwrap();
+        }
+
+        #[test]
+        fn compact_original_and_renamed_copy_are_distinct_metadata_only_choices() {
+            let mut fs = fixture();
+            fs.create_dir_all("/programs").unwrap();
+            let names = ["/programs/weston-simple-shm", "/programs/shm"];
+            for path in names {
+                let file = Arc::new(File(AtomicBool::new(false), Some(31328)));
+                fs.install_source(path, 31328, file).unwrap();
+                fs.set_owner_path(path, 0, 0).unwrap();
+                fs.set_permissions_path(path, InodePermissions(0o555)).unwrap();
+            }
+            for (path, other) in [(names[0], names[1]), (names[1], names[0])] {
+                let choice = Selection::capture(&mut fs, 1000, path).unwrap();
+                assert!(choice.mounted() && choice.permitted());
+                let selected = choice.resolve_mounted(&mut fs, 1000, path).unwrap();
+                assert_eq!(selected.range_len(), Some(31328));
+                assert!(Arc::ptr_eq(&selected, &fs.file_source(path).unwrap()));
+                assert!(!Arc::ptr_eq(&selected, &fs.file_source(other).unwrap()));
+                assert_eq!(choice.resolve_mounted(&mut fs, 1000, other).err(), Some(Failure::Changed));
+            }
         }
 
         #[test]

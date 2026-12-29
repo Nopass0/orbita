@@ -131,7 +131,7 @@ pub(super) fn window(
         }
         #[cfg(feature = "source-desktop-disk")]
         if fs.file_source(&path).is_ok_and(|source| source.range_failed() || source.range_len().is_some()) {
-            let Ok(file) = image::source::desktop_source(fs, uid, &path) else {
+            let Ok(file) = image::source::selected_source(fs, uid, &path) else {
                 return CommandResult::err("bg: mounted program unavailable", None);
             };
             return result(true, name, host.start_mounted_window(env, fs, &path, file, args, grant));
