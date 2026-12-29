@@ -1,0 +1,89 @@
+"""Controller and detector tests. Inert rectangles only, no vendor screenshots or binaries."""
+import unittest
+from unittest.mock import Mock, patch
+
+import desktop_setup as setup
+from frame_timing import Sample
+
+
+def blank():
+    return 1920, 1080, b"\x10" * (1920*1080*3)
+
+
+def blocks(cx=932, cy=701, *, controls=True, labels=True):
+    rgb = bytearray(blank()[2])
+
+    def paint(x, y, w, h, color):
+        for row in range(y+cy, y+cy+h):
+            i = 3*(row*1920 + x+cx)
+            rgb[i:i+w*3] = color*w
+
+    paint(-480, -450, 960, 600, setup.SLATE)
+    if controls:
+        paint(-108, -16, 102, 32, setup.CANCEL)
+        paint(6, -16, 102, 32, setup.RETRY)
+    if labels:
+        for x, y, w, h in [(-28, -330, 55, 4), (-28, -249, 56, 43),
+                           (-50, -127, 100, 4), (-100, -91, 200, 5),
+                           (-71, -3, 28, 5), (44, -3, 27, 5)]:
+            paint(x, y, w, h, b"\xf0"*3)
+    return 1920, 1080, bytes(rgb)
+
+
+class PausedInstaller(unittest.TestCase):
+    def test_blank_wrong_geometry_missing_controls_and_missing_text_are_not_accepted(self):
+        for frame in (blank(), blocks(controls=False), blocks(labels=False)):
+            self.assertIsNone(setup.paused(frame))
+        with self.assertRaises(ValueError):
+            setup.paused((1920, 1080, b""))
+        self.assertEqual(setup.paused(blocks()), (932, 701))
+        self.assertEqual(setup.paused(blocks(907, 677)), (907, 677))
+
+    def test_pause_must_be_stable_and_a_screenshot_alone_never_confirms_return(self):
+        empty, frame = blank(), blocks()
+        trial = setup.Setup(empty, 1000)
+        job = dict(pid=3, mount_ms=10)
+        self.assertIsNone(trial.observe(dict(pid=3), frame, Sample(1001, 1002)))
+        self.assertIsNone(trial.observe(job, frame, Sample(1005, 1015)))
+        self.assertIsNone(trial.observe(job, empty, Sample(1020, 1040)))
+        self.assertIsNone(trial.observe(job, frame, Sample(1050, 1065)))
+        self.assertEqual(trial.observe(job, frame, Sample(1080, 1089)), "retry")
+        span = trial.report["paused"]
+        self.assertEqual((span["lower_ns"], span["upper_ns"]), (20, 65))
+        self.assertNotEqual(trial.result(job), "installer_cancelled")
+        qmp = Mock()
+        with patch.object(setup, "move_pointer") as move, patch.object(setup.time, "sleep"), \
+                patch.object(setup.time, "monotonic_ns", side_effect=(1090, 1095, 1170, 1180)):
+            trial.press(qmp, "retry", Mock())
+            move.assert_any_call(qmp, 989, 701)
+            with self.assertRaises(ValueError):
+                trial.press(qmp, "retry", Mock())
+            with self.assertRaises(ValueError):
+                trial.observe(job, blocks(920, 708), Sample(1098, 1099))
+            self.assertIsNone(trial.observe(job, frame, Sample(1100, 1120)))
+            self.assertEqual(trial.observe(job, frame, Sample(1150, 1168)), "cancel")
+            trial.press(qmp, "cancel", Mock())
+            move.assert_any_call(qmp, 875, 701)
+        self.assertEqual([call.kwargs["events"][0]["data"]["down"] for call in qmp.call.call_args_list],
+                         [True, False, True, False])
+        self.assertIsNone(trial.observe(job, empty, Sample(1200, 1220)))
+        self.assertFalse(trial.report["returned"])
+        trial.observe(dict(job, exit=0), frame, Sample(1250, 1260))
+        self.assertFalse(trial.report["returned"])
+        trial.observe(dict(job, exit=0), empty, Sample(1300, 1320))
+        self.assertTrue(trial.report["returned"])
+        self.assertEqual(trial.result(dict(job, exit=1)), "installer_exited")
+        self.assertEqual(trial.result(dict(job, exit=0)), "installer_cancelled")
+
+    def test_failure_cannot_leave_the_mouse_pressed(self):
+        trial = setup.Setup(blank(), 0)
+        qmp = Mock()
+        with self.assertRaises(ValueError):
+            trial.press(qmp, "retry", Mock())
+        trial.center = 932, 701
+        with patch.object(setup, "move_pointer"), patch.object(setup.time, "sleep"), \
+                self.assertRaises(OSError):
+            trial.press(qmp, "retry", Mock(side_effect=OSError))
+        self.assertEqual(qmp.call.call_count, 2)
+        self.assertFalse(qmp.call.call_args.kwargs["events"][0]["data"]["down"])
+        self.assertEqual(trial.report["presses"], [])

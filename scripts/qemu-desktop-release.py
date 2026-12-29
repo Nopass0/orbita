@@ -14,6 +14,7 @@ import time
 
 import desktop_release as release
 import desktop_failure
+import desktop_setup
 import desktop_usb
 from gui_fixture import actions, arguments, changed, run
 
@@ -109,18 +110,41 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
     frames, samples = [], []
     deadline = start + 45_000_000_000
     saw_window = None
-    for i in range(60):
+    setup = desktop_setup.Setup(initial["selected"], start) if any(".tools/" in key for key in pins) else None
+
+    def record(label=None):
+        name = f"{len(frames):02}"
+        shot, when = capture(name, settle=False, timed=True)
+        frames.append(when.finish - start)
+        if label:
+            (out / f"release-{label}.ppm").hardlink_to(out / f"release-{name}.ppm")
+        return shot, when
+
+    while len(frames) < 60:
+        i = len(frames)
         running = serial.read_text(errors="replace")
         job = observe(before, running)
         if "mount_ms" in job and saw_window is None:
             saw_window = time.monotonic_ns() - start
-            deadline = min(deadline, start + saw_window + 4_000_000_000)
-        frame = capture(f"{i:02}", settle=False)
-        elapsed = time.monotonic_ns() - start
-        frames.append(elapsed)
+            if setup is None:
+                deadline = min(deadline, start + saw_window + 4_000_000_000)
+        frame, sample = record()
         if saw_window is not None:
             samples.append(round(changed(initial["selected"], frame, (435, 205, 1485, 895)), 5))
-        if "exit" in job or time.monotonic_ns() >= deadline:
+        if time.monotonic_ns() >= deadline:
+            break
+        if setup is not None:
+            action = setup.observe(job, frame, sample)
+            if action and len(frames) < 59:
+                label = "paused" if action == "retry" else "paused-again"
+                (out / f"release-{label}.ppm").hardlink_to(out / f"release-{i:02}.ppm")
+                setup.press(qmp, action, record)
+            if setup.report["returned"]:
+                (out / "release-returned.ppm").hardlink_to(out / f"release-{i:02}.ppm")
+                break
+            if "exit" in job and len(setup.report["presses"]) != 2:
+                break
+        elif "exit" in job:
             break
         time.sleep(.25 if i < 16 else 1)
     after = serial.read_text(errors="replace")
@@ -132,18 +156,21 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
     for name, pin in pins.items():
         if BUILD["readback"](root / "packages.img", name) != pin:
             raise ValueError("read-only image changed")
-    result = status(job, samples)
+    result = setup.result(job) if setup else status(job, samples)
     report = dict(app=app, result=result, job=job, network=False, disk_writes=0, device_bytes=reads,
                   operations=requests, hold_ns=released-start, window_log_ns=saw_window,
                   screenshots_ns=frames, changed_fraction=samples, media=pins,
                   vendor_sha256=release.PROGRAMS[app][0],
                   private_executable=any(".tools/" in key for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
+    if setup is not None:
+        report["setup"] = setup.report
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
-    if result != "window_candidate" or reads == 0 or requests == 0:
-        raise ValueError("no sustained upstream desktop frame")
+    expected = "installer_cancelled" if setup else "window_candidate"
+    if result != expected or reads == 0 or requests == 0:
+        raise ValueError("upstream desktop interaction not confirmed")
 
 
 def verify_inputs(pins, app, program, resources, tools=()):
