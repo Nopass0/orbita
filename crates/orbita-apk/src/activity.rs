@@ -1760,6 +1760,10 @@ impl State {
                 } => {
                     let index = usize::from(field);
                     let kind = *p.fields.get(index).ok_or(Bad)?;
+                    if matches!(kind, Field::Fragment(_)) {
+                        self.fragment_field(p, frame, index, (actor, register), store)?;
+                        continue;
+                    }
                     if matches!(
                         kind,
                         Field::MemberInt(..) | Field::MemberInts(..) | Field::Instance(_)

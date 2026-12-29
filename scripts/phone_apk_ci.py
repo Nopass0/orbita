@@ -25,9 +25,9 @@ COUNTERS = {
 }
 WINDOWS = runpy.run_path(str(HERE / "qemu-apk-window.py"))
 FRAGMENTS = runpy.run_path(str(HERE / "qemu-apk-fragment.py"))
-CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade", "fragment", "args")
+CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade", "fragment", "args", "choice", "caption", "fields")
 TARGETS = ("x86_64", "arm64")
-# Leave room for fifteen small JSON reports and archive headers below 24 MB.
+# Leave room for eighteen small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 

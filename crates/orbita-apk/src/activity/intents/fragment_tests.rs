@@ -256,3 +256,185 @@ fn args_screen_aliases_only_an_initialized_scalar_bundle_for_this_event() {
     assert!(get(&s, &mut b, method).is_err());
     assert!(get(&s, &mut fresh, method).is_err());
 }
+
+#[test]
+fn caption_screen_forwards_the_actual_attached_activity_and_package_resources() {
+    use crate::dex::Access;
+    let (p, mut s, mut frame) = prepare_from(include_bytes!("../../../tests/caption/Caption.apk"));
+    let plan = p.fragment.unwrap();
+    let mut b = Budget::new(&s).unwrap();
+    for op in [Defaults, HostActivity, HostResources] {
+        assert!(s.fragment_call(&p, &mut frame, op, &[Fragment]).is_err());
+    }
+    queue(&p, &mut s, &mut frame);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, attach, Attach, &[Fragment, This]);
+    let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert!(
+        s.fragment_call(&p, &mut view, HostResources, &[This])
+            .is_err()
+    );
+    s.attached = false;
+    assert!(
+        s.fragment_call(&p, &mut view, HostActivity, &[Fragment])
+            .is_err()
+    );
+    s.attached = true;
+    s.fragment_call(&p, &mut view, HostResources, &[Fragment])
+        .unwrap();
+    let resources = view.result.take().unwrap();
+    assert_eq!(
+        s.platform(&p, Call::GetResources, &[This], &mut b),
+        Ok(Some(resources))
+    );
+    let fallback = s
+        .platform(
+            &p,
+            Call::ResourceString,
+            &[resources, Int(0x7f03_0000)],
+            &mut b,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(fallback.text(&p, &s).unwrap(), "Ready");
+    assert!(
+        s.platform(
+            &p,
+            Call::ResourceString,
+            &[resources, Int(0x7f01_0001)],
+            &mut b
+        )
+        .is_err()
+    );
+    let mut helper = s
+        .fragment_call(&p, &mut view, Defaults, &[Fragment])
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(helper.method), plan.defaults);
+    assert!(
+        s.fragment_call(&p, &mut helper, Defaults, &[Fragment])
+            .is_err()
+    );
+    assert!(
+        s.fragment_call(&p, &mut helper, HostResources, &[Fragment])
+            .is_err()
+    );
+    s.fragment_call(&p, &mut helper, HostActivity, &[Fragment])
+        .unwrap();
+    assert_eq!(helper.result, Some(This));
+    let store = s
+        .preference(&p, Access::DefaultStore, &[helper.result.unwrap()], &mut b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.stores.len(), 1);
+    assert_eq!(s.stores[0], "dev.orbita.caption_preferences");
+    let key = Value::Platform("caption");
+    assert_eq!(
+        s.preference(&p, Access::Text, &[store, key, fallback], &mut b),
+        Ok(Some(fallback))
+    );
+    assert!(!s.preferences.dirty);
+    assert!(b.editors.is_empty());
+}
+
+#[test]
+fn fields_screen_keeps_view_handles_inside_the_detached_fragment_page() {
+    use crate::dex::FragmentField as Slot;
+    let (p, mut s, mut screen) = prepare_from(include_bytes!("../../../tests/fields/Fields.apk"));
+    let slot = |kind| {
+        p.fields
+            .iter()
+            .position(|f| *f == Field::Fragment(kind))
+            .unwrap()
+    };
+    let page = slot(Slot::View(None));
+    let button = slot(Slot::View(Some(Node::Button)));
+    let title = slot(Slot::String);
+    let message = Value::String(p.strings.iter().position(|s| s == "Stored field").unwrap() as u16);
+    let plan = p.fragment.unwrap();
+    s.fragment_call(&p, &mut screen, Manager, &[This]).unwrap();
+    s.allocate_fragment(screen.method).unwrap();
+    let mut init = s
+        .fragment_call(&p, &mut screen, Init, &[Fragment])
+        .unwrap()
+        .unwrap();
+    init.put(0, message);
+    assert!(
+        s.fragment_field(&p, &mut init, title, (1, 0), true)
+            .is_err()
+    );
+    init.ip = 1;
+    s.fragment_call(&p, &mut init, BaseInit, &[Fragment])
+        .unwrap();
+    assert!(
+        s.fragment_field(&p, &mut init, button, (1, 0), true)
+            .is_err()
+    );
+    s.fragment_field(&p, &mut init, title, (1, 0), true)
+        .unwrap();
+    commit(&p, &mut s, &mut screen);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, attach, Attach, &[Fragment, This]);
+    let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let host = s.find(HOST).unwrap();
+    let root = s
+        .framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), host, Int(0)],
+            &mut 0,
+        )
+        .unwrap()
+        .unwrap();
+    let label = s
+        .framework(&p, Call::FindDescendant, &[root, Int(LABEL)], &mut 0)
+        .unwrap()
+        .unwrap();
+    for value in [host, This, Value::ArchiveUri, message] {
+        view.put(0, value);
+        assert!(s.fragment_field(&p, &mut view, page, (1, 0), true).is_err());
+    }
+    view.put(0, root);
+    assert!(
+        s.fragment_field(&p, &mut view, button, (1, 0), true)
+            .is_err()
+    );
+    s.fragment_field(&p, &mut view, page, (1, 0), true).unwrap();
+    view.put(0, label);
+    assert!(
+        s.fragment_field(&p, &mut view, title, (1, 0), true)
+            .is_err()
+    );
+    s.fragment_field(&p, &mut view, button, (1, 0), true)
+        .unwrap();
+    for (index, value) in [(page, root), (button, label), (title, message)] {
+        assert!(
+            s.fragment_field(&p, &mut screen, index, (3, 0), false)
+                .is_err()
+        );
+        s.fragment_field(&p, &mut view, index, (1, 0), false)
+            .unwrap();
+        assert_eq!(view.get(0), Ok(value));
+    }
+    let mut created = seq.advance(&mut s, &p, Some(root)).unwrap().unwrap();
+    assert!(
+        s.fragment_field(&p, &mut created, button, (0, 1), false)
+            .is_err()
+    );
+    created.ip = 1;
+    s.fragment_call(&p, &mut created, Created, &[Fragment, root, Int(0)])
+        .unwrap();
+    s.fragment_field(&p, &mut created, button, (0, 1), false)
+        .unwrap();
+    assert_eq!(created.get(1), Ok(label));
+    assert!(
+        s.fragment_field(&p, &mut created, button, (0, 1), true)
+            .is_err()
+    );
+}

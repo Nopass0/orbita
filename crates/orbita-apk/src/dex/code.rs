@@ -133,6 +133,9 @@ impl Compiler<'_> {
                                             | FragmentOp::Begin
                                             | FragmentOp::Replace
                                             | FragmentOp::GetArguments
+                                            | FragmentOp::HostActivity
+                                            | FragmentOp::HostResources
+                                            | FragmentOp::Defaults
                                     )
                                     | Call::GetInflater
                                     | Call::InflateDetached

@@ -155,10 +155,15 @@ class PhoneCi(unittest.TestCase):
                     ci.scenario(name)
 
     def test_each_fragment_reopens_from_its_own_signed_package(self):
-        for name, other, cost in [("fragment", "args", (31, 37)), ("args", "fragment", (43, 49))]:
+        for name, other, cost in [
+            ("fragment", "args", (31, 37)), ("args", "fragment", (43, 49)),
+            ("choice", "fields", (35, 42)), ("caption", "choice", (44, 51)),
+            ("fields", "caption", (37, 43)),
+        ]:
+            click = (13, 13) if name == "caption" else (4, 4)
             self.assertEqual(ci.scenario(name), (["qemu-apk-fragment.py", "--app", name],
                              ("opened", "pressed", "reopened", "pressed-again"),
-                             ((2, 2), cost, (4, 4)) * 2))
+                             ((2, 2), cost, click) * 2))
             with patch.dict(ci.FRAGMENTS["DIGESTS"], {name: ci.FRAGMENTS["DIGESTS"][other]}):
                 with self.assertRaises(ValueError):
                     ci.scenario(name)
@@ -170,7 +175,8 @@ class PhoneCi(unittest.TestCase):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
-                                    "sessionowner", "palette", "frame", "shade", "fragment", "args"))
+                                    "sessionowner", "palette", "frame", "shade", "fragment", "args",
+                                    "choice", "caption", "fields"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

@@ -2,6 +2,8 @@
 //! Lifecycle methods are not ordinary invoke targets.
 use super::*;
 use Error::Framework as Unsupported;
+mod route;
+pub(super) mod slots;
 
 pub(super) const CLASS: &str = "Landroid/app/Fragment;";
 const MANAGER: &str = "Landroid/app/FragmentManager;";
@@ -16,6 +18,9 @@ pub(crate) enum FragmentOp {
     Manager,
     SetArguments,
     GetArguments,
+    HostActivity,
+    HostResources,
+    Defaults,
     Begin,
     Replace,
     Commit,
@@ -61,6 +66,8 @@ pub(in crate::dex) fn fragment_import(
         (TRANSACTION, "commit", "()I") => Commit,
         (CLASS, "setArguments", BUNDLE) => SetArguments,
         (CLASS, "getArguments", "()Landroid/os/Bundle;") => GetArguments,
+        (CLASS, "getActivity", "()Landroid/app/Activity;") => HostActivity,
+        (CLASS, "getResources", "()Landroid/content/res/Resources;") => HostResources,
         (CLASS, "<init>", "()V") => BaseInit,
         (CLASS, "onAttach", ATTACH) => Attach,
         (CLASS, "onCreate", BUNDLE) => Create,
@@ -72,7 +79,10 @@ pub(in crate::dex) fn fragment_import(
         call: Call::Fragment(op),
         is_static: false,
         argc: p.count + 1,
-        returns: matches!(op, Manager | Begin | Replace | Commit | GetArguments),
+        returns: matches!(
+            op,
+            Manager | Begin | Replace | Commit | GetArguments | HostActivity | HostResources
+        ),
     })
 }
 
@@ -84,21 +94,30 @@ pub(crate) struct Fragment {
     pub view: usize,
     pub created: Option<usize>,
     pub resume: Option<usize>,
+    pub defaults: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hook {
     Super(FragmentOp),
     View,
+    Defaults,
 }
 
 pub(super) struct Definition {
     pub owner: usize,
+    relocated: bool,
+    pub slots: BTreeMap<u16, FragmentField>,
     hooks: BTreeMap<usize, Hook>,
 }
 
 impl Definition {
-    pub fn read(unit: &Tables<'_>, at: usize, bodies: &mut BTreeMap<usize, Body>) -> Result<Self> {
+    pub fn read(
+        unit: &Tables<'_>,
+        at: usize,
+        package: &str,
+        bodies: &mut BTreeMap<usize, Body>,
+    ) -> Result<Self> {
         use FragmentOp::*;
         let d = &unit.d;
         let owner = d.word(at)?;
@@ -111,12 +130,17 @@ impl Definition {
             return Err(Unsupported);
         }
         let mut p = d.data(d.word(at + 24)?, 1)?;
-        // No fields, interfaces, native bodies, initializers or helpers.
-        if d.leb(&mut p)? != 0 || d.leb(&mut p)? != 0 || d.leb(&mut p)? != 1 {
+        // Instance fields only. No class initializer or static state.
+        if d.leb(&mut p)? != 0 {
+            return Err(Unsupported);
+        }
+        let instances = d.leb(&mut p)?;
+        if instances > 8 || d.leb(&mut p)? != 1 {
             return Err(Unsupported);
         }
         let count = d.leb(&mut p)?;
-        if !(1..=5).contains(&count) {
+        let slots = slots::read(unit, owner, &mut p, instances)?;
+        if !(1..=6).contains(&count) {
             return Err(Unsupported);
         }
         let mut hooks = BTreeMap::new();
@@ -136,8 +160,21 @@ impl Definition {
                     (false, 1 | 0x11, "onCreateView", INFLATE) => Hook::View,
                     (false, 1 | 0x11, "onViewCreated", VIEW_CREATED) => Hook::Super(Created),
                     (false, 1 | 0x11, "onResume", "()V") => Hook::Super(Resume),
+                    (false, 0x11, name, "()Landroid/content/SharedPreferences;")
+                        if !name.is_empty() && !name.starts_with('<') =>
+                    {
+                        Hook::Defaults
+                    }
                     _ => return Err(Unsupported),
                 };
+                if hook == Hook::Defaults
+                    && (d.word(code + 12)? != 9
+                        || d.u16(code + 22)? & 255 != 0x0c
+                        || d.u16(code + 30)? & 255 != 0x0c
+                        || d.u16(code + 32)? & 255 != 0x11)
+                {
+                    return Err(Unsupported);
+                }
                 if m.class != owner
                     || d.u16(code + 6)? != 0
                     || hooks.values().any(|h| *h == hook)
@@ -157,7 +194,15 @@ impl Definition {
                 }
             }
         }
-        Ok(Self { owner, hooks })
+        // Binding to an out-of-package class also requires the actual
+        // launcher path checked below, in this same signed DEX.
+        let relocated = inheritance::namespace(unit.class(owner)?) != package;
+        Ok(Self {
+            owner,
+            relocated,
+            slots,
+            hooks,
+        })
     }
 
     pub fn bind(&self, base: usize) -> Result<Fragment> {
@@ -174,6 +219,7 @@ impl Definition {
             view: find(Hook::View).ok_or(Unsupported)?,
             created: find(Hook::Super(Created)),
             resume: find(Hook::Super(Resume)),
+            defaults: find(Hook::Defaults),
         })
     }
 
@@ -185,20 +231,25 @@ impl Definition {
                 .filter(|target| {
                     matches!(
                         target.call,
-                        Call::Fragment(FragmentOp::SetArguments | FragmentOp::GetArguments)
+                        Call::Fragment(
+                            FragmentOp::SetArguments
+                                | FragmentOp::GetArguments
+                                | FragmentOp::HostActivity
+                                | FragmentOp::HostResources
+                        )
                     )
                 })
                 .ok_or(Unsupported);
         };
         Ok(Target {
-            call: if h == Hook::Super(FragmentOp::BaseInit) {
-                Call::Fragment(FragmentOp::Init)
-            } else {
-                Call::Initializer
+            call: match h {
+                Hook::Super(FragmentOp::BaseInit) => Call::Fragment(FragmentOp::Init),
+                Hook::Defaults => Call::Fragment(FragmentOp::Defaults),
+                _ => Call::Initializer,
             },
             is_static: false,
             argc: p.count + 1,
-            returns: h == Hook::View,
+            returns: matches!(h, Hook::View | Hook::Defaults),
         })
     }
 
@@ -209,6 +260,7 @@ impl Definition {
         ops: &[Op],
         registers: usize,
         params: usize,
+        guarded: bool,
     ) -> Result<()> {
         use FragmentOp::*;
         let Some(&hook) = self.hooks.get(&id) else {
@@ -217,6 +269,7 @@ impl Definition {
             // again before the queued transaction can change a screen.
             const REQUIRED: u8 = 1 | 2 | 4 | 8 | 16 | 32;
             let mut seen = 0u8;
+            let mut extra = 0u8;
             for op in ops {
                 let bit = match op {
                     Op::NewFragment(_) => 1,
@@ -234,17 +287,32 @@ impl Definition {
                     },
                     _ => continue,
                 };
-                if !launcher || seen & bit != 0 {
+                if !launcher {
                     return Err(Unsupported);
+                }
+                if seen & bit != 0 {
+                    // A conditional creation may duplicate only new-instance
+                    // and its direct constructor, each at most once.
+                    if bit > 2 || extra & bit != 0 {
+                        return Err(Unsupported);
+                    }
+                    extra |= bit;
                 }
                 seen |= bit;
             }
-            return if !launcher || seen & REQUIRED == REQUIRED {
-                Ok(())
-            } else {
-                Err(Unsupported)
-            };
+            if launcher {
+                if seen & REQUIRED != REQUIRED {
+                    return Err(Unsupported);
+                }
+                if self.relocated || extra != 0 {
+                    route::check(ops, guarded)?;
+                }
+            }
+            return Ok(());
         };
+        if hook == Hook::Defaults {
+            return verify_defaults(ops, registers, params);
+        }
         let (last, body) = ops.split_last().ok_or(Bad)?;
         let remaining = match hook {
             Hook::Super(kind) => {
@@ -268,9 +336,12 @@ impl Definition {
                         .map(|&r| usize::from(r))
                         .eq(start..registers)
                     || !matches!(last, Op::Return(None))
-                    || kind != Created && !rest.is_empty()
+                    || !matches!(kind, BaseInit | Created) && !rest.is_empty()
                 {
                     return Err(Unsupported);
+                }
+                if kind == BaseInit {
+                    return slots::initializers(&self.slots, start, rest);
                 }
                 rest
             }
@@ -278,10 +349,21 @@ impl Definition {
             _ => return Err(Unsupported),
         };
         // Only prepare this fragment's views. No user actions, reads of
-        // Activity fields, implicit delegation, branches or local calls.
+        // Activity fields, implicit delegation, branches or arbitrary local calls.
         let mut inflate = false;
         for op in remaining {
             match op {
+                Op::Field {
+                    store,
+                    actor,
+                    field,
+                    ..
+                } if usize::from(*actor) == registers.checked_sub(params).ok_or(Bad)?
+                    && self.slots.contains_key(field)
+                    && (!*store
+                        || (hook == Hook::View
+                            && inflate
+                            && matches!(self.slots[field], FragmentField::View(_)))) => {}
                 Op::Invoke {
                     target: Call::InflateDetached,
                     ..
@@ -292,7 +374,16 @@ impl Definition {
                         | Call::SetVisibility
                         | Call::SetText
                         | Call::TextResource
-                        | Call::Fragment(GetArguments)
+                        | Call::Fragment(GetArguments | HostActivity | HostResources | Defaults)
+                        | Call::ResourceString
+                        | Call::Display(DisplayOp::PixelOffset | DisplayOp::PixelSize)
+                        | Call::Preferences(
+                            Access::DefaultStore
+                            | Access::Text
+                            | Access::Int
+                            | Access::Flag
+                            | Access::Contains,
+                        )
                         | Call::Navigate(Navigation::Bundle(BundleOp::ReadText)),
                     ..
                 }
@@ -311,14 +402,79 @@ impl Definition {
     }
 }
 
+// An obfuscated name has no special meaning. The complete helper must
+// forward the real Activity to the static default store API and return its
+// untouched result. Invocation still runs this same linked method.
+pub(super) fn verify_defaults(ops: &[Op], registers: usize, params: usize) -> Result<()> {
+    let [
+        Op::Invoke {
+            target: Call::Fragment(FragmentOp::HostActivity),
+            argc: 1,
+            args: source,
+        },
+        Op::Result(host),
+        Op::Invoke {
+            target: Call::Preferences(Access::DefaultStore),
+            argc: 1,
+            args: input,
+        },
+        Op::Result(store),
+        Op::Return(Some(result)),
+    ] = ops
+    else {
+        return Err(Unsupported);
+    };
+    if params != 1
+        || usize::from(source[0]) + 1 != registers
+        || *host != input[0]
+        || store != result
+    {
+        return Err(Unsupported);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn caption_screen_requires_the_exact_host_and_read_only_default_store_return() {
+        let invoke = |target, reg| Op::Invoke {
+            target,
+            argc: 1,
+            args: [reg, 0, 0, 0, 0],
+        };
+        let body = [
+            invoke(Call::Fragment(FragmentOp::HostActivity), 1),
+            Op::Result(0),
+            invoke(Call::Preferences(Access::DefaultStore), 0),
+            Op::Result(0),
+            Op::Return(Some(0)),
+        ];
+        assert!(verify_defaults(&body, 2, 1).is_ok());
+        assert!(verify_defaults(&body, 2, 0).is_err());
+        assert!(verify_defaults(&body, 3, 1).is_err());
+        for (at, op) in [
+            (0, invoke(Call::Fragment(FragmentOp::HostResources), 1)),
+            (1, Op::Result(1)),
+            (2, invoke(Call::Preferences(Access::Edit), 0)),
+            (2, invoke(Call::Preferences(Access::DefaultStore), 1)),
+            (3, Op::Result(1)),
+            (4, Op::Return(Some(1))),
+        ] {
+            let mut changed = body;
+            changed[at] = op;
+            assert!(verify_defaults(&changed, 2, 1).is_err());
+        }
+    }
+
+    #[test]
     fn fragment_screen_requires_real_super_and_rejects_other_code() {
         let def = Definition {
             owner: 1,
+            relocated: false,
+            slots: BTreeMap::new(),
             hooks: BTreeMap::from([(0, Hook::Super(FragmentOp::Attach)), (1, Hook::View)]),
         };
         let attach = |kind, receiver| Op::Invoke {
@@ -328,19 +484,22 @@ mod tests {
         };
         let ret = Op::Return(None);
         let valid = attach(FragmentOp::Attach, 1);
-        let check = |ops: &[Op]| def.verify(0, false, ops, 3, 2);
+        let check = |ops: &[Op]| def.verify(0, false, ops, 3, 2, false);
         assert!(check(&[valid, ret]).is_ok());
         assert!(check(&[ret]).is_err());
         assert!(check(&[attach(FragmentOp::Attach, 0), ret]).is_err());
         assert!(check(&[attach(FragmentOp::Create, 1), ret]).is_err());
         assert!(check(&[valid, valid, ret]).is_err());
-        assert!(def.verify(1, false, &[Op::Return(Some(0))], 4, 4).is_err());
         assert!(
-            def.verify(2, false, &[Op::NewFragment(1), ret], 3, 2)
+            def.verify(1, false, &[Op::Return(Some(0))], 4, 4, false)
                 .is_err()
         );
         assert!(
-            def.verify(2, true, &[Op::NewFragment(1), ret], 3, 2)
+            def.verify(2, false, &[Op::NewFragment(1), ret], 3, 2, false)
+                .is_err()
+        );
+        assert!(
+            def.verify(2, true, &[Op::NewFragment(1), ret], 3, 2, false)
                 .is_err()
         );
         assert!(!FragmentOp::Create.accepts(0x6e));

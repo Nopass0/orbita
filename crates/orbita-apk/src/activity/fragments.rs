@@ -3,6 +3,7 @@
 //! nor the application surface exposes a half-created view.
 use super::*;
 use crate::dex::{Fragment as Plan, FragmentOp};
+mod slots;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Phase {
@@ -34,6 +35,11 @@ pub(super) struct Manager {
 }
 
 impl Manager {
+    fn in_view(&self, plan: Plan, method: usize) -> bool {
+        (method == plan.view && matches!(self.phase, Phase::Inflating(_)))
+            || (plan.created == Some(method) && self.phase == Phase::Ready)
+    }
+
     pub(super) fn idle(&self) -> bool {
         self.transaction == Transaction::Idle
     }
@@ -129,8 +135,7 @@ impl State {
                 Ok(None)
             }
             (FragmentOp::GetArguments, [Fragment], Transaction::Committed(_))
-                if (method == plan.view && matches!(self.fragments.phase, Phase::Inflating(_)))
-                    || (plan.created == Some(method) && self.fragments.phase == Phase::Ready) =>
+                if self.fragments.in_view(plan, method) =>
             {
                 Ok(Some(budget.fragment_arguments.map_or(Int(0), Bundle)))
             }
@@ -170,6 +175,20 @@ impl State {
                 return Err(Bad);
             }
             self.fragments.phase = Phase::Ready;
+            return Ok(None);
+        }
+        if matches!(self.fragments.transaction, Transaction::Committed(_)) && args == [Fragment] {
+            let view = self.fragments.in_view(plan, frame.method);
+            let helper = plan.defaults == Some(frame.method)
+                && matches!(self.fragments.phase, Phase::Ready | Phase::Inflating(_));
+            frame.result = Some(match op {
+                Defaults if view => {
+                    return Frame::new(p, plan.defaults.ok_or(Bad)?, args).map(Some);
+                }
+                HostActivity if view || helper => This,
+                HostResources if view => Value::Resources,
+                _ => return Err(Bad),
+            });
             return Ok(None);
         }
         if frame.method != self.screen.create {

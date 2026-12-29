@@ -31,6 +31,9 @@ EXAMPLES = {
     "blocks": ("Blocks", "BlocksActivity"),
     "fragment": ("Fragment", "FragmentActivity"),
     "args": ("Args", "ArgsActivity"),
+    "choice": ("Choice", "ChoiceActivity"),
+    "caption": ("Caption", "CaptionActivity"),
+    "fields": ("Fields", "FieldsActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -113,7 +116,7 @@ SECONDARY = {
 
 def android_classpath(tools, example):
     sdk = tools / "android.jar"
-    if example not in {"detached", "fragment", "args"}:
+    if example not in {"detached", "fragment", "args", "choice", "caption", "fields"}:
         return sdk
     # javac resolves both LayoutInflater.inflate overloads even though the
     # fixture uses the resource ID. This library is never a D8 input.
@@ -147,8 +150,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes = [source / f"{name}.java"]
         if example == "capture":
             classes.append(source / "Open.java")
-        if example in {"fragment", "args"}:
+        if example in {"fragment", "args", "caption", "fields"}:
             classes.append(source / "ReaderFragment.java")
+        if example == "choice":
+            classes.append(source / "Page.java")
         if example == "pnginfo":
             classes.append(source / "ColorSet.java")
         if example == "blocks":
@@ -224,8 +229,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                        else [classes_dir / f"{name}.class"])
         if example == "capture":
             dex_classes.append(root / "actions/Open.class")
-        if example in {"fragment", "args"}:
+        if example in {"fragment", "args", "caption", "fields"}:
             dex_classes.append(classes_dir / "ReaderFragment.class")
+        if example == "choice":
+            dex_classes.append(root / "pages/Page.class")
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
             # Split exactly where the Java namespace changes. The launch
@@ -303,6 +310,12 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
+    samples.add_argument("--fields", action="store_const", dest="example", const="fields",
+                         help="bind an inflated page and button to Fragment fields")
+    samples.add_argument("--caption", action="store_const", dest="example", const="caption",
+                         help="read an Activity preference or resource label from a Fragment")
+    samples.add_argument("--choice", action="store_const", dest="example", const="choice",
+                         help="select one of two constructor sites for a public Fragment")
     samples.add_argument("--args", action="store_const", dest="example", const="args",
                          help="read a Fragment caption from the attached Bundle")
     samples.add_argument("--fragment", action="store_const", dest="example", const="fragment",

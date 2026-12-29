@@ -89,6 +89,21 @@ sequenceDiagram
 После нажатия появляется `Pressed`, а повторный запуск начинает новый цикл.
 Идентификатор ресурса или строка URI сами по себе прав на чтение не дают.
 
+Ещё три подписанных примера проверяют сохранение состояния.
+
+* В [Choice](../crates/orbita-apk/tests/choice/ChoiceActivity.java) есть
+  два пути создания одного класса фрагмента. Выполняется выбранная ветка.
+  При открытии с экрана приложений у исходного Intent нет дополнительных данных.
+* [Caption](../crates/orbita-apk/tests/caption/ReaderFragment.java)
+  читает строку из ресурсов и настройки владельца через присоединённую
+  Activity. При первом открытии видно `Ready`, после нажатия —
+  `Caption saved`, после повторного открытия — `Remembered title`.
+  Данные проверяются на томе OrbitaFS по имени пакета и хешу APK.
+* [Fields](../crates/orbita-apk/tests/fields/ReaderFragment.java)
+  сохраняет строку, корень страницы и кнопку в полях своего экземпляра.
+  Перед обращением проверяются их типы и получатель. Обработчик
+  `onViewCreated` находит ту же кнопку через поле и ставит `Stored field`.
+
 Проверки [исходных DEX](../crates/orbita-apk/src/dex/read/api/document_tests.rs)
 из TextViewer и ColorTimePass охватывают отдельные участки. В частности,
 для перенесённого или сокращённого имени слушателя проверяется связь
@@ -103,7 +118,8 @@ PYTHONPATH=scripts python3 -B -m unittest test_qemu_apk_fragment test_phone_apk_
 ## Воспроизведение
 
 В [phone-apk.yml](../.github/workflows/phone-apk.yml) сценарии `frame`,
-`shade`, `fragment` и `args` выполняются на обеих архитектурах. Для полной серии включите
+`shade`, `fragment`, `args`, `choice`, `caption` и `fields` выполняются на
+обеих архитектурах. Для полной серии включите
 `defaults`, `logbook`, `notesize` и `tune`. Стенд изолирован от сети.
 [Проверка окна](../scripts/qemu-apk-window.py) сопоставляет жесты, кадры
 480 × 1040, метки исполнения и содержимое приватного файла. Наличие

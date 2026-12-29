@@ -8,6 +8,30 @@ use core::ops::Range;
 
 type Origin<'a> = (&'a str, &'a str, &'a str, usize);
 
+// Resolve just the fields touched by an observed span. Unsupported fields
+// elsewhere in the original class still preclude whole-package execution.
+fn observed_slot(unit: &Tables<'_>, def: usize, wanted: usize) -> FragmentField {
+    let d = &unit.d;
+    let owner = d.word(def).unwrap();
+    assert_eq!(unit.class(owner).unwrap(), "La/f;");
+    let mut at = d.data(d.word(def + 24).unwrap(), 1).unwrap();
+    let statics = d.leb(&mut at).unwrap();
+    let instances = d.leb(&mut at).unwrap();
+    assert_eq!((statics, instances), (1, 13));
+    for _ in 0..2 + 2 * statics {
+        d.leb(&mut at).unwrap();
+    }
+    let mut id = 0;
+    for _ in 0..instances {
+        id += d.leb(&mut at).unwrap();
+        let flags = d.leb(&mut at).unwrap();
+        if id == wanted {
+            return fragments::slots::declaration(unit, owner, id, flags).unwrap();
+        }
+    }
+    panic!("missing Fragment field")
+}
+
 fn fragment(
     index: &DexIndex<'_>,
     (owner, name, sig, at): Origin<'_>,
@@ -64,6 +88,10 @@ fn fragment(
         };
         methods.len()
     ];
+    let mut fields = Vec::new();
+    let mut field_owners = Vec::new();
+    let mut declared = BTreeMap::new();
+    let mut unit = None;
     let mut labels = literals.iter();
     let mut pos = 0;
     while pos < words.len() {
@@ -71,12 +99,37 @@ fn fragment(
         let id = || d.u16(start + pos + 2).unwrap();
         pos += match opcode {
             0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
+            0x11 if sig == "()Landroid/content/SharedPreferences;" => 2,
             0x13 | 0x15 | 0x38 | 0x39 | 0x4d => 4,
             0x14 => 6,
             0x1a => {
                 let text = symbols.symbol(id()).unwrap();
                 assert_eq!(Some(&text.as_str()), labels.next());
                 strings[id()] = text;
+                4
+            }
+            0x1f if owner == "La/f;" => {
+                types[id()] = match symbols.ty(id()).unwrap().as_str() {
+                    SCROLL => SCROLL,
+                    crate::dex::TEXT => crate::dex::TEXT,
+                    BUTTON => BUTTON,
+                    _ => panic!("unexpected Fragment view type"),
+                };
+                4
+            }
+            0x54 | 0x5b if owner == "La/f;" => {
+                let unit = unit.get_or_insert_with(|| {
+                    Tables::read(&index.parts[class.file - 1], &mut link::Budget::default())
+                        .unwrap()
+                });
+                let slot = observed_slot(unit, def, id());
+                declared.insert(id() as u16, slot);
+                if id() >= fields.len() {
+                    fields.resize(id() + 1, Field::Utf8);
+                    field_owners.resize(id() + 1, usize::MAX);
+                }
+                fields[id()] = Field::Fragment(slot);
+                field_owners[id()] = d.word(def).unwrap();
                 4
             }
             0x22..=0x24 => {
@@ -128,14 +181,14 @@ fn fragment(
         file_callback: false,
         screens: &Default::default(),
         methods: &methods,
-        field_owners: &[],
+        field_owners: &field_owners,
         inherited: None,
         words,
         registers,
         outs,
         types: &types,
         targets: &targets,
-        fields: &[],
+        fields: &fields,
         strings: &strings,
         returns: !sig.ends_with(")V"),
         wide_return: false,
@@ -152,6 +205,24 @@ fn fragment(
         })
         .collect();
     assert_eq!(resolved, calls);
+    if owner == "La/f;" && name == "<init>" && range.end == method.code_units {
+        assert!(method.direct && method.access == 0x10001);
+        assert_eq!(range, 0..8);
+        assert!(matches!(ops.last(), Some(Op::Return(None))));
+        fragments::slots::initializers(
+            &declared,
+            usize::from(registers - params),
+            &ops[1..ops.len() - 1],
+        )
+        .unwrap();
+    }
+    if sig == "()Landroid/content/SharedPreferences;" {
+        assert_eq!(range, 0..method.code_units);
+        assert_eq!(class.parent.as_deref(), Some("Landroid/app/Fragment;"));
+        assert!(!method.direct && method.access == 0x11);
+        assert_eq!(d.u16(at + 6).unwrap(), 0);
+        fragments::verify_defaults(&ops, usize::from(registers), usize::from(params)).unwrap();
+    }
     let expected = ops
         .iter()
         .map(|op| {
@@ -382,6 +453,13 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
             }
         );
     }
+    fragment(
+        &index,
+        ("La/f;", "<init>", "()V", 0x1ba4),
+        0..8,
+        &[""],
+        &[Call::Fragment(FragmentOp::BaseInit)],
+    );
     // Actual detached inflation and four lookups in the same fragment.
     // The host does not attach this tree or call any lifecycle method.
     let view = (
@@ -397,6 +475,25 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         &[],
         &[Call::InflateDetached, Call::FindDescendant],
     );
+    fragment(
+        &index,
+        view,
+        0..19,
+        &[],
+        &[Call::InflateDetached, Call::FindDescendant],
+    );
+    fragment(
+        &index,
+        view,
+        28..56,
+        &[],
+        &[
+            Call::SetVisibility,
+            Call::FindDescendant,
+            Call::FindDescendant,
+        ],
+    );
+    fragment(&index, view, 64..73, &[], &[Call::FindDescendant]);
     for range in [35..42, 46..52, 64..71] {
         fragment(&index, view, range, &[], &[Call::FindDescendant]);
     }
@@ -431,7 +528,34 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     // Real dimension requests in the fragment bodies. The receiver and
     // input registers are preserved. Compiling the calls does not grant
     // a platform TypedValue or instantiate either fragment.
+    fragment(
+        &index,
+        (
+            "La/f;",
+            "b",
+            "()Landroid/content/SharedPreferences;",
+            0x16f4,
+        ),
+        0..9,
+        &[],
+        &[
+            Call::Fragment(FragmentOp::HostActivity),
+            Call::Preferences(Access::DefaultStore),
+        ],
+    );
     let margins = ("La/f;", "d", "()V", 0x22b8);
+    for range in [109..120, 120..131, 131..141] {
+        fragment(
+            &index,
+            margins,
+            range,
+            &[],
+            &[
+                Call::Fragment(FragmentOp::HostResources),
+                Call::Display(DisplayOp::PixelOffset),
+            ],
+        );
+    }
     for range in [113..120, 124..131, 135..141] {
         fragment(
             &index,
@@ -666,6 +790,36 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         &[],
         &[Call::Fragment(F::SetArguments)],
     );
+    // D8 kept distinct allocations in this APK. Both name the same
+    // public Fragment constructor, store its result in v1 and converge
+    // before replace. Inspect the original words without substituting a
+    // synthetic constructor for the other unsupported methods of La/f.
+    let ty = word(112);
+    assert_eq!(symbols.ty(ty).unwrap(), "La/f;");
+    let fragment_class = index.class("La/f;").unwrap().unwrap();
+    assert_eq!(fragment_class.file, class.file);
+    assert_eq!(
+        fragment_class.parent.as_deref(),
+        Some("Landroid/app/Fragment;")
+    );
+    let init = fragment_class.method("<init>", "()V").unwrap();
+    assert!(init.direct && init.access == 0x10001);
+    let slot = symbols.methods.at(word(114)).unwrap();
+    assert_eq!(d.u16(slot).unwrap(), ty);
+    let (name, proto) = symbols.signature(slot).unwrap();
+    assert_eq!(
+        (name.as_str(), proto.descriptor.as_str()),
+        ("<init>", "()V")
+    );
+    for pc in [111, 120] {
+        assert_eq!((word(pc), word(pc + 1)), (0x0122, ty));
+        assert_eq!(
+            (word(pc + 2), word(pc + 3), word(pc + 4)),
+            (0x1070, word(114), 1)
+        );
+    }
+    assert_eq!((word(116), word(118), word(119)), (0x206e, 1, 0x0628));
+    assert_eq!((word(134), word(136)), (0x406e, 0x2104));
     fragment(
         &index,
         activity,

@@ -250,16 +250,17 @@ pub(super) fn read(
         let flags = d.word(def + 4)?;
         let application = hierarchy.application.contains(name);
         if parent == fragments::CLASS {
-            if package.is_empty()
-                || inheritance::namespace(name) != package
-                || base
-                || screen
-                || application
-                || symbols.fragment.is_some()
-            {
+            if package.is_empty() || base || screen || application || symbols.fragment.is_some() {
                 return Err(Error::Framework);
             }
-            symbols.fragment = Some(fragments::Definition::read(unit, def, &mut symbols.bodies)?);
+            let page = fragments::Definition::read(unit, def, package, &mut symbols.bodies)?;
+            for (&id, &slot) in &page.slots {
+                let member = fields.get_mut(usize::from(id)).ok_or(Bad)?;
+                if member.class != owner || member.kind.replace(Field::Fragment(slot)).is_some() {
+                    return Err(Error::Framework);
+                }
+            }
+            symbols.fragment = Some(page);
             continue;
         }
         if application {

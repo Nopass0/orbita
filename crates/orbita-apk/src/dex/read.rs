@@ -889,6 +889,7 @@ impl<'a> Tables<'a> {
                 Ok((screen_ids[&id], screen))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut fragment_linked = fragment.is_none();
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut arrays = Vec::new();
         let literals = clinit.and_then(|k| bodies.remove_entry(&k));
@@ -1063,7 +1064,11 @@ impl<'a> Tables<'a> {
                 let launcher = screens
                     .get(&out.entry)
                     .is_some_and(|s| s.create == method_base + i);
-                definition.verify(i, launcher, &ops, registers, params)?;
+                if launcher && methods[i].class != owner {
+                    return Err(Error::Framework);
+                }
+                definition.verify(i, launcher, &ops, registers, params, guard.is_some())?;
+                fragment_linked |= launcher;
             }
             bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
@@ -1099,7 +1104,7 @@ impl<'a> Tables<'a> {
                 ops,
             });
         }
-        if fields.contains(&Field::Strings(None)) {
+        if !fragment_linked || fields.contains(&Field::Strings(None)) {
             return Err(Error::Framework);
         }
         if out.arrays.len() + arrays.len() > 4 {

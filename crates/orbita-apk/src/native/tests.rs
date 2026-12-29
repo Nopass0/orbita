@@ -1810,3 +1810,49 @@ fn signed_args_screen_compiles_the_inherited_bundle_apis_on_both_targets() {
     assert_eq!(count(page.created.unwrap(), &[]), (11, 12));
     assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
 }
+
+#[test]
+fn signed_choice_screen_two_constructor_branches_compile_on_both_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/choice/Choice.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    // D8 hoists new-instance before the null check and keeps two distinct
+    // invoke-direct sites. At runtime only one can initialize the Fragment.
+    assert_eq!(count(home.create, &[false, true]), (17, 21));
+    assert_eq!(count(home.create, &[false, false]), (18, 23));
+    assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
+}
+
+#[test]
+fn signed_caption_screen_compiles_a_separate_linked_preference_helper_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/caption/Caption.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.created.unwrap(), &[]), (15, 17));
+    assert_eq!(count(page.defaults.unwrap(), &[]), (5, 5));
+    assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (13, 13));
+}
+
+#[test]
+fn signed_fields_screen_typed_fragment_members_compile_on_both_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/fields/Fields.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(page.init, &[]), (4, 4));
+    assert_eq!(count(page.view, &[]), (9, 12));
+    assert_eq!(count(page.created.unwrap(), &[]), (5, 5));
+}

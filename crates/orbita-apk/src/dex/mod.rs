@@ -199,7 +199,14 @@ impl Node {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FragmentField {
+    String,
+    View(Option<Node>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    Fragment(FragmentField),
     // A final Activity reference or a private per-instance slot.
     Instance(u8),
     MemberInt(u8, u8),
