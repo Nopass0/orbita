@@ -1,10 +1,7 @@
 //! Local static metadata and optional APK v2 verification.
 //! No DEX program or shared library is loaded for execution.
 use orbita_apk::{Info, Package};
-#[cfg(any(unix, windows))]
 use orbita_zip::MAX_MANIFEST_REPORT;
-#[cfg(not(any(unix, windows)))]
-const MAX_MANIFEST_REPORT: usize = orbita_zip::MAX_INDEX;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -103,11 +100,7 @@ fn read_part(file: &mut (impl Read + Seek), at: usize, out: &mut [u8]) -> Option
 
 fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, Reads), String> {
     let mut reads = Reads::default();
-    #[cfg(any(unix, windows))]
-    let inspect = Info::manifest_report_at;
-    #[cfg(not(any(unix, windows)))]
-    let inspect = Info::manifest_at;
-    let info = inspect(size, |at: usize, out: &mut [u8]| {
+    let info = Info::manifest_report_at(size, |at: usize, out: &mut [u8]| {
         read_part(file, at, out)?;
         reads.requests += 1;
         reads.transferred += out.len();
@@ -118,20 +111,17 @@ fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, 
     Ok((info, reads))
 }
 
-#[cfg(any(unix, windows))]
+fn signed_startup_at(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
+    orbita_apk::SignedStartup::read_at(size, |at, out| read_part(file, at, out))
+        .map(|report| report.to_string())
+        .map_err(|e| e.to_string())
+}
+
 fn ranged_signature(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
-    use orbita_apk::{Signature, SignatureError};
+    use orbita_apk::Signature;
     use std::fmt::Write;
-    let report =
-        Signature::verify_at(size, |at, out| read_part(file, at, out)).map_err(|reason| {
-            match reason {
-                SignatureError::Input(error) => error.describe(false).into(),
-                SignatureError::Rejected(Signature::RsaSize(bits)) => {
-                    format!("APK v2 unverified, RSA {bits} bits outside the 2048–4096 policy")
-                }
-                SignatureError::Rejected(other) => format!("APK v2 unverified, {other:?}"),
-            }
-        })?;
+    let report = Signature::verify_at(size, |at, out| read_part(file, at, out))
+        .map_err(|reason| reason.to_string())?;
     let mut text = String::from("APK v2 verified · Certificate SHA-256 ");
     for byte in report.certificate_sha256 {
         write!(text, "{byte:02x}").unwrap();
@@ -162,13 +152,14 @@ fn constructors_at(file: &mut (impl Read + Seek), size: usize) -> Result<String,
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --check-startup-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
     let signature = first == "--signature-at";
     let constructors = first == "--constructors-at";
-    let ranged = first == "--manifest-at" || signature || constructors;
+    let startup = first == "--check-startup-at";
+    let ranged = first == "--manifest-at" || signature || constructors || startup;
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
@@ -202,7 +193,7 @@ fn main() -> Result<(), String> {
     if !stat.is_file() || stat.len() > limit as u64 {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
-        } else if ranged && !constructors && cfg!(any(unix, windows)) {
+        } else if ranged && !constructors {
             "select a local APK of at most 512 MiB for range inspection"
         } else if review {
             "select a local APK of at most 8 MiB"
@@ -216,12 +207,11 @@ fn main() -> Result<(), String> {
         let size = stat.len() as usize;
         let text = if constructors {
             constructors_at(&mut file, size)?
-        } else if signature {
-            #[cfg(not(any(unix, windows)))]
-            return Err("APK v2 range verification requires a Unix or Windows host".into());
-            #[cfg(any(unix, windows))]
-            {
-                stat.modified().map_err(|e| e.to_string())?;
+        } else if signature || startup {
+            stat.modified().map_err(|e| e.to_string())?;
+            if startup {
+                signed_startup_at(&mut file, size)?
+            } else {
                 ranged_signature(&mut file, size)?
             }
         } else {
@@ -401,6 +391,20 @@ fn show(info: Info, size: usize, headers: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_startup_reads_one_dex_and_requires_complete_v2_verification() {
+        let bytes = include_bytes!("../tests/application/Application.apk");
+        let text = signed_startup_at(&mut std::io::Cursor::new(bytes), bytes.len()).unwrap();
+        assert!(text.starts_with("APK v2 verified"));
+        assert!(text.contains("primary DEX only (1 of 1)"));
+        assert!(text.contains("No installation, execution or permissions"));
+        assert!(text.contains("JournalFactory;"));
+        assert!(text.contains("direct parent + return"));
+        assert!(text.contains("Provider Ldev/orbita/application/JournalProvider;"));
+        assert!(text.contains("Retained report="));
+        assert!(signed_startup_at(&mut std::io::Cursor::new(bytes), bytes.len() + 1).is_err());
+    }
 
     #[test]
     fn constructor_report_names_each_dex_without_claiming_package_validation() {

@@ -89,12 +89,11 @@ impl<'a> Input<'a> {
 }
 
 mod preview;
-#[cfg(any(unix, windows))]
 mod ranges;
 mod rolling;
 pub use preview::Preview;
-#[cfg(any(unix, windows))]
-pub use ranges::{SignatureError, VerifiedSignature};
+pub(crate) use ranges::primary;
+pub use ranges::{SignatureError, SignedReads, VerifiedSignature};
 
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {
     let mut check = match inspect(bytes, zip) {

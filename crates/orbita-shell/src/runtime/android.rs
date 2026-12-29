@@ -23,7 +23,10 @@ pub(super) fn command(
         },
         [verb, file, extra @ ..]
             if (verb == "inspect" && extra.len() <= 1)
-                || (matches!(verb.as_str(), "install" | "manifest" | "constructors") && extra.is_empty()) =>
+                || (matches!(
+                    verb.as_str(),
+                    "install" | "manifest" | "constructors" | "check-startup"
+                ) && extra.is_empty()) =>
         {
             let path = resolve_path(env.cwd(), file);
             if !user_apk(&path) {
@@ -31,6 +34,18 @@ pub(super) fn command(
             }
             if verb == "install" {
                 return ask(env, &[verb.clone(), path]);
+            }
+            if verb == "check-startup" {
+                return match storage::signed_startup(fs, &path) {
+                    Ok(report) => CommandResult::ok(format!("{report}"), None),
+                    Err(orbita_apk::SignatureError::Input(orbita_apk::Error::Storage)) => {
+                        CommandResult::err(
+                            "android: select a single local APK with readable file ranges",
+                            None,
+                        )
+                    }
+                    Err(error) => CommandResult::err(&format!("{error}"), None),
+                };
             }
             if verb == "constructors" {
                 return match storage::activity_links(fs, &path) {
@@ -131,7 +146,7 @@ pub(super) fn command(
         }
         [verb, id] if matches!(verb.as_str(), "open" | "remove") && valid_id(id) => ask(env, args),
         _ => CommandResult::err(
-            "android [list|manifest FILE.apk|constructors FILE.apk|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
+            "android [list|manifest FILE.apk|constructors FILE.apk|check-startup FILE.apk|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
             None,
         ),
     }
@@ -183,6 +198,13 @@ mod tests {
         assert!(text.contains("-> Landroid/app/Activity;"));
         assert_eq!(fs.revision(), revision);
         assert!(env.take_ui_action().is_none());
+        let (status, text) = run(&mut env, &mut fs, "android check-startup Counter.apk");
+        assert_eq!(status, 0);
+        assert!(text.contains("APK v2 verified") && text.contains("primary DEX only"));
+        assert!(text.contains("No installation, execution or permissions"));
+        assert!(text.contains("Ldev/orbita/counter/CounterActivity;"));
+        assert_eq!(fs.revision(), revision);
+        assert!(env.take_ui_action().is_none());
         struct NoRanges;
         impl orbita_fs::FileSource for NoRanges {
             fn load(&self) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_fs::FsError> {
@@ -195,6 +217,11 @@ mod tests {
         let (status, text) = run(&mut env, &mut fs, "android constructors Cold.apk");
         assert_ne!(status, 0);
         assert!(text.contains("readable file ranges"));
+        assert_eq!(fs.revision(), revision);
+        assert!(env.take_ui_action().is_none());
+        let (status, text) = run(&mut env, &mut fs, "android check-startup Cold.apk");
+        assert_ne!(status, 0);
+        assert!(text.contains("readable file ranges") && !text.contains("APK v2 verified"));
         assert_eq!(fs.revision(), revision);
         assert!(env.take_ui_action().is_none());
         let (s, text) = run(&mut env, &mut fs, "android inspect Counter.apk");
@@ -248,6 +275,8 @@ mod tests {
             "android manifest /etc/file.apk",
             "android constructors Words.apk en",
             "android constructors /etc/file.apk",
+            "android check-startup Words.apk en",
+            "android check-startup /etc/file.apk",
             "android inspect Words.apk --bad",
             "android inspect Words.apk en de",
             "android install Words.apk en",

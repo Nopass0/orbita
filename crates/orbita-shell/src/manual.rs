@@ -118,11 +118,14 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("center", "Центр управления", "Control Center"),
         ("developer", "Режим разработчика", "Developer mode"),
     ]),
-    (("Платформы", "Application formats"), &[
+    (("Приложения Android", "Android applications"), &[
         ("android list / open ID / remove ID", "Список, запуск и удаление APK", "List, open or remove APKs"),
         ("android manifest / constructors FILE.apk", "Манифест или связи DEX без запуска", "Manifest or DEX links without execution"),
+        ("android check-startup FILE.apk", "Подпись и первый DEX без запуска", "Signature and primary DEX without execution"),
         ("android inspect FILE.apk [LANG]", "Разобрать APK", "Inspect APK"),
         ("android install FILE.apk", "Установка APK", "Install APK"),
+    ]),
+    (("Платформы", "Application formats"), &[
         ("compat inspect / open FILE", "Проверить или открыть", "Check or open"),
         ("compat run FILE [ARGS]", "Проверить и запустить", "Check and run"),
         ("java FILE.class [ARGS]", "Выполнить класс", "Run class"),
@@ -320,6 +323,17 @@ mod tests {
             assert!((1..=PER_PAGE).contains(&rows.len()));
         }
     }
+    #[test]
+    fn android_startup_check_is_discoverable_in_both_languages() {
+        for (english, label) in [(false, "Подпись"), (true, "Signature")] {
+            let result = page("android", None, english, false).unwrap();
+            assert_eq!(result.total, 1);
+            assert!(result.rows.iter().any(|&(usage, help)| {
+                usage == "android check-startup FILE.apk" && help.starts_with(label)
+            }));
+        }
+    }
+
     #[test]
     fn manual_search_is_bounded_and_reads_both_languages() {
         for arg in ["0", "99999999999999999999999999", "?", "?   ", "неизвестно"] {

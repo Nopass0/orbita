@@ -35,7 +35,10 @@ mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
-pub use read::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
+pub use read::{
+    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,
+    StartupClass,
+};
 pub(crate) use read::{Component, Startup};
 mod web;
 pub(crate) use web::WebCall;
@@ -364,8 +367,21 @@ pub(super) enum ClassId {
     Integer,
 }
 
+// Only produced in the isolated primary-DEX compiler. Ordinary Activity
+// validation and dispatch cannot consume any of these operations.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StartupOp {
+    Implements { dst: u8, object: u8, interface: u16 },
+    Cast { object: u8, interface: u16 },
+    Getter { object: u8, method: u16 },
+    Store { src: u8, field: u16, opcode: u8 },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
+    #[cfg(test)]
+    Startup(StartupOp),
     Nop,
     DiscardException(u8),
     Move(u8, u8),

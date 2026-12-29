@@ -8,6 +8,8 @@ use alloc::vec;
 
 const OWNER: &str = "Landroidx/core/app/CoreComponentFactory;";
 const SYNC: &str = "Lorg/thunderdog/challegram/sync/StubProvider;";
+const FOSS: &str = "Lorg/telegram/messenger/ApplicationLoaderImpl;";
+const PARENT: &str = "Lorg/telegram/messenger/ApplicationLoader;";
 const APP: &str = "Lorg/thunderdog/challegram/BaseApplication;";
 
 // The directory has verified these immutable DEX bytes and all class names.
@@ -37,7 +39,7 @@ fn selected(bytes: &[u8]) -> Tables<'_> {
         let owner = strings[types[class]].as_str();
         if matches!(owner, OWNER | FACTORY | SYNC)
             || (owner == PROVIDER && symbols.symbol(name).unwrap() == "<init>")
-            || (matches!(owner, APP | APPLICATION | "Ll2/b;")
+            || (matches!(owner, APP | APPLICATION | "Ll2/b;" | FOSS | PARENT)
                 && symbols.symbol(name).unwrap() == "<init>")
         {
             let (member, proto) = symbols.signature(row).unwrap();
@@ -370,4 +372,150 @@ fn check_provider(index: &DexIndex<'_>, env: &str, older: bool) {
         );
     }
     assert_eq!(total, 16);
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK from Telegram-FOSS-Team 10.14.3"]
+fn verified_foss_factory_and_two_application_constructors_compile_without_execution() {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file =
+        std::fs::File::open(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
+    let size = file.metadata().unwrap().len() as usize;
+    assert_eq!(size, 125978938);
+    assert!(size > orbita_zip::MAX_INDEX);
+    let mut transfers = 0;
+    let mut reads = 0;
+    let (report, index) = SignedStartup::inspect(size, |at, out| {
+        assert!(out.len() <= 64 * 1024);
+        file.seek(SeekFrom::Start(at as u64)).ok()?;
+        file.read_exact(out).ok()?;
+        transfers += out.len();
+        reads += 1;
+        Some(out.len())
+    })
+    .unwrap();
+    std::println!("{report}");
+    assert_eq!(
+        report.reads.verification_calls + report.reads.page_calls,
+        reads
+    );
+    assert_eq!(
+        report.reads.verification_bytes + report.reads.page_bytes,
+        transfers
+    );
+    assert_eq!(report.reads.pages, size.div_ceil(65536));
+    assert_eq!(report.reads.cache_bytes, 65536);
+    assert_eq!(report.reads.digest_bytes, report.reads.pages * 32);
+    let verified = &report.verified;
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(
+        hex(&verified.file_sha256),
+        "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+    );
+    assert_eq!(
+        hex(&verified.certificate_sha256),
+        "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+    );
+    assert_eq!(report.files, 6);
+    assert_eq!(report.classes, 1073);
+    assert_eq!(report.dex_bytes, 3249420);
+    assert_eq!(report.package, "org.telegram.messenger.beta");
+    assert_eq!(index.parts.len(), 1);
+    assert!(report.retained_bytes() < 16384);
+    for (role, owner) in [
+        ("Application", FOSS),
+        ("Application", PARENT),
+        ("AppComponentFactory", OWNER),
+    ] {
+        assert!(
+            report
+                .entries
+                .iter()
+                .any(|e| e.role == role && e.owner == owner && e.direct_constructor)
+        );
+    }
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.role == "Activity" && !e.present)
+    );
+    let unit = selected(&index.parts[0]);
+    let at = index.find(OWNER).unwrap().offset(&unit.d).unwrap();
+    let mut bodies = BTreeMap::new();
+    let factory = factory::Definition::read(&unit, at, &mut bodies).unwrap();
+    let entry = factory.bind(0).unwrap();
+    assert_eq!(bodies[&entry.init].code, 0x57738);
+    assert_eq!(bodies[&entry.helper.unwrap()].code, 0x57708);
+    assert_eq!(bodies[&entry.application.unwrap()].code, 0x57668);
+    let mut targets = denied(&unit);
+    let mut constructors = BTreeMap::new();
+    for (id, m) in unit.methods.iter().enumerate() {
+        if unit.strings[m.name] != "<init>" {
+            continue;
+        }
+        let owner = unit.class(m.class).unwrap();
+        let proto = &unit.protos[m.signature];
+        if proto.descriptor != "()V" {
+            continue;
+        }
+        targets[id] = match owner {
+            APPLICATION | FACTORY => Target::framework(owner, false, "<init>", proto).unwrap(),
+            OWNER | FOSS | PARENT => {
+                let class = index.class(owner).unwrap().unwrap();
+                assert_eq!(class.file, 1);
+                let init = class.method("<init>", "()V").unwrap();
+                assert!(init.direct && init.access == 0x10001);
+                let code = init.code_offset.unwrap();
+                let (parent, offset) = match owner {
+                    OWNER => (FACTORY, 0x57738),
+                    FOSS => (PARENT, 0xdfc30),
+                    _ => (APPLICATION, 0xe0368),
+                };
+                assert_eq!(class.parent.as_deref(), Some(parent));
+                assert_eq!(code, offset);
+                let target = unit.d.u16(code + 18).unwrap();
+                assert_eq!(unit.class(unit.methods[target].class).unwrap(), parent);
+                assert_eq!(&unit.strings[unit.methods[target].name], "<init>");
+                assert_eq!(
+                    unit.protos[unit.methods[target].signature].descriptor,
+                    "()V"
+                );
+                constructors.insert(id, (owner, target, code));
+                if owner == OWNER {
+                    factory.target(id, 0).unwrap()
+                } else {
+                    Target {
+                        call: Call::Local(id),
+                        argc: 1,
+                        is_static: false,
+                        returns: false,
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert_eq!(constructors.len(), 3);
+    for (id, (owner, target, offset)) in constructors {
+        let (words, method) = compile(&unit, &targets, id, offset, Some(FOSS));
+        let registers = usize::from(method.registers);
+        factory::validate(Some(&factory), id, registers, words, &method.ops, false).unwrap();
+        assert_eq!(words.len(), 8);
+        assert!(
+            matches!(method.ops.as_slice(),[Op::Invoke{target:actual,argc:1,args},Op::Return(None)] if *actual==targets[target].call && inheritance::super_arguments(words[0],registers,1,&args[..1]))
+        );
+        let (x86, arm) = crate::native::method_sizes(method, vec![true, true]);
+        std::println!(
+            "ORBITA_TELEGRAM_FOSS_APK DEX1 {owner}-><init> {offset:#x} units=4 ops=2 x86_64={x86} aarch64={arm}"
+        );
+    }
+    // Check the actual next unmet requirements. None of the compiled
+    // constructors is linked around the class initializer or identity test.
+    let app = index.class(PARENT).unwrap().unwrap();
+    let static_init = app.method("<clinit>", "()V").unwrap();
+    assert_eq!(static_init.code_offset, Some(0xe032c));
+    assert_eq!(static_init.code_units, 22);
+    assert_eq!(unit.d.word(0x57708 + 12).unwrap(), 15);
+    assert_eq!(unit.d.at(0x57708 + 16, 1).unwrap(), [0x20]);
 }

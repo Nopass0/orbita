@@ -242,9 +242,8 @@ fn constructor_links_reject_wrong_opcode_receiver_and_method_id() {
 }
 
 #[cfg(feature = "storage")]
-#[test]
-#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
-fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
+mod cold {
+    use super::*;
     extern crate std;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use orbita_fs::{BlockSize, FileSource, FsCapabilities, FsError, MemoryVolume, VolumeId};
@@ -254,6 +253,7 @@ fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
     struct Cold {
         file: Mutex<std::fs::File>,
         bytes: AtomicUsize,
+        calls: AtomicUsize,
     }
     impl FileSource for Cold {
         fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
@@ -262,6 +262,7 @@ fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
         fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
             assert!(out.len() <= 65536);
             self.bytes.fetch_add(out.len(), Ordering::Relaxed);
+            self.calls.fetch_add(1, Ordering::Relaxed);
             let mut file = self.file.lock().unwrap();
             assert_eq!(file.seek(SeekFrom::Start(at as u64)).unwrap(), at as u64);
             file.read_exact(out).unwrap();
@@ -269,36 +270,267 @@ fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
         }
     }
 
-    for (source, expected, files, classes) in [
-        ("ORBITA_TELEGRAM_X_APK", 6699962, 3, 14539),
-        ("ORBITA_TELEGRAM_X_1752_APK", 7698972, 4, 22755),
-    ] {
+    const PATH: &str = "/home/user/local.apk";
+    fn open(source: &str) -> (MemoryVolume, Arc<Cold>, usize) {
         let file = std::fs::File::open(std::env::var_os(source).unwrap()).unwrap();
         let size = file.metadata().unwrap().len() as usize;
         let cold = Arc::new(Cold {
             file: Mutex::new(file),
             bytes: Default::default(),
+            calls: Default::default(),
         });
         let block = BlockSize(4096);
         let mut fs = MemoryVolume::new(
             VolumeId(1),
             block,
-            32768,
+            65536,
             FsCapabilities {
                 block_size: block,
                 features: &[],
             },
         );
         fs.create_dir_all("/home/user").unwrap();
-        let path = "/home/user/local.apk";
+        let path = PATH;
         fs.install_source(path, size, cold.clone()).unwrap();
-        let before = fs.revision();
-        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
-        let links = storage::activity_links(&fs, path).unwrap();
-        assert_eq!((links.dex_files, links.classes), (files, classes));
-        assert_eq!(cold.bytes.load(Ordering::Relaxed), expected);
-        assert_eq!(fs.revision(), before);
-        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
-        std::println!("{source} OrbitaFS read {expected} of {size} bytes\n{links}");
+        (fs, cold, size)
     }
+
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+    fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
+        for (source, expected, files, classes) in [
+            ("ORBITA_TELEGRAM_X_APK", 6699962, 3, 14539),
+            ("ORBITA_TELEGRAM_X_1752_APK", 7698972, 4, 22755),
+        ] {
+            let (fs, cold, size) = open(source);
+            let path = PATH;
+            let before = fs.revision();
+            assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+            let links = storage::activity_links(&fs, path).unwrap();
+            assert_eq!((links.dex_files, links.classes), (files, classes));
+            assert_eq!(cold.bytes.load(Ordering::Relaxed), expected);
+            assert_eq!(fs.revision(), before);
+            assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+            assert_eq!(
+                storage::signed_startup(&fs, path).unwrap_err(),
+                SignatureError::Rejected(Signature::RsaSize(1024))
+            );
+            assert_eq!(fs.revision(), before);
+            std::println!("{source} OrbitaFS read {expected} of {size} bytes\n{links}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK from Telegram-FOSS-Team 10.14.3"]
+    fn verified_foss_primary_selector_for_cold_orbitafs() {
+        let (fs, cold, size) = open("ORBITA_TELEGRAM_FOSS_APK");
+        assert_eq!(size, 125978938);
+        let before = fs.revision();
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        let report = storage::signed_startup(&fs, PATH).unwrap();
+        let r = &report.reads;
+        assert_eq!(
+            cold.bytes.load(Ordering::Relaxed),
+            r.verification_bytes + r.page_bytes
+        );
+        assert_eq!(
+            cold.calls.load(Ordering::Relaxed),
+            r.verification_calls + r.page_calls
+        );
+        assert_eq!(report.package, "org.telegram.messenger.beta");
+        assert_eq!(report.files, 6);
+        assert_eq!(report.dex_bytes, 3249420);
+        assert_eq!(report.classes, 1073);
+        assert_eq!(fs.revision(), before);
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        assert!(fs.file_source(PATH).is_ok());
+        std::println!("OrbitaFS cold {report}");
+    }
+
+    #[test]
+    fn revoked_or_changed_source_has_no_file_fallback_or_stale_report() {
+        struct Device {
+            calls: AtomicUsize,
+            fail: usize,
+            mode: Error,
+        }
+        impl FileSource for Device {
+            fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+                panic!("a failed range must not trigger materialization")
+            }
+            fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+                out.copy_from_slice(&COUNTER[at..at + out.len()]);
+                let count = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                if count >= self.fail {
+                    if self.mode == Error::Storage {
+                        return Err(FsError::InvalidHandle);
+                    }
+                    out[0] ^= 1;
+                }
+                Ok(out.len())
+            }
+        }
+        let report = signed_primary(COUNTER).unwrap();
+        let last = report.reads.verification_calls + report.reads.page_calls;
+        for (fail, mode) in [
+            (1, Error::Storage),
+            (report.reads.verification_calls, Error::Storage),
+            (last, Error::Storage),
+            (last, Error::Changed),
+        ] {
+            let block = BlockSize(4096);
+            let mut fs = MemoryVolume::new(
+                VolumeId(1),
+                block,
+                128,
+                FsCapabilities {
+                    block_size: block,
+                    features: &[],
+                },
+            );
+            fs.create_dir_all("/home/user").unwrap();
+            let source = Arc::new(Device {
+                calls: AtomicUsize::new(0),
+                fail,
+                mode,
+            });
+            fs.install_source(PATH, COUNTER.len(), source.clone())
+                .unwrap();
+            let revision = fs.revision();
+            assert_eq!(
+                storage::signed_startup(&fs, PATH).unwrap_err(),
+                SignatureError::Input(mode)
+            );
+            assert_eq!(fs.revision(), revision);
+            assert_eq!(source.calls.load(Ordering::Relaxed), fail);
+        }
+    }
+}
+fn signed_primary(data: &[u8]) -> core::result::Result<SignedStartup, SignatureError> {
+    SignedStartup::read_at(data.len(), |at, out| {
+        assert!(out.len() <= 65536);
+        out.copy_from_slice(data.get(at..at.checked_add(out.len())?)?);
+        Some(out.len())
+    })
+}
+
+#[test]
+fn primary_selection_reports_temporary_and_retained_memory_without_granting_authority() {
+    let data = include_bytes!("../../tests/application/Application.apk");
+    let report = signed_primary(data).unwrap();
+    assert_eq!(report.size, data.len());
+    assert_eq!(report.package, "dev.orbita.application");
+    assert_eq!(report.files, 1);
+    assert_eq!(report.classes, 5);
+    assert_eq!(report.entries.len(), 4);
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|e| e.present && e.direct_constructor)
+    );
+    assert!(report.entries.iter().any(|e| {
+        e.role == "Provider"
+            && e.methods
+                .iter()
+                .any(|m| m.name == "onCreate" && m.signature == "()Z")
+    }));
+    assert!(report.reads.verification_bytes >= data.len());
+    assert_eq!(report.reads.pages, 1);
+    assert_eq!(report.reads.page_calls, 2);
+    assert_eq!(report.reads.page_bytes, 2 * data.len());
+    assert_eq!(report.reads.digest_bytes, 32);
+    assert_eq!(report.reads.cache_bytes, data.len());
+    assert!(report.retained_bytes() < data.len());
+    let split = signed_primary(STEPS).unwrap();
+    assert_eq!(split.files, 2);
+    let full = DexIndex::inspect(STEPS).unwrap();
+    assert!(split.classes < full.classes() && split.dex_bytes < full.dex_bytes());
+    assert!(
+        split
+            .entries
+            .iter()
+            .any(|e| e.role == "Activity" && !e.present)
+    );
+    let proof = Package::inspect(STEPS.to_vec()).unwrap().signature();
+    assert_eq!(Signature::V2(split.verified.certificate_sha256), proof);
+}
+
+#[test]
+fn startup_never_publishes_mixed_pages_short_reads_or_a_revoked_cached_source() {
+    let data = COUNTER;
+    let mut calls = 0;
+    let stable = SignedStartup::read_at(data.len(), |at, out| {
+        calls += 1;
+        out.copy_from_slice(&data[at..at + out.len()]);
+        Some(out.len())
+    })
+    .unwrap();
+    assert_eq!(
+        calls,
+        stable.reads.verification_calls + stable.reads.page_calls
+    );
+    for fault in 1..=calls {
+        let mut count = 0;
+        let result = SignedStartup::read_at(data.len(), |at, out| {
+            count += 1;
+            if count == fault {
+                return None;
+            }
+            out.copy_from_slice(&data[at..at + out.len()]);
+            Some(out.len())
+        });
+        assert!(matches!(result, Err(SignatureError::Input(Error::Storage))));
+        assert_eq!(count, fault);
+    }
+    for fault in stable.reads.verification_calls + 1..=calls {
+        for failure in [Error::Changed, Error::Storage] {
+            let mut current = 0;
+            let result = SignedStartup::read_at(data.len(), |at, out| {
+                current += 1;
+                out.copy_from_slice(&data[at..at + out.len()]);
+                if current == fault {
+                    if failure == Error::Storage {
+                        return out.len().checked_sub(1);
+                    }
+                    out[0] ^= 1;
+                }
+                Some(out.len())
+            });
+            assert_eq!(result.unwrap_err(), SignatureError::Input(failure));
+            assert_eq!(current, fault);
+        }
+    }
+    assert!(matches!(
+        SignedStartup::read_at(orbita_zip::MAX_MANIFEST_REPORT + 1, |_, _| unreachable!()),
+        Err(SignatureError::Input(Error::Limit))
+    ));
+}
+
+#[test]
+fn changed_secondary_dex_prevents_selection_of_an_unchanged_signed_primary() {
+    // A standalone copy of the local test input. No code is executed.
+    let mut data = STEPS.to_vec();
+    let arch = Archive::open(STEPS).unwrap();
+    let secondary = arch.extract("classes2.dex", 65536).unwrap().unwrap();
+    let payload = if let Some(at) = data
+        .windows(secondary.len())
+        .position(|part| part == secondary)
+    {
+        at
+    } else {
+        let local = data
+            .windows(30 + "classes2.dex".len())
+            .position(|p| p.starts_with(b"PK\x03\x04") && p[30..] == *b"classes2.dex")
+            .unwrap();
+        local
+            + 30
+            + "classes2.dex".len()
+            + usize::from(u16::from_le_bytes([data[local + 28], data[local + 29]]))
+    };
+    data[payload] ^= 1;
+    assert!(matches!(
+        signed_primary(&data),
+        Err(SignatureError::Rejected(Signature::Invalid))
+    ));
 }

@@ -159,13 +159,15 @@ pub fn android_manifest_at(
     .manifest()
 }
 
-/// Host-only ceiling for a seekable APK manifest report. This does not
+/// Ceiling for a seekable APK manifest report. This does not
 /// change the limits of a borrowed Index, application preview or installer.
-#[cfg(any(unix, windows))]
 pub const MAX_MANIFEST_REPORT: usize = 512 * 1024 * 1024;
+const REPORT_ENTRIES: usize = 32_768;
+const REPORT_DIRECTORY: usize = 4 * 1024 * 1024;
+const REPORT_EXPANDED: usize = 2 * MAX_MANIFEST_REPORT;
 
 /// Inspect the binary manifest and validated entry names of one stable
-/// ZIP32 file on the host. The callback receives no extraction handle.
+/// ZIP32 file. The callback receives no extraction handle.
 /// Like [android_manifest_at], all local headers and descriptors are
 /// checked, but only the manifest payload is decoded and CRC-checked.
 /// The publisher, code and other payloads remain unverified.
@@ -173,7 +175,6 @@ pub const MAX_MANIFEST_REPORT: usize = 512 * 1024 * 1024;
 /// No more than 32,768 directory records, 4 MiB of directory data or
 /// 1 GiB of declared output are accepted. Each read is at most 64 KiB.
 /// Manifest storage and decompression retain the normal metadata limits.
-#[cfg(any(unix, windows))]
 pub fn android_manifest_report_at<T>(
     size: usize,
     read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
@@ -186,7 +187,6 @@ pub fn android_manifest_report_at<T>(
 /// with the validated ZIP32 offsets for an independent signature check.
 /// Offsets alone do not authenticate the contents. The source must remain
 /// unchanged until the caller has finished reading the signed sections.
-#[cfg(any(unix, windows))]
 pub fn android_manifest_layout_at<T>(
     size: usize,
     read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
@@ -200,8 +200,8 @@ pub fn android_manifest_layout_at<T>(
         reader: read_at,
         manifest: None,
     };
-    let (dir, data) = parts.directory(32_768, 4 * 1024 * 1024)?;
-    let (records, layout) = dir.validate(&data, 2 * MAX_MANIFEST_REPORT, &mut parts)?;
+    let (dir, data) = parts.directory(REPORT_ENTRIES, REPORT_DIRECTORY)?;
+    let (records, layout) = dir.validate(&data, REPORT_EXPANDED, &mut parts)?;
     let Some(raw) = parts.payload()? else {
         return Ok(None);
     };

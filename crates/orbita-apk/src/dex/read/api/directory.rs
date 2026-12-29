@@ -6,6 +6,12 @@ use alloc::borrow::Cow;
 #[path = "constructors.rs"]
 mod constructors;
 pub use constructors::{ActivityLinks, ConstructorLink, InitialField};
+#[path = "signed.rs"]
+mod signed;
+pub use signed::{SignedStartup, StartupClass};
+#[cfg(test)]
+#[path = "bootstrap.rs"]
+mod bootstrap;
 
 const NAME_BYTES: usize = 4 * 1024 * 1024;
 const CLASSES: usize = 65_536;

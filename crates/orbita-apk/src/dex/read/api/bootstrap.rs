@@ -1,0 +1,432 @@
+//! Closed, signed primary-DEX prologue. The manifest supplies the owners.
+//! Every callable method has a checked declaration and a complete body in
+//! this DEX. There is no fallback to another DEX, a stub or a host method.
+use super::*;
+use crate::SignatureError;
+use alloc::vec;
+
+#[path = "bootstrap_checks.rs"]
+mod checks;
+#[cfg(test)]
+#[path = "bootstrap_tests.rs"]
+mod tests;
+
+const MAX_SLOTS: usize = 64;
+const MAX_UNITS: usize = 256;
+const SYMBOL_BYTES: usize = 1024 * 1024;
+
+// Use actual DEX method ids for all calls. Only emitted bodies get dense
+// slots in the native image.
+pub(crate) struct Binding {
+    pub owner_type: usize,
+    pub id: usize,
+    pub owner: String,
+    pub name: String,
+    pub offset: usize,
+    pub units: usize,
+}
+
+pub(crate) struct AppClass {
+    pub owner: String,
+    pub constructor: usize,
+    pub initializer: Option<usize>,
+    pub interfaces: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StaticValue {
+    Boolean(bool),
+    Int(i32),
+    Long(i64),
+    Null,
+}
+
+pub(crate) struct Slot {
+    pub owner: usize,
+    pub field: u16,
+    pub name: String,
+    pub value: StaticValue,
+}
+
+pub(crate) struct Interface {
+    pub id: u16,
+    pub descriptor: String,
+    pub method: u16,
+}
+
+pub(crate) struct Bootstrap {
+    pub package: String,
+    pub verified: crate::VerifiedSignature,
+    pub factory: Factory,
+    pub classes: Vec<AppClass>,
+    pub interface: Option<Interface>,
+    pub fields: Vec<Slot>,
+    pub bindings: Vec<Binding>,
+    pub methods: Vec<Option<Method>>,
+}
+
+impl Bootstrap {
+    pub(crate) fn read_at(
+        size: usize,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> core::result::Result<Self, SignatureError> {
+        let (report, index) = SignedStartup::inspect(size, read)?;
+        Ok(Self::link(&report, &index)?)
+    }
+
+    fn link(report: &SignedStartup, index: &DexIndex<'_>) -> Result<Self> {
+        let factory = report
+            .entries
+            .iter()
+            .find(|entry| entry.role == "AppComponentFactory")
+            .ok_or(Error::Framework)?;
+        let chain: Vec<_> = report
+            .entries
+            .iter()
+            .filter(|entry| entry.role == "Application")
+            .collect();
+        if index.parts.len() != 1
+            || index.find(FACTORY).is_some()
+            || index.find(APPLICATION).is_some()
+            || index.find("Ljava/lang/Object;").is_some()
+            || !factory.direct_constructor
+            || factory.parent.as_deref() != Some(FACTORY)
+            || chain.is_empty()
+            || chain.len() > inheritance::MAX_BASES + 1
+            || chain.last().and_then(|e| e.parent.as_deref()) != Some(APPLICATION)
+        {
+            return Err(Error::Framework);
+        }
+        let app = chain[0].owner.as_str();
+        let unit = namespace(&index.parts[0], &factory.owner, &chain)?;
+        let mut bodies = BTreeMap::new();
+        let at = index.find(&factory.owner).ok_or(Bad)?.offset(&unit.d)?;
+        let definition = factory::Definition::read(&unit, at, &mut bodies)?;
+        let factory = definition.bind(0)?;
+        factory.application.ok_or(Error::Framework)?;
+        let mut targets = vec![
+            Target {
+                call: Call::Initializer,
+                argc: 0,
+                is_static: false,
+                returns: false
+            };
+            unit.methods.len()
+        ];
+        let mut classes = Vec::new();
+        let mut fields = Vec::new();
+        for (n, entry) in chain.iter().enumerate() {
+            let class = index.class(&entry.owner)?.ok_or(Bad)?;
+            let expected = chain.get(n + 1).map_or(APPLICATION, |e| e.owner.as_str());
+            if !entry.direct_constructor
+                || class.parent.as_deref() != Some(expected)
+                || !(class.access == 1 || (n == 0 && class.access == 0x11))
+                || !class.interfaces.is_empty()
+                || class.instance_fields != 0
+                || class.methods.iter().any(|m| {
+                    matches!(m.name.as_str(), "<init>" | "<clinit>") && m.signature != "()V"
+                })
+            {
+                return Err(Error::Framework);
+            }
+            let at = index.find(&entry.owner).ok_or(Bad)?.offset(&unit.d)?;
+            let owner = unit.d.word(at)?;
+            select_fields(&unit, at, &mut fields)?;
+            let mut add = |name: &str, access: usize| -> Result<usize> {
+                let method = class.method(name, "()V").ok_or(Bad)?;
+                let id = unit
+                    .methods
+                    .iter()
+                    .position(|m| {
+                        m.class == owner
+                            && unit.strings[m.name] == name
+                            && unit.protos[m.signature].descriptor == "()V"
+                    })
+                    .ok_or(Bad)?;
+                let code = method.code_offset.ok_or(Bad)?;
+                if !method.direct
+                    || method.access != access
+                    || bodies
+                        .insert(
+                            id,
+                            Body {
+                                code,
+                                access,
+                                bootstrap: None,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err(Bad);
+                }
+                Ok(id)
+            };
+            let constructor = add("<init>", 0x10001)?;
+            let initializer = if class.method("<clinit>", "()V").is_some() {
+                Some(add("<clinit>", 0x10008)?)
+            } else {
+                None
+            };
+            targets[constructor] = Target {
+                call: Call::Local(constructor),
+                argc: 1,
+                is_static: false,
+                returns: false,
+            };
+            classes.push(AppClass {
+                owner: class.descriptor,
+                constructor,
+                initializer,
+                interfaces: class.interfaces,
+            });
+        }
+        for (id, m) in unit.methods.iter().enumerate() {
+            let owner = unit.class(m.class)?;
+            let name = &unit.strings[m.name];
+            let proto = &unit.protos[m.signature];
+            if m.class == definition.owner {
+                targets[id] = definition.target(id, 0)?;
+            } else if owner == FACTORY
+                || (owner == APPLICATION && name == "<init>" && proto.descriptor == "()V")
+            {
+                targets[id] = Target::framework(owner, false, name, proto)?;
+            }
+        }
+        let mut plan = Self {
+            package: report.package.clone(),
+            verified: crate::VerifiedSignature {
+                certificate_sha256: report.verified.certificate_sha256,
+                file_sha256: report.verified.file_sha256,
+            },
+            factory,
+            classes,
+            interface: None,
+            fields,
+            bindings: Vec::new(),
+            methods: Vec::new(),
+        };
+        let types = unit.type_names();
+        let mut remaining = MAX_UNITS;
+        for (id, body) in bodies {
+            let m = &unit.methods[id];
+            let code = body.code;
+            let d = &unit.d;
+            let registers = d.u16(code)?;
+            let params = d.u16(code + 2)?;
+            let outs = d.u16(code + 4)?;
+            let units = d.word(code + 12)?;
+            remaining = remaining.checked_sub(units).ok_or(Error::Limit)?;
+            let end = code + 16 + units * 2;
+            if units == 0
+                || !(params..=MAX_REGISTERS).contains(&registers)
+                || params != usize::from(targets[id].argc)
+                || d.u16(code + 6)? != 0
+                || outs > 4
+                || plan
+                    .bindings
+                    .iter()
+                    .any(|b| code < b.offset + 16 + b.units * 2 && b.offset < end)
+            {
+                return Err(Bad);
+            }
+            let words = d.at(code + 16, units * 2)?;
+            let (ops, guard) = code::Compiler {
+                owner: m.class,
+                application: Some(app),
+                listeners: &Default::default(),
+                instances: &Default::default(),
+                method: id,
+                client: None,
+                client_init: None,
+                launcher: usize::MAX,
+                file_callback: false,
+                screens: &Default::default(),
+                methods: &unit.methods,
+                field_owners: &[],
+                inherited: None,
+                words,
+                registers: registers as u8,
+                outs: outs as u8,
+                types: &types,
+                targets: &targets,
+                fields: &[],
+                strings: &unit.strings,
+                returns: targets[id].returns,
+                wide_return: false,
+                widths: &unit.widths,
+            }
+            .lower(None, true)?;
+            if guard.is_some() {
+                return Err(Bad);
+            }
+            if Some(id) == plan.factory.helper && ops.len() > 1 {
+                plan.interface = Some(checks::wrapper(index, &unit, registers, words, &ops)?);
+            } else if m.class == definition.owner {
+                factory::validate(Some(&definition), id, registers, words, &ops, false)?;
+            } else if let Some(n) = plan
+                .classes
+                .iter()
+                .position(|class| class.constructor == id)
+            {
+                let expected = plan
+                    .classes
+                    .get(n + 1)
+                    .map_or(Call::AppInit, |parent| Call::Local(parent.constructor));
+                if !matches!(ops.as_slice(),[Op::Invoke{target,argc:1,args},Op::Return(None)] if *target==expected && inheritance::super_arguments(words[0],registers,params,&args[..1]))
+                {
+                    return Err(Error::Framework);
+                }
+            } else if plan
+                .classes
+                .iter()
+                .any(|class| class.initializer == Some(id))
+            {
+                checks::initializer(&plan.fields, m.class, &ops)?;
+            } else {
+                return Err(Error::Framework);
+            }
+            plan.bindings.push(Binding {
+                owner_type: m.class,
+                id,
+                owner: unit.class(m.class)?.into(),
+                name: unit.strings[m.name].clone(),
+                offset: code,
+                units,
+            });
+            plan.methods.push(Some(Method {
+                registers: registers as u8,
+                params: params as u8,
+                pairs: 0,
+                ops,
+                guard,
+            }));
+        }
+        Ok(plan)
+    }
+}
+
+// Retain the original table indices while resolving only the owners that
+// may participate. Unselected method ids keep the uncallable Initializer
+// target. Sizes are independent of the normal installation budgets.
+fn namespace<'a>(bytes: &'a [u8], factory: &str, chain: &[&StartupClass]) -> Result<Tables<'a>> {
+    let d = File(bytes);
+    let mut work = SYMBOL_BYTES;
+    let mut symbols = Symbols::checked(&d, &mut work)?;
+    if symbols.strings.count > 32768
+        || symbols.types.count > 8192
+        || symbols.protos.count > 8192
+        || symbols.methods.count > 16384
+    {
+        return Err(Error::Limit);
+    }
+    let mut strings = vec![String::new(); symbols.strings.count];
+    let mut types = Vec::with_capacity(symbols.types.count);
+    for i in 0..symbols.types.count {
+        let string = d.word(symbols.types.at(i)?)?;
+        if types.last().is_some_and(|&prev| prev >= string) {
+            return Err(Bad);
+        }
+        let name = symbols.ty(i)?;
+        type_letter(&name, true)?;
+        strings[string] = name;
+        types.push(string);
+    }
+    let mut unique: Vec<_> = types.iter().map(|&i| strings[i].as_str()).collect();
+    unique.sort_unstable();
+    if unique.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Bad);
+    }
+    drop(unique);
+    let mut methods = Vec::with_capacity(symbols.methods.count);
+    let mut protos = Vec::new();
+    protos.resize_with(symbols.protos.count, || Proto {
+        descriptor: String::new(),
+        count: 0,
+    });
+    let mut prev = None;
+    let mut selected = BTreeSet::new();
+    for id in 0..symbols.methods.count {
+        let row = symbols.methods.at(id)?;
+        let class = d.u16(row)?;
+        let name = d.word(row + 4)?;
+        let signature = d.u16(row + 2)?;
+        symbols.strings.at(name)?;
+        symbols.protos.at(signature)?;
+        let key = (class, name, signature);
+        if prev.is_some_and(|prev| prev >= key) {
+            return Err(Bad);
+        }
+        prev = Some(key);
+        let owner = &strings[*types.get(class).ok_or(Bad)?];
+        if owner == factory
+            || matches!(owner.as_str(), FACTORY | APPLICATION)
+            || chain.iter().any(|e| e.owner == *owner)
+        {
+            let (member, proto) = symbols.signature(row)?;
+            if !selected.insert((class, member.clone(), proto.descriptor.clone())) {
+                return Err(Bad);
+            }
+            strings[name] = member;
+            protos[signature] = proto;
+        }
+        methods.push(Ref {
+            class,
+            name,
+            signature,
+        });
+    }
+    let widths = vec![Widths::default(); protos.len()];
+    Ok(Tables {
+        d,
+        strings,
+        types,
+        protos,
+        widths,
+        methods,
+    })
+}
+
+fn select_fields(unit: &Tables<'_>, at: usize, slots: &mut Vec<Slot>) -> Result<()> {
+    let d = &unit.d;
+    if d.word(at + 28)? != 0 {
+        return Err(Error::Framework);
+    }
+    let owner = d.word(at)?;
+    let mut data = d.data(d.word(at + 24)?, 1)?;
+    let count = d.leb(&mut data)?;
+    if count > MAX_SLOTS - slots.len() || d.leb(&mut data)? != 0 {
+        return Err(Error::Limit);
+    }
+    d.leb(&mut data)?;
+    d.leb(&mut data)?;
+    let mut field = 0;
+    let table = Table::read(d, 80, 8)?;
+    let mut work = TEXT;
+    let mut symbols = Symbols::checked(d, &mut work)?;
+    for i in 0..count {
+        field = next_id(d, &mut data, field, i)?;
+        let row = table.at(field)?;
+        let access = d.leb(&mut data)?;
+        if d.u16(row)? != owner || !matches!(access & !0x40, 8..=10 | 12) {
+            return Err(Error::Framework);
+        }
+        let name = symbols.symbol(d.word(row + 4)?)?;
+        if !callback_name(&name) || slots.iter().any(|s| s.owner == owner && s.name == name) {
+            return Err(Error::Framework);
+        }
+        let value = match unit.class(d.u16(row + 2)?)? {
+            "Z" => StaticValue::Boolean(false),
+            "I" => StaticValue::Int(0),
+            "J" => StaticValue::Long(0),
+            s if type_letter(s, false)? == b'L' => StaticValue::Null,
+            _ => return Err(Error::Framework),
+        };
+        slots.push(Slot {
+            owner,
+            field: u16::try_from(field).map_err(|_| Bad)?,
+            name,
+            value,
+        });
+    }
+    Ok(())
+}

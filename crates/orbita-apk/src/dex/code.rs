@@ -39,6 +39,16 @@ impl Compiler<'_> {
     }
 
     pub fn compile(self, guard: Option<read::io::Pending>) -> Result<(Vec<Op>, Option<Guard>)> {
+        self.lower(guard, false)
+    }
+
+    // Additional operations require a separate, complete method check by
+    // the primary-DEX linker. They are never enabled by the regular loader.
+    pub(in crate::dex) fn lower(
+        self,
+        guard: Option<read::io::Pending>,
+        _startup: bool,
+    ) -> Result<(Vec<Op>, Option<Guard>)> {
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
@@ -182,8 +192,45 @@ impl Compiler<'_> {
                         Op::Class(a()?, class)
                     }
                 }
+                #[cfg(test)]
+                0x20 if _startup => {
+                    let interface = take()?;
+                    self.types.get(usize::from(interface)).ok_or(Bad)?;
+                    Op::Startup(StartupOp::Implements {
+                        dst: x()?,
+                        object: y()?,
+                        interface,
+                    })
+                }
+                #[cfg(test)]
+                0x67 | 0x68 | 0x6a if _startup => {
+                    let src = a()?;
+                    if code == 0x68 {
+                        self.reg(high + 1)?;
+                    }
+                    Op::Startup(StartupOp::Store {
+                        src,
+                        field: take()?,
+                        opcode: code,
+                    })
+                }
+                #[cfg(test)]
+                0x72 | 0x78 if _startup => {
+                    if self.outs < 1 || high != if code == 0x72 { 0x10 } else { 1 } {
+                        return Err(Bad);
+                    }
+                    let method = take()?;
+                    self.methods.get(usize::from(method)).ok_or(Bad)?;
+                    let object = self.reg(take()?)?;
+                    if code == 0x72 && object >= 16 {
+                        return Err(Bad);
+                    }
+                    has_result = Some(false);
+                    Op::Startup(StartupOp::Getter { object, method })
+                }
                 0x1f => {
-                    let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
+                    let index = take()?;
+                    let target = *self.types.get(usize::from(index)).ok_or(Bad)?;
                     if matches!(
                         target,
                         "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
@@ -204,6 +251,14 @@ impl Compiler<'_> {
                     } else if let Some(kind) = Component::from_class(target) {
                         Op::ComponentCast(a()?, kind)
                     } else {
+                        #[cfg(test)]
+                        if _startup {
+                            ops.push(Op::Startup(StartupOp::Cast {
+                                object: a()?,
+                                interface: index,
+                            }));
+                            continue;
+                        }
                         Op::Cast(
                             a()?,
                             if target == VIEW {

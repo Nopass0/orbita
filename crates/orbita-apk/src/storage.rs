@@ -113,6 +113,28 @@ pub fn activity_links(fs: &MemoryVolume, path: &str) -> Result<ActivityLinks> {
     }
 }
 
+/// Verify the full APK v2 signature and inspect primary DEX entry classes.
+/// Deferred files supply exact ranges only. A failed range is never retried
+/// with a whole-file load. This query cannot install or launch the package.
+pub fn signed_startup(
+    fs: &MemoryVolume,
+    path: &str,
+) -> core::result::Result<SignedStartup, SignatureError> {
+    let size = literal_size(fs, path, orbita_zip::MAX_MANIFEST_REPORT)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    match fs.file_source(path) {
+        Ok(source) => SignedStartup::read_at(size as usize, |at, out| source.read_at(at, out).ok()),
+        Err(FsError::Unsupported) => {
+            let bytes = version(fs, path, size)?;
+            SignedStartup::read_at(bytes.len(), |at, out| {
+                out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+                Some(out.len())
+            })
+        }
+        Err(_) => Err(Error::Storage.into()),
+    }
+}
+
 /// Inspect a local manifest without copying the full file or executing DEX.
 pub fn inspect(fs: &MemoryVolume, path: &str) -> Result<Info> {
     Info::inspect(literal(fs, path, MAX_APK)?.as_slice())

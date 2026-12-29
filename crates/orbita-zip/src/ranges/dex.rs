@@ -11,13 +11,15 @@ const TOTAL: usize = 24 << 20;
 /// Bounded read-only selector for canonical root DEX files of one stable APK.
 /// Only the manifest and DEX members can be opened. The package signature,
 /// resources, native libraries and execution policy remain unchecked.
-pub struct AndroidDex<F> {
+pub struct AndroidDex<F, const FILES: usize = MAX_FILES> {
     source: Parts<F>,
-    members: [Option<Member>; MAX_FILES],
+    members: [Option<Member>; FILES],
     count: usize,
 }
 
-impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Prefix for AndroidDex<F> {
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> Prefix
+    for AndroidDex<F, FILES>
+{
     fn read<'a>(&'a mut self, at: usize, out: &'a mut [u8]) -> Result<&'a [u8]> {
         self.source.read(at, out)
     }
@@ -30,15 +32,18 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Prefix for AndroidDex<F> {
         else {
             return Ok(());
         };
-        let index = match suffix {
-            "" => 0,
-            "2" => 1,
-            "3" => 2,
-            "4" => 3,
-            _ if suffix.bytes().all(|c| c.is_ascii_digit()) => return Err(Bad),
-            _ => return Ok(()),
+        let index = if suffix.is_empty() {
+            0
+        } else if !suffix.bytes().all(|c| c.is_ascii_digit()) {
+            return Ok(());
+        } else {
+            let number = suffix.parse::<usize>().map_err(|_| Bad)?;
+            if number < 2 || suffix.starts_with('0') {
+                return Err(Bad);
+            }
+            number - 1
         };
-        let slot = &mut self.members[index];
+        let slot = self.members.get_mut(index).ok_or(Bad)?;
         if slot.is_some() {
             return Err(Bad);
         }
@@ -60,7 +65,70 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidDex<F> {
     /// The callback must fill each buffer (at most 64 KiB) with the requested
     /// version's bytes and report their exact count. Errors abort the read.
     pub fn open(size: usize, read_at: F) -> Result<(Vec<u8>, Self)> {
-        if size > MAX_INDEX {
+        let (manifest, members, _) = Self::checked(size, read_at, NORMAL)?;
+        Ok((manifest, members))
+    }
+}
+
+struct Limits {
+    size: usize,
+    entries: usize,
+    directory: usize,
+    expanded: usize,
+    dex: usize,
+}
+
+const NORMAL: Limits = Limits {
+    size: MAX_INDEX,
+    entries: MAX_INDEX_ENTRIES,
+    directory: DIRECTORY_LIMIT,
+    expanded: INDEX_EXPANDED,
+    dex: TOTAL,
+};
+const REPORT: Limits = Limits {
+    size: MAX_MANIFEST_REPORT,
+    entries: REPORT_ENTRIES,
+    directory: REPORT_DIRECTORY,
+    expanded: REPORT_EXPANDED,
+    dex: 64 << 20,
+};
+
+/// Inspect only AndroidManifest.xml and classes.dex. No secondary member,
+/// resource or native code can be extracted through this result. The
+/// caller remains responsible for authentication and version stability.
+pub struct AndroidPrimary {
+    /// Validated offsets of the original ZIP32 archive.
+    pub layout: crate::Layout,
+    /// CRC-checked binary manifest.
+    pub manifest: Vec<u8>,
+    /// CRC-checked primary DEX, at most 16 MiB.
+    pub dex: Vec<u8>,
+    /// Count of contiguous root DEX entries, including unextracted entries.
+    pub files: usize,
+}
+
+impl AndroidPrimary {
+    /// Use the manifest report's directory limits. All DEX names and
+    /// declared sizes must pass the static analysis bounds of 32 files
+    /// and 64 MiB aggregate. Only the first DEX is decoded. Each read must
+    /// return its exact byte count, up to 64 KiB, from a single version.
+    pub fn read_at(
+        size: usize,
+        read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<Self> {
+        let (manifest, mut members, layout) = AndroidDex::<_, 32>::checked(size, read_at, REPORT)?;
+        Ok(Self {
+            layout,
+            manifest,
+            files: members.files(),
+            dex: members.take(1)?,
+        })
+    }
+}
+
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex<F, FILES> {
+    fn checked(size: usize, read_at: F, limits: Limits) -> Result<(Vec<u8>, Self, crate::Layout)> {
+        if size > limits.size {
             return Err(Error::Limit);
         }
         let mut archive = Self {
@@ -70,14 +138,12 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidDex<F> {
                 manifest: None,
             },
             count: 0,
-            members: [const { None }; MAX_FILES],
+            members: [const { None }; FILES],
         };
-        {
-            let (dir, data) = archive
-                .source
-                .directory(MAX_INDEX_ENTRIES, DIRECTORY_LIMIT)?;
-            dir.validate(&data, INDEX_EXPANDED, &mut archive)?;
-        }
+        let layout = {
+            let (dir, data) = archive.source.directory(limits.entries, limits.directory)?;
+            dir.validate(&data, limits.expanded, &mut archive)?.1
+        };
         if archive.count == 0 {
             return Err(Bad);
         }
@@ -90,14 +156,14 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidDex<F> {
             decoded += m.size;
             packed += m.packed;
         }
-        if decoded > TOTAL || packed > TOTAL + MAX_FILES * TRANSFER {
+        if decoded > limits.dex || packed > limits.dex + FILES * TRANSFER {
             return Err(Error::Limit);
         }
         let manifest = archive.source.payload()?.ok_or(Bad)?;
-        Ok((manifest, archive))
+        Ok((manifest, archive, layout))
     }
 
-    /// Number of contiguous canonical DEX members, from one to four.
+    /// Number of contiguous canonical DEX members in this selector.
     pub fn files(&self) -> usize {
         self.count
     }

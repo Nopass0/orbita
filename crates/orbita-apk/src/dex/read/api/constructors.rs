@@ -145,6 +145,34 @@ fn constructor<'a>(class: &'a DexClass, prototype: &str) -> Result<&'a DexMethod
     Ok(method)
 }
 
+pub(super) fn check_super(
+    symbols: &mut Symbols<'_, '_>,
+    at: usize,
+    registers: usize,
+    parent: &str,
+) -> Result<()> {
+    let d = symbols.d;
+    let op = d.u16(at + 16)?;
+    let raw = d.u16(at + 20)?;
+    if !matches!(op, 0x1070 | 0x0176)
+        || (op == 0x1070 && raw > 15)
+        || !inheritance::super_arguments(
+            op as u8,
+            registers,
+            1,
+            &[u8::try_from(raw).map_err(|_| Bad)?],
+        )
+    {
+        return Err(Bad);
+    }
+    let row = symbols.methods.at(d.u16(at + 18)?)?;
+    let (name, prototype) = symbols.signature(row)?;
+    if symbols.ty(d.u16(row)?)? != parent || name != "<init>" || prototype.descriptor != "()V" {
+        return Err(Bad);
+    }
+    Ok(())
+}
+
 impl DexIndex<'_> {
     fn links(&self, package: String, owner: &str) -> Result<ActivityLinks> {
         let path = self.lineage(owner)?;
@@ -186,27 +214,7 @@ impl DexIndex<'_> {
             }
             let mut work = TEXT;
             let mut symbols = Symbols::checked(&d, &mut work)?;
-            let op = d.u16(at + 16)?;
-            let raw = d.u16(at + 20)?;
-            if !matches!(op, 0x1070 | 0x0176)
-                || (op == 0x1070 && raw > 15)
-                || !inheritance::super_arguments(
-                    op as u8,
-                    registers,
-                    1,
-                    &[u8::try_from(raw).map_err(|_| Bad)?],
-                )
-            {
-                return Err(Bad);
-            }
-            let row = symbols.methods.at(d.u16(at + 18)?)?;
-            let (name, prototype) = symbols.signature(row)?;
-            if symbols.ty(d.u16(row)?)? != *parent
-                || name != "<init>"
-                || prototype.descriptor != "()V"
-            {
-                return Err(Bad);
-            }
+            check_super(&mut symbols, at, registers, parent)?;
             if i == 0 {
                 initial_field = self.initializer(&mut symbols, &class, method, registers)?;
             }

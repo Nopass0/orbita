@@ -1,9 +1,9 @@
-//! Host-only, read-only APK v2 checks. No installation or execution handle.
+//! Read-only APK v2 checks for seekable sources. No installation or execution handle.
 use super::{CHUNK, Digest, Invalid, Sha256, Signature, Vec, block_start, rolling, signer};
 use crate::{Error, Info};
 
 const TRANSFER: usize = 64 * 1024;
-// An additional host memory bound for the whole block, including padding
+// An additional memory bound for the whole block, including padding
 // and any independent schemes. The existing v2 signer limit still applies.
 const MAX_BLOCK: usize = 1024 * 1024;
 
@@ -17,13 +17,26 @@ pub struct VerifiedSignature {
     pub file_sha256: [u8; 32],
 }
 
-/// An incomplete or rejected host report never includes a fingerprint.
+/// An incomplete or rejected report never includes a fingerprint.
 #[derive(Debug, Eq, PartialEq)]
 pub enum SignatureError {
     /// The bounded APK parser or the source failed.
     Input(Error),
     /// The current APK v2 policy could not verify this package.
     Rejected(Signature),
+}
+
+impl core::fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Input(e) => f.write_str(e.describe(false)),
+            Self::Rejected(Signature::RsaSize(bits)) => write!(
+                f,
+                "APK v2 unverified, RSA {bits} bits outside the 2048–4096 policy"
+            ),
+            Self::Rejected(other) => write!(f, "APK v2 unverified, {other:?}"),
+        }
+    }
 }
 
 impl From<Signature> for SignatureError {
@@ -48,7 +61,7 @@ fn buffer(size: usize) -> Result<Vec<u8>> {
 }
 
 impl Signature {
-    /// Verify one stable, seekable APK on a Unix or Windows host. The
+    /// Verify one stable, seekable APK. The
     /// source must provide exactly the requested bytes, at most 64 KiB
     /// per call. A successful report requires reading all signed content.
     ///
@@ -58,8 +71,18 @@ impl Signature {
     /// before associating this result with any other report or file.
     pub fn verify_at(
         size: usize,
-        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> Result<VerifiedSignature> {
+        Self::verify_recording(size, read, |_| Ok(())).map(|(proof, _)| proof)
+    }
+
+    // The observer sees the exact bytes of the whole-file hash, in order.
+    // Nothing recorded is usable until the Android v2 verdict succeeds.
+    fn verify_recording(
+        size: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        mut record: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<(VerifiedSignature, orbita_zip::Layout)> {
         let (_, zip) = Info::report_layout_at(size, &mut read)?;
         let mut exact = |mut at: usize, out: &mut [u8]| -> Result<()> {
             if at.checked_add(out.len()).is_none_or(|end| end > size) {
@@ -93,13 +116,17 @@ impl Signature {
         let mut check = rolling::Check::with_tail(adjusted, zip, start, wanted, certificate)?;
         let mut scratch = buffer(CHUNK.min(start.max(zip.eocd - zip.central)))?;
         let mut file = Sha256::new();
+        let mut append = |bytes: &[u8]| {
+            file.update(bytes);
+            record(bytes)
+        };
         let mut position = 0;
         let verdict = loop {
             let data = &mut scratch[..];
             let step = check.step_with(CHUNK, |at, len| -> Result<&[u8]> {
                 if at == zip.central && position == start {
-                    file.update(&block);
-                    file.update(footer);
+                    append(&block)?;
+                    append(&footer)?;
                     position = zip.central;
                 }
                 if at != position {
@@ -107,7 +134,7 @@ impl Signature {
                 }
                 let part = &mut data[..len];
                 exact(at, part)?;
-                file.update(&*part);
+                append(part)?;
                 position += part.len();
                 Ok(part)
             })?;
@@ -121,10 +148,172 @@ impl Signature {
         if position != zip.eocd {
             return Err(Invalid.into());
         }
-        file.update(&tail);
-        Ok(VerifiedSignature {
-            certificate_sha256,
-            file_sha256: file.finalize().into(),
-        })
+        append(&tail)?;
+        Ok((
+            VerifiedSignature {
+                certificate_sha256,
+                file_sha256: file.finalize().into(),
+            },
+            zip,
+        ))
     }
+}
+
+/// I/O and temporary page storage used by a successful signed selection.
+/// These counters exclude ZIP bookkeeping, native stack, and DEX storage.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct SignedReads {
+    /// Exact source calls to read metadata and verify Android v2.
+    pub verification_calls: usize,
+    /// Physical bytes transferred during v2 verification, including metadata.
+    pub verification_bytes: usize,
+    /// Source calls for subsequent page checks, including the final reread.
+    pub page_calls: usize,
+    /// Actual physical bytes of these source calls, including cache misses.
+    pub page_bytes: usize,
+    /// Requested bytes delivered to ZIP through the checked page cache.
+    pub selected_bytes: usize,
+    /// Number of original pages, with the final page possibly shorter.
+    pub pages: usize,
+    /// Allocated SHA-256 table capacity in bytes. Released before DEX parsing.
+    pub digest_bytes: usize,
+    /// Allocated temporary page capacity. Released before DEX parsing.
+    pub cache_bytes: usize,
+}
+
+struct Pages<F> {
+    reader: F,
+    size: usize,
+    hashes: Vec<[u8; 32]>,
+    cache: Vec<u8>,
+    page: Option<usize>,
+    stats: SignedReads,
+}
+
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
+    fn verify(size: usize, mut reader: F) -> Result<(Self, VerifiedSignature, orbita_zip::Layout)> {
+        if size == 0 || size > orbita_zip::MAX_MANIFEST_REPORT {
+            return Err(Error::Limit.into());
+        }
+        let count = size.div_ceil(TRANSFER);
+        let mut hashes: Vec<[u8; 32]> = Vec::new();
+        hashes.try_reserve_exact(count).map_err(|_| Error::Limit)?;
+        let mut stats = SignedReads::default();
+        let mut page = Sha256::new();
+        let mut consumed = 0usize;
+        let (verified, layout) = Signature::verify_recording(
+            size,
+            |at, out| {
+                stats.verification_bytes += out.len();
+                stats.verification_calls += 1;
+                reader(at, out)
+            },
+            |mut input| {
+                if input.len() > size - consumed {
+                    return Err(Invalid.into());
+                }
+                while !input.is_empty() {
+                    let take = input.len().min(TRANSFER - consumed % TRANSFER);
+                    page.update(&input[..take]);
+                    consumed += take;
+                    input = &input[take..];
+                    if consumed.is_multiple_of(TRANSFER) || consumed == size {
+                        hashes.push(core::mem::take(&mut page).finalize().into());
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if consumed != size || hashes.len() != count {
+            return Err(Invalid.into());
+        }
+        let cache = buffer(TRANSFER.min(size))?;
+        stats.pages = count;
+        stats.digest_bytes = hashes.capacity() * core::mem::size_of::<[u8; 32]>();
+        stats.cache_bytes = cache.capacity();
+        Ok((
+            Self {
+                reader,
+                size,
+                hashes,
+                cache,
+                page: None,
+                stats,
+            },
+            verified,
+            layout,
+        ))
+    }
+
+    fn load(&mut self, index: usize) -> crate::Result<()> {
+        // Adversarial central-directory ordering must not amplify tiny
+        // header requests into an unlimited series of full-page rereads.
+        if self.stats.page_calls >= 2 * self.hashes.len() + 32 {
+            return Err(Error::Limit);
+        }
+        self.page = None;
+        let expected = self.hashes.get(index).ok_or(Error::Storage)?;
+        let start = index * TRANSFER;
+        let part = &mut self.cache[..TRANSFER.min(self.size - start)];
+        if (self.reader)(start, part) != Some(part.len()) {
+            return Err(Error::Storage);
+        }
+        self.stats.page_calls += 1;
+        self.stats.page_bytes += part.len();
+        if Sha256::digest(&*part).as_slice() != expected {
+            return Err(Error::Changed);
+        }
+        self.page = Some(index);
+        Ok(())
+    }
+
+    fn read(&mut self, mut at: usize, mut out: &mut [u8]) -> crate::Result<()> {
+        if at.checked_add(out.len()).is_none_or(|end| end > self.size) {
+            return Err(Error::Storage);
+        }
+        self.stats.selected_bytes += out.len();
+        while !out.is_empty() {
+            let index = at / TRANSFER;
+            if self.page != Some(index) {
+                self.load(index)?
+            }
+            let offset = at % TRANSFER;
+            let take = out.len().min(TRANSFER - offset);
+            out[..take].copy_from_slice(&self.cache[offset..offset + take]);
+            at += take;
+            out = &mut out[take..];
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn primary(
+    size: usize,
+    read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+) -> Result<(VerifiedSignature, SignedReads, orbita_zip::AndroidPrimary)> {
+    let (mut pages, verified, layout) = Pages::verify(size, read)?;
+    let mut error = None;
+    let selected = orbita_zip::AndroidPrimary::read_at(size, |at, out| {
+        if error.is_some() {
+            return None;
+        }
+        match pages.read(at, out) {
+            Ok(()) => Some(out.len()),
+            Err(e) => {
+                error = Some(e);
+                None
+            }
+        }
+    });
+    if let Some(e) = error {
+        return Err(e.into());
+    }
+    let selected = selected.map_err(Error::from)?;
+    if selected.layout != layout {
+        return Err(Error::Changed.into());
+    }
+    // Even fully cached selections must observe a revoked source before
+    // publishing the snapshot. No code or offsets borrow this reader.
+    pages.load(pages.stats.pages - 1)?;
+    Ok((verified, pages.stats, selected))
 }

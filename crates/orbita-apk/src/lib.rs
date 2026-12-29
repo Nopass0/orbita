@@ -35,11 +35,13 @@ pub use activity::{
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
-pub use dex::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
+pub use dex::{
+    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,
+    StartupClass,
+};
 pub use headers::Diagnostic;
 pub use signature::{Preview, Signature};
-#[cfg(any(unix, windows))]
-pub use signature::{SignatureError, VerifiedSignature};
+pub use signature::{SignatureError, SignedReads, VerifiedSignature};
 
 use alloc::{borrow::Cow, format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -365,11 +367,10 @@ impl Info {
         Self::manifest(&raw?.ok_or(Error::Manifest)?)
     }
 
-    /// Host-only range report of the manifest and DEX and ABI entry names.
+    /// Read-only range report of the manifest and DEX and ABI entry names.
     /// Requires a file that stays unchanged throughout the operation.
     /// No code, signer, resources or other payloads are inspected. The
     /// result conveys no authority to install or run a package.
-    #[cfg(any(unix, windows))]
     pub fn manifest_report_at(
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
@@ -377,7 +378,6 @@ impl Info {
         Self::report_layout_at(size, read).map(|(info, _)| info)
     }
 
-    #[cfg(any(unix, windows))]
     fn report_layout_at(
         size: usize,
         mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,

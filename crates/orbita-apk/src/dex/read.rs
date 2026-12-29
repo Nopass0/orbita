@@ -3,7 +3,10 @@ mod application;
 mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
-pub use api::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
+pub use api::{
+    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,
+    StartupClass,
+};
 pub(crate) use application::Application;
 mod factory;
 pub(crate) use factory::{Component, Factory};

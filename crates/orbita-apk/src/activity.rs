@@ -1407,6 +1407,8 @@ impl State {
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
+                #[cfg(test)]
+                Op::Startup(_) => return Err(Bad),
                 Op::ComponentCast(reg, kind) => {
                     self.check_component(p, frame, kind, frame.get(reg)?)?;
                 }

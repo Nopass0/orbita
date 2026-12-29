@@ -155,3 +155,66 @@ fn size_budgets_precede_large_allocations_and_payload_io() {
         ));
     }
 }
+
+#[test]
+fn primary_reads_only_the_manifest_and_one_dex_with_the_larger_directory() {
+    let mut f = Fixture::default();
+    f.push(XML, &stored(b"manifest"));
+    f.push("classes.dex", &stored(b"main"));
+    let mut excluded = Vec::new();
+    for name in [
+        "classes2.dex",
+        "classes3.dex",
+        "classes4.dex",
+        "classes5.dex",
+        "classes6.dex",
+        "lib/x86_64/native.so",
+    ] {
+        let start = f.body.len() + 30 + name.len();
+        f.push(name, &stored(&[23; 777]));
+        excluded.push(start..start + 777);
+    }
+    let b = f.finish();
+    assert!(AndroidDex::open(b.len(), reader(&b)).is_err());
+    let report = AndroidPrimary::read_at(b.len(), |at, out| {
+        assert!(
+            excluded
+                .iter()
+                .all(|r| at >= r.end || at + out.len() <= r.start)
+        );
+        reader(&b)(at, out)
+    })
+    .unwrap();
+    assert_eq!(report.files, 6);
+    assert_eq!(report.manifest, b"manifest");
+    assert_eq!(report.dex, b"main");
+    assert!(report.layout.records_end <= report.layout.central);
+    assert!(report.layout.central < report.layout.eocd);
+    assert!(matches!(
+        AndroidPrimary::read_at(MAX_MANIFEST_REPORT + 1, |_, _| unreachable!()),
+        Err(Error::Limit)
+    ));
+    assert!(AndroidPrimary::read_at(b.len(), |_, out| out.len().checked_sub(1)).is_err());
+}
+
+#[test]
+fn primary_never_ignores_unknown_numeric_slots_or_bad_crc() {
+    for bad in [
+        "classes1.dex",
+        "classes00.dex",
+        "classes005.dex",
+        "classes33.dex",
+        "classes18446744073709551617.dex",
+        "classes6.dex",
+    ] {
+        let b = fixture(&["classes.dex", bad]);
+        assert!(AndroidPrimary::read_at(b.len(), reader(&b)).is_err());
+    }
+    let mut b = fixture(&["classes.dex"]);
+    let start = 30 + XML.len() + "manifest".len() + 30 + "classes.dex".len();
+    b[start] ^= 1;
+    assert!(matches!(
+        AndroidPrimary::read_at(b.len(), reader(&b)),
+        Err(Error::Integrity)
+    ));
+}
