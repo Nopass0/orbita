@@ -796,7 +796,7 @@ enum Origin<'a> {
     },
     Reviewed(&'a orbita_compat::Task),
     #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
-    Reader(Arc<Vec<u8>>, &'a mut [u64; 2]),
+    Reader(source::Input, &'a mut [u64; 2]),
     #[cfg(feature = "v8-runtime")]
     Script,
 }
@@ -1204,7 +1204,11 @@ fn execute(
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
     #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
     let compact = if let Origin::Reader(input, sizes) = &mut origin {
-        console.bind_source(input.clone()).map_err(|_| "run: invalid reader input")?;
+        match input {
+            source::Input::Command(bytes) => console.bind_source(bytes.clone()),
+            #[cfg(feature = "test-source-desktop")]
+            source::Input::Desktop(bytes) => console.bind_desktop_source(bytes.clone()),
+        }.map_err(|_| "run: invalid reader input")?;
         let (space, bytes) = program.reader_address_space(&stack)
             .map_err(|_| "run: invalid reader stack")?;
         **sizes = [bytes, stack.data().len() as u64];

@@ -120,6 +120,20 @@ pub(super) fn window(
         Ok(selected) => selected,
         Err(_) => return CommandResult::err("bg: desktop folder unavailable", None),
     };
+    #[cfg(feature = "source-desktop")]
+    if path.starts_with("/programs/") {
+        // A mounted source must be named literally, with no package search,
+        // normalization or implicit access to the rest of the user's files.
+        if path != *name || !image::source::mounted_program(&path)
+            || folder.is_some_and(|p| !p.starts_with("/home/user/"))
+        {
+            return CommandResult::err("bg: expected a literal program path", None);
+        }
+        let Ok(version) = image::source::desktop_file(fs, uid, &path) else {
+            return CommandResult::err("bg: mounted program unavailable", None);
+        };
+        return result(true, name, host.start_source_window(env, fs, &path, version, args, grant));
+    }
     #[cfg(feature = "source-window")]
     if let Some(version) = source.local_source() {
         if !path.starts_with("/home/user/") || path.ends_with(".orbimg")

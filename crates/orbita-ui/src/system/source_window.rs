@@ -6,8 +6,16 @@ use alloc::{
     vec::Vec,
 };
 use orbita_abi::image::command::delivery_name;
-use orbita_compat::native::image::source::authorize;
+use orbita_compat::native::image::source;
 use orbita_fs::{AccessRequest, DesktopFiles, FsError, InodeId, MemoryVolume};
+
+fn authorize(fs: &mut MemoryVolume, uid: u32, path: &str, bytes: &Arc<Vec<u8>>) -> Result<(), FsError> {
+    #[cfg(feature = "source-desktop")]
+    if bytes.len() > orbita_compat::MAX_FILE {
+        return source::authorize_desktop(fs, uid, path, bytes);
+    }
+    source::authorize(fs, uid, path, bytes)
+}
 
 /// The user-visible failure class, independent of kernel diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +44,16 @@ impl Selection {
     /// routes the gesture. Only the isolated reader interprets the source.
     pub fn capture(fs: &mut MemoryVolume, uid: u32, path: &str) -> Option<Self> {
         let name = path.strip_prefix("/home/user/")?.rsplit('/').next()?;
-        if name.contains('.') || !delivery_name(name) || name.eq_ignore_ascii_case("telegram") {
+        if name.contains('.') || !delivery_name(name) {
             return None;
         }
         let meta = fs.metadata_literal_file(path).ok()?;
+        // The registered name is never used as a fallback for a file.
+        if name.eq_ignore_ascii_case("telegram")
+            && (!cfg!(feature = "source-desktop") || meta.size_bytes <= orbita_compat::MAX_FILE as u64)
+        {
+            return None;
+        }
         if !matches!(fs.file_source(path), Err(FsError::Unsupported)) {
             return None;
         }
@@ -117,7 +131,7 @@ mod tests {
         let mut fs = MemoryVolume::new(
             VolumeId(1),
             BlockSize(512),
-            512,
+            8192,
             FsCapabilities {
                 block_size: BlockSize(512),
                 features: &[],
@@ -128,6 +142,22 @@ mod tests {
         fs.set_permissions_path(FILE, InodePermissions(0o700))
             .unwrap();
         fs
+    }
+
+    #[test]
+    #[cfg(feature = "source-desktop")]
+    fn large_home_program_is_pinned_and_rechecked_without_requesting_registered_rights() {
+        let mut fs = fixture();
+        let mut data = alloc::vec![0; orbita_compat::MAX_FILE + 8];
+        data[..4].copy_from_slice(&ELF[..4]);
+        let version = Arc::new(data);
+        let path = "/home/user/Telegram";
+        fs.install_version(path, version.clone()).unwrap();
+        fs.set_permissions_path(path, InodePermissions(0o700)).unwrap();
+        let selected = Selection::capture(&mut fs, 1000, path).unwrap();
+        assert!(Arc::ptr_eq(&selected.resolve(&mut fs, 1000, path).unwrap(), &version));
+        fs.set_permissions_path(path, InodePermissions(0o600)).unwrap();
+        assert_eq!(selected.resolve(&mut fs, 1000, path).err(), Some(Failure::Access));
     }
 
     fn pick(fs: &mut MemoryVolume) -> Selection {

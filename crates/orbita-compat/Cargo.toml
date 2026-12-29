@@ -8,7 +8,7 @@ authors.workspace = true
 
 [features]
 source-plan = []
-source-desktop = ["source-plan"]
+source-desktop = ["source-plan", "dep:orbita-abi"]
 source-dynamic = ["source-plan"]
 source-catalog = ["source-dynamic"]
 source-window = ["source-catalog"]
@@ -16,6 +16,7 @@ source-high-page = ["source-plan"]
 storage = ["dep:orbita-fs"]
 
 [dependencies]
+orbita-abi = { path = "../orbita-abi", optional = true }
 orbita-sync = { path = "../orbita-sync" }
 object = { version = "=0.41.1", default-features = false, features = ["read_core", "pe", "unaligned"] }
 orbita-fs = { path = "../orbita-fs", optional = true }

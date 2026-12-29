@@ -24,6 +24,13 @@ impl Pending {
     ) -> Result<SourceWindow, String> {
         // Between queueing and the first root switch the owner may have
         // revoked execute permission, renamed or replaced the original.
+        #[cfg(feature = "test-source-desktop")]
+        if let Some(system) = self.program.application_system() {
+            crate::abi::foreign::source::desktop::recheck(
+                fs, self.uid, &self.path, &self.program, system,
+            )?;
+            return Ok(self.program);
+        }
         authorize(fs, self.uid, &self.path, &self.program.version())
             .map_err(|_| "source window permission revoked")?;
         Ok(self.program)
@@ -40,6 +47,19 @@ pub(crate) fn start_source(
     (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
     grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
+    #[cfg(feature = "test-source-desktop")]
+    if version.len() > orbita_compat::MAX_FILE
+        || orbita_compat::native::image::source::mounted_program(path)
+    {
+        let program = crate::abi::foreign::source::desktop::open(fs, uid, path, version)?;
+        let window = Window::Source {
+            name: program.name().into(),
+            pending: Some(Box::new(Pending { uid, path: path.into(), program })),
+        };
+        let pid = queue_window(window, args, uid, fs, grant)?;
+        log_record_fmt(format_args!("desktop-source: queued pid={pid} time_us={}", micros()));
+        return Ok(pid);
+    }
     // The clock and reader markers use the same clock as the first actual
     // snapshot. Charges for module verification and queueing stay separate.
     #[cfg(feature = "test-source-window")]

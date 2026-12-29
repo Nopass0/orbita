@@ -189,7 +189,7 @@ impl<'a> Desktop<'a> {
         arguments: &[String],
         home: Option<orbita_fs::DesktopFiles<'a>>,
     ) -> Result<Self, String> {
-        let (mut fs, path, main) = program.into_parts();
+        let (mut fs, path, main) = program.into_parts()?;
         let args = crate::runtime::console::argv(path, arguments)?;
         let mut env = command_environment(&mut fs);
         let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);

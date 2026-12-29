@@ -54,5 +54,7 @@ pub mod runtime;
 mod stack;
 /// Private files and symlinks for one application tree.
 pub mod store;
+#[cfg(all(feature = "source-desktop", not(any(feature = "tools", target_os = "orbita"))))]
+pub use store::desktop::{DesktopSystem, VOLUME_BYTES, VOLUME_SHA256};
 #[cfg(feature = "tools")]
 mod toolchain;

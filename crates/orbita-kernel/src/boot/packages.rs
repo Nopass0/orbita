@@ -10,6 +10,8 @@ use orbita_fs::{
 use spin::Mutex;
 
 mod transfer;
+#[cfg(feature = "test-source-desktop")]
+pub(crate) mod desktop;
 
 // Streaming is restricted to the boot disk and the verified Live USB view.
 enum Reader {

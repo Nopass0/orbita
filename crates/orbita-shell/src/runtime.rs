@@ -2531,6 +2531,35 @@ mod file_command_tests {
         assert!(!host.background);
     }
 
+    #[cfg(feature = "source-desktop")]
+    #[test]
+    fn mounted_window_needs_a_literal_path_and_never_runs_a_registered_profile() {
+        struct Media;
+        impl orbita_fs::FileSource for Media {
+            fn load(&self) -> Result<Arc<Vec<u8>>, orbita_fs::FsError> {
+                Ok(Arc::new(alloc::vec![0x41; 1 << 20]))
+            }
+        }
+        let mut fs = volume();
+        fs.create_dir_all("/programs").unwrap();
+        fs.create_dir_all("/home/user").unwrap();
+        let path = "/programs/Telegram";
+        fs.install_source(path, 1 << 20, Arc::new(Media)).unwrap();
+        fs.set_owner_path(path, 0, 0).unwrap();
+        fs.set_permissions_path(path, orbita_fs::InodePermissions(0o555)).unwrap();
+        let mut host = ManualTestHost::default();
+        for line in ["bg --window Telegram", "bg --window telegram",
+                     "bg --window /programs/../programs/Telegram", "bg --window /programs/./Telegram",
+                     "bg --window /programs//Telegram", "bg --window-home /home/user /programs/Telegram"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0, "{line}");
+            assert!(host.launched.is_none());
+        }
+        let (code, message) = run_with_host(&mut fs, &mut host, "bg --window /programs/Telegram");
+        assert_eq!((code, message.as_str()), (0, "mounted file"));
+        assert!(Arc::ptr_eq(host.launched.as_ref().unwrap(), &fs.file_version(path).unwrap()));
+        assert!(!host.background);
+    }
+
     impl ShellHost for ManualTestHost {
         #[cfg(feature = "source-window")]
         fn start_source_window(
@@ -2538,6 +2567,12 @@ mod file_command_tests {
             path: &str, version: Arc<Vec<u8>>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
         ) -> Result<(i32, String), String> {
             assert!(self.background);
+            #[cfg(feature = "source-desktop")]
+            if path == "/programs/Telegram" {
+                assert!(args.is_empty() && folder.is_none());
+                self.launched = Some(version);
+                return Ok((0, "mounted file".into()));
+            }
             assert_eq!(path, "/home/user/client");
             if let Some(folder) = folder {
                 let files = folder.bind(fs).unwrap();

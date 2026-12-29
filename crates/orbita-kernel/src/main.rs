@@ -795,6 +795,11 @@ fn kernel_main(
             Ok(mut fat) => {
                 if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 55); }
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
+                #[cfg(feature = "test-source-desktop")]
+                match source_disk.attach_desktop(&mut shell_fs, &mut fat) {
+                    Ok(count) => println!("desktop-volume: programs={count} deferred=true"),
+                    Err(error) => println!("desktop-volume: unavailable {error:?}"),
+                }
                 if let Ok(entries) = fat.list_dir("/pkg") {
                     let _ = shell_fs.create_dir_all("/pkg");
                     let mut staged = 0usize;

@@ -1,0 +1,98 @@
+name: Cold desktop launch from the original file
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Install test tools and check KVM
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
+          bash scripts/qemu-ci-cpu.sh kvm
+          PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
+            test_source_desktop_volume test_desktop_source
+      - name: Build the kernel with a pinned reader in user mode
+        run: |
+          features=v8-browser,desktop-screenshots,package-pipeline,test-source-desktop-pages
+          features+=,test-source-direct-root,test-source-high-page
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
+      - name: Build the system volume without downloading an application
+        run: |
+          mkdir -p target/orbita-rtld
+          docker run --rm --workdir /orbita \
+            -v "$PWD/scripts:/orbita/scripts:ro" \
+            -v "$PWD/crates/orbita-linux-abi/profiles:/orbita/crates/orbita-linux-abi/profiles:ro" \
+            -v "$PWD/target/orbita-rtld:/orbita/target/orbita-rtld" \
+            debian:13-slim bash -euc '
+              apt-get -o Acquire::Retries=2 update
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                python3 build-essential linux-libc-dev dpkg-dev bison gawk xz-utils ca-certificates
+              gcc -dumpfullversion
+              ld --version | head -n1
+              python3 -B scripts/build-orbita-rtld.py
+            '
+          python3 -B scripts/build-source-desktop.py target/system-debs target/desktop.tar \
+            --modules target/release/examples/source_module
+          ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
+            -p orbita-linux-abi --lib --features source-desktop-pages pinned_system_volume -- --ignored
+      - name: Verify and copy the unmodified release executable
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import runpy, shutil, tarfile
+          fixture = runpy.run_path("scripts/elf-fixture.py")
+          client, = [item for item in fixture["catalog"](["telegram"]) if item[0] == "telegram"]
+          archive = fixture["download"](Path("target/system-debs"), *client[1:])
+          with tarfile.open(archive, "r|xz") as tar:
+              for member in tar:
+                  if member.name != "Telegram/Telegram":
+                      continue
+                  if not member.isfile() or member.size != 279234536:
+                      raise ValueError("unexpected Telegram member")
+                  with tar.extractfile(member) as src, Path("target/Telegram").open("xb") as out:
+                      shutil.copyfileobj(src, out)
+                  break
+              else:
+                  raise ValueError("missing Telegram executable")
+          PY
+      - name: Open the release and click once on each new system
+        run: |
+          mkdir target/source-proof
+          for trial in first second third; do
+            bash scripts/qemu-ci-cpu.sh kvm
+            python3 -B scripts/qemu-desktop-file.py --cpu-accelerator kvm --program target/Telegram \
+              --system target/desktop.tar --out "target/source-proof/$trial"
+          done
+      - name: Convert the captured frames
+        if: always()
+        run: |
+          shopt -s nullglob
+          for frame in target/source-proof/*/desktop-*.ppm; do
+            ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
+          done
+      - name: Save only public window captures and numeric measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: first-desktop-window
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/source-proof/*/desktop-*.png
+            target/source-proof/*/results.json

@@ -26,6 +26,14 @@ test-source-catalog = ["test-source-dynamic", "orbita-linux-abi/source-catalog",
 test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "orbita-shell/source-window", "orbita-compat/source-window", "orbita-ui/source-window"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
+# Only explicit paths, verified system files, no registered profile or TCP grant.
+test-source-desktop-pages = [
+    "test-source-desktop", "command-pages", "orbita-linux-abi/source-desktop-pages",
+]
+test-source-desktop = [
+    "test-source-window", "test-source-embedded", "orbita-linux-abi/source-desktop",
+    "orbita-compat/source-desktop", "orbita-shell/source-desktop", "orbita-ui/source-desktop",
+]
 # The pinned source reader may use a private supervisor-only APP chain.
 test-source-direct-root = ["test-source-plan"]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.

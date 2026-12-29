@@ -174,7 +174,12 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         if desktop_mode is not None:
             # With no EDID, the guest normally chooses a larger GOP mode.
             (root / "esp/orbita-mode.txt").write_text(f"{width}x{height}", encoding="ascii")
-        shutil.copyfile(args.pkg, root / "packages.img")
+        # Large direct-program tests populate a disposable medium in place.
+        # The callback never receives a path outside this temporary directory.
+        if callable(args.pkg):
+            args.pkg(root / "packages.img")
+        else:
+            shutil.copyfile(args.pkg, root / "packages.img")
         shutil.copyfile(args.code, root / "code.fd")
         shutil.copyfile(args.vars, root / "vars.fd")
         if callable(seed):

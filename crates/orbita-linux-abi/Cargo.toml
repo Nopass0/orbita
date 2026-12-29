@@ -22,6 +22,10 @@ source-catalog = ["source-dynamic", "orbita-compat/source-catalog"]
 source-system = ["source-window"]
 # Private Wayland displays for checked, unconverted source commands.
 source-window = ["source-catalog", "orbita-compat/source-window"]
+# An application-free volume for independently admitted desktop mains.
+source-desktop = ["source-window", "orbita-compat/source-desktop"]
+# Borrow immutable source pages on demand in a stopped private desktop root.
+source-desktop-pages = ["source-desktop", "command-pages"]
 # Verify completed owned pairs without a second full block copy.
 paired-buffer = ["desktop-profile"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.

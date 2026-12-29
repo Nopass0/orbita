@@ -293,6 +293,14 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 
 [![Codex CLI в терминале](docs/media/orbita-dec26-codex-image.webp)](docs/screenshots.md#dec26-orbimg)
 
+В экспериментальной сборке [прямого запуска с диска](docs/native-compatibility.md#первое-окно-из-исходного-файла-telegram)
+можно выполнить `bg --window /programs/Telegram`. Проверен оригинальный
+файл Telegram Desktop 7.5.4 для Linux x86-64. Системные библиотеки
+собираются отдельно. Процесс открывает окно и реагирует на щелчок
+без предварительной конвертации клиента. Сеть в этом тесте отключена.
+
+[![Исходный Telegram Desktop в Orbita](docs/media/orbita-dec29-direct-welcome.webp)](docs/screenshots.md#dec29-direct)
+
 [Telegram Desktop 7.5.4](docs/screenshots.md#dec27-telegram-menu)
 открывается из меню приложений и командой `bg telegram` на
 [подготовленном диске](docs/linux-desktop.md). Сборщик переводит клиент,

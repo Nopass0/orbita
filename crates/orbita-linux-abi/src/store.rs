@@ -12,6 +12,8 @@ use alloc::rc::Rc;
 mod directory;
 #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
 pub(crate) use directory::{Directory, Record};
+#[cfg(all(feature = "source-desktop", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) mod desktop;
 mod input;
 #[cfg(all(feature = "source-dynamic", not(any(feature = "tools", target_os = "orbita"))))]
 pub(crate) mod linked;

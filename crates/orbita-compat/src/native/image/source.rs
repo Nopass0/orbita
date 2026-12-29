@@ -26,6 +26,10 @@ mod desktop_pin;
 pub use desktop::{DesktopImage, MAX_DESKTOP_FILE};
 #[cfg(feature = "source-desktop")]
 pub use desktop_pin::DESKTOP_READER_DIGEST;
+#[cfg(all(feature = "source-desktop", feature = "storage"))]
+mod access;
+#[cfg(all(feature = "source-desktop", feature = "storage"))]
+pub use access::{authorize_desktop, desktop_file, mounted_program};
 
 #[derive(Default, PartialEq, Eq)]
 enum Step {

@@ -5,18 +5,28 @@ use std::path::Path;
 
 #[path = "../../orbita-compat/src/native/image/source/pin.rs"]
 mod pin;
+#[cfg(feature = "test-source-desktop")]
+#[path = "../../orbita-compat/src/native/image/source/desktop_pin.rs"]
+mod desktop_pin;
+
+#[cfg(feature = "test-source-desktop")]
+const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
 const SOURCE_SHA256: &str = "4f4c52205357b280ff5acab457ddefe3811491da5e34ad4578e1302b11cfffc8";
 
 fn verified(source: &str, hex: &str) -> Option<[u8; 3371]> {
+    check(source, hex, pin::READER_DIGEST)
+}
+
+fn check<const N: usize>(source: &str, hex: &str, digest: [u8; 32]) -> Option<[u8; N]> {
     // Git may check out text as CRLF on a Windows builder.
     let source = source.replace("\r\n", "\n");
     if format!("{:x}", Sha256::digest(source.as_bytes())) != SOURCE_SHA256 {
         return None;
     }
-    let mut image = [0; 3371];
+    let mut image = [0; N];
     let hex = hex.replace("\r\n", "\n");
     let mut lines = hex.strip_suffix('\n')?.split('\n');
     for chunk in image.chunks_mut(32) {
@@ -30,8 +40,8 @@ fn verified(source: &str, hex: &str) -> Option<[u8; 3371]> {
             *byte = u8::from_str_radix(&line[i * 2..i * 2 + 2], 16).ok()?;
         }
     }
-    let digest: [u8; 32] = Sha256::digest(image).into();
-    (lines.next().is_none() && digest == pin::READER_DIGEST).then_some(image)
+    let actual: [u8; 32] = Sha256::digest(image).into();
+    (lines.next().is_none() && digest == actual).then_some(image)
 }
 
 pub(super) fn stage(out: &Path) {
@@ -43,6 +53,14 @@ pub(super) fn stage(out: &Path) {
     ] {
         println!("cargo:rerun-if-changed={file}");
     }
+    #[cfg(feature = "test-source-desktop")]
+    {
+        println!("cargo:rerun-if-changed=../orbita-compat/src/native/image/source/desktop_pin.rs");
+        println!("cargo:rerun-if-changed=../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
+        let desktop = check::<3300>(SOURCE, LARGE, desktop_pin::DESKTOP_READER_DIGEST)
+            .expect("desktop reader or assembly source changed");
+        std::fs::write(out.join("desktop-reader.orbimg"), desktop).expect("stage pinned desktop reader");
+    }
     let bytes = verified(SOURCE, HEX).expect("pinned reader or assembly source changed");
     std::fs::write(out.join("source-reader.orbimg"), bytes).expect("stage pinned reader");
 }
@@ -50,6 +68,17 @@ pub(super) fn stage(out: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-source-desktop")]
+    #[test]
+    fn desktop_reader_cannot_be_swapped_for_a_command_reader() {
+        let id = desktop_pin::DESKTOP_READER_DIGEST;
+        let image = check::<3300>(SOURCE, LARGE, id).unwrap();
+        assert_eq!(&image[..8], b"ORBIMG\x02\x01");
+        assert!(check::<3300>(SOURCE, LARGE, pin::READER_DIGEST).is_none());
+        assert!(check::<3371>(SOURCE, HEX, id).is_none());
+        assert!(verified(SOURCE, LARGE).is_none());
+    }
 
     #[test]
     fn exact_bytes_on_lf_and_crlf_hosts() {

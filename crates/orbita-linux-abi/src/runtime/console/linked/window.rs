@@ -23,13 +23,19 @@ pub(in crate::runtime) struct Main {
     origin: u64,
     entry: u64,
     auxiliary: (u64, u64),
+    #[cfg(feature = "source-desktop-pages")]
+    deferred: bool,
 }
 
 impl Main {
     fn own(image: LinkedImage<'_>) -> Result<Self, &'static str> {
-        let version = image.version();
-        let program = image.program();
-        let origin = image.origin();
+        Self::from_program(image.version(), image.program(), image.origin(), image.auxiliary())
+    }
+
+    fn from_program(
+        version: Arc<Vec<u8>>, program: &orbita_compat::native::Program<'_>,
+        origin: u64, auxiliary: (u64, u64),
+    ) -> Result<Self, &'static str> {
         let last = program.regions().last().ok_or(INVALID)?;
         let size = last.address() - origin + last.length();
         let mut spans = Vec::new();
@@ -49,11 +55,29 @@ impl Main {
             });
         }
         Ok(Self {
-            version, spans, size, origin, entry: program.entry(), auxiliary: image.auxiliary(),
+            version, spans, size, origin, entry: program.entry(), auxiliary,
+            #[cfg(feature = "source-desktop-pages")]
+            deferred: false,
         })
     }
 
     fn install(&self, vm: &mut Memory) -> Result<Loaded, &'static str> {
+        #[cfg(feature = "source-desktop-pages")]
+        if self.deferred {
+            let spans = self.spans.iter().map(|s| {
+                (s.offset, s.size, s.rights, s.skip, s.data.clone())
+            });
+            let base = vm.map_desktop(self.size, self.version.clone(), spans)
+                .map_err(|_| "desktop mapping failed")?;
+            let (phdr, phnum) = self.auxiliary;
+            return Ok(Loaded {
+                base, entry: base + (self.entry - self.origin),
+                // start_loaded reserves brk from this boundary. Keep the
+                // final PROT_NONE guard outside the writable break range.
+                end: base + self.size + PAGE,
+                phdr: base + (phdr - self.origin), phnum,
+            });
+        }
         map(vm, self.size, self.origin, self.entry, self.auxiliary, |vm, base| {
             let mut scratch = Vec::new();
             for span in &self.spans {
@@ -74,12 +98,20 @@ impl Main {
     }
 }
 
+// Keep only validated versions and offsets in the scheduler. Per-process
+// file nodes and Rc references are created on the destination thread.
+enum Libraries {
+    Client(System),
+    #[cfg(feature = "source-desktop")]
+    Desktop(crate::DesktopSystem),
+}
+
 /// Owned, single-use window admission. No raw bytes or launch addresses
 /// can be supplied independently of a validated, pinned reader result.
 pub struct SourceWindow {
     name: String,
     main: Main,
-    system: System,
+    system: Libraries,
 }
 
 impl SourceWindow {
@@ -110,8 +142,36 @@ impl SourceWindow {
         }
         let imports = image.imports();
         let main = Main::own(image)?;
-        let system = open(imports)?;
+        let system = Libraries::Client(open(imports)?);
         Ok(Self { name: name.into(), main, system })
+    }
+
+    /// Consume the separately verified large PIE profile. This never selects
+    /// a registered application, even for a file with the same basename.
+    #[cfg(feature = "source-desktop")]
+    pub fn application(
+        image: orbita_compat::native::image::source::DesktopImage<'_>,
+        path: &str, system: crate::DesktopSystem,
+    ) -> Result<Self, &'static str> {
+        let name = path.rsplit('/').next().ok_or(INVALID)?;
+        if !delivery_name(name) || name.to_ascii_lowercase().ends_with(".orbimg") {
+            return Err(INVALID);
+        }
+        let main = Main::from_program(
+            image.version(), image.program(), image.origin(), image.auxiliary(),
+        )?;
+        #[cfg(feature = "source-desktop-pages")]
+        let main = Main { deferred: true, ..main };
+        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
+    }
+
+    /// The large program's system volume is also checked at dispatch.
+    #[cfg(feature = "source-desktop")]
+    pub fn application_system(&self) -> Option<&Arc<Vec<u8>>> {
+        match &self.system {
+            Libraries::Desktop(system) => Some(system.version()),
+            Libraries::Client(_) => None,
+        }
     }
 
     /// Safe ASCII basename for the desktop caption.
@@ -126,19 +186,31 @@ impl SourceWindow {
 
     /// Total verified system payload, including transitive dependencies.
     pub fn system_bytes(&self) -> usize {
-        self.system.bytes()
+        match &self.system {
+            Libraries::Client(system) => system.bytes(),
+            #[cfg(feature = "source-desktop")]
+            Libraries::Desktop(system) => system.bytes(),
+        }
     }
 
     /// Verified system file reads for this launch only.
     #[cfg(feature = "source-disk")]
     pub fn disk_counts(&self) -> orbita_fs::diskfs::ScanCounts {
-        self.system.counts
+        match &self.system {
+            Libraries::Client(system) => system.counts,
+            #[cfg(feature = "source-desktop")]
+            Libraries::Desktop(_) => Default::default(),
+        }
     }
 
-    pub(in crate::runtime) fn into_parts(self) -> (Store, String, Main) {
+    pub(in crate::runtime) fn into_parts(self) -> Result<(Store, String, Main), &'static str> {
         let path = format!("/usr/bin/{}", self.name);
-        let fs = self.system.mount(&path, self.main.version.clone());
-        (fs, path, self.main)
+        let fs = match self.system {
+            Libraries::Client(system) => system.mount(&path, self.main.version.clone()),
+            #[cfg(feature = "source-desktop")]
+            Libraries::Desktop(system) => system.mount(&path, self.main.version.clone())?,
+        };
+        Ok((fs, path, self.main))
     }
 }
 
@@ -190,6 +262,36 @@ mod tests {
             submit(version.clone(), mask, |main| {
                 assert!(matches!(SourceWindow::open(main, path, &fs, &mut disk), Err(INVALID)));
             });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "source-desktop-pages")]
+    fn large_desktop_break_starts_outside_both_guard_pages() {
+        let version = Arc::new(vec![0x41; 1 << 20]);
+        let p = PAGE as usize;
+        let spans = vec![
+            Span { offset: 0, size: 2 * PAGE, rights: 5, skip: 64, data: 64..p * 2 },
+            Span { offset: 2 * PAGE, size: PAGE, rights: 1, skip: 0, data: p * 2..p * 3 },
+            Span { offset: 4 * PAGE, size: PAGE, rights: 3, skip: 0, data: p * 3..p * 4 },
+        ];
+        let main = Main {
+            version, size: 5 * PAGE, origin: 0, entry: 0x200, auxiliary: (64, 7),
+            spans, deferred: true,
+        };
+        let mut vm = Memory::default();
+        let loaded = main.install(&mut vm).unwrap();
+        assert_eq!(loaded.entry, loaded.base + 0x200);
+        assert_eq!(loaded.phdr, loaded.base + 64);
+        assert_eq!(loaded.end, loaded.base + main.size + PAGE);
+        // Use the real reservation size and first brk growth policy.
+        vm.map(loaded.end, crate::runtime::BREAK_SIZE, 0).unwrap();
+        vm.protect(loaded.end, PAGE, 3).unwrap();
+        vm.write(loaded.end, &[0x42]).unwrap();
+        for guard in [loaded.base - PAGE, loaded.end - PAGE] {
+            assert!(vm.map(guard, PAGE, 3).is_err());
+            assert!(vm.read(guard, 1).is_err());
+            assert!(vm.write(guard, &[0x43]).is_err());
         }
     }
 

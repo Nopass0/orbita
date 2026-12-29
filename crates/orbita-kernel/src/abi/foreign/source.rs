@@ -16,6 +16,17 @@ const READER: &str = "/sys/source-reader.orbimg";
 const READER: &str = "/pkg/source-reader.orbimg";
 const DENIED: &str = "run: executable or user-mode reader unavailable";
 
+/// A reader always owns the precise version it is allowed to inspect.
+/// Its profile is selected by the launcher before the ring transition.
+pub(super) enum Input {
+    Command(Arc<Vec<u8>>),
+    #[cfg(feature = "test-source-desktop")]
+    Desktop(Arc<Vec<u8>>),
+}
+
+#[cfg(feature = "test-source-desktop")]
+pub(crate) mod desktop;
+
 /// Sample the same guest clock at shell dispatch and at user entry.
 #[cfg(feature = "test-source-plan")]
 pub(crate) fn micros() -> u64 {
@@ -63,7 +74,7 @@ pub(crate) fn launch<T>(
     let mut stack = [0; 2];
     let mut records = LaunchRecords::default();
     let (status, console) = execute(
-        &reader, startup, Origin::Reader(version.clone(), &mut stack), None, None, Some(&mut records),
+        &reader, startup, Origin::Reader(Input::Command(version.clone()), &mut stack), None, None, Some(&mut records),
     )?.ok_or(DENIED)?;
     #[cfg(feature = "test-source-plan")]
     let finished = micros();

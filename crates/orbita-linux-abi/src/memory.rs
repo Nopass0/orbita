@@ -41,6 +41,8 @@ mod initialized;
 pub(super) mod policy;
 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
 mod primary;
+#[cfg(all(feature = "source-desktop-pages", not(any(feature = "tools", target_os = "orbita"))))]
+mod desktop;
 #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
 mod deferred_stack;
 #[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
