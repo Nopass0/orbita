@@ -104,7 +104,7 @@ def status(job, samples):
 
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
-          resource_pair=False):
+          resource_pair=False, jitless=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -235,6 +235,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         result = page.result(job)
         report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
         report["child_history"] = desktop_child_report.read(before, after, job)
+        report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
     counts = desktop_resource_counts.parse(before, after, job, retained=resource_pair and arm == "shared")
     if counts is not None:
@@ -298,7 +299,8 @@ def boot(args, program, *, arm=None):
 
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
-                               arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair),
+                               arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
+                               jitless=args.jitless),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -313,6 +315,8 @@ if __name__ == "__main__":
                         help="compare repeated data mappings while both kernels share executable pages")
     parser.add_argument("--paired-efi", type=Path,
                         help="compare --efi control to this shared-page EFI in six fresh offline boots")
+    parser.add_argument("--jitless", action="store_true",
+                        help="require the pinned browser's --js-flags=--jitless launch receipt")
     parser.add_argument("--offline-page", action="store_true",
                         help="type an offline HTML document in the original browser after --first-run")
     parser.add_argument("--first-run", action="store_true",
@@ -323,6 +327,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
+    if args.jitless and not args.offline_page:
+        parser.error("--jitless requires --offline-page")
     if args.offline_page and not args.first_run:
         parser.error("--offline-page requires --first-run")
     if args.first_run and not args.crashpad_root:

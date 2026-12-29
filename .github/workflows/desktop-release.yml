@@ -24,9 +24,10 @@ on:
         description: Disable both first-run choices and continue offline (requires crashpad and reexec)
         default: false
       offline_page:
-        type: boolean
-        description: Type and recognize a local data URL through the original browser UI (requires first_run)
-        default: false
+        type: choice
+        description: Type a local URL through browser UI (requires first_run). Optionally compare V8 without JIT.
+        options: ['false', 'true', 'jitless']
+        default: 'false'
       reuse_pair:
         type: boolean
         description: Six clean browser boots comparing immutable pages across exec (requires crashpad, reexec and resource_table)
@@ -67,7 +68,7 @@ jobs:
             [[ "${{ inputs.crashpad }}" == true && "${{ inputs.reexec }}" == true ]]
             [[ "${{ inputs.resource_table }}" == true && "${{ inputs.first_run }}" == false ]]
           fi
-          if [[ "${{ inputs.offline_page }}" == true ]]; then [[ "${{ inputs.first_run }}" == true ]]; fi
+          if [[ "${{ inputs.offline_page }}" != false ]]; then [[ "${{ inputs.first_run }}" == true ]]; fi
           if [[ "${{ inputs.first_run }}" == true ]]; then
             [[ "${{ inputs.crashpad }}" == true && "${{ inputs.reexec }}" == true ]]
           fi
@@ -160,8 +161,9 @@ jobs:
             features+=,desktop-usb-reexec
             if [[ "${{ inputs.reuse_pair }}" != true ]]; then features+=,desktop-usb-reuse; fi
           fi
-          if [[ "${{ inputs.offline_page }}" == true ]]; then
+          if [[ "${{ inputs.offline_page }}" != false ]]; then
             features+=,desktop-usb-key-proof,desktop-usb-child-proof
+            if [[ "${{ inputs.offline_page }}" == jitless ]]; then features+=,desktop-usb-jitless; fi
           fi
           case "$APP" in
             discord)
@@ -211,7 +213,8 @@ jobs:
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
-          if [[ "${{ inputs.offline_page }}" == true ]]; then options+=(--offline-page); fi
+          if [[ "${{ inputs.offline_page }}" != false ]]; then options+=(--offline-page); fi
+          if [[ "${{ inputs.offline_page }}" == jitless ]]; then options+=(--jitless); fi
           if [[ "${{ inputs.resource_pair }}" == true ]]; then options+=(--resource-pair); fi
           if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             options+=(--efi "$RUNNER_TEMP/control.efi" --paired-efi target/x86_64-orbita-uefi/release/orbita-kernel.efi)

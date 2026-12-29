@@ -15,10 +15,29 @@ EXIT = _pattern("exit", "pid seq exec kept code signal threads")
 SUMMARY = _pattern("summary", "pid children threads overflow")
 
 
+PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "filter")
+
+
+def jitless(before, after, job, requested):
+    """Confirm what the launcher passed, without assuming which flags the browser honored."""
+    tag = "usb-jitless:"
+    if (tag in before or not after.startswith(before) or type(requested) is not bool
+            or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32 or "mount_ms" not in job):
+        raise ValueError("invalid browser mode owner")
+    lines = [line for line in after[len(before):].splitlines(keepends=True) if tag in line]
+    if requested:
+        expected = f"{tag} pid={job['pid']}"
+        if len(lines) != 1 or lines[0] not in (expected+"\n", expected+"\r\n"):
+            raise ValueError("missing or inconsistent browser comparison mode")
+    elif lines:
+        raise ValueError("unexpected browser comparison mode")
+    return requested
+
+
 def _fault(line, job):
     """A presented window has already connected and committed a buffer."""
     parts = line.split(" ")
-    if (len(line) > 640 or len(parts) not in (7, 10) or parts[0] != "usb-child-fault:"
+    if (len(line) > 640 or len(parts) not in (7, 8, 10, 11) or parts[0] != "usb-child-fault:"
             or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32
             or "mount_ms" not in job or parts[1] != f"pid={job['pid']}"
             or not parts[2].startswith("fault=")):
@@ -27,6 +46,16 @@ def _fault(line, job):
     if not fault:
         raise ValueError("missing first child fault")
     detail.child_rows(parts[3:5], fault)
+    if len(parts) in (8, 11):
+        code = parts.pop(5)
+        if not re.fullmatch(r"cp=[0-5]", code):
+            raise ValueError("bad memory protection code")
+        why = PROTECTION[int(code[-1])]
+        if why is not None:
+            matching = [i for i, row in enumerate(fault["errors"]) if row[1:3] == [10, 13]]
+            if not matching:
+                raise ValueError("missing child mprotect error")
+            fault["protection"] = {"error_index": matching[-1], "reason": why}
     detail.add_child("usb-child: " + " ".join([parts[1], *parts[5:]]),
                      {"pid": job["pid"], "failure": {"child_fault": fault}})
     return fault

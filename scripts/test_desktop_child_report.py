@@ -8,6 +8,30 @@ TOTAL = "usb-child-summary: pid=3 children=1 threads=3 overflow=0\n"
 
 
 class ChildReport(unittest.TestCase):
+    def test_explicit_browser_request_requires_its_own_launch_receipt(self):
+        marker = "usb-jitless: pid=3\r\n"
+        self.assertTrue(report.jitless("before\n", "before\n"+marker, JOB, True))
+        self.assertFalse(report.jitless("", ROW, JOB, False))
+        for before, after, job, requested in [
+                ("", "", JOB, True), ("", marker, JOB, False), (marker, marker, JOB, True),
+                ("", marker*2, JOB, True), ("", marker.strip(), JOB, True),
+                ("", marker, dict(JOB, pid=4), True), ("", marker, {"pid": 3}, True),
+                ("", "extra "+marker, JOB, True), ("", marker, JOB, 1)]:
+            with self.assertRaises(ValueError):
+                report.jitless(before, after, job, requested)
+
+    def test_latest_protection_denial_is_tied_to_the_frozen_child_errors(self):
+        line = ("usb-child-fault: pid=3 fault=3/1/2/0/0/5/1/19/1/1 ce=3/10/13/1,4/10/13/1 cf=- "
+                "cp=1 recent=3/10/0/1,3/1/0/1 proc=-\r\n")
+        for code, why in enumerate(report.PROTECTION):
+            data = report.read("", ROW + line.replace("cp=1", f"cp={code}"), JOB)["first_fault"]
+            self.assertEqual(data.get("protection"), {"error_index": 1, "reason": why} if why else None)
+        for invalid in (line.replace("cp=1", "cp=01"), line.replace("cp=1", "cp=6"),
+                        line.replace("/10/13/", "/9/13/"), line.replace("/13/", "/22/"),
+                        line.replace("cp=1", "cp=1 cp=1")):
+            with self.assertRaises(ValueError):
+                report.read("", ROW + invalid, JOB)
+
     def test_absent_data_is_distinct_from_zero_and_delayed_totals(self):
         self.assertIsNone(report.read("", "other\n", JOB))
         zero = TOTAL.replace("children=1 threads=3", "children=0 threads=0")

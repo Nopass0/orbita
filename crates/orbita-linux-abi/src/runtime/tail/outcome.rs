@@ -74,6 +74,26 @@ impl<const N: usize> Recent<N> {
     }
 }
 
+#[cfg(feature = "source-child-proof")]
+impl<const N: usize> Recent<N> {
+    // Only report the latest mprotect denial still visible in ce. A
+    // different error or an old slot must never supply a policy reason.
+    fn protection_code(&self) -> u8 {
+        use crate::memory::ProtectionDenial::*;
+        let (a, b) = self.records.split_at(self.next);
+        let last = b.iter().chain(a).rev().take(2)
+            .find(|c| c.repeats != 0 && c.number == 10 && c.error == 13);
+        match last.and_then(|c| c.protection) {
+            Some(WritableCode) => 1,
+            Some(NoExec) => 2,
+            Some(SharedCeiling) => 3,
+            Some(ReadOnly) => 4,
+            Some(Filter) => 5,
+            None => 0,
+        }
+    }
+}
+
 /// A separate, bounded record avoids truncating the original crash line.
 /// Freeze both histories at the first fault, before any parent wait or I/O.
 struct Child<'a>(&'a super::activity::Snapshot, Option<&'a super::activity::Consumed>);
@@ -119,7 +139,7 @@ impl fmt::Display for PresentedChild<'_> {
         errors.numbers(f, 2)?;
         f.write_str(" cf=")?;
         files.numbers(f, 2)?;
-        write!(f, " {}", self.1)
+        write!(f, " cp={} {}", errors.protection_code(), self.1)
     }
 }
 
@@ -168,6 +188,28 @@ mod tests {
     use super::*;
     use crate::runtime::tail::Operation;
     use alloc::string::ToString;
+
+    #[cfg(feature = "source-child-proof")]
+    #[test]
+    fn policy_reason_is_bound_to_the_latest_visible_child_denial() {
+        use crate::memory::ProtectionDenial::*;
+        use crate::runtime::tail::Call;
+        let mut errors = Recent::<4>::default();
+        let mut denied = Call { number: 10, error: 13, role: b'C', repeats: 1, protection: None };
+        assert_eq!(errors.protection_code(), 0);
+        for (i, reason) in [WritableCode, NoExec, SharedCeiling, ReadOnly, Filter].iter().enumerate() {
+            denied.protection = Some(*reason);
+            errors.push(denied);
+            assert_eq!(errors.protection_code(), i as u8 + 1);
+        }
+        errors.push(Call { protection: None, ..denied });
+        assert_eq!(errors.protection_code(), 0);
+        errors.push(denied);
+        errors.push(Call { number: 9, ..denied });
+        assert_eq!(errors.protection_code(), 5);
+        errors.push(Call { error: 22, ..denied });
+        assert_eq!(errors.protection_code(), 0);
+    }
 
     #[test]
     fn neither_unknown_calls_nor_user_paths_reach_the_report() {
@@ -283,7 +325,7 @@ mod tests {
         {
             assert!(Tail::default().presented_child().is_none());
             assert_eq!(tail.presented_child().unwrap().to_string(), alloc::format!(
-                " fault=3/1/2/0/0/5/1/19/1/1 ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2 {detail}"
+                " fault=3/1/2/0/0/5/1/19/1/1 ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2 cp=0 {detail}"
             ));
         }
         assert!(!result.contains("49177"));

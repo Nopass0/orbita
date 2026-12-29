@@ -71,6 +71,8 @@ desktop-usb-key-proof = [
 ]
 # Bounded exit status receipts for a running, already presented USB job.
 desktop-usb-child-proof = ["desktop-usb-outcome", "orbita-linux-abi/source-child-proof"]
+# Diagnostic comparison of a vendor-supported V8 mode on the fixed offline browser.
+desktop-usb-jitless = ["desktop-usb-child-proof", "desktop-usb-crashpad", "desktop-usb-reexec"]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.
