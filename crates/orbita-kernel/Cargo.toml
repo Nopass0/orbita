@@ -30,6 +30,8 @@ desktop-usb-files = [
 desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-page"]
 # Numeric guest stages for one actual USB activation, emitted after NativeView accepts pixels.
 desktop-usb-profile = ["desktop-usb-files"]
+# Opt-in failure receipts for manually selected programs that did not present a window.
+desktop-usb-outcome = ["desktop-usb-profile", "orbita-linux-abi/source-outcome"]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.

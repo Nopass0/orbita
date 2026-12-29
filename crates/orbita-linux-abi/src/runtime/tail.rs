@@ -4,6 +4,8 @@ use crate::memory::ProtectionDenial;
 use crate::prelude::*;
 use core::fmt::Write;
 
+#[cfg(feature = "source-outcome")]
+mod outcome;
 mod activity;
 pub(super) use activity::Activity;
 mod files;
@@ -85,6 +87,8 @@ impl<const N: usize> Recent<N> {
 
 #[derive(Default)]
 pub(super) struct Tail {
+    #[cfg(feature = "source-outcome")]
+    pub(super) terminal: u8,
     calls: Recent<32>,
     errors: Recent<16>,
     stream: files::Stream,

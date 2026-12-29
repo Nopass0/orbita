@@ -212,6 +212,11 @@ impl Default for Family {
 }
 
 impl Family {
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    pub(super) fn current_lookups(&self) -> &super::tail::History {
+        &self.active.diagnostics
+    }
+
     // Each identity, including the primary, owns a bounded history. Fork
     // starts a fresh one. Recording the primary cannot replace child data.
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]

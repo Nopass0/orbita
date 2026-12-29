@@ -4,6 +4,8 @@
 use crate::store::Store;
 use core::fmt;
 
+#[cfg(feature = "source-outcome")]
+mod outcome;
 mod package;
 mod stream;
 pub(super) use stream::Stream;
@@ -197,7 +199,10 @@ pub(in crate::runtime) enum Control {
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::runtime) struct History {
+    #[cfg(not(feature = "source-outcome"))]
     entries: [Option<(Operation, Target)>; 8],
+    #[cfg(feature = "source-outcome")]
+    entries: [Option<(outcome::Tagged, Target)>; 8],
     next: u8,
     package: Option<package::Probe>,
     pub(in crate::runtime) pressure: Option<Pressure>,
@@ -219,7 +224,7 @@ impl History {
     }
 
     pub(in crate::runtime) fn observe(&mut self, op: Operation, path: &str) {
-        self.record(op, Target::classify(path));
+        self.record(op, Target::classify(path), path);
     }
 
     pub(in crate::runtime) fn access(&mut self, path: &str, mask: u64, fs: &Store) {
@@ -235,14 +240,16 @@ impl History {
             _ => Operation::AccessMixed,
         };
         let target = Target::access(path, fs);
-        self.record(op, target);
+        self.record(op, target, path);
         if matches!(target, Target::ProgramLibrary | Target::ProgramCodec | Target::ProgramGraphics
             | Target::ProgramPresent | Target::ProgramAlternate) {
             self.package = package::Probe::classify(index, path, fs);
         }
     }
 
-    fn record(&mut self, op: Operation, target: Target) {
+    fn record(&mut self, op: Operation, target: Target, _path: &str) {
+        #[cfg(feature = "source-outcome")]
+        let op = outcome::Tagged::new(op, _path);
         // Supplement only the newest entry, never a prior unrelated access.
         self.package = None;
         self.entries[self.next as usize] = Some((op, target));

@@ -1084,6 +1084,14 @@ impl<'a> Machine<'a> {
                     // Invalid entries, a lost root and primary-process faults
                     // still stop the invocation, with the usual diagnostics.
                     _ => {
+                        #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                        {
+                            self.tail.terminal = match reason {
+                                Some(Stop::UserFault) if self.family.pid() == 1 =>
+                                    if self.tid == self.family.local_pid() { 2 } else { 3 },
+                                _ => 4,
+                            };
+                        }
                         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                         return Err(self.resume_failure(matches!(reason, Some(Stop::UserFault))));
                         #[cfg(any(not(feature = "syscall-tail"), feature = "tools"))]

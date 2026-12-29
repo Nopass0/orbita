@@ -94,6 +94,33 @@ class Lifecycle(unittest.TestCase):
         self.assertNotIn("private", str(observe("", LOAD+"private\n"+WINDOW)))
         self.assertEqual(observe("", LOAD+EXIT)["exit"], 1)
 
+    def test_fixed_pre_window_receipt_is_accepted_only_for_its_failed_owner(self):
+        receipt = ("usb-failure: pid=2 error=1 calls=22 unsupported=1 children=0 clients=0 "
+                   "protocol=0 commits=0 terminal=2 recent=1/257/2/1,2/512/255/255 "
+                   "errors=1/257/2/1 files=1/7/1,2/3/3\n")
+        fault = EXIT.replace("exit=1 ", "exit=139 ")
+        observe = TRIAL["observe"]
+        self.assertEqual(observe("", LOAD + receipt[:-1]), {"pid": 2, "mapping_ms": 17})
+        job = observe("", LOAD + receipt + fault)
+        self.assertEqual(job["failure"]["recent"], [[1, 257, 2, 1], [2, 512, 255, 255]])
+        self.assertEqual(job["failure"]["files"], [[1, 7, 1], [2, 3, 3]])
+        # A real exit_group(139) must not be diagnosed as a processor fault.
+        normal = receipt.replace("error=1", "error=0").replace("terminal=2", "terminal=0")
+        self.assertEqual(observe("", LOAD + normal + fault)["failure"]["error"], 0)
+        for bad in (receipt, LOAD+receipt+receipt, LOAD+WINDOW+receipt, LOAD+receipt+WINDOW,
+                    LOAD+fault+receipt, LOAD+receipt+EXIT, LOAD+normal+EXIT.replace("exit=1", "exit=0")):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                observe("", bad)
+        for a, b in (("pid=2", "pid=3"), ("files=1/7/1", "files=/tmp/file"),
+                     ("clients=0", "clients=0 text=secret"), ("error=1", "error=0"),
+                     ("calls=22", "calls=0"), ("commits=0", "commits=" + str(1 << 64)),
+                     ("1/7/1", "1/7/11"), ("2/512", "2/513"), ("255/255", "254/255"),
+                     ("2/3/3", "0/3/3"), ("errors=1/257/2", "errors=1/257/0"),
+                     ("files=1/7/1", "files=" + ",".join(["1/7/1"]*8)),
+                     ("terminal=2", "terminal=1"), ("calls=22", "calls=02")):
+            with self.subTest(field=b), self.assertRaises(ValueError):
+                observe("", LOAD + receipt.replace(a, b) + fault)
+
     def test_reject_replays_foreign_owners_and_other_launch_paths(self):
         for row in (LOAD+LOAD, WINDOW, LOAD+EXIT+WINDOW, LOAD+WINDOW+WINDOW,
                     LOAD+WINDOW.replace("pid=2", "pid=1"), LOAD+EXIT.replace("pid=2", "pid=1"),

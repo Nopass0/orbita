@@ -58,6 +58,27 @@ impl Source {
 }
 
 impl Session {
+    #[cfg(feature = "desktop-usb-outcome")]
+    pub(super) fn profile_failed(&self, error: bool) {
+        let Source::Window(Window::Source { profile: Some(t), .. }, ..) = &self.source else {
+            return;
+        };
+        let (Some(pid), Some(app)) = (t.failed_owner(), self.app.as_ref()) else {
+            return;
+        };
+        if self.frames != 0 {
+            return;
+        }
+        let s = app.statistics();
+        // A closed numeric schema. Do not send diagnostic(), the error
+        // string, registers or any client-provided paths to the serial port.
+        orbita_platform::log_record_fmt(format_args!(
+            "usb-failure: pid={pid} error={} calls={} unsupported={} children={} clients={} protocol={} commits={} {}",
+            u8::from(error), s.syscalls, s.unsupported, s.child_faults, s.clients,
+            s.protocol_errors, s.commits, app.launch_outcome(),
+        ));
+    }
+
     pub(in crate::abi::background) fn profile_queued(&mut self, pid: u32) {
         if let Some(t) = self.source.timeline() {
             t.queued(pid, micros());

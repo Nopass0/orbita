@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import desktop_release as release
+import desktop_failure
 import desktop_usb
 from gui_fixture import actions, arguments, changed, run
 
@@ -41,6 +42,9 @@ def observe(before, after):
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
             continue
+        if line.startswith("usb-failure:"):
+            result["failure"] = desktop_failure.parse(line.rstrip("\r\n"), result)
+            continue
         for n, (prefix, pattern) in enumerate(ROWS):
             if not line.startswith(prefix):
                 continue
@@ -49,10 +53,13 @@ def observe(before, after):
                 raise ValueError("unexpected job format or replay")
             if n == 0 and not result:
                 result.update(pid=int(match[1]), mapping_ms=int(match[2]))
-            elif n == 1 and result.get("pid") == int(match[1]) and "mount_ms" not in result:
+            elif n == 1 and result.get("pid") == int(match[1]) and "mount_ms" not in result and "failure" not in result:
                 result.update(mount_ms=int(match[2]))
             elif n == 2 and result.get("pid") == int(match[3]):
-                result.update(exit=int(match[1]), slices=int(match[2]))
+                code = int(match[1])
+                if "failure" in result and (not code or result["failure"]["error"] and code != 139):
+                    raise ValueError("exit disagrees with failure")
+                result.update(exit=code, slices=int(match[2]))
             else:
                 raise ValueError("desktop job identity or order changed")
     return result

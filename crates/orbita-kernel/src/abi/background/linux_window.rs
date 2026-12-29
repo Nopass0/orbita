@@ -715,6 +715,10 @@ impl Session {
             result => {
                 #[cfg(feature = "test-kit")]
                 self.launch.first_report.flush(log_line);
+                #[cfg(feature = "desktop-usb-outcome")]
+                if !matches!(result, Ok(Some(0))) {
+                    self.profile_failed(result.is_err());
+                }
                 self.report("stop");
                 #[cfg(feature = "parallel-quantum")]
                 if self.telegram() {

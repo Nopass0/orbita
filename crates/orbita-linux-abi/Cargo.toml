@@ -69,6 +69,8 @@ launch-touch = ["launch-profile", "command-pages"]
 fork-profile = ["launch-profile"]
 # On a failed native entry, include only bounded syscall/errno categories.
 syscall-tail = []
+# Bounded numerical diagnostics for a stopped source window.
+source-outcome = ["syscall-tail"]
 # Time one pointer release and same-surface capture without collecting a syscall tail.
 input-profile = []
 # Two isolated native user frames per turn, only for the kernel test kit.

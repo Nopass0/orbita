@@ -84,7 +84,7 @@ jobs:
           APP: ${{ inputs.app }}
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-profile
+          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-outcome
           case "$APP" in
             discord)
               python3 -B scripts/desktop_release.py runtime target/runtime --fetch \

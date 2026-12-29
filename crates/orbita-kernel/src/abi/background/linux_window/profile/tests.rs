@@ -9,6 +9,20 @@ fn admitted() -> Timing {
     t
 }
 
+#[cfg(feature = "desktop-usb-outcome")]
+#[test]
+fn failure_receipt_requires_a_running_job_before_frame_acceptance() {
+    let mut t = admitted();
+    assert_eq!(t.failed_owner(), None);
+    t.turn(64, 65);
+    assert_eq!(t.failed_owner(), Some(2));
+    t.accepted(66);
+    assert_eq!(t.failed_owner(), None);
+    let mut invalid = admitted();
+    invalid.turn(63, 66);
+    assert_eq!(invalid.failed_owner(), None);
+}
+
 #[test]
 fn compact_has_no_archive_and_reports_the_actual_forwarded_ordinal_once() {
     let mut t = admitted();

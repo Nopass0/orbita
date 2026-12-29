@@ -428,6 +428,14 @@ impl<'a> Desktop<'a> {
             .unwrap_or_default()
     }
 
+    /// Numeric categories and recent dispatches for a failed USB launch.
+    /// The returned view borrows this stopped process and reads no new user data.
+    #[cfg(feature = "source-outcome")]
+    pub fn launch_outcome(&self) -> impl core::fmt::Display + '_ {
+        let m = &self.machine;
+        m.tail.outcome(m.family.current_lookups())
+    }
+
     /// Bounded activity of the first two faulted children, including their
     /// file classes. Only with `syscall-tail`. No identifiers or arguments.
     pub fn child_lookups(&self) -> Option<impl core::fmt::Display + '_> {

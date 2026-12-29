@@ -118,6 +118,13 @@ impl Timing {
         self.queued = now;
     }
 
+    /// A failed launch is reportable only after a verified mapping, on
+    /// the original job, before acceptance of any client frame.
+    #[cfg(feature = "desktop-usb-outcome")]
+    pub(crate) fn failed_owner(&self) -> Option<u32> {
+        (self.state == State::Running && self.pid != 0 && self.turns > 0).then_some(self.pid)
+    }
+
     pub(crate) fn checking(&mut self, now: u64) {
         self.step(State::Queued, State::Checking, now >= self.queued);
         self.check = now;
