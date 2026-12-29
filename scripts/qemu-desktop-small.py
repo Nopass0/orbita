@@ -145,9 +145,12 @@ def verify_reads(baseline, observed):
     return size, count
 
 
-def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=None, reader_sample=None):
+def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=None,
+             reader_sample=None, delivery=None):
     sectors = desktop_usb.SECTORS if sample is None else fat.sectors(sample, pins)
-    checked = {} if sample is None else {"sectors": sectors}
+    if delivery:
+        sectors = delivery["fat32"]["sectors"]
+    checked = {} if sample is None and not delivery else {"sectors": sectors}
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "small")
     selected = None
@@ -237,6 +240,11 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
                                         press_to_first_frame=visible-start,
                                         release_to_first_frame=visible-released,
                                         escape_to_exit_log=exited-pressed, escape_to_closed=gone-pressed))
+    if delivery:
+        size = delivery["image_bytes"]
+        if BUILD["identify"](medium, size) != (size, delivery["image_sha256"]):
+            raise ValueError("delivery changed during the run")
+        report.update(delivery)
     if guest:
         report["guest_start"] = guest
     if sample is not None:
@@ -251,9 +259,43 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     print("DESKTOP_SMALL_FILES_PASS", json.dumps(report), flush=True)
 
 
+def stage_delivery(image, inputs, pins):
+    """Copy a pinned standalone demo into the disposable read-only boot fixture."""
+    source, digest = inputs
+    source = Path(source)
+    sizes = {name: size for name, (size, _) in pins.items()}
+    sectors = desktop_usb.compact_sectors(sizes)
+    length = (2 * desktop_usb.START + sectors) * 512
+    if not re.fullmatch("[0-9a-f]{64}", digest) or BUILD["file_size"](source) != length:
+        raise ValueError("wrong delivery size or digest syntax")
+    with source.open("rb") as original, image.open("xb") as copy:
+        remaining = length
+        while remaining:
+            data = original.read(min(remaining, 1024 * 1024))
+            if not data:
+                raise ValueError("incomplete delivery")
+            copy.write(data)
+            remaining -= len(data)
+        if original.read(1):
+            raise ValueError("delivery grew while it was copied")
+    if BUILD["identify"](image, length) != (length, digest):
+        raise ValueError("wrong delivery digest")
+    layout = fat.read_layout(image, sectors)
+    BUILD["require_archive_only"](desktop_usb.partition(image), embedded=True)
+    for name, pin in pins.items():
+        if BUILD["readback"](image, name) != pin:
+            raise ValueError("wrong file in delivery")
+    return dict(image_sha256=digest, image_bytes=length, fat32=layout)
+
+
 def boot_trial(args):
     sample = getattr(args, "fat_sample", None)
     reader_sample = getattr(args, "reader_sample", None)
+    verify = getattr(args, "verify_image", None)
+    delivery = {}
+    if verify is not None and (sample is not None or reader_sample is not None or args.system is not None
+                               or getattr(args, "usb_profile", False) or args.program.name != NAME):
+        raise ValueError("image verification requires an ordinary standalone desktop boot")
     if reader_sample is not None and (reader_sample not in reader.SAMPLES or sample is not None
                                       or args.out.name != reader_sample or args.cpu_accelerator != "kvm"
                                       or args.system is not None or args.program.name != NAME
@@ -280,6 +322,10 @@ def boot_trial(args):
             expected = {BUILD["LOADER"]: (len(loader), sha256(loader).hexdigest()), str(path): PROGRAM}
         if args.system is not None:
             expected[BUILD["VOLUME"]] = DISK["SYSTEM"]
+        if verify is not None:
+            delivery.update(stage_delivery(image, verify, expected))
+            pins.update(expected)
+            return
         options = {"compact_fat": True} if sample and sample.endswith("-compact") else {}
         result = BUILD["build"](image, args.efi, args.system, None, [args.program], **options)
         files = result["files"]
@@ -293,7 +339,7 @@ def boot_trial(args):
 
     args.pkg = media
     return lambda *a: exercise(*a, path=path, pins=pins, sample=sample,
-                               reader_sample=reader_sample,
+                               reader_sample=reader_sample, delivery=delivery,
                                usb_profile=getattr(args, "usb_profile", False))
 
 
@@ -303,6 +349,8 @@ if __name__ == "__main__":
     parser.add_argument("--system", type=Path, help="optionally include the pinned desktop.tar")
     parser.add_argument("--usb-profile", action="store_true",
                         help="verify launch stages for a client using only embedded libraries")
+    parser.add_argument("--verify-image", nargs=2, metavar=("FILE", "SHA256"),
+                        help="test a published compact image byte-for-byte instead of assembling one")
     parser.add_argument("--fat-sample", choices=fat.SAMPLES,
                         help="check an ordinary or compact mirrored volume in a fresh release pair")
     parser.add_argument("--reader-sample", choices=reader.SAMPLES,

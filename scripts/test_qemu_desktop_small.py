@@ -107,6 +107,48 @@ class SmallRelease(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stationary"):
                 measure(Mock(side_effect=list(pair) * 5))
 
+    def test_published_demo_rejects_mixed_runs_and_alternate_names(self):
+        prepare = API["boot_trial"]
+        for overrides in [dict(system=Path("desktop.tar")), dict(usb_profile=True),
+                          dict(fat_sample="first-compact"), dict(reader_sample="first"),
+                          dict(program=Path("shm"))]:
+            args = dict(program=Path(API["NAME"]), system=None, verify_image=("demo", "0" * 64))
+            with self.assertRaisesRegex(ValueError, "image verification"):
+                prepare(SimpleNamespace(**(args | overrides)))
+
+    def test_published_demo_checks_copied_bytes_and_files_before_boot(self):
+        stage = API["stage_delivery"]
+        pin = (3, sha256(b"efi").hexdigest())
+        pins = {BUILD["LOADER"]: pin, "/programs/"+API["NAME"]: API["PROGRAM"]}
+        layout = dict(sectors=135168)
+        with TemporaryDirectory() as temp, \
+             patch.object(API["desktop_usb"], "compact_sectors", return_value=2), \
+             patch.object(API["fat"], "read_layout", return_value=layout) as checked, \
+             patch.dict(BUILD, require_archive_only=Mock(), readback=Mock(side_effect=lambda _, k: pins[k])):
+            root = Path(temp)
+            source = root / "image"
+            content = bytes((2 * API["desktop_usb"].START + 2) * 512)
+            source.write_bytes(content)
+            digest = sha256(content).hexdigest()
+            with self.assertRaisesRegex(ValueError, "syntax"):
+                stage(root / "bad", (source, " "+digest), pins)
+            with self.assertRaisesRegex(ValueError, "wrong delivery digest"):
+                stage(root / "bad", (source, "0"*64), pins)
+            checked.assert_not_called()
+            with self.assertRaises(FileExistsError):
+                stage(source, (source, digest), pins)
+            staged = root / "copy"
+            result = stage(staged, (source, digest), pins)
+            checked.assert_called_once_with(staged, 2)
+            self.assertEqual(result, dict(image_sha256=digest, image_bytes=len(content), fat32=layout))
+            self.assertEqual(staged.read_bytes(), content)
+            with patch.dict(BUILD, readback=Mock(return_value=pin)):
+                with self.assertRaisesRegex(ValueError, "wrong file"):
+                    stage(root / "other", (source, digest), pins)
+            source.write_bytes(content[:-1])
+            with self.assertRaisesRegex(ValueError, "size"):
+                stage(root / "short", (source, digest), pins)
+
     def test_only_the_original_payload_or_its_alias_on_the_boot_medium(self):
         prepare = API["boot_trial"]
         with TemporaryDirectory() as temp:
