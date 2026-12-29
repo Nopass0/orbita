@@ -110,8 +110,8 @@ impl OrbitaDiskFs {
         while let Some((parent, base, tracked, ram_parent)) = parents.pop() {
             for slot in children.remove(&parent).unwrap_or_default() {
                 let inode = &self.inodes[slot];
-                let name = inode.name_text();
-                if !valid_leaf(&name) || !inode.matches_name(&name) {
+                let name = self.names.text(slot, inode);
+                if !valid_leaf(&name) || !self.names.matches(slot, inode, &name) {
                     result.failed += 1;
                     continue;
                 }
@@ -370,7 +370,7 @@ impl Mirror {
     ) -> Result<bool, ()> {
         let path = job.path.as_str();
         let (prefix, name) = path.rsplit_once('/').ok_or(())?;
-        if !valid_leaf(name) || name.len() > 56 {
+        if !valid_leaf(name) || name.len() > names::LIMIT {
             return Err(());
         }
         let parent = fs.resolve_index(prefix).ok_or(())?;

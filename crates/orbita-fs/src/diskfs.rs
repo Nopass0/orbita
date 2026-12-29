@@ -16,6 +16,7 @@
 
 pub mod manual_packages;
 mod edit;
+mod names;
 mod read;
 pub mod mirror;
 
@@ -64,6 +65,8 @@ pub struct Inode {
     pub valid: u32,
     pub size: u32,
     pub first_block: u32,
+    /// Raw legacy name or a tagged extended-name descriptor.
+    /// Use the volume directory API for UTF-8 names.
     pub name: [u8; 56],
     pub kind: u32,
     pub parent: u32,
@@ -86,6 +89,7 @@ impl Inode {
     }
 
     fn set_name(&mut self, name: &str) {
+        debug_assert!(name.len() <= 56);
         self.name = [0; 56];
         for (slot, byte) in self.name.iter_mut().zip(name.as_bytes().iter()) {
             *slot = *byte;
@@ -184,6 +188,7 @@ pub struct OrbitaDiskFs {
     /// Sector index of the bitmap.
     bitmap_sector: u32,
     inodes: Vec<Inode>,
+    names: names::Names,
     // Slot incarnation within this mount, including deletion and reuse.
     versions: Vec<u64>,
     bitmap: Vec<u8>,
@@ -351,6 +356,7 @@ impl OrbitaDiskFs {
 
         // Inode table.
         let mut inodes = Vec::new();
+        let mut names = names::Names::default();
         for index in 0..(inode_count / INODES_PER_SECTOR) {
             let mut chunk = [0u8; SECTOR];
             if !device.read_sector(sb.inode_table_sector + index as u32, &mut chunk) {
@@ -359,7 +365,9 @@ impl OrbitaDiskFs {
             for slot in 0..INODES_PER_SECTOR {
                 let bytes =
                     &chunk[slot * INODE_SIZE..(slot + 1) * INODE_SIZE];
-                inodes.push(decode_inode(bytes));
+                let inode = decode_inode(bytes);
+                names.restore(device, (&sb, &bitmap), inodes.len(), &inode, bytes)?;
+                inodes.push(inode);
             }
         }
 
@@ -381,6 +389,7 @@ impl OrbitaDiskFs {
             bitmap_sector: sb.bitmap_sector,
             versions: vec![0; inodes.len()],
             inodes,
+            names,
             free_count,
             alloc_cursor: sb.data_start_block as usize,
             pending_install: None,
@@ -395,8 +404,9 @@ impl OrbitaDiskFs {
     pub fn list(&self) -> Vec<String> {
         self.inodes
             .iter()
-            .filter(|i| i.valid != 0)
-            .map(|i| i.name_text())
+            .enumerate()
+            .filter(|(_, i)| i.valid != 0)
+            .map(|(slot, i)| self.names.text(slot, i))
             .collect()
     }
 
@@ -483,7 +493,7 @@ impl OrbitaDiskFs {
         let Some(name) = components.last().copied() else {
             return false;
         };
-        if name.is_empty() || name.len() > 56 || name.contains('\0') || u32::try_from(data.len()).is_err() {
+        if name.is_empty() || name.len() > names::LIMIT || name.contains('\0') || u32::try_from(data.len()).is_err() {
             return false;
         }
         let parent = if components.len() == 1 {
@@ -554,29 +564,15 @@ impl OrbitaDiskFs {
         size: usize, chain: &[u32], old_chain: &[u32],
     ) -> bool {
         let Destination { slot, parent, name } = target;
-        let previous = self.inodes[slot];
         let mut inode = Inode::empty();
         inode.valid = 1;
         inode.size = size as u32;
         inode.first_block = chain.first().copied().unwrap_or(0);
         inode.kind = INODE_KIND_FILE;
         inode.parent = parent as u32;
-        inode.set_name(name);
-        // The on-disk inode must never point to sectors still marked free.
-        if !self.flush_bitmap(device) {
-            self.free_blocks(chain);
-            let _ = self.flush_bitmap(device);
+        if !self.publish_named(device, slot, inode, name, chain) {
             return false;
         }
-        self.inodes[slot] = inode;
-        if !self.flush_inode(device, slot) {
-            self.inodes[slot] = previous;
-            // A failed device write need not be atomic. Keep both chains
-            // reserved rather than risking reuse of sectors the disk might
-            // already reference. Recovery of this leak requires a checker.
-            return false;
-        }
-
         self.free_blocks(old_chain);
         // The file is committed; failure here does not invalidate it.
         let _ = self.flush_bitmap(device);
@@ -598,7 +594,8 @@ impl OrbitaDiskFs {
         let mut sector = [0u8; SECTOR];
         for _ in 0..length {
             if block < self.data_start_block || block >= self.total_blocks
-                || bit_set(&self.bitmap, block as usize) || !device.read_sector(block, &mut sector)
+                || self.names.has_block(block) || bit_set(&self.bitmap, block as usize)
+                || !device.read_sector(block, &mut sector)
             {
                 return None;
             }
@@ -643,13 +640,15 @@ impl OrbitaDiskFs {
             self.inodes[slot] = previous;
             return None;
         }
+        let overflow = self.names.forget(slot);
         self.free_blocks(chain);
+        self.free_blocks(overflow.as_slice());
         if self.flush_bitmap(device) {
             return Some(true);
         }
         // A partial bitmap flush may already be on disk. Quarantine the
         // sectors in this mount rather than returning them to the allocator.
-        for &block in chain {
+        for &block in chain.iter().chain(overflow.iter()) {
             if bit_set(&self.bitmap, block as usize) {
                 set_bit(&mut self.bitmap, block as usize, false);
                 self.free_count -= 1;
@@ -680,8 +679,8 @@ impl OrbitaDiskFs {
         if parent == 0 && name == "/" {
             return Some(0);
         }
-        self.inodes.iter().position(|i| {
-            i.valid != 0 && i.parent == parent && i.matches_name(name)
+        self.inodes.iter().enumerate().position(|(slot, i)| {
+            i.valid != 0 && i.parent == parent && self.names.matches(slot, i, name)
         })
     }
 
@@ -722,7 +721,7 @@ impl OrbitaDiskFs {
                 .iter()
                 .enumerate()
                 .filter(|(i, inode)| *i as u32 != parent && inode.valid != 0 && inode.parent == parent)
-                .map(|(_, inode)| inode.name_text())
+                .map(|(slot, inode)| self.names.text(slot, inode))
                 .collect(),
         )
     }
@@ -738,7 +737,7 @@ impl OrbitaDiskFs {
         for component in Self::split_path(path) {
             // An overlong or NUL-containing component would be stored
             // under a different name, bypassing the pending entry check.
-            if component.len() > 56 || component.contains('\0')
+            if component.len() > names::LIMIT || component.contains('\0')
                 || self.pending_install.as_ref().is_some_and(|job| job.owns_entry(current, component))
             {
                 return None;
@@ -756,13 +755,7 @@ impl OrbitaDiskFs {
                     inode.valid = 1;
                     inode.kind = INODE_KIND_DIR;
                     inode.parent = current as u32;
-                    inode.set_name(component);
-                    let previous = self.inodes[slot];
-                    self.inodes[slot] = inode;
-                    if !self.flush_inode(device, slot) {
-                        // A retry must publish this directory before a
-                        // child can ever be committed under it.
-                        self.inodes[slot] = previous;
+                    if !self.publish_named(device, slot, inode, component, &[]) {
                         return None;
                     }
                     current = slot;
@@ -887,7 +880,7 @@ impl OrbitaDiskFs {
         if !device.read_sector(self.inode_table_sector + sector_index as u32, &mut chunk) {
             return false;
         }
-        let bytes = encode_inode(&self.inodes[slot]);
+        let bytes = self.names.encode(slot, &self.inodes[slot]);
         chunk[offset_in_sector * INODE_SIZE..(offset_in_sector + 1) * INODE_SIZE]
             .copy_from_slice(&bytes);
         if !device.write_sector(self.inode_table_sector + sector_index as u32, &chunk) {
@@ -987,6 +980,8 @@ fn decode_inode(bytes: &[u8]) -> Inode {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    mod name_tests { include!("diskfs/name_tests.rs"); }
 
     /// RAM-backed sector device.
     struct RamDisk {

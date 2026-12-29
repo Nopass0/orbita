@@ -38,12 +38,47 @@ and wait for `ejected`. Further changes stay in RAM.
 ```text
 sector 0         superblock: magic "ORBFS1", version, geometry, checksum
 sector 1..       free-space bitmap (1 bit per data block)
-next 32 sectors  inode table (128 B per inode, 4 per sector)
+32–1024 sectors  inode table (128 B per inode, 4 per sector)
 data_start..     data blocks: 8-byte next pointer + 504 B payload
 ```
 
-Inodes carry `kind` (file/dir), `parent` (directory inode), name (≤56 B),
-size and first block. Slot 0 is the immutable root directory `/`.
+Inodes carry a kind, parent slot, name, size and first block. Slot 0 is the
+immutable root directory `/`. Each UTF-8 component can contain up to 255
+bytes. The name field stores either the original short name or a descriptor.
+Read names through `list_dir` to obtain the full text.
+
+| UTF-8 length | Storage | Extra sectors |
+|---|---|---|
+| 1–56 | Original zero-padded field | 0 |
+| 57–92 | Tagged descriptor, 40 bytes of text and up to 52 bytes in the inode tail | 0 |
+| 93–255 | Same 92-byte prefix and the remaining bytes in an owned sector | 1 |
+
+The descriptor starts with `ff 4f 52 42 2e 4e 31`, then one byte of length,
+the CRC32 of the complete name and a little-endian overflow LBA or zero.
+A continuation sector starts with `ORBNAM1\0`, its owner slot and parent.
+All unused bytes are zero. The leading `ff` cannot start valid UTF-8.
+Older kernels can still access ordinary names. They cannot open long names
+and may show replacement characters when listing them. Use a current
+kernel and disk utility on a volume with extended names.
+
+```mermaid
+flowchart LR
+    A[Validate component] --> B{Over 92 bytes?}
+    B -->|Yes| C[Write owner and name tail]
+    B -->|No| D[Commit needed bitmap changes]
+    C --> D
+    D --> E[Publish inode]
+    E --> F[Reclaim superseded data]
+```
+
+Mount validates length, owner, sector range, allocation, uniqueness of each
+overflow sector, UTF-8, padding and CRC before indexing extended names.
+Reading a file, replacing it or unlinking it cannot treat a continuation
+sector as a data block. Replacing the contents keeps the existing name.
+If the device reports an error during inode publication, the new sectors
+stay reserved because the result of the write is uncertain. A filesystem
+checker is needed to recover leaked allocations after such an error.
+Manual package identifiers retain their original 48-byte bound.
 
 ## Public API (`OrbitaDiskFs`)
 

@@ -12,7 +12,7 @@ pub const DIRECTORY: &str = "/var/lib/orbita/pkg/manual";
 /// Bound a package before walking its disk chain. Allow a 14 MiB Rust std
 /// image plus file headers, alignment and the ORBEXEC manifest.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-/// OrbitaFS stores 56 bytes per path component, of which 8 are `.orbexec`.
+/// Package keys fit the original 56-byte component, including `.orbexec`.
 const MAX_NAME_BYTES: usize = 48;
 
 /// A bounded, canonical package key, independent of filesystem paths.

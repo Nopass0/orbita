@@ -31,6 +31,7 @@ impl OrbitaDiskFs {
             block >= self.data_start_block
                 && block < self.total_blocks
                 && !bit_set(&self.bitmap, block as usize)
+                && !self.names.has_block(block)
         };
         let mut out = Vec::new();
         out.try_reserve_exact(length)

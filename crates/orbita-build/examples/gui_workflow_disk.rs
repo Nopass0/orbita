@@ -38,12 +38,22 @@ fn main() {
     let mut args = env::args().skip(1);
     let action = args.next().expect("seed or verify");
     let path = args.next().expect("disk image path");
-    if action == "read" {
+    if matches!(action.as_str(), "read" | "list") {
         let file = args.next().expect("absolute OrbitaFS file name");
         assert!(file.starts_with('/') && args.next().is_none(), "expected one file");
         let mut image = Image(File::open(path).unwrap());
         let sectors = image.0.metadata().unwrap().len() / SECTOR as u64;
         let fs = OrbitaDiskFs::mount_for_device(&mut image, sectors).unwrap();
+        if action == "list" {
+            // A name may contain whitespace or even a newline.
+            let Some(names) = fs.list_dir(&file) else { std::process::exit(3) };
+            let mut out = std::io::stdout().lock();
+            for name in names {
+                out.write_all(name.as_bytes()).unwrap();
+                out.write_all(&[0]).unwrap();
+            }
+            return;
+        }
         let Some(bytes) = fs.read_file(&mut image, &file) else { std::process::exit(3) };
         std::io::stdout().lock().write_all(&bytes).unwrap();
         return;

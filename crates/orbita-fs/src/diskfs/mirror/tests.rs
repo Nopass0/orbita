@@ -481,3 +481,34 @@ fn restored_file_is_an_independent_version_across_a_second_save() {
     assert_eq!(cold.read_file(&mut disk, path).unwrap(), b"saved");
     assert_eq!(snapshot.as_slice(), bytes.as_slice());
 }
+
+#[test]
+fn telegram_entries_and_long_utf8_directories_survive_a_fresh_mount() {
+    let (mut dev, mut fs, mut memory) = setup();
+    let app = format!("org.telegram.desktop._{}", "a".repeat(32));
+    let dir = format!("/home/{}", "界".repeat(85));
+    let mut paths = vec![
+        format!("/home/.local/share/applications/{app}.desktop"),
+        format!("/home/.local/share/dbus-1/services/{app}.service"),
+        format!("{dir}/{}", "λ".repeat(127)),
+    ];
+    for path in &paths {
+        memory.create_dir_all(path.rsplit_once('/').unwrap().0).unwrap();
+        memory.replace_file_path(path, path.as_bytes()).unwrap();
+    }
+    assert_eq!(fs.flush_mirror(&mut dev, &memory).failed, 0);
+    let old = paths.pop().unwrap();
+    let new = format!("{dir}/{}", "a".repeat(255));
+    memory.rename_path(&old, &new).unwrap();
+    let report = fs.flush_mirror(&mut dev, &memory);
+    assert_eq!((report.saved, report.removed, report.failed), (1, 1, 0));
+    let mut cold = OrbitaDiskFs::mount(&mut dev).unwrap();
+    let mut next = ram();
+    assert_eq!(cold.restore_mirror(&mut dev, &mut next, ROOTS, include).failed, 0);
+    for path in &paths {
+        assert_eq!(next.read_file_path(path).unwrap(), path.as_bytes());
+    }
+    assert_eq!(next.read_file_path(&new).unwrap(), old.as_bytes());
+    assert!(next.stat_path(&old).is_err());
+    assert_eq!(cold.flush_mirror(&mut dev, &next), MirrorReport::default());
+}

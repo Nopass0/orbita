@@ -51,6 +51,7 @@ impl ChainEdit {
             if block < fs.data_start_block
                 || block >= fs.total_blocks
                 || bit_set(&fs.bitmap, block as usize)
+                || fs.names.has_block(block)
                 || !dev.read_sector(block, &mut sector)
             {
                 return Err(Failure::Invalid);

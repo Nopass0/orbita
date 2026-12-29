@@ -16,7 +16,10 @@ impl Install {
     // of delete/recreate operations can otherwise reuse the inode's first
     // block and size with a different tail while validation is suspended.
     pub(in crate::diskfs) fn owns_entry(&self, parent: usize, name: &str) -> bool {
-        self.parent == parent && self.file == name
+        // Reserve the original spelling and any spelling that a legacy
+        // fixed-width writer would truncate to this pending 56-byte key.
+        self.parent == parent
+            && (self.file == name || self.file.len() == 56 && name.starts_with(&self.file))
     }
 
     pub(in crate::diskfs) fn protects(&self, slot: usize, inode: &Inode) -> bool {
