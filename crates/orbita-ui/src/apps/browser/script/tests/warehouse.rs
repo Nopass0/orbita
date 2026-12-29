@@ -178,6 +178,83 @@ fn tab_links_expose_fragments_and_resolve_after_a_change_of_base() {
 }
 
 #[test]
+fn media_object_urls_are_local_data_without_navigation_or_base_authority() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r##"
+        window.origin = "https://foreign.test";
+        const stream = new MediaSource(), id = URL.createObjectURL(stream);
+        const media = document.createElement("video"), before = document.baseURI;
+        media.src = id;
+        const url = new URL(media.currentSrc);
+        if (url.href !== id || url.protocol !== "blob:" || url.origin !== location.origin ||
+            url.host || url.hostname || url.port || url.pathname !== id.slice(5) ||
+            new URL("#part", url).href !== id+"#part") throw Error("object URL fields");
+        url.pathname = "other";
+        url.host = "foreign.test";
+        url.search = "q=two words";
+        url.searchParams.set("n", 3);
+        if (url.href !== id+"?q=two+words&n=3") throw Error("opaque media path");
+        const base = document.createElement("base");
+        base.href = id;
+        document.head.appendChild(base);
+        if (document.baseURI !== before || URL.canParse("next", id) ||
+            URL.canParse(id,"blob:"+location.origin+"/bad") ||
+            URL.canParse(id,"https://example.test.foreign.test/") ||
+            URL.canParse(id,location.origin+"/bad\\path") ||
+            URL.canParse(id.replace("example.test","foreign.test")) ||
+            URL.canParse(id.slice(0,-1)) || URL.canParse(id+"extra"))
+            throw Error("invalid media address");
+        URL.revokeObjectURL(new URL(id+"#part"));
+        for (let i = 0; i < 12; ++i) {
+            const other = URL.createObjectURL(stream);
+            URL.revokeObjectURL(other+"#tag");
+            URL.revokeObjectURL(other+"#again");
+        }
+        document.body.append(media);
+        if (!URL.canParse(id) || media.src !== id) throw Error("revocation changed syntax");
+        let denied = false;
+        try { history.pushState({},"",id); } catch(error) { denied=error.name==="SecurityError"; }
+        location.assign(id);
+        if (!denied) throw Error("blob navigation");
+        "##,
+    );
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(change.redirect.is_none() && change.routes.is_empty() && change.source.is_none());
+}
+
+#[test]
+fn revoked_object_url_keeps_its_live_stream_but_cannot_reconnect() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r##"
+        const stream = new MediaSource(), video = document.createElement("video");
+        const id = URL.createObjectURL(stream), alias = URL.createObjectURL(stream);
+        URL.revokeObjectURL(alias);
+        URL.revokeObjectURL(id+"?query#part");
+        video.src = id;
+        document.body.append(video);
+        "##,
+    );
+    let first = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(first.source.is_some());
+    eval(Mode::Message, "[3,1,null,null,null,null,null,null,null,[1,1,0,0,0,0]]");
+    eval(Mode::Script, "URL.revokeObjectURL(id);");
+    assert_eq!(eval(Mode::Value, "stream.readyState"), "open");
+    let active = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(active.source.is_none());
+    assert_eq!(eval(Mode::Value, "stream.readyState"), "open");
+    eval(Mode::Script, "video.remove()");
+    eval(Mode::Value, "__orbita.flush()");
+    assert_eq!(eval(Mode::Value, "stream.readyState"), "closed");
+    eval(Mode::Script, "document.body.append(video)");
+    let again = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(again.source.is_none());
+}
+
+#[test]
 fn client_router_urls_are_data_without_network_or_history_authority() {
     let mut eval = page();
     eval(

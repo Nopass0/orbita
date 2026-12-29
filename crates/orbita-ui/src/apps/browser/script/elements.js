@@ -1462,7 +1462,7 @@ class Document extends Node {
         const next=raw?URL.parse(raw,this===doc?address:undefined):null;
         this._baseVersion=baseVersion;
         this._baseAddress=address;
-        if(next && (this!==doc || next.origin===this.location.origin)) {
+        if(next && next.protocol!=="blob:" && (this!==doc || next.origin===this.location.origin)) {
             next.hash="";
             return this._base=next.href;
         }

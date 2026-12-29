@@ -53,7 +53,9 @@ class URL {
         const raw=string(value), index=raw.indexOf("#");
         const target=index<0?raw:raw.slice(0,index);
         const origin=base===undefined?"":string(base);
-        const app=applicationURL(target,origin,index>=0);
+        const local=target.startsWith("blob:") || (!target && index>=0 && origin.startsWith("blob:"));
+        const app=local?mediaObjectAddress(target,origin):applicationURL(target,origin,index>=0);
+        if(local && !app) throw TypeError("Invalid media URL");
         // Keep native URL validation on every web input. Most addresses
         // are only compared, so split fields and query pairs on demand.
         // WS and WSS have the same URL grammar and default ports as HTTP
@@ -74,7 +76,10 @@ class URL {
     get _prefix() { return this.protocol+(this._parts[5]?"":"//"+this.host); }
     get href() { return this._address+this._fragment; }
     set href(value) { this._parse(value); }
-    get origin() { return /^(?:https?|wss?):$/.test(this.protocol)?this.protocol+"//"+this.host:"null"; }
+    get origin() {
+        if(this.protocol==="blob:") return this._parts[6];
+        return /^(?:https?|wss?):$/.test(this.protocol)?this.protocol+"//"+this.host:"null";
+    }
     get protocol() { return this._parts[1]; }
     set protocol(value) {
         const protocol=string(value).replace(/:$/,"").toLowerCase()+":";

@@ -185,12 +185,34 @@ function installMediaCapabilities(navigator,secure) {
     });
 }
 
+// The native HTTP parser has no blob scheme. Parse only this document's
+// canonical object-URL syntax here. Parsing cannot attach a source or
+// revive a revoked entry. Both still require the private binding below.
+const mediaObjectPath=/^([0-9a-f]{32})(\?[^#\x00-\x1f\x7f\\]*)?$/;
+function mediaObjectAddress(target,base) {
+    const origin=windowMessageOrigin;
+    if(!origin || origin==="null" || target.length>2048 || base.length>2048) return null;
+    const prefix="blob:"+origin+"/";
+    if(base && base!==origin) {
+        if(/[\x00-\x1f\x7f\\]/.test(base)) return null;
+        if(base.startsWith(prefix)) {
+            if(target && !mediaObjectPath.test(base.slice(prefix.length).split("#",1)[0])) return null;
+        } else if(!base.startsWith(origin+"/")) return null;
+    }
+    const address=target || base.split("#",1)[0];
+    if(!address.startsWith(prefix)) return null;
+    const match=mediaObjectPath.exec(address.slice(prefix.length));
+    if(!match) return null;
+    const search=(match[2]||"").replace(/[ "<>]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
+    return [null,"blob:","",origin+"/"+match[1],search,true,origin];
+}
+
 function sourceURL() {
     // Identifiers have no authority outside this realm. Keep revocation
     // independent even if the same source has several object URLs.
     let id="";
     for(let i=0;i<4;++i) id+=(sourceRandom()*4294967296>>>0).toString(16).padStart(8,"0");
-    const url="blob:"+win.location.origin+"/"+id;
+    const url="blob:"+windowMessageOrigin+"/"+id;
     if(objectURLs.has(url)) throw sourceQuota();
     return url;
 }
@@ -231,7 +253,12 @@ URL.createObjectURL=value=>{
     objectURLs.set(url,value);
     return url;
 };
-URL.revokeObjectURL=url=>{objectURLs.delete(string(url));};
+URL.revokeObjectURL=value=>{
+    // Blob URL store keys exclude the fragment but include any query.
+    // Only future attachments use this map. An open stream stays open.
+    const url=string(value), hash=url.indexOf("#");
+    objectURLs.delete(hash<0?url:url.slice(0,hash));
+};
 
 class SourceBufferList extends EventTarget {
     constructor(key) {
