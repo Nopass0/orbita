@@ -1,4 +1,10 @@
+import contextlib
+import io
+from pathlib import Path
+import runpy
+import sys
 import unittest
+from unittest.mock import patch
 
 import desktop_resource_counts as resources
 
@@ -8,6 +14,27 @@ ROW = ("usb-resource: pid=3 opened=2 used=1 opens=2 read=0 mapped=16393 first=1 
 
 
 class ResourceCounts(unittest.TestCase):
+    def test_retention_requires_resources_and_cannot_change_paired_builds(self):
+        path = str(Path(__file__).with_name("qemu-desktop-release.py"))
+        base = [path, "--out", "unused", "--app", "discord", "--retain-resources"]
+        for options in ([], ["--resources", "--paired-efi", "B.efi"],
+                        ["--resources", "--resource-pair"]):
+            errors = io.StringIO()
+            with self.subTest(options=options), patch.object(sys, "argv", base+options), \
+                    contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as error:
+                runpy.run_path(path, run_name="__main__")
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--retain-resources requires --resources and a single EFI", errors.getvalue())
+
+    def test_single_efi_receipt_and_profile_are_selected_together(self):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
+        text = path.read_text()
+        self.assertIn("inputs.resources && inputs.resource_table && inputs.reexec && "
+                      "!inputs.reuse_pair && !inputs.resource_pair", text)
+        gate = 'if [[ "$RETAIN_RESOURCES" == true ]]; then '
+        self.assertIn(gate + 'features+=,desktop-usb-apps; fi', text)
+        self.assertIn(gate + 'options+=(--retain-resources); fi', text)
+
     def test_no_second_body_read_only_on_a_retaining_loader(self):
         retained = ROW.replace("repeat_io=4099", "repeat_io=0")
         self.assertEqual(resources.parse("", retained, JOB, retained=True)["repeat"], 1)

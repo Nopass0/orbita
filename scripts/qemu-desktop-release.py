@@ -104,7 +104,7 @@ def status(job, samples):
 
 
 def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False,
-          resource_pair=False, jitless=False):
+          resource_pair=False, jitless=False, retain_resources=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -237,7 +237,12 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["child_history"] = desktop_child_report.read(before, after, job)
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
-    counts = desktop_resource_counts.parse(before, after, job, retained=resource_pair and arm == "shared")
+    retained = retain_resources or (resource_pair and arm == "shared")
+    counts = desktop_resource_counts.parse(before, after, job, retained=retained)
+    if retain_resources:
+        report["retain_resources"] = True
+        if "mount_ms" in job and counts is None:
+            raise ValueError("missing first-frame data mapping counts")
     if counts is not None:
         report["resource_counts"] = counts
     if dialog is not None:
@@ -300,7 +305,7 @@ def boot(args, program, *, arm=None):
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
-                               jitless=args.jitless),
+                               jitless=args.jitless, retain_resources=args.retain_resources),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -311,6 +316,8 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
+    parser.add_argument("--retain-resources", action="store_true",
+                        help="expect desktop-usb-apps to reuse full, read-only mappings in one boot")
     parser.add_argument("--resource-pair", action="store_true",
                         help="compare repeated data mappings while both kernels share executable pages")
     parser.add_argument("--paired-efi", type=Path,
@@ -333,6 +340,8 @@ if __name__ == "__main__":
         parser.error("--offline-page requires --first-run")
     if args.first_run and not args.crashpad_root:
         parser.error("--first-run requires --crashpad-root")
+    if args.retain_resources and (not args.resources or args.paired_efi or args.resource_pair):
+        parser.error("--retain-resources requires --resources and a single EFI")
     if args.resource_pair and not args.paired_efi:
         parser.error("--resource-pair requires --paired-efi")
     if args.paired_efi and (not args.crashpad_root or args.first_run or args.cpu_accelerator != "kvm"):

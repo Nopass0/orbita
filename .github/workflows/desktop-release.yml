@@ -52,6 +52,9 @@ jobs:
   original:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      # Paired builds must continue to differ in exactly one feature.
+      RETAIN_RESOURCES: ${{ inputs.resources && inputs.resource_table && inputs.reexec && !inputs.reuse_pair && !inputs.resource_pair }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -156,6 +159,7 @@ jobs:
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-usb-outcome
           if [[ "${{ inputs.resources }}" == true ]]; then features+=,desktop-usb-resources,desktop-usb-resource-stats; fi
+          if [[ "$RETAIN_RESOURCES" == true ]]; then features+=,desktop-usb-apps; fi
           if [[ "${{ inputs.resource_table }}" == true ]]; then features+=,desktop-usb-resource-table; fi
           if [[ "${{ inputs.reexec }}" == true ]]; then
             features+=,desktop-usb-reexec
@@ -210,6 +214,7 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           options=()
           if [[ "${{ inputs.resources }}" == true ]]; then options+=(--resources); fi
+          if [[ "$RETAIN_RESOURCES" == true ]]; then options+=(--retain-resources); fi
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi

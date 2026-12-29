@@ -30,6 +30,12 @@ desktop-usb-files = [
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
+# Standalone profile for applications that need private data and re-exec.
+# This adds neither embedded programs nor first-frame diagnostics.
+desktop-usb-apps = [
+    "desktop-usb-fast", "desktop-usb-resource-table",
+    "desktop-usb-resource-reuse", "desktop-usb-reuse",
+]
 # Optional read-only, non-executable data next to each explicitly chosen program.
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
 # Observe first and repeated data mappings before the first accepted frame.
