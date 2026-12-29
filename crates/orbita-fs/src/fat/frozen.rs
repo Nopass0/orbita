@@ -81,6 +81,14 @@ pub trait ReadPartition: Send {
     /// partition-relative. Never retry on a replacement device.
     fn read(&mut self, lba: u32, out: &mut [u8]) -> bool;
 
+    /// Same bounds and identity requirements as [Self::read]. A DMA
+    /// driver can run bounded, device-independent work once after issuing
+    /// the request. It can also skip it or fail after invoking it. The
+    /// callback must not publish unverified data or access the device.
+    fn read_with_work(&mut self, lba: u32, out: &mut [u8], _work: &mut dyn FnMut()) -> bool {
+        self.read(lba, out)
+    }
+
     /// Monotonic time in ns, or None for a device without a calibrated
     /// clock. The driver must not issue storage I/O to obtain this sample.
     fn now_ns(&self) -> Option<u64> { None }
@@ -237,12 +245,13 @@ impl<D: ReadPartition> View<'_, D> {
     }
 }
 
-impl<D: ReadPartition> SectorDevice for View<'_, D> {
-    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
-        self.read_sectors(lba, out)
-    }
-
-    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+impl<D: ReadPartition> View<'_, D> {
+    fn transfer(
+        &mut self,
+        lba: u32,
+        out: &mut [u8],
+        work: Option<&mut dyn FnMut()>,
+    ) -> bool {
         let count = out.len() / SECTOR;
         if !out.len().is_multiple_of(SECTOR) || !(1..=128).contains(&count)
             || lba.checked_add(count as u32).is_none_or(|end| end > self.epoch.sectors)
@@ -251,7 +260,10 @@ impl<D: ReadPartition> SectorDevice for View<'_, D> {
             return false;
         }
         let start = self.counts.as_ref().and_then(|_| self.device.now_ns());
-        let ok = self.device.read(lba, out);
+        let ok = match work {
+            Some(work) => self.device.read_with_work(lba, out, work),
+            None => self.device.read(lba, out),
+        };
         if let Some(counts) = self.counts.as_deref_mut() {
             counts.command(self.metadata, count as u64, ok, start, self.device.now_ns());
         }
@@ -260,6 +272,20 @@ impl<D: ReadPartition> SectorDevice for View<'_, D> {
             return false;
         }
         true
+    }
+}
+
+impl<D: ReadPartition> SectorDevice for View<'_, D> {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.read_sectors(lba, out)
+    }
+
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        self.transfer(lba, out, None)
+    }
+
+    fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        self.transfer(lba, out, Some(work))
     }
 
     fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {

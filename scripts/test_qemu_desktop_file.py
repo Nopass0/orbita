@@ -228,6 +228,21 @@ class DesktopLaunch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stats(invalid, True)
 
+    def test_protected_volume_overlaps_every_run_except_the_final_one(self):
+        stats = API["transfer_stats"]
+        report = "packages: pipeline bytes=51363840 cluster=34092 callback_bytes={}\n"
+        acquire = "packages: acquisition bytes=51363840 "
+        window = "desktop: load wayland "
+        mark = "desktop-volume: verified_transfer=true\n"
+        trace = RANGES.replace(acquire, report + acquire).replace(window, mark + window)
+        for overlap in (51363840 - 65536, 51363840 - 512):
+            self.assertEqual(stats(trace.format(overlap), True, protected=True)
+                             ["system_callback_bytes"], overlap)
+        for bad in (0, 51363840, 51363839, 51363840 - 65536 - 512):
+            with self.assertRaises(ValueError):
+                stats(trace.format(bad), True, protected=True)
+        self.assertEqual(stats(RANGES, False, protected=True), {})
+
     def test_owner_accounting_is_bound_to_the_selected_kernel(self):
         activity = API["owner_activity"]
         self.assertEqual(activity(TRACE, "plain"), {})

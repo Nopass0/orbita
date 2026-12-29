@@ -126,16 +126,15 @@ fn physical(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
     first.checked_add(lba)
 }
 
-impl ReadPartition for Partition {
-    fn current(&self) -> Option<&Arc<MediaEpoch>> {
-        current(self.bsp).then_some(&self.epoch)
-    }
-
-    fn read(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+impl Partition {
+    fn transfer(&mut self, lba: u32, dst: &mut [u8], work: Option<&mut dyn FnMut()>) -> bool {
         let at = physical(self.boot.first, self.boot.sectors, lba, dst.len());
         if let Some(at) = at
             && current(self.bsp)
-            && self.disk.read(at, dst).is_ok()
+            && match work {
+                Some(work) => self.disk.read_with_work(at, dst, work),
+                None => self.disk.read(at, dst),
+            }.is_ok()
             && current(self.bsp)
         {
             return true;
@@ -143,6 +142,20 @@ impl ReadPartition for Partition {
         retire();
         dst.fill(0);
         false
+    }
+}
+
+impl ReadPartition for Partition {
+    fn current(&self) -> Option<&Arc<MediaEpoch>> {
+        current(self.bsp).then_some(&self.epoch)
+    }
+
+    fn read(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+        self.transfer(lba, dst, None)
+    }
+
+    fn read_with_work(&mut self, lba: u32, dst: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        self.transfer(lba, dst, Some(work))
     }
 
     fn now_ns(&self) -> Option<u64> {

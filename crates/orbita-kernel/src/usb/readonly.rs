@@ -110,6 +110,12 @@ impl Bulk for Endpoints {
         self.transfer(|device, host, _| device.bulk(host, None, Some(bytes), None))
     }
 
+    fn recv_with_work(&mut self, bytes: &mut [u8], work: &mut dyn FnMut()) -> Result<usize> {
+        // Only the READ(10) data phase carries a callback. Use the ordinary
+        // device lease, route check, completion event and disconnect checks.
+        self.transfer(|device, host, _| device.bulk(host, None, Some(bytes), Some(work)))
+    }
+
     fn start_out(&mut self, _: &[u8; 31], _: &[u8]) -> Result<()> {
         Err("protected USB source")
     }

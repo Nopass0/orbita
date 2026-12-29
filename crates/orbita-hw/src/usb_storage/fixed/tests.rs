@@ -64,6 +64,17 @@ impl Bulk for &mut Probe {
         Ok(bytes.len())
     }
 
+    fn recv_with_work(
+        &mut self,
+        bytes: &mut [u8],
+        work: &mut dyn FnMut(),
+    ) -> Result<usize, &'static str> {
+        assert_eq!(self.opcode, 0x28);
+        assert_eq!(bytes.len(), 512);
+        work();
+        self.recv(bytes)
+    }
+
     fn poll_status(&mut self, _: &mut [u8; 13]) -> Result<bool, &'static str> {
         panic!("write attempted")
     }
@@ -105,4 +116,27 @@ fn failed_command_cannot_release_a_partial_buffer_or_retry() {
         assert_eq!(sector, [0; 512]);
     }
     assert_eq!(probe.started, 5);
+}
+
+#[test]
+fn overlap_preserves_bounds_completion_and_fault_retirement() {
+    for fault in [0, 11] {
+        let mut probe = Probe { fault, ..Probe::default() };
+        let mut disk = ReadOnlyDisk::open(&mut probe).unwrap();
+        let mut sector = [5; 512];
+        assert!(disk.read_with_work(2048, &mut sector, &mut || panic!()).is_err());
+        assert_eq!(sector, [0; 512]);
+        let mut visits = 0;
+        let done = disk.read_with_work(2047, &mut sector, &mut || visits += 1);
+        assert_eq!(visits, 1);
+        if fault == 0 {
+            assert_eq!(done, Ok(()));
+            assert_eq!(sector, [0xb3; 512]);
+        } else {
+            assert!(done.is_err());
+            assert_eq!(sector, [0; 512]);
+            assert!(disk.read_with_work(2047, &mut sector, &mut || panic!()).is_err());
+        }
+        assert_eq!(probe.started, 5);
+    }
 }

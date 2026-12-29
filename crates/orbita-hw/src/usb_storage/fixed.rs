@@ -36,6 +36,19 @@ impl<B: Bulk> ReadOnlyDisk<B> {
     pub fn read(&mut self, lba: u32, dst: &mut [u8]) -> Result<(), &'static str> {
         self.0.read(lba, dst).inspect_err(|_| dst.fill(0))
     }
+
+    /// Run a bounded operation on an earlier, disjoint buffer while this
+    /// READ(10) is in flight. Completion and status checks remain mandatory.
+    /// The work may be skipped or run before an error. It must not allocate,
+    /// access the device or publish unverified data.
+    pub fn read_with_work(
+        &mut self,
+        lba: u32,
+        dst: &mut [u8],
+        work: &mut dyn FnMut(),
+    ) -> Result<(), &'static str> {
+        self.0.read_with_work(lba, dst, work).inspect_err(|_| dst.fill(0))
+    }
 }
 
 #[cfg(test)]

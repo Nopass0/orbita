@@ -247,7 +247,7 @@ def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=Fa
                 first_calls=calls, first_frames=frames, changed=round(changed, 5), clicks=1, pid=2)
 
 
-def transfer_stats(log, verified):
+def transfer_stats(log, verified, *, protected=False):
     """Ensure reuse is explicit and bound to this cold system read."""
     tag = "desktop-volume: verified_transfer="
     if not verified:
@@ -268,7 +268,12 @@ def transfer_stats(log, verified):
     token = f"packages: acquisition bytes={SYSTEM[0]} cluster={match[1]} "
     if log.count(token) != 1:
         raise ValueError("mismatched FAT entries for system transfer")
-    return dict(verified_transfer=True, system_callback_bytes=int(match[2]))
+    active = int(match[2])
+    # The protected fixture uses 512-byte sectors and at most 128 of them
+    # per BOT request. Only the final run lacks a following DMA command.
+    if protected and (active % 512 or not 0 < SYSTEM[0] - active <= 128 * 512):
+        raise ValueError("missing protected transfer overlap or invalid final run")
+    return dict(verified_transfer=True, system_callback_bytes=active)
 
 
 def owner_activity(log, mode):
@@ -392,7 +397,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
     result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed,
                        response=response, archive_io=archive_io)
     result.update(owner_activity(final, owner))
-    result.update(transfer_stats(final, verified))
+    result.update(transfer_stats(final, verified, protected=usb))
     result.update(fork_activity(final, fork))
     if disk:
         total = media_stats(qmp) - disk_before

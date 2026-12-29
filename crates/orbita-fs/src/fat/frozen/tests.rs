@@ -83,10 +83,17 @@ impl ReadPartition for Partition {
                 dst[26] = 2;
                 dst[28..32].copy_from_slice(&(LEN as u32).to_le_bytes());
             }
-            1 => {
-                for cluster in 2..=COUNT as usize + 1 {
-                    let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
-                    dst[cluster * 2..cluster * 2 + 2].copy_from_slice(&next.to_le_bytes());
+            1..ROOT => {
+                // Whole-file streaming reads FAT sectors individually.
+                // Extent lookup can request the complete table at once.
+                assert!(lba + (dst.len() / SECTOR) as u32 <= ROOT);
+                let first = (lba - 1) as usize * (SECTOR / 2);
+                for (i, field) in dst.chunks_exact_mut(2).enumerate() {
+                    let cluster = first + i;
+                    if (2..=COUNT as usize + 1).contains(&cluster) {
+                        let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
+                        field.copy_from_slice(&next.to_le_bytes());
+                    }
                 }
             }
             _ => panic!("unanticipated metadata location"),
@@ -305,4 +312,76 @@ fn recheck_after_volume_callback_and_report_a_missing_clock() {
     assert!(mount.with_volume(|_| { epoch.retire(); Ok(1) }).is_err());
     assert!(!mount.is_live() && file.range_failed());
     assert!(mount.with_volume::<()>(|_| panic!("reused a retired partition")).is_err());
+}
+
+struct Overlap(Partition);
+
+impl ReadPartition for Overlap {
+    fn current(&self) -> Option<&Arc<MediaEpoch>> {
+        self.0.current()
+    }
+
+    fn read(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+        self.0.read(lba, dst)
+    }
+
+    fn read_with_work(&mut self, lba: u32, dst: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        assert!(lba >= DATA);
+        work();
+        self.read(lba, dst)
+    }
+}
+
+#[test]
+fn frozen_transfer_observes_each_completed_prefix_once_before_the_next_completion() {
+    fn check<D: ReadPartition>(disk: D, overlap: bool) {
+        let mount = FatReadMount::new(disk).unwrap();
+        let mut observed = Vec::new();
+        let mut active = 0;
+        let mut last = 0;
+        let body = mount.with_volume(|fat| {
+            fat.read_file_matching_observed(PATH, &Partition::entry(), &mut |part, running| {
+                assert!(!part.is_empty());
+                if running {
+                    active += part.len();
+                } else {
+                    last += part.len();
+                }
+                observed.extend_from_slice(part);
+            }).map_err(error)
+        }).unwrap();
+        assert_eq!(body.len(), LEN);
+        assert!(body.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8));
+        assert_eq!(observed, body);
+        assert_eq!(active + last, LEN);
+        assert_eq!(active > 0, overlap);
+        assert!(last > 0);
+        assert!(mount.is_live());
+    }
+    check(Partition::new(&MediaEpoch::new(SECTORS)), false);
+    check(Overlap(Partition::new(&MediaEpoch::new(SECTORS))), true);
+}
+
+#[test]
+fn stale_or_out_of_range_requests_never_call_work_and_a_failed_read_cannot_publish() {
+    let epoch = MediaEpoch::new(SECTORS);
+    let disk = Partition::new(&epoch);
+    let events = disk.events.clone();
+    let mount = FatReadMount::new(Overlap(disk)).unwrap();
+    let mut callbacks = 0;
+    let mut page = [0; SECTOR];
+    let mut callback = || callbacks += 1;
+    let result = mount.inner.access(None, |view| {
+        assert!(!view.read_sectors_with_work(SECTORS, &mut page, &mut callback));
+        assert!(!view.read_sectors_with_work(DATA, &mut page[..511], &mut callback));
+        events.change.store(1, Ordering::SeqCst);
+        assert!(!view.read_sectors_with_work(DATA, &mut page, &mut callback));
+        assert!(!view.read_sectors_with_work(DATA, &mut page, &mut callback));
+        Ok(42)
+    });
+    assert_eq!(callbacks, 1);
+    assert_eq!(events.body.load(Ordering::SeqCst), 1);
+    assert_eq!(result, Err(FsError::Device(BlockDeviceError::IoError)));
+    assert!(!mount.is_live());
+    assert_eq!(mount.with_volume(|_| Ok(42)), Err(FsError::InvalidHandle));
 }
