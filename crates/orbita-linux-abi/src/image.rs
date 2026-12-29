@@ -8,6 +8,8 @@ mod library;
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub use library::import_library;
 pub use library::validate_library;
+#[cfg(all(feature = "source-desktop-index", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) use library::immutable_directory;
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub use desktop::import_member;
 #[cfg(not(feature = "tools"))]

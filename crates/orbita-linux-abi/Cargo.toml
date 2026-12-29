@@ -27,6 +27,8 @@ source-desktop = ["source-window", "orbita-compat/source-desktop"]
 # Borrow immutable source pages on demand in a stopped private desktop root.
 # Avoid scanning the same authenticated system allocation twice.
 source-desktop-volume = ["source-desktop"]
+# Verified 4 KiB pages of the original system archive and an independently pinned index.
+source-desktop-index = ["source-desktop-disk", "source-desktop-volume"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 source-desktop-pages = ["source-desktop", "command-pages"]
 # Verify completed owned pairs without a second full block copy.

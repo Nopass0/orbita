@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 pub(crate) mod file;
 #[cfg(feature = "source-desktop-volume")]
 pub(crate) mod volume;
+#[cfg(feature = "source-desktop-index")]
+pub(crate) mod index;
 
 const PIN: (usize, [u8; 32]) = pin(include_bytes!("../../profiles/source-desktop.lock"));
 /// Exact byte length of the system tar, including its zero padding.
@@ -68,6 +70,9 @@ pub struct DesktopSystem {
     volume: Arc<Vec<u8>>,
     #[cfg(feature = "source-desktop-volume")]
     reused_transfer: bool,
+    // For indexed reads volume is the authenticated index allocation.
+    #[cfg(feature = "source-desktop-index")]
+    archive: Option<Arc<dyn orbita_fs::FileSource>>,
 }
 
 impl DesktopSystem {
@@ -87,21 +92,33 @@ impl DesktopSystem {
             volume,
             #[cfg(feature = "source-desktop-volume")]
             reused_transfer,
+            #[cfg(feature = "source-desktop-index")]
+            archive: None,
         })
     }
 
-    /// The very same immutable version used for the digest and index.
+    /// Immutable admission bytes. An indexed system retains the index here
+    /// and the original tar handle separately. Reauthorize both at dispatch.
     pub fn version(&self) -> &Arc<Vec<u8>> {
         &self.volume
     }
 
     /// Count the mounted tar once, independent of links or private edits.
     pub fn bytes(&self) -> usize {
-        self.volume.len()
+        VOLUME_BYTES
+    }
+
+    #[cfg(feature = "source-desktop-index")]
+    pub(crate) fn archive(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        self.archive.as_ref()
     }
 
     /// Resolve the separately checked system components on the BSP.
     pub(crate) fn into_store(self) -> Result<Store, &'static str> {
+        #[cfg(feature = "source-desktop-index")]
+        if let Some(archive) = self.archive {
+            return index::mount(self.volume, archive);
+        }
         let mut store = Store::new();
         let initial = store.files.len();
         store.snapshot(self.volume, 0).map_err(|_| BAD)?;
@@ -207,6 +224,10 @@ fn prepare(store: &mut Store, initial: usize) -> Result<(), &'static str> {
     let mut image = Vec::new();
     image.try_reserve_exact(bytes.len()).map_err(|_| BAD)?;
     image.extend_from_slice(bytes);
+    finish_linker(store, image)
+}
+
+fn finish_linker(store: &mut Store, image: Vec<u8>) -> Result<(), &'static str> {
     let linker = Arc::new(Code::system_linker(Arc::new(image))?);
     store.install(LOADER, Content::program(&linker));
     store.modes.insert(LOADER.into(), 0o555);

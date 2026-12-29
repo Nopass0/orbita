@@ -114,6 +114,13 @@ impl SystemStart {
 
 impl Machine<'_> {
     fn disk_usage(&self) -> Option<(u64, u64)> {
+        #[cfg(all(feature = "source-desktop-index", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(system) = &self.fs.pending.system {
+            let (wait, blocks) = system.io_usage()?;
+            let (main_wait, main_blocks) = self.fs.pending.owner.as_ref()
+                .map_or(Some((0, 0)), |source| source.io_usage())?;
+            return Some((wait.saturating_add(main_wait), blocks.saturating_add(main_blocks)));
+        }
         #[cfg(feature = "demand-libraries")]
         if let Some(owner) = &self.fs.pending.owner {
             return owner.io_usage();

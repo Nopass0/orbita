@@ -46,7 +46,7 @@ impl DesktopFile {
 
     // Release all borrows before the source can issue a sector read.
     // Check the exact same stopped root and version on both sides.
-    fn read(&self, mut offset: usize, mut out: &mut [u8]) -> Result<()> {
+    pub(super) fn read(&self, mut offset: usize, mut out: &mut [u8]) -> Result<()> {
         if offset.checked_add(out.len()).is_none_or(|end| end > self.len) || !self.authorized() {
             return Err(IO);
         }

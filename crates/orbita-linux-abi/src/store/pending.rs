@@ -182,10 +182,16 @@ pub(crate) struct Pending {
     // Keep the health check independent of namespace operations and of
     // the lifetime of any one file descriptor in a forked process.
     pub(crate) owner: Option<Rc<dyn Reader>>,
+    #[cfg(all(feature = "source-desktop-index", not(target_os = "orbita")))]
+    pub(crate) system: Option<Rc<dyn Reader>>,
 }
 
 impl Pending {
     pub(crate) fn failed(&self) -> bool {
+        #[cfg(all(feature = "source-desktop-index", not(target_os = "orbita")))]
+        if self.system.as_ref().is_some_and(|r| r.failed()) {
+            return true;
+        }
         self.owner.as_ref().is_some_and(|r| r.failed())
     }
 }

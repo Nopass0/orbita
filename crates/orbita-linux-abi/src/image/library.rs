@@ -113,29 +113,9 @@ impl<R: crate::profile::TelegramSectors> crate::profile::TelegramDirectory<R> {
     pub(crate) fn library_prefix(
         bytes: &[u8],
         size: usize,
-        mut region: impl FnMut(u32, u32, u32, u32, bool),
+        region: impl FnMut(u32, u32, u32, u32, bool),
     ) -> Result<(), &'static str> {
-        validate_directory(bytes, size, |rows| {
-            for (i, &[tag, rights, offset, address, n, _, _]) in rows.iter().enumerate() {
-                if tag == LOAD && matches!(rights, RO | RX) && n >= 4096 {
-                    // Virtual ranges cannot overlap. File ranges may, even
-                    // for a writable load too short to supply a full page.
-                    // Test against the entire checked table before filtering.
-                    let unique =
-                        !rows
-                            .iter()
-                            .enumerate()
-                            .any(|(j, &[other, _, off, _, len, _, _])| {
-                                j != i
-                                    && other == LOAD
-                                    && len != 0
-                                    && off < offset + n
-                                    && offset < off + len
-                            });
-                    region(address, offset, n, rights, unique);
-                }
-            }
-        })
+        immutable_directory(bytes, size, region)
     }
 
     /// Check the complete ORBIMG4 record directory against the actual file
@@ -145,6 +125,35 @@ impl<R: crate::profile::TelegramSectors> crate::profile::TelegramDirectory<R> {
         let prefix = size.min(Self::LIBRARY_PREFIX);
         Self::library_prefix(&self.span(path, 0..prefix)?, size, |_, _, _, _, _| {})
     }
+}
+
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+pub(crate) fn immutable_directory(
+    bytes: &[u8],
+    size: usize,
+    mut region: impl FnMut(u32, u32, u32, u32, bool),
+) -> Result<(), &'static str> {
+    validate_directory(bytes, size, |rows| {
+        for (i, &[tag, rights, offset, address, n, _, _]) in rows.iter().enumerate() {
+            if tag == LOAD && matches!(rights, RO | RX) && n >= 4096 {
+                // Virtual ranges cannot overlap. File ranges may, even
+                // for a writable load too short to supply a full page.
+                // Test against the entire checked table before filtering.
+                let unique =
+                    !rows
+                        .iter()
+                        .enumerate()
+                        .any(|(j, &[other, _, off, _, len, _, _])| {
+                            j != i
+                                && other == LOAD
+                                && len != 0
+                                && off < offset + n
+                                && offset < off + len
+                        });
+                region(address, offset, n, rights, unique);
+            }
+        }
+    })
 }
 
 // The bounded range caller supplies a checked size from the same pinned

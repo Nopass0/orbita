@@ -170,7 +170,7 @@ impl SourceWindow {
     #[cfg(feature = "source-desktop")]
     pub fn application(
         image: orbita_compat::native::image::source::DesktopImage<'_>,
-        path: &str, system: crate::DesktopSystem,
+        path: &str, system: impl Into<crate::DesktopSystem>,
     ) -> Result<Self, &'static str> {
         let name = path.rsplit('/').next().ok_or(INVALID)?;
         if !delivery_name(name) || name.to_ascii_lowercase().ends_with(".orbimg") {
@@ -181,7 +181,7 @@ impl SourceWindow {
         )?;
         #[cfg(feature = "source-desktop-pages")]
         let main = Main { deferred: true, ..main };
-        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
+        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system.into()) })
     }
 
     /// Consume a checked reader reply tied to an immutable disk handle.
@@ -189,7 +189,7 @@ impl SourceWindow {
     #[cfg(feature = "source-desktop-disk")]
     pub fn application_file(
         image: orbita_compat::native::image::source::DiskImage,
-        path: &str, system: crate::DesktopSystem,
+        path: &str, system: impl Into<crate::DesktopSystem>,
     ) -> Result<Self, &'static str> {
         let name = path.rsplit('/').next().ok_or(INVALID)?;
         if !delivery_name(name) || name.to_ascii_lowercase().ends_with(".orbimg") {
@@ -206,7 +206,7 @@ impl SourceWindow {
             version: Version::File(image.source().clone()), spans, size,
             origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
         };
-        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
+        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system.into()) })
     }
 
     /// Check the queued disk identity without materializing the file.
@@ -218,11 +218,21 @@ impl SourceWindow {
         }
     }
 
-    /// The large program's system volume is also checked at dispatch.
+    /// For indexed systems this is the immutable index. The caller must
+    /// also reauthorize `application_archive` in the indexed profile.
     #[cfg(feature = "source-desktop")]
     pub fn application_system(&self) -> Option<&Arc<Vec<u8>>> {
         match &self.system {
             Libraries::Desktop(system) => Some(system.version()),
+            Libraries::Client(_) => None,
+        }
+    }
+
+    /// Original indexed tar. The same handle must still be authorized at dispatch.
+    #[cfg(feature = "source-desktop-index")]
+    pub fn application_archive(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        match &self.system {
+            Libraries::Desktop(system) => system.archive(),
             Libraries::Client(_) => None,
         }
     }
@@ -244,7 +254,8 @@ impl SourceWindow {
         self.main.version.resident()
     }
 
-    /// Total verified system payload, including transitive dependencies.
+    /// Logical size of the system volume, including transitive dependencies.
+    /// The indexed profile authenticates payload pages as they are read.
     pub fn system_bytes(&self) -> usize {
         match &self.system {
             Libraries::Client(system) => system.bytes(),
