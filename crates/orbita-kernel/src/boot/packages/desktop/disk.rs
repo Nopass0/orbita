@@ -181,7 +181,10 @@ pub(crate) fn disk_counts(source: &Arc<dyn FileSource>) -> Option<super::DiskCou
 /// The disposable fixture carries just one mounted executable. Report
 /// cumulative logical bytes and separate physical sector counts without
 /// consulting the volume or loading any more application data.
-pub(crate) fn report(stage: &'static str, time: u64) {
+pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
+    if PROGRAM.strip_prefix("/programs/") != Some(name) {
+        return;
+    }
     let Some(c) = SOURCE.get().and_then(|slot| slot.checked.upgrade())
         .and_then(|source| disk_counts(&source)) else { return };
     log_record_fmt(format_args!(

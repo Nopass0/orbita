@@ -79,6 +79,48 @@ class DesktopLaunch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize(TRACE, delta)
 
+    def test_protected_usb_requires_a_unique_native_boot_disk(self):
+        usb = API["desktop_usb"]
+        marker = (f"usb: protected BOT capacity={usb.CAPACITY} partition={usb.START} "
+                  f"sectors={usb.SECTORS} lun=0 fixed=true wp=true\n")
+        record = RANGES.replace(FIXTURE, "").replace("desktop-volume:", marker + "desktop-volume:")
+        summarize = API["summarize"]
+        result = summarize(record, .30, disk=True, usb=True)
+        self.assertTrue(result["usb"]["write_protected"])
+        self.assertEqual(result["disk"]["checked"]["bytes"], 4789)
+        for bad in (RANGES, record + FIXTURE, record + marker, record.replace(marker, "") + marker,
+                    record.replace("wp=true", "wp=false"), record.replace("lun=0", "lun=1"),
+                    record.replace("fixed=true", "fixed=false"), record.replace("partition=2048", "partition=0"),
+                    record.replace("programs=1", "programs=2"), record.replace("deferred=true", "deferred=false"),
+                    record.replace("4789", "4790"), record + "desktop-usb: refused catalog\n"):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                summarize(bad, .30, disk=True, usb=True)
+        for options in ({}, {"disk": True}, {"usb": True}):
+            with self.assertRaises(ValueError):
+                summarize(record, .30, **options)
+
+    def test_usb_medium_has_a_single_fat32_partition_and_never_opens_existing_files(self):
+        import shutil
+        import subprocess
+        if not all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")):
+            self.skipTest("requires mtools and dosfstools")
+        usb = API["desktop_usb"]
+        sample = runpy.run_path(str(Path(__file__).with_name("test_make_live_usb.py")))["sample_efi"]
+        with tempfile.TemporaryDirectory() as tmp:
+            image, efi, program = [Path(tmp) / name for name in ("stick.img", "loader.efi", "source")]
+            program.write_bytes(b"original bytes")
+            efi.write_bytes(sample())
+            with self.assertRaises(ValueError):
+                usb.create(image, efi, [])
+            self.assertFalse(image.exists())
+            efi.write_bytes(sample() + b"usb: protected BOT capacity=")
+            usb.create(image, efi, [(program, "/programs/App")])
+            self.assertEqual(image.stat().st_size, usb.CAPACITY * 512)
+            with self.assertRaises(FileExistsError):
+                usb.create(image, efi, [])
+            result = subprocess.check_output(["mcopy", "-i", usb.partition(image), "::/programs/App", "-"])
+            self.assertEqual(result, program.read_bytes())
+
     def test_disk_counts_the_read_gate_before_one_visible_frame(self):
         summarize = API["summarize"]
         result = summarize(RANGES, .30, disk=True)

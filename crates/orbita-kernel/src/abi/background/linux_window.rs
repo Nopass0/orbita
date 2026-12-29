@@ -977,7 +977,7 @@ impl Session {
                 self.frames += 1;
                 if self.frames == 1 {
                     #[cfg(feature = "test-source-window")]
-                    if let Source::Window(file::Window::Source { .. }, ..) = &self.source {
+                    if let Source::Window(file::Window::Source { name: _name, .. }, ..) = &self.source {
                         // Accepted client pixels. Never a placeholder or the
                         // moment the job happened to enter the queue.
                         let accepted = crate::abi::foreign::source::micros();
@@ -985,7 +985,7 @@ impl Session {
                             "source-window: frame_us={accepted}",
                         ));
                         #[cfg(feature = "test-source-desktop-disk")]
-                        crate::boot::packages::desktop::report("first", accepted);
+                        crate::boot::packages::desktop::report("first", accepted, _name);
                     }
                     #[cfg(feature = "test-kit")]
                     if self.source.prepared_telegram() {

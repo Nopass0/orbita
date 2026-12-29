@@ -396,6 +396,8 @@ impl Device {
         );
         if len != 0 {
             self.data.clear();
+            #[cfg(feature = "test-source-desktop-usb")]
+            guard_lun_response(setup, &self.data);
             self.control
                 .push(self.data.address, u32::from(len), 3 << 10 | 1 << 16);
         }
@@ -857,6 +859,10 @@ impl Device {
     }
 
     pub fn detach(mut self, host: &mut Host, input: &mut Input) -> bool {
+        #[cfg(feature = "test-source-desktop-usb")]
+        if self.disk.is_some() {
+            crate::live::session::readonly::retire();
+        }
         for p in &mut self.pipes {
             p.release(input);
         }
@@ -882,7 +888,19 @@ impl Device {
         !host.failed && host.status(self.port) & ((1 << 17) | 3) == 3
     }
 
+    #[cfg(feature = "test-source-desktop-usb")]
+    pub(super) fn single_lun(&mut self, host: &mut Host, interface: u8) -> Result<()> {
+        self.check_storage(host)?;
+        let reply = self.request(host, SetupPacket::storage_max_lun(interface))?;
+        if reply.as_slice() != [0] {
+            return Err("USB single logical unit unconfirmed");
+        }
+        self.check_storage(host)
+    }
+
     fn retire_storage(&mut self) {
+        #[cfg(feature = "test-source-desktop-usb")]
+        crate::live::session::readonly::retire();
         for pipe in self
             .pipes
             .iter_mut()
@@ -1082,4 +1100,34 @@ impl Device {
         pipe.active = true;
         Ok((buffer, count))
     }
+}
+
+// EP0 reports completion of the status TRB. An empty data stage can still
+// leave a successful status, and a cleared byte would claim LUN zero.
+// For this exact one-byte request require DMA to overwrite a forbidden LUN.
+#[cfg(feature = "test-source-desktop-usb")]
+fn guard_lun_response(setup: SetupPacket, data: &Dma) {
+    if setup == SetupPacket::storage_max_lun(setup.to_bytes()[4]) {
+        data.copy_in(&[0xff]);
+    }
+}
+
+#[cfg(all(test, feature = "test-source-desktop-usb"))]
+#[test]
+fn a_short_get_max_lun_cannot_confirm_single_disk() {
+    let data = Dma::new(4096, true).unwrap();
+    let mut response = [0u8; 1];
+    for interface in [0, 7, 255] {
+        data.clear();
+        guard_lun_response(SetupPacket::storage_max_lun(interface), &data);
+        data.copy_out(&mut response);
+        assert_ne!(response, [0]);
+        data.copy_in(&[0]);
+        data.copy_out(&mut response);
+        assert_eq!(response, [0]);
+    }
+    data.clear();
+    guard_lun_response(SetupPacket::read_hid_report(7, 1).unwrap(), &data);
+    data.copy_out(&mut response);
+    assert_eq!(response, [0]);
 }

@@ -1,6 +1,8 @@
 //! Desktop xHCI input. Only Live can bind directly attached storage.
 mod controller;
 mod device;
+#[cfg(feature = "test-source-desktop-usb")]
+pub(crate) mod readonly;
 
 use alloc::{string::String, vec, vec::Vec};
 use controller::Host;
@@ -136,6 +138,10 @@ impl Bus {
             match result {
                 Ok(mut device) => {
                     if device.storage() {
+                        #[cfg(feature = "test-source-desktop-usb")]
+                        if *disks != 0 {
+                            crate::live::session::readonly::retire();
+                        }
                         device.disk = Some(*disks);
                         // Never reuse a disk ID. A reconnect must not inherit
                         // the original drive's permission to store user data.
@@ -280,6 +286,10 @@ static USB: Mutex<Inventory> = Mutex::new(Inventory {
 /// the monotonic clock, MMIO and identity-mapped DMA heap are available.
 pub(crate) fn init(pci: &PciInventory) {
     let mut inventory = USB.lock();
+    #[cfg(feature = "test-source-desktop-usb")]
+    if ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
     if !inventory.buses.is_empty() {
         return;
     }
@@ -337,10 +347,16 @@ pub(crate) fn poll(time: f64) -> Input {
     let mut inventory = USB.lock();
     let state = &mut *inventory;
     let mut input = Input::default();
+    #[cfg(feature = "test-source-desktop-usb")]
+    if state.buses.is_empty() {
+        return input; // Buses temporarily belong to the synchronous BSP reader.
+    }
     for bus in &mut state.buses {
         if time >= state.next_scan {
             bus.scan(&mut input, &mut state.disks);
         }
+        #[cfg(feature = "test-source-desktop-usb")]
+        readonly::observe(bus);
         if bus.host.failed {
             continue;
         }
@@ -353,6 +369,8 @@ pub(crate) fn poll(time: f64) -> Input {
         for device in &mut bus.devices {
             device.rearm(&bus.host, &mut input, time);
         }
+        #[cfg(feature = "test-source-desktop-usb")]
+        readonly::observe(bus);
     }
     if time >= state.next_scan {
         state.next_scan = time + 0.25;
@@ -434,6 +452,10 @@ pub(crate) fn devices() -> String {
 
 #[cfg(feature = "live-usb")]
 fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Option<T> {
+    // The protected profile exclusively owns the only storage transport.
+    if cfg!(feature = "test-source-desktop-usb") {
+        return None;
+    }
     let mut usb = USB.lock();
     for bus in &mut usb.buses {
         if let Some(device) = bus.devices.iter_mut().find(|d| d.disk == Some(id)) {

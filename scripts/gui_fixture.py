@@ -135,7 +135,10 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
-        desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False):
+        desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False):
+    if usb_boot and (seed or reboot or private_medium or devices or network or pass_fds
+                     or graphics or displays or portrait or desktop_mode or not callable(args.pkg)):
+        raise ValueError("protected boot requires one isolated USB image")
     # A smaller single-head firmware framebuffer for test-kit guests. Other
     # scenarios keep exactly their previous 1920x1080 / 768 MiB parameters.
     if pass_fds and (reboot or os.name != "posix"):
@@ -164,13 +167,14 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
     executable = shutil.which(args.qemu)
     if executable is None:
         raise FileNotFoundError("provide a QEMU binary")
-    if (seed or (not portrait and desktop_mode is None)) and not args.verifier.is_file():
+    if not usb_boot and (seed or (not portrait and desktop_mode is None)) and not args.verifier.is_file():
         raise FileNotFoundError("build gui_workflow_disk")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         boot = root / "esp/EFI/BOOT"
-        boot.mkdir(parents=True)
-        shutil.copyfile(args.efi, boot / "BOOTX64.EFI")
+        if not usb_boot:
+            boot.mkdir(parents=True)
+            shutil.copyfile(args.efi, boot / "BOOTX64.EFI")
         if desktop_mode is not None:
             # With no EDID, the guest normally chooses a larger GOP mode.
             (root / "esp/orbita-mode.txt").write_text(f"{width}x{height}", encoding="ascii")
@@ -187,7 +191,8 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         elif seed:
             subprocess.run([args.verifier.resolve(), seed, root / "disk.img"], check=True, timeout=15)
         else:
-            create(root / "disk.img", 32)
+            if not usb_boot:
+                create(root / "disk.img", 32)
         command = [str(Path(executable).resolve())]
         if data := os.getenv("QEMU_DATA"):
             command += ["-L", str(Path(data).resolve())]
@@ -207,8 +212,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             command += graphics_qemu_args(graphics)
         else:
             command += ["-machine", "q35", "-vga", "std", "-display", "none"]
-        command += [
-            *cpu_args(getattr(args, "cpu_accelerator", "tcg")), "-smp", str(cpus), "-m", str(ram),
+        storage = [
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
             # IDE disks cannot be attached as a read-only block node.
@@ -216,8 +220,21 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             # also checks the guest device's write counters over QMP.
             "-drive", "file=packages.img,format=raw,if=none,id=pkg" + (",snapshot=on" if private_medium else ""),
             "-device", "ide-hd,drive=pkg,bus=orbita_ahci.1",
+        ]
+        esp = ["-drive", "format=raw,file=fat:rw:esp"]
+        if usb_boot:
+            esp = []
+            storage = [
+                "-device", "qemu-xhci,id=xhci",
+                "-drive", "file=packages.img,format=raw,if=none,id=pkg,readonly=on",
+                "-device", "usb-storage,id=bootusb,bus=xhci.0,port=1,drive=pkg,removable=off,bootindex=1",
+                "-boot", "strict=on",
+            ]
+        command += [
+            *cpu_args(getattr(args, "cpu_accelerator", "tcg")), "-smp", str(cpus), "-m", str(ram),
+            *storage,
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
-            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
+            "-drive", "if=pflash,format=raw,file=vars.fd", *esp,
             "-fw_cfg", f"opt/ovmf/XResolution,string={width}", "-fw_cfg", f"opt/ovmf/YResolution,string={height}",
             *([] if displays else ["-device", "virtio-tablet-pci"]), "-device", "virtio-rng-pci",
         ]

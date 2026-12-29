@@ -1,0 +1,170 @@
+//! One protected FAT boot volume. The ordinary persistent Session cannot
+//! obtain a writable identity or open the shared USB pipes in this profile.
+use super::{BootDevice, EJECT, Result, SYNC, WRITABLE, boot_partition};
+use crate::usb::readonly::Endpoints;
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
+use orbita_arch_x86_64::smp_ap;
+use orbita_fs::fat::frozen::{FatReadMount, MediaEpoch, ReadPartition};
+use orbita_hw::usb_storage::ReadOnlyDisk;
+use orbita_std::println;
+use spin::Once;
+
+static BOOT: Once<Result<(BootDevice, u32)>> = Once::new();
+static OPENED: AtomicBool = AtomicBool::new(false);
+static RETIRED: AtomicBool = AtomicBool::new(false);
+static EPOCH: Once<Arc<MediaEpoch>> = Once::new();
+
+/// Firmware-only. Do not keep a protocol handle or allocate before EBS.
+pub(super) fn identify() {
+    let boot = BOOT.call_once(|| {
+        if cfg!(any(
+            feature = "installed",
+            feature = "live-telegram",
+            feature = "live-usb-ram-only"
+        )) {
+            return Err("conflicting USB profile");
+        }
+        boot_partition(false).map(|(boot, _)| (boot, smp_ap::apic_id()))
+    });
+    match boot {
+        Ok((boot, _)) => println!(
+            "usb: protected UEFI port={} partition={} sectors={}",
+            boot.port, boot.first, boot.sectors
+        ),
+        Err(reason) => println!("usb: protected source unavailable ({reason})"),
+    }
+}
+
+/// All detach, endpoint failure, and ejection paths revoke this generation.
+/// Re-enumeration, including an identical disk on the same port, cannot
+/// create another one until the next boot.
+pub(crate) fn retire() {
+    RETIRED.store(true, Ordering::Release);
+    if let Some(epoch) = EPOCH.get() {
+        epoch.retire();
+    }
+}
+
+/// The shell and all USB commands share the BSP. A user-requested eject
+/// revokes outstanding files before the next transfer can begin.
+pub(super) fn eject() -> Result<()> {
+    let (_, bsp) = BOOT
+        .get()
+        .copied()
+        .ok_or("missing protected USB identity")??;
+    if !current(bsp) || EPOCH.get().is_none() {
+        return Err("USB source unavailable");
+    }
+    retire();
+    Ok(())
+}
+
+fn current(bsp: u32) -> bool {
+    smp_ap::apic_id() == bsp
+        && !WRITABLE.load(Ordering::Acquire)
+        && !SYNC.load(Ordering::Acquire)
+        && !EJECT.load(Ordering::Acquire)
+        && !RETIRED.load(Ordering::Acquire)
+}
+
+pub(crate) struct Partition {
+    boot: BootDevice,
+    bsp: u32,
+    epoch: Arc<MediaEpoch>,
+    disk: ReadOnlyDisk<Endpoints>,
+}
+
+/// After native enumeration. No FAT directory, file contents or chain map
+/// are read here. The firmware geometry and native capacity must agree.
+pub(crate) fn open() -> Result<FatReadMount<Partition>> {
+    let (boot, bsp) = BOOT
+        .get()
+        .copied()
+        .ok_or("missing protected USB identity")??;
+    if !current(bsp) || OPENED.swap(true, Ordering::AcqRel) {
+        return Err("USB source retired, busy or off BSP");
+    }
+    mount(boot, bsp).inspect_err(|_| retire())
+}
+
+fn mount(boot: BootDevice, bsp: u32) -> Result<FatReadMount<Partition>> {
+    let disk = ReadOnlyDisk::open(Endpoints::open(boot)?)?;
+    let capacity = disk.capacity();
+    if boot.first == 0
+        || boot.sectors == 0
+        || boot
+            .first
+            .checked_add(boot.sectors)
+            .is_none_or(|end| end > capacity)
+    {
+        return Err("USB partition outside device");
+    }
+    let epoch = EPOCH.call_once(|| MediaEpoch::new(boot.sectors)).clone();
+    let partition = Partition {
+        boot,
+        bsp,
+        epoch,
+        disk,
+    };
+    let mount = FatReadMount::new(partition).map_err(|_| "USB freeze failed")?;
+    println!(
+        "usb: protected BOT capacity={capacity} partition={} sectors={} lun=0 fixed=true wp=true",
+        boot.first, boot.sectors
+    );
+    Ok(mount)
+}
+
+fn physical(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
+    if !(512..=65536).contains(&len) || len % 512 != 0 {
+        return None;
+    }
+    let end = lba.checked_add((len / 512) as u32)?;
+    if end > sectors || first.checked_add(end).is_none() {
+        return None;
+    }
+    first.checked_add(lba)
+}
+
+impl ReadPartition for Partition {
+    fn current(&self) -> Option<&Arc<MediaEpoch>> {
+        current(self.bsp).then_some(&self.epoch)
+    }
+
+    fn read(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+        let at = physical(self.boot.first, self.boot.sectors, lba, dst.len());
+        if let Some(at) = at
+            && current(self.bsp)
+            && self.disk.read(at, dst).is_ok()
+            && current(self.bsp)
+        {
+            return true;
+        }
+        retire();
+        dst.fill(0);
+        false
+    }
+
+    fn now_ns(&self) -> Option<u64> {
+        let time = crate::gui::between::now_ns();
+        (time != 0).then_some(time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::physical;
+
+    #[test]
+    fn sector_reads_are_partition_relative_and_one_command_only() {
+        assert_eq!(physical(2048, 65536, 0, 512), Some(2048));
+        assert_eq!(physical(2048, 65536, 65535, 512), Some(67583));
+        assert_eq!(physical(2048, 65536, 65408, 65536), Some(67456));
+        assert_eq!(physical(2048, 65536, 65409, 65536), None);
+        for len in [0, 511, 513, 65537, usize::MAX] {
+            assert_eq!(physical(2048, 65536, 0, len), None);
+        }
+        assert_eq!(physical(2048, 65536, u32::MAX, 512), None);
+        assert_eq!(physical(u32::MAX, 1, 0, 512), None);
+    }
+}

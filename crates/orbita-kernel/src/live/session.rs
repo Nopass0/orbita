@@ -2,12 +2,14 @@
 //! open an arbitrary FAT volume when the firmware identity is unavailable.
 #[cfg(feature = "live-telegram")]
 pub(crate) mod source;
+#[cfg(feature = "test-source-desktop-usb")]
+pub(crate) mod readonly;
 
 use crate::usb;
 use core::sync::atomic::{AtomicBool, Ordering};
 use orbita_fs::{
     MemoryVolume, Profile,
-    portable::{self, Device, Store},
+    portable::{Device, Store},
 };
 use orbita_hw::usb_storage::{BootDevice, Bulk, Disk};
 use orbita_std::{String, format, println};
@@ -33,6 +35,14 @@ pub(crate) fn identify() {
         println!("usb: RAM-only build, portable profile disabled");
         return;
     }
+    // This separate source profile admits only protected boot media.
+    // Never obtain a writable identity, even if the read-only probe fails.
+    #[cfg(feature = "test-source-desktop-usb")]
+    {
+        readonly::identify();
+        return;
+    }
+    #[cfg(not(feature = "test-source-desktop-usb"))]
     match boot_device() {
         Ok(id) => {
             println!(
@@ -68,6 +78,10 @@ fn boot_partition(writable: bool) -> Result<(BootDevice, uefi::boot::OpenProtoco
     let io = unsafe { boot::open_protocol::<BlockIO>(params, Attr::GetProtocol) }
         .map_err(|_| "no partition IO")?;
     let m = io.media();
+    #[cfg(feature = "test-source-desktop-usb")]
+    if !m.is_read_only() || m.is_removable_media() {
+        return Err("USB requires fixed read-only UEFI media");
+    }
     if !m.is_media_present()
         || !m.is_logical_partition()
         || (writable && m.is_read_only())
@@ -79,7 +93,9 @@ fn boot_partition(writable: bool) -> Result<(BootDevice, uefi::boot::OpenProtoco
     Ok((boot, params))
 }
 
+#[cfg(not(feature = "test-source-desktop-usb"))]
 fn boot_device() -> Result<Identity> {
+    use orbita_fs::portable;
     use uefi::boot::{self, OpenProtocolAttributes as Attr};
     use uefi::proto::media::{
         file::{File, FileAttribute, FileMode},
@@ -211,6 +227,12 @@ pub(crate) fn command(operation: &str) -> Result<String> {
     if operation == "devices" {
         return Ok(usb::devices());
     }
+    #[cfg(feature = "test-source-desktop-usb")]
+    if operation == "eject" {
+        readonly::eject()?;
+        state("USB source retired. RAM only".into());
+        return Ok("USB source retired. Reads disabled.".into());
+    }
     if operation == "sync" || operation == "eject" {
         if !WRITABLE.load(Ordering::Acquire) {
             return Err("USB profile unavailable, RAM only");
@@ -253,6 +275,9 @@ impl Session {
         // a disk or construct a writable Store in the strict profile.
         if cfg!(feature = "live-usb-ram-only") {
             return Err("strict RAM-only build");
+        }
+        if cfg!(feature = "test-source-desktop-usb") {
+            return Err("protected USB source");
         }
         let id = ID.lock().take().ok_or("missing firmware identity")?;
         let disk = Stick::open(id.boot)?;
@@ -444,6 +469,8 @@ impl Session {
             Ok(true) if EJECT.swap(false, Ordering::AcqRel) => {
                 #[cfg(feature = "live-telegram")]
                 source::retire();
+                #[cfg(feature = "test-source-desktop-usb")]
+                readonly::retire();
                 WRITABLE.store(false, Ordering::Release);
                 state(format!(
                     "ejected generation={} RAM only",
@@ -486,6 +513,8 @@ impl Session {
             Err(e) => {
                 #[cfg(feature = "live-telegram")]
                 source::retire();
+                #[cfg(feature = "test-source-desktop-usb")]
+                readonly::retire();
                 WRITABLE.store(false, Ordering::Release);
                 state(format!(
                     "USB save failed: {e}. RAM only. Unverified changes remain unsaved"

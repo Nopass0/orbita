@@ -84,10 +84,11 @@ pub(crate) fn open_file(
     let began = micros();
     check_file(fs, uid, path, &version)?;
     let size = version.range_len().ok_or(DENIED)?;
-    crate::boot::packages::desktop::report("begin", began);
+    let name = path.rsplit('/').next().ok_or(DENIED)?;
+    crate::boot::packages::desktop::report("begin", began, name);
     let (pid, status, console) = read_plan(uid, Input::Disk(version.clone()), size, began)?;
     let (image, prefix) = console.desktop_disk_launch(status).map_err(|_| {
-        crate::boot::packages::desktop::report("refused", micros());
+        crate::boot::packages::desktop::report("refused", micros(), name);
         DENIED
     })?;
     if !Arc::ptr_eq(image.source(), &version) {
@@ -97,7 +98,7 @@ pub(crate) fn open_file(
     let imports = image.imports();
     let regions = image.spans().len();
     let checked = micros();
-    crate::boot::packages::desktop::report("checked", checked);
+    crate::boot::packages::desktop::report("checked", checked, name);
     let data = volume(fs)?;
     let loaded = micros();
     let system = DesktopSystem::new(data)?;

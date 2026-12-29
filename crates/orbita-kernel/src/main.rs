@@ -166,6 +166,7 @@ fn main() -> Status {
             .fold(0u64, |sum, d| sum.saturating_add(d.page_count))
     });
     let large_bundle = cfg!(feature = "live-telegram")
+        || cfg!(feature = "test-source-desktop-usb")
         || (!LIVE_USB && cfg!(feature = "v8-browser") && !cfg!(feature = "installed"));
     let heap = large_bundle.then(|| orbita_mm::try_bundle_boot_heap(available, reserve_heap))
         .flatten().or_else(|| {
@@ -795,7 +796,7 @@ fn kernel_main(
             Ok(mut fat) => {
                 if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 55); }
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
-                #[cfg(feature = "test-source-desktop")]
+                #[cfg(all(feature = "test-source-desktop", not(feature = "test-source-desktop-usb")))]
                 match source_disk.attach_desktop(&mut shell_fs, &mut fat) {
                     Ok(count) => println!("desktop-volume: programs={count} deferred=true"),
                     Err(error) => println!("desktop-volume: unavailable {error:?}"),
@@ -1150,6 +1151,13 @@ fn kernel_main(
     if USB_INPUT && (LIVE_USB || !headless) {
         if switched {
             usb::init(&pci_inventory);
+            #[cfg(feature = "test-source-desktop-usb")]
+            if linux_services && _apps_reserved && !headless {
+                match boot::packages::desktop::attach(&mut shell_fs) {
+                    Ok(count) => println!("desktop-volume: programs={count} deferred=true"),
+                    Err(error) => println!("desktop-volume: unavailable {error}"),
+                }
+            }
         } else {
             println!("usb: xHCI skipped (kernel MMIO mappings unavailable)");
         }

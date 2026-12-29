@@ -16,7 +16,7 @@ pub(crate) mod desktop;
 // Streaming is restricted to the boot disk and the verified Live USB view.
 enum Reader {
     Regular(Box<dyn SectorDevice + Send>),
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
     Leased,
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     Ahci(Box<orbita_hw::AhciDisk>),
@@ -59,7 +59,7 @@ impl Packages {
 
     pub(crate) fn stream_kind(&self) -> Option<Stream> {
         match &*self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => None,
             Reader::Regular(_) => None,
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
@@ -73,7 +73,7 @@ impl Packages {
     /// foreground reader. Registration and ordinary file reads never opt in.
     pub(crate) fn prepare_paired_reads(&self) -> bool {
         match &mut *self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => false,
             Reader::Regular(_) => false,
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
@@ -124,7 +124,7 @@ impl Packages {
     /// issued and a failed allocation does not consume the smaller option.
     pub(crate) fn prepare_quad_reads(&self) -> bool {
         match &mut *self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => false,
             Reader::Regular(_) => false,
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
@@ -178,7 +178,7 @@ impl Packages {
 impl SectorDevice for Packages {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
         match &mut *self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => false,
             Reader::Regular(device) => device.read_sector(lba, out),
             #[cfg(feature = "live-telegram")]
@@ -190,7 +190,7 @@ impl SectorDevice for Packages {
 
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
         match &mut *self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => false,
             Reader::Regular(device) => device.read_sectors(lba, out),
             #[cfg(feature = "live-telegram")]
@@ -203,7 +203,7 @@ impl SectorDevice for Packages {
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     fn preferred_read_sectors(&self) -> usize {
         match &*self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => 1,
             Reader::Regular(device) => device.preferred_read_sectors(),
             Reader::Ahci(_) => orbita_hw::AhciDisk::BATCH_SECTORS,
@@ -212,7 +212,7 @@ impl SectorDevice for Packages {
 
     fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
         match &mut *self.0.lock() {
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
             Reader::Leased => false,
             Reader::Regular(device) => device.read_sectors_with_work(lba, out, work),
             #[cfg(feature = "live-telegram")]

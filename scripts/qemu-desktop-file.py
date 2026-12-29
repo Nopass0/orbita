@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 
+import desktop_usb
 import elf_telegram as tg
 from source_desktop_profile import fork_activity
 from gui_fixture import actions, arguments, gui, run
@@ -52,12 +53,17 @@ def check_media(image):
                 raise ValueError(f"unexpected bytes on the program medium at {name}")
 
 
-def medium(image, program, system):
+def medium(image, program, system, *, usb_loader=None):
     """Copy bytes verbatim to a disposable data disk. No guest application is run here."""
     validate(program, PROGRAM)
     validate(system, SYSTEM)
     if image.exists() or image.is_symlink():
         raise ValueError("need a fresh medium")
+    if usb_loader is not None:
+        desktop_usb.create(image, usb_loader, [(program, MAIN), (system, LIBRARIES)])
+        check_media(desktop_usb.partition(image))
+        print("verified protected USB loader, raw desktop and libraries", flush=True)
+        return
     subprocess.run(["mkfs.fat", "-C", "-F", "16", "-s", "16", "-n", "ORBITA",
                     image, str(336 * 1024)], check=True, timeout=30)
     subprocess.run(["mmd", "-i", image, "::/pkg", "::/programs", "::/system"], check=True, timeout=30)
@@ -115,8 +121,14 @@ def media_stats(qmp):
     return rows[0]["rd_bytes"]
 
 
-def summarize(log, changed, *, disk=False):
+def summarize(log, changed, *, disk=False, usb=False):
     """Require a reader, a checked system and one interactive unregistered window."""
+    if usb:
+        if not disk:
+            raise ValueError("expected USB disk accounting")
+        desktop_usb.require_protected(log)
+    elif "usb: protected BOT " in log:
+        raise ValueError("unexpected USB source")
     if (not 0.04 < changed <= 1 or log.count("UEFI entry reached") != 1
             or any(tag in log for tag in STOP)):
         raise ValueError("failed offline transition")
@@ -152,14 +164,17 @@ def summarize(log, changed, *, disk=False):
              "desktop: native window opened wayland ", "linux: Wayland view updated after pointer input"]
     if disk:
         counts = disk_counters(one, began, checked, frame)
-        if (log.count("desktop-disk: stage=") != 3 or log.count("desktop-disk: fixture=") != 1
+        if (log.count("desktop-disk: stage=") != 3 or log.count("desktop-disk: fixture=") != int(not usb)
                 or f"packages: read on demand bytes={PROGRAM[0]} " in log):
             raise ValueError("mixed a whole-file loader with range measurements")
-        fixture = re.findall(r"^desktop-disk: fixture=(tcg|kvm) port=1 sectors=688128$", log, re.M)
-        if len(fixture) != 1 or log.find("desktop-disk: fixture=") > log.find("desktop-disk: stage="):
-            raise ValueError("missing cold disk fixture")
+        if not usb:
+            fixture = re.findall(r"^desktop-disk: fixture=(tcg|kvm) port=1 sectors=688128$", log, re.M)
+            if len(fixture) != 1 or log.find("desktop-disk: fixture=") > log.find("desktop-disk: stage="):
+                raise ValueError("missing cold disk fixture")
         start = done = began
         source = dict(disk=counts)
+        if usb:
+            source["usb"] = dict(write_protected=True, sectors=desktop_usb.SECTORS)
         order[0] = "desktop-disk: stage=begin "
         order.insert(order.index("desktop-reader:") + 1, "desktop-disk: stage=checked ")
         order.insert(order.index("source-window: frame_us=") + 1, "desktop-disk: stage=first ")
@@ -254,7 +269,10 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
     before = serial.read_text(errors="replace")
     session_start(before)
     disk_before = media_stats(qmp) if disk else 0
-    if disk and f"desktop-disk: fixture={disk} port=1 sectors=688128" not in before.splitlines():
+    usb = disk == "usb"
+    if usb:
+        desktop_usb.require_protected(before)
+    elif disk and f"desktop-disk: fixture={disk} port=1 sectors=688128" not in before.splitlines():
         raise RuntimeError("immutable test medium missing or used before the command")
     launch = time.monotonic()
     print("requesting first command", MAIN, flush=True)
@@ -302,7 +320,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
     else:
         raise TimeoutError("no change after a single click")
     final = current()
-    result = summarize(final, changed, disk=bool(disk))
+    result = summarize(final, changed, disk=bool(disk), usb=usb)
     result.update(owner_activity(final, owner))
     result.update(transfer_stats(final, verified))
     result.update(fork_activity(final, fork))
@@ -314,7 +332,8 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
             raise ValueError("more reported sectors than the device actually served")
         result["device_before_bytes"] = disk_before
         result["device_through_click_bytes"] = total
-    check_media(root / "packages.img")
+    image = root / "packages.img"
+    check_media(desktop_usb.partition(image) if usb else image)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_DIRECT_DESKTOP_PASS", json.dumps(result), flush=True)
 
@@ -323,19 +342,21 @@ def main():
     parser = arguments(__doc__)
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
-    parser.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
+    media.add_argument("--usb", action="store_true", help="boot the loader and source on one protected FAT32 USB disk")
     parser.add_argument("--owner", choices=("plain", "profile", "compact"),
                         help="verify the selected owner profile at the first frame")
     parser.add_argument("--verified-transfer", action="store_true",
                         help="require admission to reuse the authenticated system allocation")
     parser.add_argument("--fork", choices=("copy", "cow"), help="require a profiled cold fork")
     args = parser.parse_args()
-    args.pkg = lambda image: medium(image, args.program, args.system)
+    args.pkg = lambda image: medium(image, args.program, args.system, usb_loader=args.efi if args.usb else None)
     def trial(*values):
-        exercise(*values, disk=args.cpu_accelerator if args.disk else None,
-                 owner=args.owner, verified=args.verified_transfer, fork=args.fork)
+        exercise(*values, disk="usb" if args.usb else args.cpu_accelerator if args.disk else None,
+                 owner=args.owner, verified=args.verified_transfer or args.usb, fork=args.fork)
     try:
-        run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
+        run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk, usb_boot=args.usb)
     finally:
         checkpoints(args.out)
 

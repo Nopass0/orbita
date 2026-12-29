@@ -1,17 +1,26 @@
 //! Optional read-only program medium. Mount metadata alone, without opening
 //! an executable or a library. Nothing on this medium participates in autorun.
+#[cfg(not(feature = "test-source-desktop-usb"))]
 use super::{FatDirEntry, FatVolume, FsError, MemoryVolume, Packages};
+#[cfg(not(feature = "test-source-desktop-usb"))]
 use alloc::format;
 use orbita_compat::native::image::source::{MAX_DESKTOP_FILE, mounted_program};
+#[cfg(not(feature = "test-source-desktop-usb"))]
 use orbita_fs::InodePermissions;
 
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(feature = "test-source-desktop-usb")]
+mod usb;
+#[cfg(feature = "test-source-desktop-usb")]
+pub(crate) use usb::{attach, disk_source, report};
+
+#[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
 mod disk;
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
 pub(crate) use disk::{DiskCounts, disk_source, report};
 
 pub(crate) const LIBRARIES: &str = "/system/desktop.tar";
 
+#[cfg(not(feature = "test-source-desktop-usb"))]
 impl Packages {
     pub(crate) fn attach_desktop(
         &self, fs: &mut MemoryVolume, fat: &mut FatVolume<'_>,
