@@ -1,6 +1,9 @@
-#[cfg(feature = "test-source-embedded")]
+#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
 #[path = "build/source_reader.rs"]
 mod source_reader;
+#[cfg(feature = "desktop-source-window")]
+#[path = "build/source_system.rs"]
+mod source_system;
 
 use std::env;
 use std::fs;
@@ -99,8 +102,10 @@ fn main() {
         println!("cargo:rustc-link-arg=/timestamp:0");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    #[cfg(feature = "test-source-embedded")]
+    #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
     source_reader::stage(&out);
+    #[cfg(feature = "desktop-source-window")]
+    source_system::stage(&out);
     compile_compositor(&out, "../orbita-sdk/src/compose.wgsl", "compose.spv");
     compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");
     bake_startup(&out);

@@ -2,7 +2,7 @@
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
 pub(crate) mod android;
-#[cfg(feature = "test-source-plan")]
+#[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
 pub(crate) mod source;
 pub(super) mod desktop;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
@@ -773,7 +773,7 @@ enum Origin<'a> {
         files: Option<orbita_fs::DesktopFiles<'a>>,
     },
     Reviewed(&'a orbita_compat::Task),
-    #[cfg(feature = "test-source-plan")]
+    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
     Reader(Arc<Vec<u8>>, &'a mut [u64; 2]),
     #[cfg(feature = "v8-runtime")]
     Script,
@@ -927,10 +927,11 @@ pub(crate) fn command(
 
 /// A foreground linked main never receives a disk handle. Its user-mode
 /// reader has already retired and its access has been checked again.
-#[cfg(feature = "test-source-dynamic")]
+#[cfg(any(feature = "test-source-dynamic", feature = "desktop-source-window"))]
 pub(crate) fn linked(
     main: orbita_compat::native::image::source::LinkedImage<'_>,
     path: &str,
+    #[cfg(not(feature = "desktop-source-window"))]
     (fs, device): (&orbita_fs::diskfs::OrbitaDiskFs, &mut crate::disk::SystemDisk),
     startup: Startup,
     args: &[String],
@@ -941,35 +942,47 @@ pub(crate) fn linked(
     use orbita_linux_abi::runtime::console::linked::Linked;
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
+    #[cfg(feature = "test-source-dynamic")]
     let pid = startup.pid;
     let size = main.version().len();
     let began = super::monotonic_ms();
+    #[cfg(feature = "test-source-dynamic")]
     let opened = source::micros();
-    #[cfg(feature = "test-source-disk")]
+    #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
     let device = &mut crate::disk::LinkedReader(device);
-    let command = Linked::open(main, path, fs, device, FOREGROUND_MS).map_err(|error| {
+    #[cfg(not(feature = "desktop-source-window"))]
+    let command = Linked::open(main, path, fs, device, FOREGROUND_MS);
+    #[cfg(feature = "desktop-source-window")]
+    let command = Linked::desktop(main, path, crate::source_system::files()?, FOREGROUND_MS);
+    #[cfg(feature = "test-source-dynamic")]
+    let command = command.inspect_err(|_| {
         let refused = source::micros();
         records.flush();
         orbita_platform::log_line_fmt(format_args!(
             "source-linked: rejected pid={pid} stage=admission opened_us={opened} refused_us={refused}",
         ));
-        error
-    })?;
-    let verified = source::micros();
-    let system_bytes = command.system_bytes();
-    #[cfg(feature = "test-source-disk")]
+    });
+    let command = command?;
+    #[cfg(feature = "test-source-dynamic")]
+    let (verified, system_bytes) = (source::micros(), command.system_bytes());
+    #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
     let counts = command.disk_counts();
+    #[cfg(feature = "test-source-dynamic")]
     let mut mapped = None;
     let result = bundle_foreground(root, startup, false, began, size, "linked", || {
-        let result = command.run(args, stdin, home, || mapped = Some(source::micros()));
+        let result = command.run(args, stdin, home, || {
+            #[cfg(feature = "test-source-dynamic")]
+            { mapped = Some(source::micros()); }
+        });
         records.flush();
         result
     });
+    #[cfg(feature = "test-source-dynamic")]
     if let Some(mapped) = mapped {
         orbita_platform::log_line_fmt(format_args!(
             "source-linked: pid={pid} system_bytes={system_bytes} opened_us={opened} verified_us={verified} mapped_us={mapped}"
         ));
-        #[cfg(feature = "test-source-disk")]
+        #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
         orbita_platform::log_line_fmt(format_args!(
             "source-disk: pid={pid} requests={} sectors={} callback_bytes={}",
             counts.requests, counts.sectors, counts.callback_bytes,
@@ -1150,12 +1163,12 @@ fn execute(
     #[cfg(feature = "v8-runtime")]
     let role = match origin {
         Origin::Script => Role::Script,
-        #[cfg(feature = "test-source-plan")]
+        #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
         Origin::Reader(..) => Role::Program,
         Origin::Command { .. } | Origin::Reviewed(_) => Role::Program,
     };
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
-    #[cfg(feature = "test-source-plan")]
+    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
     let compact = if let Origin::Reader(input, sizes) = &mut origin {
         console.bind_source(input.clone()).map_err(|_| "run: invalid reader input")?;
         let (space, bytes) = program.reader_address_space(&stack)
@@ -1165,7 +1178,7 @@ fn execute(
     } else {
         None
     };
-    #[cfg(not(feature = "test-source-plan"))]
+    #[cfg(not(any(feature = "test-source-plan", feature = "desktop-source-window")))]
     let compact: Option<(AddressSpace, u64)> = None;
     let reader = compact.is_some();
     #[cfg(feature = "test-v2-stack")]
@@ -1354,21 +1367,24 @@ fn execute(
     };
     // A real command has returned. Drain its reader and header before
     // emitting the command's own completion. Never delay fault handling.
+    let trace = cfg!(feature = "test-source-plan") || records.is_none();
     if !reader && let Some(queued) = records.as_deref_mut() {
         queued.flush();
         if !queued.is_deferred() {
             records = None;
         }
     }
-    launch_record(records.as_deref_mut(), format_args!(
-        "native: {:?} ring3 pid={pid} calls={} exit={status} load_ms={} run_ms={} peak_threads={} unknown={}",
-        process.platform,
-        process.calls,
-        start.saturating_sub(time),
-        end.saturating_sub(start),
-        process.peak_threads,
-        process.unknown,
-    ));
+    if trace {
+        launch_record(records.as_deref_mut(), format_args!(
+            "native: {:?} ring3 pid={pid} calls={} exit={status} load_ms={} run_ms={} peak_threads={} unknown={}",
+            process.platform,
+            process.calls,
+            start.saturating_sub(time),
+            end.saturating_sub(start),
+            process.peak_threads,
+            process.unknown,
+        ));
+    }
     #[cfg(feature = "test-source-plan")]
     launch_record(records.as_deref_mut(), format_args!(
         "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",

@@ -10,7 +10,7 @@ pub(super) enum Window {
         cost: Cost,
     },
     Checked(WindowProgram),
-    #[cfg(feature = "test-source-window")]
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     Source {
         name: String,
         pending: Option<alloc::boxed::Box<super::source::Pending>>,
@@ -28,6 +28,14 @@ pub(super) struct Cost {
 }
 
 impl Window {
+    pub(super) fn diagnostics(&self) -> bool {
+        #[cfg(all(feature = "desktop-source-window", not(feature = "test-source-window")))]
+        if matches!(self, Self::Source { .. }) {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn select(file: WindowSource<'_>) -> Result<Self, &'static str> {
         if let Some(read) = file.begin()? {
             return Ok(Self::Loading {
@@ -43,13 +51,13 @@ impl Window {
         match self {
             Self::Checked(program) => Ok(program),
             Self::Loading { .. } => Err("incomplete window file"),
-            #[cfg(feature = "test-source-window")]
+            #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
             Self::Source { .. } => Err("a source window has no v5 package"),
         }
     }
 
     pub(super) fn name(&self) -> Result<&str, &'static str> {
-        #[cfg(feature = "test-source-window")]
+        #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
         if let Self::Source { name, .. } = self {
             return Ok(name);
         }
@@ -59,7 +67,7 @@ impl Window {
     pub(super) fn open_private(
         &mut self, args: &[String], _volume: &mut MemoryVolume,
     ) -> Result<Desktop<'static>, String> {
-        #[cfg(feature = "test-source-window")]
+        #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
         if let Self::Source { pending, .. } = self {
             let launch = pending.take().ok_or("source window already started")?;
             return Desktop::open_source(launch.admit(_volume)?, args);
@@ -70,7 +78,7 @@ impl Window {
     pub(super) fn open_in(
         &mut self, args: &[String], grant: DesktopGrant, volume: &mut MemoryVolume,
     ) -> Result<ParkedDesktop, WindowFailure> {
-        #[cfg(feature = "test-source-window")]
+        #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
         if let Self::Source { pending, .. } = self {
             let launch = pending.take().ok_or(WindowFailure::Revoked)?;
             let program = launch.admit(volume).map_err(|_| WindowFailure::Revoked)?;

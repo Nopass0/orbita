@@ -29,10 +29,10 @@ pub(crate) enum SystemDisk {
 /// Read-only adapter used only while authenticating linked system files.
 /// Installed volumes retain their ordinary checked partition translation.
 /// No DMA window is exposed to the filesystem, command or reader.
-#[cfg(feature = "test-source-disk")]
+#[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
 pub(crate) struct LinkedReader<'a>(pub(crate) &'a mut SystemDisk);
 
-#[cfg(feature = "test-source-disk")]
+#[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
 impl orbita_fs::diskfs::SectorDevice for LinkedReader<'_> {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
         self.0.read_sector(lba, out)

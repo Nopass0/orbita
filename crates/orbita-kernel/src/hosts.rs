@@ -144,7 +144,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         ));
     }
 
-    #[cfg(feature = "test-source-plan")]
+    #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
     fn exec_source(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         source: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
@@ -154,8 +154,9 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         }
         let uid = env.login_uid().unwrap_or(1000);
         crate::abi::foreign::source::launch(fs, uid, path, source, |fs, launch, records| {
-            #[cfg(feature = "test-source-dynamic")]
+            #[cfg(any(feature = "test-source-dynamic", feature = "desktop-source-window"))]
             if let orbita_compat::native::image::source::Launch::Linked(main) = launch {
+                #[cfg(not(feature = "desktop-source-window"))]
                 let (disk_fs, disk) = self.system_disk.as_mut()
                     .ok_or("run: system components unavailable")?;
                 let mut startup = orbita_process::startup::Startup::new(
@@ -165,7 +166,10 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
                 let files = orbita_fs::DesktopFiles::bind(fs, uid)
                     .map_err(|_| "run: desktop home access denied")?;
                 return crate::abi::foreign::linked(
-                    main, path, (&**disk_fs, &mut **disk), startup, args, stdin, (files, env.cwd()), records,
+                    main, path,
+                    #[cfg(not(feature = "desktop-source-window"))]
+                    (&**disk_fs, &mut **disk),
+                    startup, args, stdin, (files, env.cwd()), records,
                 );
             }
             let image = launch.into_static().map_err(|_| "run: system components unavailable")?;
@@ -221,7 +225,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         crate::abi::foreign::command(version, startup, args, stdin, home)
     }
 
-    #[cfg(feature = "test-source-window")]
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     fn start_source_window(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         path: &str, source: Arc<Vec<u8>>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
@@ -230,9 +234,13 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err("Wayland requires a desktop background job".into());
         }
         let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+        #[cfg(not(feature = "desktop-source-window"))]
         let (disk_fs, disk) = self.system_disk.as_mut().ok_or("bg: system components unavailable")?;
         let pid = crate::abi::linux_window::start_source(
-            path, source, args, uid, fs, (&**disk_fs, &mut **disk), folder,
+            path, source, args, uid, fs,
+            #[cfg(not(feature = "desktop-source-window"))]
+            (&**disk_fs, &mut **disk),
+            folder,
         )?;
         Ok((0, format!("wayland started pid={pid}")))
     }

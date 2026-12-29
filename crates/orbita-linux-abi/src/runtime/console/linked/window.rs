@@ -88,6 +88,20 @@ impl SourceWindow {
     pub fn open<D: SectorDevice>(
         image: LinkedImage<'_>, path: &str, fs: &OrbitaDiskFs, device: &mut D,
     ) -> Result<Self, &'static str> {
+        Self::admit(image, path, |imports| System::open(fs, device, imports))
+    }
+
+    /// Keep the same client and dependency checks without a system disk.
+    #[cfg(feature = "source-system")]
+    pub fn desktop(
+        image: LinkedImage<'_>, path: &str, files: &SourceSystem,
+    ) -> Result<Self, &'static str> {
+        Self::admit(image, path, |imports| System::desktop(files, imports))
+    }
+
+    fn admit(
+        image: LinkedImage<'_>, path: &str, open: impl FnOnce(u16) -> Result<System, &'static str>,
+    ) -> Result<Self, &'static str> {
         let name = path.rsplit('/').next().ok_or(INVALID)?;
         if !delivery_name(name) || name.eq_ignore_ascii_case("telegram")
             || image.imports() & WAYLAND_CLIENT == 0
@@ -96,7 +110,7 @@ impl SourceWindow {
         }
         let imports = image.imports();
         let main = Main::own(image)?;
-        let system = System::open(fs, device, imports)?;
+        let system = open(imports)?;
         Ok(Self { name: name.into(), main, system })
     }
 

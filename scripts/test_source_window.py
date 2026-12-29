@@ -99,6 +99,17 @@ class SourceWindow(unittest.TestCase):
                     pixels[i:i + 3] = bytes([32, 48, 81])
             if x == 760:
                 self.assertEqual(select(shot), (760, 540))
+                for height in (5, 80):
+                    for y in range(320, 320 + height):
+                        for col in (x - 45, x + 45):
+                            i = (1920 * y + col) * 3
+                            pixels[i:i + 3] = bytes([32, 48, 81])
+                    if height == 5:
+                        self.assertEqual(select(shot), (760, 540))
+                    else:
+                        with self.assertRaises(ValueError):
+                            select(shot)
+                pixels[320 * 1920 * 3:400 * 1920 * 3] = bytes(80 * 1920 * 3)
         with self.assertRaises(ValueError):
             select(shot)
 

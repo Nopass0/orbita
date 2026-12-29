@@ -56,6 +56,8 @@ mod keyboard_candidate;
 #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
 mod keyboard_installed;
 mod disk;
+#[cfg(feature = "desktop-source-window")]
+mod source_system;
 mod drivers;
 mod seed;
 #[cfg(feature = "test-kit")]

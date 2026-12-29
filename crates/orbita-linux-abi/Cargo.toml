@@ -18,6 +18,8 @@ source-dynamic = ["dep:sha2", "dep:orbita-compat"]
 source-disk = ["source-dynamic"]
 # Resolve IDs from the pinned user-mode reader to exact native dependencies.
 source-catalog = ["source-dynamic", "orbita-compat/source-catalog"]
+# Private immutable OrbitaFS modules for explicit desktop launches.
+source-system = ["source-window"]
 # Private Wayland displays for checked, unconverted source commands.
 source-window = ["source-catalog", "orbita-compat/source-window"]
 # Verify completed owned pairs without a second full block copy.

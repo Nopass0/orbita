@@ -3,9 +3,9 @@
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
 mod file;
-#[cfg(feature = "test-source-window")]
+#[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
 mod source;
-#[cfg(feature = "test-source-window")]
+#[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
 pub(crate) use source::start_source;
 #[cfg(feature = "test-kit")]
 mod launch;
@@ -240,11 +240,13 @@ fn show(source: &Source) -> Result<(), &'static str> {
         }
     })
     .ok_or("cannot open Wayland window")?;
-    log_line(if source.prepared_telegram() {
-        "linux: Wayland client decorations negotiated"
-    } else {
-        "linux: Wayland desktop decorations negotiated"
-    });
+    if source.diagnostics() {
+        log_line(if source.prepared_telegram() {
+            "linux: Wayland client decorations negotiated"
+        } else {
+            "linux: Wayland desktop decorations negotiated"
+        });
+    }
     Ok(())
 }
 
@@ -290,6 +292,14 @@ enum Source {
 }
 
 impl Source {
+    fn diagnostics(&self) -> bool {
+        #[cfg(all(feature = "desktop-source-window", not(feature = "test-source-window")))]
+        if let Self::Window(window, ..) = self {
+            return window.diagnostics();
+        }
+        true
+    }
+
     fn prepared_telegram(&self) -> bool {
         match self {
             Self::Telegram(_) => true,
@@ -413,6 +423,9 @@ impl Session {
     }
 
     fn report(&mut self, phase: &str) {
+        if !self.source.diagnostics() {
+            return;
+        }
         let Some(app) = &self.app else { return };
         let stats = app.statistics();
         let label = self.label();
@@ -582,7 +595,9 @@ impl Session {
         &mut self, root: u64, fs: &mut MemoryVolume, cancelled: bool,
     ) -> Option<i64> {
         let Some(_slice) = desktop::Slice::start(root, self.fresh) else {
-            log_line("linux: cannot bind private desktop root");
+            if self.source.diagnostics() {
+                log_line("linux: cannot bind private desktop root");
+            }
             return Some(139);
         };
         let first = core::mem::replace(&mut self.fresh, false);
@@ -624,7 +639,9 @@ impl Session {
                 match result {
                     Ok(code) => code,
                     Err(why) => {
-                        log_line_fmt(format_args!("linux: {} stopped: {why}", self.label()));
+                        if self.source.diagnostics() {
+                            log_line_fmt(format_args!("linux: {} stopped: {why}", self.label()));
+                        }
                         Some(139)
                     }
                 }
@@ -673,7 +690,9 @@ impl Session {
             // A close on the ordinary title bar must not reopen a window
             // when the first client buffer eventually arrives.
             if port(|_| ()).is_none() {
-                log_line_fmt(format_args!("linux: {} launch cancelled", self.label()));
+                if self.source.diagnostics() {
+                    log_line_fmt(format_args!("linux: {} launch cancelled", self.label()));
+                }
                 return Ok(Some(0));
             }
             if first {
@@ -740,10 +759,12 @@ impl Session {
                         ));
                     }
                     self.app = Some(Box::new(app));
-                    log_line_fmt(format_args!(
-                        "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
-                        window.name()?, monotonic_ms().saturating_sub(self.started)
-                    ));
+                    if window.diagnostics() {
+                        log_line_fmt(format_args!(
+                            "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
+                            window.name()?, monotonic_ms().saturating_sub(self.started)
+                        ));
+                    }
                     return Ok(None);
                 }
                 #[cfg(feature = "test-demand-libraries")]
@@ -907,17 +928,21 @@ impl Session {
                     if matches!(&self.source, Source::Libraries(_)) && !app.finish_demand_window() {
                         return Err("failed to return launch buffers".into());
                     }
-                    log_line_fmt(format_args!(
-                        "linux: Wayland view presented {w}x{h} elapsed_ms={}",
-                        self.elapsed()
-                    ));
+                    if self.source.diagnostics() {
+                        log_line_fmt(format_args!(
+                            "linux: Wayland view presented {w}x{h} elapsed_ms={}",
+                            self.elapsed()
+                        ));
+                    }
                     #[cfg(feature = "test-kit")]
                     self.launch.first();
                     self.report("first");
                 }
                 if self.click_pending {
                     self.click_pending = false;
-                    log_line("linux: Wayland view updated after pointer input");
+                    if self.source.diagnostics() {
+                        log_line("linux: Wayland view updated after pointer input");
+                    }
                 }
             }
         }

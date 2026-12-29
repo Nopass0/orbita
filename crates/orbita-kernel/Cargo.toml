@@ -6,6 +6,12 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Local developer/Live build with an embedded ring-3 reader and a private,
+# reviewed system volume. No test kit, application payload or autostart.
+desktop-source-window = [
+    "orbita-linux-abi/source-system", "orbita-shell/source-window",
+    "orbita-compat/source-window", "orbita-ui/source-window", "dep:sha2",
+]
 # Fixed x64 source commands via a one-shot user-mode decoder.
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # Complete direct Linux console launches before transmitting ordinary diagnostics.

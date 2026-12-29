@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "source-catalog")]
 mod catalog;
+#[cfg(feature = "source-system")]
+pub(crate) mod desktop;
 
 const LIBC: &str = "/usr/lib/x86_64-linux-gnu/libc.so.6";
 const UNAVAILABLE: &str = "run: verified system components unavailable";
@@ -101,6 +103,21 @@ impl System {
     pub(crate) fn open<D: SectorDevice>(
         fs: &OrbitaDiskFs, device: &mut D, imports: u16,
     ) -> Result<Self, &'static str> {
+        Self::checked(imports, |pin, checks| checks.read(pin, fs, device))
+    }
+
+    #[cfg(feature = "source-system")]
+    pub(crate) fn desktop(files: &desktop::SourceSystem, imports: u16) -> Result<Self, &'static str> {
+        if !files.supports(imports) {
+            return Err(UNAVAILABLE);
+        }
+        Self::checked(imports, |pin, _| files.read(pin))
+    }
+
+    fn checked(
+        imports: u16,
+        mut read: impl FnMut(&Pin, &mut Checks) -> Result<Arc<Vec<u8>>, &'static str>,
+    ) -> Result<Self, &'static str> {
         #[cfg(feature = "source-catalog")]
         let selected = catalog::required(imports)?;
         #[cfg(not(feature = "source-catalog"))]
@@ -108,14 +125,14 @@ impl System {
             return Err(UNAVAILABLE);
         }
         let mut checks = Checks::default();
-        let linker = Arc::new(Code::system_linker(checks.read(&LOADER, fs, device)?)?);
-        let libc = checks.read(&C_LIBRARY, fs, device)?;
+        let linker = Arc::new(Code::system_linker(read(&LOADER, &mut checks)?)?);
+        let libc = read(&C_LIBRARY, &mut checks)?;
         validate_library(&libc)?;
         #[cfg(feature = "source-catalog")]
         let extra = {
             let mut extra = Vec::new();
             for library in selected {
-                let bytes = checks.read(&library.pin, fs, device)?;
+                let bytes = read(&library.pin, &mut checks)?;
                 validate_library(&bytes)?;
                 extra.push((library.guest, bytes));
             }

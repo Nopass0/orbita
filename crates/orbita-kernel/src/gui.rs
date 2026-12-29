@@ -327,7 +327,7 @@ impl SystemPort for KernelPort {
         crate::abi::linux_window::icon(name)
     }
 
-    #[cfg(feature = "test-source-window")]
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     fn pick_source_window(&mut self, path: &str) -> Option<orbita_ui::system::source_window::Selection> {
         // SAFETY: Files callbacks run on the BSP during desktop.frame with
         // exclusive volume access. No reference survives the gesture.
@@ -335,11 +335,12 @@ impl SystemPort for KernelPort {
         orbita_ui::system::source_window::Selection::capture(unsafe { &mut *self.k.fs }, uid, path)
     }
 
-    #[cfg(feature = "test-source-window")]
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     fn start_picked_source(
         &mut self, path: &str, selection: &orbita_ui::system::source_window::Selection,
     ) -> Result<u32, orbita_ui::system::source_window::Failure> {
         use orbita_ui::system::source_window::Failure;
+        #[cfg(feature = "test-source-window")]
         let request = crate::abi::foreign::source::micros();
         let result = (|| {
             // SAFETY: same exclusive GUI boundary as execute_shell. The
@@ -347,20 +348,28 @@ impl SystemPort for KernelPort {
             let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
             let fs = unsafe { &mut *self.k.fs };
             let version = selection.resolve(fs, uid, path)?;
+            #[cfg(not(feature = "desktop-source-window"))]
             let (system, disk, _) = unsafe { &mut *self.k.disk }.as_mut().ok_or(Failure::Unavailable)?;
-            crate::abi::linux_window::start_source(path, version, &[], uid, fs, (&*system, disk), None)
-                .map_err(|_| Failure::Unavailable)
+            crate::abi::linux_window::start_source(
+                path, version, &[], uid, fs,
+                #[cfg(not(feature = "desktop-source-window"))]
+                (&*system, disk),
+                None,
+            ).map_err(|_| Failure::Unavailable)
         })();
-        let pid = result.unwrap_or(0);
-        let status = match result {
-            Ok(_) => "queued",
-            Err(Failure::Changed) => "changed",
-            Err(Failure::Access) => "access",
-            Err(Failure::Unavailable) => "unavailable",
-        };
-        orbita_platform::log_record_fmt(format_args!(
-            "desktop: files source {status} pid={pid} request_us={request}",
-        ));
+        #[cfg(feature = "test-source-window")]
+        {
+            let pid = result.unwrap_or(0);
+            let status = match result {
+                Ok(_) => "queued",
+                Err(Failure::Changed) => "changed",
+                Err(Failure::Access) => "access",
+                Err(Failure::Unavailable) => "unavailable",
+            };
+            orbita_platform::log_record_fmt(format_args!(
+                "desktop: files source {status} pid={pid} request_us={request}",
+            ));
+        }
         result
     }
 

@@ -15,6 +15,8 @@ use orbita_fs::{DesktopFiles, diskfs::{OrbitaDiskFs, SectorDevice}};
 mod window;
 #[cfg(feature = "source-window")]
 pub use window::SourceWindow;
+#[cfg(feature = "source-system")]
+pub use crate::store::linked::desktop::SourceSystem;
 
 /// Minimum system payload for a linked command, including the linker and libc.
 pub const SYSTEM_BYTES: usize = crate::store::linked::SYSTEM_BYTES;
@@ -34,13 +36,28 @@ impl<'a> Linked<'a> {
     pub fn open<D: SectorDevice>(
         main: LinkedImage<'a>, path: &str, fs: &OrbitaDiskFs, device: &mut D, budget_ms: u64,
     ) -> Result<Self, &'static str> {
+        Self::admit(main, path, budget_ms, |imports| System::open(fs, device, imports))
+    }
+
+    /// Same command admission with the immutable desktop volume only.
+    #[cfg(feature = "source-system")]
+    pub fn desktop(
+        main: LinkedImage<'a>, path: &str, files: &SourceSystem, budget_ms: u64,
+    ) -> Result<Self, &'static str> {
+        Self::admit(main, path, budget_ms, |imports| System::desktop(files, imports))
+    }
+
+    fn admit(
+        main: LinkedImage<'a>, path: &str, budget_ms: u64,
+        open: impl FnOnce(u16) -> Result<System, &'static str>,
+    ) -> Result<Self, &'static str> {
         if budget_ms == 0 || budget_ms > MAX_FOREGROUND_MS {
             return Err("invalid foreground time limit");
         }
         let opened = Instant::now();
         let name = path.rsplit('/').next().filter(|s| valid_name(s)).ok_or("invalid command name")?;
         let path = format!("/usr/bin/{name}");
-        let system = System::open(fs, device, main.imports())?;
+        let system = open(main.imports())?;
         Ok(Self { opened, budget_ms, main, path, system })
     }
 

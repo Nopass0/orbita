@@ -70,9 +70,17 @@ def selected_tile(shot):
     # Probe both margins of each column, outside icons and most captions.
     # Never infer an index from the number of files or silently click twice.
     for x in (760, 889, 1018):
-        rows = [y for y in range(290, 725) if accent(x - 45, y) and accent(x + 45, y)]
-        if 65 <= len(rows) <= 118 and rows[-1] - rows[0] <= 118:
-            matches.append((x, rows[len(rows) // 2]))
+        # The edges of an Alpine.png thumbnail in another row can share
+        # the accent color. A caption may interrupt a real selection.
+        bands = []
+        for y in range(290, 725):
+            if accent(x - 45, y) and accent(x + 45, y):
+                if not bands or y - bands[-1][-1] > 20:
+                    bands.append([])
+                bands[-1].append(y)
+        for rows in bands:
+            if 65 <= len(rows) <= 118 and rows[-1] - rows[0] <= 118:
+                matches.append((x, rows[len(rows) // 2]))
     if len(matches) != 1:
         raise ValueError("Files has no unique full-size selection")
     return matches[0]
@@ -237,7 +245,8 @@ def metrics(log, *, mode, embedded, reader_profile, batched, changed=0, files_ge
     return result
 
 
-def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile, batched, files_gesture=False):
+def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile, batched, files_gesture=False,
+             builtin_check=None, release_metrics=None):
     key, _, capture, persisted = WAYLAND["actions"](qmp, out, root, verifier, "source")
     if files_gesture:
         serial = root / "serial.log"
@@ -285,10 +294,19 @@ def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile,
     log = serial.read_text(errors="replace")
     if not log.startswith(before):
         raise ValueError("source window boot changed")
-    result = metrics(log, mode=mode, embedded=embedded, reader_profile=reader_profile,
-                     batched=batched, changed=ratio, files_gesture=files_gesture)
+    if release_metrics:
+        result = release_metrics(log, ratio)
+    else:
+        result = metrics(log, mode=mode, embedded=embedded, reader_profile=reader_profile,
+                         batched=batched, changed=ratio, files_gesture=files_gesture)
     persisted(NAME, files["old"])
-    result.update(system_sha256=system_proof(root, verifier, files))
+    if builtin_check:
+        builtin_check(verifier, root / "disk.img")
+        result.update(system_location="efi", program_bytes=len(files["old"]),
+                      program_sha256=sha256(files["old"]).hexdigest(),
+                      system_sha256=[sha256(files[k]).hexdigest() for k, *_ in COMPONENTS])
+    else:
+        result.update(system_sha256=system_proof(root, verifier, files))
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_WINDOW_PASS", json.dumps(result), flush=True)
 

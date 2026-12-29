@@ -3,20 +3,21 @@
 use super::{Arc, LaunchRecords, Origin, Startup, String, Vec, execute};
 use orbita_compat::native::image::{self, source};
 use orbita_fs::MemoryVolume;
-#[cfg(not(feature = "test-source-embedded"))]
+#[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
 use sha2::{Digest, Sha256};
 
-// Only the measured profile links this immutable object. It remains data
+// The embedded reader is part of the verified kernel. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
-#[cfg(feature = "test-source-embedded")]
+#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
 static EMBEDDED: &[u8; 3371] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
-#[cfg(feature = "test-source-embedded")]
+#[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
 const READER: &str = "/sys/source-reader.orbimg";
-#[cfg(not(feature = "test-source-embedded"))]
+#[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
 const READER: &str = "/pkg/source-reader.orbimg";
 const DENIED: &str = "run: executable or user-mode reader unavailable";
 
 /// Sample the same guest clock at shell dispatch and at user entry.
+#[cfg(feature = "test-source-plan")]
 pub(crate) fn micros() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }
@@ -28,10 +29,12 @@ pub(crate) fn launch<T>(
     version: Arc<Vec<u8>>,
     run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords) -> Result<T, String>,
 ) -> Result<T, String> {
+    #[cfg(feature = "test-source-plan")]
     let begin = micros();
     source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+    #[cfg(feature = "test-source-plan")]
     let checked = micros();
-    #[cfg(not(feature = "test-source-embedded"))]
+    #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
     let external = {
         if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes > 4096 {
             return Err(DENIED.into());
@@ -42,9 +45,9 @@ pub(crate) fn launch<T>(
         }
         bytes
     };
-    #[cfg(not(feature = "test-source-embedded"))]
+    #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]
     let bytes = external.as_slice();
-    #[cfg(feature = "test-source-embedded")]
+    #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
     let bytes = EMBEDDED.as_slice();
     let reader = image::read(bytes).map_err(|_| DENIED)?;
     // Both delivery paths authenticate the complete original v2 image.
@@ -53,59 +56,70 @@ pub(crate) fn launch<T>(
     let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
+    #[cfg(feature = "test-source-plan")]
     let pid = startup.pid;
+    #[cfg(feature = "test-source-plan")]
     let opened = micros();
     let mut stack = [0; 2];
     let mut records = LaunchRecords::default();
     let (status, console) = execute(
         &reader, startup, Origin::Reader(version.clone(), &mut stack), None, None, Some(&mut records),
     )?.ok_or(DENIED)?;
+    #[cfg(feature = "test-source-plan")]
     let finished = micros();
+    #[cfg(feature = "test-source-plan")]
     let extra = console.source_extra_bytes();
     console.source_launch(status, |image, used| {
+        #[cfg(not(feature = "test-source-plan"))]
+        let _ = used;
         if !Arc::ptr_eq(&image.version(), &version) {
             return Err(DENIED.into());
         }
         source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+        #[cfg(feature = "test-source-plan")]
         let spans = image.regions();
+        #[cfg(feature = "test-source-plan")]
         let ready = micros();
         let result = run(fs, image, &mut records);
-        // Also drain on admission failure, before printing the summary.
-        records.flush();
-        #[cfg(feature = "test-source-direct-root")]
-        records.summary(format_args!(
-            "source-root: pid={pid} tables={} supervisor_2m={}",
-            orbita_mm::paging::DirectRoot::TABLE_COUNT,
-            crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
-        ));
-        // The first-enter marker is taken immediately before enter_ring3.
-        // Drain after the command stops or the desktop owns the complete plan.
-        records.summary(format_args!(
-            "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
-            version.len(),
-            checked.saturating_sub(begin),
-            opened.saturating_sub(checked),
-            finished.saturating_sub(opened),
-            ready.saturating_sub(finished),
-        ));
-        if extra != 0 {
+        #[cfg(feature = "test-source-plan")]
+        {
+            // Also drain on admission failure, before printing the summary.
+            records.flush();
+            #[cfg(feature = "test-source-direct-root")]
             records.summary(format_args!(
-                "source-extra: pid={pid} bytes={extra}",
+                "source-root: pid={pid} tables={} supervisor_2m={}",
+                orbita_mm::paging::DirectRoot::TABLE_COUNT,
+                crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
+            ));
+            // The first-enter marker is taken immediately before enter_ring3.
+            // Drain after the command stops or the desktop owns the complete plan.
+            records.summary(format_args!(
+                "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
+                version.len(),
+                checked.saturating_sub(begin),
+                opened.saturating_sub(checked),
+                finished.saturating_sub(opened),
+                ready.saturating_sub(finished),
+            ));
+            if extra != 0 {
+                records.summary(format_args!(
+                    "source-extra: pid={pid} bytes={extra}",
+                ));
+            }
+            let [committed, initial] = stack;
+            records.summary(format_args!(
+                "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
+                committed - initial,
+            ));
+            #[cfg(feature = "test-source-high-page")]
+            records.summary(format_args!(
+                "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
+            ));
+            #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
+            records.summary(format_args!(
+                "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
             ));
         }
-        let [committed, initial] = stack;
-        records.summary(format_args!(
-            "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
-            committed - initial,
-        ));
-        #[cfg(feature = "test-source-high-page")]
-        records.summary(format_args!(
-            "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
-        ));
-        #[cfg(feature = "test-source-embedded")]
-        records.summary(format_args!(
-            "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
-        ));
         result
     }).map_err(|_| "run: unsupported x64 source or invalid mapping")?
 }

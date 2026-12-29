@@ -187,12 +187,15 @@ fn main() {
             || action.starts_with("seed-source-linked-dd=")
             || action.starts_with("seed-source-linked-bc=")
             || action.starts_with("seed-source-window=")
+            || action.starts_with("seed-source-local=")
+            || action.starts_with("seed-source-local-denied=")
             || action.starts_with("seed-source-folder=")
             || action.starts_with("seed-source-window-denied=") => {
             // No converted main or setup command. The folder variant
             // includes two data files, one inside the grant and one outside.
             let folder = action.starts_with("seed-source-folder=");
-            let window = action.starts_with("seed-source-window") || folder;
+            let local = action.starts_with("seed-source-local");
+            let window = action.starts_with("seed-source-window") || folder || local;
             let client = if folder {
                 "/home/user/orb-folder"
             } else if window {
@@ -233,6 +236,12 @@ fn main() {
                     ("outer", "/home/user/outer", 7),
                 ]);
             }
+            if local {
+                // Use an otherwise empty OrbitaFS volume. The firmware must
+                // supply its own verified linker and graphics components.
+                files.retain(|(source, _, _)| *source == "old");
+                assert_eq!(files.len(), 1);
+            }
             if action.starts_with("seed-source-linked-bc=") {
                 files.extend([
                     ("sample", "/home/user/sample", 8192),
@@ -249,8 +258,11 @@ fn main() {
                 assert!(fs.write_file(&mut image, target, &data));
                 assert_eq!(fs.read_file(&mut image, target).as_deref(), Some(data.as_slice()));
             }
-            if folder || action.starts_with("seed-source-window=") {
+            if folder || action.starts_with("seed-source-window=") || action.starts_with("seed-source-local=") {
                 save_launch_mode(&mut fs, &mut image, &[client]);
+            }
+            if local {
+                assert!(fs.list_dir("/system/lib/x86-64").is_none());
             }
             image.0.sync_all().unwrap();
         }
