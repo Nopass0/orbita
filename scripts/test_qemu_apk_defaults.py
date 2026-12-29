@@ -33,6 +33,24 @@ def strokes(blue=False):
     return pixels
 
 
+def review_card(hover=False, *, remove=True, offset=0, identity=0):
+    pixels = bytearray(480 * 1040 * 3)
+
+    def band(x, y, w, h, color):
+        for row in range(y, y + h):
+            at = 3 * (row * 480 + x)
+            pixels[at:at + 3 * w] = bytes(color) * w
+
+    white = (235, 235, 250)
+    band(219, 922, 244, 47, (39, 84, 209) if hover else (35, 98, 229))
+    band(313 + offset, 943, 56, 3, white)
+    if remove:
+        band(183, 942, 9, 3, white)
+    band(96 + identity, 146, 90, 6, white)
+    band(35 + identity, 308, 198, 5, white)
+    return pixels
+
+
 class DefaultsTests(unittest.TestCase):
     def test_reviewed_apk_and_both_guest_options(self):
         apk = case["APK"]
@@ -79,6 +97,20 @@ class DefaultsTests(unittest.TestCase):
             with patch("time.monotonic", side_effect=[0, 1, 50]), self.assertRaises(TimeoutError):
                 snapshot(lambda _: boot, "saved")
 
+    def test_reopening_normalizes_only_open_hover_and_rejects_a_stale_or_different_screen(self):
+        hover, normal = review_card(True), review_card()
+        self.assertGreater(trace.fraction(normal, hover, trace.SHEET, 35), 0.22)
+        for first, second in ((hover, normal), (normal, hover), (normal, normal)):
+            self.assertTrue(trace.same_review(second, first))
+        wrong_sheet = review_card()
+        for y in range(930, 952):
+            at = 3 * (480 * y + 52)
+            wrong_sheet[at:at + 180] = b"\xff" * 180
+        for invalid in (strokes(True), review_card(remove=False), review_card(offset=1),
+                        review_card(identity=28), wrong_sheet, bytes(len(normal)), normal[:-1]):
+            self.assertFalse(trace.same_review(invalid, hover))
+        self.assertFalse(trace.same_review(strokes(True), strokes(True)))
+
     def test_review_open_save_reopen_reset_and_second_reopen(self):
         self.assertEqual(tuple(r for step in case["STEPS"] for r in step[-1]), events)
         expected = case["APK"].read_bytes()
@@ -92,18 +124,28 @@ class DefaultsTests(unittest.TestCase):
                 def frame(name, ready):
                     if name == "installed":
                         disk[case["SAVED"]] = expected
-                    elif not name.endswith("-review"):
-                        counts[0] += 3 if name in ("opened", "reopened", "after-reset") else 1
-                        blue = name in ("saved", "reopened")
-                        disk[case["STATE"]] = case["record"](blue)
-                        pixels = strokes(blue)
-                        self.assertTrue(ready(pixels))
-                        self.assertFalse(ready(strokes(not blue)))
-                        return pixels
-                    return bytes(1)
+                        card = review_card(not arm)
+                        self.assertTrue(ready(card))
+                        self.assertFalse(ready(strokes(True)))
+                        return card
+                    if name.endswith("-review"):
+                        # Exercise the real card predicate with a resting
+                        # pointer, before adding any new native events.
+                        card = review_card()
+                        self.assertTrue(ready(card))
+                        self.assertFalse(ready(review_card(remove=False)))
+                        self.assertFalse(ready(strokes(True)))
+                        return card
+                    counts[0] += 3 if name in ("opened", "reopened", "after-reset") else 1
+                    blue = name in ("saved", "reopened")
+                    disk[case["STATE"]] = case["record"](blue)
+                    pixels = strokes(blue)
+                    self.assertTrue(ready(pixels))
+                    self.assertFalse(ready(strokes(not blue)))
+                    return pixels
 
                 phone.frame.side_effect = frame
-                with patch.dict(trace.android, review=Mock()), patch.object(trace, "fraction", return_value=1), \
+                with patch.dict(trace.android, review=Mock(return_value=bytes(480 * 1040 * 3))), \
                         patch.object(trace, "tap") as tap, redirect_stdout(io.StringIO()):
                     case["exercise"](phone, disk.get, Mock(), expected, arm=arm)
                 self.assertEqual([c.args[2] for c in tap.call_args_list],

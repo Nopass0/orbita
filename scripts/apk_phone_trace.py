@@ -70,6 +70,47 @@ def visible(frame, screen, status, previous, *, rows, widths):
     return found
 
 
+def open_controls(frame):
+    """Recognize the installed card's Open button and removal icon at 480x1040."""
+    if len(frame) != 480 * 1040 * 3:
+        return None
+
+    def pixel(x, y):
+        pos = 3 * (y * 480 + x)
+        return frame[pos:pos + 3]
+
+    tint = pixel(248, 944)
+    if tint not in (bytes((39, 84, 209)), bytes((35, 98, 229))) or pixel(430, 944) != tint:
+        return None
+    label = {(x, y) for y in range(932, 958) for x in range(226, 454) if min(pixel(x, y)) > 160}
+    trash = {(x, y) for y in range(932, 958) for x in range(175, 201) if min(pixel(x, y)) > 160}
+    if not 120 <= len(label) <= 215 or not 16 <= len(trash) <= 52:
+        return None
+    left, right = min(x for x, _ in label), max(x for x, _ in label)
+    if not 50 <= right - left + 1 <= 62 or abs(left + right - 681) > 6:
+        return None
+    return tint, label, trash
+
+
+def same_review(frame, installed):
+    """Only the flat primary fill may change under the x86 tablet pointer."""
+    before, after = open_controls(installed), open_controls(frame)
+    if before is None or after is None or before[1:] != after[1:]:
+        return False
+    # The title, package and certificate must still identify the same card.
+    for row in ((88, 137, 448, 188), (30, 295, 427, 362)):
+        if fraction(frame, installed, row, 35) >= 0.005:
+            return False
+    if before[0] != after[0]:
+        adjusted = bytearray(frame)
+        for y in range(922, 969):
+            for pos in range(3 * (480 * y + 219), 3 * (480 * y + 463), 3):
+                if frame[pos:pos + 3] == after[0] and installed[pos:pos + 3] == before[0]:
+                    adjusted[pos:pos + 3] = before[0]
+        frame = adjusted
+    return fraction(frame, installed, SHEET, 35) < 0.022
+
+
 def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
              snapshot=None):
     def serial():
@@ -84,7 +125,9 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
         snapshot("review")
     tap(phone, 340, 944, 2)
     wait()
-    installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022)
+    reopens = sum(y == 944 for _, y, *_ in steps) > 1
+    installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022
+                            and (not reopens or open_controls(f) is not None))
     require(read(saved) == read(source) == expected, "installed APK differs")
     audit(serial(), arm, ())
     if snapshot:
@@ -96,7 +139,7 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
             # An explicit second Open starts a fresh Activity in this boot.
             tap(phone, 36, 90, 2)
             tap(phone, 155, 194, 2)
-            phone.frame(name + "-review", lambda f: fraction(f, installed, SHEET, 35) < 0.022)
+            phone.frame(name + "-review", lambda f: same_review(f, installed))
             require(read(saved) == read(source) == expected, "package changed on return")
             audit(serial(), arm, sequence)
         sequence += group
