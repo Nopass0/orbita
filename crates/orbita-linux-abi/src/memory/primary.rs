@@ -30,6 +30,11 @@ impl Mapping {
 }
 
 impl Memory {
+    #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+    pub(crate) fn group_probe(&self) -> Option<&crate::runtime::GroupProbe> {
+        self.primary.as_ref()?.file.group_probe()
+    }
+
     pub(crate) fn has_primary(&self) -> bool {
         self.primary.is_some()
     }
@@ -268,6 +273,17 @@ impl Memory {
         // bytes as to a staged read. No disk failure permits a retry.
         let m = self.primary.as_ref().ok_or(EFAULT)?;
         let range = self.cluster_bounds(m, page).unwrap_or(page..page + PAGE);
+        // Narrow after the normal file/VMA/PT checks. Never change the
+        // coverage of a COW alias, a resident image or an eager read.
+        #[cfg(feature = "source-rx32")]
+        let range = if prot == 5 && m.file.original_rx(page.checked_sub(m.base).ok_or(EFAULT)? as usize) {
+            const WIDTH: u64 = 8 * PAGE;
+            let lo = page - page % WIDTH;
+            let hi = lo.checked_add(WIDTH).ok_or(EFAULT)?;
+            range.start.max(lo)..range.end.min(hi)
+        } else {
+            range
+        };
         let start = range.start.checked_sub(m.base).ok_or(EFAULT)? as usize;
         let end = range.end.checked_sub(m.base).ok_or(EFAULT)? as usize;
         if range.end > m.end {

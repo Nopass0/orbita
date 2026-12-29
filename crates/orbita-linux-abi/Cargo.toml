@@ -34,6 +34,10 @@ source-desktop-extra = ["source-desktop-index", "orbita-compat/source-desktop-ex
 # Group only already requested consecutive pages on an explicitly capable source.
 archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
+# Limit only RX hardware reads of an immutable original file to 32 KiB.
+source-rx32 = ["source-desktop-disk"]
+# Count issued groups independently of activation, without a PTE pass.
+launch-groups = ["launch-profile", "source-desktop-disk"]
 source-desktop-pages = ["source-desktop", "command-pages"]
 # Verify completed owned pairs without a second full block copy.
 paired-buffer = ["desktop-profile"]

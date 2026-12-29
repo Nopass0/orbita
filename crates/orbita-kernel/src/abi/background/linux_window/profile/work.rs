@@ -23,6 +23,8 @@ struct Summary {
     forks: u64,
     top: [(u16, u64); 8],
     io: Payload,
+    #[cfg(feature = "desktop-group-profile")]
+    groups: Option<orbita_linux_abi::runtime::GroupReport>,
     #[cfg(feature = "desktop-usb-touch")]
     touch: Option<orbita_linux_abi::runtime::Touch>,
     #[cfg(feature = "desktop-usb-touch")]
@@ -53,6 +55,8 @@ impl Summary {
             forks: p.forks,
             top: p.top,
             io: Sample::from(b).since(Sample::from(a))?,
+            #[cfg(feature = "desktop-group-profile")]
+            groups: p.groups,
             #[cfg(feature = "desktop-usb-touch")]
             touch: p.touch,
             #[cfg(feature = "desktop-usb-touch")]
@@ -119,6 +123,10 @@ impl Timing {
     pub(super) fn emit_work(&self, owner: u32) {
         if let Some(row) = self.work.as_ref().and_then(|w| w.measured.as_ref()) {
             orbita_platform::log_record_fmt(format_args!("usb-work: pid={owner} {row}"));
+            #[cfg(feature = "desktop-group-profile")]
+            if let Some(groups) = &row.groups {
+                orbita_platform::log_record_fmt(format_args!("usb-groups: pid={owner} {groups}"));
+            }
             #[cfg(feature = "desktop-local-profile")]
             if let Some(replies) = self.work.as_ref().and_then(|w| w.local.as_ref()) {
                 orbita_platform::log_record_fmt(format_args!("usb-local: pid={owner} {replies}"));

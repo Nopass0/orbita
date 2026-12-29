@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -186,6 +186,13 @@ jobs:
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
           if [[ "$RESPONSE" == true ]]; then abi+=,input-profile; fi
           if [[ "$VERIFIED" == true || "$USB" == true ]]; then abi+=,source-desktop-volume; fi
+          if [[ "$RELEASE_PAIR" == usb-rx32 ]]; then
+            abi+=,launch-groups
+            for groups in "$abi" "$abi,source-rx32"; do
+              cargo test --locked -p orbita-linux-abi --lib --features "$groups" -- \
+                memory::desktop::tests runtime::launch::groups::tests
+            done
+          fi
           if [[ "$RELEASE_PAIR" == usb-touch ]]; then
             abi+=,launch-touch
             cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- \
@@ -222,7 +229,7 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
-          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work || "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local || "$RELEASE_PAIR" == *-reader ]]; then
+          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work || "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local || "$RELEASE_PAIR" == usb-rx32 || "$RELEASE_PAIR" == *-reader ]]; then
             PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile test_desktop_usb_work
             rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/timing.rs \
               -o target/usb-startup-tests
@@ -256,7 +263,7 @@ jobs:
               extra=desktop-source-reader-root
               ;;
             usb-profile) extra=desktop-usb-profile ;;
-            usb-work|usb-touch|usb-local)
+            usb-work|usb-touch|usb-local|usb-rx32)
               rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/work/payload.rs \
                 -o target/usb-work-tests
               target/usb-work-tests
@@ -276,6 +283,11 @@ jobs:
                 control=usb-work
                 features+=,desktop-local-profile
                 extra=desktop-local-frame
+              elif [[ "$RELEASE_PAIR" == usb-rx32 ]]; then
+                PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_groups test_desktop_usb_local
+                control=usb-work
+                features+=,desktop-group-profile
+                extra=desktop-rx32
               fi
               ;;
             gdtr) extra=desktop-owner-gdtr ;;
@@ -406,7 +418,7 @@ jobs:
           control=base
           if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then control=gdtr-cow; fi
           if [[ "$RELEASE_PAIR" == usb-reader ]]; then control=usb-profile; fi
-          if [[ "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local ]]; then control=usb-work; fi
+          if [[ "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local || "$RELEASE_PAIR" == usb-rx32 ]]; then control=usb-work; fi
           boot_release() {
             local sample="$1-$2"
             local -a measure=()
@@ -414,7 +426,8 @@ jobs:
             if [[ "$RELEASE_PAIR" == usb-reader ]]; then measure+=(--reader-pair); fi
             if [[ "$RELEASE_PAIR" == usb-touch ]]; then measure+=(--touch-pair); fi
             if [[ "$RELEASE_PAIR" == usb-local ]]; then measure+=(--local-pair); fi
-            if [[ "$2" == usb-profile || "$2" == usb-work || "$2" == usb-reader || "$2" == usb-touch || "$2" == usb-local ]]; then measure+=(--usb-profile); fi
+            if [[ "$RELEASE_PAIR" == usb-rx32 ]]; then measure+=(--group-pair); fi
+            if [[ "$2" == usb-profile || "$2" == usb-work || "$2" == usb-reader || "$2" == usb-touch || "$2" == usb-local || "$2" == usb-rx32 ]]; then measure+=(--usb-profile); fi
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
               --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \

@@ -253,6 +253,8 @@ fn hardware_visitor_borrows_only_initialized_pages_from_the_original_version() {
     let file = source();
     let snapshot = Snapshot {
         source: Version::Resident(file.clone()),
+        #[cfg(feature = "launch-groups")]
+        groups: Default::default(),
         extents: vec![Extent { pages: P..4 * P, start: 5 * P, rights: 1 }],
     };
     let range = 2 * P..4 * P;

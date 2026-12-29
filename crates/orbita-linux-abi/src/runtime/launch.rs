@@ -7,6 +7,8 @@ use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 mod entry;
+#[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+pub(super) mod groups;
 #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
 pub(super) mod touch;
 mod leader;
@@ -19,6 +21,9 @@ pub use wayland::WaylandStats;
 /// accepted window. The desktop's own work between turns is excluded.
 #[derive(Default)]
 pub struct LaunchProfile {
+    #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+    /// Successful primary reads, grouped by rights in the original file.
+    pub groups: Option<groups::GroupReport>,
     #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
     /// Final hardware primary use for this activation, when observed by the stopped owner.
     pub touch: Option<touch::Touch>,

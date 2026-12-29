@@ -507,13 +507,21 @@ impl<'a> Desktop<'a> {
     pub fn profile_launch(&mut self, now_us: fn() -> u64) {
         self.count_scheduled_calls();
         self.machine.launch.begin(now_us);
+        #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+        if let Some(probe) = self.machine.vm.group_probe() { probe.begin(); }
     }
 
     /// Stop measuring at the first accepted surface. Subsequent application
     /// turns keep counting calls but neither read the clock nor sample PCs.
     #[cfg(feature = "launch-profile")]
     pub fn finish_launch_profile(&mut self) -> Option<crate::runtime::LaunchProfile> {
-        self.machine.launch.finish()
+        let report = self.machine.launch.finish();
+        #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+        let report = report.map(|mut row| {
+            row.groups = self.machine.vm.group_probe().and_then(|probe| probe.finish());
+            row
+        });
+        report
     }
 
     /// The eight most frequent numbered stops. Ties use ascending syscall

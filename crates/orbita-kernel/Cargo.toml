@@ -34,6 +34,9 @@ desktop-usb-profile = ["desktop-usb-files"]
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.
 desktop-local-profile = ["desktop-usb-work"]
+# The measurement is identical across both variants of the group comparison.
+desktop-group-profile = ["desktop-usb-work", "orbita-linux-abi/launch-groups"]
+desktop-rx32 = ["desktop-usb-files", "orbita-linux-abi/source-rx32"]
 # Attribute fault cost and sampled primary use on the stopped desktop only.
 desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
 # Optional two-stage READ(10) on the protected USB system archive only.

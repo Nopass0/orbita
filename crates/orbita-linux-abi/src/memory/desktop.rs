@@ -42,6 +42,8 @@ impl Version {
 struct Snapshot {
     source: Version,
     extents: Vec<Extent>,
+    #[cfg(feature = "launch-groups")]
+    groups: crate::runtime::GroupProbe,
 }
 
 impl Snapshot {
@@ -81,6 +83,26 @@ impl Reader for Snapshot {
         Some(self.extent(offset)?.pages.clone())
     }
 
+    #[cfg(feature = "source-rx32")]
+    fn original_rx(&self, offset: usize) -> bool {
+        matches!(self.source, Version::File(_)) &&
+            self.extent(offset).is_some_and(|e| e.rights == 5)
+    }
+
+    #[cfg(feature = "launch-groups")]
+    fn group_probe(&self) -> Option<&crate::runtime::GroupProbe> {
+        matches!(self.source, Version::File(_)).then_some(&self.groups)
+    }
+
+    #[cfg(feature = "launch-groups")]
+    fn installed_primary(&self, event: crate::store::pending::Installed) {
+        #[cfg(feature = "demand-reuse")]
+        if event.reused { return; }
+        if event.hardware.is_some() && matches!(self.source, Version::File(_)) {
+            self.groups.committed(event.pages, event.fault_ns, event.publish_ns);
+        }
+    }
+
     // publish_primary() clips the cluster to one PT and the present VMA.
     // ENOMEM on a group retries one leaf using the same bytes.
     fn visit_primary(
@@ -89,11 +111,24 @@ impl Reader for Snapshot {
         range: Range<usize>,
         install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
+        #[cfg(feature = "launch-groups")]
+        let offset = range.start;
         let span = self.interval(range)?;
         match &self.source {
             Version::Resident(bytes) => install(&bytes[span]).map(Some),
             #[cfg(feature = "source-desktop-disk")]
-            Version::File(file) => file.visit(span, 0, install).map(Some),
+            Version::File(file) => {
+                #[cfg(feature = "launch-groups")]
+                let requested = span.len();
+                let pages = file.visit(span, 0, install)?;
+                // The request may cover more leaves than were published
+                // after an ENOMEM fallback. Count its exact logical bytes.
+                #[cfg(feature = "launch-groups")]
+                self.groups.read(
+                    self.extent(offset).map(|e| e.rights), requested, pages,
+                );
+                Ok(Some(pages))
+            }
         }
     }
 
@@ -236,7 +271,11 @@ impl Memory {
         let base = start + ALIGN;
         let result = (|| {
             if !extents.is_empty() {
-                let file = Rc::new(Snapshot { source: version.clone(), extents });
+                let file = Rc::new(Snapshot {
+                    source: version.clone(), extents,
+                    #[cfg(feature = "launch-groups")]
+                    groups: Default::default(),
+                });
                 let owner = Rc::new(Member::new(String::new(), size as usize, file.clone()));
                 self.reserve_command(
                     base,

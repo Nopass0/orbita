@@ -23,6 +23,10 @@ pub(crate) trait Reader {
     // In-memory snapshots never wait for storage.
     fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
     fn failed(&self) -> bool;
+    #[cfg(all(feature = "source-rx32", not(target_os = "orbita")))]
+    fn original_rx(&self, _offset: usize) -> bool { false }
+    #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+    fn group_probe(&self) -> Option<&crate::runtime::GroupProbe> { None }
     // The original desktop executable is a range-only file. Never flatten
     // it during exec, shared mappings, link promotion or fallback reads.
     #[cfg(all(feature = "source-desktop-disk", not(target_os = "orbita")))]
@@ -70,6 +74,16 @@ pub(crate) struct Member {
 }
 
 impl Member {
+    #[cfg(all(feature = "source-rx32", not(target_os = "orbita")))]
+    pub(crate) fn original_rx(&self, offset: usize) -> bool {
+        self.reader.original_rx(offset)
+    }
+
+    #[cfg(all(feature = "launch-groups", not(target_os = "orbita")))]
+    pub(crate) fn group_probe(&self) -> Option<&crate::runtime::GroupProbe> {
+        self.reader.group_probe()
+    }
+
     pub(crate) fn new(name: String, len: usize, reader: Rc<dyn Reader>) -> Self {
         Self {
             name,

@@ -2,6 +2,9 @@ use super::*;
 use crate::store::desktop::file::{CHUNK, TEST_ROOT, tests::Synthetic};
 use core::sync::atomic::Ordering;
 
+#[cfg(any(feature = "source-rx32", feature = "launch-groups"))]
+mod groups;
+
 #[test]
 fn split_disk_reads_only_edges_and_private_data_and_rolls_back_the_last_read() {
     let mut vm = Memory::default();
@@ -30,7 +33,8 @@ fn split_disk_reads_only_edges_and_private_data_and_rolls_back_the_last_read() {
     let rx = base + 42 * PAGE;
     assert!(vm.fault_primary(rx, 20));
     assert_eq!(vm.read(rx, 4).unwrap(), [42; 4]);
-    assert_eq!(raw.totals(), (8, edges + writable + 12 * P));
+    let pages = if cfg!(feature = "source-rx32") { 8 } else { 12 };
+    assert_eq!(raw.totals(), (8, edges + writable + pages * P));
 }
 
 #[test]
@@ -61,7 +65,8 @@ fn file_maps_only_private_edges_and_shares_the_original_group_on_low_memory_retr
     assert!(vm.fault_primary(rx, 20));
     assert_eq!(vm.read(rx, 4).unwrap(), [21; 4]);
     assert_eq!(vm.pages.len(), 8);
-    assert_eq!(raw.totals(), (6, before + CHUNK));
+    let group = if cfg!(feature = "source-rx32") { CHUNK / 2 } else { CHUNK };
+    assert_eq!(raw.totals(), (6, before + group));
     assert!(!vm.fault_primary(ro, 20));
     assert_eq!(raw.totals().0, 6);
 }

@@ -31,6 +31,10 @@ macro_rules! launch_time {
 mod launch;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 pub use launch::{EntryStats, LaunchProfile, LeaderTimers, WaylandStats};
+#[cfg(all(feature = "launch-groups", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) use launch::groups::GroupProbe;
+#[cfg(all(feature = "launch-groups", not(any(feature = "tools", target_os = "orbita"))))]
+pub use launch::groups::GroupReport;
 #[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
 pub(crate) use launch::touch::Publication;
 #[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
