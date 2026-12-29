@@ -43,9 +43,16 @@ impl ProcessHost for ShellProcessHost<'_> {
     }
 }
 
+#[cfg(feature = "test-source-return")]
+mod terminal;
+#[cfg(feature = "test-source-return")]
+pub(crate) use terminal::TerminalTiming;
+
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
 pub(crate) struct KernelShellHost<'a> {
+    #[cfg(feature = "test-source-return")]
+    pub(crate) terminal: Option<&'a mut TerminalTiming>,
     pub(crate) vpn_name: Option<&'a mut Option<String>>,
     pub(crate) preferences: Option<&'a mut orbita_ui::shell::Settings>,
     pub(crate) background: Option<bool>,
@@ -107,13 +114,32 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
 
     #[cfg(feature = "test-source-plan")]
     fn direct_start_us(&self) -> Option<u64> {
-        Some(crate::abi::foreign::source::micros())
+        let begin = crate::abi::foreign::source::micros();
+        #[cfg(feature = "test-source-return")]
+        if let Some(line) = self.terminal.as_deref() {
+            line.arm(begin);
+        }
+        Some(begin)
+    }
+
+    #[cfg(feature = "test-source-return")]
+    fn direct_discarded(&mut self) {
+        if let Some(line) = self.terminal.as_deref_mut() {
+            line.discard();
+        }
     }
 
     #[cfg(feature = "test-source-plan")]
     fn direct_finished(&mut self, begin: u64) {
         let returned = crate::abi::foreign::source::micros();
-        orbita_platform::log_line_fmt(format_args!(
+        let output: fn(core::fmt::Arguments<'_>) = orbita_platform::log_line_fmt;
+        #[cfg(feature = "test-source-return")]
+        let output = if self.terminal.as_deref_mut().is_some_and(|line| line.finish(begin, returned)) {
+            orbita_platform::terminal_record_fmt
+        } else {
+            output
+        };
+        output(format_args!(
             "shell-clock: direct begin_us={begin} returned_us={returned}",
         ));
     }
@@ -436,6 +462,23 @@ impl KernelShellHost<'_> {
                 Err(orbita_fs::FsError::NotFound) => None,
                 Err(_) => return Err("run: desktop home access denied".into()),
             };
+            #[cfg(feature = "test-source-return")]
+            let mut records = records;
+            #[cfg(feature = "test-source-return")]
+            if self.background == Some(false)
+                && image.program().platform() == orbita_compat::Platform::Linux
+                && !image.program().ia32()
+                && let Some(line) = self.terminal.as_deref_mut()
+                && let Some(queue) = records.as_deref_mut()
+                && let Some(begin) = line.claim()
+            {
+                queue.request_terminal();
+                let result = crate::abi::foreign::launch(image, startup, home, stdin, files, Some(queue));
+                if result.is_ok() && queue.is_deferred() {
+                    line.completed(begin);
+                }
+                return result;
+            }
             crate::abi::foreign::launch(image, startup, home, stdin, files, records)
         })())
     }

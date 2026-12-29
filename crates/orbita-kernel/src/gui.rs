@@ -95,6 +95,8 @@ pub(crate) struct KernelRefs {
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
+    #[cfg(feature = "test-source-return")]
+    terminal: crate::hosts::TerminalTiming,
     vpn_name: Option<String>,
     devices: devices::PlatformDevices,
     debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
@@ -159,6 +161,8 @@ impl KernelPort {
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
             KernelShellHost {
+                #[cfg(feature = "test-source-return")]
+                terminal: preferences.is_some().then_some(&mut self.terminal),
                 preferences,
                 vpn_name: Some(&mut self.vpn_name),
                 background: Some(false),
@@ -417,6 +421,8 @@ impl SystemPort for KernelPort {
     }
 
     fn exec_session(&mut self, cwd: &mut String, line: &str, settings: &mut orbita_ui::shell::Settings) -> ExecOutput {
+        #[cfg(feature = "test-source-return")]
+        { self.terminal = Default::default(); }
         // SAFETY: the foreground shell owns this environment until the call returns.
         unsafe { (*self.k.env).swap_cwd(cwd) };
         let output = self.execute_shell(line, Some(settings));
@@ -433,6 +439,13 @@ impl SystemPort for KernelPort {
         let output = self.exec(line);
         unsafe { (*self.k.env).swap_cwd(cwd) };
         output
+    }
+
+    #[cfg(feature = "test-source-return")]
+    fn terminal_result(&mut self, status: u32) {
+        if let Some(record) = self.terminal.take(status, crate::abi::foreign::source::micros) {
+            orbita_platform::terminal_record_fmt(format_args!("{record}"));
+        }
     }
 
     fn begin_install(&mut self, line: &str) -> Option<Result<String, String>> {
@@ -1797,7 +1810,12 @@ pub(crate) fn run(
         renderer: String::from(if direct {"CPU · Vulkan scanout"} else {"программный (CPU)"}),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, vpn_name: None, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
+    let port = KernelPort {
+        #[cfg(feature = "test-source-return")]
+        terminal: Default::default(),
+        k, vpn_name: None, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery),
+        runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter,
+    };
     unsafe {
         seed_home(&mut *k.fs);
         #[cfg(feature="test-kit")]
@@ -2040,6 +2058,9 @@ pub(crate) fn run(
 
     let mut retire_gpu = false;
     loop {
+        // Submit the previous frame before polling its queued diagnostics.
+        #[cfg(feature = "test-source-return")]
+        orbita_platform::drain_terminal_records();
         #[cfg(feature = "test-kit")]
         charge(Part::Draw);
         if gpu.as_ref().is_some_and(|(dev, _)| retire_gpu || dev.gpu.timed_out()) {

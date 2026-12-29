@@ -73,14 +73,14 @@ pub(crate) fn launch<T>(
         // Also drain on admission failure, before printing the summary.
         records.flush();
         #[cfg(feature = "test-source-direct-root")]
-        orbita_platform::log_record_fmt(format_args!(
+        records.summary(format_args!(
             "source-root: pid={pid} tables={} supervisor_2m={}",
             orbita_mm::paging::DirectRoot::TABLE_COUNT,
             crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
         ));
         // The first-enter marker is taken immediately before enter_ring3.
         // Drain after the command stops or the desktop owns the complete plan.
-        orbita_platform::log_record_fmt(format_args!(
+        records.summary(format_args!(
             "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
             version.len(),
             checked.saturating_sub(begin),
@@ -89,21 +89,21 @@ pub(crate) fn launch<T>(
             ready.saturating_sub(finished),
         ));
         if extra != 0 {
-            orbita_platform::log_record_fmt(format_args!(
+            records.summary(format_args!(
                 "source-extra: pid={pid} bytes={extra}",
             ));
         }
         let [committed, initial] = stack;
-        orbita_platform::log_record_fmt(format_args!(
+        records.summary(format_args!(
             "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
             committed - initial,
         ));
         #[cfg(feature = "test-source-high-page")]
-        orbita_platform::log_record_fmt(format_args!(
+        records.summary(format_args!(
             "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
         ));
         #[cfg(feature = "test-source-embedded")]
-        orbita_platform::log_record_fmt(format_args!(
+        records.summary(format_args!(
             "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
         ));
         result

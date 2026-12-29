@@ -109,7 +109,11 @@ pub(crate) fn handle_console_action(
             console.cursor_visible = true;
             let host = console.hostname.clone();
             console.push_line_fmt(format_args!("{}:{}# {command}", host, shell_env.cwd()));
-            let mut shell_host = KernelShellHost { vpn_name: None, preferences: None, background: None, process_engine, net_stack, live_nic, system_disk };
+            let mut shell_host = KernelShellHost {
+                #[cfg(feature = "test-source-return")]
+                terminal: None,
+                vpn_name: None, preferences: None, background: None, process_engine, net_stack, live_nic, system_disk,
+            };
             shell_runtime.execute_line(shell_env, fs, console, &mut shell_host, &command);
             drop(shell_host);
             // Process round-trip: the same command also flows through the

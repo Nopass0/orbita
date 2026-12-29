@@ -8,6 +8,8 @@ authors.workspace = true
 [features]
 # Fixed x64 source commands via a one-shot user-mode decoder.
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
+# Complete direct Linux console launches before transmitting ordinary diagnostics.
+test-source-return = ["test-source-plan", "orbita-platform/terminal-records", "orbita-ui/terminal-result"]
 # Foreground PIE commands using pinned OrbitaFS linker and libc components.
 test-source-dynamic = ["test-source-plan", "orbita-linux-abi/source-dynamic", "orbita-compat/source-dynamic"]
 # Observe only the verified system components of a linked source admission.

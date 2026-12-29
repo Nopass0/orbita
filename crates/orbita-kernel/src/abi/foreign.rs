@@ -779,17 +779,9 @@ enum Origin<'a> {
     Script,
 }
 
-// A single synchronous command owns these three short records. No
-// process, file descriptor, or global buffer outlives the shell call.
-pub(crate) type LaunchRecords = orbita_platform::DeferredRecords<384>;
-
-fn launch_record(records: Option<&mut LaunchRecords>, args: core::fmt::Arguments<'_>) {
-    if let Some(records) = records {
-        records.push(args);
-    } else {
-        orbita_platform::log_line_fmt(args);
-    }
-}
+mod launch_records;
+pub(crate) use launch_records::LaunchRecords;
+use launch_records::{console_line, launch_record};
 
 pub(crate) fn launch<'a>(
     image: native::image::ConsoleImage<'_>,
@@ -838,11 +830,11 @@ fn foreground(
             image.program().regions().len()
         ));
     }
-    let (status, console) = execute(image.program(), startup, origin, None, stdin, records)?
+    let (status, console) = execute(image.program(), startup, origin, None, stdin, records.as_deref_mut())?
         .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
     if cfg!(feature = "test-kit") {
-        orbita_platform::log_line_fmt(format_args!(
+        console_line(records.as_deref(), format_args!(
             "native: {kind} streams stdout={} stderr={}", stdout.len(), stderr.len()
         ));
     }
@@ -1321,6 +1313,15 @@ fn execute(
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
     let end = super::monotonic_ms();
+    // Faults, interrupted dialogs and missing exits keep the original
+    // synchronous path. A nonzero process exit is a valid terminal result.
+    #[cfg(feature = "test-source-return")]
+    if !reader && result != syscall::FAULT_KILL_SENTINEL
+        && process.exit.is_some() && process.question.is_none()
+        && let Some(queue) = records.as_deref_mut()
+    {
+        queue.after_exit();
+    }
     #[cfg(feature = "test-v2-stack-profile")]
     if let (Some(setup_us), Some(install_us), Some(installed_us), Some(ready_us)) =
         (setup_us, install_us, installed_us, ready_us)
@@ -1330,7 +1331,7 @@ fn execute(
             .map_or((STACK_SIZE, 0), |s| (s.bytes(), s.faults()));
         #[cfg(not(feature = "test-v2-stack"))]
         let (committed, faults) = (STACK_SIZE, 0);
-        orbita_platform::log_line_fmt(format_args!(
+        console_line(records.as_deref(), format_args!(
             "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",
             installed_us.saturating_sub(install_us), ready_us.saturating_sub(setup_us)
         ));
@@ -1353,9 +1354,10 @@ fn execute(
     };
     // A real command has returned. Drain its reader and header before
     // emitting the command's own completion. Never delay fault handling.
-    if !reader {
-        if let Some(queued) = records.take() {
-            queued.flush();
+    if !reader && let Some(queued) = records.as_deref_mut() {
+        queued.flush();
+        if !queued.is_deferred() {
+            records = None;
         }
     }
     launch_record(records.as_deref_mut(), format_args!(
@@ -1368,7 +1370,7 @@ fn execute(
         process.unknown,
     ));
     #[cfg(feature = "test-source-plan")]
-    launch_record(records, format_args!(
+    launch_record(records.as_deref_mut(), format_args!(
         "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",
         first_enter.saturating_sub(load_start),
     ));
@@ -1388,7 +1390,7 @@ fn execute(
             }
         }
         if spans != 0 {
-            orbita_platform::log_line_fmt(format_args!(
+            console_line(records.as_deref(), format_args!(
                 "source-prefix: pid={pid} spans={spans} pages={pages} initialized_bytes={initialized}",
             ));
         }

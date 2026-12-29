@@ -3,7 +3,7 @@
 
 use core::fmt::{self, Write};
 
-struct Text<const N: usize> {
+pub(super) struct Text<const N: usize> {
     bytes: [u8; N],
     len: usize,
 }
@@ -19,6 +19,31 @@ impl<const N: usize> Write for Text<N> {
     }
 }
 
+impl<const N: usize> Text<N> {
+    pub(super) const fn empty() -> Self {
+        Self { bytes: [0; N], len: 0 }
+    }
+
+    pub(super) fn append(&mut self, args: fmt::Arguments<'_>) -> bool {
+        let mark = self.len;
+        if self.write_fmt(args).and_then(|()| self.write_char('\n')).is_ok() {
+            true
+        } else {
+            self.len = mark;
+            false
+        }
+    }
+
+    pub(super) fn lines(&mut self) -> impl Iterator<Item = &str> {
+        let n = core::mem::take(&mut self.len);
+        // Write::write_str accepts only UTF-8. Failed appends roll back
+        // to a complete record, never to the middle of a character.
+        core::str::from_utf8(&self.bytes[..n])
+            .expect("record UTF-8")
+            .split_terminator('\n')
+    }
+}
+
 /// A short sequence of diagnostic lines owned by one operation. Every line
 /// is formatted into private storage. A record that does not fit drains
 /// earlier lines and is printed directly, in full. Dropping flushes errors.
@@ -30,10 +55,7 @@ pub struct DeferredRecords<const N: usize> {
 impl<const N: usize> Default for DeferredRecords<N> {
     fn default() -> Self {
         Self {
-            text: Text {
-                bytes: [0; N],
-                len: 0,
-            },
+            text: Text::empty(),
             output: crate::log_record_fmt,
         }
     }
@@ -43,14 +65,7 @@ impl<const N: usize> DeferredRecords<N> {
     /// Queue one line, including its end delimiter. Use only pure formatters,
     /// since a slow-path record may be formatted again after overflow.
     pub fn push(&mut self, args: fmt::Arguments<'_>) {
-        let mark = self.text.len;
-        if self
-            .text
-            .write_fmt(args)
-            .and_then(|()| self.text.write_char('\n'))
-            .is_err()
-        {
-            self.text.len = mark;
+        if !self.text.append(args) {
             self.flush();
             (self.output)(args);
         }
@@ -58,12 +73,14 @@ impl<const N: usize> DeferredRecords<N> {
 
     /// Emit each complete record once, in order. An empty drain is a no-op.
     pub fn flush(&mut self) {
-        let n = core::mem::take(&mut self.text.len);
-        // The text is appended only via Write::write_str. A failed write
-        // rolls back to the start of a record, always a UTF-8 boundary.
-        let text = core::str::from_utf8(&self.text.bytes[..n]).expect("record UTF-8");
-        for line in text.split_terminator('\n') {
-            (self.output)(format_args!("{line}"));
+        self.flush_to(self.output);
+    }
+
+    /// Transfer completed lines to a bounded sink. Any subsequent error
+    /// or dropped buffer still uses its original synchronous destination.
+    pub fn flush_to(&mut self, output: fn(fmt::Arguments<'_>)) {
+        for line in self.text.lines() {
+            output(format_args!("{line}"));
         }
     }
 }

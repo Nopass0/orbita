@@ -6,6 +6,10 @@ on:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
         default: false
+      terminal_return:
+        description: Measure the first line through consumption of output and status in Terminal
+        type: boolean
+        default: false
       command_stack:
         description: Measure the first command with an eager or demand-backed program stack
         type: choice
@@ -28,6 +32,7 @@ jobs:
     env:
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
+      TERMINAL_RETURN: ${{ inputs.terminal_return }}
       COMMAND_STACK: ${{ inputs.command_stack }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -49,6 +54,7 @@ jobs:
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           features=v8-browser,test-kit,test-source-embedded
+          if [[ "$TERMINAL_RETURN" = true ]]; then features+=,test-source-return; fi
           case "$COMMAND_STACK" in
             standard) ;;
             eager) features+=,test-v2-stack-profile ;;
@@ -72,8 +78,11 @@ jobs:
           dest=target/source-proof
           cold=()
           stack=()
-          if [[ "$FIRST_COMMAND" = true || "$COMMAND_STACK" != standard ]]; then cold=(--first-command); fi
+          if [[ "$FIRST_COMMAND" = true || "$COMMAND_STACK" != standard || "$TERMINAL_RETURN" = true ]]; then
+            cold=(--first-command)
+          fi
           if [[ "$COMMAND_STACK" != standard ]]; then stack=(--command-stack "$COMMAND_STACK"); fi
+          if [[ "$TERMINAL_RETURN" = true ]]; then stack+=(--terminal-return); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")
             case "$test" in

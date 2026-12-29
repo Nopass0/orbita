@@ -8,6 +8,8 @@ import statistics
 
 
 CLOCK = re.compile(r"shell-clock: direct begin_us=([1-9]\d{0,18}) returned_us=([1-9]\d{0,18})")
+TERMINAL = re.compile(r"terminal-result: begin_us=([1-9]\d{0,18}) ready_us=([1-9]\d{0,18})"
+                      r" status=23 commands=1 returned_us=([1-9]\d{0,18})")
 ENTRY = re.compile(r"native: console entry pid=([1-9]\d*) reader=(true|false)"
                    r" prepare_us=(\d{1,19}) entering_us=([1-9]\d{0,18})")
 STACK = re.compile(r"v2-stack: pid=([1-9]\d{0,9}) initial_bytes=([1-9]\d{0,6}) "
@@ -105,14 +107,35 @@ def measure(log, result):
     return candidate
 
 
-def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None):
+def terminal_timing(log, requested, trial):
+    """Match a single completed line to the direct dispatch. No raster or input time."""
+    if not requested:
+        if "terminal-result:" in log:
+            raise ValueError("unexpected terminal timing")
+        return
+    if log.count("terminal-result:") != 1 or log.count("shell-clock:") != 1:
+        raise ValueError("expected exactly one dispatch and one terminal result")
+    lines = log.splitlines()
+    clocks = [(i, hit) for i, line in enumerate(lines) if (hit := CLOCK.fullmatch(line))]
+    results = [(i, hit) for i, line in enumerate(lines) if (hit := TERMINAL.fullmatch(line))]
+    if not clocks or not results or clocks[0][0] >= results[0][0]:
+        raise ValueError("missing, malformed or misplaced terminal result")
+    begin, returned = map(int, clocks[0][1].groups())
+    start, ready, end = map(int, results[0][1].groups())
+    if ((start, end) != (begin, returned) or ready < returned
+            or returned - begin != trial["dispatch_to_return_us"]):
+        raise ValueError("terminal result outside the measured dispatch")
+    trial.update(dispatch_to_terminal_us=ready - begin, return_to_terminal_us=ready - returned)
+
+
+def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
     if reader_profile not in ("baseline", "root", "high", "both"):
         raise ValueError("unknown reader profile")
-    if stack_profile is not None and not first_command:
-        raise ValueError("a stack comparison requires a true first command")
+    if (stack_profile is not None or terminal_return) and not first_command:
+        raise ValueError("stack and terminal comparisons require a true first command")
     trials = []
     for p, kind in zip(paths, ("ORBIMG", "source", "source", "ORBIMG")):
         result = json.loads((p / "results.json").read_text())
@@ -126,6 +149,7 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         log = (p / "serial.log").read_text(errors="replace")
         trial = measure(log, result)
         command_stack(log, stack_profile, kind == "source", trial)
+        terminal_timing(log, terminal_return, trial)
         trials.append(trial)
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
                for kind in ("ORBIMG", "source")}
@@ -136,6 +160,11 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
     }
     if stack_profile is not None:
         table["command_stack"] = stack_profile
+    if terminal_return:
+        table["median_dispatch_to_terminal_us"] = {
+            kind: statistics.median(t["dispatch_to_terminal_us"] for t in trials if t["kind"] == kind)
+            for kind in medians
+        }
     if first_command:
         table["first_command"] = True
     return table
@@ -149,9 +178,10 @@ if __name__ == "__main__":
     parser.add_argument("--reader-profile", choices=("baseline", "root", "high", "both"), default="baseline")
     parser.add_argument("--first-command", action="store_true")
     parser.add_argument("--command-stack", choices=("eager", "demand"))
+    parser.add_argument("--terminal-return", action="store_true")
     args = parser.parse_args()
     table = compare(args.boots, args.reader_profile, first_command=args.first_command,
-                    stack_profile=args.command_stack)
+                    stack_profile=args.command_stack, terminal_return=args.terminal_return)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)

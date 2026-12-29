@@ -752,6 +752,10 @@ pub trait SystemPort {
     fn exec_session(&mut self, cwd: &mut String, line: &str, _settings: &mut crate::shell::Settings) -> ExecOutput {
         self.exec_at(cwd, line)
     }
+    /// The terminal has consumed this line's output and final shell status.
+    #[cfg(feature = "terminal-result")]
+    fn terminal_result(&mut self, _status: u32) {}
+
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
     /// Monotonic RAM invalidation token. No file reads occur when unchanged.

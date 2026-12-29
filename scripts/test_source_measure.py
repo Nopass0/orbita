@@ -20,6 +20,35 @@ def boot(source=True):
 
 
 class Measure(unittest.TestCase):
+    def test_terminal_result_must_match_the_only_measured_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / str(i) for i in range(4)]
+            marker = "terminal-result: begin_us=30 ready_us=150 status=23 commands=1 returned_us=110\n"
+            for path, source in zip(paths, (False, True, True, False)):
+                log, result = boot(source)
+                log = log.replace("shell-clock: direct begin_us=1 returned_us=3\n", "")
+                log = log.replace("pid=4", "pid=1").replace("pid=5", "pid=2" if source else "pid=1")
+                path.mkdir()
+                (path / "serial.log").write_text(log + marker)
+                (path / "results.json").write_text(json.dumps(dict(result, first_command=True)))
+            table = m.compare(paths, first_command=True, terminal_return=True)
+            self.assertEqual(table["median_dispatch_to_terminal_us"], {"source": 120, "ORBIMG": 120})
+            self.assertEqual([t["return_to_terminal_us"] for t in table["trials"]], [40] * 4)
+            with self.assertRaises(ValueError):
+                m.compare(paths, first_command=True)
+            with self.assertRaises(ValueError):
+                m.compare(paths, terminal_return=True)
+            for bad in ("", marker * 2, " " + marker, marker.replace("30", "31"),
+                        marker.replace("110", "109"), marker.replace("150", "109"),
+                        marker.replace("23", "0"), marker.replace("commands=1", "commands=2"),
+                        marker + "shell-clock: direct begin_us=200 returned_us=250\n"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    (paths[-1] / "serial.log").write_text(log + bad)
+                    m.compare(paths, first_command=True, terminal_return=True)
+            (paths[-1] / "serial.log").write_text(marker + log)
+            with self.assertRaises(ValueError):
+                m.compare(paths, first_command=True, terminal_return=True)
+
     def test_program_stack_belongs_to_the_client_in_each_fresh_volume(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / str(i) for i in range(4)]

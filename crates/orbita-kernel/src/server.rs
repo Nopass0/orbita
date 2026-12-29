@@ -101,6 +101,8 @@ pub(crate) fn run(
                     platform::log_line("");
                     if !line.trim().is_empty() {
                         let mut host = KernelShellHost {
+                            #[cfg(feature = "test-source-return")]
+                            terminal: None,
                             vpn_name: None,
                             preferences: None,
                             background: None,

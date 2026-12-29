@@ -276,6 +276,10 @@ pub trait ShellHost {
     #[cfg(feature = "source-plan")]
     fn direct_finished(&mut self, _begin_us: u64) {}
 
+    /// A script fallback must not lend its sample to nested commands.
+    #[cfg(feature = "source-plan")]
+    fn direct_discarded(&mut self) {}
+
     /// Only an explicit foreground path can request a source reader.
     /// The host independently checks file authority and reader provenance.
     #[cfg(feature = "source-plan")]
@@ -765,6 +769,8 @@ impl ShellRuntime {
                         }
                         result
                     } else {
+                        #[cfg(feature = "source-plan")]
+                        host.direct_discarded();
                         command_source(self, env, fs, host, &[path])
                     }
                 } else if let Some(result) = transport::run_delivered(env, fs, host, other, &args, false, stdin) {

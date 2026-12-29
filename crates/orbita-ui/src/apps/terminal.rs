@@ -720,6 +720,8 @@ impl Session {
         }
         #[cfg(feature = "system")]
         if out.status == 0 && self.table_output(trimmed, &out.lines) {
+            #[cfg(feature = "terminal-result")]
+            cx_sys.terminal_result(out.status);
             return;
         }
         for l in out.lines {
@@ -737,6 +739,8 @@ impl Session {
                 cwd: String::new(),
             });
         }
+        #[cfg(feature = "terminal-result")]
+        cx_sys.terminal_result(out.status);
     }
 
     /// Applies the frame's text editing to the current prompt. If Enter
