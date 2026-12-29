@@ -1347,6 +1347,10 @@ fn execute(
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
     #[cfg(feature = "test-v2-stack-profile")]
     let install_us = mark_stack();
+    #[cfg(feature = "test-v2-buffers-profile")]
+    if let Some(owner) = guard.direct.as_ref() {
+        scheduler::begin_console_buffers(owner).ok_or("run: cannot observe private installation")?;
+    }
     #[cfg(feature = "test-v2-fixed")]
     let fixed_shadows = if let Some(base) = direct_client.and_then(|v| v2_fixed::single(v, program)) {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
@@ -1377,6 +1381,12 @@ fn execute(
     {
         return Err("run: private console root lost".into());
     }
+    #[cfg(feature = "test-v2-buffers-profile")]
+    let buffers = if let Some(owner) = guard.direct.as_ref() {
+        Some(scheduler::finish_console_buffers(owner).ok_or("run: private installation lost")?)
+    } else {
+        None
+    };
     #[cfg(feature = "test-v2-stack-profile")]
     let installed_us = mark_stack();
     let start = super::monotonic_ms();
@@ -1593,6 +1603,12 @@ fn execute(
         "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",
         first_enter.saturating_sub(load_start),
     ));
+    #[cfg(feature = "test-v2-buffers-profile")]
+    if let Some(buffers) = buffers {
+        launch_record(records.as_deref_mut(), format_args!(
+            "v2-buffers: pid={pid} {buffers}"
+        ));
+    }
     #[cfg(feature = "test-source-prefix")]
     if !reader && program.platform() == Platform::Linux {
         // Measure after the program stops. The ordinary image path has no

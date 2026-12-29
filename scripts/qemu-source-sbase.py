@@ -78,7 +78,7 @@ def image_pages(raw):
     return extent
 
 
-def first_metrics(log, case, command_image, command_files=None):
+def first_metrics(log, case, command_image, command_files=None, command_buffers=None):
     """Admit one boot, one typed command and one matching presentation."""
     if log.count("UEFI entry reached") != 1 or case.data != FIRST_DATA:
         raise ValueError("missing clean boot or wrong terminal input")
@@ -129,10 +129,11 @@ def first_metrics(log, case, command_image, command_files=None):
             rf"v2-image: pid=2 regions=4 pages={expected_pages} image_flushes=1"))
         if at == 0 or not lines[at - 1].startswith("v2-fixed: pid=2 ") or at >= clock_at:
             raise ValueError("misplaced command publication")
-        result.update(image_pages=expected_pages, image_flushes=1)
+        result.update(image_regions=case.regions, image_pages=expected_pages, image_flushes=1)
     elif "v2-image:" in log:
         raise ValueError("unexpected command publication")
     TIMING["command_files"](log, command_files, True, result)
+    TIMING["command_buffers"](log, command_buffers, True, result, result)
     if command_files:
         # Exact sizes for the three pinned fixtures. No fixture grows brk.
         count = 2 if tool == "wc" else 1
@@ -154,7 +155,7 @@ def first_metrics(log, case, command_image, command_files=None):
     return result
 
 
-def first(qmp, out, root, verifier, *, case, command_image, command_files):
+def first(qmp, out, root, verifier, *, case, command_image, command_files, command_buffers):
     """No chmod, helper or output redirection precedes the first command."""
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False, first_command=True)
@@ -163,7 +164,7 @@ def first(qmp, out, root, verifier, *, case, command_image, command_files):
     log = serial.read_text(errors="replace")
     if not log.startswith(before):
         raise ValueError("terminal boot changed")
-    result = first_metrics(log, case, command_image, command_files)
+    result = first_metrics(log, case, command_image, command_files, command_buffers)
     persisted("sample", case.data)
     persisted("old", case.program)
     with (out / "results.json").open("x") as report:
@@ -184,6 +185,7 @@ if __name__ == "__main__":
                         help="require publication in one step with final access rights")
     parser.add_argument("--command-files", choices=("eager", "demand"),
                         help="verify private file mount and state after reading a home file")
+    parser.add_argument("--command-buffers", choices=("heap", "inline"))
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
     if args.first_command and (not args.embedded or args.reader_profile != "both"):
@@ -192,13 +194,15 @@ if __name__ == "__main__":
         parser.error("--command-image requires --first-command")
     if args.command_files and not args.first_command:
         parser.error("--command-files requires --first-command")
+    if args.command_buffers and not args.command_image:
+        parser.error("--command-buffers requires --command-image")
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         case = fixture(args.archives, args.sbase, root, first_command=args.first_command)
         if args.first_command:
             run(args, lambda *a: first(*a, case=case, command_image=args.command_image,
-                                       command_files=args.command_files),
+                                       command_files=args.command_files, command_buffers=args.command_buffers),
                 cpus=1, seed="seed-source-sbase-cold=" + str(root))
         else:
             run(args, lambda *a: DRIVER["exercise"](*a, control=False, require_compact_stack=True,

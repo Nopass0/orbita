@@ -130,6 +130,24 @@ class SbaseFirst(unittest.TestCase):
             "terminal-result: begin_us=800 ready_us=18400 status=0 commands=1 returned_us=18200\n"
             "terminal-input: poll_us=300 enter_us=500 frame_us=600 begin_us=800 ready_us=18400 submitted_us=18500 sample=2\n")
 
+    def test_first_sbase_counts_buffers_before_user_stack_growth(self):
+        baseline = TOOLS["first_metrics"](self.log(True), self.case(), True)
+        for profile in ("heap", "inline"):
+            inline = int(profile == "inline")
+            reader = f"v2-buffers: pid=1 frames=7 tables=4 spans=0 inline={2*inline} heap={2-2*inline}\n"
+            command = f"v2-buffers: pid=2 frames=15 tables=4 spans=4 inline={3*inline} heap={3-3*inline}\n"
+            log = self.log(True).replace("native: source console", reader + "native: source console")
+            log = log.replace("native: source streams", command + "native: source streams")
+            got = TOOLS["first_metrics"](log, self.case(), True, command_buffers=profile)
+            self.assertEqual(got["install_buffers"]["command"]["frames"], 15)
+            for key, value in baseline.items():
+                self.assertEqual(got[key], value)
+            for bad in (log.replace("frames=15", "frames=23"), log.replace("frames=7", "frames=6"),
+                        log.replace("tables=4", "tables=7"), log.replace("spans=4", "spans=3"),
+                        log.replace(reader, ""), log.replace(command, command * 2)):
+                with self.assertRaises(ValueError):
+                    TOOLS["first_metrics"](bad, self.case(), True, command_buffers=profile)
+
     def test_home_read_keeps_the_selected_private_mount_profile(self):
         for image in (True, False):
             for profile, bit in (("eager", 0), ("demand", 1)):

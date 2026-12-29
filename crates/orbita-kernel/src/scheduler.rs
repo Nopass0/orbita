@@ -40,6 +40,8 @@ pub(crate) use heap::commit_stack;
 pub(crate) use heap::prepare_console_table;
 #[cfg(feature = "test-v2-image")]
 pub(crate) use heap::install_console_image;
+#[cfg(feature = "test-v2-buffers-profile")]
+pub(crate) use heap::{begin_console_buffers, finish_console_buffers};
 #[cfg(feature = "test-source-prefix")]
 pub(crate) use heap::commit_shifted_image;
 #[cfg(feature = "v8-runtime")]

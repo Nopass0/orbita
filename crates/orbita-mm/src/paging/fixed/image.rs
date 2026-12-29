@@ -6,6 +6,7 @@ const PAGE: u64 = PAGE_SIZE as u64;
 const HARDWARE: u64 = (1 << 5) | (1 << 6); // Accessed and dirty bits.
 
 /// One validated, page-aligned interval, including any uninitialized data.
+#[derive(Clone, Copy)]
 pub struct Initial<'a> {
     start: u64,
     end: u64,

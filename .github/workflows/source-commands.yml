@@ -7,6 +7,11 @@ on:
         type: choice
         default: standard
         options: [standard, eager, demand]
+      command_buffers:
+        description: Count temporary frame and region buffers on first use (selects demand unless eager)
+        type: choice
+        default: standard
+        options: [standard, heap, inline]
       first_command:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
@@ -48,6 +53,7 @@ jobs:
     timeout-minutes: 55
     env:
       COLD_PROFILE: ${{ inputs.cold_profile }}
+      COMMAND_BUFFERS: ${{ inputs.command_buffers }}
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
@@ -73,6 +79,15 @@ jobs:
           PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan
       - name: Select matching first-use measurements
         run: |
+          case "$COMMAND_BUFFERS" in
+            standard) ;;
+            heap|inline)
+              if [[ "$COLD_PROFILE" = standard ]]; then
+                COLD_PROFILE=demand
+                echo "COLD_PROFILE=demand" >> "$GITHUB_ENV"
+              fi ;;
+            *) exit 2 ;;
+          esac
           case "$COLD_PROFILE" in
             standard) exit 0 ;;
             eager|demand) ;;
@@ -93,6 +108,12 @@ jobs:
           if [[ "$COMMAND_FIXED" = true ]]; then features+=,test-v2-fixed
           elif [[ "$COMMAND_ROOT" = true ]]; then features+=,test-v2-root; fi
           if [[ "$COMMAND_IMAGE" = true ]]; then features+=,test-v2-image; fi
+          case "$COMMAND_BUFFERS" in
+            standard) ;;
+            heap) features+=,test-v2-buffers-profile ;;
+            inline) features+=,test-v2-buffers ;;
+            *) exit 2 ;;
+          esac
           if [[ "$TERMINAL_RETURN" = true ]]; then features+=,test-source-return; fi
           case "$COMMAND_STACK" in
             standard) ;;
@@ -129,6 +150,7 @@ jobs:
           if [[ "$COMMAND_IMAGE" = true ]]; then cold+=(--command-image); fi
           if [[ "$TERMINAL_RETURN" = true ]]; then stack+=(--terminal-return); fi
           if [[ "$COLD_PROFILE" != standard ]]; then stack+=(--command-files "$COLD_PROFILE"); fi
+          if [[ "$COMMAND_BUFFERS" != standard ]]; then stack+=(--command-buffers "$COMMAND_BUFFERS"); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")
             case "$test" in
@@ -155,6 +177,8 @@ jobs:
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
           python3 -B scripts/test_source_sbase.py --archives "$dir"
           failed=0
+          buffers=()
+          if [[ "$COMMAND_BUFFERS" != standard ]]; then buffers=(--command-buffers "$COMMAND_BUFFERS"); fi
           for tool in cat cksum wc; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" --reader-profile "$READER" --cpu-accelerator kvm \
@@ -162,7 +186,7 @@ jobs:
             if [[ "$COLD_PROFILE" != standard ]]; then
               bash scripts/qemu-ci-cpu.sh kvm
               python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" \
-                --first-command --command-image --command-files "$COLD_PROFILE" \
+                --first-command --command-image --command-files "$COLD_PROFILE" "${buffers[@]}" \
                 --reader-profile "$READER" --cpu-accelerator kvm --embedded --pkg target/reader.img \
                 --out "target/source-proof/first-$tool" || failed=1
             fi

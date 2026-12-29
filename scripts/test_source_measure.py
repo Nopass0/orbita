@@ -81,6 +81,39 @@ class Measure(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.command_install(fixed + image, True, source, {})
 
+    def test_buffer_profile_counts_the_right_launch_and_firmware_shadows(self):
+        reader = dict(reader_stack_bytes=8192, reader_sparse_rx_bytes=4096)
+        for source in (False, True):
+            for profile in ("heap", "inline"):
+                for shadows in (0, 15, 16, 512):
+                    for spans in (3, 8, 9, 512):
+                        trial = dict(fixed_tables=1, fixed_shadows=shadows, stack_initial_bytes=32768,
+                                     image_regions=spans)
+                        pid = 1 + int(source)
+                        count = (1 + int(shadows <= 15) + int(spans <= 8)) if profile == "inline" else 0
+                        small = 2 if profile == "inline" else 0
+                        early = ("native: console entry pid=1 reader=true prepare_us=5 entering_us=51\n"
+                                 f"v2-buffers: pid=1 frames=7 tables=4 spans=0 inline={small} heap={2-small}\n")
+                        entry = f"native: console entry pid={pid} reader=false prepare_us=10 entering_us=90\n"
+                        marker = (f"v2-buffers: pid={pid} frames={12+shadows} tables=4 spans={spans} "
+                                  f"inline={count} heap={3-count}\n")
+                        end = "shell-clock: direct begin_us=30 returned_us=110\n"
+                        log = (early if source else "") + entry + marker + end
+                        result = trial.copy()
+                        m.command_buffers(log, profile, source, result, reader)
+                        self.assertEqual(result["install_buffers"]["command"]["heap"], 3 - count)
+                        self.assertEqual("reader" in result["install_buffers"], source)
+                        for bad in (log.replace(marker, ""), log.replace(marker, marker * 2),
+                                    log.replace("tables=4", "tables=5"), log.replace("frames=", "frames=0"),
+                                    log.replace(entry + marker, marker + entry),
+                                    log.replace(entry + marker + end, entry + end + marker),
+                                    log.replace(marker, " " + marker), log.replace("pid=1", "pid=3")):
+                            with self.assertRaises(ValueError):
+                                m.command_buffers(bad, profile, source, dict(trial), reader)
+                        for invalid in (None, "bad", "heap" if profile == "inline" else "inline"):
+                            with self.assertRaises(ValueError):
+                                m.command_buffers(log, invalid, source, dict(trial), reader)
+
     def test_terminal_result_must_match_the_only_measured_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / str(i) for i in range(4)]

@@ -20,6 +20,8 @@ mod fresh;
 
 #[cfg(feature = "test-v2-commit-profile")]
 mod console_commit;
+#[cfg(feature = "test-v2-buffers-profile")]
+mod console_buffers;
 #[cfg(feature = "test-v2-commit-profile")]
 pub(crate) use console_commit::Seal as ConsoleSeal;
 
@@ -28,6 +30,8 @@ pub(super) struct PrivateHeap {
     root: u64,
     #[cfg(feature = "test-sparse-tlb")]
     fresh: fresh::Stats,
+    #[cfg(feature = "test-v2-buffers-profile")]
+    buffers: Option<console_buffers::Stats>,
     #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
     pinned: Option<pinned::Mapping>,
     pages: usize,
@@ -536,12 +540,17 @@ fn commit_initialized(at: u64, len: u64, prot: u32, offset: usize, bytes: &[u8])
         if !heap.script_quota.allows(available_frames(), heap.sparse_frames, count) {
             return None;
         }
-        with_image_frames(count, tables, offset, bytes, |frames| {
-            plan.commit(frames)?;
-            #[cfg(feature = "v8-runtime")]
-            heap.script_image.record(at, prot, &frames[tables..]);
-            Some(())
-        })?;
+        with_image_frames(
+            count, tables, offset, bytes,
+            #[cfg(feature = "test-v2-buffers-profile")]
+            heap.buffers.as_mut().map(|stats| (stats, tables)),
+            |frames| {
+                plan.commit(frames)?;
+                #[cfg(feature = "v8-runtime")]
+                heap.script_image.record(at, prot, &frames[tables..]);
+                Some(())
+            },
+        )?;
     }
     heap.sparse_frames += count;
     heap.root = root;
@@ -1020,6 +1029,40 @@ fn release_sparse(
     Some(count)
 }
 
+/// Scope scratch selection to the stopped, validated private owner. A
+/// failed installation drops the counters together with the private heap.
+#[cfg(feature = "test-v2-buffers-profile")]
+pub(crate) fn begin_console_buffers(owner: &DirectRoot) -> Option<()> {
+    let root = owner.address();
+    if root != read_cr3() || !direct_context(root) || !owns_context(root) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.root != 0 || heap.buffers.is_some() {
+        return None;
+    }
+    heap.buffers = Some(console_buffers::Stats::new(cfg!(feature = "test-v2-buffers")));
+    Some(())
+}
+
+/// End the observation before any user instruction, fault or syscall.
+#[cfg(feature = "test-v2-buffers-profile")]
+pub(crate) fn finish_console_buffers(
+    owner: &DirectRoot,
+) -> Option<impl core::fmt::Display + use<>> {
+    let root = owner.address();
+    if root != read_cr3() || !direct_context(root) || !owns_context(root) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.root != root {
+        return None;
+    }
+    heap.buffers.take()
+}
+
 /// Install one overlay before publishing a single user page. The same low
 /// lease, COW reserve and ordinary heap owner outlive every installed leaf.
 #[cfg(feature = "test-v2-fixed")]
@@ -1051,10 +1094,16 @@ pub(crate) fn prepare_console_table(owner: &DirectRoot, base: u64) -> Option<usi
     available_frames().checked_sub(lease.frame_count() as u64)?;
     let plan = lease.single_table(base)?;
     let count = plan.frame_count();
-    with_fresh_frames(count, |frames| {
-        heap.fixed = Some(plan.attach(&mut mem, root, frames)?);
-        Some(())
-    })?;
+    // Only the first zeroed frame is a table. All others are shadows.
+    with_image_frames(
+        count, count, 0, &[],
+        #[cfg(feature = "test-v2-buffers-profile")]
+        heap.buffers.as_mut().map(|stats| (stats, 1)),
+        |frames| {
+            heap.fixed = Some(plan.attach(&mut mem, root, frames)?);
+            Some(())
+        },
+    )?;
     heap.lease = Some(lease);
     heap.root = root;
     flush(root);
@@ -1079,18 +1128,15 @@ pub(crate) fn install_console_image(
     {
         return None;
     }
-    let mut spans = Vec::new();
-    spans.try_reserve_exact(program.regions().len()).ok()?;
-    for r in program.regions() {
+    let region = |i: usize| {
+        let r = &program.regions()[i];
         let (offset, data) = r.initial();
-        spans.push(fixed::Initial::new(
-            r.address(), r.length(), r.rights().into(), offset, data,
-        )?);
-    }
+        fixed::Initial::new(r.address(), r.length(), r.rights().into(), offset, data)
+    };
     // Nothing can replace this process or lend a frame during publication.
     // Reject stale ownership again before the first leaf becomes accessible.
-    let guard = SCHEDULER.lock();
-    let heap = &guard.as_ref()?.states.first()?.heap;
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
     if heap.root != root
         || heap.pages != 0
         || heap.sparse_frames != 0
@@ -1101,12 +1147,27 @@ pub(crate) fn install_console_image(
     {
         return None;
     }
-    let pages = heap.fixed.as_ref()?.install_image(
-        &mut CloneFrames::new(), root, &spans,
-        |mem| !suspended() && read_cr3() == root && owner.validate(mem),
-    )?;
-    flush(root);
-    (read_cr3() == root && !suspended()).then_some(pages)
+    let overlay = heap.fixed.as_ref()?;
+    let publish = |spans: &[fixed::Initial<'_>]| {
+        let pages = overlay.install_image(
+            &mut CloneFrames::new(), root, spans,
+            |mem| !suspended() && read_cr3() == root && owner.validate(mem),
+        )?;
+        flush(root);
+        (read_cr3() == root && !suspended()).then_some(pages)
+    };
+    let count = program.regions().len();
+    #[cfg(feature = "test-v2-buffers-profile")]
+    if let Some(stats) = heap.buffers.as_mut() {
+        const _: () = assert!(core::mem::size_of::<fixed::Initial<'static>>() <= 48);
+        return stats.image(count, region, publish);
+    }
+    let mut spans = Vec::new();
+    spans.try_reserve_exact(count).ok()?;
+    for i in 0..count {
+        spans.push(region(i)?);
+    }
+    publish(&spans)
 }
 
 fn new_overlay(
@@ -1125,7 +1186,12 @@ fn new_overlay(
 
 /// Supply exactly one validated chunk, or release every unpublished frame.
 fn with_fresh_frames(count: usize, publish: impl FnOnce(&[u64]) -> Option<()>) -> Option<()> {
-    with_image_frames(count, count, 0, &[], publish)
+    with_image_frames(
+        count, count, 0, &[],
+        #[cfg(feature = "test-v2-buffers-profile")]
+        None,
+        publish,
+    )
 }
 
 // Split table and data batches even when the split falls inside a batch.
@@ -1135,15 +1201,32 @@ fn with_image_frames(
     tables: usize,
     offset: usize,
     bytes: &[u8],
+    #[cfg(feature = "test-v2-buffers-profile")] buffers: Option<(&mut console_buffers::Stats, usize)>,
     publish: impl FnOnce(&[u64]) -> Option<()>,
 ) -> Option<()> {
-    let mut image = orbita_mm::FrameImage::new(count.checked_sub(tables)?, offset, bytes)?;
+    let image = orbita_mm::FrameImage::new(count.checked_sub(tables)?, offset, bytes)?;
     if count as u64 > available_frames() {
         return None;
+    }
+    #[cfg(feature = "test-v2-buffers-profile")]
+    if let Some((stats, page_tables)) = buffers {
+        return stats.addresses(count, page_tables, |frames| {
+            initialize_frames(frames, tables, image, publish)
+        });
     }
     let mut frames = Vec::new();
     frames.try_reserve_exact(count).ok()?;
     frames.resize(count, 0);
+    initialize_frames(&mut frames, tables, image, publish)
+}
+
+// One allocator, one checked publication and one rollback for either storage.
+fn initialize_frames(
+    frames: &mut [u64],
+    tables: usize,
+    mut image: orbita_mm::FrameImage<'_>,
+    publish: impl FnOnce(&[u64]) -> Option<()>,
+) -> Option<()> {
     let mut allocated = 0;
     let (prefix, leaves) = frames.split_at_mut(tables);
     for chunk in prefix.chunks_mut(64).chain(leaves.chunks_mut(64)) {
@@ -1157,7 +1240,7 @@ fn with_image_frames(
             break;
         }
     }
-    if allocated != count || publish(&frames).is_none() {
+    if allocated != frames.len() || publish(frames).is_none() {
         for &f in &frames[..allocated] {
             free_frame(f)
         }

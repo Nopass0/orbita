@@ -92,6 +92,54 @@ def command_install(log, requested, source, trial):
     trial.update(image_regions=3, image_pages=3, image_flushes=1)
 
 
+def command_buffers(log, profile, source, trial, reader):
+    """Verify the observed scratch allocations against the actual mapped extents."""
+    count = log.count("v2-buffers:")
+    if profile is None:
+        if count:
+            raise ValueError("unexpected scratch profile")
+        return
+    if (profile not in ("heap", "inline") or count != 1 + int(source)
+            or trial.get("fixed_tables") != 1 or trial.get("stack_initial_bytes") != 32768
+            or not 1 <= trial.get("image_regions", 0) <= 512
+            or not 0 <= trial.get("fixed_shadows", -1) <= 512):
+        raise ValueError("missing scratch records or different mappings")
+    lines = log.splitlines()
+    entries = [(i, hit) for i, line in enumerate(lines) if (hit := ENTRY.fullmatch(line))]
+    clocks = [i for i, line in enumerate(lines) if CLOCK.fullmatch(line)]
+    if len(entries) != count or len(clocks) != 1:
+        raise ValueError("ambiguous scratch record owner")
+    observed = {}
+    for pid, (i, hit) in enumerate(entries, 1):
+        reading = source and pid == 1
+        if hit.group(1, 2) != (str(pid), str(reading).lower()) or i + 1 >= clocks[0]:
+            raise ValueError("scratch record outside the measured installation")
+        if reading:
+            if (reader.get("reader_stack_bytes"), reader.get("reader_sparse_rx_bytes")) != (8192, 4096):
+                raise ValueError("unexpected reader mappings")
+            # The first page needs three ancestors. The stack shares two.
+            batches = (3 + reader["reader_sparse_rx_bytes"] // 4096, 1 + reader["reader_stack_bytes"] // 4096)
+            spans = 0
+        else:
+            # Only one of the first batch is a table. Firmware holes also
+            # occupy a slot. The fresh sparse stack needs three tables.
+            batches = (1 + trial["fixed_shadows"], 3 + trial["stack_initial_bytes"] // 4096)
+            spans = trial["image_regions"]
+        small = (sum(n <= 16 for n in batches) + int(0 < spans <= 8)) if profile == "inline" else 0
+        expected = dict(frames=sum(batches), tables=4, spans=spans, inline=small,
+                        heap=len(batches) + int(bool(spans)) - small)
+        value = r"(0|[1-9][0-9]{0,4})"
+        fields = " ".join(f"{key}={value}" for key in expected)
+        log_entry = re.fullmatch(f"v2-buffers: pid={pid} {fields}", lines[i + 1])
+        if not log_entry:
+            raise ValueError("missing or malformed scratch storage record")
+        actual = dict(zip(expected, map(int, log_entry.groups())))
+        if actual != expected:
+            raise ValueError("scratch storage or size mismatch")
+        observed["reader" if reading else "command"] = actual
+    trial.update(buffer_profile=profile, install_buffers=observed)
+
+
 def command_files(log, profile, source, trial):
     """Validate both the launch decision and the state left by stdout-only code."""
     if profile is None:
@@ -207,7 +255,7 @@ def terminal_timing(log, requested, trial):
 
 
 def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False,
-            direct_root=False, compact=False, image=False, files=None):
+            direct_root=False, compact=False, image=False, files=None, buffers=None):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
@@ -233,6 +281,7 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         command_root(log, direct_root, kind == "source", trial, compact=compact)
         command_install(log, image, kind == "source", trial)
         command_files(log, files, kind == "source", trial)
+        command_buffers(log, buffers, kind == "source", trial, result)
         terminal_timing(log, terminal_return, trial)
         trials.append(trial)
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
@@ -250,6 +299,8 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         table["command_fixed"] = "single"
     if image:
         table["command_image"] = "batch"
+    if buffers is not None:
+        table["command_buffers"] = buffers
     if files is not None:
         table["command_files"] = files
         table["median_private_mount_us"] = {
@@ -278,13 +329,14 @@ if __name__ == "__main__":
     parser.add_argument("--command-fixed", action="store_true")
     parser.add_argument("--command-image", action="store_true")
     parser.add_argument("--command-files", choices=("eager", "demand"))
+    parser.add_argument("--command-buffers", choices=("heap", "inline"))
     parser.add_argument("--terminal-return", action="store_true")
     args = parser.parse_args()
     table = compare(args.boots, args.reader_profile, first_command=args.first_command,
                     stack_profile=args.command_stack, terminal_return=args.terminal_return,
                     direct_root=args.command_root or args.command_fixed or args.command_image,
                     compact=args.command_fixed or args.command_image, image=args.command_image,
-                    files=args.command_files)
+                    files=args.command_files, buffers=args.command_buffers)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)
