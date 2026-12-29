@@ -155,6 +155,80 @@ class TestSelection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "data size"):
             self.feed(record(ENTRY.parent / "photo", b"t"))
 
+    def test_private_library_is_neither_data_nor_a_global_soname(self):
+        name = "plugins/common.so"
+        key = ENTRY.parent / name
+        self.picked = dc.Selection(self.root, ENTRY, [], [], private=[name])
+        # Another package cannot supply this module.
+        with tarfile.open(fileobj=BytesIO(tar(record(key, CODE)))) as stream:
+            self.picked.accept(key, next(iter(stream)), stream, primary=False)
+        self.assertNotIn(key, self.picked.members)
+        self.feed(record(ENTRY, CODE, 0o755), record(key, CODE), record("usr/lib/a.so", CODE))
+        report = {"missing_files": [], "missing_libraries": []}
+        seen = {}
+
+        def scan(path, member, *, role="library"):
+            seen[member] = role
+            return {ENTRY: set(), key: {"a.so"}, "a.so": {"b.so"}}[member]
+
+        with patch.object(dc, "needed", side_effect=scan):
+            libraries = dc.closure(self.picked, report)
+        self.assertEqual(seen, {ENTRY: "program", key: "private", "a.so": "library"})
+        self.assertEqual(set(libraries), {"a.so"})
+        self.assertEqual(report["missing_libraries"], ["b.so"])
+        self.assertIsNone(self.picked.library("common.so"))
+        self.assertEqual(self.picked.data_left, dc.MAX_DATA)
+        builder = self.root / "builder"
+        builder.write_bytes(b"test")
+        output = self.root / "out/Discord.orbimg"
+        output.parent.mkdir()
+        commands = []
+
+        def build(cmd, **kw):
+            commands.append(cmd[1])
+            if cmd[1] == "import-linux":
+                self.assertEqual(cmd[5:], ["--private-library", "/opt/Discord/plugins/common.so"])
+                self.assertEqual((cmd[2] / cmd[6][1:]).read_bytes(), CODE)
+                cmd[4].write_bytes(b"ORBIMG\x05\x01")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(subprocess, "run", side_effect=build):
+            dc.convert(self.picked, libraries, builder, output)
+        self.assertEqual(commands, ["import-linux", "verify"])
+
+    def test_private_library_rejects_aliases_collisions_and_unsafe_selections(self):
+        for name in ("", "/tmp/file.so", "../foo.so", ".x.so", "-a/file.so",
+                     "a/../b.so", "a/../b.so.0", "foo.so.", "x.dat", "x.so.cfg/",
+                     "a/.../b.so", dc.LINKER, "Discord/a.so", "side/b.so"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                dc.Selection(self.root, ENTRY, ["side"], [], private=[name])
+        for path in ("plugins", "plugins/common.so", "plugins/common.so/data"):
+            with self.assertRaises(ValueError):
+                dc.Selection(self.root, ENTRY, [], [path], private=["plugins/common.so"])
+        with self.assertRaises(ValueError):
+            dc.Selection(self.root, ENTRY, [], [], private=["a.so", "a.so"])
+        key = ENTRY.parent / "x.so"
+        self.picked = dc.Selection(self.root, ENTRY, [], [], private=["x.so"])
+        for entry in (record(key, CODE, 0o4644), record(key, link="other.so")):
+            with self.assertRaises(ValueError):
+                self.feed(entry)
+        self.feed(record(key, CODE), record(ENTRY.parent / "alias.so", link="x.so"))
+        self.assertIsNone(self.picked.library("x.so"))
+        self.assertIsNone(self.picked.library("alias.so"))
+
+    def test_private_library_requires_dynamic_code_and_no_interpreter(self):
+        self.deb.write_bytes(b"inert")
+        with self.assertRaisesRegex(ValueError, "dynamic code"):
+            dc.needed(self.deb, "sub/lib.so", role="private")
+        self.deb.write_bytes(CODE)
+        header = b"Dynamic section at offset 1\n(NEEDED) Shared library: [other.so]\n"
+        result = subprocess.CompletedProcess([], 0, header, b"")
+        with patch.object(subprocess, "run", return_value=result):
+            self.assertEqual(dc.needed(self.deb, "sub/lib.so", role="private"), {"other.so"})
+            result.stdout += b"[Requesting program interpreter: /ld.so]\n"
+            with self.assertRaisesRegex(ValueError, "interpreter"):
+                dc.needed(self.deb, "sub/lib.so", role="private")
+
     def test_dlopen_rejects_paths_reserved_names_and_duplicate_roots(self):
         for name in ("", "..", ".", "a.so.", "/usr/lib/a.so", dc.LINKER, "a..so.0",
                      r"dir\a.so", "$ORIGIN/a.so", "token.some", "z" * 253 + ".so"):

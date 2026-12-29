@@ -162,6 +162,7 @@ fn collect(
     program: &[u8],
     helpers: &[(String, Vec<u8>)],
     dlopen: &[&str],
+    private: Vec<(String, Vec<u8>)>,
     mut budget: usize,
 ) -> io::Result<Vec<(String, Vec<u8>)>> {
     let limit = (MAX_FILES - 2)
@@ -173,6 +174,15 @@ fn collect(
     pending.extend(dlopen.iter().map(|name| (*name).to_owned()));
     for (name, helper) in helpers {
         pending.extend(needed(helper, false).map_err(|e| Error::other(format!("{name}: {e}")))?);
+    }
+    // Absolute guest module paths are not SONAMEs. Their DT_NEEDED
+    // entries still use the same closed sysroot and total file budget.
+    if private.len() > limit {
+        return Err(Error::other("too many private libraries"));
+    }
+    for (name, source) in private {
+        pending.extend(needed(&source, false).map_err(|e| Error::other(format!("{name}: {e}")))?);
+        modules.insert(name, source);
     }
     pending.remove(LINKER);
     while let Some(name) = pending.pop_first() {
@@ -226,12 +236,14 @@ fn soname(name: &str) -> bool {
 struct Options<'a> {
     helpers: Vec<&'a str>,
     dlopen: Vec<&'a str>,
+    private: Vec<&'a str>,
     data: &'a [String],
 }
 
 fn options(mut args: &[String]) -> io::Result<Options<'_>> {
     let mut helpers = Vec::new();
     let mut dlopen = Vec::new();
+    let mut private = Vec::new();
     let mut data = &args[..0];
     while let Some((key, tail)) = args.split_first() {
         match key.as_str() {
@@ -248,6 +260,14 @@ fn options(mut args: &[String]) -> io::Result<Options<'_>> {
                 dlopen.push(name.as_str());
                 args = rest;
             }
+            "--private-library"
+                if private.len() < MAX_FILES - 2
+                    && tail.first().is_some_and(|s| s.starts_with("/opt/"))
+                    && !private.contains(&tail[0].as_str()) =>
+            {
+                private.push(tail[0].as_str());
+                args = &tail[1..];
+            }
             "--helper"
                 if helpers.len() < command::MAX_HELPERS
                     && tail.first().is_some_and(|s| s.starts_with('/')) =>
@@ -263,7 +283,7 @@ fn options(mut args: &[String]) -> io::Result<Options<'_>> {
             }
             _ => {
                 return Err(Error::other(
-                    "expected --helper /opt/NAME/FILE, --dlopen SONAME or --resources /path ...",
+                    "expected --helper /opt/NAME/FILE, --private-library /opt/NAME/PATH, --dlopen SONAME or --resources /path ...",
                 ));
             }
         }
@@ -271,8 +291,57 @@ fn options(mut args: &[String]) -> io::Result<Options<'_>> {
     Ok(Options {
         helpers,
         dlopen,
+        private,
         data,
     })
+}
+
+fn read_private(
+    root: &Path,
+    program: &str,
+    paths: &[&str],
+    budget: &mut usize,
+) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for &guest in paths {
+        if !command::private_library_path(program, guest) {
+            return Err(Error::other(format!(
+                "{guest}: invalid private library name"
+            )));
+        }
+        let path = private_path(root, guest)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() {
+            return Err(Error::other(format!("{guest}: not a regular file")));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 || meta.mode() & 0o6000 != 0 {
+                return Err(Error::other(format!(
+                    "{guest}: linked or privileged library"
+                )));
+            }
+        }
+        let source = bounded(&path, *budget as u64)?;
+        *budget -= source.len();
+        // A path-selected module need not declare DT_SONAME. It cannot
+        // request an interpreter or be used to install a second program.
+        let h = elf::FileHeader64::<Le>::parse(source.as_slice()).map_err(malformed)?;
+        let headers = h
+            .program_headers(Le, source.as_slice())
+            .map_err(malformed)?;
+        if headers.len() > 512 {
+            return Err(Error::other("too many program headers"));
+        }
+        if headers.iter().any(|p| p.p_type(Le) == elf::PT_INTERP) {
+            return Err(Error::other(format!(
+                "{guest}: private library requests an interpreter"
+            )));
+        }
+        out.push((guest.to_owned(), source));
+    }
+    Ok(out)
 }
 
 fn read_helpers(
@@ -329,7 +398,8 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, args: &[String]) 
     let program = bounded(file, (MAX_BYTES - linker.len()) as u64)?;
     let mut budget = MAX_BYTES - linker.len() - program.len();
     let helpers = read_helpers(&root, name, &options.helpers, &mut budget)?;
-    let modules = collect(&root, &program, &helpers, &options.dlopen, budget)?;
+    let private = read_private(&root, name, &options.private, &mut budget)?;
+    let modules = collect(&root, &program, &helpers, &options.dlopen, private, budget)?;
     let count = modules.len();
     let files = resources::collect(&root, name, options.data)?;
     let resources = files.len();
@@ -373,9 +443,10 @@ mod tests {
         let Options {
             helpers,
             dlopen,
+            private,
             data,
         } = options(&[]).unwrap();
-        assert!(helpers.is_empty() && dlopen.is_empty() && data.is_empty());
+        assert!(helpers.is_empty() && dlopen.is_empty() && private.is_empty() && data.is_empty());
         for raw in [
             &["--helper"][..],
             &["--resources"],
@@ -567,7 +638,7 @@ mod tests {
         fs::create_dir_all(&lib).unwrap();
         let command = metadata(&["a.so"]);
         fs::write(lib.join("a.so"), metadata(&[LINKER])).unwrap();
-        let fetch = |budget| collect(&root, &command, &[], &["plugin.so.0"], budget);
+        let fetch = |budget| collect(&root, &command, &[], &["plugin.so.0"], vec![], budget);
         assert!(fetch(3072).is_err());
         let path = lib.join("plugin.so.0");
         let mut plugin = metadata(&["plugin.so.0", "b.so"]);
@@ -597,8 +668,64 @@ mod tests {
             .map(|m| m.0)
             .collect::<Vec<_>>();
         assert_eq!(names, ["a.so", "b.so", "plugin.so.0"]);
-        assert_eq!(collect(&root, &command, &[], &[], 1024).unwrap().len(), 1);
+        assert_eq!(
+            collect(&root, &command, &[], &[], vec![], 1024)
+                .unwrap()
+                .len(),
+            1
+        );
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn private_modules_are_explicit_regular_files_with_a_closed_dependency_set() {
+        let name = "/opt/test/plugins/common.so";
+        let args = ["--private-library", name, "--resources", "/opt/test/data"].map(String::from);
+        assert_eq!(options(&args).unwrap().private, [name]);
+        assert!(options(&["--private-library", "common.so"].map(String::from)).is_err());
+        assert!(
+            options(&["--private-library", name, "--private-library", name].map(String::from))
+                .is_err()
+        );
+        let root = std::env::temp_dir().join(format!("orbita-private-lib-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let dir = root.join("opt/test/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.join("usr/lib")).unwrap();
+        let file = dir.join("common.so");
+        let read = |path: &str| read_private(&root, "test", &[path], &mut 1024);
+        let library = metadata(&["shared.so"]);
+        fs::write(&file, &library).unwrap();
+        assert!(read_private(&root, "test", &[name], &mut 1023).is_err());
+        assert!(read("/opt/other/plugins/common.so").is_err());
+        let load = |budget| collect(&root, &metadata(&[]), &[], &[], read(name).unwrap(), budget);
+        assert!(load(1024).is_err());
+        fs::write(root.join("usr/lib/shared.so"), metadata(&[])).unwrap();
+        assert!(load(1023).is_err());
+        let result = load(1024).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0], (name.to_owned(), library.clone()));
+        assert_eq!(result[1].0, "shared.so");
+        let mut pie = library.clone();
+        pie[120] = 3;
+        fs::write(&file, pie).unwrap();
+        assert!(read(name).is_err());
+        fs::write(&file, &library).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            symlink(&dir, root.join("opt/test/link")).unwrap();
+            assert!(read("/opt/test/link/common.so").is_err());
+            symlink(&file, dir.join("alias.so")).unwrap();
+            assert!(read("/opt/test/plugins/alias.so").is_err());
+            fs::hard_link(&file, dir.join("hard")).unwrap();
+            assert!(read(name).is_err());
+            fs::remove_file(dir.join("hard")).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o4644)).unwrap();
+            assert!(read(name).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -610,11 +737,11 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let command = metadata(&["b.so", "a.so", "a.so"]);
         std::fs::write(lib.join("a.so"), metadata(&["b.so", LINKER])).unwrap();
-        assert!(collect(&root, &command, &[], &[], 2048).is_err());
+        assert!(collect(&root, &command, &[], &[], vec![], 2048).is_err());
         std::fs::write(lib.join("b.so"), metadata(&["a.so"])).unwrap();
-        assert!(collect(&root, &command, &[], &[], 2047).is_err());
+        assert!(collect(&root, &command, &[], &[], vec![], 2047).is_err());
         assert_eq!(
-            collect(&root, &command, &[], &[], 2048)
+            collect(&root, &command, &[], &[], vec![], 2048)
                 .unwrap()
                 .iter()
                 .map(|(k, _)| k.as_str())
@@ -623,10 +750,10 @@ mod tests {
         );
         assert!(find(&root, "../a.so").is_err());
         let helpers = [("report".to_owned(), metadata(&["a.so", "c.so"]))];
-        assert!(collect(&root, &command, &helpers, &[], 3072).is_err());
+        assert!(collect(&root, &command, &helpers, &[], vec![], 3072).is_err());
         fs::write(lib.join("c.so"), metadata(&["a.so", LINKER])).unwrap();
-        assert!(collect(&root, &command, &helpers, &[], 3071).is_err());
-        let combined = collect(&root, &command, &helpers, &[], 3072).unwrap();
+        assert!(collect(&root, &command, &helpers, &[], vec![], 3071).is_err());
+        let combined = collect(&root, &command, &helpers, &[], vec![], 3072).unwrap();
         assert_eq!(combined.len(), 3);
         assert_eq!(combined[2].0, "c.so");
         fs::remove_file(lib.join("c.so")).unwrap();
@@ -634,7 +761,7 @@ mod tests {
         {
             std::fs::write(base.join("external"), metadata(&[])).unwrap();
             std::os::unix::fs::symlink(base.join("external"), lib.join("c.so")).unwrap();
-            assert!(collect(&root, &metadata(&["c.so"]), &[], &[], 1024).is_err());
+            assert!(collect(&root, &metadata(&["c.so"]), &[], &[], vec![], 1024).is_err());
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

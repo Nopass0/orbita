@@ -113,10 +113,39 @@ pub fn helper_name(program: &str, name: &str) -> bool {
         && !name.contains(".so")
 }
 
+/// A library loaded by its exact private pathname, never by SONAME
+/// search. Reserve the executable and reject traversal before host I/O.
+pub fn private_library_path(program: &str, name: &str) -> bool {
+    let Some((owner, tail)) = name.strip_prefix("/opt/").and_then(|s| s.split_once('/')) else {
+        return false;
+    };
+    let leaf = tail.rsplit('/').next().unwrap_or_default();
+    owner == program
+        && resource_path_for(program, name)
+        && tail
+            .split('/')
+            .all(|part| valid_name(part) && !part.contains(".."))
+        && leaf != LINKER
+        && (leaf.ends_with(".so") || leaf.contains(".so."))
+}
+
+fn below(path: &str, parent: &str) -> bool {
+    !parent.is_empty()
+        && path
+            .strip_prefix(parent)
+            .is_some_and(|s| s.starts_with('/'))
+}
+
+// Component order keeps descendants contiguous. A file cannot also be
+// the parent of a subsequent entry. Flat library names keep their order.
+fn follows(path: &str, previous: &str) -> bool {
+    path.split('/').cmp(previous.split('/')).is_gt() && !below(path, previous)
+}
+
 /// An immutable range relative to the start of the complete command.
 #[derive(Clone, Debug)]
 pub struct Member<'a> {
-    /// Basename for code, absolute private path for resources.
+    /// Basename for programs and plain libraries, absolute path for private files.
     pub name: &'a str,
     /// File contents, including the mapping plan header for code.
     pub bytes: Range<usize>,
@@ -170,6 +199,19 @@ impl<'a> Cursor<'a> {
         ))
     }
 
+    fn library(&mut self, program: &str) -> Result<Member<'a>, Error> {
+        let (member, bytes) = self.record()?;
+        let name = member.name;
+        if bytes.len() < 64
+            || !bytes.starts_with(LIBRARY)
+            || !(valid_name(name) && name != LINKER && name.contains(".so")
+                || private_library_path(program, name))
+        {
+            return Err(Error::Format);
+        }
+        Ok(member)
+    }
+
     fn file(&mut self, magic: &[u8; 8]) -> Result<Member<'a>, Error> {
         let (member, bytes) = self.record()?;
         if !valid_name(member.name) || bytes.len() < 64 || !bytes.starts_with(magic) {
@@ -184,7 +226,7 @@ const LIBRARY: &[u8; 8] = b"ORBIMG\x04\x01";
 
 impl<'a> Directory<'a> {
     /// Validate every member, including those a particular invocation might
-    /// never open. Libraries are strictly ordered, with no aliases or paths.
+    /// never open. Libraries are strictly ordered, with no aliases.
     pub fn read(data: &'a [u8]) -> Result<Self, Error> {
         if !(HEADER..=MAX_BYTES).contains(&data.len()) || !data.starts_with(&MAGIC) {
             return Err(Error::Format);
@@ -209,19 +251,28 @@ impl<'a> Directory<'a> {
         }
         let modules = cursor.clone();
         let mut library_count = 0;
+        let mut private_count = 0;
         let mut previous = "";
         for _ in 2..count {
             // Older readers reject a v3 in this section. Require all v4
             // modules first so the two groups have one canonical order.
             let mut next = cursor.clone();
-            let Ok(item) = next.file(LIBRARY) else {
+            let Ok(item) = next.library(program.name) else {
                 break;
             };
-            if item.name <= previous || item.name == LINKER || !item.name.contains(".so") {
+            let local = item.name.starts_with('/');
+            // Ordinary v5 images compare bare SONAMEs directly, as before.
+            let ordered = if local || previous.starts_with('/') {
+                follows(item.name, previous)
+            } else {
+                item.name > previous
+            };
+            if !ordered {
                 return Err(Error::Format);
             }
             cursor = next;
             library_count += 1;
+            private_count += usize::from(local);
             previous = item.name;
         }
         let helper_count = count - 2 - library_count;
@@ -239,6 +290,18 @@ impl<'a> Directory<'a> {
             *name = item.name;
             previous = item.name;
         }
+        // Absolute library names sort before every basename. Merge only
+        // this prefix with the resource list in linear time, without
+        // allocating a pathname table or walking module contents again.
+        let mut code = modules.clone();
+        let mut private = (0..private_count)
+            .map(move |_| code.record().expect("checked immutable library").0.name)
+            .peekable();
+        for path in private.clone() {
+            if !resource_path_excluding(program.name, path, &names[..helper_count]) {
+                return Err(Error::Format);
+            }
+        }
         if cursor.tail.len() > MAX_RESOURCE_BYTES {
             return Err(Error::Length);
         }
@@ -246,16 +309,18 @@ impl<'a> Directory<'a> {
         let mut previous = "";
         for _ in 0..data_count {
             let (item, bytes) = cursor.record()?;
-            // Component order keeps descendants contiguous. A file cannot
-            // also be the parent directory of any later entry.
+            while let Some(&path) = private.peek() {
+                if path == item.name || below(path, item.name) || below(item.name, path) {
+                    return Err(Error::Format);
+                }
+                if path.split('/').cmp(item.name.split('/')).is_gt() {
+                    break;
+                }
+                private.next();
+            }
             if !resource_path_excluding(program.name, item.name, &names[..helper_count])
                 || !resource_data(bytes)
-                || !item.name.split('/').cmp(previous.split('/')).is_gt()
-                || (!previous.is_empty()
-                    && item
-                        .name
-                        .strip_prefix(previous)
-                        .is_some_and(|tail| tail.starts_with('/')))
+                || !follows(item.name, previous)
             {
                 return Err(Error::Format);
             }
@@ -276,11 +341,11 @@ impl<'a> Directory<'a> {
         })
     }
 
-    /// The checked library directory in lexical order.
+    /// The checked library directory in component order.
     pub fn libraries(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
         let mut cursor = self.modules.clone();
         (0..self.library_count)
-            .map(move |_| cursor.file(LIBRARY).expect("checked immutable directory"))
+            .map(move |_| cursor.record().expect("checked immutable directory").0)
     }
 
     /// Explicitly listed v3 programs, each named by a single basename.
@@ -413,6 +478,71 @@ mod tests {
         let pos = misplaced.len() - 64;
         misplaced[pos..pos + 8].copy_from_slice(LIBRARY);
         assert!(Directory::read(&misplaced).is_err());
+    }
+
+    #[test]
+    fn private_libraries_require_an_owned_code_path_and_unambiguous_parents() {
+        let name = "/opt/test/widgets/common.so";
+        let v = sample(&["test", LINKER, name, "libc.so.6"]);
+        let dir = Directory::read(&v).unwrap();
+        assert_eq!(dir.libraries().next().unwrap().name, name);
+        assert_eq!(dir.resources().len(), 0);
+        for bad in [
+            "/opt/else/widgets/common.so",
+            "/opt/test/test/one.so",
+            "/opt/test/../a.so",
+            "/usr/lib/a.so",
+            "widgets/common.so",
+            "/opt/test/sub//x.so",
+            "/opt/test/ignored.pak",
+            "/opt/test/ld-linux-x86-64.so.2",
+            "/opt/test/-a/lib.so",
+            "/opt/test/lib.so.",
+            "/opt/test/.a/one.so",
+        ] {
+            assert!(!private_library_path("test", bad), "{bad}");
+            assert!(
+                Directory::read(&sample(&["test", LINKER, bad])).is_err(),
+                "{bad}"
+            );
+        }
+        for pair in [
+            [name, name],
+            ["libc.so.6", name],
+            [name, "/opt/test/widgets/common.so/sub.so"],
+        ] {
+            assert!(Directory::read(&sample(&["test", LINKER, pair[0], pair[1]])).is_err());
+        }
+
+        let mixed = |helpers: &[&str], extra: &str| {
+            let mut bytes = with_helpers(
+                helpers,
+                &[
+                    ("/etc/fonts/a", b"font"),
+                    (extra, b"file"),
+                    ("/usr/share/icon", b"icon"),
+                ],
+            );
+            let old = Directory::read(&bytes).unwrap().libraries().next().unwrap();
+            let start = old.bytes.start - old.name.len() - 8;
+            let mut replacement = (name.len() as u32).to_le_bytes().to_vec();
+            replacement.extend_from_slice(&64u32.to_le_bytes());
+            replacement.extend_from_slice(name.as_bytes());
+            bytes.splice(start..old.bytes.start, replacement);
+            let len = bytes.len() as u32;
+            bytes[8..12].copy_from_slice(&len.to_le_bytes());
+            bytes
+        };
+        for data in [
+            "/opt/test/widgets",
+            name,
+            "/opt/test/widgets/common.so/icon",
+        ] {
+            assert!(Directory::read(&mixed(&[], data)).is_err(), "{data}");
+        }
+        let sibling = "/opt/test/widgets/common.so.cfg";
+        assert!(Directory::read(&mixed(&["handler"], sibling)).is_ok());
+        assert!(Directory::read(&mixed(&["widgets"], "/opt/test/cfg")).is_err());
     }
 
     #[test]

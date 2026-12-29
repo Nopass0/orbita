@@ -269,6 +269,16 @@ def browser_helpers(catalog):
     return [name]
 
 
+def browser_libraries(catalog):
+    """Require the exact nested module from the pinned, checked primary release."""
+    name = "widgets/common.so"
+    rows = catalog["yandex_delivery"]["libraries"]
+    hits = [row for row in rows if row["name"] == name]
+    if hits != [dict(name=name, kind="regular", mode="0644", bytes=9_585_568)]:
+        raise ValueError("unexpected Yandex private library")
+    return [name]
+
+
 def discord_release(path):
     """Pin the bytes on disk before inspecting any Debian metadata."""
     path = deb.regular(path)
@@ -302,7 +312,7 @@ def inspect_deb(path, name, cache=None, output=None, builder=None):
     alternative = unique_program(catalog, name)
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
-    resources, helpers = [], []
+    resources, helpers, private = [], [], []
     if output and name == "discord":
         resources, helpers = discord_selection(catalog)
         report["scope"] = "launcher"
@@ -311,10 +321,11 @@ def inspect_deb(path, name, cache=None, output=None, builder=None):
             raise ValueError("unexpected browser program path")
         resources = sorted(row["name"] for row in catalog["yandex_data"])
         helpers = browser_helpers(catalog)
+        private = browser_libraries(catalog)
     launcher = output is not None and name == "discord"
     inputs = libraries(cache, DISCORD_PACKAGES if launcher else None) if cache else []
     args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers,
-                              dlopen=DISCORD_DLOPEN if launcher else (),
+                              dlopen=DISCORD_DLOPEN if launcher else (), private_library=private,
                               output=output, builder=builder, library_deb=inputs)
     try:
         deb.run(args, report)

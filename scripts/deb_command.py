@@ -101,7 +101,7 @@ def archive_members(path, accept):
 class Selection:
     """Index SONAME links in memory. Host paths are generated independently."""
 
-    def __init__(self, folder, entry, helpers, resources, dlopen=()):
+    def __init__(self, folder, entry, helpers, resources, dlopen=(), private=()):
         if (len(dlopen) > 512 or len(set(dlopen)) != len(dlopen)
                 or any(not label(name) or name == LINKER or ".." in name or name.endswith(".")
                        or not (name.endswith(".so") or ".so." in name) for name in dlopen)):
@@ -116,7 +116,7 @@ class Selection:
         self.data_left = MAX_DATA
         if not command_name(entry.name):
             raise ValueError("invalid or reserved program name")
-        if len(helpers) > 16 or len(resources) > 4096:
+        if len(helpers) > 16 or len(resources) > 4096 or len(private) + len(helpers) > 512:
             raise ValueError("excessive selection")
         for name in helpers:
             if (not command_name(name) or ".so" in name
@@ -131,6 +131,18 @@ class Selection:
                            or x.endswith((" ", ".")) for x in rel.parts)):
                 raise ValueError("invalid private resource path")
             self.request(rel, "data")
+        for name in private:
+            rel = relative(name)
+            if (len(rel.parts) > 32 or len(f"/opt/{entry.name}/{name}") > 512
+                    or rel.parts[0] in [entry.name, *helpers] or rel.name == LINKER
+                    or not (rel.name.endswith(".so") or ".so." in rel.name)
+                    or any(not label(x) or ".." in x or x.endswith(".") for x in rel.parts)):
+                raise ValueError("invalid private library path")
+            self.request(rel, "private")
+        if private:
+            ordered = sorted(self.wanted, key=lambda p: p.parts)
+            if any(a in b.parents for a, b in zip(ordered, ordered[1:])):
+                raise ValueError("selected file cannot be a directory")
 
     def request(self, rel, kind):
         key = self.entry.parent / rel
@@ -139,6 +151,8 @@ class Selection:
         self.wanted[key] = kind
 
     def accept(self, path, item, stream, *, primary):
+        if not primary and self.wanted.get(path) == "private":
+            return  # A library package may not provide a program's private module.
         kind = self.wanted.get(path) if primary else None
         library = (".so" in path.name and label(path.name) and path.name != LINKER
                    and (str(path.parent) in LIBDIRS or (primary and path.parent == self.entry.parent)))
@@ -183,6 +197,8 @@ class Selection:
                     raise ValueError(f"cyclic library alias: {name}")
                 seen.add(key)
                 key = self.aliases[key]
+            if self.wanted.get(key) == "private":
+                continue  # No implicit /usr/lib alias for a path-selected object.
             return self.members.get(key)
         return None
 
@@ -204,6 +220,9 @@ def needed(path, key, *, role="library"):
         sonames = re.findall(rb"\(SONAME\)\s+Library soname: \[([^\]]+)\]", result.stdout)
         if sonames != [key.encode("ascii")] or result.stdout.count(b"(SONAME)") != 1:
             raise ValueError(f"{key}: missing or mismatched DT_SONAME")
+    elif role == "private":
+        if b"Requesting program interpreter:" in result.stdout or b" INTERP " in result.stdout:
+            raise ValueError(f"{key}: private library requests an interpreter")
     elif role != "library":
         names = re.findall(rb"\[Requesting program interpreter: ([^\]]+)\]", result.stdout)
         if names != [b"/lib64/ld-linux-x86-64.so.2"]:
@@ -234,12 +253,13 @@ def closure(selection, report):
         else:
             pending.update(needed(path, key, role=role))
     seen = set()
+    available = 512 - sum(role in ("private", "helper") for role in selection.wanted.values())
     while pending:
         name = pending.pop()
         if name in seen:
             continue
         seen.add(name)
-        if len(seen) > 512:
+        if len(seen) > available:
             raise ValueError("excessive dependencies")
         source = selection.library(name)
         if source is None:
@@ -276,6 +296,8 @@ def convert(selection, libraries, builder, output):
         if role == "helper":
             source.chmod(0o700)
             args.extend(["--helper", "/" + dest.relative_to(root).as_posix()])
+        elif role == "private":
+            args.extend(["--private-library", "/" + dest.relative_to(root).as_posix()])
         elif role == "data":
             resources.append("/" + dest.relative_to(root).as_posix())
         source.rename(dest)
@@ -308,10 +330,11 @@ def run(args, report):
     report["requested_helpers"] = args.helper
     report["requested_resources"] = args.resource
     report["requested_dlopen"] = list(getattr(args, "dlopen", ()))
+    report["requested_private_libraries"] = list(getattr(args, "private_library", ()))
     work = args.output.parent if args.output else None
     with tempfile.TemporaryDirectory(dir=work) as folder:
         selection = Selection(Path(folder), relative(entry[1:]), args.helper, args.resource,
-                              report["requested_dlopen"])
+                              report["requested_dlopen"], report["requested_private_libraries"])
         for i, path in enumerate([package, *args.library_deb]):
             if i:
                 path = regular(path)
@@ -335,6 +358,8 @@ def main(argv=None):
     parser.add_argument("--helper", action="append", default=[], help="adjacent executable basename")
     parser.add_argument("--dlopen", action="append", default=[], metavar="SONAME",
                         help="additional private library and its linked dependencies (repeatable)")
+    parser.add_argument("--private-library", action="append", default=[], metavar="PATH",
+                        help="relative path to a module from the main package (repeatable)")
     parser.add_argument("--resource", action="append", default=[], help="relative adjacent file")
     parser.add_argument("--output", type=Path, help="new NAME.orbimg (default: inspect only)")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))

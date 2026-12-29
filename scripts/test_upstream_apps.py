@@ -178,6 +178,19 @@ class Release(unittest.TestCase):
             self.assertTrue(report["index_match"])
             inspect.assert_not_called()
 
+    def test_yandex_private_module_is_bound_to_the_reviewed_file(self):
+        plugin = dict(name="widgets/common.so", bytes=9_585_568, mode="0644", kind="regular")
+        ignored = dict(plugin, name="widgets/demo.so")
+
+        def select(rows):
+            return apps.browser_libraries({"yandex_delivery": {"libraries": rows}})
+
+        self.assertEqual(select([ignored, plugin]), ["widgets/common.so"])
+        for entries in ([], [ignored], [plugin, plugin], [dict(plugin, kind="symlink")],
+                        [dict(plugin, bytes=1)], [dict(plugin, mode="4644")]):
+            with self.assertRaisesRegex(ValueError, "private library"):
+                select(entries)
+
     def test_yandex_handler_is_bound_to_the_reviewed_regular_executable(self):
         helper = dict(path="/opt/yandex/browser/chrome_crashpad_handler", bytes=1724304,
                       format="x86-64", privileged=False)

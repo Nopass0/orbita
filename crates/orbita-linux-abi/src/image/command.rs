@@ -9,8 +9,8 @@ pub(crate) mod plan;
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
     Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_HELPERS,
-    MAX_RESOURCE_BYTES, MAX_RESOURCES, delivery_name, helper_name, resource_data, resource_path,
-    resource_path_for, valid_name,
+    MAX_RESOURCE_BYTES, MAX_RESOURCES, delivery_name, helper_name, private_library_path,
+    resource_data, resource_path, resource_path_for, valid_name,
 };
 
 #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
@@ -159,7 +159,7 @@ pub fn import_with_helpers(
     if helpers.windows(2).any(|p| p[0].0 == p[1].0) {
         return Err("duplicate command helper");
     }
-    modules.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    modules.sort_unstable_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
     if modules.windows(2).any(|p| p[0].0 == p[1].0) {
         return Err("duplicate command module");
     }
@@ -172,7 +172,9 @@ pub fn import_with_helpers(
                 .map(|(n, b)| (n.as_str(), b.len())),
         )
         .try_fold(HEADER, |n, (key, size)| {
-            if !valid_name(key) || !(64..=MAX_BYTES).contains(&size) {
+            if !(valid_name(key) || private_library_path(name, key))
+                || !(64..=MAX_BYTES).contains(&size)
+            {
                 return Err(BAD);
             }
             n.checked_add(8 + key.len() + size)
@@ -605,6 +607,37 @@ pub(crate) mod tests {
         files.push(files[0].clone());
         assert!(compile(files).is_err());
         assert!(compile(vec![("/usr/share/app".into(), program())]).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn private_library_mounts_at_the_exact_path_without_a_global_alias() {
+        use crate::store::Store;
+        use alloc::sync::Arc;
+        let path = "/opt/hello/plugins/common.so";
+        let mut libs = modules();
+        libs.push((path.into(), elf()));
+        let volume = Arc::new(import("hello", program(), image(None), libs).unwrap());
+        let dir = validate(&volume).unwrap();
+        let module = dir.libraries().next().unwrap();
+        assert_eq!(module.name, path);
+        let (fs, entry) = Store::from_command(volume.clone()).unwrap();
+        assert_eq!(entry, "/opt/hello/hello");
+        assert_eq!(fs.resolve("/usr/bin/hello").unwrap(), entry);
+        assert!(fs.dirs.contains("/opt/hello/plugins"));
+        assert_eq!(fs.modes[path], 0o444);
+        assert_eq!(
+            fs.file(path).unwrap().as_ptr(),
+            volume[module.bytes.clone()].as_ptr()
+        );
+        assert_eq!(fs.file("/usr/lib/x86_64-linux-gnu/common.so"), Err(2));
+        assert!(fs.file("/usr/lib/x86_64-linux-gnu/libc.so.6").is_ok());
+        assert_eq!(fs.code_file(path, false), Err(13));
+        assert_eq!(fs.code_file(path, true), Err(13));
+        let mut corrupt = (*volume).clone();
+        corrupt[module.bytes.start + 12..module.bytes.start + 16].fill(0);
+        assert!(Directory::read(&corrupt).is_ok());
+        assert!(Store::from_command(Arc::new(corrupt)).is_err());
     }
 
     #[cfg(not(feature = "tools"))]

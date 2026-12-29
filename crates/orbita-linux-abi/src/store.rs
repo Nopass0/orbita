@@ -193,8 +193,11 @@ impl Store {
         // Directory::read restricts every /opt entry to this program's
         // directory and reserves the actual executable and its descendants.
         // Applications resolving assets via /proc/self/exe see that directory.
-        let with_helpers = !files.helpers().is_empty();
-        let executable = if with_helpers || files.resources().any(|r| r.name.starts_with("/opt/")) {
+        // Private libraries sort before all flat SONAMEs. Only programs
+        // may be exec targets, even if an invocation changes file modes.
+        let private_code = !files.helpers().is_empty()
+            || files.libraries().next().is_some_and(|lib| lib.name.starts_with('/'));
+        let executable = if private_code || files.resources().any(|r| r.name.starts_with("/opt/")) {
             let path = format!("/opt/{name}/{name}");
             fs.links.insert(on_path, path.clone());
             path
@@ -203,28 +206,29 @@ impl Store {
         };
         // Transfer each constructed path to the mode table instead of
         // allocating a third key and immediately dropping the original.
-        let mut attach = |path: String, content, program: bool| {
+        let mut attach = |path: String, content| {
             fs.install(&path, content);
-            if program && with_helpers {
+            if private_code {
                 fs.command_images.insert(path.clone(), fs.files[&path].clone());
             }
             fs.modes.insert(path, 0o555);
         };
-        attach(executable.clone(), Content::program(files.program()), true);
-        attach(INTERPRETER.into(), Content::program(files.linker()), true);
+        attach(executable.clone(), Content::program(files.program()));
+        attach(INTERPRETER.into(), Content::program(files.linker()));
         for helper in files.helpers() {
             attach(
                 ["/opt/", name, "/", helper.name()].concat(),
                 Content::program(helper),
-                true,
             );
         }
         for lib in files.libraries() {
-            attach(
-                ["/usr/lib/x86_64-linux-gnu/", lib.name].concat(),
-                Content::window(volume.clone(), lib.bytes),
-                false,
-            );
+            let (path, mode) = if lib.name.starts_with('/') {
+                (lib.name.to_owned(), 0o444)
+            } else {
+                (["/usr/lib/x86_64-linux-gnu/", lib.name].concat(), 0o555)
+            };
+            fs.install(&path, Content::window(volume.clone(), lib.bytes));
+            fs.modes.insert(path, mode);
         }
         for data in files.resources() {
             fs.install(data.name, Content::window(volume.clone(), data.bytes));
