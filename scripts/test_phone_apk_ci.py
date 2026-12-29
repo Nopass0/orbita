@@ -106,6 +106,33 @@ class PhoneCi(unittest.TestCase):
                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ci.DEVICES["arguments"]()
 
+    def test_x86_runner_rechecks_kvm_before_each_boot_and_preserves_qmp(self):
+        path = ROOT / ".github/workflows/phone-apk.yml"
+        job = yaml.load(path.read_text(), Loader=yaml.BaseLoader)["jobs"]["phone"]
+        shell = next(s["run"] for s in job["steps"] if s.get("id") == "guests")
+        (self.base / "scripts").mkdir()
+        check = self.base / "scripts/qemu-ci-cpu.sh"
+        check.write_text('echo "$1" >> checks\necho kvm\n')
+        fake = self.base / "qemu"
+        fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        fake.chmod(0o700)
+        # Substitute both executables. Do not require or access a real KVM device.
+        shell = shell.replace("/usr/bin/qemu-system-x86_64", '"$GITHUB_WORKSPACE/qemu"')
+        shell = shell.replace('/usr/bin/python3 -B scripts/phone_apk_ci.py "$ARCH"',
+                              'for i in 1 2; do "$QEMU_BIN" -qmp stdio "two words"; done')
+        env = dict(os.environ, ARCH="x86_64", GITHUB_WORKSPACE=str(self.base),
+                   RUNNER_TEMP=str(self.base))
+        def execute():
+            return subprocess.run(["bash", "-euc", shell], cwd=self.base, env=env,
+                                  text=True, capture_output=True)
+        result = execute()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), ["-qmp", "stdio", "two words"] * 2)
+        self.assertEqual((self.base / "checks").read_text().splitlines(), ["kvm"] * 2)
+        check.write_text("exit 42\n")
+        result = execute()
+        self.assertEqual((result.returncode, result.stdout), (42, ""))
+
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
             todo = iter(ci.CASES)

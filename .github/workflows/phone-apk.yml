@@ -73,7 +73,21 @@ jobs:
           PY
       - name: Check native calls, screens and persistence without a guest NIC
         id: guests
-        run: /usr/bin/python3 -B scripts/phone_apk_ci.py "$ARCH"
+        run: |
+          if [[ "$ARCH" == x86_64 ]]; then
+            # The hosted runner may recreate /dev/kvm after the last
+            # descriptor closes. Check it at each boot, including reopens.
+            QEMU_BIN=$(mktemp "$RUNNER_TEMP/orbita-kvm.XXXXXXXX")
+            export QEMU_BIN
+            cat > "$QEMU_BIN" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/qemu-ci-cpu.sh" kvm >/dev/null
+          exec /usr/bin/qemu-system-x86_64 "$@"
+          SH
+            chmod 700 "$QEMU_BIN"
+          fi
+          /usr/bin/python3 -B scripts/phone_apk_ci.py "$ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() && (steps.guests.outcome == 'success' || steps.guests.outcome == 'failure') }}
         with:
