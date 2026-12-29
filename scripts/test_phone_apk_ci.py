@@ -63,6 +63,13 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(tuple(job["strategy"]["matrix"]["arch"]), ci.TARGETS)
         self.assertEqual(job["strategy"]["fail-fast"], "false")
         steps = job["steps"]
+        script = next(step["run"] for step in steps if "test_phone_apk_ci" in step.get("run", ""))
+        lines = script.replace("\\\n", " ").splitlines()
+        modules = next(line.split() for line in lines if "test_phone_apk_ci" in line)
+        self.assertIn("unittest", modules)
+        self.assertTrue({"test_qemu_apk_apkpaths", "test_qemu_apk_opentext", "test_qemu_apk_folio"} <= set(modules))
+        # A missing continuation is valid bash, but attempts to run the next test as a binary.
+        self.assertFalse(any(line.lstrip().startswith("test_qemu_apk_") for line in lines))
         guest = next(step for step in steps if step.get("id") == "guests")
         self.assertEqual(guest["env"]["PHONE_APK_TUNE"], "${{ inputs.tune }}")
         self.assertEqual(guest["env"]["PHONE_APK_NOTESIZE"], "${{ inputs.notesize }}")
