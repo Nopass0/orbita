@@ -136,7 +136,10 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
-        desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False):
+        desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
+        record_usb=False):
+    if record_usb and not usb_boot:
+        raise ValueError("screen recording requires an isolated offline USB boot")
     if usb_boot and (seed or reboot or private_medium or devices or network or pass_fds
                      or graphics or displays or portrait or desktop_mode or not callable(args.pkg)):
         raise ValueError("protected boot requires one isolated USB image")
@@ -243,6 +246,10 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             *devices, "-no-reboot",
             "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
+        if record_usb:
+            # In root (the private temporary working directory). The guest
+            # never sees this monitor and no TCP port or host display opens.
+            tail += ["-qmp", "unix:video.qmp,server=on,wait=off"]
         for index, scenario in enumerate([exercise, reboot] if reboot else [exercise]):
             if index:
                 shutil.copyfile(args.vars, root / "vars.fd")

@@ -11,9 +11,9 @@ on:
         type: boolean
         default: false
       release_pair:
-        description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
+        description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-archive-pair, fast-archive-quad, fast-fork-scalar]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-archive-pair|fast-archive-quad|fast-fork-scalar)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-short|fast-short-video)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -237,8 +237,21 @@ jobs:
             cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- \
               runtime::unix::receipt runtime::wayland::tests::damage
           fi
+      - name: Build one production USB kernel for short-click trials
+        if: inputs.release_pair == 'fast-short' || inputs.release_pair == 'fast-short-video'
+        run: |
+          PYTHONPATH=scripts python3 -B -m unittest test_telegram_short test_telegram_short_record
+          export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
+            --features v8-browser,desktop-screenshots,package-pipeline,desktop-usb-fast
+          cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-fast-short.efi
+          PYTHONPATH=scripts python3 -B - <<'PYTHON'
+          from pathlib import Path
+          import runpy
+          runpy.run_path("scripts/make-live-usb.py")["verify_loader"](Path("target/desktop-fast-short.efi").read_bytes())
+          PYTHON
       - name: Build ordinary desktop USB kernels with identical pinned system files
-        if: ${{ inputs.release_pair != 'disabled' }}
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video'
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
@@ -444,8 +457,17 @@ jobs:
               else:
                   raise ValueError("missing Telegram executable")
           PY
+      - name: Measure three short-click boots of the original Telegram
+        if: inputs.release_pair == 'fast-short' || inputs.release_pair == 'fast-short-video'
+        run: |
+          options=()
+          if [[ "$RELEASE_PAIR" == fast-short-video ]]; then options+=(--record); fi
+          bash scripts/qemu-ci-cpu.sh kvm
+          python3 -B scripts/qemu-telegram-short.py --cpu-accelerator kvm --program target/Telegram \
+            --efi target/desktop-fast-short.efi --system target/desktop.tar --runs 3 \
+            --click-ms 65 --hover-ms 25 --stable-ms 80 --out target/short-proof "${options[@]}"
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           mkdir target/source-proof
           spec=$(python3 -B scripts/desktop_usb_pairs.py "$RELEASE_PAIR")
@@ -619,6 +641,25 @@ jobs:
               print(policy, "medians", {k: statistics.median(row[k] for row in measurements)
                                         for k in measurements[0]})
           PYTHON
+      - name: Export only verified short-click views and timing reports
+        if: always() && (inputs.release_pair == 'fast-short' || inputs.release_pair == 'fast-short-video')
+        run: |
+          if [[ -d target/short-proof ]]; then
+            python3 -B scripts/telegram_short_public.py target/short-proof target/short-public
+          fi
+      - name: Save offline short-click evidence
+        if: always() && (inputs.release_pair == 'fast-short' || inputs.release_pair == 'fast-short-video')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-short
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/short-public/*.json
+            target/short-public/run-*/*.json
+            target/short-public/run-*/*.png
+            target/short-public/video/recording.json
+            target/short-public/video/telegram.mp4
       - name: Convert the captured frames
         if: always()
         run: |
@@ -627,7 +668,7 @@ jobs:
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Save only public window captures and numeric measurements
-        if: always() && inputs.release_pair != 'compact-fat'
+        if: always() && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: first-desktop-window
@@ -639,7 +680,7 @@ jobs:
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
       - name: Collect paired measurements and representative frames
-        if: success() && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
+        if: success() && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-pair-summary
