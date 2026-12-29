@@ -48,12 +48,18 @@ class Case(NamedTuple):
 
 
 def breakpoint_case(path):
+    return local_probe(path, "breakpoint")
+
+
+def local_probe(path, name):
     """Build only our local PIE. Record its bytes before the home-volume copy."""
+    if name not in ("breakpoint", "signal-queue"):
+        raise ValueError("unknown signal probe")
     if path.exists() or path.is_symlink():
         raise FileExistsError(path)
     subprocess.run(["gcc", "-std=gnu17", "-O2", "-fPIE", "-pie", "-Wl,-z,noexecstack",
                     "-Wall", "-Wextra", "-Werror", "-o", path,
-                    HERE / "fixtures/source-command/breakpoint.c"], check=True, timeout=45)
+                    HERE / "fixtures/source-command" / f"{name}.c"], check=True, timeout=45)
     data = path.read_bytes()
     # The pinned reader checks the program headers and actual dependencies.
     # Count its single-libc preads independently for this compiler's output.
@@ -73,13 +79,15 @@ def breakpoint_case(path):
         raise ValueError("invalid version table")
     extra = size + 28 + 10 + 16 + 16 * aux
     output = b"SIGTRAP SI_KERNEL on altstack, registers restored, three child signals verified\n"
-    return Case("breakpoint", (len(data), sha256(data).hexdigest()), headers, extra, 9, output, MODULES[:2])
+    if name == "signal-queue":
+        output = b"Queued signals: coalescing, real-time FIFO and handler verified\n"
+    return Case(name, (len(data), sha256(data).hexdigest()), headers, extra, 9, output, MODULES[:2])
 
 
 def select(mode, dd, bc, probe=None):
     if probe is not None:
-        if dd or bc or mode != "normal" or probe.name != "breakpoint":
-            raise ValueError("breakpoint requires its own normal launch")
+        if dd or bc or mode != "normal" or probe.name not in ("breakpoint", "signal-queue"):
+            raise ValueError("signal probe requires its own normal launch")
         return probe
     if (dd and bc) or mode not in (CATALOG_MODES if bc else MODES):
         raise ValueError("invalid command or refusal profile")
@@ -286,16 +294,19 @@ if __name__ == "__main__":
     group.add_argument("--bc", action="store_true", help="require a script and an indirect catalog dependency")
     group.add_argument("--breakpoint", action="store_true",
                        help="build the local PIE for a desktop-breakpoint kernel, omit --program")
+    group.add_argument("--signal-queue", action="store_true",
+                       help="build an x86-64 rt_tgsigqueueinfo probe, omit --program")
     parser.add_argument("--system", type=Path, required=True, help="native gawk.orbimg for bc, otherwise cat.orbimg")
     parser.add_argument("--mode", choices=CATALOG_MODES, default="normal")
     parser.add_argument("--embedded", action="store_true", help="require built-in user reader and mode-only fixture")
     parser.add_argument("--batched", action="store_true", help="require the test-source-disk AHCI counters")
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
-    if args.breakpoint != (args.program is None):
-        parser.error("provide either --program or --breakpoint")
-    if args.breakpoint and args.mode != "normal":
-        parser.error("--breakpoint requires the normal system components")
+    local = args.breakpoint or args.signal_queue
+    if local != (args.program is None):
+        parser.error("provide a program or a single local signal probe")
+    if local and args.mode != "normal":
+        parser.error("local probes require the normal system components")
     if args.batched and args.mode != "normal":
         parser.error("--batched requires a complete system read")
     if args.mode not in MODES and not args.bc:
@@ -303,8 +314,8 @@ if __name__ == "__main__":
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
-        program = directory / "probe" if args.breakpoint else args.program
-        probe = breakpoint_case(program) if args.breakpoint else None
+        program = directory / "probe" if local else args.program
+        probe = local_probe(program, "signal-queue" if args.signal_queue else "breakpoint") if local else None
         files = fixture(directory, program, args.system, args.mode, dd=args.dd, bc=args.bc, probe=probe)
         seed = "seed-source-linked" + ("-bc" if args.bc else "-dd" if args.dd else "")
         run(args, lambda *a: exercise(*a, files=files, mode=args.mode, embedded=args.embedded,

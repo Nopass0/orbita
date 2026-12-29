@@ -517,6 +517,22 @@ def breakpoint_activity(log, body):
                                          terminated=terminated, invalid=invalid)}
 
 
+def page_fault_class(line):
+    """Classify a complete user-mode page error without retaining register values."""
+    word = r"0x[0-9a-f]{1,16}"
+    match = re.fullmatch(r"Orbita OS FAULT: #PF page fault rip=" + word
+                         + r" cr2=" + word + r" err=0x([0-9a-f]{1,2}) cs=0x2b rsp=" + word, line)
+    if not match:
+        return None
+    # Only U/S, P, W/R and I/D. Reserved bits and impossible fetch-writes
+    # need separate interpretation. Do not label them as ordinary misses.
+    error = int(match[1], 16)
+    if error & ~0x17 or not error & 4 or error & 0x12 == 0x12:
+        return None
+    return dict(access="execute" if error & 16 else ("write" if error & 2 else "read"),
+                cause="protection" if error & 1 else "not_present")
+
+
 def faults(log, mapped, job):
     """Attribute only counters and fixed CPU categories to this mapped window."""
     begin, end = mapped.end(), job.start() if job else len(log)
@@ -546,6 +562,8 @@ def faults(log, mapped, job):
                 if kind == "general_protection" and " err=0x1a cs=0x2b " in last:
                     kind = "general_protection_idt3"
                 result["last_fault"] = kind
+                if kind == "page_fault" and (info := page_fault_class(last)):
+                    result["page_fault_class"] = info
                 break
 
     tag = "linux: Wayland child faults "

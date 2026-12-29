@@ -684,7 +684,7 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             12 => Ok(self.set_break(a)),
-            13..=15 | 62 | 127 | 128 | 131 | 157 | 200 | 234 => self.signal_call(r, args),
+            13..=15 | 62 | 127 | 128 | 131 | 157 | 200 | 234 | 297 => self.signal_call(r, args),
             24 => {
                 self.yield_thread();
                 Ok(0)

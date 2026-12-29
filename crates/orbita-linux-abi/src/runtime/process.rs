@@ -1008,8 +1008,9 @@ impl Machine<'_> {
         #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
         if self.parallel.enabled() {
             // A successful exec has already discarded rseq and TLS.
-            self.local.after_pair_exec(previous, self.family.pid() == 1);
+            self.local.cpu = if self.family.pid() == 1 { 1 } else { previous.cpu };
         }
+        self.local.keep_pending(previous);
         self.clear_tid = 0;
         self.family.active.execed = true;
         self.family.active.initializing_maps = false;

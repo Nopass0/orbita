@@ -238,7 +238,7 @@ impl Tasks {
             && self.pending.iter().all(|t| t.blocked_at_tick(now, events))
     }
 
-    pub(super) fn signal_from_parent(&mut self, bit: u64, sender: u64) -> Result<()> {
+    pub(super) fn signal_from_parent(&mut self, bit: u64, sender: u64, uid: u32) -> Result<()> {
         // Prefer a thread specifically waiting for this signal. Otherwise
         // use an unmasked thread, or keep the signal pending while masked.
         let index = self.pending.iter()
@@ -246,8 +246,17 @@ impl Tasks {
             .or_else(|| self.pending.iter().position(|t| t.local.unmasked(bit)))
             .unwrap_or(0);
         let target = self.pending.get_mut(index).ok_or(3)?;
-        target.local.record_sender(bit, sender);
+        target.local.parent_info(bit, sender, uid)?;
         let tid = target.tid;
+        self.notify(tid, bit);
+        Ok(())
+    }
+
+    pub(super) fn notify_info(
+        &mut self, tid: u64, sig: u64, bit: u64, info: &[u8; 128],
+    ) -> Result<()> {
+        let task = self.pending.iter_mut().find(|task| task.tid == tid).ok_or(3)?;
+        task.local.stage(sig, info)?;
         self.notify(tid, bit);
         Ok(())
     }

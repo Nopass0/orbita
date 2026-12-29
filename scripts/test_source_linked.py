@@ -85,6 +85,34 @@ class Evidence(unittest.TestCase):
             result(rejection)
 
     @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
+                         and shutil.which("gcc"), "needs Linux x86-64 gcc")
+    def test_signal_queue_fixture_checks_linux_and_the_complete_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory, "probe")
+            with self.assertRaises(ValueError):
+                API["local_probe"](program, "other")
+            probe = API["local_probe"](program, "signal-queue")
+            result = subprocess.run([program], capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, probe.output, b""))
+            self.assertEqual(API["input_file"](program, probe.executable), program.read_bytes())
+            with self.assertRaises(FileExistsError):
+                API["local_probe"](program, "signal-queue")
+        marker = (TRACE.replace("35544", str(probe.executable[0]))
+                  .replace("bytes=646", f"bytes={probe.extra}")
+                  .replace("header_bytes=848", f"header_bytes={probe.headers}")
+                  .replace("stdout=14", f"stdout={len(probe.output)}"))
+
+        def verify(log):
+            return API["metrics"](log, embedded=True, reader_profile="both", mode="normal", probe=probe)
+        self.assertEqual(verify(marker)["command"], "signal-queue")
+        for bad in (TRACE, marker.replace("enosys=0", "enosys=1"), marker.replace("exit=0", "exit=1"),
+                    marker.replace("stderr=0", "stderr=1")):
+            with self.assertRaises(ValueError):
+                verify(bad)
+        with self.assertRaises(ValueError):
+            API["select"]("normal", False, True, probe)
+
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
                          and shutil.which("gcc") and shutil.which("prlimit"), "needs Linux x86-64 gcc and prlimit")
     def test_breakpoint_fixture_requires_the_actual_program_size_and_reply(self):
         with tempfile.TemporaryDirectory() as directory:

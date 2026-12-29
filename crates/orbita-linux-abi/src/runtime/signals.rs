@@ -6,6 +6,7 @@ use crate::prelude::*;
 use super::{Machine, Memory, Registers, Result, process::Family};
 
 mod fpstate;
+mod queued;
 
 const KILL: u64 = 9;
 const STOP: u64 = 19;
@@ -103,6 +104,7 @@ pub(super) struct Local {
     // At most one entry per pending standard signal. The first sender
     // survives coalescing just as the first SIGCHLD status does.
     senders: Vec<(u64, u64)>,
+    queued: Vec<[u8; 128]>,
     child_status: Option<(u64, i32)>,
     alt: Alt,
     // Only a frame emitted by this runtime may be popped.
@@ -126,13 +128,12 @@ impl Local {
         self.pending == 0 && self.frames.is_empty() && !self.filters.active()
     }
 
-    // A signal sent by the other stopped thread may already be queued
-    // when this thread replaces its image. Keep the sender and mask.
-    #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
-    pub(super) fn after_pair_exec(&mut self, old: Self, primary: bool) {
-        self.cpu = if primary { 1 } else { old.cpu };
+    // Pending signals survive a successful exec. User frames, altstack,
+    // rseq and TLS still belong to the discarded image.
+    pub(super) fn keep_pending(&mut self, old: Self) {
         self.pending = old.pending;
         self.senders = old.senders;
+        self.queued = old.queued;
         self.child_status = old.child_status;
     }
 
@@ -228,6 +229,9 @@ impl Local {
     }
 
     fn info(&self, sig: u64, family: &Family) -> [u8; 128] {
+        if let Some(info) = self.queued_info(sig) {
+            return *info;
+        }
         let pid = family.local_pid();
         let bit = 1 << (sig - 1);
         let sender = self.senders.iter().find(|(b, _)| *b == bit).map_or(pid, |(_, p)| *p);
@@ -264,6 +268,7 @@ impl Local {
     fn clear(&mut self, sig: u64) {
         let bit = 1 << (sig - 1);
         self.pending &= !bit;
+        self.remove_info(sig);
         self.senders.retain(|(b, _)| *b != bit);
         if sig == 17 {
             self.child_status = None;
@@ -449,11 +454,13 @@ impl Machine<'_> {
                 return Ok(u64::from(self.local.no_new_privs));
             }
             15 => return self.return_signal(r),
+            297 => return self.queue_info(a, b, c, d),
             62 | 200 | 234 => {
                 let (tid, sig) = match r.rax {
                     62 if a == 0 || a == self.family.local_pid() => (self.tid, b),
                     62 if a <= i32::MAX as u64 => {
                         if b > 64 { return Err(22); }
+                        let uid = self.family.userns().uid();
                         let (tasks, dispositions, caller) = self.family.direct_child(a)?;
                         if b == 0 { return Ok(0); }
                         if b == STOP { return Err(95); }
@@ -466,7 +473,7 @@ impl Machine<'_> {
                         if handler == 1 || (handler == 0 && matches!(b, 17 | 18 | 23 | 28)) {
                             return Ok(0);
                         }
-                        tasks.signal_from_parent(bit(b)?, caller)?;
+                        tasks.signal_from_parent(bit(b)?, caller, uid)?;
                         self.family.rotate = true;
                         return Ok(0);
                     }
@@ -492,6 +499,9 @@ impl Machine<'_> {
                 }
                 if self.dispositions[sig as usize - 1].handler == 1 {
                     return Ok(0);
+                }
+                if sig >= 32 {
+                    return self.post_info(tid, sig, &Local::regular_info(sig, &self.family));
                 }
                 if tid == self.tid {
                     self.local.queue(bit(sig)?);

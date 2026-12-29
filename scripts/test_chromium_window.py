@@ -240,6 +240,26 @@ class ChromiumChecks(unittest.TestCase):
         self.assertFalse(check(log, dict(PROOF, browser="yandex"))["passed"])
         self.assertFalse(check(log, dict(proof, browser="untrusted"))["passed"])
 
+    def test_page_fault_access_codes_are_bounded_and_do_not_report_addresses(self):
+        def sample(code, ring="2b", rest=""):
+            line = (f"Orbita OS FAULT: #PF page fault rip=0xabcd cr2=0x8765 err=0x{code:x} "
+                    f"cs=0x{ring} rsp=0x76543210{rest}\r\n"
+                    "Orbita OS: user-mode fault - killing process, kernel continues\r\n")
+            return check(BOOT + START + FIRST + line + STOP, PROOF)
+
+        for err, access in ((4, "read"), (6, "write"), (20, "execute")):
+            for present, cause in enumerate(("not_present", "protection")):
+                row = sample(err + present)
+                self.assertFalse(row["passed"])
+                self.assertEqual(row["last_fault"], "page_fault")
+                self.assertEqual(row["page_fault_class"], {"access": access, "cause": cause})
+                self.assertNotIn("0x", json.dumps(row))
+        for row in (sample(2), sample(12), sample(22), sample(0x84), sample(4, "8"),
+                    sample(6, rest=" ignored"), sample(0x104)):
+            self.assertFalse(row["passed"])
+            self.assertNotIn("page_fault_class", row)
+            self.assertNotIn("0x", json.dumps(row))
+
     def test_user_faults_after_mapping_have_fixed_categories_without_registers(self):
         fault = ("Orbita OS FAULT: #GP general protection rip=0xDEAD err=0x1a cs=0x2b rsp=0xCAFE\r\n"
                  "Orbita OS: user-mode fault - killing process, kernel continues\r\n")
