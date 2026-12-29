@@ -68,8 +68,8 @@ def read(before, after, start, activity, *, expected, narrow):
                  narrow=narrow)
 
 
-def summary(rows, report):
-    change = reader.deltas(rows, POLICIES, FIELDS[2:])
+def summary(rows, report, policies=POLICIES):
+    change = reader.deltas(rows, policies, FIELDS[2:])
     return dict(guest_groups=rows, group_change=change,
                 paired_spread=dict(host_ns=local.spread(report["paired_change_ns"]),
                                    guest_us=local.spread(report["guest_us"]["paired_changes"]),

@@ -39,6 +39,9 @@ desktop-local-profile = ["desktop-usb-work"]
 # The measurement is identical across both variants of the group comparison.
 desktop-group-profile = ["desktop-usb-work", "orbita-linux-abi/launch-groups"]
 desktop-rx32 = ["desktop-usb-files", "orbita-linux-abi/source-rx32"]
+# Separate the copy policy from the common instrumentation in both runs.
+desktop-usb-csw = ["desktop-usb-files", "orbita-hw/protected-csw"]
+desktop-csw-profile = ["desktop-group-profile", "orbita-hw/protected-csw"]
 # Attribute fault cost and sampled primary use on the stopped desktop only.
 desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
 # Optional two-stage READ(10) on the protected USB system archive only.

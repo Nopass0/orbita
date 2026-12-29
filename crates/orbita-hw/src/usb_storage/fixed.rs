@@ -3,6 +3,9 @@
 //! boot path, device connection and identity before and after every request.
 use super::{Bulk, Disk, Phase};
 
+#[cfg(feature = "protected-csw")]
+pub(super) mod csw;
+
 /// A fixed-media read-only view. No underlying mutable disk or endpoint
 /// pair is handed back to the caller.
 pub struct ReadOnlyDisk<B>(Disk<B>);

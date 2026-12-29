@@ -880,6 +880,8 @@ enum BulkStage<'a> {
     In(usize),
     #[cfg(feature = "live-telegram")]
     ReadStatus,
+    #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+    CopyStatus { data: usize, out: &'a mut [u8] },
 }
 
 #[cfg(feature = "live-usb")]
@@ -1045,6 +1047,31 @@ impl Device {
         Ok(finish(bytes, &csw))
     }
 
+    // The caller retains one exclusive lease throughout these two
+    // stages. Never hand out a DMA address or an unfinished read.
+    #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+    pub(super) fn bulk_staged(
+        &mut self,
+        host: &mut Host,
+        dst: &mut [u8],
+        work: Option<&mut dyn FnMut()>,
+        accepted: impl FnOnce(usize, &Device, &Host) -> Result<()>,
+        csw: &mut [u8; 13],
+    ) -> Result<usize> {
+        let (data, count) = self.bulk_stage(host, BulkStage::In(dst.len()), work)?;
+        if count != dst.len() {
+            return Err("short USB data");
+        }
+        accepted(count, self, host)?;
+        let stage = BulkStage::CopyStatus { data, out: dst };
+        let (buffer, count) = self.bulk_stage(host, stage, None)?;
+        if count != csw.len() {
+            return Err("short CSW");
+        }
+        self.pipes[buffer].buffer.copy_out(csw);
+        Ok(count)
+    }
+
     // Return the completed buffer index and exact count. Every stage
     // checks both directions, including after any earlier timeout.
     fn bulk_stage(
@@ -1053,9 +1080,11 @@ impl Device {
         stage: BulkStage<'_>,
         work: Option<&mut dyn FnMut()>,
     ) -> Result<(usize, usize)> {
-        let (input, use_in_buffer, len) = match stage {
+        let (input, use_in_buffer, len) = match &stage {
             BulkStage::Out(data) => (false, false, data.len()),
-            BulkStage::In(len) => (true, true, len),
+            BulkStage::In(len) => (true, true, *len),
+            #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+            BulkStage::CopyStatus { .. } => (true, false, 13),
             #[cfg(feature = "live-telegram")]
             BulkStage::ReadStatus => (true, false, 13),
         };
@@ -1073,16 +1102,44 @@ impl Device {
             self.storage_pipe(use_in_buffer)?
         };
         let dma = &self.pipes[buffer].buffer;
-        if let BulkStage::Out(data) = stage {
+        if let BulkStage::Out(data) = &stage {
             dma.copy_in(data);
         }
         let address = dma.address;
+        #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+        if let BulkStage::CopyStatus { data, out } = &stage
+            && (*data != index || index == buffer || out.is_empty() || out.len() > BULK
+                || work.is_some()
+                || address.abs_diff(self.pipes[index].buffer.address) < BULK as u64)
+        {
+            return Err("invalid USB status buffers");
+        }
         let pipe = &mut self.pipes[index];
         let ptr = pipe.ring.push(address, len as u32, NORMAL | IOC | 4);
         // A timeout leaves the DMA buffer owned by the controller. Keep
         // it allocated and offline until the slot can be disabled.
         pipe.active = false;
-        let event = host.transfer_with_work(self.slot, pipe.endpoint.dci, ptr, work)?;
+        let event = match stage {
+            #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+            BulkStage::CopyStatus { out, .. } => {
+                // The data TRB completed. IN now targets the separate
+                // buffer freed by CBW. Copy only into the still-private
+                // destination, inside the original status timeout.
+                let mut copied = false;
+                let mut copy = || {
+                    if !copied {
+                        pipe.buffer.copy_out(out);
+                        copied = true;
+                    }
+                };
+                let event = host.transfer_with_work(self.slot, pipe.endpoint.dci, ptr, Some(&mut copy))?;
+                if !copied {
+                    return Err("USB data copy skipped");
+                }
+                event
+            }
+            _ => host.transfer_with_work(self.slot, pipe.endpoint.dci, ptr, work)?,
+        };
         let count = match event.length(len) {
             Ok(n) => n,
             Err(e) => {

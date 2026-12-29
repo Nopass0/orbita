@@ -281,3 +281,6 @@ mod pair {
         }
     }
 }
+
+#[cfg(feature = "protected-csw")]
+mod status;

@@ -213,6 +213,8 @@ enum Phase<'a> {
 mod fixed;
 #[cfg(any(feature = "protected-usb", feature = "test-source-desktop-usb"))]
 pub use fixed::ReadOnlyDisk;
+#[cfg(feature = "protected-csw")]
+pub use fixed::csw::{ReadStages, StatusBulk};
 
 /// A BOT connection to a block device with 512-byte logical sectors.
 pub struct Disk<B> {

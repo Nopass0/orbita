@@ -18,6 +18,7 @@ import desktop_usb_work as work
 import desktop_usb_touch as survey
 import desktop_usb_local as replies
 import desktop_usb_groups as sizes
+import desktop_usb_csw as stages
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -47,12 +48,13 @@ def boot_state(text, *, sectors=desktop_usb.SECTORS):
 
 def cold(text, *, sectors=desktop_usb.SECTORS):
     boot_state(text, sectors=sectors)
-    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text or replies.TAG in text or sizes.TAG in text:
+    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text or replies.TAG in text or sizes.TAG in text or stages.TAG in text:
         raise ValueError("program ran before activation in Files")
 
 
 def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False,
-           usb_touch=False, usb_local=False, direct=False, usb_groups=False, narrow=False):
+           usb_touch=False, usb_local=False, direct=False, usb_groups=False, narrow=False,
+           usb_csw=False, staged=False):
     """Correlate the release admission and window, independent of test logging."""
     cold(before)
     boot_state(after)
@@ -77,12 +79,14 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
     groups = sizes.read(before, after, guest, activity, expected=usb_groups, narrow=narrow)
     if sum((usb_local, usb_touch, usb_groups)) > 1 or (usb_reader and usb_work):
         raise ValueError("unexpected overlapping USB profiles")
+    status = stages.read(before, after, guest, activity, groups, expected=usb_csw, staged=staged)
     proof = reader.read(before, after, guest, expected=usb_reader)
     return dict(program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], pid=pid,
                 **({"guest_work": activity} if activity else {}),
                 **({"guest_touch": probe} if probe else {}),
                 **({"guest_local": local} if local else {}),
                 **({"guest_groups": groups} if groups else {}),
+                **({"guest_csw": status} if status else {}),
                 **({"private_reader": proof} if proof else {}),
                 launched_from="files", double_clicks=int(not run_button), run_clicks=int(run_button),
                 welcome_clicks=1, network=False, system_index=not full_system,
@@ -198,7 +202,7 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
 
 RANKS = ("first", "second", "third")
 MEDIA_POLICIES = ("media-gdtr", "gdtr-cow-media")
-MEASURED = ("usb-profile", "usb-work", "usb-reader", "usb-touch", "usb-local", "usb-rx32")
+MEASURED = ("usb-profile", "usb-work", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw")
 WORKING = ("usb-work", "usb-touch")
 POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", *MEASURED, *MEDIA_POLICIES)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
@@ -268,7 +272,7 @@ def control_policy(variant):
         raise ValueError("unknown release variant")
     if variant == "usb-reader":
         return "usb-profile"
-    if variant in ("usb-touch", "usb-local", "usb-rx32"):
+    if variant in ("usb-touch", "usb-local", "usb-rx32", "usb-csw"):
         return "usb-work"
     return "gdtr-cow" if variant == "gdtr-cow-media" else "base"
 
@@ -287,6 +291,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     by_policy = {p: [] for p in hashes}
     local = {p: [] for p in hashes}
     groups = {p: [] for p in hashes}
+    status = {p: [] for p in hashes}
     starts, proofs = {policy: [] for policy in hashes}, []
     if variant in ("usb-pair", *MEASURED, *MEDIA_POLICIES) and not (full_system and run_button):
         raise ValueError("USB pairing requires a full system and Run")
@@ -306,7 +311,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                     or data["device_writes"] != 0 or data["device_reads_after_selection_bytes"] <= 0
                     or not .04 < data["changed_fraction"] <= 1):
                 raise ValueError("unmatched release sample")
-            if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32"):
+            if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw"):
                 ops = data.get("device_read_operations_after_selection")
                 count = data["device_reads_after_selection_bytes"]
                 if (type(ops) is not int or type(count) is not int or not 0 < ops <= count // 512
@@ -324,17 +329,24 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 proofs.append(reader.check(data.get("private_reader"), guest[-1]))
             elif "private_reader" in data:
                 raise ValueError("unexpected private reader in ordinary USB sample")
-            if policy in (*WORKING, "usb-local", "usb-rx32"):
+            if policy in (*WORKING, "usb-local", "usb-rx32", "usb-csw"):
                 activity = work.check(data.get("guest_work"), guest[-1])
                 activities.append(activity)
                 by_policy[policy].append(activity)
             elif "guest_work" in data:
                 raise ValueError("unexpected USB activity outside measured kernel")
-            if variant == "usb-rx32":
+            if variant in ("usb-rx32", "usb-csw"):
                 groups[policy].append(sizes.check(data.get("guest_groups"), guest[-1], activity,
-                                                  narrow=policy == variant))
+                                                  narrow=policy == "usb-rx32"))
             elif "guest_groups" in data:
                 raise ValueError("unexpected profile outside paired group launch")
+            if variant == "usb-csw":
+                status[policy].append(stages.check(data.get("guest_csw"), guest[-1], activity,
+                                                   groups[policy][-1], staged=policy == variant))
+                if count < CLIENT["SYSTEM"][0] + status[policy][-1]["bytes"]:
+                    raise ValueError("USB file and archive exceed device traffic")
+            elif "guest_csw" in data:
+                raise ValueError("unexpected USB phases outside paired launch")
             if variant == "usb-local":
                 local[policy].append(replies.check(data.get("guest_local"), guest[-1], activity,
                                                     direct=policy == variant))
@@ -366,7 +378,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
                   gesture="run" if run_button else "double", system_index=not full_system,
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
-    if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32"):
+    if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw"):
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = operations
@@ -381,24 +393,28 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                       work_change=reader.deltas(by_policy, WORKING, (*work.TIMES, *work.IO, "forks")))
     if variant == "usb-reader":
         report["private_readers"] = proofs
-    if variant in ("usb-reader", "usb-touch", "usb-local", "usb-rx32"):
+    if variant in ("usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw"):
         report.update(guest_starts=starts,
                       device_pair=reader.deltas(operations, (control, variant), ("bytes", "operations")),
                       guest_us=reader.deltas(starts, (control, variant), profile.DURATIONS))
     elif variant in MEASURED:
         report["guest_starts"] = guest
         report["guest_median_us"] = {k: median(row[k] for row in guest) for k in profile.DURATIONS}
-    if variant in ("usb-local", "usb-rx32"):
+    if variant in ("usb-local", "usb-rx32", "usb-csw"):
         report.update(guest_work=by_policy,
                       work_change=reader.deltas(by_policy, (control, variant),
                                                 (*work.TIMES, *work.IO, "forks")))
-        report.update(sizes.summary(groups, report) if variant == "usb-rx32"
-                      else replies.summary(local, report))
+        if variant == "usb-local":
+            report.update(replies.summary(local, report))
+        else:
+            report.update(sizes.summary(groups, report, (control, variant)))
+            if variant == "usb-csw":
+                stages.summarize(status, report)
     return report
 
 
 def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False,
-             emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False):
+             emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False, csw_pair=False):
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
@@ -473,10 +489,11 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     policy = sample[0].partition("-")[2] if sample is not None else None
     measured = usb_profile or policy in MEASURED
     report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system,
-                    usb_profile=measured, usb_work=policy in (*WORKING, "usb-local", "usb-rx32"),
+                    usb_profile=measured, usb_work=policy in (*WORKING, "usb-local", "usb-rx32", "usb-csw"),
                     usb_reader=policy == "usb-reader", usb_touch=policy == "usb-touch",
                     usb_local=local_pair, direct=policy == "usb-local",
-                    usb_groups=group_pair, narrow=policy == "usb-rx32")
+                    usb_groups=group_pair or csw_pair, narrow=policy == "usb-rx32",
+                    usb_csw=csw_pair, staged=policy == "usb-csw")
     if usb_pair:
         operations = final[1] - baseline[1]
         if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
@@ -514,7 +531,7 @@ def boot_trial(args):
 
     def trial(qmp, out, root, verifier):
         digest = loaded[BUILD["LOADER"]]["sha256"]
-        paired = {key: True for key in ("local_pair", "group_pair") if getattr(args, key, False)}
+        paired = {key: True for key in ("local_pair", "group_pair", "csw_pair") if getattr(args, key, False)}
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
                  run_button=args.run_button, full_system=args.index is None,
                  usb_pair=args.usb_pair or getattr(args, "reader_pair", False)
@@ -533,6 +550,8 @@ def main():
                         help="require the visible Run action and click it once instead of the tile")
     parser.add_argument("--usb-profile", action="store_true",
                         help="require numeric launch stages after a real native view accepts pixels")
+    parser.add_argument("--csw-pair", action="store_true",
+                        help="measure BOT phases on both matched USB work kernels")
     parser.add_argument("--group-pair", action="store_true",
                         help="measure actual RX and R group sizes in both USB work kernels")
     parser.add_argument("--local-pair", action="store_true",
@@ -555,6 +574,12 @@ def main():
         parser.error("USB pair samples require --usb-pair")
     if args.sample and args.sample.partition("-")[2] in MEDIA_POLICIES and (args.index is not None or not args.run_button):
         parser.error("Media comparison requires --full-system and --run-button")
+    if args.csw_pair and (args.group_pair or args.local_pair or args.touch_pair or args.reader_pair
+                          or args.usb_pair or args.sample not in [
+                              f"{rank}-{p}" for rank in RANKS for p in stages.POLICIES]):
+        parser.error("--csw-pair needs one matched USB activity sample without other pairs")
+    if args.sample and args.sample.endswith("-usb-csw") and not args.csw_pair:
+        parser.error("USB status samples require --csw-pair")
     if args.group_pair and (args.local_pair or args.touch_pair or args.reader_pair or args.usb_pair
                             or args.sample not in [f"{rank}-{p}" for rank in RANKS for p in sizes.POLICIES]):
         parser.error("--group-pair needs one matched USB activity sample without other pairs")

@@ -6,12 +6,16 @@ use payload::{Payload, Sample};
 use super::{Timing, Window, micros};
 use crate::abi::background::linux_window::ParkedDesktop;
 use crate::boot::packages::desktop::program_counts;
+#[cfg(feature = "desktop-csw-profile")]
+use crate::live::session::readonly::csw;
 use core::fmt;
 use orbita_fs::fat::frozen::ReadCounts;
 use orbita_linux_abi::runtime::LaunchProfile;
 
 pub(super) struct Work {
     baseline: ReadCounts,
+    #[cfg(feature = "desktop-csw-profile")]
+    stages: csw::Sample,
     measured: Option<Summary>,
     #[cfg(feature = "desktop-local-profile")]
     local: Option<crate::abi::foreign::desktop::local_profile::Totals>,
@@ -23,6 +27,8 @@ struct Summary {
     forks: u64,
     top: [(u16, u64); 8],
     io: Payload,
+    #[cfg(feature = "desktop-csw-profile")]
+    stages: Option<csw::Sample>,
     #[cfg(feature = "desktop-group-profile")]
     groups: Option<orbita_linux_abi::runtime::GroupReport>,
     #[cfg(feature = "desktop-usb-touch")]
@@ -55,6 +61,8 @@ impl Summary {
             forks: p.forks,
             top: p.top,
             io: Sample::from(b).since(Sample::from(a))?,
+            #[cfg(feature = "desktop-csw-profile")]
+            stages: None,
             #[cfg(feature = "desktop-group-profile")]
             groups: p.groups,
             #[cfg(feature = "desktop-usb-touch")]
@@ -72,6 +80,8 @@ impl Window {
         {
             t.work = Some(Work {
                 baseline, measured: None,
+                #[cfg(feature = "desktop-csw-profile")]
+                stages: csw::sample(),
                 #[cfg(feature = "desktop-local-profile")]
                 local: Some(Default::default()),
             });
@@ -100,6 +110,12 @@ impl Window {
                 && let Some(end) = program_counts(name)
             {
                 w.measured = Summary::measure(w.baseline, end, p);
+                #[cfg(feature = "desktop-csw-profile")]
+                if let Some(row) = &mut w.measured {
+                    row.stages = csw::sample().since(
+                        w.stages, row.io.commands, row.io.sectors, row.io.wait_ns,
+                    );
+                }
                 #[cfg(feature = "desktop-usb-touch")]
                 if let Some(row) = &mut w.measured { row.probe_us = probe_us; }
             }
@@ -126,6 +142,10 @@ impl Timing {
             #[cfg(feature = "desktop-group-profile")]
             if let Some(groups) = &row.groups {
                 orbita_platform::log_record_fmt(format_args!("usb-groups: pid={owner} {groups}"));
+            }
+            #[cfg(feature = "desktop-csw-profile")]
+            if let Some(stages) = &row.stages {
+                orbita_platform::log_record_fmt(format_args!("usb-csw: pid={owner} {stages}"));
             }
             #[cfg(feature = "desktop-local-profile")]
             if let Some(replies) = self.work.as_ref().and_then(|w| w.local.as_ref()) {

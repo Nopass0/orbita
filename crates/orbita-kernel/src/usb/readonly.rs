@@ -1,5 +1,5 @@
 //! Exclusive read-only BOT transport for the selected boot generation.
-//! Move the buses out of the inventory for one synchronous USB stage.
+//! Move the buses out of the inventory for synchronous USB transfers.
 //! The controller, its DMA buffers and the endpoint rings stay together.
 use super::{ACTIVE, Bus, Device, Host, Ordering, Result, USB, Vec};
 use crate::live::session::readonly::retire;
@@ -122,6 +122,42 @@ impl Bulk for Endpoints {
 
     fn poll_status(&mut self, _: &mut [u8; 13]) -> Result<bool> {
         Err("protected USB source")
+    }
+}
+
+#[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+impl orbita_hw::usb_storage::StatusBulk for Endpoints {
+    fn recv_staged(
+        &mut self,
+        dst: &mut [u8],
+        work: Option<&mut dyn FnMut()>,
+        accepted: &mut dyn FnMut(usize) -> Result<()>,
+        csw: &mut [u8; 13],
+    ) -> Result<usize> {
+        let (boot, controller) = (self.boot, self.controller);
+        self.transfer(|device, host, interface| {
+            // Keep both buffers and both rings in the same exclusive
+            // lease. Recheck the original route at the stage boundary.
+            let checked = |n, device: &Device, host: &Host| {
+                {
+                    let inventory = USB.try_lock().ok_or("USB inventory busy")?;
+                    if !ACTIVE.load(Ordering::Acquire) || inventory.disks != 1 || !inventory.buses.is_empty() {
+                        return Err("lost USB lease");
+                    }
+                }
+                if !device.route.direct()
+                    || device.hub.is_some()
+                    || device.disk != Some(0)
+                    || device.storage_interface != Some(interface)
+                    || !boot.matches_storage(controller, host.pci, device.port, interface)
+                    || !device.attached(host)
+                {
+                    return Err("USB storage changed between stages");
+                }
+                accepted(n)
+            };
+            device.bulk_staged(host, dst, work, checked, csw)
+        })
     }
 }
 

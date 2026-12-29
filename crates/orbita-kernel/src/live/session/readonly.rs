@@ -10,6 +10,9 @@ use orbita_hw::usb_storage::ReadOnlyDisk;
 use orbita_std::println;
 use spin::Once;
 
+#[cfg(feature = "desktop-csw-profile")]
+pub(crate) mod csw;
+
 static BOOT: Once<Result<(BootDevice, u32)>> = Once::new();
 static OPENED: AtomicBool = AtomicBool::new(false);
 static RETIRED: AtomicBool = AtomicBool::new(false);
@@ -134,14 +137,37 @@ fn physical(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
 }
 
 impl Partition {
+    #[cfg(not(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile")))]
+    fn command(&mut self, at: u32, dst: &mut [u8], work: Option<&mut dyn FnMut()>) -> bool {
+        match work {
+            Some(work) => self.disk.read_with_work(at, dst, work),
+            None => self.disk.read(at, dst),
+        }.is_ok()
+    }
+
+    #[cfg(any(feature = "desktop-usb-csw", feature = "desktop-csw-profile"))]
+    fn command(&mut self, at: u32, dst: &mut [u8], work: Option<&mut dyn FnMut()>) -> bool {
+        let bsp = self.bsp;
+        let clock = || {
+            if cfg!(feature = "desktop-csw-profile") {
+                (crate::gui::now_s() * 1_000_000_000.) as u64
+            } else {
+                0
+            }
+        };
+        let Ok(_completed) = self.disk.read_csw(
+            at, dst, work, cfg!(feature = "desktop-usb-csw"), &|| current(bsp), clock,
+        ) else { return false };
+        #[cfg(feature = "desktop-csw-profile")]
+        csw::note(_completed);
+        true
+    }
+
     fn transfer(&mut self, lba: u32, dst: &mut [u8], work: Option<&mut dyn FnMut()>) -> bool {
         let at = physical(self.boot.first, self.boot.sectors, lba, dst.len());
         if let Some(at) = at
             && current(self.bsp)
-            && match work {
-                Some(work) => self.disk.read_with_work(at, dst, work),
-                None => self.disk.read(at, dst),
-            }.is_ok()
+            && self.command(at, dst, work)
             && current(self.bsp)
         {
             return true;
