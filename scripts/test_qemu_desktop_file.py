@@ -195,12 +195,12 @@ class DesktopLaunch(unittest.TestCase):
         marker = "desktop: native window opened"
         def trial(mode):
             counts = "issued=8 matched=7 handed=4 leader=3" if mode else "issued=0 matched=0 handed=0 leader=0"
-            sample = (f"linux: Wayland scheduler first repeat={mode} eligible=8 {counts} "
+            sample = (f"linux: Wayland scheduler first repeat={mode} eligible=8 {counts} pairs={mode} "
                       "configure_main_us=8400 configure_workers_us=1500 queued_us=1200 "
                       "queued_full_us=600 peer_us=3700\n")
             misses = ("linux: Wayland misses first timer=0 stopped=0 deferred=0 invalid=0 failed=0 "
                       f"blocked=0 other=0 pid_tid={mode} tid_pid=0 pid_time=0 time_pid=0 "
-                      f"tid_time=0 time_tid=0 time_time=0 misc=0 abab={mode}\n")
+                      "tid_time=0 time_tid=0 time_time=0 misc=0\n")
             return (RANGES.replace("calls=70", "calls=1000")
                     .replace(marker, header + sample + misses + runtime + marker) + response)
         def parse(text, mode="repeat", response=True):
@@ -210,7 +210,7 @@ class DesktopLaunch(unittest.TestCase):
             parsed = parse(log, policy)
             self.assertEqual(parsed["scheduler"]["leader"], 3 * mode)
             self.assertEqual(parsed["scheduler"]["pid_tid"], mode)
-            self.assertEqual(parsed["scheduler"]["abab"], mode)
+            self.assertEqual(parsed["scheduler"]["pairs"], mode)
             line = next(row for row in log.splitlines(True) if "Wayland misses" in row)
             for invalid in (log.replace(line, ""), log.replace(line, line * 2),
                             log.replace(line, "") + line, log.replace(line, "dual " + line)):
@@ -233,22 +233,24 @@ class DesktopLaunch(unittest.TestCase):
             parse(rejected)
         self.assertIn("forks=1", str(failed.exception))
         self.assertIn("pid_tid=1", str(failed.exception))
-        self.assertIn("abab=1", str(failed.exception))
+        self.assertIn("pairs=1", str(failed.exception))
         missed = log.replace("matched=7 handed=4 leader=3", "matched=0 handed=0 leader=0")
-        missed = missed.replace("pid_tid=1", "pid_tid=8").replace("abab=1", "abab=8")
-        with self.assertRaisesRegex(ValueError, r"matched=0 .*pid_tid=8 .*abab=8"):
+        missed = missed.replace("pid_tid=1", "pid_tid=8").replace("pairs=1", "pairs=0")
+        with self.assertRaisesRegex(ValueError, r"matched=0 .*pairs=0 .*pid_tid=8"):
             parse(missed)
         for category in ("timer", "stopped", "deferred", "failed", "blocked", "other"):
             altered = log.replace("pid_tid=1", "pid_tid=0").replace(category + "=0", category + "=1", 1)
-            with self.assertRaises(ValueError):
-                parse(altered)
-            self.assertEqual(parse(altered.replace("abab=1", "abab=0"))["scheduler"][category], 1)
+            self.assertEqual(parse(altered)["scheduler"][category], 1)
+        for count in (0, 7):
+            paired = parse(log.replace("pairs=1", f"pairs={count}"))
+            self.assertEqual(paired["scheduler"]["pairs"], count)
+        with self.assertRaises(ValueError):
+            parse(trial(0).replace("pairs=0", "pairs=1"), "plain")
         with self.assertRaises(ValueError):
             parse(log.replace("pid_tid=1", "pid_tid=0").replace("timer=0", "timer=1", 1)
-                  .replace("abab=1", "abab=0").replace("timers=2", "timers=0"))
+                  .replace("timers=2", "timers=0"))
         with self.assertRaises(ValueError):
-            parse(log.replace("pid_tid=1", "pid_tid=0").replace("invalid=0", "invalid=1")
-                  .replace("abab=1", "abab=0"))
+            parse(log.replace("pid_tid=1", "pid_tid=0").replace("invalid=0", "invalid=1"))
         self.assertNotIn("unrelated", str(failed.exception))
         self.assertNotIn("top=", str(failed.exception))
         with self.assertRaisesRegex(ValueError, "out-of-range scheduler counters"):
@@ -259,7 +261,7 @@ class DesktopLaunch(unittest.TestCase):
                          ("matched=7", "matched=9"), ("handed=4", "handed=8"),
                          ("pid_tid=1", "pid_tid=0"), ("pid_tid=1", "pid_tid=2"),
                          ("pid_tid=1", "pid_tid=01"), ("pid_tid=1", "pid_tid=1 extra"),
-                         ("abab=1", "abab=2"), ("abab=1", "abab=-1"), ("misc=0", "misc=²"),
+                         ("pairs=1", "pairs=8"), ("pairs=1", "pairs=-1"), ("misc=0", "misc=²"),
                          ("leader=3", "leader=0"), ("leader=3", "leader=5"),
                          ("turns=118", "turns=513"), ("batches=12", "batches=11"),
                          ("limit=128", "limit=256"), ("calls=800", "calls=490"),

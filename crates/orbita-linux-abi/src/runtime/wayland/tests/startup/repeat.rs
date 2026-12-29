@@ -180,7 +180,7 @@ fn any_earlier_peer_runs_before_the_main_thread() {
 
 #[cfg(feature = "repeat-handoff")]
 #[test]
-fn two_alternating_pairs_are_diagnostic_only_and_need_the_exact_batch_suffix() {
+fn alternating_pairs_yield_only_with_the_exact_batch_suffix_and_preserve_the_result() {
     for (suffix, abab) in [([39, 186], 1), ([186, 39], 0), ([39, 39], 0)] {
         let mut fs = Store::new();
         let (mut m, _stream, mut r, tid) = launch(&mut fs);
@@ -201,14 +201,23 @@ fn two_alternating_pairs_are_diagnostic_only_and_need_the_exact_batch_suffix() {
         r.rip += 2;
         r.rax = 186;
         r.rax = m.dispatch(&mut r, [0; 6]).unwrap().unwrap();
+        let pc = r.rip;
         m.after_entry(&mut r, LocalReplies::default(), 186, true, Some(offer)).unwrap();
-        assert_eq!((m.tid, r.rax), (tid, tid));
+        if abab == 1 {
+            // The leader has been selected. Its turn is only charged
+            // after it has actually run, on the next timer.
+            assert_eq!((m.tid, turns(&m)), (1, 1));
+            resume_worker(&mut m, &mut r, tid);
+            let frame = &m.display.as_ref().unwrap().frame;
+            assert_eq!((frame.metrics.as_ref().unwrap().batch_handoffs, turns(&m)), (2, 2));
+        }
+        assert_eq!((m.tid, r.rax, r.rip), (tid, tid, pc));
         assert_eq!(m.take_repeat(true), None);
         let stats = m.launch.finish().unwrap();
-        assert_eq!(stats.repeat, [1, 1, 0, 0, 0]);
-        assert_eq!(stats.repeat_misses[7], 1);
-        assert_eq!(stats.repeat_misses[..15].iter().sum::<u16>(), 1);
-        assert_eq!(stats.repeat_misses[15], abab);
+        assert_eq!(stats.repeat, [1, 1, abab, abab, abab]);
+        assert_eq!(stats.repeat_pairs, abab);
+        assert_eq!(stats.repeat_misses[7], 1 - abab);
+        assert_eq!(stats.repeat_misses.iter().sum::<u16>(), 1 - abab);
     }
 }
 
@@ -226,13 +235,13 @@ fn an_issued_entry_has_one_reason_and_unsuccessful_calls_never_match_the_pair() 
         resume_worker(&mut m, &mut r, tid);
         let mut key = m.take_repeat(true).unwrap();
         m.launch.repeat_stop(Some(crate::kernel::Stop::Syscall));
-        key.tail = [186, 39];
+        key.tail = if slot == 8 { [186, 186] } else { [186, 39] };
         m.after_entry(&mut r, LocalReplies::count_only(count), n, ok, Some(key)).unwrap();
         assert_eq!(m.tid, tid);
         let stats = m.launch.finish().unwrap();
         assert_eq!(stats.repeat_misses[slot], 1);
-        assert_eq!(stats.repeat_misses[..15].iter().sum::<u16>(), 1);
-        assert_eq!(stats.repeat_misses[15], u16::from(slot == 8));
+        assert_eq!(stats.repeat_misses.iter().sum::<u16>(), 1);
+        assert_eq!(stats.repeat_pairs, 0);
     }
 }
 

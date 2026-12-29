@@ -374,6 +374,10 @@ jobs:
                   if (stats["repeat"] != int(policy == "repeat") or result["clicks"] != 1
                           or not result["verified_transfer"] or result["owner"]["compact"] != 1):
                       raise ValueError("unmatched cold desktop scheduler trial")
+                  # Both sets are subsets of matched entries. Their lower
+                  # bound must prove a real handoff from an alternating pair.
+                  if policy == "repeat" and stats["leader"] + stats["pairs"] <= stats["matched"]:
+                      raise ValueError("no confirmed alternating handoff to leader")
                   row = dict(first_us=result["acquisition_to_frame_us"],
                              queue_us=result["acquisition_to_queue_us"],
                              from_queue_us=result["queue_to_frame_us"],

@@ -52,13 +52,16 @@ pub struct LaunchProfile {
     /// completed short FIFO transfers and those won by the primary leader.
     #[cfg(feature = "repeat-profile")]
     pub repeat: [u16; 5],
+    /// Subset of successful matches from two identical adjacent pairs
+    /// of distinct local call numbers. This does not extend the budget.
+    #[cfg(feature = "repeat-profile")]
+    pub repeat_pairs: u16,
     /// Exclusive reasons an issued short entry did not match. In order:
     /// timer, other stop, I/O retry, wrong owner or local count, error,
     /// blocked call, other nonlocal call, PID→TID, TID→PID, PID→time,
     /// time→PID, TID→time, time→TID, time→time, other local transition.
-    /// Slot 15 counts the subset with two adjacent identical AB pairs.
     #[cfg(feature = "repeat-profile")]
-    pub repeat_misses: [u16; 16],
+    pub repeat_misses: [u16; 15],
     /// Linux syscall handlers, including retries of deferred operations.
     pub dispatch: u64,
     /// Wayland service and the notification pump, outside syscall handlers.
@@ -245,7 +248,6 @@ pub(super) enum Miss {
     TimeTid,
     TimeTime,
     OtherLocal,
-    Abab,
 }
 
 #[cfg(feature = "repeat-profile")]
@@ -256,7 +258,24 @@ pub(super) struct Offer {
     pub tail: [u8; 2],
 }
 
+#[cfg(feature = "repeat-profile")]
+impl Offer {
+    // Entries 63 and 64 were answered locally. Only use this evidence
+    // after entries 65 and 66 were each dispatched in full for this TID.
+    pub(super) fn alternating(self, number: u64) -> bool {
+        self.number != number && self.tail.map(u64::from) == [self.number, number]
+    }
+}
+
 impl Monitor {
+    #[cfg(feature = "repeat-profile")]
+    pub(super) fn paired_match(&mut self) {
+        if let Some(active) = &mut self.active {
+            let count = &mut active.report.repeat_pairs;
+            *count = count.saturating_add(1);
+        }
+    }
+
     #[cfg(feature = "repeat-profile")]
     pub(super) fn missed(&mut self, event: Miss) {
         if let Some(active) = &mut self.active {
@@ -288,9 +307,6 @@ impl Monitor {
             _ => Miss::OtherLocal,
         };
         self.missed(transition);
-        if offer.number != number && offer.tail.map(u64::from) == [offer.number, number] {
-            self.missed(Miss::Abab);
-        }
     }
 
     #[cfg(feature = "repeat-profile")]

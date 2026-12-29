@@ -645,18 +645,19 @@ impl Session {
                 #[cfg(feature = "test-source-slice")]
                 {
                     let [eligible, issued, matched, handed, leader] = profile.repeat;
+                    let pairs = profile.repeat_pairs;
                     let mode = u8::from(orbita_linux_abi::runtime::wayland::REPEAT_HANDOFF);
                     let phase = &profile.by_wayland[1];
                     report.line(format_args!(
-                        "linux: Wayland scheduler first repeat={mode} eligible={eligible} issued={issued} matched={matched} handed={handed} leader={leader} configure_main_us={} configure_workers_us={} queued_us={} queued_full_us={} peer_us={}",
+                        "linux: Wayland scheduler first repeat={mode} eligible={eligible} issued={issued} matched={matched} handed={handed} leader={leader} pairs={pairs} configure_main_us={} configure_workers_us={} queued_us={} queued_full_us={} peer_us={}",
                         phase.role_us[0], phase.role_us[1], phase.worker_wait_us[0],
                         phase.queued_full_us, phase.main_with_ready_peer_us,
                     ));
                     let [timer, stopped, deferred, invalid, failed, blocked, other, pid_tid,
-                        tid_pid, pid_time, time_pid, tid_time, time_tid, time_time, misc, abab]
+                        tid_pid, pid_time, time_pid, tid_time, time_tid, time_time, misc]
                         = profile.repeat_misses;
                     report.line(format_args!(
-                        "linux: Wayland misses first timer={timer} stopped={stopped} deferred={deferred} invalid={invalid} failed={failed} blocked={blocked} other={other} pid_tid={pid_tid} tid_pid={tid_pid} pid_time={pid_time} time_pid={time_pid} tid_time={tid_time} time_tid={time_tid} time_time={time_time} misc={misc} abab={abab}"
+                        "linux: Wayland misses first timer={timer} stopped={stopped} deferred={deferred} invalid={invalid} failed={failed} blocked={blocked} other={other} pid_tid={pid_tid} tid_pid={tid_pid} pid_time={pid_time} time_pid={time_pid} tid_time={tid_time} time_tid={time_tid} time_time={time_time} misc={misc}"
                     ));
                 }
                 report.line(format_args!(

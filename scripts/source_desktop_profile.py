@@ -126,11 +126,11 @@ def scheduler_activity(log, policy, calls, elapsed):
         return {}
     if policy not in ("plain", "repeat"):
         raise ValueError("unknown scheduler policy")
-    data = counters(log, "scheduler", "repeat eligible issued matched handed leader "
+    data = counters(log, "scheduler", "repeat eligible issued matched handed leader pairs "
                     "configure_main_us configure_workers_us queued_us queued_full_us peer_us")
     local_transitions = "pid_tid tid_pid pid_time time_pid tid_time time_tid time_time misc"
     misses = counters(log, "misses", "timer stopped deferred invalid failed blocked other "
-                      + local_transitions + " abab")
+                      + local_transitions)
     leader = counters(log, "leader", "turns batches limit")
     local = re.findall(r"^linux: Wayland local first calls=(0|[1-9][0-9]{0,19})$", log, re.M)
     ticks = re.findall(r"^linux: Wayland first elapsed_ms=\d+ calls=\d+ timers=(0|[1-9][0-9]{0,19}) ", log, re.M)
@@ -159,10 +159,9 @@ def scheduler_activity(log, policy, calls, elapsed):
     batches, handed = leader["batches"], data["handed"]
     normal = batches - handed
     repeat = policy == "repeat"
-    # Each issued short entry has exactly one outcome. ABAB is a subset
-    # of successful different local calls. It cannot count as a handoff.
-    distinct = sum(misses[key] for key in local_transitions.split())
-    rejected = sum(misses.values()) - misses["abab"]
+    # A repeated pair is a subset of matched entries. The two
+    # dispatches still have to pass the ordinary queue checks.
+    rejected = sum(misses.values())
     # Exit and fault stops need not contribute a dispatch. Other consumed
     # short offers, including deferrals, have a real trap in first_calls.
     trapped = data["issued"] - misses["timer"] - misses["stopped"]
@@ -174,7 +173,7 @@ def scheduler_activity(log, policy, calls, elapsed):
             or data["issued"] != (data["eligible"] if repeat else 0)
             or not int(repeat) <= data["leader"] <= handed <= data["matched"] <= data["issued"]
             or data["issued"] != data["matched"] + rejected or misses["invalid"]
-            or misses["abab"] > distinct or not misses["timer"] <= timers < 2**64
+            or data["pairs"] > data["matched"] or not misses["timer"] <= timers < 2**64
             or not normal * 64 <= local_calls <= calls - batches
             or local_calls + normal + trapped > calls
             or not data["queued_full_us"] <= data["queued_us"] <= data["configure_workers_us"]

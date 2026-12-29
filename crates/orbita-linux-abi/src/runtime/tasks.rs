@@ -697,12 +697,18 @@ impl Machine<'_> {
 
         let completed = LocalCalls::count(batch);
         #[cfg(feature = "repeat-profile")]
+        let paired = repeat.is_some_and(|key| key.alternating(number));
+        #[cfg(feature = "repeat-profile")]
         let early = super::wayland::REPEAT_HANDOFF && completed == 0 && success
-            && repeat.is_some_and(|key| key.worker == self.tid && key.number == number)
+            && repeat.is_some_and(|key| key.worker == self.tid && self.family.pid() == 1
+                && (key.number == number || paired))
             && LocalCalls::accepts(number);
         #[cfg(feature = "repeat-profile")]
         if early {
             self.launch.repeat(Repeat::Matched);
+            if paired {
+                self.launch.paired_match();
+            }
         } else if let Some(key) = repeat {
             if completed != 0 || key.worker != self.tid || self.family.pid() != 1 {
                 self.launch.missed(Miss::Invalid);
