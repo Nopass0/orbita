@@ -66,7 +66,51 @@ def program_path(source):
     return "/programs/" + name
 
 
-def plan(loader, system, index, programs, *, extra=None):
+DATA_TYPES = {"conf", "ini", "json", "txt", "pak", "dat", "bin", "png", "jpg", "jpeg", "webp", "ico", "ttf", "otf"}
+
+
+def resource_files(programs, resources):
+    """Exact owner spelling, a single optional subdirectory, never code or links."""
+    targets = {source.name for source in programs}
+    files = {name.lower() for name in targets}
+    directories = {}
+    limits = {}
+    result = []
+    for owner, relative, source in resources:
+        if owner not in targets or len(result) >= 128:
+            raise ValueError("unknown program or too many resource files")
+        parts = relative.split("/")
+        if (len(parts) > 2 or any(not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,95}", part)
+                                  or part.endswith(".") for part in parts)
+                or parts[0].lower() == owner.lower() or "." not in parts[-1]
+                or parts[-1].rsplit(".", 1)[1].lower() not in DATA_TYPES):
+            raise ValueError(f"invalid resource name {relative!r}")
+        path = owner + ".files"
+        for part in parts:
+            key = path.lower()
+            if key in files or directories.setdefault(key, path) != path:
+                raise ValueError("ambiguous resource directory")
+            path += "/" + part
+        key = path.lower()
+        if key in files or key in directories:
+            raise ValueError("case-insensitive duplicate resource")
+        files.add(key)
+        source = Path(source)
+        if ".." in source.parts or any(p.is_symlink() for p in source.parents):
+            raise ValueError("resource input must have literal parents")
+        size = file_size(source)
+        count, total = limits.get(owner, (0, 0))
+        if not 1 <= size <= 32 * MIB or count >= 32 or total + size > 96 * MIB:
+            raise ValueError("resource size or count exceeds the per-program limit")
+        limits[owner] = count + 1, total + size
+        with source.open("rb") as stream:
+            if stream.read(8).startswith((b"\x7fELF", b"MZ", b"#!", b"ORBIMG")):
+                raise ValueError("executable resource input")
+        result.append((source, "/programs/" + path))
+    return result
+
+
+def plan(loader, system, index, programs, *, extra=None, resources=()):
     if not programs:
         raise ValueError("at least one executable is required")
     locks = {}
@@ -98,12 +142,15 @@ def plan(loader, system, index, programs, *, extra=None):
             raise ValueError(f"case-insensitive duplicate {target}")
         seen.add(target.lower())
         entries.append((source, target))
+    executables = entries[first_program:]
+    if resources:
+        entries.extend(resource_files([file for file, _ in executables], resources))
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
-    if any(not MIN_PROGRAM <= sizes[target] <= 320 * MIB for _, target in entries[first_program:]):
+    if any(not MIN_PROGRAM <= sizes[target] <= 320 * MIB for _, target in executables):
         raise ValueError("desktop executables must each be 4096 bytes to 320 MiB")
-    if system is None and any(sizes[target] >= MIB for _, target in entries[first_program:]):
+    if system is None and any(sizes[target] >= MIB for _, target in executables):
         raise ValueError("programs of 1 MiB or more require a system archive")
     # Reject impossible sets before formatting anything. mkfs/mcopy still
     # enforce the true allocation limits including both FATs and directories.
@@ -135,7 +182,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False, extra=None):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=()):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -143,7 +190,7 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
     output = parent / output.name
     if output.is_symlink() or output.exists():
         raise FileExistsError(f"destination already exists: {output}")
-    files, expected = plan(loader, system, index, programs, extra=extra)
+    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
         report = {}
@@ -189,6 +236,9 @@ def main():
                         help="directory with extra.tar and extra.idx for desktop-usb-extra, requires --index")
     parser.add_argument("--program", required=True, action="append", type=Path,
                         help="original Linux executable (4096 bytes to 320 MiB), repeat to add another")
+    parser.add_argument("--resource", nargs=3, action="append", default=[],
+                        metavar=("PROGRAM", "RELATIVE_NAME", "FILE"),
+                        help="attach one private data file for desktop-usb-resources, repeat as needed")
     parser.add_argument("--compact-fat", action="store_true",
                         help="select a smaller mirrored FAT32 partition if the ordinary files fit")
     parser.add_argument("--out", required=True, type=Path, help="path to a new image file")
@@ -199,7 +249,7 @@ def main():
         parser.error("--full-system and --index require --system")
     try:
         result = build(args.out, args.efi, args.system, args.index, args.program,
-                       compact_fat=args.compact_fat, extra=args.extra)
+                       compact_fat=args.compact_fat, extra=args.extra, resources=args.resource)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

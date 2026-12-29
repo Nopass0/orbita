@@ -25,6 +25,16 @@ def cluster_sectors(sectors):
     return LAYOUTS[sectors]
 
 
+def program_directories(names):
+    """Account for every directory below /programs once, parents before children."""
+    directories = {"/programs"}
+    for name in names:
+        if name.startswith("/programs/"):
+            while (name := name.rsplit("/", 1)[0]) != "/programs":
+                directories.add(name)
+    return sorted(directories)
+
+
 def compact_sectors(sizes):
     """Pick a device for this set of ordinary files, without reading their contents."""
     def blocks(length, unit):
@@ -33,14 +43,18 @@ def compact_sectors(sizes):
     # The names accepted by make-desktop-usb are ASCII. Account for a
     # short entry plus the worst-case number of long-name slots, dots
     # and an end marker. Root, EFI, BOOT and system need one cluster each.
-    slots = 3 + sum(1 + blocks(len(name.rsplit("/", 1)[-1]), 13)
-                    for name in sizes if name.startswith("/programs/"))
+    directories = program_directories(sizes)
+    slots = dict.fromkeys(directories, 3)
+    for name in [*sizes, *directories[1:]]:
+        if name.startswith("/programs/"):
+            parent, leaf = name.rsplit("/", 1)
+            slots[parent] += 1 + blocks(len(leaf), 13)
     for sectors, spc in LAYOUTS.items():
         # Upper bound the aligned FAT stride before formatting, then
         # verify the actual BPB, both tables and file bytes after copying.
         stride = blocks((sectors // spc + 2) * 4, spc * 512) * spc
         available = (sectors - 32 - 2 * stride) // spc
-        used = 4 + blocks(32 * slots, spc * 512)
+        used = 4 + sum(blocks(32 * n, spc * 512) for n in slots.values())
         used += sum(blocks(size, spc * 512) for size in sizes.values())
         if used <= available:
             return sectors
@@ -122,6 +136,9 @@ def create(image, efi, files, *, sectors=None):
         stream.write(backup)
     subprocess.run(["mmd", "-i", volume, "::/EFI", "::/EFI/BOOT", "::/programs", "::/system"],
                    check=True, timeout=30)
+    files = list(files)
+    for directory in program_directories(target for _, target in files)[1:]:
+        subprocess.run(["mmd", "-i", volume, "::" + directory], check=True, timeout=30)
     for source, target in [(efi, "/EFI/BOOT/BOOTX64.EFI"), *files]:
         subprocess.run(["mcopy", "-i", volume, source.resolve(), "::" + target],
                        check=True, timeout=80)

@@ -75,6 +75,81 @@ class DesktopUsbTests(unittest.TestCase):
                 path.write_bytes(data)
             self.assertEqual(API["plan"](*full), ordinary)
 
+    def test_resources_are_data_for_one_exact_program(self):
+        source = self.root / "input.conf"
+        source.write_bytes(b"channel=stable\n")
+        original = self.root / "player"
+        original.write_bytes(b"x" * 4096)
+        inputs = (self.efi, None, None, [original])
+        files, hashes = API["plan"](*inputs, resources=[
+            ("player", "launcher.conf", source), ("player", "locales/en-US.pak", source)])
+        self.assertEqual([p for _, p in files], [
+            "/programs/player", "/programs/player.files/launcher.conf",
+            "/programs/player.files/locales/en-US.pak"])
+        self.assertEqual(hashes["/programs/player.files/launcher.conf"][0], 15)
+        self.assertEqual(desktop_usb.program_directories(hashes),
+                         ["/programs", "/programs/player.files", "/programs/player.files/locales"])
+        self.assertEqual(API["plan"](*inputs)[0], files[:1])
+
+    def test_resource_names_sizes_links_and_executable_headers(self):
+        source = self.root / "input"
+        source.write_bytes(b"data")
+        def plan(*names, owner="MyProgram", file=source, other=()):
+            return API["resource_files"]([self.program, *other],
+                                         [(owner, name, file) for name in names])
+        for bad in ["a", "updater_bootstrap", "x.so", "a.exe", "a.orbimg", "hidden.sh",
+                    ".x.txt", "x./en.pak", "x/y/z.bin", "/x.txt", "../x.dat", "x/../a.conf",
+                    "./x.bin", "x//y.bin", "x\\y.bin", "myprogram/en.pak", "x$y.txt", ""]:
+            with self.assertRaises(ValueError, msg=bad):
+                plan(bad)
+        for owner in ["myprogram", "../MyProgram", "other", "/programs/MyProgram"]:
+            with self.assertRaises(ValueError):
+                plan("a.conf", owner=owner)
+        for names in [["a.pak", "A.PAK"], ["A/a.pak", "a/b.pak"],
+                      ["dir.pak", "dir.pak/a.pak"], ["dir.pak/a.pak", "dir.pak"],
+                      [f"x{i}.dat" for i in range(33)]]:
+            with self.assertRaises(ValueError):
+                plan(*names)
+        with self.assertRaises(ValueError):
+            plan("a.conf", other=[self.root / "myprogram.FILES"])
+        link = self.root / "input.bin"
+        link.symlink_to(source)
+        with self.assertRaises(ValueError):
+            plan("a.conf", file=link)
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            plan("a.conf", file=alias / source.name)
+        for data in [b"", b"\x7fELF", b"#!", b"MZ", b"ORBIMG3"]:
+            source.write_bytes(data)
+            with self.assertRaises(ValueError):
+                plan("a.pak")
+        source.write_bytes(b"data")
+        with source.open("r+b") as stream:
+            stream.truncate(32 * MIB)
+        plan("a.bin", "b.pak", "c.dat")
+        with self.assertRaises(ValueError):
+            plan("a.bin", "b.pak", "c.dat", "d.pak")
+        with source.open("r+b") as stream:
+            stream.truncate(32 * MIB + 1)
+        with self.assertRaises(ValueError):
+            plan("a.bin")
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mdir", "mmd", "mkfs.fat")),
+                         "requires dosfstools and mtools")
+    def test_resource_round_trip_on_real_fat(self):
+        owner = self.root / "player"
+        owner.write_bytes(b"x" * 4096)
+        data = self.root / "one"
+        data.write_bytes(b"immutable bytes")
+        result = BUILD(self.out, self.efi, None, None, [owner], compact_fat=True,
+                       resources=[("player", "launcher.conf", data),
+                                  ("player", "locales/en-US.pak", data)])
+        self.assertEqual(result["files"]["/programs/player.files/launcher.conf"]["bytes"], 15)
+        self.assertEqual(result["files"]["/programs/player.files/locales/en-US.pak"]["sha256"],
+                         hashlib.sha256(data.read_bytes()).hexdigest())
+        self.assertEqual(result["files"]["/programs/player"]["bytes"], 4096)
+
     def test_program_names_follow_the_kernel_delivery_contract(self):
         for name in ("A", "Telegram", "my-app_x64+4.5", "x" * 248):
             self.assertEqual(API["program_path"](Path(name)), "/programs/" + name)
