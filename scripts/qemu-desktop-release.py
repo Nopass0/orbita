@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Boot a fresh, offline, read-only USB image with one pinned upstream program.
+
+The reader and Files gesture run inside Orbita. A numeric job receipt alone
+is insufficient evidence of a visible application. Keep the actual frames,
+including early exits and failed launches, separate from the private disk.
+"""
+import json
+from pathlib import Path
+import re
+import runpy
+import tempfile
+import time
+
+import desktop_release as release
+import desktop_usb
+from gui_fixture import actions, arguments, changed, run
+
+
+USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
+BUILD, DISK = USB["BUILD"], USB["CLIENT"]
+EXIT = "desktop job wayland exit="
+ROWS = (
+    (USB["LOAD"], re.compile(r"pid=([1-9]\d*) mapping\+image=(\d+)ms sdk_pages=0")),
+    (USB["WINDOW"], re.compile(r"pid=([1-9]\d*) mount_ms=(\d+)")),
+    (EXIT, re.compile(r"(-?\d+) slices=(\d+) pid=([1-9]\d*) ap_ticks=\d+ ap_calls=\d+")),
+)
+
+
+def observe(before, after):
+    """Accept only complete lifecycle rows for one GUI job. Never export log text."""
+    if not after.startswith(before):
+        raise ValueError("session changed")
+    data = after[len(before):]
+    if "PANIC:" in data or "Exception Type" in data:
+        raise ValueError("kernel fault")
+    if any(mark in data for mark in ("desktop: load telegram", "desktop: load elf ",
+                                     "desktop: builtin terminal", "desktop: files source ", "compat offloaded")):
+        raise ValueError("unexpected launch path")
+    result = {}
+    for line in data.splitlines(keepends=True):
+        if not line.endswith("\n"):
+            continue
+        for n, (prefix, pattern) in enumerate(ROWS):
+            if not line.startswith(prefix):
+                continue
+            match = pattern.fullmatch(line.rstrip("\r\n")[len(prefix):])
+            if not match or "exit" in result:
+                raise ValueError("unexpected job format or replay")
+            if n == 0 and not result:
+                result.update(pid=int(match[1]), mapping_ms=int(match[2]))
+            elif n == 1 and result.get("pid") == int(match[1]) and "mount_ms" not in result:
+                result.update(mount_ms=int(match[2]))
+            elif n == 2 and result.get("pid") == int(match[3]):
+                result.update(exit=int(match[1]), slices=int(match[2]))
+            else:
+                raise ValueError("desktop job identity or order changed")
+    return result
+
+
+def timeline(frames):
+    """Use actual monotonic capture offsets. The selected file is the initial frame."""
+    if (not 1 <= len(frames) <= 60 or any(type(t) is not int for t in frames)
+            or any(b <= a for a, b in zip([0, *frames[:-1]], frames))):
+        raise ValueError("non-monotonic captures")
+    rows = ["ffconcat version 1.0", "file release-selected.ppm"]
+    previous = 0
+    for n, elapsed in enumerate(frames):
+        rows.extend([f"duration {(elapsed - previous)/1e9:.9f}", f"file release-{n:02}.ppm"])
+        previous = elapsed
+    return "\n".join(rows) + "\n"
+
+
+def status(job, samples):
+    if "exit" in job:
+        return "exited"
+    if "pid" not in job:
+        return "not_admitted"
+    if "mount_ms" not in job:
+        return "no_window"
+    if len(samples) < 2 or min(samples[-2:]) < .03:
+        return "unconfirmed_frame"
+    return "window_candidate"
+
+
+def trial(qmp, out, root, verifier, *, app, program, pins):
+    serial = root / "serial.log"
+    key, _, capture, _ = actions(qmp, out, root, verifier, "release")
+    initial = {}
+
+    def remember(name, **options):
+        frame = capture(name, **options)
+        if name == "selected":
+            initial[name] = frame
+        return frame
+
+    # The Files filter needs only a prefix. No fake window or fallback app.
+    query = program.name.split("_", 1)[0]
+    before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True)
+    baseline = DISK["media_stats"](qmp, operations=True)
+    start, released = USB["press_run"](qmp, target, serial, before)
+    frames, samples = [], []
+    deadline = start + 45_000_000_000
+    saw_window = None
+    for i in range(60):
+        running = serial.read_text(errors="replace")
+        job = observe(before, running)
+        if "mount_ms" in job and saw_window is None:
+            saw_window = time.monotonic_ns() - start
+            deadline = min(deadline, start + saw_window + 4_000_000_000)
+        frame = capture(f"{i:02}", settle=False)
+        elapsed = time.monotonic_ns() - start
+        frames.append(elapsed)
+        if saw_window is not None:
+            samples.append(round(changed(initial["selected"], frame, (435, 205, 1485, 895)), 5))
+        if "exit" in job or time.monotonic_ns() >= deadline:
+            break
+        time.sleep(.25 if i < 16 else 1)
+    after = serial.read_text(errors="replace")
+    desktop_usb.require_protected(after)
+    job = observe(before, after)
+    reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
+    if min(reads, requests) < 0 or reads % 512:
+        raise ValueError("invalid device accounting")
+    for name, pin in pins.items():
+        if BUILD["readback"](root / "packages.img", name) != pin:
+            raise ValueError("read-only image changed")
+    result = status(job, samples)
+    report = dict(app=app, result=result, job=job, network=False, disk_writes=0, device_bytes=reads,
+                  operations=requests, hold_ns=released-start, window_log_ns=saw_window,
+                  screenshots_ns=frames, changed_fraction=samples, media=pins,
+                  vendor_sha256=release.PROGRAMS[app][0], entry_only=True)
+    (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
+    (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
+    print("upstream desktop result", app, result, job, flush=True)
+    if result != "window_candidate" or reads == 0 or requests == 0:
+        raise ValueError("no sustained upstream desktop frame")
+
+
+def boot(args, program):
+    pins = {}
+
+    def media(image):
+        if pins:
+            raise ValueError("require one fresh boot")
+        report = BUILD["build"](image, args.efi, args.system, args.index, [program], extra=args.extra)
+        pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
+        key = BUILD["program_path"](program)
+        if pins.get(key) != (release.PROGRAMS[args.app][3], release.deb.digest(program)):
+            raise ValueError("different executable on USB")
+        if sum(name.startswith("/programs/") for name in pins) != 1:
+            raise ValueError("unexpected program set")
+
+    args.pkg = media
+    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins),
+        network=False, cpus=1, memory_mib=3072, usb_boot=True)
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.add_argument("--app", choices=tuple(release.PROGRAMS), required=True)
+    for flag in ("--system", "--index", "--extra"):
+        parser.add_argument(flag, type=Path)
+    args = parser.parse_args()
+    if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
+        parser.error("only Yandex needs the two complete indexed volumes")
+    with tempfile.TemporaryDirectory() as directory:
+        boot(args, release.download(args.app, Path(directory)))

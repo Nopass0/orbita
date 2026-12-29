@@ -11,5 +11,9 @@ pub(crate) fn files() -> Result<&'static SourceSystem, &'static str> {
         include_bytes!(concat!(env!("OUT_DIR"), "/source-libc")),
         include_bytes!(concat!(env!("OUT_DIR"), "/source-ffi")),
         include_bytes!(concat!(env!("OUT_DIR"), "/source-wayland")),
+    )?.with_runtime(
+        include_bytes!(concat!(env!("OUT_DIR"), "/source-gcc")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/source-pthread")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/source-xkbcommon")),
     ))
 }

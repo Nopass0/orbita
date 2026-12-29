@@ -19,6 +19,7 @@ import desktop_usb
 
 
 PROFILE = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles"
+EXTRA_PROFILE = Path(__file__).resolve().parents[1] / "crates/orbita-compat/profiles"
 VOLUME = "/system/desktop.tar"
 DIRECTORY = "/system/desktop.idx"
 LOADER = "/EFI/BOOT/BOOTX64.EFI"
@@ -65,7 +66,7 @@ def program_path(source):
     return "/programs/" + name
 
 
-def plan(loader, system, index, programs):
+def plan(loader, system, index, programs, *, extra=None):
     if not programs:
         raise ValueError("at least one executable is required")
     locks = {}
@@ -78,6 +79,17 @@ def plan(loader, system, index, programs):
     if index is not None:
         locks[DIRECTORY] = pinned("source-desktop-index.lock")
         entries.append((index, DIRECTORY))
+    if extra is not None:
+        if index is None or system is None:
+            raise ValueError("--extra requires both --system and --index")
+        if extra.is_symlink() or not extra.is_dir():
+            raise ValueError("--extra requires a directory with the pinned pair")
+        for name, lock in (("extra.tar", "source-desktop-extra.lock"),
+                           ("extra.idx", "source-desktop-extra-index.lock")):
+            target = "/system/" + name
+            size, checksum = (EXTRA_PROFILE / lock).read_text("ascii").split()
+            locks[target] = int(size), checksum
+            entries.append((extra / name, target))
     first_program = len(entries)
     seen = set()
     for source in programs:
@@ -123,7 +135,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -131,7 +143,7 @@ def build(output, loader, system, index, programs, *, compact_fat=False):
     output = parent / output.name
     if output.is_symlink() or output.exists():
         raise FileExistsError(f"destination already exists: {output}")
-    files, expected = plan(loader, system, index, programs)
+    files, expected = plan(loader, system, index, programs, extra=extra)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
         report = {}
@@ -173,6 +185,8 @@ def main():
     parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-files UEFI loader")
     parser.add_argument("--system", type=Path, help="pinned system tar for --full-system or --index")
     system_mode(parser, embedded=True)
+    parser.add_argument("--extra", type=Path,
+                        help="directory with extra.tar and extra.idx for desktop-usb-extra, requires --index")
     parser.add_argument("--program", required=True, action="append", type=Path,
                         help="original Linux executable (4096 bytes to 320 MiB), repeat to add another")
     parser.add_argument("--compact-fat", action="store_true",
@@ -185,7 +199,7 @@ def main():
         parser.error("--full-system and --index require --system")
     try:
         result = build(args.out, args.efi, args.system, args.index, args.program,
-                       compact_fat=args.compact_fat)
+                       compact_fat=args.compact_fat, extra=args.extra)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

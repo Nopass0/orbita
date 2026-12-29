@@ -44,6 +44,37 @@ class DesktopUsbTests(unittest.TestCase):
     def build(self, *programs):
         return BUILD(self.out, self.efi, self.system, self.index, programs)
 
+    def test_supplement_is_explicit_requires_index_and_binds_both_files(self):
+        full = (self.efi, self.system, self.index, [self.program])
+        with patch.dict(BUILD.__globals__, EXTRA_PROFILE=self.root):
+            ordinary = API["plan"](*full)
+            for archive, index in [(None, None), (self.system, None)]:
+                with self.assertRaisesRegex(ValueError, "--extra requires"):
+                    API["plan"](self.efi, archive, index, [self.program], extra=self.root)
+            names = [("extra.tar", "source-desktop-extra.lock", b"libraries"),
+                     ("extra.idx", "source-desktop-extra-index.lock", b"index")]
+            for name, lock, data in names:
+                (self.root / lock).write_text(f"{len(data)} {hashlib.sha256(data).hexdigest()}\n")
+            with self.assertRaises(FileNotFoundError):
+                API["plan"](*full, extra=self.root)
+            for name, _, data in names:
+                (self.root / name).write_bytes(data)
+            files, hashes = API["plan"](*full, extra=self.root)
+            self.assertEqual([target for _, target in files[2:4]], ["/system/extra.tar", "/system/extra.idx"])
+            self.assertEqual(len(hashes), len(ordinary[1]) + 2)
+            for name, _, data in names:
+                path = self.root / name
+                path.write_bytes(b"!" * len(data))
+                with self.assertRaisesRegex(ValueError, "wrong pinned content"):
+                    API["plan"](*full, extra=self.root)
+                path.unlink()
+                path.symlink_to(self.index)
+                with self.assertRaisesRegex(ValueError, "regular input"):
+                    API["plan"](*full, extra=self.root)
+                path.unlink()
+                path.write_bytes(data)
+            self.assertEqual(API["plan"](*full), ordinary)
+
     def test_program_names_follow_the_kernel_delivery_contract(self):
         for name in ("A", "Telegram", "my-app_x64+4.5", "x" * 248):
             self.assertEqual(API["program_path"](Path(name)), "/programs/" + name)

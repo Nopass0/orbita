@@ -1,0 +1,108 @@
+name: Offline launch of one original desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        type: choice
+        description: Pinned vendor entry to select in Files
+        options: [discord]
+        default: discord
+
+permissions:
+  contents: read
+
+jobs:
+  original:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Install test tools and check KVM
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
+          bash scripts/qemu-ci-cpu.sh kvm
+          PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_make_desktop_usb
+      - name: Prepare the embedded package volume for the USB test loader
+        run: |
+          mkdir -p target
+          packages="$PWD/target/source-desktop-live.img"
+          # One real non-autorun app. Neither measured program nor test helper.
+          cargo run --release --locked -p orbita-build -- pack apps/paint
+          target/release/orbita-build verify target/orbita-pkg/paint.orbpkg
+          mkfs.fat -C -F16 -s 2 -n ORBITA --invariant "$packages" 8192
+          mmd -i "$packages" ::/pkg
+          mcopy -i "$packages" target/orbita-pkg/paint.orbpkg ::/pkg
+          mcopy -i "$packages" ::/pkg/paint.orbpkg - | cmp - target/orbita-pkg/paint.orbpkg
+          echo "ORBITA_LIVE_PACKAGES=$packages" >> "$GITHUB_ENV"
+      - name: Build the system volume without downloading an application
+        run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
+          mkdir -p target/orbita-rtld
+          docker run --rm --workdir /orbita \
+            -v "$PWD/scripts:/orbita/scripts:ro" \
+            -v "$PWD/crates/orbita-linux-abi/profiles:/orbita/crates/orbita-linux-abi/profiles:ro" \
+            -v "$PWD/target/orbita-rtld:/orbita/target/orbita-rtld" \
+            debian:13-slim bash -euc '
+              apt-get -o Acquire::Retries=2 update
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                python3 build-essential linux-libc-dev dpkg-dev bison gawk xz-utils ca-certificates
+              gcc -dumpfullversion
+              ld --version | head -n1
+              python3 -B scripts/build-orbita-rtld.py
+            '
+          python3 -B scripts/build-source-desktop.py target/system-debs target/desktop.tar \
+            --modules target/release/examples/source_module
+          ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" PYTHONPATH=scripts \
+            python3 -B -m unittest test_source_desktop_volume.DesktopCatalog
+      - name: Stage three reviewed system modules and build the release
+        run: |
+          python3 -B scripts/desktop_release.py runtime target/runtime --fetch \
+            --cache target/system-debs --tool target/release/examples/source_module
+          export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
+          export ORBITA_SOURCE_EXTRA="$PWD/target/runtime"
+          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-profile
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+      - name: Download the pinned package and open the original launcher in Files
+        env:
+          APP: ${{ inputs.app }}
+        run: |
+          bash scripts/qemu-ci-cpu.sh kvm
+          python3 -B scripts/qemu-desktop-release.py --cpu-accelerator kvm --app "$APP" --out target/proof
+      - name: Keep only public desktop frames and bounded numeric results
+        if: always()
+        run: |
+          shopt -s nullglob
+          for frame in target/proof/release-*.ppm target/proof/failure.ppm; do
+            test -f "$frame" || continue
+            ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
+          done
+          if [[ -f target/proof/capture.ffconcat ]]; then
+            ffmpeg -nostdin -xerror -v error -f concat -safe 1 -i target/proof/capture.ffconcat \
+              -fps_mode vfr -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart \
+              -n target/proof/launch.mp4
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: original-${{ inputs.app }}
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            target/proof/release-home.png
+            target/proof/release-programs.png
+            target/proof/release-selected.png
+            target/proof/release-00.png
+            target/proof/release-03.png
+            target/proof/release-10.png
+            target/proof/failure.png
+            target/proof/results.json
+            target/proof/launch.mp4

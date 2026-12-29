@@ -1,5 +1,5 @@
-//! Explicit, local desktop system dependency. Only the four reviewed
-//! components are staged. The donor's program and resources are excluded.
+//! Stage an explicit base and optionally the three pinned dlopen modules.
+//! The donor's program and resources are excluded.
 use orbita_abi::image::command::Directory;
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::Read, path::{Path, PathBuf}};
@@ -15,6 +15,15 @@ const FILES: [(&str, &str, usize, &str); 4] = [
      "0bc1cabe06159a8b23a3770ae6bb344d0ec4dbabc2bfd7325a5af4337e687b17"),
     ("libwayland-client.so.0", "source-wayland", 77192,
      "4d1e71b1e9d5f2e4a7eb366a2ccbafc7d1bf17921915fec7007e05d249012dd1"),
+];
+
+const RUNTIME: [(&str, &str, usize, &str); 3] = [
+    ("libgcc_s.so.1.orbimg", "source-gcc", 182856,
+     "c20868c46cbf18d613b972c889c75c1efb059edcd07399c33fff4d2e57569d29"),
+    ("libpthread.so.0.orbimg", "source-pthread", 14408,
+     "9944f6b3c862962dfe1dfffb364a0f4ed185562182695e1f31f1b20574d4dff6"),
+    ("libxkbcommon.so.0.orbimg", "source-xkbcommon", 301760,
+     "71751af41200831b41353c00daf04c320fbd40a070725030dba6c2d10593b7f2"),
 ];
 
 fn members(bytes: &[u8]) -> Option<[&[u8]; 4]> {
@@ -97,12 +106,16 @@ fn permitted_size(size: usize) -> bool {
 }
 
 fn input(path: &Path) -> Option<Vec<u8>> {
+    bounded_file(path, permitted_size)
+}
+
+fn bounded_file(path: &Path, permitted: impl FnOnce(usize) -> bool) -> Option<Vec<u8>> {
     if !path.is_absolute() || path.to_str()?.contains(['\r', '\n']) {
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
     let size = usize::try_from(meta.len()).ok()?;
-    if !meta.is_file() || !permitted_size(size) {
+    if !meta.is_file() || !permitted(size) {
         return None;
     }
     let mut bytes = Vec::with_capacity(size + 1);
@@ -110,11 +123,40 @@ fn input(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() == size).then_some(bytes)
 }
 
+fn runtime(root: &Path) -> Option<[Vec<u8>; 3]> {
+    if !root.is_absolute() || !fs::symlink_metadata(root).ok()?.is_dir() {
+        return None;
+    }
+    let mut parts: [Vec<u8>; 3] = Default::default();
+    for ((filename, _, len, digest), slot) in RUNTIME.into_iter().zip(&mut parts) {
+        let path = root.join(filename);
+        let data = bounded_file(&path, |size| size == len)?;
+        if format!("{:x}", Sha256::digest(&data)) != digest {
+            return None;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
+        *slot = data;
+    }
+    Some(parts)
+}
+
+fn stage_runtime(out: &Path, root: Option<&Path>) {
+    // Empty files replace stale Cargo outputs when the profile is removed.
+    let parts = root.map(|dir| runtime(dir).expect("invalid ORBITA_SOURCE_EXTRA runtime modules"))
+        .unwrap_or_default();
+    for ((_, name, _, _), data) in RUNTIME.into_iter().zip(parts) {
+        fs::write(out.join(name), data).expect("stage private runtime module");
+    }
+}
+
 pub(super) fn stage(out: &Path) {
     println!("cargo:rerun-if-changed=build/source_system.rs");
     #[cfg(feature = "desktop-usb-files")]
     println!("cargo:rerun-if-changed=../orbita-linux-abi/profiles/source-desktop.lock");
     println!("cargo:rerun-if-env-changed=ORBITA_SOURCE_SYSTEM");
+    println!("cargo:rerun-if-env-changed=ORBITA_SOURCE_EXTRA");
+    let extra = env::var_os("ORBITA_SOURCE_EXTRA").map(PathBuf::from);
+    stage_runtime(out, extra.as_deref());
     let path = env::var_os("ORBITA_SOURCE_SYSTEM").map(PathBuf::from)
         .expect("desktop-source-window needs ORBITA_SOURCE_SYSTEM pointing to the reviewed local desktop package");
     let mut bytes = input(&path).expect("expected an absolute ordinary file of the pinned desktop package length");
@@ -170,6 +212,44 @@ mod tests {
         for (a, b) in actual.into_iter().zip(members(&original).unwrap()) {
             assert!(a == b);
         }
+    }
+
+    #[test]
+    fn runtime_rejects_missing_and_relative_inputs() {
+        for root in ["", "relative", "/dev/null", "/"] {
+            assert!(runtime(Path::new(root)).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORBITA_SOURCE_EXTRA with the three pinned modules"]
+    fn changing_or_removing_the_profile_cannot_reuse_staged_dependencies() {
+        let source = PathBuf::from(env::var_os("ORBITA_SOURCE_EXTRA").unwrap());
+        let tmp = env::temp_dir().join(format!("orbita-source-runtime-{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        stage_runtime(&tmp, Some(&source));
+        for (input, output, size, _) in RUNTIME {
+            let data = fs::read(tmp.join(output)).unwrap();
+            assert_eq!(data.len(), size);
+            fs::write(tmp.join(input), data).unwrap();
+        }
+        assert!(runtime(&tmp).is_some());
+        for (input, _, _, _) in RUNTIME {
+            let path = tmp.join(input);
+            let mut data = fs::read(&path).unwrap();
+            data[0] ^= 1;
+            fs::write(&path, &data).unwrap();
+            assert!(runtime(&tmp).is_none());
+            fs::write(&path, &data[1..]).unwrap();
+            assert!(runtime(&tmp).is_none());
+            data[0] ^= 1;
+            fs::write(&path, data).unwrap();
+        }
+        stage_runtime(&tmp, None);
+        for (_, output, _, _) in RUNTIME {
+            assert_eq!(fs::metadata(tmp.join(output)).unwrap().len(), 0);
+        }
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

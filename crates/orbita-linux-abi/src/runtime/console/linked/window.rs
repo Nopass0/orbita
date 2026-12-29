@@ -139,23 +139,25 @@ impl SourceWindow {
     pub fn open<D: SectorDevice>(
         image: LinkedImage<'_>, path: &str, fs: &OrbitaDiskFs, device: &mut D,
     ) -> Result<Self, &'static str> {
-        Self::admit(image, path, |imports| System::open(fs, device, imports))
+        Self::admit(image, path, false, |imports| System::open(fs, device, imports))
     }
 
-    /// Keep the same client and dependency checks without a system disk.
+    /// Require a direct client or the explicitly installed late-loading runtime.
     #[cfg(feature = "source-system")]
     pub fn desktop(
         image: LinkedImage<'_>, path: &str, files: &SourceSystem,
     ) -> Result<Self, &'static str> {
-        Self::admit(image, path, |imports| System::desktop(files, imports))
+        let late = files.late_client(image.imports());
+        Self::admit(image, path, late, |imports| System::desktop_window(files, imports))
     }
 
     fn admit(
-        image: LinkedImage<'_>, path: &str, open: impl FnOnce(u16) -> Result<System, &'static str>,
+        image: LinkedImage<'_>, path: &str, late: bool,
+        open: impl FnOnce(u16) -> Result<System, &'static str>,
     ) -> Result<Self, &'static str> {
         let name = path.rsplit('/').next().ok_or(INVALID)?;
         if !delivery_name(name) || name.eq_ignore_ascii_case("telegram")
-            || image.imports() & WAYLAND_CLIENT == 0
+            || (!late && image.imports() & WAYLAND_CLIENT == 0)
         {
             return Err(INVALID);
         }
