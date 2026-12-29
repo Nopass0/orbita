@@ -32,6 +32,8 @@ pub(super) mod usage;
 pub(super) mod scripts;
 #[cfg(test)]
 mod vfork;
+#[cfg(all(test, feature = "source-reexec", not(any(feature = "tools", target_os = "orbita"))))]
+mod selected;
 
 const EXEC_SLOT: u32 = crate::context::PARKED_SPACES as u32;
 const SIGCHLD: u64 = 17;
@@ -952,6 +954,24 @@ impl Machine<'_> {
                 );
             }
         }
+        // This capability is not inherited by script interpreters, shell
+        // commands or aliases. Preserve the ordinary resolver in their case.
+        #[cfg(all(feature = "source-reexec", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(selected) = self.fs.pending.selected.clone()
+            && selected.requested(&requested)
+        {
+            let (literal, key) = self.source_exec_paths(&requested)?;
+            if literal != requested || !selected.active(&self.fs, &self.vm, &key) {
+                return Err(13);
+            }
+            #[cfg(feature = "source-resources")]
+            if let Some(data) = &self.fs.resources {
+                data.open(self.resource_access.as_ref(), &requested, &literal, &key, 0)?;
+            }
+            return self.exec_resolved(
+                regs, key, alloc::borrow::Cow::Borrowed(&args), env, Some(&selected.main),
+            );
+        }
         let (path, args) = scripts::resolve(self, &requested, &args, &env)?;
         if self.fs.command(&path).is_some() {
             // A built-in can consume inherited descriptors synchronously,
@@ -963,13 +983,13 @@ impl Machine<'_> {
             }
             return self.with_native_fds(|m| m.exec_resolved(
                 regs, path, args, env,
-                #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+                #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
                 None,
             ));
         }
         self.exec_resolved(
             regs, path, args, env,
-            #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+            #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
             None,
         )
     }
@@ -980,8 +1000,8 @@ impl Machine<'_> {
         path: String,
         args: alloc::borrow::Cow<'_, [String]>,
         env: Vec<String>,
-        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
-        tool: Option<&crate::runtime::console::linked::SourceMain>,
+        #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
+        source: Option<&crate::runtime::console::linked::SourceMain>,
     ) -> Result<u64> {
         let (path, args, env) = if let Some(name) = self.fs.command(&path) {
             // A built-in executes synchronously and may write to inherited
@@ -1013,8 +1033,8 @@ impl Machine<'_> {
         let verified = self.fs.primary_plan(&path)?.is_some();
         #[cfg(not(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita")))))]
         let verified = false;
-        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
-        let verified = verified || tool.is_some();
+        #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
+        let verified = verified || source.is_some();
         if !verified {
             let image = self.fs.file(&path)?;
             super::Image::from_file(&image).map_err(|_| 8)?;
@@ -1035,13 +1055,13 @@ impl Machine<'_> {
         { local.usage = self.local.usage; }
         local.private = Default::default();
         let previous = mem::replace(&mut self.local, local);
-        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
-        let loaded = if let Some(main) = tool {
+        #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
+        let loaded = if let Some(main) = source {
             main.exec(self, &path, &args, &env)
         } else {
             self.load_path(&path, &args, &env, Some(&old))
         };
-        #[cfg(not(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita")))))]
+        #[cfg(not(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita")))))]
         let loaded = self.load_path(&path, &args, &env, Some(&old));
         match loaded {
             Ok(next) => {

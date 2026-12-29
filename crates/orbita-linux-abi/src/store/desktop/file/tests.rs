@@ -2,6 +2,68 @@ use super::*;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use orbita_fs::FsError;
 
+#[cfg(any(feature = "source-tools", feature = "source-reexec"))]
+pub(crate) mod disk {
+    use super::*;
+    use crate::runtime::console::linked::SourceMain;
+    use orbita_compat::native::{Action, Console, Host, image};
+
+    const READER: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixtures/source-command/desktop-reader.orbimg.hex"
+    ));
+
+    struct Buffer([u8; 4096]);
+
+    impl Host for Buffer {
+        fn read(&self, at: u64, len: usize) -> Option<&[u8]> { self.0.get(at as usize..)?.get(..len) }
+        fn write(&mut self, at: u64, bytes: &[u8]) -> bool {
+            self.0[at as usize..][..bytes.len()].copy_from_slice(bytes);
+            true
+        }
+        fn random(&mut self, _: &mut [u8]) -> bool { panic!() }
+        fn nanos(&self) -> u64 { panic!() }
+        fn unix(&self) -> Option<u64> { panic!() }
+    }
+
+    pub(crate) fn checked(file: Arc<dyn FileSource>) -> SourceMain {
+        let reader: Vec<u8> = READER.lines().flat_map(|line| {
+            (0..line.len()).step_by(2).map(move |i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
+        }).collect();
+        let mut console = Console::new(&image::read(&reader).unwrap(), 41, 1000, 1000);
+        console.bind_desktop_disk(file).unwrap();
+        let mut host = Buffer([0; 4096]);
+        for (nr, at, n) in [(0, 0, 16), (0, 0, 48), (0, 0, 12 * 56), (17, 0x4300, 720),
+                            (17, 0x1000, 28), (17, 0x1200, 3293)] {
+            assert_eq!(console.desktop_disk_read(&mut host, nr, [0, 0, n, at, 0, 0]), Action::Resume(n));
+        }
+        let mut response = Vec::from(*b"ORBRNG\x01\x01");
+        for word in [
+            0x304u32, 12, 3, 0x104, 0, 0, 0x1000, 0x1000, 5,
+            0x1000, 0x1000, 0x3000, 0x3000, 4,
+            0x5100, 0x4100, 0x1f00, 0x8000, 6,
+        ] {
+            response.extend_from_slice(&word.to_le_bytes());
+        }
+        host.0[..response.len()].copy_from_slice(&response);
+        let n = response.len() as u64;
+        assert_eq!(console.linux(&mut host, 1, [1, 0, n, 0, 0, 0]), Action::Resume(n));
+        assert_eq!(console.linux(&mut host, 60, [0; 6]), Action::Exit(0));
+        let (image, _) = console.desktop_disk_launch(0).unwrap();
+        SourceMain::from_disk(&image).unwrap()
+    }
+}
+
+#[cfg(feature = "source-reexec")]
+pub(crate) fn mounted(path: &str, source: Arc<dyn FileSource>) -> Store {
+    use crate::image::command::{INTERPRETER, tests::helper_fixture};
+    let (mut fs, _) = Store::from_command(Arc::new(helper_fixture())).unwrap();
+    // A generic desktop mount has only the pinned system interpreter.
+    fs.command_images.retain(|key, _| key == INTERPRETER);
+    fs.command_pages = None;
+    fs.attach_desktop_file(path, Rc::new(DesktopFile::open(source).unwrap())).unwrap();
+    fs
+}
+
 pub(crate) struct Synthetic {
     pub(crate) len: AtomicUsize,
     pub(crate) calls: AtomicUsize,

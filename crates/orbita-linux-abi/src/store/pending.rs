@@ -18,7 +18,14 @@ pub(crate) struct Installed {
     pub(crate) reused: bool,
 }
 
+#[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+mod selected;
+#[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+use selected::Selected;
+
 pub(crate) trait Reader {
+    #[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+    fn owns_source(&self, _source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool { false }
     #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
     fn index_reads(&self) -> Option<super::desktop::index::reads::Report> { None }
     #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
@@ -85,6 +92,11 @@ pub(crate) struct Member {
 }
 
 impl Member {
+    #[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+    pub(crate) fn owns_source(&self, source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool {
+        self.ready.get().is_none() && self.reader.owns_source(source)
+    }
+
     #[cfg(all(feature = "source-rx32", not(target_os = "orbita")))]
     pub(crate) fn original_rx(&self, offset: usize) -> bool {
         self.reader.original_rx(offset)
@@ -216,6 +228,8 @@ pub(crate) struct Primary {
 
 #[derive(Clone, Default)]
 pub(crate) struct Pending {
+    #[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+    pub(crate) selected: Option<Rc<Selected>>,
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
     pub(crate) primary: Option<Rc<Primary>>,
     pub(crate) files: BTreeMap<String, Rc<Member>>,

@@ -34,6 +34,8 @@ desktop-usb-fast = [
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
 # One explicitly pinned, independently verified subordinate program.
 desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tools"]
+# Optional direct re-exec of the already admitted, read-only application.
+desktop-usb-reexec = ["desktop-usb-files", "orbita-linux-abi/source-reexec"]
 # Share only the verified FAT mirror snapshot on first requests for private data.
 desktop-usb-resource-table = ["desktop-usb-resources", "orbita-fs/resource-table"]
 # Only the two authenticated, embedded one-page readers use this extra private root.

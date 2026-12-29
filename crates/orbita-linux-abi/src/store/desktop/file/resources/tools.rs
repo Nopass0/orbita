@@ -31,7 +31,7 @@ impl Queued {
         }
         let disk = format!("/programs/.{owner}.tools/{name}");
         let guest = format!("/opt/{owner}/{name}");
-        let source = main.tool_source().ok_or(DENIED)?.clone();
+        let source = main.disk_source().ok_or(DENIED)?.clone();
         let input = Input::bind(fs, uid, disk, guest, source, true)?;
         let folder = fs.stat_path_nofollow(parent(&input.disk)).map_err(|_| DENIED)?.inode;
         Ok(Self { uid, epoch: fs.desktop_epoch(), folder, input, main })

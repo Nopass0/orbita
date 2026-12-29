@@ -1,55 +1,11 @@
 //! Exercise the same disk gate, stopped desktop, descriptor and atomic
 //! process switch as a bound child. No unchecked image constructor.
 use super::*;
-use crate::runtime::console::linked::SourceMain;
+use crate::store::desktop::file::tests::disk::checked;
 use crate::store::desktop::file::resources::tools::Queued;
-use orbita_compat::native::{Action, Console, Host, image};
 
 const TOOL: &str = "/programs/.player.tools/worker";
 const GUEST: &str = "/opt/player/worker";
-const READER: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"), "/../../scripts/fixtures/source-command/desktop-reader.orbimg.hex"
-));
-
-struct Buffer([u8; 4096]);
-
-impl Host for Buffer {
-    fn read(&self, at: u64, len: usize) -> Option<&[u8]> { self.0.get(at as usize..)?.get(..len) }
-    fn write(&mut self, at: u64, bytes: &[u8]) -> bool {
-        self.0[at as usize..][..bytes.len()].copy_from_slice(bytes);
-        true
-    }
-    fn random(&mut self, _: &mut [u8]) -> bool { panic!() }
-    fn nanos(&self) -> u64 { panic!() }
-    fn unix(&self) -> Option<u64> { panic!() }
-}
-
-fn checked(file: Arc<dyn FileSource>) -> SourceMain {
-    let reader: Vec<u8> = READER.lines().flat_map(|line| {
-        (0..line.len()).step_by(2).map(move |i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
-    }).collect();
-    let mut console = Console::new(&image::read(&reader).unwrap(), 41, 1000, 1000);
-    console.bind_desktop_disk(file).unwrap();
-    let mut host = Buffer([0; 4096]);
-    for (nr, at, n) in [(0, 0, 16), (0, 0, 48), (0, 0, 12 * 56), (17, 0x4300, 720),
-                        (17, 0x1000, 28), (17, 0x1200, 3293)] {
-        assert_eq!(console.desktop_disk_read(&mut host, nr, [0, 0, n, at, 0, 0]), Action::Resume(n));
-    }
-    let mut response = Vec::from(*b"ORBRNG\x01\x01");
-    for word in [
-        0x304u32, 12, 3, 0x104, 0, 0, 0x1000, 0x1000, 5,
-        0x1000, 0x1000, 0x3000, 0x3000, 4,
-        0x5100, 0x4100, 0x1f00, 0x8000, 6,
-    ] {
-        response.extend_from_slice(&word.to_le_bytes());
-    }
-    host.0[..response.len()].copy_from_slice(&response);
-    let n = response.len() as u64;
-    assert_eq!(console.linux(&mut host, 1, [1, 0, n, 0, 0, 0]), Action::Resume(n));
-    assert_eq!(console.linux(&mut host, 60, [0; 6]), Action::Exit(0));
-    let (image, _) = console.desktop_disk_launch(0).unwrap();
-    SourceMain::from_disk(&image).unwrap()
-}
 
 fn tree() -> (MemoryVolume, Arc<Source>) {
     let mut fs = MemoryVolume::new(
@@ -95,6 +51,8 @@ fn fork_exec_uses_checked_ranges_preserves_parent_and_does_not_trust_argv_zero()
     window.enter(&mut fs, |app| {
         let m = &mut app.machine;
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        #[cfg(feature = "source-reexec")]
+        assert!(m.fs.pending.selected.is_none());
         let keep = open(m, p, "launcher.conf", 0).unwrap();
         let close = open(m, p, "launcher.conf", 0x8_0000).unwrap();
         let mut regs = Registers { rax: 57, ..Default::default() };
@@ -108,6 +66,8 @@ fn fork_exec_uses_checked_ranges_preserves_parent_and_does_not_trust_argv_zero()
         m.vm.write(p + 136, &[0; 8]).unwrap();
         assert_eq!(m.execve(&mut regs, p, p + 128, 0), Ok(0));
         assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), GUEST);
+        #[cfg(feature = "source-reexec")]
+        assert!(m.fs.pending.selected.is_none());
         assert_eq!(m.family.pid(), pid);
         assert!(m.vm.has_primary());
         let bytes = file.reads.load(Ordering::Relaxed);

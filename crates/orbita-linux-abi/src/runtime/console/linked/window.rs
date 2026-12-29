@@ -61,23 +61,32 @@ impl Main {
         })
     }
 
-    #[cfg(feature = "source-tools")]
-    pub(crate) fn tool_source(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+    #[cfg(any(feature = "source-tools", feature = "source-reexec"))]
+    pub(crate) fn disk_source(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
         match &self.version {
             Version::File(source) if self.deferred => Some(source),
             _ => None,
         }
     }
 
-    #[cfg(feature = "source-tools")]
+    #[cfg(any(feature = "source-tools", feature = "source-reexec"))]
     pub(in crate::runtime) fn exec(
         &self, machine: &mut Machine<'_>, path: &str, args: &[String], env: &[String],
     ) -> Result<Registers, String> {
-        self.tool_source().ok_or(INVALID)?;
+        self.disk_source().ok_or(INVALID)?;
         machine.local.set_name(path.rsplit('/').next().ok_or(INVALID)?.as_bytes());
-        let image = self.install(&mut machine.vm)?;
+        // Check the durable descriptor even on failed mappings. The
+        // temporary mapping alone cannot remember a lost stopped root.
+        let image = self.install(&mut machine.vm);
+        #[cfg(feature = "source-reexec")]
+        if let Some(selected) = &machine.fs.pending.selected
+            && core::ptr::eq(&selected.main, self)
+            && !selected.active(&machine.fs, &machine.vm, path)
+        {
+            return Err(INVALID.into());
+        }
         // An arbitrary argv[0] is not the executable's identity.
-        machine.start_loaded(path, args, env, Some(INTERPRETER), image)
+        machine.start_loaded(path, args, env, Some(INTERPRETER), image?)
     }
 
     fn own(image: LinkedImage<'_>) -> Result<Self, &'static str> {
@@ -149,7 +158,12 @@ impl Main {
         let path = args.first().ok_or(INVALID)?;
         machine.local.set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
         let image = self.install(&mut machine.vm)?;
-        machine.start_loaded(path, args, env, Some(INTERPRETER), image)
+        let regs = machine.start_loaded(path, args, env, Some(INTERPRETER), image)?;
+        #[cfg(feature = "source-reexec")]
+        if self.disk_source().is_some() {
+            machine.fs.retain_selected_main(path, self, &machine.vm);
+        }
+        Ok(regs)
     }
 }
 

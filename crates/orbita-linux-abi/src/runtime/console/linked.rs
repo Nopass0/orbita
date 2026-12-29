@@ -15,7 +15,7 @@ use orbita_fs::{DesktopFiles, diskfs::{OrbitaDiskFs, SectorDevice}};
 mod window;
 #[cfg(feature = "source-window")]
 pub use window::SourceWindow;
-#[cfg(feature = "source-tools")]
+#[cfg(any(feature = "source-tools", feature = "source-reexec"))]
 pub(crate) use window::Main as SourceMain;
 #[cfg(feature = "source-system")]
 pub use crate::store::linked::desktop::SourceSystem;

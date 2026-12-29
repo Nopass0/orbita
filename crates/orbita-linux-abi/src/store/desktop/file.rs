@@ -169,6 +169,11 @@ impl DesktopFile {
 }
 
 impl Reader for DesktopFile {
+    #[cfg(feature = "source-reexec")]
+    fn owns_source(&self, source: &Arc<dyn FileSource>) -> bool {
+        Arc::ptr_eq(source, &self.source) && self.authorized()
+    }
+
     fn io_usage(&self) -> Option<(u64, u64)> {
         // File and image reads use the very same source. Retain charges
         // for completed commands even on an eventual publication failure.

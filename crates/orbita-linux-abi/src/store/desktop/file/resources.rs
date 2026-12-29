@@ -319,6 +319,11 @@ impl Bound {
         key.starts_with("/opt/") && self.plan.files.iter().any(|item| item.guest == key)
     }
 
+    #[cfg(feature = "source-reexec")]
+    pub(crate) fn owns_main(&self, key: &str, source: &Arc<dyn FileSource>) -> bool {
+        self.plan.path() == key && Arc::ptr_eq(source, &self.plan.main.source)
+    }
+
     fn check_main(&self, fs: &MemoryVolume) -> Result<()> {
         if fs.desktop_epoch() != self.plan.epoch { return Err(DENIED); }
         self.plan.main.check(fs, self.plan.uid, true)

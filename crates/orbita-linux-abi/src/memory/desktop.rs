@@ -63,6 +63,11 @@ impl Snapshot {
 }
 
 impl Reader for Snapshot {
+    #[cfg(feature = "source-reexec")]
+    fn owns_source(&self, source: &Arc<dyn orbita_fs::FileSource>) -> bool {
+        matches!(&self.source, Version::File(file) if file.owns_source(source))
+    }
+
     fn failed(&self) -> bool {
         match &self.source {
             Version::Resident(_) => false,

@@ -40,6 +40,8 @@ source-resources = ["source-desktop-disk"]
 # An executable may have a separately admitted, immutable child. Data remains non-executable.
 source-tools = ["source-resources", "source-system", "orbita-compat/source-desktop-tool"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
+# Retain the selected file plan only for direct exec by its active image.
+source-reexec = ["source-desktop-disk"]
 # Limit only RX hardware reads of an immutable original file to 32 KiB.
 source-rx32 = ["source-desktop-disk"]
 # Exact 32-page data groups only through a paired immutable file.

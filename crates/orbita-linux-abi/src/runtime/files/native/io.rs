@@ -14,7 +14,7 @@ impl Machine<'_> {
         self.resolve_file(&self.path_at(&self.cwd, name)?)
     }
 
-    #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(any(feature = "source-tools", feature = "source-reexec"), not(any(feature = "tools", target_os = "orbita"))))]
     pub(in crate::runtime) fn source_exec_paths(&self, name: &str) -> Result<(String, String)> {
         let path = self.path_at(&self.cwd, name)?;
         let key = self.program_key(name)?;
