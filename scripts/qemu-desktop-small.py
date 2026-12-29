@@ -15,6 +15,7 @@ import time
 import desktop_usb
 import desktop_usb_fat as fat
 import desktop_usb_profile as profile
+import desktop_usb_reader as reader
 from gui_fixture import actions, arguments, changed, run
 
 USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
@@ -144,7 +145,7 @@ def verify_reads(baseline, observed):
     return size, count
 
 
-def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=None):
+def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=None, reader_sample=None):
     sectors = desktop_usb.SECTORS if sample is None else fat.sectors(sample, pins)
     checked = {} if sample is None else {"sectors": sectors}
     serial = root / "serial.log"
@@ -214,6 +215,8 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     pid = lifecycle(before, running, final, sectors=sectors)
     modules = sum(pin[0] for _, _, _, pin, _ in USB["FILES"]["COMPONENTS"])
     guest = profile.read(before, running, pid, 0, modules, expected=usb_profile, final=final)
+    proof = reader.read(before, running, guest, final=final,
+                        expected=reader_sample is not None and reader_sample.endswith("-compact-reader"))
     reads, operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
     if reads < first_bytes or operations < first_operations:
         raise ValueError("USB statistics went backwards after the first frame")
@@ -239,12 +242,23 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     if sample is not None:
         report.update(sample=sample, fat32=fat.layout(medium, sample, pins))
         fat.measurements(report, sample, pins)
+    if reader_sample is not None:
+        report.update(sample=reader_sample, fat32=fat.read_layout(medium, desktop_usb.SECTORS))
+        fat.observations(report, reader_sample, pins, desktop_usb.SECTORS)
+        if proof:
+            report["private_reader"] = proof
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_SMALL_FILES_PASS", json.dumps(report), flush=True)
 
 
 def boot_trial(args):
     sample = getattr(args, "fat_sample", None)
+    reader_sample = getattr(args, "reader_sample", None)
+    if reader_sample is not None and (reader_sample not in reader.SAMPLES or sample is not None
+                                      or args.out.name != reader_sample or args.cpu_accelerator != "kvm"
+                                      or args.system is not None or args.program.name != NAME
+                                      or not getattr(args, "usb_profile", False)):
+        raise ValueError("reader comparison needs KVM, one measured USB profile and the original name")
     if sample is not None and (sample not in fat.SAMPLES or args.out.name != sample
                                or args.cpu_accelerator != "kvm"
                                or args.system is not None or args.program.name != NAME
@@ -279,6 +293,7 @@ def boot_trial(args):
 
     args.pkg = media
     return lambda *a: exercise(*a, path=path, pins=pins, sample=sample,
+                               reader_sample=reader_sample,
                                usb_profile=getattr(args, "usb_profile", False))
 
 
@@ -290,6 +305,8 @@ if __name__ == "__main__":
                         help="verify launch stages for a client using only embedded libraries")
     parser.add_argument("--fat-sample", choices=fat.SAMPLES,
                         help="check an ordinary or compact mirrored volume in a fresh release pair")
+    parser.add_argument("--reader-sample", choices=reader.SAMPLES,
+                        help="compare two profiled boots with only the pinned reader mapping changed")
     args = parser.parse_args()
     if args.usb_profile and args.system is not None:
         parser.error("--usb-profile requires a client-only USB medium")

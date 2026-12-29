@@ -3,12 +3,18 @@
 //! the process slot empty and no borrowed user slice across a transfer.
 use super::{ACTIVE, Action, Ordering, PROCESS, Platform, cpu, desktop, resume_console, snapshot, syscall};
 
-fn owner(root: u64) -> bool {
+pub(super) fn owner(root: u64) -> bool {
     cpu::read_cr3() == root && !syscall::switch_pending() && !syscall::ring3_active()
         && ACTIVE.load(Ordering::Relaxed) && desktop::stack_bsp()
 }
 
-pub(super) fn serve(root: u64) -> Result<(), u64> {
+pub(super) fn serve(
+    root: u64,
+    #[cfg(feature = "desktop-source-reader-root")] guard: &super::Root,
+) -> Result<(), u64> {
+    // Recheck the same typed owner on both sides of every disk transfer.
+    #[cfg(feature = "desktop-source-reader-root")]
+    let owner = |at| owner(at) && guard.owns_reader(at);
     let fault = syscall::FAULT_KILL_SENTINEL;
     if !owner(root) {
         return Err(fault);
@@ -29,7 +35,15 @@ pub(super) fn serve(root: u64) -> Result<(), u64> {
     let mut outcome = Err(fault);
     if valid {
         let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
-        let action = process.console.desktop_disk_read(&mut process.memory, frame.rax, args);
+        #[cfg(feature = "desktop-source-reader-root")]
+        let destination = &mut super::reader_root::Destination {
+            guard,
+            root,
+            memory: &mut process.memory,
+        };
+        #[cfg(not(feature = "desktop-source-reader-root"))]
+        let destination = &mut process.memory;
+        let action = process.console.desktop_disk_read(destination, frame.rax, args);
         if let Action::Resume(value) = action
             && value == args[2] && owner(root) && process.memory.windows.valid()
         {

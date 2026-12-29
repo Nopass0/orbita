@@ -19,6 +19,8 @@ pub(crate) struct Timing {
     state: State,
     kind: u8,
     pid: u32,
+    #[cfg(feature = "desktop-source-reader-root")]
+    pub(crate) private_reader: Option<u32>,
     bytes: usize,
     start: u64,
     resident: u64,
@@ -38,6 +40,12 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
+    #[cfg(feature = "desktop-source-reader-root")]
+    pub(crate) fn with_private_reader(mut self, pid: Option<u32>) -> Self {
+        self.private_reader = pid.filter(|value| *value != 0);
+        self
+    }
+
     pub(crate) fn compact(
         start: u64,
         resident: u64,
@@ -81,6 +89,8 @@ impl Timing {
             acquired,
             ready,
             pid: 0,
+            #[cfg(feature = "desktop-source-reader-root")]
+            private_reader: None,
             queued: 0,
             check: 0,
             open: 0,

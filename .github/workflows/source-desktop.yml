@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -214,7 +214,7 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
-          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work ]]; then
+          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work || "$RELEASE_PAIR" == *-reader ]]; then
             PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile test_desktop_usb_work
             rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/timing.rs \
               -o target/usb-startup-tests
@@ -236,6 +236,17 @@ jobs:
           fi
           control=base
           case "$RELEASE_PAIR" in
+            compact-reader|usb-reader)
+              PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_reader test_desktop_usb_fat
+              rustc --edition=2024 -Dwarnings --test scripts/fixtures/desktop-reader.rs \
+                -o target/desktop-reader-tests
+              target/desktop-reader-tests --test-threads=1
+              cargo test --locked -p orbita-compat --lib --features source-window,source-desktop-disk,source-high-page
+              cargo test --locked -p orbita-mm --lib -- paging::direct
+              control="${RELEASE_PAIR%-reader}-profile"
+              features+=,desktop-usb-profile
+              extra=desktop-source-reader-root
+              ;;
             usb-profile) extra=desktop-usb-profile ;;
             usb-work)
               rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/work/payload.rs \
@@ -281,7 +292,7 @@ jobs:
               raise ValueError("identical release kernels")
           PYTHON
       - name: Open the unchanged Debian Weston client on fresh USB boots
-        if: inputs.release_pair == 'compact-names' || inputs.release_pair == 'compact-profile' || inputs.release_pair == 'compact-fat'
+        if: inputs.release_pair == 'compact-names' || inputs.release_pair == 'compact-profile' || inputs.release_pair == 'compact-fat' || inputs.release_pair == 'compact-reader'
         run: |
           measure=()
           if [[ "$RELEASE_PAIR" == compact-profile ]]; then measure+=(--usb-profile); fi
@@ -292,6 +303,30 @@ jobs:
           original=target/weston/usr/bin/weston-simple-shm
           echo "381e550976bd0060e6d795bf82f35ca9625a15a3779401beb49ad218ed85b43c  $original" | sha256sum -c -
           mkdir target/source-proof
+          if [[ "$RELEASE_PAIR" == compact-reader ]]; then
+            for sample in first-compact-profile first-compact-reader second-compact-reader second-compact-profile third-compact-profile third-compact-reader; do
+              bash scripts/qemu-ci-cpu.sh kvm
+              python3 -B scripts/qemu-desktop-small.py --cpu-accelerator kvm --usb-profile \
+                --efi "target/desktop-${sample#*-}.efi" --program "$original" --reader-sample "$sample" \
+                --out "target/source-proof/$sample"
+            done
+            PYTHONPATH=scripts python3 -B - "$original" <<'PYTHON'
+          from pathlib import Path
+          import desktop_usb_reader as reader
+          import json, runpy, sys
+          trial = runpy.run_path("scripts/qemu-desktop-small.py")
+          root = Path("target/source-proof")
+          modules = sum(pin[0] for _, _, _, pin, _ in trial["USB"]["FILES"]["COMPONENTS"])
+          result = reader.compact(root, Path("target/desktop-compact-profile.efi"),
+                                  Path("target/desktop-compact-reader.efi"), Path(sys.argv[1]),
+                                  trial["NAME"], trial["PROGRAM"], modules)
+          print("Reader guest changes (us)", result["guest_us"]["paired_median"])
+          print("Host times (ns) and device changes", result["host_and_device"]["paired_median"])
+          (root / "summary").mkdir()
+          (root / "summary/results.json").write_text(json.dumps(result, indent=2) + "\n")
+          PYTHON
+            exit 0
+          fi
           if [[ "$RELEASE_PAIR" == compact-fat ]]; then
             for sample in first-standard first-compact second-compact second-standard third-standard third-compact; do
               bash scripts/qemu-ci-cpu.sh kvm
@@ -320,7 +355,7 @@ jobs:
               --efi target/desktop-compact.efi --program "$program" --out "target/source-proof/${program##*/}" "${measure[@]}"
           done
       - name: Verify and copy the unmodified release executable
-        if: inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat'
+        if: inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           python3 -B - <<'PY'
           from pathlib import Path
@@ -341,16 +376,18 @@ jobs:
                   raise ValueError("missing Telegram executable")
           PY
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           mkdir target/source-proof
           control=base
           if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then control=gdtr-cow; fi
+          if [[ "$RELEASE_PAIR" == usb-reader ]]; then control=usb-profile; fi
           boot_release() {
             local sample="$1-$2"
             local -a measure=()
             if [[ "$RELEASE_PAIR" == usb-pair ]]; then measure+=(--usb-pair); fi
-            if [[ "$2" == usb-profile || "$2" == usb-work ]]; then measure+=(--usb-profile); fi
+            if [[ "$RELEASE_PAIR" == usb-reader ]]; then measure+=(--reader-pair); fi
+            if [[ "$2" == usb-profile || "$2" == usb-work || "$2" == usb-reader ]]; then measure+=(--usb-profile); fi
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
               --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \
@@ -527,6 +564,9 @@ jobs:
             target/source-proof/first-*/desktop-selected.png
             target/source-proof/first-*/desktop-welcome.png
             target/source-proof/first-*/desktop-after-click.png
+            target/source-proof/first-compact-*/small-first.png
+            target/source-proof/first-compact-*/small-moving.png
+            target/source-proof/first-compact-*/small-closed.png
       - name: Keep completed numeric results if a FAT comparison stops early
         if: failure() && inputs.release_pair == 'compact-fat'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

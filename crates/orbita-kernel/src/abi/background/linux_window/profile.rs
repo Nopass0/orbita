@@ -74,6 +74,13 @@ impl Session {
             && let Some(receipt) = t.presented(owner, self.frames, micros())
         {
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
+            #[cfg(feature = "desktop-source-reader-root")]
+            if let Some(pid) = t.private_reader {
+                orbita_platform::log_record_fmt(format_args!(
+                    "usb-reader: pid={owner} reader_pid={pid} tables={}",
+                    orbita_mm::paging::DirectRoot::TABLE_COUNT,
+                ));
+            }
             #[cfg(feature = "desktop-usb-work")]
             t.emit_work(owner);
         }

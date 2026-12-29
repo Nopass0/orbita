@@ -97,7 +97,7 @@ fn read_plan(
     uid: u32, input: Input, size: usize, began: u64,
 ) -> Result<(u32, i32, orbita_compat::native::Console), String> {
     let reader = image::read(CODE).map_err(|_| DENIED)?;
-    #[cfg(feature = "test-source-high-page")]
+    #[cfg(any(feature = "test-source-high-page", feature = "desktop-source-reader-root"))]
     let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
@@ -111,6 +111,10 @@ fn read_plan(
     let extra = console.source_extra_bytes();
     let stopped = micros();
     records.flush();
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    if status == 0 && records.private_reader != Some(pid) {
+        return Err(DENIED.into());
+    }
     if cfg!(feature = "test-kit") {
         log_record_fmt(format_args!(
             "desktop-reader: pid={pid} status={status} bytes={} metadata={extra} begin_us={began} stopped_us={stopped}",
@@ -138,6 +142,8 @@ fn check_file(
 pub(crate) fn open_file(
     fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<dyn orbita_fs::FileSource>,
     #[cfg(feature = "desktop-usb-profile")] boundaries: &mut [u64; 2],
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    completed: &mut Option<u32>,
 ) -> Result<SourceWindow, String> {
     let began = micros();
     check_file(fs, uid, path, &version)?;
@@ -163,6 +169,8 @@ pub(crate) fn open_file(
     let program = SourceWindow::application_file(image, path, system)?;
     #[cfg(feature = "desktop-usb-profile")]
     { *boundaries = [checked, loaded]; }
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    { *completed = Some(pid); }
     if cfg!(feature = "test-kit") {
         log_record_fmt(format_args!(
             "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",

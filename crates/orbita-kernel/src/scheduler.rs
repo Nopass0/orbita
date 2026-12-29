@@ -226,7 +226,7 @@ pub(crate) fn park_desktop_slice() -> Option<user_timer::Registration> {
 pub(crate) use heap::{pin_primary, seal_primary};
 
 /// Do not replace a parked, nested or already scheduled foreground family.
-#[cfg(feature = "test-v2-root")]
+#[cfg(any(feature = "test-v2-root", feature = "desktop-source-reader-root"))]
 pub(crate) fn foreground_free() -> bool {
     !suspended() && !DESKTOP_SLICE.load(Ordering::Relaxed) && SCHEDULER.lock().is_none()
 }

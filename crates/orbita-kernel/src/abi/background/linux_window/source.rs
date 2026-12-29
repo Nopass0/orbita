@@ -63,13 +63,19 @@ pub(crate) fn start_mounted(
     }
     #[cfg(feature = "desktop-usb-profile")]
     let mut boundaries = [0; 2];
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    let mut completed = None;
     let program = crate::abi::foreign::source::desktop::open_file(
         fs, uid, path, source,
         #[cfg(feature = "desktop-usb-profile")]
         &mut boundaries,
+        #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+        &mut completed,
     )?;
     #[cfg(feature = "desktop-usb-profile")]
     let profile = Timing::disk(began, boundaries, micros(), program.system_bytes());
+    #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
+    let profile = profile.with_private_reader(completed);
     queue_desktop(
         path, program, args, uid, fs, grant,
         #[cfg(feature = "desktop-usb-profile")]
@@ -166,9 +172,12 @@ fn start_client(
         }
         let window = Window::Source {
             #[cfg(feature = "desktop-usb-profile")]
-            profile: compact.map(|(began, resident)| Box::new(
-                Timing::compact(began, resident, opened, micros(), program.system_bytes())
-            )),
+            profile: compact.map(|(began, resident)| {
+                let t = Timing::compact(began, resident, opened, micros(), program.system_bytes());
+                #[cfg(feature = "desktop-source-reader-root")]
+                let t = t.with_private_reader(_records.private_reader);
+                Box::new(t)
+            }),
             name: program.name().into(),
             pending: Some(Box::new(Pending {
                 uid, path: path.into(), program, authority: Some(authority),

@@ -27,7 +27,10 @@ def sectors(sample, pins):
 
 
 def layout(image, sample, pins):
-    expected = sectors(sample, pins)
+    return read_layout(image, sectors(sample, pins))
+
+
+def read_layout(image, expected):
     with image.open("rb") as stream:
         stream.seek(desktop_usb.START * 512)
         result = desktop_usb.verify_fat32(stream, stream.read(512), expected)
@@ -37,8 +40,14 @@ def layout(image, sample, pins):
 
 
 def measurements(report, sample, pins):
+    if "guest_start" in report or "private_reader" in report:
+        raise ValueError("unexpected measurement in an ordinary FAT sample")
+    return observations(report, sample, pins, sectors(sample, pins))
+
+
+def observations(report, sample, pins, size):
+    """Common device, host clock and identity checks at the requested capacity."""
     shape = report["fat32"]
-    size = sectors(sample, pins)
     spc = desktop_usb.cluster_sectors(size)
     clusters = shape["clusters"]
     stride, remainder = divmod(size - 32 - clusters * spc, 2)
@@ -56,7 +65,7 @@ def measurements(report, sample, pins):
             or report["efi_sha256"] != pins["/EFI/BOOT/BOOTX64.EFI"][1]
             or type(report["pid"]) is not int or not 0 < report["pid"] < 1 << 32
             or report["launched_from"] != "files" or report["system_archive"] is not False
-            or report["network"] is not False or "guest_start" in report
+            or report["network"] is not False
             or any(type(report[k]) is not int or report[k] != value for k, value in
                    (("device_writes", 0), ("exit", 0), ("escape_strokes", 1), ("run_clicks", 1)))
             or type(report["changed_fraction"]) is not float or not .12 < report["changed_fraction"] <= 1):

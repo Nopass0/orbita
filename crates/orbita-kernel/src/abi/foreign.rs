@@ -10,6 +10,8 @@ pub(crate) use desktop::private_fault_owner;
 mod dialog;
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 mod source_io;
+#[cfg(feature = "desktop-source-reader-root")]
+mod reader_root;
 #[cfg(feature = "test-v2-root")]
 mod v2_root;
 #[cfg(feature = "test-v2-fixed")]
@@ -560,7 +562,7 @@ struct Root {
     efer: u64,
     fs: u64,
     gs: u64,
-    #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
     direct: Option<orbita_mm::paging::DirectRoot>,
 }
 
@@ -574,7 +576,7 @@ impl Root {
                 efer: msr::read(EFER),
                 fs: msr::read(FS_BASE),
                 gs: msr::read(GS_BASE),
-                #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+                #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
                 direct: None,
             };
             msr::write(EFER, saved.efer | NXE);
@@ -608,13 +610,13 @@ impl Root {
             return Self::private(source, entry, stack, startup);
         }
         match reader {
-            #[cfg(feature = "test-source-direct-root")]
+            #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root"))]
             true => Self::private(source, entry, stack, startup),
             _ => Ok((Self::open(source, entry, stack, startup)?, source)),
         }
     }
 
-    #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+    #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
     fn private(source: u64, entry: u64, stack: u64, startup: Startup)
         -> Result<(Self, u64), &'static str>
     {
@@ -663,12 +665,12 @@ impl Drop for Root {
         PROCESS.lock().take();
         RING3_EXEC.store(false, Ordering::Relaxed);
         paging_setup::restore_kernel_address_space();
-        #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
         if let Some(direct) = &self.direct {
             assert!(paging_setup::kernel_root_active() && cpu::read_cr3() != direct.address());
         }
         scheduler::end_root();
-        #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+        #[cfg(any(feature = "test-source-direct-root", feature = "desktop-source-reader-root", feature = "test-v2-root"))]
         if let Some(direct) = self.direct.take() {
             // The stopped heap detached sparse pages and any fixed
             // overlay before ownership of these three tables ends.
@@ -1283,6 +1285,16 @@ fn execute(
     #[cfg(not(any(feature = "test-source-plan", feature = "desktop-source-window")))]
     let compact: Option<(AddressSpace, u64)> = None;
     let reader = compact.is_some();
+    #[cfg(feature = "desktop-source-reader-root")]
+    if let Some((_, bytes)) = &compact {
+        // Origin::Reader and reader_address_space already checked the input,
+        // the borrowed RX page, its entry and the complete stack suffix.
+        if answer.is_some() || stdin.is_some() || program.ia32()
+            || !reader_root::eligible(&startup, program.entry(), *bytes)
+        {
+            return Err("run: private reader requires an idle desktop".into());
+        }
+    }
     // The private high-page reader has already passed reader_address_space.
     // Do not change the desktop, linked client, script or worker paths.
     #[cfg(feature = "test-source-leaves-profile")]
@@ -1412,6 +1424,10 @@ fn execute(
     };
     #[cfg(not(feature = "test-v2-image"))]
     let initial = install(root, program, &stack, stack_bytes)?;
+    #[cfg(feature = "desktop-source-reader-root")]
+    if reader && !guard.owns_reader(root) {
+        return Err("run: cannot publish private reader".into());
+    }
     #[cfg(feature = "test-v2-root")]
     if direct_client.is_some()
         && (cpu::read_cr3() != root
@@ -1518,7 +1534,11 @@ fn execute(
         FILE_REQUEST.store(false, Ordering::Relaxed);
         #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         if range_reader {
-            if let Err(status) = source_io::serve(root) {
+            if let Err(status) = source_io::serve(
+                root,
+                #[cfg(feature = "desktop-source-reader-root")]
+                &guard,
+            ) {
                 break status;
             }
             continue;
@@ -1535,6 +1555,10 @@ fn execute(
     drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
+    #[cfg(feature = "desktop-source-reader-root")]
+    if reader && (process.root != root || process.memory.root != root || !guard.owns_reader(root)) {
+        return Err("run: private reader lost its address space".into());
+    }
     let end = super::monotonic_ms();
     // Faults, interrupted dialogs and missing exits keep the original
     // synchronous path. A nonzero process exit is a valid terminal result.
@@ -1622,6 +1646,18 @@ fn execute(
     } else {
         process.exit.ok_or("run: process did not exit")?
     };
+    #[cfg(feature = "desktop-source-reader-root")]
+    if reader {
+        // The selected client cannot be admitted until all private tables
+        // have been retired and the kernel has regained its foreground slot.
+        if !reader_root::idle() {
+            return Err("run: private reader did not retire".into());
+        }
+        #[cfg(feature = "desktop-usb-profile")]
+        if status == 0 && let Some(queue) = records.as_deref_mut() {
+            queue.private_reader = Some(pid);
+        }
+    }
     // A real command has returned. Drain its reader and header before
     // emitting the command's own completion. Never delay fault handling.
     let trace = cfg!(feature = "test-source-plan") || records.is_none();

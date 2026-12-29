@@ -25,6 +25,9 @@ desktop-usb-files = [
     "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
     "orbita-ui/source-desktop-disk",
 ]
+# Only the two authenticated, embedded one-page readers use this extra private root.
+# No kernel test kit, relocation of the selected program or change to its mappings.
+desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-page"]
 # Numeric guest stages for one actual USB activation, emitted after NativeView accepts pixels.
 desktop-usb-profile = ["desktop-usb-files"]
 # Break down a profiled launch without activating the test shell or extra applications.

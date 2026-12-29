@@ -90,7 +90,7 @@ pub(crate) fn launch<T>(
     let reader = image::read(bytes).map_err(|_| DENIED)?;
     // Both delivery paths authenticate the complete original v2 image.
     // Only this reader is position independent. Never rebase the client.
-    #[cfg(feature = "test-source-high-page")]
+    #[cfg(any(feature = "test-source-high-page", feature = "desktop-source-reader-root"))]
     let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
