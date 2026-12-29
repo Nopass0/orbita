@@ -119,9 +119,10 @@ fn committed_pages_are_distinct_from_requested_file_bytes() {
     assert!(vm.fault_primary(base + 20 * PAGE, 20));
     vm.budget = None;
     assert!(vm.fault_primary(base + 52 * PAGE, 4));
-    let row = vm.group_probe().unwrap().finish().unwrap().to_string();
+    let report = vm.group_probe().unwrap().finish().unwrap();
+    let row = alloc::format!("{report}");
     let group = rx_pages() * P;
-    assert!(row.starts_with(&format!(
+    assert!(row.starts_with(&alloc::format!(
         "rx_limit={group} rx_reads=1 rx_bytes={group} rx_max={group} rx_pages=1 r_reads=1 r_bytes=65536 r_max=65536 r_pages=16 "
     )));
     assert_eq!(raw.totals(), (calls + 2, bytes + group + CHUNK));
