@@ -1,4 +1,5 @@
 //! Typed terminal exceptions for content streams and Android intents.
+//! Decimal parsing also permits one straight-line recovery with a forward join.
 //! No general throw, rethrow, nested try or catch-all.
 use super::*;
 
@@ -43,6 +44,7 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         Ok(value)
     };
     let kind = match *types.get(leb(&mut at)?).ok_or(Bad)? {
+        "Ljava/lang/NumberFormatException;" if !paired => Fault::Number,
         "Ljava/io/IOException;" if !paired => Fault::Io,
         "Ljava/io/FileNotFoundException;" if !paired => Fault::Missing,
         "Landroid/content/ActivityNotFoundException;" => Fault::NoActivity,
@@ -110,7 +112,54 @@ pub(super) fn private_streams(ops: &[Op]) -> bool {
     has_stream
 }
 
+impl Guard {
+    /// A non-terminal catch is safe only with a single protected call,
+    /// a normal path skipping the handler, and no other path into it.
+    /// The application verifier checks the types on both incoming edges.
+    pub(in crate::dex::read) fn decimal_join(self, ops: &[Op]) -> Result<usize> {
+        let first = usize::from(self.first);
+        let limit = usize::from(self.limit);
+        let handler = usize::from(self.handler);
+        let Some(&Op::Goto(join)) = ops.get(limit) else {
+            return Err(Error::Version);
+        };
+        let join = usize::from(join);
+        if self.kind != Fault::Number
+            || limit != first + 1
+            || handler != limit + 1
+            || handler >= join
+            || join >= ops.len()
+            || !matches!(
+                ops.get(first),
+                Some(Op::Invoke {
+                    target: Call::Strings(StringOp::ParseDecimal),
+                    argc: 1,
+                    ..
+                })
+            )
+            || matches!(ops[handler], Op::Result(_) | Op::WideResult(_))
+            || matches!(ops[join], Op::Result(_) | Op::WideResult(_))
+            || ops[handler..join].iter().enumerate().any(|(index, op)| {
+                op.branch_target().is_some()
+                    || matches!(op, Op::Return(_))
+                    || (index != 0 && matches!(op, Op::DiscardException(_)))
+            })
+            || ops
+                .iter()
+                .filter_map(|op| op.branch_target())
+                .any(|to| (limit..join).contains(&usize::from(to)))
+        {
+            return Err(Error::Version);
+        }
+        Ok(join)
+    }
+}
+
 impl Pending {
+    pub(super) fn decimal(self) -> bool {
+        self.kind == Fault::Number
+    }
+
     pub(super) fn lookup(self) -> bool {
         self.kind == Fault::NoPackage
     }
@@ -136,6 +185,16 @@ impl Pending {
             || !matches!(ops.get(id - 1), Some(Op::Return(_) | Op::Goto(_)))
         {
             return Err(Bad);
+        }
+        if self.decimal() {
+            let guard = Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            };
+            guard.decimal_join(ops)?;
+            return Ok(guard);
         }
         if self.dispatch() {
             // This path uses a pre-existing false register, like a D8
@@ -386,7 +445,12 @@ mod tests {
     #[test]
     fn d8_can_share_only_the_terminal_return_with_a_pre_try_branch() {
         let starts = [0, 1, 2, 3, 4, 5];
-        let pending = Pending { first: 1, limit: 2, handler: 3, kind: Fault::Io };
+        let pending = Pending {
+            first: 1,
+            limit: 2,
+            handler: 3,
+            kind: Fault::Io,
+        };
         let ops = [
             Op::Goto(4),
             invoke(),
@@ -401,7 +465,11 @@ mod tests {
             assert!(!guard.catches(4, kind));
         }
         let mut switch = ops;
-        switch[0] = Op::Case { register: 0, key: 7, target: 4 };
+        switch[0] = Op::Case {
+            register: 0,
+            key: 7,
+            target: 4,
+        };
         assert!(pending.resolve(&starts, &switch).is_ok());
         for (index, op) in [
             (0, Op::Goto(3)),
@@ -426,7 +494,11 @@ mod tests {
         let mut inside = ops.to_vec();
         inside.insert(1, Op::Goto(5));
         inside[0] = Op::Goto(5);
-        let extended = Pending { limit: 3, handler: 4, ..pending };
+        let extended = Pending {
+            limit: 3,
+            handler: 4,
+            ..pending
+        };
         assert!(extended.resolve(&starts, &inside).is_err());
     }
 

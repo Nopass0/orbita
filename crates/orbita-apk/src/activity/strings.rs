@@ -85,6 +85,25 @@ fn substring(text: &str, start: i32, end: Option<i32>) -> Result<String> {
 }
 
 impl State {
+    /// Only a syntax or overflow failure of a supported decimal string is a
+    /// NumberFormatException. Invalid handles, unimplemented Unicode digits
+    /// and budget failures must abort the event without applying a fallback.
+    pub(super) fn guarded_decimal(
+        &self,
+        p: &Program,
+        args: &[Value],
+        b: &mut Budget,
+    ) -> Result<Option<i32>> {
+        let [value] = args else {
+            return Err(Bad);
+        };
+        let text = read(self, p, *value, b)?;
+        if !text.is_ascii() {
+            return Err(Bad);
+        }
+        Ok(text.parse::<i32>().ok())
+    }
+
     pub(super) fn text_operation(
         &mut self,
         p: &Program,

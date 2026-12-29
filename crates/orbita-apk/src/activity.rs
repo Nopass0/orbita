@@ -1303,7 +1303,7 @@ impl State {
                         return Err(Bad);
                     }
                     // No exception object can be retained or inspected.
-                    // A validated handler can only discard it and decline.
+                    // Only the verified decimal fallback may resume after discarding it.
                     frame.regs[usize::from(reg)] = None;
                     if let Some(Op::Return(Some(result))) = method.ops.get(frame.ip)
                         && frame.get(*result)?.int()? != 0
@@ -1976,7 +1976,25 @@ impl State {
                             None
                         }
                         Call::Strings(op) => {
-                            frame.result = self.text_operation(p, op, params, budget)?;
+                            if op == crate::dex::StringOp::ParseDecimal
+                                && let Some(guard) = method
+                                    .guard
+                                    .filter(|g| g.catches(frame.ip - 1, crate::dex::Fault::Number))
+                            {
+                                // R8 may remove move-exception for an unused
+                                // exception. D8 may instead keep the discard.
+                                frame.result = None;
+                                if self.guarded_decimal(p, params, budget)?.is_none() {
+                                    frame.ip = usize::from(guard.handler);
+                                    frame.caught_exception = matches!(
+                                        method.ops.get(frame.ip),
+                                        Some(Op::DiscardException(_))
+                                    );
+                                    continue;
+                                }
+                            } else {
+                                frame.result = self.text_operation(p, op, params, budget)?;
+                            }
                             None
                         }
                         Call::Navigate(op) => {

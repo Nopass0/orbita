@@ -921,7 +921,16 @@ impl<'a> Tables<'a> {
             let code = d.at(p + 16, count * 2)?;
             let guard = if tries == 1 {
                 let guard = io::parse(d, p + 16, count, &types)?;
-                if guard.lookup() {
+                if guard.decimal() {
+                    let m = &methods[i];
+                    if targets[i].call != Call::AppCreate
+                        || targets[i].is_static
+                        || !app.contains(class(m.class)?)
+                        || protos[m.signature].descriptor != "()V"
+                    {
+                        return Err(Error::Version);
+                    }
+                } else if guard.lookup() {
                     let m = &methods[i];
                     let result = protos[m.signature]
                         .descriptor

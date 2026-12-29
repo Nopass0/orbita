@@ -549,13 +549,14 @@ impl Op {
     }
 }
 
-/// A terminal typed handler can decline a stream operation or a dispatch.
+/// A single typed handler. Only a bounded decimal fallback may resume execution.
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(super) enum Fault {
     Io,
     Missing,
     NoActivity,
     NoPackage,
+    Number,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]

@@ -1539,3 +1539,59 @@ fn signed_logbook_proves_log_sites_and_both_boolean_branches_on_both_targets() {
     assert_eq!(count(clicks["check"], &[true]), (9, 11));
     assert_eq!(count(clicks["check"], &[false]), (9, 12));
 }
+
+#[test]
+fn signed_notesize_decimal_recovery_keeps_distinct_paths_on_both_targets() {
+    use crate::dex::{Access, Call, Fault, StringOp};
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/notesize/Notesize.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let app = p.application.as_ref().unwrap();
+    let id = app.create.unwrap();
+    let method = p.methods[id].as_ref().unwrap();
+    let guard = method.guard.unwrap();
+    assert_eq!(guard.kind, Fault::Number);
+    assert_eq!((guard.first, guard.limit, guard.handler), (7, 8, 9));
+    assert!(matches!(
+        method.ops[7],
+        Op::Invoke {
+            target: Call::Strings(StringOp::ParseDecimal),
+            ..
+        }
+    ));
+    assert!(matches!(method.ops[8], Op::Goto(16)));
+    assert!(matches!(method.ops[9], Op::DiscardException(_)));
+    assert!(matches!(
+        method.ops[13],
+        Op::Invoke {
+            target: Call::Preferences(Access::PutText),
+            ..
+        }
+    ));
+    assert!(matches!(
+        method.ops[15],
+        Op::Invoke {
+            target: Call::Preferences(Access::Apply),
+            ..
+        }
+    ));
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(id, &[]), (12, 13));
+    // A failed parse bypasses only the normal goto. The handler consumes
+    // the exception before the editor, the log and the common return.
+    let catch = &sites[id];
+    assert_eq!(catch.len(), 20);
+    assert!(catch[..8].iter().chain(&catch[9..]).all(|site| *site));
+    assert!(!catch[8]);
+    let home = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&home.init];
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (19, 23));
+    assert_eq!(count(home.create, &[true, false]), (22, 28));
+    assert_eq!(count(home.create, &[true, true]), (22, 28));
+    assert_eq!(count(clicks["save"], &[]), (13, 13));
+    assert_eq!(count(clicks["damage"], &[]), (13, 13));
+}

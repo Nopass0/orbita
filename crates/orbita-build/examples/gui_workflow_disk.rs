@@ -463,7 +463,7 @@ fn main() {
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults"
-        | "seed-android-logbook"
+        | "seed-android-logbook" | "seed-android-notesize"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -507,6 +507,8 @@ fn main() {
                 ("/home/user/Загрузки/Pocket.apk", include_bytes!("../../orbita-apk/tests/pocket/Pocket.apk"))
             } else if action == "seed-android-selfapk" {
                 ("/home/user/Загрузки/SelfApk.apk", include_bytes!("../../orbita-apk/tests/selfapk/SelfApk.apk"))
+            } else if action == "seed-android-notesize" {
+                ("/home/user/Загрузки/Notesize.apk", include_bytes!("../../orbita-apk/tests/notesize/Notesize.apk"))
             } else if action == "seed-android-logbook" {
                 ("/home/user/Загрузки/Logbook.apk", include_bytes!("../../orbita-apk/tests/logbook/Logbook.apk"))
             } else if action == "seed-android-defaults" {

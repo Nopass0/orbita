@@ -30,7 +30,25 @@ fn fragment(
     let mut work = TEXT;
     let mut symbols = Symbols::checked(&d, &mut work).unwrap();
     let mut strings = vec![String::new(); symbols.strings.count];
-    let mut types = vec![""; symbols.types.count];
+    let guarded = calls.first() == Some(&Call::AppCreate);
+    let type_names;
+    let mut types = if guarded {
+        assert_eq!(range, 0..method.code_units);
+        assert_eq!(class.parent.as_deref(), Some(APPLICATION));
+        assert!(!method.direct && method.access == 0x11);
+        assert_eq!(
+            (name, sig, registers, params, outs),
+            ("onCreate", "()V", 6, 1, 3)
+        );
+        assert_eq!(d.u16(at + 6).unwrap(), 1);
+        assert_eq!(words[0], 0x6f);
+        type_names = (0..symbols.types.count)
+            .map(|id| symbols.ty(id).unwrap())
+            .collect::<Vec<_>>();
+        type_names.iter().map(String::as_str).collect::<Vec<_>>()
+    } else {
+        vec![""; symbols.types.count]
+    };
     let mut methods = Vec::new();
     methods.resize_with(symbols.methods.count, || Ref {
         class: usize::MAX,
@@ -52,8 +70,8 @@ fn fragment(
         let opcode = words[pos];
         let id = || d.u16(start + pos + 2).unwrap();
         pos += match opcode {
-            0x0a | 0x0c | 0x12 | 0x81 => 2,
-            0x13 | 0x4d => 4,
+            0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
+            0x13 | 0x38 | 0x39 | 0x4d => 4,
             0x1a => {
                 let text = symbols.symbol(id()).unwrap();
                 assert_eq!(Some(&text.as_str()), labels.next());
@@ -70,7 +88,7 @@ fn fragment(
                 types[id()] = ty;
                 if opcode == 0x24 { 6 } else { 4 }
             }
-            0x6e | 0x70 | 0x71 | 0x72 | 0x74 => {
+            0x6e..=0x72 | 0x74 => {
                 let row = symbols.methods.at(id()).unwrap();
                 let ty = d.u16(row).unwrap();
                 let receiver = symbols.ty(ty).unwrap();
@@ -87,6 +105,7 @@ fn fragment(
     }
     assert_eq!(pos, words.len());
     assert!(labels.next().is_none());
+    let pending = guarded.then(|| io::parse(&d, start, range.len(), &types).unwrap());
     let (ops, guard) = code::Compiler {
         owner: d.word(def).unwrap(),
         application: None,
@@ -112,7 +131,7 @@ fn fragment(
         wide_return: false,
         widths: &[Widths::default()],
     }
-    .compile(None)
+    .compile(pending)
     .unwrap();
     let resolved: Vec<_> = ops
         .iter()
@@ -125,19 +144,40 @@ fn fragment(
     assert_eq!(resolved, calls);
     let expected = ops
         .iter()
-        .map(|op| !matches!(op, Op::Const(..) | Op::Long(_)))
+        .map(|op| {
+            !matches!(
+                op,
+                Op::Const(..) | Op::Long(_) | Op::If { .. } | Op::Goto(_)
+            )
+        })
         .collect();
     let n = ops.len();
-    let (x86, arm) = crate::native::method_sizes(
-        Method {
-            registers,
-            params,
-            pairs: 0,
-            ops,
-            guard,
-        },
-        expected,
-    );
+    let body = Method {
+        registers,
+        params,
+        pairs: 0,
+        ops,
+        guard,
+    };
+    if guarded {
+        application::guarded_preferences(&body).unwrap();
+        let handler = body.guard.unwrap();
+        assert!(matches!(
+            body.ops[usize::from(handler.handler)],
+            Op::Invoke {
+                target: Call::Preferences(Access::Edit),
+                ..
+            }
+        ));
+        assert_eq!(
+            body.ops
+                .iter()
+                .filter(|op| matches!(op, Op::If { .. }))
+                .count(),
+            2
+        );
+    }
+    let (x86, arm) = crate::native::method_sizes(body, expected);
     std::println!(
         "DEX{} {owner}->{name}{sig} code={at:#x} units={range:?} ops={n} x86_64={x86} aarch64={arm} no execution",
         class.file
@@ -350,6 +390,51 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
             Store(Access::PutInt),
             Store(Access::Apply),
             Store(Access::Text),
+        ],
+    );
+    // Include the real conditional, protected call, both successors and
+    // the final theme branch. No tail, jump or exception table is invented.
+    fragment(
+        &index,
+        origin,
+        0..112,
+        &[
+            "Reset the activityBeingRecreated flag",
+            "MyApplication",
+            "activityBeingRecreated",
+            "pref_textviewer_auto_load_last_file_on_launch",
+            "",
+            "Auto load disabled by settings so cleanup the last uri",
+            "lastUri",
+            "mScrollY",
+            "pref_textviewer_font_size",
+            "18",
+            "pref_textviewer_theme",
+            "dark",
+        ],
+        &[
+            Call::AppCreate,
+            Store(Access::DefaultStore),
+            Call::DebugLog,
+            Store(Access::Edit),
+            Store(Access::PutFlag),
+            Store(Access::Apply),
+            Store(Access::Flag),
+            Call::DebugLog,
+            Store(Access::Edit),
+            Store(Access::PutText),
+            Store(Access::PutInt),
+            Store(Access::Apply),
+            Store(Access::Text),
+            Call::Strings(StringOp::ParseDecimal),
+            Store(Access::Edit),
+            Store(Access::PutText),
+            Store(Access::Apply),
+            Store(Access::Text),
+            Call::ContentEquals,
+            Store(Access::Edit),
+            Store(Access::PutText),
+            Store(Access::Apply),
         ],
     );
 }

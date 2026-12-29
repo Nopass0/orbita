@@ -153,6 +153,8 @@ impl Compiler<'_> {
                     Some(Op::Invoke {
                         target: Call::Instance(..)
                             | Call::DebugLog
+                            | Call::ContentEquals
+                            | Call::Strings(StringOp::ParseDecimal)
                             | Call::Preferences(Access::Int | Access::Flag | Access::Contains)
                             | Call::Group(GroupOp::SetInterface(_) | GroupOp::SetVirtual(_))
                             | Call::File(
@@ -817,6 +819,7 @@ impl Compiler<'_> {
                                 | Call::ClassName
                                 | Call::GetClassLoader
                                 | Call::LoadClass
+                                | Call::ContentEquals
                         ) && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
@@ -1414,6 +1417,54 @@ mod tests {
         for op in [0x106e, 0x1070, 0x0174, 0x0176] {
             assert!(invoke(edit, op, 0, 0x030c).is_err());
         }
+    }
+
+    #[test]
+    fn guarded_decimal_and_string_equality_require_their_exact_call_modes_and_results() {
+        let call = |owner, name, signature: &str, code, result| {
+            let target = Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: signature.into(),
+                    count: 1,
+                },
+            )
+            .unwrap();
+            decode(
+                &[code, 0, 0, result, 0x0e],
+                &[],
+                &[Ref {
+                    class: 1,
+                    name: 0,
+                    signature: 0,
+                }],
+                &[target],
+            )
+        };
+        let parse = |op, result| {
+            call(
+                "Ljava/lang/Integer;",
+                "parseInt",
+                "(Ljava/lang/String;)I",
+                op,
+                result,
+            )
+        };
+        let equals = |op, result| call(STRING, "equals", "(Ljava/lang/Object;)Z", op, result);
+        for op in [0x1071, 0x0177] {
+            assert!(parse(op, 0x020a).is_ok());
+            assert!(parse(op, 0x020c).is_err());
+        }
+        for op in [0x206e, 0x0274] {
+            assert!(equals(op, 0x020a).is_ok());
+            assert!(equals(op, 0x020c).is_err());
+        }
+        for op in [0x206f, 0x2070, 0x2071, 0x2072, 0x0278] {
+            assert!(equals(op, 0x020a).is_err());
+        }
+        assert!(parse(0x106e, 0x020a).is_err());
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //! single super call to an APK method, even across different DEX files.
 use super::*;
 
+mod preferences;
+pub(super) use preferences::guarded_preferences;
+
 pub(crate) struct Application {
     pub name: String,
     pub init: usize,
@@ -256,29 +259,37 @@ impl<'a> Chain<'a> {
                     // of this method to an ordinary local dispatch.
                     let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
-                    m.validate(id, usize::from(method.registers), &method.ops, |callee| {
-                        let &(owner, scope) =
-                            links.bootstrap.get(&callee).ok_or(Error::Framework)?;
-                        if !scope.visible(owner, level.name) {
+                    if method.guard.is_some() {
+                        if kind != Call::AppCreate || m.role(id) != Some(kind) {
                             return Err(Error::Framework);
                         }
-                        let helper = methods.get(callee).and_then(Option::as_ref).ok_or(Bad)?;
-                        if verified.insert((callee, kind == Call::AppCreate)) {
-                            let [body @ .., Op::Return(None)] = helper.ops.as_slice() else {
-                                return Err(Error::Framework);
-                            };
-                            if helper.guard.is_some() || helper.params != 1 {
+                        guarded_preferences(method)?;
+                    } else {
+                        m.validate(id, usize::from(method.registers), &method.ops, |callee| {
+                            let &(owner, scope) =
+                                links.bootstrap.get(&callee).ok_or(Error::Framework)?;
+                            if !scope.visible(owner, level.name) {
                                 return Err(Error::Framework);
                             }
-                            let registers = usize::from(helper.registers);
-                            if !(kind == Call::AppCreate && guarded_context_store(registers, body))
-                            {
-                                body_ops(kind, registers, 1, body, no_helpers)?;
+                            let helper = methods.get(callee).and_then(Option::as_ref).ok_or(Bad)?;
+                            if verified.insert((callee, kind == Call::AppCreate)) {
+                                let [body @ .., Op::Return(None)] = helper.ops.as_slice() else {
+                                    return Err(Error::Framework);
+                                };
+                                if helper.guard.is_some() || helper.params != 1 {
+                                    return Err(Error::Framework);
+                                }
+                                let registers = usize::from(helper.registers);
+                                if !(kind == Call::AppCreate
+                                    && guarded_context_store(registers, body))
+                                {
+                                    body_ops(kind, registers, 1, body, no_helpers)?;
+                                }
                             }
-                        }
-                        steps = steps.checked_add(helper.ops.len()).ok_or(Error::Limit)?;
-                        Ok(())
-                    })?;
+                            steps = steps.checked_add(helper.ops.len()).ok_or(Error::Limit)?;
+                            Ok(())
+                        })?;
+                    }
                     let method = methods[id].as_mut().ok_or(Bad)?;
                     let Some(Op::Invoke { target, .. }) = method.ops.first_mut() else {
                         return Err(Bad);

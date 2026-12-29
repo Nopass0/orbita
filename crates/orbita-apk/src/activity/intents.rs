@@ -18,6 +18,8 @@ mod defaults_tests;
 mod logbook_tests;
 #[cfg(test)]
 mod members_tests;
+#[cfg(test)]
+mod notesize_tests;
 mod share;
 pub use share::ShareText;
 mod uri;

@@ -60,6 +60,7 @@ EXAMPLES = {
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
+    "notesize": ("Notesize", "NotesizeActivity"),
     "logbook": ("Logbook", "LogbookActivity"),
     "defaults": ("Defaults", "DefaultsActivity"),
     "members": ("Members", "MemberActivity"),
@@ -129,6 +130,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "launchbase":
             classes.extend(source / f"{part}Application.java" for part in
                            ("Launch", "Reading", "Session", "Journal"))
+        if example == "notesize":
+            classes.append(source / "NotesizeApplication.java")
         if example == "logbook":
             classes.append(source / "LogbookApplication.java")
         if example == "defaults":
@@ -185,7 +188,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
@@ -288,6 +291,8 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",
                          help="build two Activities sharing the Application context across DEX files")
+    samples.add_argument("--notesize", action="store_const", dest="example", const="notesize",
+                         help="recover a malformed decimal preference in Application.onCreate")
     samples.add_argument("--logbook", action="store_const", dest="example", const="logbook",
                          help="test app-local Log.d and boolean preferences")
     samples.add_argument("--defaults", action="store_const", dest="example", const="defaults",
