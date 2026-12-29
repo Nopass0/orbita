@@ -777,8 +777,25 @@ for(const type of [HTMLAnchorElement,HTMLAreaElement]) {
 // must use the same prototypes. Frameworks read the original accessors
 // from the interface before installing per-node value tracking.
 const htmlTypes=Object.create(null), htmlBrands=new WeakMap();
-function specializeElement(el,tag) {
+// Reserve the plain HTML tags and the interfaces constructed directly by
+// plainElement/initialNode. Unimplemented specialized tags stay recognized.
+// The table never grows with page input or consults a Window property.
+for(const tag of (
+    "a abbr acronym address area article aside audio b bdi bdo big canvas center cite code "+
+    "dd dfn dialog dt em embed fieldset figcaption figure font footer form frame frameset "+
+    "header hgroup i iframe img kbd link main mark marquee meter nav nobr noembed noframes "+
+    "noscript object output plaintext progress rb rp rt rtc ruby s samp script search section "+
+    "selectedcontent slot small strong style sub summary sup template track tt u var video wbr"
+).split(" ")) htmlTypes[tag]=null;
+class HTMLUnknownElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+exposeInterface(HTMLUnknownElement);
+function htmlElementType(tag) {
     const type=htmlTypes[tag];
+    if(type!==undefined) return type;
+    return validName(tag)?null:HTMLUnknownElement;
+}
+function specializeElement(el,tag) {
+    const type=htmlElementType(tag);
     if(type) {
         htmlBrands.set(el,type);
         Object.setPrototypeOf(el,type.prototype);
@@ -815,6 +832,7 @@ function htmlInterface(tags,type,keys=[],reflected=[]) {
 // missing interface to HTMLElement or consult a replaceable Window property.
 class HTMLHtmlElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
 class HTMLHeadElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLParamElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
 class HTMLBodyElement extends Element {
     constructor(){throw TypeError("Illegal constructor");}
     get background(){
@@ -852,6 +870,7 @@ class HTMLTitleElement extends Element {
 }
 htmlInterface("html",HTMLHtmlElement,[],["version"]);
 htmlInterface("head",HTMLHeadElement);
+htmlInterface("param",HTMLParamElement,[],["name","value","type","valueType"]);
 htmlInterface("body",HTMLBodyElement,["background"],["text","link","vLink","aLink","bgColor"]);
 htmlInterface("div",HTMLDivElement,[],["align"]);
 htmlInterface("span",HTMLSpanElement);
@@ -1482,7 +1501,7 @@ class Document extends Node {
         if(ns===svgNS) return owned(new SVGElement(tag),this);
         if(ns===mathNS) return owned(new MathMLElement(tag),this);
         // A non-HTML namesake never acquires the specialized HTML interface.
-        const n=ns!=="http://www.w3.org/1999/xhtml" && htmlTypes[string(tag).toLowerCase()]?
+        const n=ns!=="http://www.w3.org/1999/xhtml"?
             owned(new Element(tag),this):this.createElement(tag);
         n.namespaceURI=ns; return n;
     }

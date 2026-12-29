@@ -231,6 +231,23 @@ fn picture_and_source_reflect_live_image_and_media_candidates() {
 }
 
 #[test]
+fn unknown_html_param_and_custom_elements_have_distinct_prototypes() {
+    let body = "<orbunknown></orbunknown><param name='v' value='42'><orb-later></orb-later>";
+    let program = include_str!("../script/tests/unknown_interfaces.js");
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &["'unknown'", "'param'", "'custom'"]
+    } else {
+        &[""]
+    };
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
+}
+
+#[test]
 fn text_markup_interfaces_follow_live_attributes_and_the_correct_prototype() {
     let body = concat!(
         "<br><hr><data></data><time></time><dl></dl>",

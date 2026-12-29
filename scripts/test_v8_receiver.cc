@@ -390,6 +390,70 @@ static void test_computed_html_keys() {
     assert(!follow(u"const k='Frame';const x=window['HTML'+k+'Element'];x.#prototype").id);
 }
 
+static void test_indexed_interface_lists() {
+    auto keys = [](std::u16string source, bool enabled = true) {
+        const auto mark = source.find(u'#');
+        assert(mark != Source::npos);
+        source.erase(mark, 1);
+        Site site;
+        orbita::ApiMisses::Keys result;
+        orbita::ApiMisses::follow(int(source.size()), int(mark), {},
+            [&](int offset, int count, std::uint16_t *out) {
+                assert(offset >= 0 && count > 0 && count <= 256);
+                assert(size_t(offset + count) <= source.size());
+                assert(size_t(offset) + 4096 >= mark && size_t(offset + count) <= mark + 192);
+                std::copy_n(source.data() + offset, count, out);
+            }, enabled ? &site : nullptr, &result);
+        assert(result.count <= std::size(result.ids));
+        return Ids(result.ids, result.ids + result.count);
+    };
+    unsigned code = 0;
+    for (View name : orbita::api_names) {
+        const std::u16string token(name.begin(), name.end());
+        ++code;
+        const auto sample = u"const names=['Node','" + token +
+            u"'];const x=window[names[1]];Object.create(x.#prototype)";
+        const auto expected = code <= 320 ? Ids{code} : Ids{};
+        assert(keys(sample) == expected);
+        assert(keys(sample, false).empty());
+    }
+    assert(keys(u"let n=['XPathResult','WebGLTexture'];for (var k=0; k<n.length; k++) {"
+                u"var a=self[n[k]];Object.create(a.#prototype)}") == Ids({320,302}));
+    assert(keys(u"function f(){const n=['XPathResult'], a=globalThis[n[0]];"
+                u"Object.create(a.#prototype)}") == Ids{320});
+    for (const auto *text : {
+            u"const n=['XPathResult','UnknownFixture'];const a=window[n[0]];",
+            u"const n=['XPathResult'];n[0]='other';const a=window[n[0]];",
+            u"const n=['XPathResult'];call(n);const a=window[n[0]];",
+            u"const n=['XPathResult'];const a=window[n[1]];",
+            u"const n=['XPathResult'];const a=window[n[-1]];",
+            u"const n=['XPathResult'];const a=window[n[00]];",
+            u"const n=['XPathResult'];const a=window[n[probe()]];",
+            u"const n=['XPathResult'];const a=window[k[0]];",
+            u"const n=['XPathResult'];const a=other[n[0]];",
+            u"const n=['XPathResult'];const a=window[n[0]+suffix];",
+            u"const n=['XPathResult'];const a=window[n[0].name];",
+            u"const n=['XPathResult'];const a=window[n[key]];",
+            u"const n=['XPathResult'];for(let i=0;i<n.length;++j){let a=window[n[i]];",
+            u"const n=['XPathResult'];for(let i=0;i<other.length;i++){let a=window[n[i]];",
+            u"const n=['XPathResult'];for(let i=0;i<n.length;++i){let a=window[n[j]];",
+            u"const n=['XPathResult'];for(let i=0;i<n.length;++i){touch();let a=window[n[i]];",
+            u"const n=['XPathResult'];for(let i=0;i<n.length;i+=2){let a=window[n[i]];",
+            u"// ;const n=['XPathResult'];\nconst a=window[n[0]];",
+            u"const n=['XPathResult'];{const a=window[n[0]];",
+            u"const n=['XPathResult',];const a=window[n[0]];",
+            u"const n=['XPathResult'+'X'];const a=window[n[0]];",
+            u"const n=['XPath\\x52esult'];const a=window[n[0]];",
+            u"const n=['XPathResult'/* */];const a=window[n[0]];",
+            u"const n=[...other,'XPathResult'];const a=window[n[1]];"}) {
+        assert(keys(std::u16string(text) + u"Object.create(a.#prototype)").empty());
+    }
+    std::u16string names = u"const n=[";
+    for (int i=0; i<16; ++i) names += u"'Node',";
+    assert(keys(names + u"'XPathResult'];const x=window[n[16]];Object.create(x.#prototype)").empty());
+    assert(keys(u"const n=['XPathResult'];const x=window[n[0]];x.#prototype").empty());
+}
+
 static void test_literal_callbacks() {
     auto keys = [](std::u16string source, Alias incoming = {0, 1, true}) {
         const auto mark = source.find(u'#');
@@ -458,6 +522,7 @@ static void test_site() {
 int main() {
     test_site();
     test_literal_callbacks();
+    test_indexed_interface_lists();
     test_computed_html_keys();
     test_binding_context();
     test_declaration_lists();

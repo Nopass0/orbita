@@ -173,7 +173,7 @@ function clone(node,deep,inert) {
     const ns=node.namespaceURI===svgNS?1:node.namespaceURI===mathNS?2:0;
     const tag=node.localName;
     let copy;
-    if(ns===0 && htmlTypes[tag] && node.namespaceURI!=="http://www.w3.org/1999/xhtml") {
+    if(ns===0 && node.namespaceURI!=="http://www.w3.org/1999/xhtml") {
         copy=new Element(tag);
         copy.namespaceURI=node.namespaceURI;
         copy._attrs=new Map(node._attrs);
@@ -194,7 +194,10 @@ const definitions=new Map(),byConstructor=new Map(),pendingDefinitions=new Map()
 const definitionsFor=new WeakMap(), construction=[];
 const reserved=new Set("annotation-xml color-profile font-face font-face-src font-face-uri font-face-format font-face-name missing-glyph".split(" "));
 function validName(name) {
-    return /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/.test(name) && !reserved.has(name);
+    // HTML PotentialCustomElementName. An unregistered name keeps its
+    // HTMLElement prototype until the registry upgrades that same object.
+    return name.includes("-") && !reserved.has(name) &&
+        /^[a-z][.0-9_a-z\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c-\u200d\u203f-\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}-]*$/u.test(name);
 }
 function attributeReaction(node,name,old,value,namespace=null) {
     const def=definitionsFor.get(node);

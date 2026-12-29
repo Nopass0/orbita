@@ -449,6 +449,32 @@ def check_site(worker):
         data += struct.pack("<3BHB", 0 if ids else 6, 0 if ids else 6, stop, 0, 0xfa)
         observed = run(worker, first + site_request(2, flags | FLUSH, steps))
         require(observed == LOOKUP + done(1) + done(2, 1, data), "incorrect computed HTML hint")
+    # A computed key can be a local literal list indexed by an ordinal or
+    # an adjacent counted loop. The receiver's current value is never read.
+    indexed = 'const x=window[n[i]];Object.create(x.prototype);'
+    for src, ids, stop in (
+        ('const n=["Node","XPathResult"];const x=window[n[1]];Object.create(x.prototype)', [320], 0),
+        ('const n=["XPathResult","WebGLTexture"],x=self[n[1]];Object.create(x.prototype)', [302], 0),
+        ('const n=["Node","XPathResult","WebGLTexture"];for(let i=0;i<n.length;++i){'
+         + indexed + '}', [320, 302], 0),
+        ('const n=["PrivateFixture","XPathResult"];for(let i=0;i<n.length;i++){'
+         + indexed + '}', [], 4),
+        ('let n=["XPathResult"];n[0]="PrivateFixture";const x=window[n[0]];'
+         'Object.create(x.prototype)', [], 4),
+        ('let t=0;Object.defineProperty(window,"XPathResult",{get(){++t}});'
+         'var n=["XPathResult"];for(var i=0;i<n.length;i++){' + indexed + '}', [], 7),
+        ('let t=0;const n=["XPathResult"];const x=window[n[t++]];'
+         'Object.create(x.prototype)', [], 4),
+    ):
+        steps = [(0, src)]
+        if src.startswith("let t=0;"):
+            steps.append((0, "if(t!==1)throw 1"))
+        first = site_request(1, flags, BOOT + [(0, "1")] * 8) + REPLY
+        data = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+        data += bytes([1, 0xfc]) + struct.pack("<4HB", *(ids + [0] * (4 - len(ids))), 0xfb)
+        data += struct.pack("<3BHB", 0 if ids else 6, 0 if ids else 6, stop, 0, 0xfa)
+        observed = run(worker, first + site_request(2, flags | FLUSH, steps))
+        require(observed == LOOKUP + done(1) + done(2, 1, data), "incorrect indexed interface hint")
     # No secondary hints for hits, another operation or a different receiver.
     for src in ("let x=window.XPathResult;x.prototype", "let x;x.prototype=1",
                 "let x;x.querySelector", "window.privateMissing.prototype", "1"):

@@ -25,7 +25,7 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
     // Fragments and compact snapshots carry an explicit namespace. Use it
     // to select the HTML prototype before allocation and create own data
     // properties without invoking a page's setters on that prototype.
-    const type=namespace===0 && htmlTypes[tag];
+    const type=namespace===0 && !text && htmlElementType(tag);
     if(type) {
         const el={
             __proto__:type.prototype, _key:key, nodeName:name, nodeType:1,

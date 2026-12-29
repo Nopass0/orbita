@@ -491,6 +491,93 @@ private:
         return true;
     }
 
+    // Exact, adjacent declaration and use only. For an indexed loop the
+    // current iteration is unknowable, so retain the whole bounded set of
+    // dictionary IDs. Do not evaluate the index, read an array or call JS.
+    static bool indexed_keys(View before, View value, bool clipped, Keys &out) {
+        const auto left = value.find('[');
+        if (left == View::npos || !value.ends_with(']')) return false;
+        const auto list = trim(slice(value, 0, left));
+        const auto key = trim(slice(value, left + 1, value.size() - left - 2));
+        if (!identifier(list) || list.size() > 63 || key.empty() || key.size() > 63 ||
+            list == key || global_name(list)) return false;
+        auto prefix = trim(before);
+        const bool loop = identifier(key);
+        unsigned slot = 0;
+        if (loop) {
+            if (!prefix.ends_with('{')) return false;
+            prefix.remove_suffix(1);
+            prefix = trim(prefix);
+            const auto open = prefix.rfind('(');
+            if (open == View::npos || !prefix.ends_with(')')) return false;
+            auto header = slice(prefix, open + 1, prefix.size() - open - 2);
+            prefix = slice(prefix, 0, open);
+            if (pop_word(prefix) != "for") return false;
+            prefix = trim(prefix);
+            if (!prefix.ends_with(';')) return false;
+            auto take = [&](View token) {
+                header = trim(header);
+                if (!header.starts_with(token)) return false;
+                header.remove_prefix(token.size());
+                return true;
+            };
+            if ((!take("var") && !take("let")) || header.empty() || !space(header.front()) ||
+                !take(key) || !take("=") || !take("0") || !take(";") ||
+                !take(key) || !take("<") || !take(list) || !take(".") ||
+                !take("length") || !take(";")) return false;
+            if (take("++")) {
+                if (!take(key)) return false;
+            } else if (!take(key) || !take("++")) return false;
+            if (!trim(header).empty()) return false;
+        } else {
+            if (key.size() > 2 || (key.size() > 1 && key.starts_with('0')) ||
+                (!prefix.ends_with(';') && !prefix.ends_with(','))) return false;
+            for (char c : key) {
+                if (c < '0' || c > '9') return false;
+                slot = slot * 10 + unsigned(c - '0');
+            }
+        }
+        prefix.remove_suffix(1);
+        prefix = trim(prefix);
+        const auto open = prefix.rfind('[');
+        if (open == View::npos || !prefix.ends_with(']')) return false;
+        auto items = slice(prefix, open + 1, prefix.size() - open - 2);
+        prefix = trim(slice(prefix, 0, open));
+        if (!prefix.ends_with('=')) return false;
+        prefix.remove_suffix(1);
+        if (pop_word(prefix) != list) return false;
+        const auto kind = pop_word(prefix);
+        if (kind != "const" && kind != "var" && kind != "let") return false;
+        const auto at = prefix.size();
+        prefix = trim(prefix);
+        if (prefix.empty() ? clipped : !prefix.ends_with(';') && !prefix.ends_with('{'))
+            return false;
+        // Never infer an initializer from a comment or clipped literal.
+        if (slice(before, at).find_first_of("\r\n\x7f") != View::npos) return false;
+        for (size_t i = 0; i < at; ++i) {
+            const auto end = lexical_end(before, i);
+            if (end >= at) return false;
+            i = end;
+        }
+        Keys keys;
+        while (true) {
+            if (keys.count == std::size(keys.ids)) return false;
+            const auto comma = items.find(',');
+            const auto id = literal(slice(items, 0, comma));
+            if (!id) return false;
+            keys.ids[keys.count++] = std::uint16_t(id);
+            if (comma == View::npos) break;
+            items.remove_prefix(comma + 1);
+        }
+        if (!loop) {
+            if (slot >= keys.count) return false;
+            keys.ids[0] = keys.ids[slot];
+            keys.count = 1;
+        }
+        out = keys;
+        return true;
+    }
+
     static bool inline_callback(View args) {
         args = trim(args);
         const bool function = args.starts_with("function");
@@ -634,7 +721,7 @@ private:
     }
 
     static Alias resolve(View before, View value, bool key, Site *site, bool clipped,
-                         bool html = false) {
+                         bool html, Keys *keys) {
         auto stop = [site](Site::Stop reason) -> Alias {
             if (site) site->stop = reason;
             return {};
@@ -672,6 +759,8 @@ private:
                 }
             }
             if (key && site && site->binding == Site::GlobalIndex) {
+                if (!html && keys && site->access == Site::Create &&
+                    indexed_keys(before, value, clipped, *keys)) return {};
                 if (!html) html = html_key(value);
                 if (html) {
                     if (const auto id = html_literal(value)) return {id};
@@ -787,14 +876,14 @@ public:
                 }
                 return {};
             }
-            return resolve(prefix, value, incoming.key, site, left != position, incoming.html);
+            return resolve(prefix, value, incoming.key, site, left != position, incoming.html, keys);
         }
         if (site) use_site(*site, prefix, View(ascii + left, right), right == length - position);
         // ApiReceiver has already checked the exact .prototype or subscript.
         prefix = trim(prefix);
         if (prefix.ends_with('.') || prefix.ends_with('[')) prefix.remove_suffix(1);
         const auto token = pop_word(prefix);
-        return resolve(prefix, token, false, site, left != position);
+        return resolve(prefix, token, false, site, left != position, false, keys);
     }
 
 #ifdef ORBITA_V8_STATIC
