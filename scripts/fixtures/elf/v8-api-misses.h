@@ -462,6 +462,7 @@ public:
     struct Keys {
         std::uint16_t ids[16]{};
         unsigned count = 0;
+        bool exact = false;
     };
 private:
     // Accept only the exact form "HTML" + key + "Element". Compare the
@@ -720,8 +721,56 @@ private:
         return Site::Other;
     }
 
+    // A previous execution of the same initializer may have taken a
+    // different branch. Accept only an immediately following create call,
+    // optionally returning or assigning its result.
+    static bool direct_create(View s) {
+        s = trim(s);
+        if (!s.starts_with(',') && !s.starts_with(';')) return false;
+        s = trim(slice(s, 1));
+        if (!s.ends_with('(')) return false;
+        s.remove_suffix(1);
+        if (pop_word(s) != "create") return false;
+        s = trim(s);
+        if (!s.ends_with('.')) return false;
+        s.remove_suffix(1);
+        if (pop_word(s) != "Object") return false;
+        s = trim(s);
+        if (s.empty() || s == "return") return true;
+        if (!s.ends_with('=')) return false;
+        s.remove_suffix(1);
+        const auto lhs = pop_word(s);
+        if (!identifier(lhs)) return false;
+        s = trim(s);
+        if (lhs == "prototype" && s.ends_with('.')) {
+            s.remove_suffix(1);
+            return identifier(trim(s));
+        }
+        return s.empty() || s == "var" || s == "let" || s == "const";
+    }
+
+    // The V8 position must be the opening bracket of the whole initializer,
+    // never an inner property, a neighbouring test or a fallback expression.
+    static bool exact_read(View rhs, const char *position) {
+        rhs = trim(rhs);
+        const auto start = rhs.find('[');
+        if (start == View::npos || position != rhs.data() + start ||
+            !global_name(trim(slice(rhs, 0, start)))) return false;
+        unsigned depth = 1;
+        for (size_t i = start + 1; i < rhs.size(); ++i) {
+            const auto end = lexical_end(rhs, i);
+            if (end == View::npos) return false;
+            if (end != i) { i = end; continue; }
+            if (rhs[i] == '[') ++depth;
+            if (rhs[i] == ']' && !--depth) {
+                return direct_create(slice(rhs, i + 1));
+            }
+        }
+        return false;
+    }
+
     static Alias resolve(View before, View value, bool key, Site *site, bool clipped,
-                         bool html, Keys *keys) {
+                         bool html, Keys *keys, const char *read = nullptr) {
         auto stop = [site](Site::Stop reason) -> Alias {
             if (site) site->stop = reason;
             return {};
@@ -826,7 +875,11 @@ private:
             if (end == View::npos) return stop(Site::Expression);
             before = prefix;
             value = slice(rhs, 0, end);
-            if (site && !site->binding) site->binding = declaration(value);
+            if (site && !site->binding) {
+                site->binding = declaration(value);
+                if (read && keys && site->access == Site::Create && site->binding == Site::GlobalIndex)
+                    keys->exact = exact_read(rhs, read);
+            }
         }
         return stop(Site::Limit);
     }
@@ -836,7 +889,7 @@ public:
     // lengths stay in UTF-16 code units, even for non-ASCII documents.
     template<typename Copy>
     static Alias follow(int length, int position, Alias incoming, Copy copy, Site *site = nullptr,
-                        Keys *keys = nullptr) {
+                        Keys *keys = nullptr, int read = -1) {
         if (position < 0 || position >= length || incoming.id) return {};
         constexpr int before = 4096, after = 192;
         const int left = std::min(position, before);
@@ -883,10 +936,104 @@ public:
         prefix = trim(prefix);
         if (prefix.ends_with('.') || prefix.ends_with('[')) prefix.remove_suffix(1);
         const auto token = pop_word(prefix);
-        return resolve(prefix, token, false, site, left != position, false, keys);
+        const auto *point = (position - left <= read && read < position)
+            ? ascii + (read - (position - left)) : nullptr;
+        return resolve(prefix, token, false, site, left != position, false, keys, point);
     }
 
 #ifdef ORBITA_V8_STATIC
+    // For PROTOSITE01 only. Observe a bounded number of *missing* global
+    // property reads while one classic script runs. Never install a property,
+    // return a value or touch a page getter. The key stays inside V8.
+    class Read {
+        static constexpr unsigned slot = 2; // 0 channel, 1 module loader
+        v8::Isolate *owner = nullptr;
+        unsigned names = 2048, remaining = 64;
+        int script = -1, position = -1, caller_script = 0, caller_position = -1;
+        std::uint16_t id = 0;
+        bool running = false;
+
+        static unsigned match(v8::Isolate *vm, v8::Local<v8::Name> name) {
+            if (!name->IsString()) return 0;
+            const auto key = name.As<v8::String>();
+            if (!key->Length() || key->Length() > 64) return 0;
+            // No allocation, JS, conversion or copy while borrowing V8 storage.
+            const v8::String::ValueView contents(vm, key);
+            if (!contents.is_one_byte()) return 0;
+            const auto code = api_id({reinterpret_cast<const char *>(contents.data8()),
+                                      contents.length()});
+            return code <= interfaces ? code : 0;
+        }
+        static v8::Intercepted observe(v8::Local<v8::Name> key,
+                                       const v8::PropertyCallbackInfo<v8::Value> &info) {
+            auto *vm = info.GetIsolate();
+            auto *read = active(vm);
+            if (!read || !read->running) return v8::Intercepted::kNo;
+            read->id = 0; // unknown or over budget must invalidate any earlier hit
+            if (!read->names || !read->remaining) return v8::Intercepted::kNo;
+            --read->names;
+            const auto id = match(vm, key);
+            if (!id) return v8::Intercepted::kNo;
+            --read->remaining;
+            v8::HandleScope scope(vm);
+            using Trace = v8::StackTrace;
+            const auto stack = Trace::CurrentStackTrace(vm, 2,
+                Trace::StackTraceOptions(Trace::kScriptId | Trace::kColumnOffset));
+            if (!stack.IsEmpty() && stack->GetFrameCount()) {
+                const auto frame = stack->GetFrame(vm, 0);
+                if (!frame.IsEmpty() && frame->IsUserJavaScript() && !frame->IsEval()) {
+                    read->caller_script = 0;
+                    if (stack->GetFrameCount() > 1) {
+                        const auto caller = stack->GetFrame(vm, 1);
+                        if (caller.IsEmpty() || !caller->IsUserJavaScript() || caller->IsEval() ||
+                            caller->GetScriptId() <= 0 || caller->GetSourcePosition() < 0)
+                            return v8::Intercepted::kNo;
+                        read->caller_script = caller->GetScriptId();
+                        read->caller_position = caller->GetSourcePosition();
+                    }
+                    read->script = frame->GetScriptId();
+                    read->position = frame->GetSourcePosition();
+                    read->id = std::uint16_t(id);
+                }
+            }
+            return v8::Intercepted::kNo;
+        }
+    public:
+        static v8::Local<v8::ObjectTemplate> window(v8::Isolate *vm) {
+            auto global = v8::ObjectTemplate::New(vm);
+            using Flags = v8::PropertyHandlerFlags;
+            global->SetHandler(v8::NamedPropertyHandlerConfiguration(observe, nullptr, nullptr,
+                nullptr, nullptr, {}, Flags(unsigned(Flags::kNonMasking) |
+                                            unsigned(Flags::kOnlyInterceptStrings))));
+            return global;
+        }
+        static Read *active(v8::Isolate *vm) {
+            return slot < vm->GetNumberOfDataSlots() ? static_cast<Read *>(vm->GetData(slot))
+                                                     : nullptr;
+        }
+        void start(v8::Isolate *vm) {
+            if (slot >= vm->GetNumberOfDataSlots() || active(vm)) return;
+            owner = vm;
+            running = true;
+            vm->SetData(slot, this);
+        }
+        void stop() { running = false; }
+        ~Read() { if (owner) owner->SetData(slot, nullptr); }
+        int offset(int origin, v8::Local<v8::StackTrace> stack) const {
+            if (!id || origin <= 0 || script != origin || stack.IsEmpty() ||
+                !stack->GetFrameCount()) return -1;
+            // Match the immediate call site as well as the read. A helper
+            // can run repeatedly with different keys in the same script.
+            if (stack->GetFrameCount() == 1) return caller_script ? -1 : position;
+            const auto caller = stack->GetFrame(owner, 1);
+            if (!caller_script || caller.IsEmpty() || !caller->IsUserJavaScript() ||
+                caller->IsEval() || caller_script != caller->GetScriptId() ||
+                caller_position != caller->GetSourcePosition()) return -1;
+            return position;
+        }
+        unsigned code() const { return id; }
+    };
+
 private:
     bool enabled = false, with_site = false;
     Site site;
@@ -958,9 +1105,15 @@ public:
         if (count) return;
         Alias binding;
         Keys keys;
+        const auto *read = with_site ? Read::active(vm) : nullptr;
+        const auto offset = read ? read->offset(message->GetScriptOrigin().ScriptId(), stack) : -1;
         for (int i = 0; i < used; ++i) {
             binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]),
-                             with_site ? &site : nullptr, &keys);
+                             with_site ? &site : nullptr, &keys, i == 0 ? offset : -1);
+            // Preserve the literal, loop and caller analyses, including their
+            // refusal modes. Only supplement an unresolved expression here.
+            if (!i && keys.exact && !keys.count && !binding.slot && !binding.id &&
+                site.stop == Site::Expression && read) candidate(read->code());
             if (!binding.slot) break;
         }
         candidate(binding.id);

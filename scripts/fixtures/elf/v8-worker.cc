@@ -224,6 +224,7 @@ class Page {
             bool failed;
             Value completion = v8::Undefined(vm);
 #ifdef ORBITA_V8_STATIC
+            ApiMisses::Read read;
             bool compile_failed = false;
             if (kinds) {
                 caught.SetCaptureMessage(step.mode == 0 && kinds->capture_message());
@@ -248,9 +249,11 @@ class Page {
 #ifdef ORBITA_V8_STATIC
                     const bool capture = kinds && kinds->misses_enabled() && kinds->capture_message();
                     if (capture) vm->SetCaptureStackTraceForUncaughtExceptions(true, 3);
+                    if (capture && kinds->site_enabled()) read.start(vm);
 #endif
                     failed = script->Run(ctx).IsEmpty();
 #ifdef ORBITA_V8_STATIC
+                    read.stop();
                     if (capture) vm->SetCaptureStackTraceForUncaughtExceptions(false);
 #endif
                 }
@@ -277,13 +280,11 @@ public:
         , modules(vm, ctx, link), inspector(vm, ctx, link)
 #endif
     {}
-    bool cycle() {
+    bool cycle(Bytes input) {
         v8::HandleScope scope(vm);
         v8::TryCatch caught(vm);
         if (++link.seq == 0) return false;
         link.calls = 0;
-        Bytes input;
-        if (!receive(input, link.seq, kBatch, classic_limit() + kBody)) return false;
 #ifdef ORBITA_V8_STATIC
         // The isolate already exists. Count only setup after the first
         // request, never time spent waiting for the next fragment.
@@ -363,13 +364,23 @@ void serve(v8::Isolate *vm) {
     v8::Isolate::Scope entered(vm);
     v8::HandleScope handles(vm);
     Channel channel;
+    Bytes input;
+    if (!receive(input, 1, kBatch, classic_limit() + kBody)) return;
     vm->SetData(0, &channel);
     vm->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
-    auto ctx = v8::Context::New(vm);
+    // The initial packet selects the global object template. With site
+    // diagnostics disabled, ordinary lookups never enter a handler.
+    v8::Local<v8::ObjectTemplate> global;
+#ifdef ORBITA_V8_STATIC
+    if (input.size() >= 12 && (input[11] & kApiSite) && (input[9] & kApiMisses))
+        global = ApiMisses::Read::window(vm);
+#endif
+    auto ctx = v8::Context::New(vm, nullptr, global);
     if (!ctx.IsEmpty()) {
         v8::Context::Scope current(ctx);
         Page page(vm, ctx, channel);
-        while (page.cycle()) {}
+        while (page.cycle(std::move(input)) && channel.seq != UINT32_MAX &&
+               receive(input, channel.seq + 1, kBatch, classic_limit() + kBody)) {}
     }
     vm->SetData(0, nullptr);
 }

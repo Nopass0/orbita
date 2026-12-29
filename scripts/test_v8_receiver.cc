@@ -390,6 +390,48 @@ static void test_computed_html_keys() {
     assert(!follow(u"const k='Frame';const x=window['HTML'+k+'Element'];x.#prototype").id);
 }
 
+static void test_exact_global_read() {
+    auto matches = [](std::u16string src, int delta = 0) {
+        const auto pos = src.find('@');
+        assert(pos != Source::npos);
+        src.erase(pos, 1);
+        const auto mark = src.find('#');
+        assert(mark != Source::npos);
+        src.erase(mark, 1);
+        Site site;
+        orbita::ApiMisses::Keys keys;
+        orbita::ApiMisses::follow(int(src.size()), int(mark), {},
+            [&](int offset, int size, std::uint16_t *out) {
+                assert(offset >= 0 && size >= 0 && size <= 256 && size_t(offset + size) <= src.size());
+                std::copy_n(src.data() + offset, size, out);
+            }, &site, &keys, int(pos) + delta);
+        return keys.exact;
+    };
+    const std::u16string input = u"const x=window@[f(1,2)];Object.create(x.#prototype)";
+    assert(matches(input));
+    assert(matches(std::u16string(4200, u' ') + u"'🪐';" + input));
+    assert(matches(u"let x=self @[key['[']];Object.create(x.#prototype)"));
+    assert(matches(u"var x=globalThis@[f([1,2])], y=Object.create(x.#prototype)"));
+    assert(!matches(u"var x=globalThis@[f([1,2])], y=0;Object.create(x.#prototype)"));
+    assert(matches(u"var x=window@[lookup()];C.prototype=Object.create(x.#prototype)"));
+    assert(matches(u"let x=self@[lookup()]; return Object.create(x.#prototype)"));
+    assert(matches(u"var x=self@[lookup()]; const y = Object . create (x.#prototype)"));
+    for (int delta : {-1, 1, INT_MIN, INT_MAX - 64}) assert(!matches(input, delta));
+    for (auto wrong : {
+        u"const x=window@[f()];if(fail)Object.create(x.#prototype)",
+        u"const x=window@[f()];other();Object.create(x.#prototype)",
+        u"const x=window@[f()];const y=z(),a=Object.create(x.#prototype)",
+        u"const x=window@[f()]||undefined;Object.create(x.#prototype)",
+        u"const x=window@[f()][1];Object.create(x.#prototype)",
+        u"const x=window[window@[f()]];Object.create(x.#prototype)",
+        u"const x=window@[f()];x.#prototype",
+        u"const x=other@[f()];Object.create(x.#prototype)",
+        u"const x=window@[f()];x=void 0;Object.create(x.#prototype)",
+        u"window@[f()];const x=window[g()];Object.create(x.#prototype)",
+        u"const x=window@[f()];Object.create(x.#prototypeX)",
+    }) assert(!matches(wrong));
+}
+
 static void test_indexed_interface_lists() {
     auto keys = [](std::u16string source, bool enabled = true) {
         const auto mark = source.find(u'#');
@@ -523,6 +565,7 @@ int main() {
     test_site();
     test_literal_callbacks();
     test_indexed_interface_lists();
+    test_exact_global_read();
     test_computed_html_keys();
     test_binding_context();
     test_declaration_lists();

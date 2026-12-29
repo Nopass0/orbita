@@ -364,6 +364,92 @@ def site_request(seq, flags, steps=()):
     return bytes(data)
 
 
+def check_observed_read(worker):
+    # The same anonymous script-9 failure as in the browser. Define the key
+    # suppliers in a different script so no literal is near the throw.
+    flags = FLAGS | CLUES | RECEIVER | MISSES
+    helpers = """function choose(){return 'XPath'+'Result'}
+        function other(){return 'Web'+'GLTexture'}
+        function secret(){return 'privateCase'}
+        function node(){return 'No'+'de'}
+        function present(){return 'undefined'}"""
+    setup = BOOT + [(0, helpers)] + [(0, "1")] * 7
+    first = site_request(1, flags, setup) + REPLY
+    before = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+    before += bytes([1, 0xfc])
+    for source, code in (
+        ('const x=window[choose()];', 320),
+        ('const x=window[choose()],y=', 320),
+        ('function C(){};const x=window[choose()];C.prototype=', 320),
+        ('const x=self [other(1,2)];', 302),
+        ('const x=globalThis[["HTML","FrameSet","Element"].join("")];', 106),
+        ('let n=0;const x=window[{toString(){++n;return choose()}}];', 320),
+        ('let n=0;Object.defineProperty(window,choose(),{get(){++n}});const x=window[choose()];', 0),
+        ('const x=window[choose()];Object.defineProperty(window,choose(),{value:1});', 0),
+        ('delete window[node()];const x=window[node()];', 0),
+        ('const x=window[choose()+"private"];', 0),
+        ('const x=window[choose()+"π"];', 0),
+        ('const x=window[choose()+"\\0"];', 0),
+        ('const x=window[choose().repeat(10)];', 0),
+        ('const x=window[window[choose()]];', 0),
+        ('const x=window[choose()]||undefined;', 0),
+        ('const x=window[secret()];window[choose()];', 0),
+        ('window[choose()];const x=window[secret()];', 0),
+        ('const x=window[choose()];window[other()];', 0),
+        ('for(let i=0;i<64;i++)window[choose()];const x=window[choose()];', 0),
+        ('for(let i=0;i<2048;i++)window[secret()];const x=window[choose()];', 0),
+    ):
+        steps = [(0, source + "Object.create(x.prototype)")]
+        if source.startswith("let n=0;"):
+            steps.append((0, "if(n!==1)throw 1"))
+        expected = before + struct.pack("<4HB", code, 0, 0, 0, 0xfb)
+        expected += struct.pack("<3BHB", 0 if code else 6, 0 if code else 6, 0 if code else 4, 0, 0xfa)
+        observed = run(worker, first + site_request(2, flags | FLUSH, steps))
+        require(observed == LOOKUP + done(1) + done(2, 1, expected), "incorrect global read hint")
+    # The same bracket can run twice in one script. A missing value on a
+    # previous branch or at a different call site is not the failed read.
+    helper = "function get(k){const x=window[k()];return Object.create(x.prototype)}"
+    for script, code in (
+        (helper + "get(choose)", 320),
+        (helper + "try{get(choose)}catch{}get(present)", 0),
+        ("function get(k,t){const x=window[k()];if(t)Object.create(x.prototype)}"
+         "get(choose,false);get(present,true)", 0),
+        ("for(const k of [choose,present]){const x=window[k()];"
+         "if(k===present)Object.create(x.prototype)}", 0),
+    ):
+        expected = before + struct.pack("<4HB", code, 0, 0, 0, 0xfb)
+        expected += struct.pack("<3BHB", 0 if code else 6, 0 if code else 6, 0 if code else 4, 0, 0xfa)
+        observed = run(worker, first + site_request(2, flags | FLUSH, [(0, script)]))
+        require(observed == LOOKUP + done(1) + done(2, 1, expected), "stale global read")
+    # A matching position within a different V8 script must be ignored.
+    caller = "function caller(){const x=window[present()];Object.create(x.prototype)}"
+    wrong = " " * (caller.index("[") - len("window")) + "window[choose()];caller()"
+    old = site_request(1, flags, BOOT + [(0, helpers), (0, caller)] + [(0, "1")] * 6) + REPLY
+    miss = before + bytes(8) + bytes([0xfb, 6, 6, 4, 0, 0, 0xfa])
+    require(run(worker, old + site_request(2, flags | FLUSH, [(0, wrong)]))
+            == LOOKUP + done(1) + done(2, 1, miss), "script identity lost")
+    # Without the site request the computed lookup yields no additional code.
+    fail = [(0, "const x=window[choose()];Object.create(x.prototype)")]
+    plain = request(1, flags, setup) + REPLY + request(2, flags | FLUSH, fail)
+    require(run(worker, plain) == LOOKUP + done(1) + done(2, 1, before + bytes(8) + bytes([0xfb])),
+            "global read observation without site request")
+    # Neither a synthetic property nor a change to JS lookup semantics.
+    operations = """const key=choose();
+        if (window[key] !== undefined || key in window || Reflect.has(window,key)
+            || Object.getOwnPropertyDescriptor(window,key) || Reflect.ownKeys(window).includes(key))
+            throw 1;
+        window[key]=37;
+        if (window[key]!==37 || !(key in window) || !delete window[key]) throw 2;
+        if (typeof unknownFixture!=='undefined') throw 3;
+        let caught=0;
+        try { unknownFixture } catch(e) { if(e instanceof ReferenceError) ++caught }
+        if(caught!==1 || window[Symbol()]!==undefined) throw 4;"""
+    data = DOM + kinds() + mask(0) + clues() + bytes([0, 0xfc]) + bytes(8) + bytes([0xfb])
+    data += bytes(5) + bytes([0xfa])
+    require(run(worker, first + site_request(2, flags | FLUSH, [(0, operations)]))
+            == LOOKUP + done(1) + done(2, data=data), "global lookup semantics changed")
+
+
 def check_site(worker):
     flags = FLAGS | CLUES | RECEIVER | MISSES
     tests = [
@@ -464,7 +550,7 @@ def check_site(worker):
         ('let t=0;Object.defineProperty(window,"XPathResult",{get(){++t}});'
          'var n=["XPathResult"];for(var i=0;i<n.length;i++){' + indexed + '}', [], 7),
         ('let t=0;const n=["XPathResult"];const x=window[n[t++]];'
-         'Object.create(x.prototype)', [], 4),
+         'Object.create(x.prototype)', [320], 0),
     ):
         steps = [(0, src)]
         if src.startswith("let t=0;"):
@@ -537,6 +623,7 @@ def check(worker):
             check_capacity(worker, misses=True)
         if image.find(b"OBV1:PROTOSITE01") % 16 == 0:
             check_site(worker)
+            check_observed_read(worker)
             check_capacity(worker, misses=True, site=True)
     check_order(worker)
     check_clues(worker)
