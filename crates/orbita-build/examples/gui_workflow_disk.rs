@@ -34,6 +34,34 @@ impl SectorDevice for Image {
 }
 
 /// `seed` creates a new image; `verify` checks exact bytes and never writes.
+/// Create an ordinary owner-executable file using the same desktop and
+/// mirror interfaces as the OS. No app code is run, converted, or mapped.
+/// This helper is used only for newly formatted, disposable test volumes.
+fn save_launch_mode(disk: &mut OrbitaDiskFs, image: &mut Image) {
+    use orbita_fs::{AccessRequest, BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
+    let block_size = BlockSize(512);
+    let mut ram = MemoryVolume::new(
+        VolumeId(0), block_size, u64::from(SECTORS), FsCapabilities { block_size, features: &[] },
+    );
+    assert_eq!(disk.restore_mirror(image, &mut ram, &["/home"], |_| true).failed, 0);
+    ram.select_desktop_home(1000, [0; 16], false).unwrap();
+    {
+        let mut home = DesktopFiles::bind(&mut ram, 1000).unwrap();
+        for path in ["/home/user/old", "/home/user/hello.orbimg"] {
+            let handle = home.open(path, AccessRequest::READ, None, false, false, false).unwrap();
+            home.chmod(handle, 0o700).unwrap();
+        }
+    }
+    for _ in 0..64 {
+        let report = disk.poll_desktop_mirror(image, &mut ram, 32);
+        assert_eq!(report.failed, 0);
+        if !report.pending {
+            return;
+        }
+    }
+    panic!("test file metadata did not reach OrbitaFS");
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let action = args.next().expect("seed or verify");
@@ -316,7 +344,7 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-java" | "seed-compat" | "seed-compat-reject" | "seed-window"
+        "seed-java" | "seed-compat" | "seed-compat-reject" | "seed-source-cold" | "seed-window"
         | "seed-android-intents" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -335,9 +363,9 @@ fn main() {
                     ("/home/user/Загрузки/Folders.apk", &include_bytes!("../../orbita-apk/tests/folders/Folders.apk")[..]),
                     ("/home/user/Загрузки/ShareOut.apk", &include_bytes!("../../orbita-apk/tests/shareout/ShareOut.apk")[..]),
                 ]
-            } else if action == "seed-compat-reject" {
-                // Negative test only: old files must remain inert even after
-                // renaming. These source bytes never enter deployment media.
+            } else if matches!(action.as_str(), "seed-compat-reject" | "seed-source-cold") {
+                // Both media start with the same bytes. Only the explicit
+                // cold trial saves owner execute permission before boot.
                 let raw = &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..];
                 &[
                     ("/home/user/old", raw),
@@ -362,6 +390,9 @@ fn main() {
             for &(source, code) in programs {
                 assert!(fs.write_file(&mut image, source, code));
                 assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
+            }
+            if action == "seed-source-cold" {
+                save_launch_mode(&mut fs, &mut image);
             }
             image.0.sync_all().unwrap();
         }

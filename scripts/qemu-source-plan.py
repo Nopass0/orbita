@@ -172,7 +172,7 @@ def inspect(pkg, *, embedded=False):
                 raise ValueError("wrong test package")
 
 
-def authorize(qmp, out, root, verifier, *, check_renamed):
+def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False):
     """Prove an ordinary home file is inert, then grant owner execute permission."""
     from gui_fixture import actions, gui
     serial = root / "serial.log"
@@ -192,7 +192,14 @@ def authorize(qmp, out, root, verifier, *, check_renamed):
     gui["wait_ready"](serial, "software", 180)
     key("ctrl", "alt", "t")
     capture("terminal")
-    # Neither fixture supplies execute permission. No denial starts a reader.
+    if first_command:
+        # A normal executable file is already marked by its owner on disk.
+        # Do not issue a chmod helper, a denial probe or any other command.
+        before = serial.read_text(errors="replace")
+        if "native: " in before or "shell-clock:" in before:
+            raise ValueError("the measured command must be the first process from the shell")
+        return command, capture, persisted, serial, before
+    # Neither negative fixture supplies execute permission.
     checks = [("noexec", "old")]
     if check_renamed:
         checks.append(("renamed", "renamed.orbimg"))
@@ -217,9 +224,9 @@ def authorize(qmp, out, root, verifier, *, check_renamed):
 
 
 def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
-             embedded=False, file_command=None, reader_profile="baseline"):
+             embedded=False, file_command=None, reader_profile="baseline", first_command=False):
     command, capture, persisted, serial, before = authorize(
-        qmp, out, root, verifier, check_renamed=not copy and file_command is None)
+        qmp, out, root, verifier, check_renamed=not copy and file_command is None, first_command=first_command)
 
     def measured(before, **extra):
         log = serial.read_text(errors="replace")
@@ -275,6 +282,10 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         persisted("old", FIXTURE.read_bytes())
         persisted("renamed.orbimg", FIXTURE.read_bytes())
         result, _ = measured(before)
+    if first_command:
+        from source_measure import measure
+        result["first_command"] = True
+        measure(serial.read_text(errors="replace"), result)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_PLAN_PASS", json.dumps(result), flush=True)
 
@@ -285,22 +296,26 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--control", action="store_true", help="run the matching v2 control")
     mode.add_argument("--copy", action="store_true", help="copy a binary home file using an unaligned static command")
+    parser.add_argument("--first-command", action="store_true",
+                        help="boot with persisted owner permissions and run no prior shell command")
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
     parser.add_argument("--embedded", action="store_true",
                         help="verify the reader-free package and, except in the control, require the built-in reader")
     reader_arguments(parser)
     args = parser.parse_args()
+    if args.first_command and args.copy:
+        parser.error("the copy trial checks permission denial before execution")
     if args.control and (args.require_compact_stack or args.reader_profile != "baseline"):
         parser.error("the v2 control has no reader")
     # The control sees the identical package disk, but must never execute a reader.
     inspect(args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
-        copy, seed = None, "seed-compat-reject"
+        copy, seed = None, "seed-source-cold" if args.first_command else "seed-compat-reject"
         if args.copy:
             tools = runpy.run_path(str(HERE / "build-source-plan.py"))
             copy = tools["copy_fixture"](temp)
             seed = "seed-source-copy=" + str(Path(temp).resolve())
-        run(args, lambda *a: exercise(*a, control=args.control, copy=copy,
+        run(args, lambda *a: exercise(*a, control=args.control, copy=copy, first_command=args.first_command,
                                       require_compact_stack=args.require_compact_stack,
                                       reader_profile=args.reader_profile,
                                       embedded=args.embedded and not args.control), cpus=1, seed=seed)

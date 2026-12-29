@@ -2,6 +2,10 @@ name: Direct file launch on Orbita
 on:
   workflow_dispatch:
     inputs:
+      first_command:
+        description: Use persisted owner permissions and run the measured program first
+        type: boolean
+        default: false
       reader:
         description: Test memory layout for the built-in user-mode reader
         type: choice
@@ -18,6 +22,7 @@ jobs:
     timeout-minutes: 55
     env:
       READER: ${{ inputs.reader }}
+      FIRST_COMMAND: ${{ inputs.first_command }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -53,17 +58,20 @@ jobs:
       - name: Compare the same command on four new home volumes
         run: |
           dest=target/source-proof
+          cold=()
+          if [[ "$FIRST_COMMAND" = true ]]; then cold=(--first-command); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")
             case "$test" in
-              control*) extra=(--control) ;;
+              control*) extra=(--control "${cold[@]}") ;;
+              direct*) extra+=("${cold[@]}") ;;
               copy) extra+=(--copy) ;;
             esac
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-source-plan.py --cpu-accelerator kvm --embedded \
               --pkg target/reader.img --out "$dest/$test" "${extra[@]}"
           done
-          python3 -B scripts/source_measure.py --reader-profile "$READER" --accelerator kvm --output "$dest/comparison.json" \
+          python3 -B scripts/source_measure.py "${cold[@]}" --reader-profile "$READER" --accelerator kvm --output "$dest/comparison.json" \
             "$dest/control1" "$dest/direct1" "$dest/direct2" "$dest/control2"
           sha256sum -c "$dest/inputs.txt"
       - name: Exercise static sbase programs on new OrbitaFS volumes

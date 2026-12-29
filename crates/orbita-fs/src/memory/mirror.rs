@@ -29,11 +29,23 @@ impl MemoryVolume {
         Ok(entry.inode)
     }
 
+    // Only an ordinary, unaliased user file can carry mode metadata.
+    // Never infer a grant from an extension, an executable header or a name.
+    pub(crate) fn mirror_home_mode(&self, inode: InodeId) -> Option<u16> {
+        let n = self.node(inode).ok()?;
+        let m = n.metadata;
+        let bits = m.permissions.0;
+        (m.is_file() && (1000..u32::MAX).contains(&m.uid)
+            && bits <= 0o777 && bits != 0o644 && n.acl.is_none()
+            && !self.aliases.get(&inode).is_some_and(|a| !a.is_empty())).then_some(bits)
+    }
+
     pub(crate) fn mirror_file(
         &mut self,
         parent: InodeId,
         name: &str,
         data: Arc<Vec<u8>>,
+        mode: Option<u16>,
     ) -> Result<InodeMetadata, FsError> {
         let existing = self.lookup_child(parent, name)?;
         if let Some(inode) = existing {
@@ -51,6 +63,13 @@ impl MemoryVolume {
         let inode = self.replace_version_at(parent, name, existing, data.len(), || {
             Ok(FileData::Resident(data))
         })?;
+        // An on-disk mode must never replace the permissions of a preloaded
+        // system object. Explicit mode restoration applies on creation only.
+        if let Some(mode) = mode.filter(|_| existing.is_none()) {
+            let n = self.node_mut(inode)?;
+            n.metadata.permissions = InodePermissions(mode);
+            n.metadata.mode = FileMode(0o100000 | u32::from(mode));
+        }
         Ok(self.node(inode)?.metadata)
     }
 }

@@ -22,6 +22,10 @@ def measure(log, result):
     if result.get("exit_code") != 23 or result.get("stdout_bytes") != 23:
         raise ValueError("unexpected command outcome")
     entries = []
+    first = result.get("first_command", False)
+    if type(first) is not bool:
+        raise ValueError("invalid first-command flag")
+    dispatches = 0
     last = 0
     candidate = None
     for line in log.splitlines():
@@ -36,6 +40,7 @@ def measure(log, result):
         marker = CLOCK.fullmatch(line)
         if not marker:
             raise ValueError("invalid time record")
+        dispatches += 1
         begin, returned = map(int, marker.groups())
         if not last <= begin <= returned:
             raise ValueError("overlapping dispatches")
@@ -48,6 +53,8 @@ def measure(log, result):
         if any(enter == result["entering_us"] for _, _, _, enter in entries):
             if candidate is not None or [e[1] for e in entries] != ([True, False] if source else [False]):
                 raise ValueError("duplicate or wrong process sequence")
+            if first and (dispatches != 1 or [e[0] for e in entries] != ([1, 2] if source else [1])):
+                raise ValueError("earlier process or command on the first-command path")
             pid, _, setup, enter = entries[-1]
             if enter != result["entering_us"] or setup != result["command_prepare_us"]:
                 raise ValueError("wrong command time")
@@ -66,7 +73,7 @@ def measure(log, result):
     return candidate
 
 
-def compare(paths, reader_profile="baseline"):
+def compare(paths, reader_profile="baseline", *, first_command=False):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
@@ -75,6 +82,8 @@ def compare(paths, reader_profile="baseline"):
     trials = []
     for p, kind in zip(paths, ("ORBIMG", "source", "source", "ORBIMG")):
         result = json.loads((p / "results.json").read_text())
+        if result.get("first_command", False) is not first_command:
+            raise ValueError("wrong first-command profile")
         if result["kind"] != kind:
             raise ValueError("unexpected comparison order")
         if ((kind == "source" and result.get("reader_profile", "baseline") != reader_profile)
@@ -83,7 +92,10 @@ def compare(paths, reader_profile="baseline"):
         trials.append(measure((p / "serial.log").read_text(errors="replace"), result))
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
                for kind in ("ORBIMG", "source")}
-    return dict(trials=trials, median_dispatch_to_entry_us=medians, reader_profile=reader_profile)
+    table = dict(trials=trials, median_dispatch_to_entry_us=medians, reader_profile=reader_profile)
+    if first_command:
+        table["first_command"] = True
+    return table
 
 
 if __name__ == "__main__":
@@ -92,8 +104,9 @@ if __name__ == "__main__":
     parser.add_argument("--accelerator", choices=["tcg", "kvm"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reader-profile", choices=("baseline", "root", "high", "both"), default="baseline")
+    parser.add_argument("--first-command", action="store_true")
     args = parser.parse_args()
-    table = compare(args.boots, args.reader_profile)
+    table = compare(args.boots, args.reader_profile, first_command=args.first_command)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)

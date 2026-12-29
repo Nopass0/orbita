@@ -145,7 +145,8 @@ impl OrbitaDiskFs {
                     };
                     // Preserve exact UTF-8 entry names. The shell path
                     // parser trims components and can select another file.
-                    let Ok(meta) = ram.mirror_file(ram_parent, &name, bytes.into()) else {
+                    let mode = inode.home_mode.filter(|_| writable && path.starts_with("/home/"));
+                    let Ok(meta) = ram.mirror_file(ram_parent, &name, bytes.into(), mode) else {
                         result.failed += 1;
                         continue;
                     };
@@ -436,7 +437,14 @@ impl Mirror {
                 .or_else(|| fs.inodes.iter().position(|i| i.valid == 0))
                 .ok_or(())?;
             let chain = core::mem::take(&mut job.edit.chain);
-            if !fs.commit_replacement(dev, Destination { slot: index, parent, name }, data.len(), &chain, &job.edit.old) {
+            let home_mode = match node {
+                Node::File(id, _) if path.starts_with("/home/") && name.len() <= 56 => {
+                    ram.mirror_home_mode(id)
+                }
+                _ => None,
+            };
+            let dest = Destination { slot: index, parent, name, home_mode };
+            if !fs.commit_replacement(dev, dest, data.len(), &chain, &job.edit.old) {
                 return Err(());
             }
             self.remember(fs, job.path.clone(), node, index);

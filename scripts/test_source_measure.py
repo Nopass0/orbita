@@ -44,6 +44,20 @@ class Measure(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.measure(log + "native: console entry pid=6 reader=false prepare_us=10 entering_us=201\n", data)
 
+    def test_first_command_forbids_previous_dispatches_and_processes(self):
+        for source in (False, True):
+            original, data = boot(source)
+            data.update(first_command=True)
+            log = original.replace("shell-clock: direct begin_us=1 returned_us=3\n", "")
+            log = log.replace("pid=4", "pid=1").replace("pid=5", "pid=2" if source else "pid=1")
+            self.assertEqual(m.measure(log, data)["dispatch_to_entry_us"], 60)
+            for wrong in (original, log.replace("pid=1", "pid=3"),
+                          log.replace("UEFI entry reached", "UEFI entry reached\nshell-clock: direct begin_us=1 returned_us=3")):
+                with self.assertRaises(ValueError):
+                    m.measure(wrong, data)
+            with self.assertRaises(ValueError):
+                m.measure(log, dict(data, first_command=1))
+
     def test_independent_boot_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
