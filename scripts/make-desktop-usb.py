@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Assemble one bootable, write-protected desktop medium from ordinary files.
+
+No application is run or translated. Only a new disk image is published, after
+re-reading the loader, every program and both system files from the FAT volume.
+Arrange hardware write protection before booting the resulting medium.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+import desktop_usb
+
+
+PROFILE = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles"
+VOLUME = "/system/desktop.tar"
+DIRECTORY = "/system/desktop.idx"
+LOADER = "/EFI/BOOT/BOOTX64.EFI"
+MIB = 1024 * 1024
+
+
+def pinned(name):
+    size, checksum = (PROFILE / name).read_text("ascii").split()
+    return int(size), checksum
+
+
+def file_size(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"expected a regular input file for {path.name}")
+    return info.st_size
+
+
+def fingerprint(stream):
+    digest = hashlib.sha256()
+    size = 0
+    while part := stream.read(MIB):
+        size += len(part)
+        digest.update(part)
+    return size, digest.hexdigest()
+
+
+def identify(path, size):
+    with path.open("rb") as stream:
+        result = fingerprint(stream)
+    if result[0] != size:
+        raise ValueError(f"size changed for {path.name}")
+    return result
+
+
+def program_path(source):
+    """Match the kernel's mounted_program and delivery_name checks."""
+    name = source.name
+    if (not re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,247}", name)
+            or name.endswith(".") or name.lower().endswith(".orbimg")
+            or name.lower() in ("elf", "v8-engine")):
+        raise ValueError(f"invalid program name {name!r}")
+    return "/programs/" + name
+
+
+def plan(loader, system, index, programs):
+    if not programs:
+        raise ValueError("at least one executable is required")
+    locks = {VOLUME: pinned("source-desktop.lock"),
+             DIRECTORY: pinned("source-desktop-index.lock")}
+    entries = [(loader, LOADER), (system, VOLUME), (index, DIRECTORY)]
+    seen = set()
+    for source in programs:
+        target = program_path(source)
+        if target.lower() in seen:
+            raise ValueError(f"case-insensitive duplicate {target}")
+        seen.add(target.lower())
+        entries.append((source, target))
+    sizes = {target: file_size(source) for source, target in entries}
+    if any(sizes[name] != pin[0] for name, pin in locks.items()):
+        raise ValueError("system file size does not match this Orbita build")
+    if any(not MIB <= sizes[target] <= 320 * MIB for _, target in entries[3:]):
+        raise ValueError("desktop executables must each be 1 to 320 MiB")
+    # Reject impossible sets before formatting anything. mkfs/mcopy still
+    # enforce the true allocation limits including both FATs and directories.
+    if sum(sizes.values()) > desktop_usb.SECTORS * 512:
+        raise ValueError("inputs exceed the desktop partition")
+    expected = {}
+    for source, target in entries:
+        value = identify(source, sizes[target])
+        if target in locks and value != locks[target]:
+            raise ValueError(f"wrong pinned content for {target}")
+        expected[target] = value
+    return entries[1:], expected
+
+
+def readback(image, name):
+    command = ["mcopy", "-i", desktop_usb.partition(image), "::" + name, "-"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) as copy:
+        result = fingerprint(copy.stdout)
+        if copy.wait(timeout=60):
+            raise ValueError(f"could not read {name} from image")
+    return result
+
+
+def build(output, loader, system, index, programs):
+    # Resolve only the parent. Never follow a link or open a device at output.
+    parent = output.parent.resolve(strict=True)
+    if not output.name or output.name in (".", "..") or "@@" in str(parent):
+        raise ValueError("invalid image path")
+    output = parent / output.name
+    if output.is_symlink() or output.exists():
+        raise FileExistsError(f"destination already exists: {output}")
+    files, expected = plan(loader, system, index, programs)
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
+        image = Path(temp) / "desktop.img"
+        desktop_usb.create(image, loader, files)
+        for name, pin in expected.items():
+            if readback(image, name) != pin:
+                raise ValueError(f"FAT readback mismatch for {name}")
+        with image.open("rb") as stream:
+            length, digest = fingerprint(stream)
+        if length != desktop_usb.CAPACITY * 512:
+            raise ValueError("unexpected image size")
+        # A concurrent creator wins. No existing output, including a symlink,
+        # can be overwritten between our initial check and final publication.
+        os.link(image, output)
+    return dict(image=str(output), bytes=length, sha256=digest, write_protection_required=True,
+                files={name: dict(bytes=size, sha256=sha) for name, (size, sha) in expected.items()})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-files UEFI loader")
+    parser.add_argument("--system", required=True, type=Path, help="pinned shared system tar")
+    parser.add_argument("--index", required=True, type=Path, help="pinned shared page index")
+    parser.add_argument("--program", required=True, action="append", type=Path,
+                        help="original Linux executable, repeat to add another")
+    parser.add_argument("--out", required=True, type=Path, help="path to a new image file")
+    args = parser.parse_args()
+    try:
+        result = build(args.out, args.efi, args.system, args.index, args.program)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

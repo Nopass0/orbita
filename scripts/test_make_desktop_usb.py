@@ -1,0 +1,137 @@
+"""Offline checks for publication of an ordinary executable USB image."""
+from pathlib import Path
+import hashlib
+import runpy
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import desktop_usb
+
+
+API = runpy.run_path(str(Path(__file__).with_name("make-desktop-usb.py")))
+SAMPLE = runpy.run_path(str(Path(__file__).with_name("test_make_live_usb.py")))["sample_efi"]
+BUILD = API["build"]
+MIB = API["MIB"]
+
+
+class DesktopUsbTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.efi = self.root / "boot.efi"
+        self.efi.write_bytes(SAMPLE() + b"usb: protected BOT capacity=")
+        self.system = self.root / "system.tar"
+        self.index = self.root / "desktop.idx"
+        for file, lock, data in [(self.system, "source-desktop.lock", b"archive"),
+                                 (self.index, "source-desktop-index.lock", b"page hashes")]:
+            file.write_bytes(data)
+            (self.root / lock).write_text(f"{len(data)} {hashlib.sha256(data).hexdigest()}\n")
+        self.program = self.root / "MyProgram"
+        self.program.write_bytes(bytes(range(256)) * (MIB // 256))
+        self.out = self.root / "new.img"
+        pins = patch.dict(BUILD.__globals__, PROFILE=self.root)
+        pins.start()
+        self.addCleanup(pins.stop)
+
+    def build(self, *programs):
+        return BUILD(self.out, self.efi, self.system, self.index, programs)
+
+    def test_program_names_follow_the_kernel_delivery_contract(self):
+        for name in ("A", "Telegram", "my-app_x64+4.5", "x" * 248):
+            self.assertEqual(API["program_path"](Path(name)), "/programs/" + name)
+        for name in (".", "..", "ELF", "V8-Engine", "-v", ".secret", "A.orBimG", "alias.",
+                     "file name", "a:b", "a\\b", "программа", "x" * 249):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                API["program_path"](Path(name))
+
+    def test_no_empty_catalog_alias_special_file_or_bad_sizes(self):
+        with self.assertRaises(ValueError):
+            self.build()
+        for alias in (self.program, self.root / "MYprogram"):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                self.build(self.program, alias)
+        alias = self.root / "shortcut"
+        alias.symlink_to(self.program)
+        for bad in (alias, self.root, self.index):
+            with self.assertRaises(ValueError):
+                self.build(bad)
+        big = self.root / "big"
+        other = self.root / "other"
+        for file, size in [(big, 321 * MIB), (other, 256 * MIB)]:
+            with file.open("xb") as stream:
+                stream.truncate(size)
+        with self.assertRaisesRegex(ValueError, "320"):
+            self.build(big)
+        with big.open("r+b") as stream:
+            stream.truncate(320 * MIB)
+        with self.assertRaisesRegex(ValueError, "partition"):
+            self.build(big, other)
+        self.assertFalse(self.out.exists())
+
+    def test_pins_cover_both_files_and_ordinary_file_types(self):
+        for file in (self.system, self.index):
+            original = file.read_bytes()
+            for data in (original[:-1], b"\0" * len(original)):
+                file.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    self.build(self.program)
+            file.write_bytes(original)
+        self.assertFalse(self.out.exists())
+
+    def test_never_overwrite_existing_or_dangling_output(self):
+        self.out.write_bytes(b"keep")
+        with self.assertRaises(FileExistsError):
+            self.build(self.program)
+        self.assertEqual(self.out.read_bytes(), b"keep")
+        self.out = self.root / "link"
+        self.out.symlink_to(self.root / "absent")
+        with self.assertRaises(FileExistsError):
+            self.build(self.program)
+        self.assertTrue(self.out.is_symlink())
+        self.assertFalse(self.out.exists())
+
+    def test_failure_or_race_preserves_the_destination(self):
+        def stage(image, *_):
+            with image.open("xb") as stream:
+                stream.truncate(desktop_usb.CAPACITY * 512)
+
+        with patch.object(desktop_usb, "create", stage), patch.dict(
+                BUILD.__globals__, readback=lambda *args: (1, "changed")):
+            with self.assertRaisesRegex(ValueError, "readback"):
+                self.build(self.program)
+        self.assertFalse(self.out.exists())
+
+        def raced(image, name):
+            if not self.out.exists():
+                self.out.write_bytes(b"already here")
+            source = {API["LOADER"]: self.efi, API["VOLUME"]: self.system,
+                      API["DIRECTORY"]: self.index, "/programs/MyProgram": self.program}[name]
+            return API["identify"](source, source.stat().st_size)
+
+        with patch.object(desktop_usb, "create", stage), patch.dict(BUILD.__globals__, readback=raced):
+            with self.assertRaises(FileExistsError):
+                self.build(self.program)
+        self.assertEqual(self.out.read_bytes(), b"already here")
+        self.assertEqual(list(self.root.glob(".orbita-*")), [])
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_reopens_the_real_fat_image_with_two_distinct_original_files(self):
+        other = self.root / "AnotherExecutable.x86_64"
+        other.write_bytes(b"two" * (MIB // 3 + 5))
+        result = self.build(self.program, other)
+        self.assertEqual(result["bytes"], self.out.stat().st_size)
+        self.assertTrue(result["write_protection_required"])
+        self.assertEqual(len(result["files"]), 5)
+        for program in (self.program, other):
+            name = "/programs/" + program.name
+            actual = API["readback"](self.out, name)
+            self.assertEqual(actual, (program.stat().st_size, hashlib.sha256(program.read_bytes()).hexdigest()))
+            self.assertEqual(result["files"][name]["sha256"], actual[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

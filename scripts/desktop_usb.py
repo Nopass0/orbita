@@ -42,7 +42,8 @@ def create(image, efi, files):
     # A default 63-sector track rounds down the advertised partition size.
     # Append the secondary table after formatting exactly the FAT extent.
     subprocess.run(["mkfs.fat", "--offset", str(START), "-h", str(START), "-F", "32",
-                    "-g", "64/32", "-s", "8", "-n", "ORBITA", image], check=True, timeout=30)
+                    "-g", "64/32", "-s", "8", "-n", "ORBITA", image],
+                   check=True, timeout=30, stdout=subprocess.DEVNULL)
     with image.open("r+b") as stream:
         stream.seek((CAPACITY - 33) * 512)
         stream.write(table)
