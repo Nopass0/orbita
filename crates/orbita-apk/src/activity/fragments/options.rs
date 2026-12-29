@@ -144,9 +144,17 @@ impl Activity {
         let p = &self.program;
         let result = state.run(p, frame, &mut budget)?;
         drop(budget);
+        self.finish_option(state, result)
+    }
+
+    pub(in crate::activity) fn finish_option(
+        &mut self,
+        mut state: State,
+        result: Option<Value>,
+    ) -> Result<bool> {
         if state.pending.is_some()
             || state.camera.pending.is_some()
-            || state.media.is_some()
+            || state.media.is_some_and(|m| m.recipient.is_none())
             || state.fragments.phase != Phase::Selecting
         {
             return Err(Bad);
@@ -154,6 +162,9 @@ impl Activity {
         let Some(Value::Int(handled @ (0 | 1))) = result else {
             return Err(Bad);
         };
+        if handled == 0 && state.media.is_some() {
+            return Err(Bad);
+        }
         state.fragments.phase = Phase::Ready;
         self.publish(state)?;
         Ok(handled == 1)

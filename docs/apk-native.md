@@ -977,6 +977,59 @@ python3 -B scripts/qemu-apk-measure.py --png-info --arm --image "$IMAGE" \
 соответствовать пары «вызовы, шаги» (19, 24), (22, 30), (11, 15),
 (7, 14), (11, 15), (107, 179) и (37, 54).
 
+## Выбор текстового документа и чтение по частям
+
+[OpenText](../crates/orbita-apk/tests/opentext/OpenTextActivity.java)
+посылает `ACTION_OPEN_DOCUMENT` с категорией `CATEGORY_OPENABLE` и типом
+`text/*`. Служба принимает также точные типы `text/plain`, `text/markdown`
+и `text/csv`. Вызов требует действия пользователя в открытой Activity.
+При отмене приложение получает `RESULT_CANCELED` без URI. При подтверждении
+служба привязывает к URI снимок одного файла OrbitaFS на время
+`onActivityResult`. Приложению недоступны запись, обход каталога и продление
+доступа. Выбор нескольких файлов не поддерживается.
+
+Для текстового снимка действуют проверки типа, имени и содержимого UTF-8,
+а также общий предел 4 МиБ. Ограничения обработчика строже. Один экземпляр
+`ByteArrayOutputStream` вмещает до 16 КиБ. За событие можно создать до 16
+таких потоков и 16 массивов. Чтение, копирование и преобразование текста
+расходуют общий бюджет 64 КиБ. Метод `toByteArray()` возвращает независимую
+копию, `reset()` обнуляет длину. Закрытие этого потока в памяти допускает
+дальнейшую запись. Для вывода через `String` в этом примере подходит одна
+видимая строка до 256 кодовых единиц UTF-16.
+
+[Сценарий](../scripts/qemu-apk-opentext.py) записывает в образ
+`Документы/Note.txt` со строкой «Orbita — привет». Первый выбор заканчивается
+отменой. При втором выборе пользователь разрешает чтение. Приложение
+принимает 8, 8 и 7 байтов. Две границы проходят внутри знаков UTF-8, поэтому
+приложение декодирует текст после достижения конца файла. Проверки сверяют
+все шесть событий с журналом, видимые строки по ширине и маске повторной
+кнопки, исходные байты документа и APK, отсутствие записи в личный профиль.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage opentext_screen_
+python3 -m unittest discover -s scripts -p 'test_qemu_apk_opentext.py'
+python3 scripts/qemu-apk-opentext.py --arm --ram 768 --image "$IMAGE" \
+  --verifier target/release/examples/gui_workflow_disk --out target/opentext-arm
+python3 scripts/qemu-apk-opentext.py --out target/opentext-x64
+```
+
+Сценарий проверяет подпись и контрольную сумму образца из репозитория.
+Для отдельной сборки под новым ключом подходит
+`scripts/build-android-example.py --tools "$SDK" --open-text --out target/OpenText.apk`.
+Её контрольная сумма будет другой.
+
+Для исходного подписанного TextViewer проверяются отдельные участки DEX
+с созданием запроса, извлечением URI, вызовом `openInputStream`, циклом
+`read` и `write`, извлечением байтов, преобразованием строки и двумя
+местами вызова `close`. В тесте с переменной `ORBITA_TEXTVIEWER_APK`
+генерируется код для AArch64 и x86-64 без запуска приложения. Полный
+запуск требует поддержки его обработчиков фрагмента настроек.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage \
+  signed_textviewer_default_preferences_compile_without_execution -- --ignored --nocapture
+```
+
 ## Размер выбранного файла и Java long
 
 [Декодер](../crates/orbita-apk/src/dex/wide.rs) выделяет для `J` два

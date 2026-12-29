@@ -95,6 +95,7 @@ pub(super) fn private_streams(ops: &[Op]) -> bool {
             | Op::Unary(Unary::IntToByte, ..)
             | Op::ArrayLength(..)
             | Op::NewString(..)
+            | Op::NewBuffer(..)
             | Op::Utf8(..)
             | Op::Move(..)
             | Op::Const(..)

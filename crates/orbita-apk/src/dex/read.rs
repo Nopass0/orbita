@@ -944,6 +944,9 @@ impl<'a> Tables<'a> {
                 continue;
             }
             let code = d.at(p + 16, count * 2)?;
+            let fragment_result = out
+                .fragment
+                .is_some_and(|f| f.result == Some(method_base + i));
             let guard = if tries == 1
                 && code.first() == Some(&0x69)
                 && targets[i].call == Call::AppCreate
@@ -976,9 +979,10 @@ impl<'a> Tables<'a> {
                         return Err(Error::Version);
                     }
                 } else if guard.dispatch()
-                    || !screens.values().any(|screen| {
-                        [screen.drag, screen.activity_result].contains(&Some(method_base + i))
-                    })
+                    || !fragment_result
+                        && !screens.values().any(|screen| {
+                            [screen.drag, screen.activity_result].contains(&Some(method_base + i))
+                        })
                 {
                     let m = &methods[i];
                     if !screens.contains_key(&m.class)
@@ -1042,6 +1046,7 @@ impl<'a> Tables<'a> {
             }
             if let Some(g) = guard
                 && matches!(g.kind, Fault::Io | Fault::Missing)
+                && !fragment_result
                 && !screens.values().any(|screen| {
                     [screen.drag, screen.activity_result].contains(&Some(method_base + i))
                 })

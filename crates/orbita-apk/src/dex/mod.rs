@@ -499,6 +499,7 @@ pub(super) enum Op {
     StringCast(u8),
     NewBytes(u8, u8),
     NewString(u8),
+    NewBuffer(u8),
     Utf8(u8),
     GetByte(u8, u8, u8),
     PutByte(u8, u8, u8),

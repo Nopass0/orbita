@@ -3,6 +3,8 @@
 //! nor the application surface exposes a half-created view.
 use super::*;
 use crate::dex::{Fragment as Plan, FragmentOp};
+mod document;
+pub(super) use document::Recipient;
 mod options;
 mod slots;
 
@@ -16,6 +18,7 @@ enum Phase {
     Inflating(usize),
     CreatingMenu,
     Selecting,
+    Receiving,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -189,6 +192,12 @@ impl State {
             } else {
                 Phase::Ready
             };
+            return Ok(None);
+        }
+        if op == HostActivity && args == [Fragment] && self.fragments.receiving(plan, frame.method)
+        {
+            self.display_root()?;
+            frame.result = Some(This);
             return Ok(None);
         }
         if matches!(op, HasOptions | InflateMenu | FindItem | ShowItem | ItemId) {

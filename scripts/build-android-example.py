@@ -35,6 +35,7 @@ EXAMPLES = {
     "caption": ("Caption", "CaptionActivity"),
     "fields": ("Fields", "FieldsActivity"),
     "toolbar": ("Toolbar", "ToolbarActivity"),
+    "folio": ("Folio", "FolioActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -44,6 +45,7 @@ EXAMPLES = {
     "stepsbase": ("StepsBase", "PageActivity"),
     "launchbase": ("LaunchBase", "PageActivity"),
     "launchcount": ("LaunchCount", "CountActivity"),
+    "opentext": ("OpenText", "OpenTextActivity"),
     "apkpaths": ("ApkPaths", "PathActivity"),
     "bootslots": ("BootSlots", "HomeActivity"),
     "sessionowner": ("SessionOwner", "HomeActivity"),
@@ -120,7 +122,7 @@ SECONDARY = {
 
 def android_classpath(tools, example):
     sdk = tools / "android.jar"
-    if example not in {"detached", "fragment", "args", "choice", "caption", "fields", "toolbar"}:
+    if example not in {"detached", "fragment", "args", "choice", "caption", "fields", "toolbar", "folio"}:
         return sdk
     # javac resolves both LayoutInflater.inflate overloads even though the
     # fixture uses the resource ID. This library is never a D8 input.
@@ -154,7 +156,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes = [source / f"{name}.java"]
         if example == "capture":
             classes.append(source / "Open.java")
-        if example in {"fragment", "args", "caption", "fields", "toolbar"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio"}:
             classes.append(source / "ReaderFragment.java")
         if example == "choice":
             classes.append(source / "Page.java")
@@ -237,7 +239,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                        else [classes_dir / f"{name}.class"])
         if example == "capture":
             dex_classes.append(root / "actions/Open.class")
-        if example in {"fragment", "args", "caption", "fields", "toolbar"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio"}:
             dex_classes.append(classes_dir / "ReaderFragment.class")
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
@@ -318,6 +320,8 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
+    samples.add_argument("--folio", action="store_const", dest="example", const="folio",
+                         help="open one text document from a mounted Fragment menu")
     samples.add_argument("--toolbar", action="store_const", dest="example", const="toolbar",
                          help="exercise an XML menu and Fragment selection callbacks")
     samples.add_argument("--fields", action="store_const", dest="example", const="fields",
@@ -360,6 +364,8 @@ if __name__ == "__main__":
                          help="build an Application inheriting attachBaseContext and onCreate across DEX files")
     samples.add_argument("--launch-count", action="store_const", dest="example", const="launchcount",
                          help="build a launch counter with static Application helpers in classes2.dex")
+    samples.add_argument("--open-text", action="store_const", dest="example", const="opentext",
+                         help="read a confirmed UTF-8 document through an in-memory byte stream")
     samples.add_argument("--apk-paths", action="store_const", dest="example", const="apkpaths",
                          help="use the current installed APK and files directory in Application callbacks")
     samples.add_argument("--boot-slots", action="store_const", dest="example", const="bootslots",

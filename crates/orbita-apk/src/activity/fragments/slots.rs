@@ -33,6 +33,8 @@ impl State {
                     (matches!(self.fragments.transaction, Transaction::Committed(_))
                         && self.fragments.in_view(plan, frame.method))
                         || self.fragments.selecting(plan, frame.method)
+                        || self.fragments.receiving(plan, frame.method)
+                            && matches!(slot, FragmentField::View(Some(Node::Text | Node::Button)))
                 }
             };
             if !allowed {

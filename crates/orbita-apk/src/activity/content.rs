@@ -1,8 +1,10 @@
-//! ACTION_GET_CONTENT with a user-driven, one-file choice. The return value
+//! A user-driven, one-file choice. GET_CONTENT and a read-only subset of
+//! OPEN_DOCUMENT share the same confirmation and event scope. The return value
 //! is an ephemeral content URI. It never names a file in the guest filesystem.
 use super::*;
 
 pub(super) const ACTION: &str = "android.intent.action.GET_CONTENT";
+pub(super) const OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 pub(super) const OPENABLE: &str = "android.intent.category.OPENABLE";
 
 /// A foreground request to select one document, image, video or APK. No data
@@ -10,6 +12,7 @@ pub(super) const OPENABLE: &str = "android.intent.category.OPENABLE";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaRequest {
     pub(super) code: u16,
+    pub(super) recipient: Option<fragments::Recipient>,
     pub(super) mime: &'static str,
 }
 
@@ -54,6 +57,27 @@ impl MediaRequest {
                     .mime
                     .strip_suffix('*')
                     .is_some_and(|prefix| mime.starts_with(prefix)))
+    }
+
+    // The name is the basename displayed during review. It never resolves
+    // a path. A grant owns only the confirmed bytes of one item.
+    pub(super) fn confirmed(
+        self,
+        mime: &'static str,
+        bytes: Vec<u8>,
+        name: Option<&str>,
+    ) -> Result<drops::Grant> {
+        if bytes.len() > MAX_DROP_BYTES {
+            return Err(Error::Budget);
+        }
+        if !self.matches_file(mime, &bytes) {
+            return Err(Bad);
+        }
+        let mut grant = drops::Grant::selection(mime, bytes)?;
+        if let Some(name) = name {
+            grant.bind_document(name)?;
+        }
+        Ok(grant)
     }
 
     // Sniff file signatures as a guard against accidental type mismatches.
@@ -157,16 +181,7 @@ impl Activity {
         }
         let mut budget = Budget::new(&self.state)?;
         let (result, data) = if let Some((mime, bytes)) = item {
-            if bytes.len() > MAX_DROP_BYTES {
-                return Err(Error::Budget);
-            }
-            if !request.matches_file(mime, &bytes) {
-                return Err(Bad);
-            }
-            let mut grant = drops::Grant::selection(mime, bytes)?;
-            if let Some(name) = name {
-                grant.bind_document(name)?;
-            }
+            let grant = request.confirmed(mime, bytes, name)?;
             budget.transfer = Some(grant);
             budget.selected = true;
             budget.picture = picture;
@@ -185,15 +200,22 @@ impl Activity {
         data: Value,
     ) -> Result<()> {
         let mut state = self.state.clone();
-        let callback = state.screen.activity_result.ok_or(Bad)?;
-        let args = [
-            Value::This,
-            Value::Int(i32::from(request.code)),
-            Value::Int(result),
-            data,
-        ];
-        let frame = Frame::new(&self.program, callback, &args)?;
+        let frame = if request.recipient.is_some() {
+            state.document_frame(&self.program, request, result, data)?
+        } else {
+            let callback = state.screen.activity_result.ok_or(Bad)?;
+            let args = [
+                Value::This,
+                Value::Int(i32::from(request.code)),
+                Value::Int(result),
+                data,
+            ];
+            Frame::new(&self.program, callback, &args)?
+        };
         state.run(&self.program, frame, &mut budget)?;
+        if let Some(recipient) = request.recipient {
+            state.end_document(&self.program, recipient)?;
+        }
         if state.pending.is_some() || state.media.is_some() || state.camera.pending.is_some() {
             return Err(Bad);
         }
@@ -228,9 +250,17 @@ impl State {
             intents::Draft::Capture if !p.camera_declared || self.camera.granted => {
                 self.camera_prompt(b, CameraRequest::Capture(code))
             }
-            intents::Draft::Media(Some(mime)) => {
+            intents::Draft::Media(Some(mime))
+            | intents::Draft::TextDocument {
+                mime: Some(mime),
+                openable: true,
+            } => {
                 self.revoke_archive();
-                self.media = Some(MediaRequest { mime, code });
+                self.media = Some(MediaRequest {
+                    mime,
+                    code,
+                    recipient: None,
+                });
                 self.media_view = None;
                 b.gesture = false;
                 Ok(())
@@ -247,6 +277,7 @@ mod tests {
     fn request(mime: &str) -> MediaRequest {
         MediaRequest {
             code: 105,
+            recipient: None,
             mime: requested(mime).unwrap(),
         }
     }

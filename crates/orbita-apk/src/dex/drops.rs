@@ -7,6 +7,7 @@ const CLIP: &str = "Landroid/content/ClipData;";
 const ITEM: &str = "Landroid/content/ClipData$Item;";
 const RESOLVER: &str = "Landroid/content/ContentResolver;";
 const CURSOR: &str = "Landroid/database/Cursor;";
+pub(super) const CLOSEABLE: &str = "Ljava/io/Closeable;";
 const STREAM: &str = "Ljava/io/InputStream;";
 const ASSET: &str = "Landroid/content/res/AssetFileDescriptor;";
 
@@ -109,7 +110,7 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (STREAM, "available", "()I") => Available,
         (STREAM, "read", "()I") => Read,
         (STREAM, "read", "([B)I" | "([BII)I") => ReadBlock,
-        (STREAM, "close", "()V") => Close,
+        (STREAM | CLOSEABLE, "close", "()V") => Close,
         _ => return None,
     })
 }

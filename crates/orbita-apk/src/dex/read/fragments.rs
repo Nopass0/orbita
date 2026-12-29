@@ -34,6 +34,7 @@ pub(crate) enum FragmentOp {
     Created,
     Resume,
     HasOptions,
+    StartForResult,
     CreateMenu,
     InflateMenu,
     FindItem,
@@ -78,6 +79,7 @@ pub(in crate::dex) fn fragment_import(
         (CLASS, "getArguments", "()Landroid/os/Bundle;") => GetArguments,
         (CLASS, "getActivity", "()Landroid/app/Activity;") => HostActivity,
         (CLASS, "getResources", "()Landroid/content/res/Resources;") => HostResources,
+        (CLASS, "startActivityForResult", "(Landroid/content/Intent;I)V") => StartForResult,
         (CLASS, "<init>", "()V") => BaseInit,
         (CLASS, "onAttach", ATTACH) => Attach,
         (CLASS, "onCreate", BUNDLE) => Create,
@@ -122,6 +124,7 @@ pub(crate) struct Fragment {
     pub defaults: Option<usize>,
     pub options: Option<usize>,
     pub select: Option<usize>,
+    pub result: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -129,6 +132,7 @@ enum Hook {
     Super(FragmentOp),
     View,
     Select,
+    Result,
     Defaults,
 }
 
@@ -192,6 +196,7 @@ impl Definition {
                         Hook::Super(CreateMenu)
                     }
                     (false, 1 | 0x11, "onOptionsItemSelected", SELECT) => Hook::Select,
+                    (false, 1 | 0x11, "onActivityResult", web::RESULT) => Hook::Result,
                     (false, 0x11, name, "()Landroid/content/SharedPreferences;")
                         if !name.is_empty() && !name.starts_with('<') =>
                     {
@@ -208,7 +213,7 @@ impl Definition {
                     return Err(Unsupported);
                 }
                 if m.class != owner
-                    || d.u16(code + 6)? != 0
+                    || (d.u16(code + 6)? != 0 && hook != Hook::Result)
                     || hooks.values().any(|h| *h == hook)
                     || hooks.insert(id, hook).is_some()
                     || bodies
@@ -246,7 +251,9 @@ impl Definition {
         };
         let options = find(Hook::Super(CreateMenu));
         let select = find(Hook::Select);
+        let result = find(Hook::Result);
         if options.is_some() != select.is_some()
+            || (result.is_some() && select.is_none())
             || (options.is_some() && find(Hook::Super(Create)).is_none())
         {
             return Err(Unsupported);
@@ -254,6 +261,7 @@ impl Definition {
         Ok(Fragment {
             options,
             select,
+            result,
             init: find(Hook::Super(BaseInit)).ok_or(Unsupported)?,
             attach: find(Hook::Super(Attach)),
             create: find(Hook::Super(Create)),
@@ -273,7 +281,8 @@ impl Definition {
                     matches!(
                         target.call,
                         Call::Fragment(
-                            FragmentOp::SetArguments
+                            FragmentOp::StartForResult
+                                | FragmentOp::SetArguments
                                 | FragmentOp::HasOptions
                                 | FragmentOp::GetArguments
                                 | FragmentOp::HostActivity
@@ -357,7 +366,11 @@ impl Definition {
             return Ok(());
         };
         if hook == Hook::Select {
-            return options::selection(&self.slots, ops, registers, params);
+            let result = self.hooks.values().any(|h| *h == Hook::Result);
+            return options::selection(&self.slots, ops, registers, params, result);
+        }
+        if hook == Hook::Result {
+            return options::document(&self.slots, ops, registers, params);
         }
         if hook == Hook::Defaults {
             return verify_defaults(ops, registers, params);

@@ -453,6 +453,7 @@ enum Value {
     ResourceArray(u8),
     Bytes(u8),
     NewString(u8),
+    Buffer(u8),
     Utf8,
     Adapter(u8),
     Strings(u8),
@@ -657,6 +658,7 @@ struct Budget {
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
     bytes: Vec<Vec<u8>>,
+    buffers: Vec<Option<Vec<u8>>>,
     strings: u8,
     handlers: Vec<listeners::Pending>,
     layouts: Vec<Option<f32>>,
@@ -697,6 +699,7 @@ impl Budget {
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
             bytes: Vec::new(),
+            buffers: Vec::new(),
             strings: 0,
             handlers: Vec::new(),
             layouts: Vec::new(),
@@ -1660,6 +1663,7 @@ impl State {
                 }
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
+                Op::NewBuffer(dst) => frame.put(dst, budget.new_buffer()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
                 #[cfg(any(
                     test,
@@ -1965,6 +1969,14 @@ impl State {
                     if budget.transfer.is_some()
                         && !budget.selected_bitmap_call(target, params)
                         && !budget.selected_archive_call(target)
+                        // HostActivity is checked again against the mounted
+                        // page and exact result method inside fragment_call.
+                        && !(budget.selected
+                            && matches!(
+                                (target, &*params),
+                                (Call::Fragment(crate::dex::FragmentOp::HostActivity), [Value::Fragment])
+                            )
+                            && p.fragment.is_some_and(|f| f.result == Some(frame.method)))
                         && !matches!(
                             (target, &*params),
                             (
@@ -2037,6 +2049,10 @@ impl State {
                         ) => {
                             frame.result =
                                 self.fragment_arguments(p, frame.method, op, params, budget)?;
+                            None
+                        }
+                        Call::Fragment(crate::dex::FragmentOp::StartForResult) => {
+                            self.fragment_document(p, frame.method, params, budget)?;
                             None
                         }
                         Call::Fragment(op) => self.fragment_call(p, frame, op, params)?,

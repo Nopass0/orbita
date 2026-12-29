@@ -477,6 +477,8 @@ impl Compiler<'_> {
                         Op::NewGroup(a()?, GroupKind::Scalar(kind))
                     } else if ty == STRING {
                         Op::NewString(a()?)
+                    } else if ty == bytes::BUFFER {
+                        Op::NewBuffer(a()?)
                     } else if ty == files::FILE {
                         Op::NewPrivate(a()?, Flavor::File)
                     } else if ty == files::INPUT {
@@ -816,6 +818,15 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
+                        Call::Bytes(ByteOp::BufferInit) => !matches!(code, 0x70 | 0x76),
+                        Call::Bytes(
+                            ByteOp::BufferWriteByte
+                            | ByteOp::BufferWrite
+                            | ByteOp::BufferArray
+                            | ByteOp::BufferReset
+                            | ByteOp::BufferSize
+                            | ByteOp::BufferClose,
+                        ) => !matches!(code, 0x6e | 0x74),
                         Call::FactoryInit
                         | Call::ProviderInit
                         | Call::File(FileOp::Init | FileOp::Child | FileOp::ChildText) => {
@@ -835,6 +846,14 @@ impl Compiler<'_> {
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
+                        Call::Drop(DropOp::Close) => {
+                            let owner = self.methods.get(usize::from(method)).ok_or(Bad)?.class;
+                            if self.types.get(owner) == Some(&drops::CLOSEABLE) {
+                                !matches!(code, 0x72 | 0x78)
+                            } else {
+                                !matches!(code, 0x6e | 0x74)
+                            }
+                        }
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)
                         | Call::ObjectInit => !matches!(code, 0x70 | 0x76),
@@ -876,7 +895,6 @@ impl Compiler<'_> {
                                 | DropOp::CloseAsset
                                 | DropOp::Read
                                 | DropOp::ReadBlock
-                                | DropOp::Close
                                 | DropOp::Available
                         )
                     ) && !matches!(code, 0x6e | 0x74)

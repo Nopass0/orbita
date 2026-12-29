@@ -100,7 +100,7 @@ fn fragment(
         pos += match opcode {
             0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
             0x11 if sig == "()Landroid/content/SharedPreferences;" => 2,
-            0x13 | 0x15 | 0x38 | 0x39 | 0x4d => 4,
+            0x13 | 0x15 | 0x32 | 0x38 | 0x39 | 0x4d => 4,
             0x14 => 6,
             0x1a => {
                 let text = symbols.symbol(id()).unwrap();
@@ -133,7 +133,13 @@ fn fragment(
                 4
             }
             0x22..=0x24 => {
-                let ty = if opcode == 0x22
+                let ty = if calls.first() == Some(&Call::Bytes(ByteOp::BufferInit)) {
+                    match opcode {
+                        0x22 => crate::dex::bytes::BUFFER,
+                        0x23 => "[B",
+                        _ => panic!(),
+                    }
+                } else if opcode == 0x22
                     && calls.first() == Some(&Call::Navigate(Navigation::Bundle(BundleOp::Init)))
                 {
                     intents::bundle::CLASS
@@ -154,6 +160,12 @@ fn fragment(
                 let receiver = symbols.ty(ty).unwrap();
                 let (member, proto) = symbols.signature(row).unwrap();
                 let target = Target::framework(&receiver, false, &member, &proto).unwrap();
+                if target.call == Call::Drop(DropOp::Close)
+                    && receiver == crate::dex::drops::CLOSEABLE
+                {
+                    assert_eq!(opcode, 0x72);
+                    types[ty] = crate::dex::drops::CLOSEABLE;
+                }
                 if target.call == Call::BaseCreate {
                     assert_eq!(receiver, ACTIVITY);
                     assert_eq!(opcode, 0x6f);
@@ -438,6 +450,83 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     // viewer fragment. Neither is an Activity callback.
     use classes::capture::{self, Owner};
     let unit = Tables::read(&index.parts[0], &mut link::Budget::default()).unwrap();
+    // The listener and the menu use the same platform request. Check each
+    // actual invoke, including its receiver and the request code register.
+    // The surrounding listener and charset initializer are not yet linked.
+    for (origin, range) in [
+        (
+            ("La/d;", "onClick", "(Landroid/view/View;)V", 0x162c),
+            5..26,
+        ),
+        (
+            (
+                "La/f;",
+                "onOptionsItemSelected",
+                "(Landroid/view/MenuItem;)Z",
+                0x1874,
+            ),
+            10..30,
+        ),
+    ] {
+        fragment(
+            &index,
+            origin,
+            range,
+            &[
+                "android.intent.action.OPEN_DOCUMENT",
+                "android.intent.category.OPENABLE",
+                "text/*",
+            ],
+            &[
+                Call::Navigate(Navigation::InitAction),
+                Call::Navigate(Navigation::AddCategory),
+                Call::Navigate(Navigation::SetType),
+                Call::Fragment(FragmentOp::StartForResult),
+            ],
+        );
+    }
+    fragment(
+        &index,
+        (
+            "La/f;",
+            "onActivityResult",
+            "(IILandroid/content/Intent;)V",
+            0x1ec0,
+        ),
+        8..12,
+        &[],
+        &[Call::Navigate(Navigation::ReadData)],
+    );
+    let read = ("La/f;", "a", "(Landroid/net/Uri;Z)V", 0x1bc4);
+    fragment(&index, read, 61..65, &[], &[Call::Drop(DropOp::Open)]);
+    fragment(
+        &index,
+        read,
+        67..91,
+        &[],
+        &[
+            Call::Bytes(ByteOp::BufferInit),
+            Call::Drop(DropOp::ReadBlock),
+            Call::Bytes(ByteOp::BufferWrite),
+            Call::Bytes(ByteOp::BufferArray),
+        ],
+    );
+    fragment(
+        &index,
+        read,
+        95..98,
+        &[],
+        &[Call::Bytes(ByteOp::Decode(Encoding::Charset))],
+    );
+    for start in [211, 319] {
+        fragment(
+            &index,
+            read,
+            start..start + 3,
+            &[],
+            &[Call::Drop(DropOp::Close)],
+        );
+    }
     // This release obtains its filename via a URI. It does not fetch
     // ApplicationInfo. The null, file and content branches stay distinct.
     assert!(

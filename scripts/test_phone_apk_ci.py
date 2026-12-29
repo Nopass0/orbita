@@ -193,13 +193,28 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(calls, (*start, (54, 70), (76, 118), *start, (69, 108),
                                  (50, 65), *start, (54, 70)))
 
+    def test_tapping_cancel_and_grant_are_separate_from_dispatch(self):
+        argv, frames, calls = ci.scenario("opentext")
+        self.assertEqual(argv, ["qemu-apk-opentext.py"])
+        self.assertEqual(frames, ("opened", "cancelled-picker", "cancelled-confirm", "cancelled",
+                                  "document-picker", "document-confirm", "document"))
+        self.assertEqual(calls, ((2, 2), (10, 12), (9, 10), (4, 8), (9, 10), (29, 45)))
+
+    def test_a_fragment_menu_owns_the_file_choice_and_response(self):
+        argv, frames, calls = ci.scenario("folio")
+        self.assertEqual(argv, ["qemu-apk-folio.py"])
+        self.assertEqual(frames, ("opened", "cancelled-menu", "cancelled-picker", "cancelled-confirm",
+                                  "cancelled", "document-menu", "document-picker", "document-confirm",
+                                  "document", "cleared"))
+        self.assertEqual(calls, ((2, 2), (28, 36), (11, 14), (4, 8), (11, 14), (31, 47), (4, 4)))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

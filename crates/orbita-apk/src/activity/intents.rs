@@ -29,6 +29,8 @@ mod members_tests;
 #[cfg(test)]
 mod notesize_tests;
 #[cfg(test)]
+mod opentext_tests;
+#[cfg(test)]
 mod palette_tests;
 #[cfg(test)]
 mod shade_tests;
@@ -89,6 +91,11 @@ pub(super) enum Draft {
         bound: bool,
     },
     Media(Option<&'static str>),
+    // No directory, persistent permission or implicit chooser wrapping.
+    TextDocument {
+        mime: Option<&'static str>,
+        openable: bool,
+    },
     Send(share::Outgoing),
     // Android wraps the source Intent. Resolve it again at startActivity.
     Chooser(chooser::Chooser),
@@ -614,6 +621,18 @@ impl State {
                         *mime = Some(content::requested(&value)?)
                     }
                     (AddCategory, Some(Draft::Media(_))) if value == content::OPENABLE => {}
+                    (AddCategory, Some(Draft::TextDocument { openable, .. }))
+                        if value == content::OPENABLE =>
+                    {
+                        *openable = true
+                    }
+                    (SetType, Some(Draft::TextDocument { mime, .. })) => {
+                        let kind = content::requested(&value)?;
+                        if !kind.starts_with("text/") {
+                            return Err(Error::Framework);
+                        }
+                        *mime = Some(kind);
+                    }
                     (AddCategory, Some(Draft::Web { scope, data, .. }))
                         if value == external::BROWSABLE =>
                     {
@@ -644,12 +663,21 @@ impl State {
                     *slot = Some(Draft::Files(documents::Files::browse()));
                     return Ok(None);
                 }
-                if op == InitAction && arg(1)?.string_ref(p, self)? == content::ACTION {
+                if op == InitAction
+                    && let Some(draft) = match arg(1)?.string_ref(p, self)?.as_ref() {
+                        content::ACTION => Some(Draft::Media(None)),
+                        content::OPEN_DOCUMENT => Some(Draft::TextDocument {
+                            mime: None,
+                            openable: false,
+                        }),
+                        _ => None,
+                    }
+                {
                     let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
                     if slot.is_some() {
                         return Err(Bad);
                     }
-                    *slot = Some(Draft::Media(None));
+                    *slot = Some(draft);
                     return Ok(None);
                 }
                 if op == InitAction

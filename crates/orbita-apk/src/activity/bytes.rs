@@ -5,6 +5,8 @@ use super::*;
 use crate::dex::{ByteOp, Encoding};
 use core::ops::Range;
 
+mod output;
+
 const SLOTS: usize = 16;
 const MAX_LEN: usize = 16 * 1024;
 
@@ -115,6 +117,11 @@ impl State {
         use ByteOp::*;
         use Value::{Int, Utf8};
         let result = match (op, args) {
+            (
+                BufferInit | BufferWriteByte | BufferWrite | BufferArray | BufferReset | BufferSize
+                | BufferClose,
+                _,
+            ) => return b.output(op, args),
             (Default, []) => Utf8,
             (IsSupported, &[name]) => Int(i32::from(utf8(p, self, name, b)?)),
             (ForName, &[name]) if utf8(p, self, name, b)? => Utf8,

@@ -482,7 +482,7 @@ fn main() {
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
         | "seed-android-choice" | "seed-android-caption" | "seed-android-fields"
-        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths"
+        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths" | "seed-android-opentext" | "seed-android-folio"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -538,6 +538,16 @@ fn main() {
                 ("/home/user/Загрузки/Choice.apk", include_bytes!("../../orbita-apk/tests/choice/Choice.apk"))
             } else if action == "seed-android-caption" {
                 ("/home/user/Загрузки/Caption.apk", include_bytes!("../../orbita-apk/tests/caption/Caption.apk"))
+            } else if matches!(action.as_str(), "seed-android-opentext" | "seed-android-folio") {
+                let text = "Orbita — привет".as_bytes();
+                let file = "/home/user/Документы/Note.txt";
+                assert!(fs.write_file(&mut image, file, text));
+                assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(text));
+                if action == "seed-android-folio" {
+                    ("/home/user/Загрузки/Folio.apk", include_bytes!("../../orbita-apk/tests/folio/Folio.apk"))
+                } else {
+                    ("/home/user/Загрузки/OpenText.apk", include_bytes!("../../orbita-apk/tests/opentext/OpenText.apk"))
+                }
             } else if action == "seed-android-apkpaths" {
                 ("/home/user/Загрузки/ApkPaths.apk", include_bytes!("../../orbita-apk/tests/apkpaths/ApkPaths.apk"))
             } else if action == "seed-android-bootslots" {

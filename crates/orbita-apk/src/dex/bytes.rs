@@ -1,5 +1,6 @@
 //! Bounded byte arrays and explicit Android UTF-8 conversion.
 use super::*;
+pub(super) const BUFFER: &str = "Ljava/io/ByteArrayOutputStream;";
 const CHARSET: &str = "Ljava/nio/charset/Charset;";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,13 @@ pub(crate) enum ByteOp {
     Equals,
     Encode(Encoding),
     Decode(Encoding),
+    BufferInit,
+    BufferWrite,
+    BufferWriteByte,
+    BufferArray,
+    BufferReset,
+    BufferSize,
+    BufferClose,
 }
 
 pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
@@ -28,6 +36,13 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
 pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     use ByteOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
+        (BUFFER, "<init>", "()V" | "(I)V") => BufferInit,
+        (BUFFER, "write", "(I)V") => BufferWriteByte,
+        (BUFFER, "write", "([B)V" | "([BII)V") => BufferWrite,
+        (BUFFER, "toByteArray", "()[B") => BufferArray,
+        (BUFFER, "size", "()I") => BufferSize,
+        (BUFFER, "reset", "()V") => BufferReset,
+        (BUFFER, "close", "()V") => BufferClose,
         (CHARSET, "defaultCharset", "()Ljava/nio/charset/Charset;") => Default,
         (CHARSET, "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;") => ForName,
         (CHARSET, "isSupported", "(Ljava/lang/String;)Z") => IsSupported,
@@ -52,6 +67,6 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         call: Call::Bytes(op),
         argc: p.count + u8::from(!is_static),
         is_static,
-        returns: !matches!(op, Decode(_)),
+        returns: !p.descriptor.ends_with(")V"),
     })
 }

@@ -609,3 +609,157 @@ fn toolbar_screen_uses_only_live_handles_and_visible_ids() {
     assert_eq!(app.options().count(), 0);
     assert!(app.option_frame(APPLY as u32).is_err());
 }
+
+#[test]
+fn folio_screen_binds_the_picker_to_the_same_live_fragment_only() {
+    use crate::dex::FragmentField as Slot;
+    use Navigation::{AddCategory, InitAction, SetType};
+    use Value::{Menu, MenuInflater, Platform as S};
+    const OPEN: u32 = HOST as u32 + 2;
+    let (p, mut s, mut screen) = prepare_from(include_bytes!("../../../tests/folio/Folio.apk"));
+    assert!(s.screen.activity_result.is_none());
+    let plan = p.fragment.unwrap();
+    let button = p
+        .fields
+        .iter()
+        .position(|f| *f == Field::Fragment(Slot::View(Some(Node::Button))))
+        .unwrap();
+    queue(&p, &mut s, &mut screen);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let mut create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    create.ip = 1;
+    s.fragment_call(&p, &mut create, Create, &[Fragment, Int(0)])
+        .unwrap();
+    s.fragment_call(&p, &mut create, HasOptions, &[Fragment, Int(1)])
+        .unwrap();
+    let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let host = s.find(HOST).unwrap();
+    let root = s
+        .framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), host, Int(0)],
+            &mut 0,
+        )
+        .unwrap()
+        .unwrap();
+    let label = s
+        .framework(&p, Call::FindDescendant, &[root, Int(LABEL)], &mut 0)
+        .unwrap()
+        .unwrap();
+    view.put(3, label);
+    s.fragment_field(&p, &mut view, button, (1, 3), true)
+        .unwrap();
+    let mut menu = seq.advance(&mut s, &p, Some(root)).unwrap().unwrap();
+    menu.ip = 1;
+    s.fragment_call(&p, &mut menu, CreateMenu, &[Fragment, Menu, MenuInflater])
+        .unwrap();
+    s.fragment_call(
+        &p,
+        &mut menu,
+        InflateMenu,
+        &[MenuInflater, Int(0x7f03_0000), Menu],
+    )
+    .unwrap();
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    let (views, title) = s.visible(&p).unwrap();
+    let mut app = Activity {
+        program: p,
+        state: s,
+        views,
+        title,
+        closed: false,
+        history: Vec::new(),
+    };
+    assert_eq!(app.options().collect::<Vec<_>>(), [(OPEN, "Read text")]);
+    assert!(app.option_frame(OPEN + 1).is_err());
+
+    for (result, data) in [(0, Int(0)), (-1, Value::Selection)] {
+        let (mut s, select) = app.option_frame(OPEN).unwrap();
+        let p = &app.program;
+        let mut b = Budget::new(&s).unwrap();
+        assert!(!b.gesture);
+        let text = b.allocate_intent().unwrap();
+        s.navigate(p, InitAction, &[text, S(content::OPEN_DOCUMENT)], &mut b)
+            .unwrap();
+        s.navigate(p, SetType, &[text, S("text/*")], &mut b)
+            .unwrap();
+        let ask = |s: &mut State, b: &Budget| {
+            s.fragment_document(p, select.method, &[Fragment, text, Int(1)], b)
+        };
+        assert!(ask(&mut s, &b).is_err());
+        s.navigate(p, AddCategory, &[text, S(content::OPENABLE)], &mut b)
+            .unwrap();
+        let other = b.allocate_intent().unwrap();
+        s.navigate(p, InitAction, &[other, S(content::ACTION)], &mut b)
+            .unwrap();
+        s.navigate(p, SetType, &[other, S("text/*")], &mut b)
+            .unwrap();
+        for (method, actor, intent, code) in [
+            (select.method, This, text, 1),
+            (plan.view, Fragment, text, 1),
+            (select.method, Fragment, other, 1),
+            (select.method, Fragment, text, -1),
+            (select.method, Fragment, text, 65536),
+        ] {
+            assert!(
+                s.fragment_document(p, method, &[actor, intent, Int(code)], &b)
+                    .is_err()
+            );
+        }
+        let mut detached = s.clone();
+        detached.attached = false;
+        assert!(ask(&mut detached, &b).is_err());
+        assert!(ask(&mut app.state, &b).is_err());
+        ask(&mut s, &b).unwrap();
+        assert!(ask(&mut s, &b).is_err());
+        assert!(!b.gesture);
+        assert!(app.finish_option(s.clone(), Some(Int(0))).is_err());
+        assert!(app.state.media.is_none());
+        assert!(app.finish_option(s, Some(Int(1))).unwrap());
+        assert!(app.option_frame(OPEN).is_err());
+        let (p, s) = (&app.program, &mut app.state);
+        let request = s.media.take().unwrap();
+        assert_eq!((request.mime(), request.code), ("text/*", 1));
+        let recipient = request.recipient.unwrap();
+        assert!(s.media.take().is_none());
+        for (status, value) in [(-1, Int(0)), (0, Value::Selection), (1, Value::Selection)] {
+            assert!(s.document_frame(p, request, status, value).is_err());
+        }
+        let mut detached = s.clone();
+        detached.content = None;
+        assert!(detached.document_frame(p, request, result, data).is_err());
+        let mut frame = s.document_frame(p, request, result, data).unwrap();
+        assert!(s.document_frame(p, request, result, data).is_err());
+        assert_eq!(Some(frame.method), plan.result);
+        assert_eq!(frame.get(3), Ok(Fragment));
+        assert_eq!(frame.get(4), Ok(Int(1)));
+        assert_eq!(frame.get(5), Ok(Int(result)));
+        assert_eq!(frame.get(6), Ok(data));
+        s.fragment_call(p, &mut frame, HostActivity, &[Fragment])
+            .unwrap();
+        assert_eq!(frame.result, Some(This));
+        assert!(
+            s.fragment_call(p, &mut frame, HostActivity, &[This])
+                .is_err()
+        );
+        s.fragment_field(p, &mut frame, button, (3, 4), false)
+            .unwrap();
+        assert_eq!(frame.get(4), Ok(label));
+        assert!(
+            s.fragment_field(p, &mut frame, button, (3, 4), true)
+                .is_err()
+        );
+        s.end_document(p, recipient).unwrap();
+        assert!(s.end_document(p, recipient).is_err());
+        assert!(
+            s.fragment_field(p, &mut frame, button, (3, 4), false)
+                .is_err()
+        );
+        assert!(
+            s.fragment_call(p, &mut frame, HostActivity, &[Fragment])
+                .is_err()
+        );
+        assert!(app.option_frame(OPEN).is_ok());
+    }
+}

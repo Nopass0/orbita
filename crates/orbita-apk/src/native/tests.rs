@@ -2018,3 +2018,64 @@ fn signed_apkpaths_screen_authenticates_the_application_and_file_sites_on_both_t
         assert_eq!(count(entry, path), expected, "{label}");
     }
 }
+
+#[test]
+fn signed_opentext_screen_covers_cancellation_and_three_reads_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/opentext/OpenText.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let screen = &p.screens[&p.entry];
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    let result = screen.activity_result.unwrap();
+    // Request code 1, result OK, non-null data, 8+8+7 bytes then EOF.
+    for (label, expected, id, path) in [
+        ("init", (2, 2), screen.init, &[][..]),
+        ("create", (10, 12), screen.create, &[]),
+        ("open", (9, 10), p.xml_clicks[&screen.init]["open"], &[]),
+        ("cancel", (4, 8), result, &[false, true]),
+        (
+            "accepted",
+            (29, 45),
+            result,
+            &[false, false, true, false, false, false, true],
+        ),
+    ] {
+        assert_eq!(count(id, path), expected, "{label}");
+    }
+}
+
+#[test]
+fn signed_folio_screen_contains_both_fragment_branches_and_no_activity_receiver() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/folio/Folio.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    assert!(home.activity_result.is_none());
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    let result = page.result.unwrap();
+    for (label, expected, id, path) in [
+        ("init", (2, 2), home.init, &[][..]),
+        ("create", (13, 16), home.create, &[false]),
+        ("fragment", (2, 2), page.init, &[]),
+        ("fragment_create", (3, 4), page.create.unwrap(), &[]),
+        ("view", (7, 10), page.view, &[]),
+        ("menu", (3, 4), page.options.unwrap(), &[]),
+        ("unused", (3, 6), page.select.unwrap(), &[false]),
+        ("open", (11, 14), page.select.unwrap(), &[true]),
+        ("cancel", (4, 8), result, &[false, true]),
+        (
+            "accepted",
+            (31, 47),
+            result,
+            &[false, false, true, false, false, false, true],
+        ),
+        ("clear", (4, 4), p.xml_clicks[&home.init]["clear"], &[]),
+    ] {
+        assert_eq!(count(id, path), expected, "{label}");
+    }
+}
