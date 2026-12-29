@@ -339,6 +339,8 @@ function flush() {
         routes.length?[routes,nextLocation]:nextLocation;
     fullWrite=pictureWrite=childURL=null;
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
+    const sites=errorSources && errors && errors<=65535?errorSources:null;
+    if(errorSources && errors) errorSources=[0,0,0,0,0,0,0];
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
     const source=sourcePacket(packet,media);
@@ -381,7 +383,7 @@ function flush() {
     focus=nextLocation=null;
     errors=0;
     dirty=prevented=false;
-    return playbackPacket(message,fieldsSent);
+    return playbackPacket(message,fieldsSent,sites);
 }
 function dispatch([action,...args]) {
     switch (action) {

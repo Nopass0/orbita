@@ -4,6 +4,7 @@
 "use strict";
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
+let errorSources=null;
 const fields = new Map();
 // The active document is implicit, including on lazily materialized nodes.
 // Other documents have no native handles. Keep their owners across removal,
@@ -115,9 +116,15 @@ function decode(s,attribute=false) {
         return m;
     });
 }
-function safe(fn) {
+// One count per existing DOM error. No property, value, stack or source text.
+// console.error, console.assert, event, timer/RAF, component, observer, other.
+function reportDomFailure(site) {
+    errors++;
+    if(errorSources && errors<=65535) errorSources[site]++;
+}
+function safe(fn,site=6) {
     try { return fn(); }
-    catch (error) { errors++; recordConsole(4,[error]); }
+    catch (error) { reportDomFailure(site); recordConsole(4,[error]); }
 }
 
 // The factory creates uninitialized events. Track the state privately so a
@@ -234,28 +241,52 @@ function eventReceiver(receiver) {
         throw TypeError("Illegal invocation");
     return receiver;
 }
+// Signal subscriptions belong to individual listener records. In particular,
+// aborting an older registration must not remove a later reuse of the same
+// callback. Abort steps run before, and independently of, the abort event.
+const abortListeners=new WeakMap(), listenerSignals=new WeakMap();
+function removeListener(owner,type,entry) {
+    if(entry.removed) return;
+    entry.removed=true;
+    const hook=listenerSignals.get(entry);
+    if(hook) {
+        hook.delete(entry);
+        listenerSignals.delete(entry);
+    }
+    const group=owner._listeners?.get(type);
+    const at=group?.indexOf(entry)??-1;
+    if(at>=0) group.splice(at,1);
+    if(type==="change" && !group?.length && observations.has(owner) && !owner.onchange)
+        observations.delete(owner);
+}
 class EventTarget {
     constructor() { this._listeners = new Map(); }
     addEventListener(name, listener, options=undefined) {
         const receiver=eventReceiver(this);
         const owner=receiver===win?windowEvents:receiver;
-        if (!listener || options?.signal?.aborted) return;
-        if (options?.signal) options.signal.addEventListener("abort",
-            ()=>owner.removeEventListener(name,listener,options),{once:true});
-        const capture = options === true || !!options?.capture;
+        const type=String(name);
+        const capture=options===true || !!options?.capture;
+        const once=!!options?.once, signal=options?.signal;
+        if(!listener || signal?.aborted) return;
+        const hooks=signal==null?null:abortListeners.get(signal);
+        if(signal!=null && !hooks) throw TypeError("Expected an AbortSignal");
         const target=owner._listeners??=new Map();
-        const group=target.get(name);
+        const group=target.get(type);
         if(group && group.some(e=>e.fn===listener && e.capture===capture)) return;
-        const entry={fn:listener,capture,once:!!options?.once};
-        if(group) group.push(entry); else target.set(name,[entry]);
+        const entry={fn:listener,capture,once,removed:false};
+        if(group) group.push(entry); else target.set(type,[entry]);
+        if(hooks) {
+            hooks.set(entry,()=>removeListener(owner,type,entry));
+            listenerSignals.set(entry,hooks);
+        }
     }
     removeEventListener(name, listener, options=undefined) {
         const receiver=eventReceiver(this);
-        const listeners=(receiver===win?windowEvents:receiver)._listeners;
-        const capture = options === true || !!options?.capture;
-        if (!listeners) return;
-        const a = listeners.get(name) || [];
-        listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
+        const owner=receiver===win?windowEvents:receiver;
+        const type=String(name);
+        const capture=options===true || !!options?.capture;
+        const entry=owner._listeners?.get(type)?.find(e=>e.fn===listener && e.capture===capture);
+        if(entry) removeListener(owner,type,entry);
     }
     dispatchEvent(ev) {
         const receiver=eventReceiver(this);
@@ -292,17 +323,17 @@ function notify(node, ev, capture, phase) {
         const handler = node[key];
         const source = node.getAttribute?.(key);
         if (typeof handler === "function") {
-            if (safe(() => handler.call(node,ev)) === false) ev.preventDefault();
+            if (safe(() => handler.call(node,ev),2) === false) ev.preventDefault();
         } else if (source && handler === undefined && nodeDocument(node)===doc) {
-            if (safe(() => Function("event", source).call(node,ev)) === false) ev.preventDefault();
+            if (safe(() => Function("event", source).call(node,ev),2) === false) ev.preventDefault();
         }
     }
     const target = node === win ? windowEvents : node;
     for (const e of (target._listeners?.get(ev.type) || []).slice()) {
         if (ev.immediate) break;
-        if (e.capture !== capture) continue;
-        if (e.once) target.removeEventListener(ev.type, e.fn, capture);
-        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev));
+        if (e.removed || e.capture !== capture) continue;
+        if (e.once) removeListener(target,ev.type,e);
+        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev),2);
     }
 }
 const windowEvents = new EventTarget();

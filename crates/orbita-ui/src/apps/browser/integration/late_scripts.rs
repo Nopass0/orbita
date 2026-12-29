@@ -85,6 +85,36 @@ fn late_classic_script_is_current_only_during_execution_and_runs_at_most_once() 
 }
 
 #[test]
+fn late_script_load_survives_duplicate_registration_and_honors_snapshot_removal() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<script>
+        const script=document.createElement('script');
+        const owner=new AbortController(), duplicate=new AbortController();
+        const cancelled=new AbortController();
+        let ran=false;
+        window.onClassic=el=>{ran=el===script};
+        function loaded(){
+            cancelled.abort();
+            document.title=ran && document.currentScript===null?'loaded':'wrong order';
+        }
+        script.addEventListener('load',loaded,{signal:owner.signal});
+        script.addEventListener('load',loaded,{signal:duplicate.signal});
+        script.addEventListener('load',()=>document.title='cancelled',{signal:cancelled.signal});
+        script.src='./scripts/classic.js';
+        document.head.appendChild(script);
+        duplicate.abort();
+        </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests, ["https://example.test/scripts/classic.js"]);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "loaded");
+}
+
+#[test]
 fn late_module_uses_its_final_base_and_waits_for_async_evaluation() {
     let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut sys = Broker::default();

@@ -12,7 +12,7 @@ function deliverMutations() {
         if (!state.records.length) continue;
         const records=state.records;
         state.records=[];
-        safe(()=>state.fn.call(owner,records,owner));
+        safe(()=>state.fn.call(owner,records,owner),5);
     }
 }
 class MutationRecord {

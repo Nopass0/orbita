@@ -202,7 +202,7 @@ function validName(name) {
 function attributeReaction(node,name,old,value,namespace=null) {
     const def=definitionsFor.get(node);
     if(def?.observed.has(name))
-        safe(()=>def.changed.call(node,name,old??null,value,namespace));
+        safe(()=>def.changed.call(node,name,old??null,value,namespace),4);
 }
 function upgrade(node) {
     if(node.nodeType!==1 || node.namespaceURI!=="http://www.w3.org/1999/xhtml" ||
@@ -221,19 +221,19 @@ function upgrade(node) {
         Object.setPrototypeOf(node,def.ctor.prototype);
         if(new def.ctor()!==node || !construction.at(-1).claimed) throw TypeError("Invalid constructor result");
         ready=true;
-    } catch { errors++; }
+    } catch { reportDomFailure(4); }
     finally { construction.pop(); }
     if(!ready) return false;
     definitionsFor.set(node,def);
     for(const [name,value,ns] of attrs) attributeReaction(node,name,null,value,ns);
-    if(node.isConnected && def.connect) safe(()=>def.connect.call(node));
+    if(node.isConnected && def.connect) safe(()=>def.connect.call(node),4);
     return true;
 }
 function connection(node,connected) {
     if(connected && upgrade(node)) return;
     const def=definitionsFor.get(node);
     const callback=connected?def?.connect:def?.disconnect;
-    if(callback) safe(()=>callback.call(node));
+    if(callback) safe(()=>callback.call(node),4);
 }
 function reactions(nodes,connected) {
     for(const root of nodes) {

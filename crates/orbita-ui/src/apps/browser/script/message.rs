@@ -233,6 +233,19 @@ fn source_command(value: &Value) -> Result<Command, Fault> {
     })
 }
 
+#[cfg(feature = "web-timing")]
+fn counters<const N: usize>(sample: &Value) -> Result<[u16; N], Fault> {
+    let values = list(sample, N)?;
+    if values.len() != N {
+        return Err(Fault::Message);
+    }
+    let mut result = [0; N];
+    for (out, value) in result.iter_mut().zip(values) {
+        *out = u16::try_from(key(value)?).map_err(|_| Fault::Message)?;
+    }
+    Ok(result)
+}
+
 impl Change {
     pub fn decode(source: &str) -> Result<Self, Fault> {
         if source.len() > orbita_js::MESSAGE_BYTES || !shallow(source) {
@@ -249,21 +262,26 @@ impl Change {
             focus,
             errors,
             extra @ ..,
-        ] = list(&json, if cfg!(feature = "web-timing") { 12 } else { 11 })?
+        ] = list(&json, if cfg!(feature = "web-timing") { 13 } else { 11 })?
         else {
             return Err(Fault::Message);
         };
+        let errors = key(errors)?;
         #[cfg(feature = "web-timing")]
-        let (playback, extra) = if let [_, _, _, sample] = extra {
-            let mut counters = [0u16; 12];
-            let values = list(sample, counters.len())?;
-            if values.len() != counters.len() {
+        let (dom_sources, extra) = if let [_, _, _, _, sample] = extra {
+            let sites = counters::<7>(sample)?;
+            if !(1..=u32::from(u16::MAX)).contains(&errors)
+                || sites.iter().copied().map(u32::from).sum::<u32>() != errors
+            {
                 return Err(Fault::Message);
             }
-            for (out, value) in counters.iter_mut().zip(values) {
-                *out = u16::try_from(key(value)?).map_err(|_| Fault::Message)?;
-            }
-            (Some(counters), &extra[..3])
+            (Some(sites), &extra[..4])
+        } else {
+            (None, extra)
+        };
+        #[cfg(feature = "web-timing")]
+        let (playback, extra) = if let [_, _, _, sample] = extra {
+            (Some(counters::<12>(sample)?), &extra[..3])
         } else {
             (None, extra)
         };
@@ -500,6 +518,8 @@ impl Change {
             cost: Default::default(),
             #[cfg(feature = "web-timing")]
             playback,
+            #[cfg(feature = "web-timing")]
+            dom_sources,
             canvases: Vec::new(),
             scripts,
             source,
@@ -545,7 +565,7 @@ impl Change {
             } else {
                 Some((key(focus)?, false))
             },
-            errors: key(errors)?,
+            errors,
         })
     }
 }
@@ -553,6 +573,37 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dom_sources_must_match_this_reply_and_require_a_playback_envelope() {
+        let packet = |n: u32, sample: &str| {
+            Change::decode(&alloc::format!(
+                "[null,[],[],null,false,null,null,{n},null,[],[],[0,0,0,0,0,0,0,0,0,0,0,0],{sample}]"
+            ))
+        };
+        let valid = packet(3, "[1,0,2,0,0,0,0]");
+        #[cfg(feature = "web-timing")]
+        assert_eq!(valid.unwrap().dom_sources, Some([1, 0, 2, 0, 0, 0, 0]));
+        #[cfg(not(feature = "web-timing"))]
+        assert!(valid.is_err());
+        for (n, sample) in [
+            (0, "[0,0,0,0,0,0,0]"),
+            (3, "[1,0,2,0,0,0]"),
+            (3, "[1,0,2,0,0,0,0,0]"),
+            (3, "[0,0,0,0,0,0,2]"),
+            (65536, "[1,0,0,0,0,0,65535]"),
+            (65536, "[0,0,0,0,0,0,65536]"),
+            (1, r#"[0,0,0,0,0,0,"private"]"#),
+            (1, "[1.0,0,0,0,0,0,0]"),
+            (1, "[1,0,0,0,0,0,0],[]"),
+        ] {
+            assert!(packet(n, sample).is_err());
+        }
+        assert!(
+            Change::decode("[null,[],[],null,false,null,null,1,null,[],[],null,[1,0,0,0,0,0,0]]")
+                .is_err()
+        );
+    }
+
     #[test]
     fn playback_diagnostics_are_numeric_bounded_and_opt_in() {
         let packet = |sample: &str| {

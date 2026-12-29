@@ -22,6 +22,11 @@ fn check_body(body: &str, program: &str) {
 }
 
 #[test]
+fn script_listeners_survive_replacement_and_honor_abort_during_dispatch() {
+    check(include_str!("../script/tests/script_listeners.js"));
+}
+
+#[test]
 fn plugin_lists_match_the_available_browser_features() {
     check(
         r#"(() => {

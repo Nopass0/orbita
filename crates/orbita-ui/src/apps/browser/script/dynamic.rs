@@ -33,6 +33,12 @@ struct Late {
     submitted: u32,
     dom_errors: u32,
     exceptions: u32,
+    // One reply can complete several sources or an event-only step.
+    // Keep bounded first/last markers, not a history of page input.
+    replies: u32,
+    first: [u32; 6],
+    last: [u32; 6],
+    sources: [u32; 8],
 }
 
 #[derive(Default)]
@@ -62,13 +68,53 @@ impl Dynamic {
 
 impl Session {
     #[cfg(feature = "web-timing")]
-    pub(super) fn record_late_reply(&mut self, errors: super::ScriptErrors) {
+    pub(super) fn record_late_reply(
+        &mut self,
+        errors: super::ScriptErrors,
+        sources: Option<[u16; 7]>,
+        nodes: u32,
+    ) {
         if self.native && !self.initial {
             let n = &mut self.dynamic.late;
+            n.replies = n.replies.saturating_add(1);
+            if errors.dom_errors != 0 || errors.v8_exceptions != 0 {
+                n.last = [
+                    n.replies,
+                    n.submitted,
+                    errors.submitted,
+                    nodes,
+                    errors.dom_errors,
+                    errors.v8_exceptions,
+                ];
+                if n.first[0] == 0 {
+                    n.first = n.last;
+                }
+                if let Some(sources) = sources {
+                    for (total, count) in n.sources.iter_mut().zip(sources) {
+                        *total = total.saturating_add(u32::from(count));
+                    }
+                } else {
+                    // Missing, oversized or pre-diagnostic reply.
+                    n.sources[7] = n.sources[7].saturating_add(errors.dom_errors);
+                }
+            }
             n.submitted = n.submitted.saturating_add(errors.submitted);
             n.dom_errors = n.dom_errors.saturating_add(errors.dom_errors);
             n.exceptions = n.exceptions.saturating_add(errors.v8_exceptions);
         }
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(in crate::apps::browser) fn late_dom_counts(&self) -> Option<[u32; 20]> {
+        let n = &self.dynamic.late;
+        if !(self.native && !self.initial && n.first[0] != 0) {
+            return None;
+        }
+        let mut out = [0; 20];
+        out[..6].copy_from_slice(&n.first);
+        out[6..12].copy_from_slice(&n.last);
+        out[12..].copy_from_slice(&n.sources);
+        Some(out)
     }
 
     #[cfg(feature = "web-timing")]
@@ -437,19 +483,33 @@ mod tests {
             ..Default::default()
         };
         session.native = true;
-        session.record_late_reply(errors);
+        session.record_late_reply(errors, None, 7);
         assert_eq!(session.late_v8_counts(), None);
+        assert_eq!(session.late_dom_counts(), None);
         session.initial = false;
         session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 0));
         r.respond_script(&mut doc, "text/javascript", 404, 1);
         r.respond_script(&mut doc, "text/javascript", 200, 2);
         assert_eq!(sources(&mut session, &mut r, &doc), [0, 0, 0, 2]);
-        assert_eq!(session.late_v8_counts(), Some([4, 0, 0, 1, 1, 1, 1, 0, 0, 0]));
-        session.record_late_reply(errors);
-        session.record_late_reply(errors);
-        assert_eq!(session.late_v8_counts(), Some([4, 0, 0, 1, 1, 1, 1, 4, 6, 2]));
+        assert_eq!(
+            session.late_v8_counts(),
+            Some([4, 0, 0, 1, 1, 1, 1, 0, 0, 0])
+        );
+        session.record_late_reply(Default::default(), None, 11);
+        assert_eq!(session.late_dom_counts(), None);
+        session.record_late_reply(errors, Some([1, 0, 2, 0, 0, 0, 0]), 12);
+        session.record_late_reply(errors, None, 22);
+        assert_eq!(
+            session.late_dom_counts(),
+            Some([2, 0, 2, 12, 3, 1, 3, 2, 2, 22, 3, 1, 1, 0, 2, 0, 0, 0, 0, 3,])
+        );
+        assert_eq!(
+            session.late_v8_counts(),
+            Some([4, 0, 0, 1, 1, 1, 1, 4, 6, 2])
+        );
         session.native = false;
         assert_eq!(session.late_v8_counts(), None);
+        assert_eq!(session.late_dom_counts(), None);
     }
 
     #[test]

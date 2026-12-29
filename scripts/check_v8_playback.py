@@ -34,6 +34,61 @@ play.onclick=()=>{
 """
 
 
+def replies(worker, commands):
+    data = b"".join(request(i, FLUSH, steps) + (REPLY if i == 1 else b"")
+                    for i, steps in enumerate(commands, 1))
+    out = run(worker, data)
+    require(out.startswith(LOOKUP) and b"privateExample" not in out, "unexpected media metadata")
+    offset = len(LOOKUP)
+    frames = []
+    for index in range(1, len(commands) + 1):
+        require(offset + 17 <= len(out), "incomplete response")
+        size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", out, offset)
+        end = offset + 4 + size
+        require(13 <= size <= 512 << 10 and end <= len(out) and magic == b"OBV1"
+                and seq == index and not kind and not errors, "unexpected V8 response")
+        frame = json.loads(out[offset + 17:end])
+        require(isinstance(frame, list) and 8 <= len(frame) <= 13 and not frame[2],
+                "unexpected request or envelope")
+        frames.append(frame)
+        offset = end
+    require(offset == len(out), "trailing V8 response")
+    return frames
+
+
+def check_dom(worker, enabled):
+    mount = json.loads(MOUNT)
+    mount[3] += [100, 0, 0, 800, True, "US"]
+    if enabled:
+        mount += [False, None, "UTF-8", True]
+    boot = BOOT.copy()
+    boot[1] = (4, json.dumps(mount))
+    boot += [(0, """
+        console.error(1); console.assert(false);
+        const t=new EventTarget();
+        t.addEventListener("ready",()=>{throw 1});
+        t.dispatchEvent(new Event("ready"));
+        setTimeout(()=>{throw 1},4);
+    """), (4, "[2]")]
+    frames = replies(worker, [
+        boot,
+        [(4, "[3,150]")],
+        [(0, 'document.body.appendChild(document.createTextNode("x".repeat(100000)));'
+             'console.error(1)')],
+        [(0, "console.assert(false)")],
+        [(0, "1")],
+    ])
+    # A large delta keeps the old total. Its classification never leaks
+    # into the next frame even when console lines are deferred.
+    expected = {1: [1, 1, 1, 0, 0, 0, 0], 2: [0, 0, 0, 1, 0, 0, 0], 4: [0, 1, 0, 0, 0, 0, 0]}
+    require([frame[7] for frame in frames] == [3, 1, 1, 1, 0], "changed DOM totals")
+    for index, frame in enumerate(frames, 1):
+        if enabled and index in expected:
+            require(frame[11:] == [[0] * 12, expected[index]], "incorrect DOM breakdown")
+        else:
+            require(len(frame) <= 11, "unexpected DOM breakdown")
+
+
 def check(worker, enabled):
     mount = json.loads(MOUNT)
     mount[1] += [[4, 3, "video", [["muted", ""]], ""], [5, 3, "button", [], ""]]
@@ -55,10 +110,7 @@ def check(worker, enabled):
         [(0, "1")],
         [(0, "1")],
     ]
-    data = b"".join(request(i, FLUSH, steps) + (REPLY if i == 1 else b"")
-                    for i, steps in enumerate(commands, 1))
-    out = run(worker, data)
-    require(out.startswith(LOOKUP) and b"privateExample" not in out, "unexpected media metadata")
+    frames = replies(worker, commands)
     expected = {
         1: [1] * 7 + [0, 1, 1, 0, 0],
         3: [0] * 7 + [1, 0, 0, 0, 1],
@@ -66,24 +118,14 @@ def check(worker, enabled):
         5: [0, 1] + [0] * 10,
         7: [0, 1] + [0] * 10,
     }
-    offset = len(LOOKUP)
-    frames = []
-    for index in range(1, len(commands) + 1):
-        require(offset + 17 <= len(out), "incomplete response")
-        size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", out, offset)
-        end = offset + 4 + size
-        require(13 <= size <= 512 << 10 and end <= len(out) and magic == b"OBV1"
-                and seq == index and not kind and not errors, "unexpected V8 response")
-        frame = json.loads(out[offset + 17:end])
+    for index, frame in enumerate(frames, 1):
         require(isinstance(frame, list) and 8 <= len(frame) <= 12 and not frame[2]
                 and not frame[7], "unexpected request or DOM error")
         if enabled and index in expected:
             require(len(frame) == 12 and frame[11] == expected[index], f"media counters {index}")
         else:
             require(len(frame) <= 11, f"unexpected media counters {index}")
-        frames.append(frame)
-        offset = end
-    require(offset == len(out) and frames[0][8][5][:4] == [1, 4, 1, 0], "bad MSE attachment")
+    require(frames[0][8][5][:4] == [1, 4, 1, 0], "bad MSE attachment")
     require(frames[2][8][2][0][:2] == [4, 1] and frames[3][8][2][0][:2] == [4, 2],
             "counters displaced a media command")
     require(len(frames[3][9]) == 1 and len(frames[4][10]) == 1, "displaced console or script")
@@ -95,4 +137,6 @@ if __name__ == "__main__":
     binary = parser.parse_args().worker.resolve(strict=True)
     check(binary, False)
     check(binary, True)
+    check_dom(binary, False)
+    check_dom(binary, True)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

@@ -9,6 +9,7 @@ let playbackCounters=null,playbackDirty=false;
 function enablePlaybackCounters(enabled) {
     playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
     playbackDirty=enabled;
+    errorSources=enabled?[0,0,0,0,0,0,0]:null;
 }
 function countPlayback(index) {
     if(playbackCounters && playbackCounters[index]<65535) {
@@ -16,12 +17,13 @@ function countPlayback(index) {
         playbackDirty=true;
     }
 }
-function playbackPacket(message,fields) {
-    // Preserve the normal envelope, especially a full append or DOM diff.
-    // Carry deferred counts into the next small reply without waking JS.
-    if(!playbackDirty || message.length>96*1024) return message;
+function playbackPacket(message,fields,sites) {
+    // Only playback counters carry over. Oversized DOM diagnostics stay
+    // counted by slot 7 of this reply, never attributed to a later reply.
+    if(!(playbackDirty || sites) || message.length>96*1024) return message;
     const prefix=fields===11?",":fields===10?",[],":fields===9?",[],[],":",null,[],[],";
-    const result=message.slice(0,-1)+prefix+stringify(playbackCounters)+"]";
+    const result=message.slice(0,-1)+prefix+stringify(playbackCounters)+
+        (sites?","+stringify(sites):"")+"]";
     for(let i=0;i<12;++i) playbackCounters[i]=0;
     playbackDirty=false;
     return result;

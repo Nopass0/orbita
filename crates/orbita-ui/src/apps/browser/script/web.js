@@ -131,12 +131,18 @@ class DOMException extends Error {
     constructor(message="",name="Error") { super(string(message)); this.name=string(name); }
 }
 class AbortSignal extends EventTarget {
-    constructor() { super(); this.aborted=false; this.reason=undefined; }
+    constructor() {
+        super();
+        this.aborted=false;
+        this.reason=undefined;
+        abortListeners.set(this,new Map());
+    }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     _cancel(reason) {
         if (this.aborted) return;
         this.reason=reason===undefined?new DOMException("Aborted","AbortError"):reason;
         this.aborted=true;
+        for(const remove of abortListeners.get(this).values()) remove();
         this.dispatchEvent(new Event("abort"));
     }
     static abort(reason) {

@@ -27,7 +27,7 @@ function scheduleLayout(scrollOnly=false) {
     enqueueMicrotask(()=>{
         scheduledLayout=false;
         for (const job of Array.from(layoutJobs)) {
-            if (!scrollOnly || job instanceof IntersectionObserver) safe(()=>job._deliver());
+            if (!scrollOnly || job instanceof IntersectionObserver) safe(()=>job._deliver(),5);
         }
     });
 }

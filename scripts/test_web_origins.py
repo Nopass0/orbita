@@ -105,6 +105,42 @@ class OriginTests(TestCase):
         failed = prefix.replace("published", "failed")
         self.assertNotIn("late_scripts", diagnostics(failed + row + page, 8))
 
+    def test_dom_diagnostics_must_describe_the_same_late_sample(self):
+        page = "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 6\r\n"
+        row = "web-online: js-late 2 7 0 1 0 0 1 5 4 3 1\r\n"
+        detail = "web-online: js-dom 2 2 0 2 75 1 1 4 3 0 544 2 0 1 0 2 0 0 0 0 0\r\n"
+
+        def parse(record):
+            return diagnostics(RESPONSE + PUBLICATION + record + row + page, 8)["late_scripts"]
+
+        plain = parse("")
+        valid = parse(detail)
+        self.assertEqual(valid["first_error_reply"], dict(
+            reply=2, submitted_before=0, submitted_here=2, nodes=75, dom_errors=1, v8_exceptions=1))
+        self.assertEqual(valid["last_error_reply"], dict(
+            reply=4, submitted_before=3, submitted_here=0, nodes=544, dom_errors=2, v8_exceptions=0))
+        self.assertEqual(valid["dom_sources"]["event"], 2)
+        self.assertEqual(valid["dom_sources"]["console_error"], 1)
+        once = "web-online: js-dom 2 1 0 3 25 3 1 1 0 3 25 3 1 0 0 0 0 0 0 0 3\r\n"
+        self.assertEqual(parse(once)["dom_sources"]["unclassified"], 3)
+        for invalid in [detail + detail, detail + "\r\n", detail.replace("dom 2", "dom 3"),
+                        detail.replace("2 0 2 75", "0 0 2 75"),
+                        detail.replace("4 3 0 544", "4 3 2 544"),
+                        detail.replace("4 3 0 544", "4 1 0 544"),
+                        detail.replace("4 3 0 544", "4 3 0 12289"),
+                        detail.replace("4 3 0 544", "2 3 0 544"),
+                        detail.replace("4 3 0 544", "4294967296 3 0 544"),
+                        detail.replace("1 0 2 0", "1 0 1 0"),
+                        detail.replace("1 0 2 0", "1 0 02 0"),
+                        detail.replace("1 0 2 0", "1 0 private 0"),
+                        detail.replace("75 1 1", "75 1 2"),
+                        detail.replace("75 1 1", "75 0 0"),
+                        detail.replace("75 1 1", "75 2 1"),
+                        once.replace("1 0 3", "1 1 3")]:
+            self.assertEqual(parse(invalid), plain, invalid)
+        interrupted = diagnostics(RESPONSE + PUBLICATION + detail + row + page + detail, 8)
+        self.assertNotIn("late_scripts", interrupted)
+
     def test_v8_memory_refusal_is_distinct_from_a_previous_worker(self):
         log = (WORKER + PUBLICATION + RESPONSE + "desktop: v8 worker stopped exit=125\n"
                "web-online: v8 memory 120000 60000000 0\n"

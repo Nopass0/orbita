@@ -84,7 +84,7 @@ function runTimers() {
         if (now<t.at) continue;
         if (t.repeat) t.at=now+t.ms;
         else timers.delete(id);
-        safe(()=>t.fn.apply(win,t.frame?[now]:t.args));
+        safe(()=>t.fn.apply(win,t.frame?[now]:t.args),3);
         if (--quota===0) break;
     }
 }
@@ -584,7 +584,7 @@ function resize(view, rects) {
     if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
     if (change) {
         win.dispatchEvent(new Event("resize"));
-        for(const list of Array.from(observations)) safe(()=>list._check());
+        for(const list of Array.from(observations)) safe(()=>list._check(),5);
     }
 }
 Object.assign(win, {
@@ -599,9 +599,9 @@ Object.assign(win, {
     console:{
         log(...a){recordConsole(0,a);},info(...a){recordConsole(1,a);},
         debug(...a){recordConsole(2,a);},warn(...a){recordConsole(3,a);},
-        error(...a){errors++;recordConsole(4,a);},dir(value){recordConsole(0,[value]);},
+        error(...a){reportDomFailure(0);recordConsole(4,a);},dir(value){recordConsole(0,[value]);},
         clear(){consoleLines.length=0;recordConsole(6,[]);},
-        assert(ok,...a){if(!ok){errors++;recordConsole(4,["Assertion failed",...a]);}},
+        assert(ok,...a){if(!ok){reportDomFailure(1);recordConsole(4,["Assertion failed",...a]);}},
         time(id="default"){if(consoleTimes.size<16) consoleTimes.set(string(id).slice(0,48),now);},
         timeEnd(id="default"){
             id=string(id).slice(0,48);

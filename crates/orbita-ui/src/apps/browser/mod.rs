@@ -914,6 +914,9 @@ impl Tab {
         self.trace = Some((self.epoch, state, counts, late, events + 1));
         sys.web_assets(self.epoch, self.resources.asset_counts());
         if let Some(late) = late {
+            if let Some(counts) = self.session.late_dom_counts() {
+                sys.web_late_dom(self.epoch, counts);
+            }
             sys.web_late_scripts(self.epoch, late);
         }
         sys.web_page(self.epoch, state, counts);

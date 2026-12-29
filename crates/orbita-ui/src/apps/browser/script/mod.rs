@@ -170,6 +170,8 @@ pub(super) struct Change {
     pub media: Vec<media::Control>,
     #[cfg(feature = "web-timing")]
     playback: Option<[u16; 12]>,
+    #[cfg(feature = "web-timing")]
+    dom_sources: Option<[u16; 7]>,
     pub capture: Option<super::capture::Command>,
     video_watch: Vec<u32>,
     pub source: Option<super::resources::source::Command>,
@@ -1116,7 +1118,11 @@ impl Session {
                     .map_err(|_| Fault::Message)?;
                 p.stores.apply(core::mem::take(&mut change.writes))?;
                 #[cfg(feature = "web-timing")]
-                self.record_late_reply(change.cost.errors);
+                self.record_late_reply(
+                    change.cost.errors,
+                    change.dom_sources,
+                    change.tree.as_ref().unwrap_or(&p.doc.tree).nodes.len() as u32,
+                );
                 #[cfg(feature = "web-timing")]
                 if let Some(counts) = change.playback {
                     r.note_script_playback(counts);

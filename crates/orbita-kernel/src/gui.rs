@@ -940,6 +940,15 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_late_dom(&self, document: u64, counts: [u32; 20]) {
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t] = counts;
+        orbita_std::println!(
+            "web-online: js-dom {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_late_scripts(&self, document: u64, counts: [u32; 10]) {
         let [elements, full, slots, requests, inline, body, prepared, submitted, dom, exceptions] = counts;
         orbita_std::println!(

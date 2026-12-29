@@ -143,6 +143,10 @@ ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
 ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
 LATE_FIELDS = ("elements", "full_batches", "shared_limit", "request_denied", "inline_denied",
                "body_rejected", "prepared", "submitted", "dom_errors", "v8_exceptions")
+DOM_SOURCE_FIELDS = ("console_error", "console_assert", "event", "timer_or_frame", "component",
+                     "observer", "other", "unclassified")
+DOM_REPLY_FIELDS = ("reply", "submitted_before", "submitted_here", "nodes", "dom_errors", "v8_exceptions")
+JS_DOM = re.compile(r"web-online: js-dom ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){20})")
 JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
 PLAYBACK_FIELDS = (
     "can_play_supported", "can_play_unsupported", "mse_supported", "mse_unsupported",
@@ -475,11 +479,39 @@ def terminal_worker(log, document):
     return result
 
 
+def late_dom_details(line, document, submitted, dom, exceptions):
+    """Only completed late replies. A reply can cover zero, one or several sources."""
+    sample = JS_DOM.fullmatch(line)
+    if not sample or sample[1] != str(document):
+        return {}
+    numbers = list(map(int, sample[2].split()))
+    first, last, sources = numbers[:6], numbers[6:12], numbers[12:]
+    maximum = 0xffff_ffff
+    if (max(numbers) > maximum or min(maximum, sum(sources)) != dom
+            or first[0] > last[0]):
+        return {}
+    for reply, before, here, nodes, errors, thrown in (first, last):
+        if (not reply or (reply == 1 and before) or not 3 <= nodes <= 12288
+                or min(maximum, before + here) > submitted or thrown > here
+                or not (errors or thrown) or errors > dom or thrown > exceptions):
+            return {}
+    if first[0] == last[0]:
+        if first != last or first[4:] != [dom, exceptions]:
+            return {}
+    elif (min(maximum, first[1] + first[2]) > last[1]
+          or min(maximum, first[4] + last[4]) > dom
+          or min(maximum, first[5] + last[5]) > exceptions):
+        return {}
+    return dict(first_error_reply=dict(zip(DOM_REPLY_FIELDS, first, strict=True)),
+                last_error_reply=dict(zip(DOM_REPLY_FIELDS, last, strict=True)),
+                dom_sources=dict(zip(DOM_SOURCE_FIELDS, sources, strict=True)))
+
+
 def late_script_state(log, document):
     """Read only an adjacent pair for the final page sample, never a stale reply."""
     lines = log.splitlines()
     for i in range(len(lines) - 1, 0, -1):
-        if lines[i].startswith("web-online: js-late "):
+        if lines[i].startswith(("web-online: js-late ", "web-online: js-dom ")):
             return None  # Another sample started without a complete page row.
         if not lines[i].startswith("web-online: page "):
             continue
@@ -494,7 +526,11 @@ def late_script_state(log, document):
                 or sum(values[2:7]) > elements or exceptions > submitted
                 or min(full + dom + exceptions, 0xffff_ffff) > int(page.groups()[-1])):
             return None
-        return dict(zip(LATE_FIELDS, values, strict=True))
+        result = dict(zip(LATE_FIELDS, values, strict=True))
+        if i >= 2 and (i == 2 or not lines[i - 3].startswith(("web-online: js-dom ",
+                                                              "web-online: js-late "))):
+            result.update(late_dom_details(lines[i - 2], document, submitted, dom, exceptions))
+        return result
     return None
 
 
