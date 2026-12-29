@@ -178,9 +178,10 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
-    // A final Activity reference, or a private per-instance integer slot.
+    // A final Activity reference or a private per-instance slot.
     Instance(u8),
     MemberInt(u8, u8),
+    MemberInts(u8, u8),
     Utf8,
     Package(Member),
     Configuration(Attribute),
@@ -218,6 +219,7 @@ impl InstanceResult {
 }
 
 pub(crate) const INSTANCE_FIELDS: usize = 4;
+pub(crate) const INSTANCE_INTS: usize = 64;
 pub(crate) const INSTANCES: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +252,7 @@ pub(super) enum Call {
     AppCreate,
     BaseInit,
     FilledArray,
+    FilledInts,
     AdapterInit,
     SetAdapter,
     BindAdapter(Node),
@@ -393,6 +396,8 @@ pub(super) enum Op {
         field: u16,
     },
     NewArray(u8, u8),
+    NewInts(u8, u8),
+    PutInt(u8, u8, u8),
     NewGroup(u8, GroupKind),
     StringCast(u8),
     NewBytes(u8, u8),

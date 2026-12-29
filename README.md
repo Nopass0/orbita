@@ -379,6 +379,14 @@ Telegram для Android требует функций, которых пока �
 [План поддержки Android API](docs/android-native-api.md) связывает функции
 приложений с нативными службами Orbita Phone и проверками на APK.
 
+На ARM64 и x86-64 [Hello World Toast 1.4.0](docs/screenshots.md#dec29-toast)
+из официального APK показывает собственное сообщение и завершает Activity.
+[PNG Info](docs/screenshots.md#dec29-pnginfo) получает один выбранный файл
+и записывает отчёт. В обоих тестах Orbita исполняет машинный код приложения
+и обслуживает запросы через собственные системные службы.
+
+[![Проверка выбранного PNG](docs/media/orbita-dec29-png-confirmed.webp)](docs/screenshots.md#dec29-pnginfo)
+
 В [StepsMulti](docs/apk-multidex.md#родитель-activity-в-соседнем-файле)
 родительский класс из второго DEX задаёт заголовок Reading log,
 а дочерний из первого считает прочитанные страницы. На ARM64 и x86-64

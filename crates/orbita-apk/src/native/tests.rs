@@ -429,6 +429,62 @@ fn inherited_services(program: &crate::dex::Program) -> Vec<Vec<bool>> {
 }
 
 #[test]
+#[ignore = "requires the original ORBITA_HELLO_TOAST_APK release"]
+fn published_toast_compiles_the_launch_events_on_both_targets_without_execution() {
+    extern crate std;
+    use crate::dex::{Call, Navigation};
+    let bytes = std::fs::read(std::env::var_os("ORBITA_HELLO_TOAST_APK").unwrap()).unwrap();
+    assert_eq!(bytes.len(), 84306);
+    let pkg = crate::Package::inspect(bytes).unwrap();
+    assert_eq!(pkg.info().id, "com.thehellomaker.helloworldtoast");
+    assert!(pkg.info().permissions.is_empty());
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let screen = p.screens[&p.entry];
+    let code = &p.methods[screen.create].as_ref().unwrap().ops;
+    assert_eq!(services[screen.init], [true, true]);
+    assert_eq!(
+        services[screen.create],
+        [true, true, true, false, false, true, true, true, true, true]
+    );
+    let calls: Vec<_> = code
+        .iter()
+        .filter_map(|op| {
+            if let Op::Invoke { target, .. } = op {
+                Some(*target)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            Call::BaseCreate,
+            Call::ApplicationContext,
+            Call::MakeToast,
+            Call::ShowToast,
+            Call::Navigate(Navigation::Finish)
+        ]
+    );
+    let Op::Const(_, id) = code[3] else {
+        unreachable!()
+    };
+    assert_eq!(
+        p.resources
+            .text(p.resources.reference(id as u32).unwrap())
+            .unwrap(),
+        "Hello World!"
+    );
+    assert!(matches!(code[4], Op::Const(_, 1)));
+    std::println!(
+        "APK v2 checked, x86_64 bytes={} events 2/2 and 8/10, no execution",
+        p.image.as_ref().unwrap().code().len()
+    );
+}
+
+#[test]
 fn signed_intervals_enters_real_member_bodies_on_both_native_targets() {
     use crate::dex::{Call, InstanceResult};
     let apk = include_bytes!("../../tests/intervals/Intervals.apk");
@@ -474,6 +530,86 @@ fn signed_intervals_enters_real_member_bodies_on_both_native_targets() {
     assert_eq!(tables[queries[0].1], [true, true, false, true]);
     let method = program.methods[queries[0].1].as_ref().unwrap();
     assert!(matches!(method.ops[2], Op::Math { operation: 1, .. }));
+}
+
+#[test]
+fn signed_png_info_compiles_two_array_constructors_and_a_nested_integer_query() {
+    use crate::dex::{Call, DropOp, FileOp, InstanceResult};
+    let apk = include_bytes!("../../tests/pnginfo/PngInfo.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let mut allocations = 0;
+    let mut stores = 0;
+    let mut reads = 0;
+    let mut queries = Vec::new();
+    let mut inner = Vec::new();
+    let mut input = Vec::new();
+    for (slot, method) in p.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match *op {
+                Op::NewInts(..)
+                | Op::Invoke {
+                    target: Call::FilledInts,
+                    ..
+                } => {
+                    assert!(services[slot][i]);
+                    allocations += 1;
+                }
+                Op::GetInt(..) => {
+                    assert!(services[slot][i]);
+                    reads += 1;
+                }
+                Op::PutInt(..) => {
+                    assert!(services[slot][i]);
+                    stores += 1;
+                }
+                Op::Invoke {
+                    target: Call::Instance(_, id, InstanceResult::Boolean),
+                    argc: 2,
+                    ..
+                } => {
+                    assert!(services[slot][i]);
+                    queries.push(usize::from(id));
+                }
+                Op::Invoke {
+                    target: Call::Instance(_, id, InstanceResult::Int),
+                    argc: 2,
+                    ..
+                } => {
+                    assert!(services[slot][i]);
+                    assert!(matches!(body.ops[i + 1], Op::Result(_)));
+                    inner.push((slot, usize::from(id)));
+                }
+                Op::Invoke {
+                    target: op @ (Call::File(FileOp::ReadBlock) | Call::Drop(DropOp::AssetInput)),
+                    ..
+                } => {
+                    assert!(services[slot][i]);
+                    input.push(op);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((allocations, stores, reads), (2, 2, 2));
+    assert_eq!(inner.len(), 1);
+    let (outer, id) = inner[0];
+    assert_eq!(queries, [outer, outer]);
+    assert_ne!(outer, id);
+    assert_eq!(
+        services[outer],
+        [true, true, false, false, false, false, true]
+    );
+    assert_eq!(
+        input,
+        [
+            Call::Drop(DropOp::AssetInput),
+            Call::File(FileOp::ReadBlock)
+        ]
+    );
 }
 
 #[test]

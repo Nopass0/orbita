@@ -234,3 +234,62 @@ HTTP-сервера. До подтверждения карточки в кат�
 python3 -B scripts/qemu-apk-release.py --download --efi "$PHONE_EFI" --out target/phone-release
 python3 -B scripts/qemu-apk-pin.py --profile --efi "$PHONE_EFI" --out target/phone-profile
 ```
+
+## Завершение Activity после одного сообщения
+
+[Hello World Toast 1.4.0](https://github.com/TheHelloWorldWriter/HelloWorldToast/releases/tag/v1.4.0)
+распространяется по лицензии MIT. У этой программы нет постоянного экрана.
+В `onCreate` она получает контекст приложения, выбирает строку
+`Hello World!` из собственного ресурса, вызывает `Toast.show()` и `finish()`.
+У пакета нет запрошенных разрешений. Orbita использует обычную точку входа
+из манифеста и тот же код для других приложений с таким поведением.
+
+Внешний [APK релиза](https://github.com/TheHelloWorldWriter/HelloWorldToast/releases/download/v1.4.0/HelloWorldToast-1.4.0-android.apk)
+хранится вне репозитория. Размер равен 84 306 байтам, SHA-256 файла
+`24612974e3b8e3a26e1bbc25760806dbd7b67462fd286e59ff202f9b62d23da2`.
+У единственного подписанта SHA-256 сертификата
+`d2f3fff31b2d8892f485ddbfabce0838805f9e3ece5016ea29da4ba348c80592`.
+В сценарии Google apksig проверяет схемы v1 и v2, а установщик Orbita
+независимо проверяет подпись v2. Имя пакета и контрольные суммы нужны
+только в тестах.
+
+```mermaid
+sequenceDiagram
+    participant U as Пользователь
+    participant O as Orbita
+    participant A as Стартовая Activity
+    U->>O: Установить подписанный APK
+    O->>O: Проверить пакет без исполнения DEX
+    U->>O: Открыть
+    O->>A: Конструктор и onCreate
+    A->>O: Показать строку из ресурсов
+    A->>O: Завершить Activity
+    O->>O: Освободить приложение и обработчики
+    O-->>U: Показать сообщение в окне приложения
+    O-->>U: Вернуться в каталог после таймера или потери фокуса
+```
+
+Допускается один показ при новом запуске `MAIN` без входящих данных,
+дерева элементов, запросов к камере и медиасистеме, приватного буфера
+или несохранённых изменений. Дополнительные переходы при запуске
+запрещены. После завершения в окне остаются только название и сообщение
+под системной подписью. Таймер начинается с первого кадра в фокусе и
+длится 2 или 3,5 секунды. Потеря фокуса убирает сообщение без повтора.
+
+Для локальной проверки нужны исходный файл релиза и `apksig-8.8.2.jar`.
+Первые две команды проверяют файлы и компиляцию для x86-64 и AArch64.
+Код внешней программы исполняется только при отдельном запуске гостя.
+
+```sh
+python3 -B scripts/qemu-apk-toast.py --apk "$TOAST_APK" --apksig "$APKSIG" --verify-only
+ORBITA_HELLO_TOAST_APK="$TOAST_APK" cargo test --locked -p orbita-apk --lib published_toast -- --ignored --nocapture
+python3 -B scripts/qemu-apk-toast.py --apk "$TOAST_APK" --apksig "$APKSIG" --efi "$PHONE_EFI" --out target/phone-toast
+python3 -B scripts/qemu-apk-toast.py --apk "$TOAST_APK" --apksig "$APKSIG" --arm --image "$PHONE_ARM_IMAGE" --out target/arm-toast
+```
+
+Для проверки гостя нужен свежий `gui_workflow_disk`. Сценарий сверяет
+байты исходного и установленного APK, отсутствие исполнения до открытия,
+две записи о нативных событиях (2 вызова на 2 шага и 8 на 10), появление
+двух строк сообщения, возврат в каталог и отсутствие файла настроек.
+Геометрия строк не проверяет их написание. Точное значение строки
+проверяет тест компиляции через идентификатор ресурса в исходном DEX.

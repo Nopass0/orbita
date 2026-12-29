@@ -45,6 +45,10 @@ impl Compiler<'_> {
         let mut p = 0;
         let mut has_result = None;
         let mut tables = switch::Tables::default();
+        let member = self
+            .types
+            .get(self.owner)
+            .and_then(|name| self.instances.get(name));
         while p < tables.code_end(count) {
             let base = p;
             starts[p] = ops.len() as u16;
@@ -79,7 +83,7 @@ impl Compiler<'_> {
                 0x0a if matches!(
                     ops.last(),
                     Some(Op::Invoke {
-                        target: Call::GetClass | Call::ClassName,
+                        target: Call::GetClass | Call::ClassName | Call::FilledInts,
                         ..
                     })
                 ) =>
@@ -96,13 +100,7 @@ impl Compiler<'_> {
                 {
                     return Err(Bad);
                 }
-                0x11 if self
-                    .types
-                    .get(self.owner)
-                    .is_some_and(|owner| self.instances.contains_key(owner)) =>
-                {
-                    return Err(Bad);
-                }
+                0x11 if member.is_some() => return Err(Bad),
                 0x0a | 0x0c if previous == Some(false) => Op::Result(a()?),
                 0x0b if previous == Some(true) => {
                     self.reg(high + 1)?;
@@ -268,6 +266,7 @@ impl Compiler<'_> {
                     let ty = self.types.get(usize::from(take()?)).copied();
                     match ty {
                         Some("[B") => Op::NewBytes(x()?, y()?),
+                        Some("[I") if member.is_some() => Op::NewInts(x()?, y()?),
                         Some("[Ljava/lang/Object;") => Op::NewArray(x()?, y()?),
                         Some("[Landroid/net/Uri;") if self.file_callback => {
                             Op::NewArray(x()?, y()?)
@@ -292,6 +291,10 @@ impl Compiler<'_> {
                     } else {
                         Op::PutByte(a()?, array, index)
                     }
+                }
+                0x4b if member.is_some() => {
+                    let pair = take()?;
+                    Op::PutInt(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
                 0x4d => {
                     let pair = take()?;
@@ -454,6 +457,7 @@ impl Compiler<'_> {
                     let mut info = if array {
                         let call = match self.types.get(usize::from(method)).copied() {
                             Some("[Ljava/lang/Object;") => Call::FilledArray,
+                            Some("[I") if member.is_some() => Call::FilledInts,
                             Some(STRING_ARRAY) if argc == 1 => Call::Camera(CameraOp::Names),
                             _ => return Err(Error::Framework),
                         };
@@ -674,13 +678,7 @@ impl Compiler<'_> {
                 Op::Invoke {
                     target: Call::Instance(class, _, result),
                     ..
-                } if !result.constructor()
-                    || self
-                        .types
-                        .get(self.owner)
-                        .and_then(|name| self.instances.get(name))
-                        != Some(&class) =>
-                {
+                } if !result.constructor() || member != Some(&class) => {
                     return Err(Bad);
                 }
                 _ => {}

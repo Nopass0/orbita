@@ -1,7 +1,7 @@
 //! Instance handles have meaning only within this Activity. Native slots
 //! contain opaque register aliases. The caller cannot choose a field offset.
 use super::*;
-use crate::dex::{INSTANCE_FIELDS, INSTANCES, InstanceResult};
+use crate::dex::{INSTANCE_FIELDS, INSTANCE_INTS, INSTANCES, InstanceResult};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Phase {
@@ -15,6 +15,8 @@ pub(super) struct Instance {
     class: u8,
     phase: Phase,
     fields: [Option<i32>; INSTANCE_FIELDS],
+    array: Option<Vec<i32>>,
+    array_field: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,7 +28,7 @@ pub(super) struct Invocation {
 
 impl Invocation {
     pub(super) fn delegate(&mut self, caller: &Self) -> Result<()> {
-        if self.slot != caller.slot || !self.result.constructor() || !caller.result.constructor() {
+        if self.slot != caller.slot || self.result.constructor() != caller.result.constructor() {
             return Err(Bad);
         }
         self.nested = true;
@@ -44,12 +46,77 @@ impl State {
             class,
             phase: Phase::Allocated,
             fields: [None; INSTANCE_FIELDS],
+            array: None,
+            array_field: None,
         });
         Ok(Value::Instance(slot))
     }
 
     fn instance(&mut self, slot: u8) -> Result<&mut Instance> {
         self.instances.get_mut(usize::from(slot)).ok_or(Bad)
+    }
+
+    fn array_owner(&mut self, frame: &Frame, write: bool) -> Result<(u8, &mut Instance)> {
+        let method = frame.member.ok_or(Bad)?;
+        let owner = self.instance(method.slot)?;
+        let allowed = if write {
+            method.result == InstanceResult::Init
+                && owner.phase == Phase::Initializing
+                && owner.array_field.is_none()
+        } else {
+            !method.result.constructor()
+                && owner.phase == Phase::Ready
+                && owner.array_field.is_some()
+        };
+        if !allowed {
+            return Err(Bad);
+        }
+        Ok((method.slot, owner))
+    }
+
+    pub(super) fn new_ints(&mut self, frame: &Frame, count: i32, src: &[Value]) -> Result<Value> {
+        let (slot, owner) = self.array_owner(frame, true)?;
+        let n = usize::try_from(count).map_err(|_| Bad)?;
+        if owner.array.is_some() || (!src.is_empty() && n != src.len()) {
+            return Err(Bad);
+        }
+        if n > INSTANCE_INTS {
+            return Err(Error::Budget);
+        }
+        let mut cells = vec![0; n];
+        for (dst, value) in cells.iter_mut().zip(src) {
+            *dst = value.int()?;
+        }
+        owner.array = Some(cells);
+        Ok(Value::Ints(slot))
+    }
+
+    pub(super) fn put_int(
+        &mut self,
+        frame: &Frame,
+        array: Value,
+        index: i32,
+        value: i32,
+    ) -> Result<()> {
+        let (slot, owner) = self.array_owner(frame, true)?;
+        if array != Value::Ints(slot) {
+            return Err(Bad);
+        }
+        *owner
+            .array
+            .as_mut()
+            .ok_or(Bad)?
+            .get_mut(usize::try_from(index).map_err(|_| Bad)?)
+            .ok_or(Bad)? = value;
+        Ok(())
+    }
+
+    pub(super) fn ints(&mut self, frame: &Frame, id: u8) -> Result<&[i32]> {
+        let (slot, owner) = self.array_owner(frame, false)?;
+        if id != slot {
+            return Err(Bad);
+        }
+        owner.array.as_deref().ok_or(Bad)
     }
 
     pub(super) fn instance_frame(
@@ -109,7 +176,8 @@ impl State {
         let object = self.instance(method.slot)?;
         match (method.result, value) {
             (InstanceResult::Init | InstanceResult::Marker, None)
-                if object.phase == Phase::Initializing =>
+                if object.phase == Phase::Initializing
+                    && object.array.is_some() == object.array_field.is_some() =>
             {
                 // The terminal constructor initializes fields. Only the
                 // outermost return makes the instance observable.
@@ -157,6 +225,27 @@ impl State {
                         return Err(Bad);
                     }
                     frame.put(register, Value::Int(cell.ok_or(Bad)?));
+                }
+            }
+            Field::MemberInts(class, offset) => {
+                let (id, owner) = self.array_owner(frame, store)?;
+                if usize::from(offset) >= INSTANCE_FIELDS
+                    || owner.class != class
+                    || owner.array.is_none()
+                    || frame.get(actor)? != Value::Instance(id)
+                {
+                    return Err(Bad);
+                }
+                if store {
+                    if frame.get(register)? != Value::Ints(id) {
+                        return Err(Bad);
+                    }
+                    owner.array_field = Some(offset);
+                } else {
+                    if owner.array_field != Some(offset) {
+                        return Err(Bad);
+                    }
+                    frame.put(register, Value::Ints(id));
                 }
             }
             Field::Instance(class) => {
@@ -226,6 +315,96 @@ mod tests {
         }
         assert_eq!(copy.allocate_instance(0), Err(Error::Budget));
         assert_eq!(app.state.instances.len(), 2);
+    }
+
+    #[test]
+    fn integer_array_lifetime_is_bound_to_one_terminal_constructor_and_one_field() {
+        use InstanceResult::*;
+        let mut app =
+            crate::Package::inspect(include_bytes!("../../tests/pnginfo/PngInfo.apk").to_vec())
+                .unwrap()
+                .launch()
+                .unwrap();
+        let state = &mut app.state;
+        assert_eq!(state.instances[0].array.as_deref(), Some(&[2, 6][..]));
+        assert_eq!(state.instances[1].array.as_deref(), Some(&[4, 6][..]));
+        let p = &app.program;
+        let (class, method) = p.methods[p.screens[&p.entry].init]
+            .as_ref()
+            .unwrap()
+            .ops
+            .iter()
+            .find_map(|op| {
+                if let Op::Invoke {
+                    target: Call::Instance(class, id, Init),
+                    argc: 3,
+                    ..
+                } = op
+                {
+                    Some((*class, *id))
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let fresh = state.allocate_instance(class).unwrap();
+        let mut frame = state
+            .instance_frame(
+                p,
+                class,
+                method,
+                Init,
+                &[fresh, Value::Int(1), Value::Int(2)],
+            )
+            .unwrap();
+        assert!(state.new_ints(&frame, 1, &[]).is_err());
+        frame.ip = 1;
+        state.instance_parent(&frame, &[fresh]).unwrap();
+        assert_eq!(state.new_ints(&frame, -1, &[]), Err(Bad));
+        assert_eq!(
+            state.new_ints(&frame, INSTANCE_INTS as i32 + 1, &[]),
+            Err(Error::Budget)
+        );
+        assert_eq!(state.new_ints(&frame, 1, &[Value::This]), Err(Bad));
+        let token = state.new_ints(&frame, INSTANCE_INTS as i32, &[]).unwrap();
+        let member = frame.member.unwrap();
+        assert_eq!(token, Value::Ints(member.slot));
+        assert!(state.new_ints(&frame, 1, &[]).is_err());
+        assert!(state.finish_instance(member, None).is_err());
+        for (key, index) in [
+            (token, -1),
+            (token, INSTANCE_INTS as i32),
+            (Value::Ints(0), 0),
+        ] {
+            assert_eq!(state.put_int(&frame, key, index, 9), Err(Bad));
+        }
+        let last = (INSTANCE_INTS - 1) as i32;
+        state.put_int(&frame, token, last, 9).unwrap();
+        frame.put(1, token);
+        let field = Field::MemberInts(class, 0);
+        state
+            .instance_field(&mut frame, field, 0, (0, 1), true)
+            .unwrap();
+        assert_eq!(state.put_int(&frame, token, last, 10), Err(Bad));
+        assert!(
+            state
+                .instance_field(&mut frame, field, 0, (0, 1), true)
+                .is_err()
+        );
+        state.finish_instance(member, None).unwrap();
+        frame.member = Some(Invocation {
+            result: Int,
+            ..member
+        });
+        assert!(state.ints(&frame, 0).is_err());
+        assert!(
+            state
+                .instance_field(&mut frame, Field::MemberInts(class, 1), 0, (0, 1), false)
+                .is_err()
+        );
+        let data = state.ints(&frame, member.slot).unwrap();
+        assert_eq!(data[0], 0);
+        assert_eq!(data[last as usize], 9);
     }
 
     #[test]

@@ -6,12 +6,19 @@ use crate::ui::Resp;
 use orbita_apk::Toast;
 
 #[derive(Default)]
-pub(super) struct Feedback {
+pub(in crate::apps::packages::android) struct Feedback {
     held: Option<(u64, Vec2, f64)>,
-    message: Option<(Toast, f64)>,
+    message: Option<(Toast, Option<f64>)>,
 }
 
 impl Feedback {
+    pub(in crate::apps::packages::android) fn completed(toast: Toast) -> Self {
+        Self {
+            held: None,
+            message: Some((toast, None)),
+        }
+    }
+
     pub(super) fn alert(&mut self, text: String, now: f64) {
         self.message = Some((
             Toast {
@@ -19,7 +26,7 @@ impl Feedback {
                 long: true,
                 colors: Vec::new(),
             },
-            now,
+            Some(now),
         ));
     }
 
@@ -37,7 +44,7 @@ impl Feedback {
             self.held = None;
         }
         if let Some(toast) = app.take_toast() {
-            self.message = Some((toast, cx.ui.now));
+            self.message = Some((toast, Some(cx.ui.now)));
         }
     }
 
@@ -77,14 +84,21 @@ impl Feedback {
         false
     }
 
-    pub fn layout(&mut self, cx: &mut AppCx, area: Rect) -> Option<(Rect, f32)> {
-        let (toast, started) = self.message.as_ref()?;
+    fn timing(&mut self, now: f64, focused: bool) -> Option<(f64, f64)> {
+        // Launch and signature checks can be slow. Count the final message
+        // from its first foreground frame, never from the old Open tap.
+        let (toast, started) = self.message.as_mut()?;
         let duration = if toast.long { 3.5 } else { 2.0 };
-        let elapsed = cx.ui.now - started;
-        if !cx.focused || !(0.0..duration).contains(&elapsed) {
+        let elapsed = now - *started.get_or_insert(now);
+        if !focused || !(0.0..duration).contains(&elapsed) {
             self.message = None;
             return None;
         }
+        Some((elapsed, duration))
+    }
+
+    pub fn layout(&mut self, cx: &mut AppCx, area: Rect) -> Option<(Rect, f32)> {
+        let (elapsed, duration) = self.timing(cx.ui.now, cx.focused)?;
         cx.ui.anims.mark_active();
         let settings = cx.ui.views.packages;
         let x = if cx.ui.look.animations {
@@ -181,6 +195,31 @@ fn runs<'a>(message: &Toast, label: &'a str, default: Color, mut draw: impl FnMu
     }
     if first < label.len() {
         draw(&label[first..], current);
+    }
+}
+
+#[test]
+fn completed_launcher_message_expires_and_never_returns_after_focus_loss() {
+    let new = |long| {
+        Feedback::completed(Toast {
+            text: "Ready".into(),
+            long,
+            colors: Vec::new(),
+        })
+    };
+    for (long, duration) in [(false, 2.), (true, 3.5)] {
+        let mut feedback = new(long);
+        assert_eq!(feedback.timing(33., true), Some((0., duration)));
+        assert_eq!(feedback.timing(34., true), Some((1., duration)));
+        assert!(feedback.timing(33. + duration, true).is_none());
+        assert!(feedback.timing(40., true).is_none());
+        let mut feedback = new(long);
+        assert!(feedback.timing(1., true).is_some());
+        assert!(feedback.timing(1.2, false).is_none());
+        assert!(feedback.timing(1.3, true).is_none());
+        let mut feedback = new(long);
+        assert!(feedback.timing(1., false).is_none());
+        assert!(feedback.timing(1.2, true).is_none());
     }
 }
 

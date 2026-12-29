@@ -346,12 +346,14 @@ fn signed_blocks_checks_the_first_chunk_and_exact_boundaries_in_the_apk() {
     assert!(!app.needs_save());
 }
 
-#[test]
-fn signed_blocks_uses_delegated_constructors_for_one_confirmed_file() {
-    let apk = include_bytes!("../../../tests/blocks/Blocks.apk");
+fn file_report(
+    apk: &[u8],
+    supplied: &str,
+    filename: &str,
+    expected: impl FnOnce(&[u8]) -> (String, String, Vec<u8>),
+) {
     let image = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
     let source = "/home/user/Изображения/Glacier.png";
-    let supplied = "/home/user/Blocks.apk";
     let mut fs = volume();
     fs.create_dir_all("/home/user/Изображения").unwrap();
     fs.create_file_path(source, image).unwrap();
@@ -382,21 +384,89 @@ fn signed_blocks_uses_delegated_constructors_for_one_confirmed_file() {
     app.media_result(Some(("image/png", selected))).unwrap();
     assert!(fs.read_file_path(&name).is_err());
     assert!(!app.needs_save());
-    let n = image.len();
-    let (small, large) = (n.div_ceil(4096), n.div_ceil(65536));
-    assert_eq!(app.views()[0].text, format!("{small} blocks of 4 KiB"));
-    assert_eq!(app.views()[1].text, format!("{large} blocks of 64 KiB"));
+    let (first, second, report) = expected(image);
+    assert_eq!(app.views()[0].text, first);
+    assert_eq!(app.views()[1].text, second);
     app.click(3).unwrap();
-    assert_eq!(app.views()[1].text, "Saved blocks.txt");
+    assert_eq!(app.views()[1].text, format!("Saved {filename}"));
     save_preferences(&mut fs, &mut app).unwrap();
-    let report = format!("{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n").into_bytes();
     let saved = preferences(&fs, &package(&fs)).unwrap();
     assert!(saved.data.is_empty() && saved.cache.is_empty());
     assert_eq!(saved.files.len(), 1);
-    assert_eq!(saved.files["blocks.txt"], Node::File(Arc::new(report)));
+    assert_eq!(saved.files[filename], Node::File(Arc::new(report)));
     let pkg = package(&fs);
     remove(&mut fs, &pkg).unwrap();
     assert!(fs.read_file_path(&name).is_err());
     assert_eq!(fs.read_file_path(source).unwrap(), image);
     assert_eq!(fs.read_file_path(supplied).unwrap(), apk);
+}
+
+#[test]
+fn signed_blocks_uses_delegated_constructors_for_one_confirmed_file() {
+    let apk = include_bytes!("../../../tests/blocks/Blocks.apk");
+    file_report(apk, "/home/user/Blocks.apk", "blocks.txt", |image| {
+        let n = image.len();
+        let (small, large) = (n.div_ceil(4096), n.div_ceil(65536));
+        (
+            format!("{small} blocks of 4 KiB"),
+            format!("{large} blocks of 64 KiB"),
+            format!("{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n").into_bytes(),
+        )
+    });
+}
+
+#[test]
+fn signed_png_info_uses_two_local_integer_tables_on_one_confirmed_file() {
+    let apk = include_bytes!("../../../tests/pnginfo/PngInfo.apk");
+    file_report(apk, "/home/user/PngInfo.apk", "png-info.txt", |image| {
+        assert_eq!(&image[24..26], &[8, 2]);
+        (
+            "RGB, 8 bit".into(),
+            "No alpha channel".into(),
+            b"RGB\nDepth 8\nType 2\nNo alpha channel\n".to_vec(),
+        )
+    });
+}
+
+#[test]
+fn signed_png_info_matches_both_entries_and_rejects_bad_header_values() {
+    let mut app = Package::inspect(include_bytes!("../../../tests/pnginfo/PngInfo.apk").to_vec())
+        .unwrap()
+        .with_language("en")
+        .launch()
+        .unwrap();
+    // The program inspects header bytes only. Other bytes, including the
+    // pixel data and CRC, are irrelevant to these test vectors.
+    let header = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..33];
+    for (depth, ty, expected, alpha) in [
+        (1, 0, "Grayscale", false),
+        (8, 2, "RGB", false),
+        (4, 3, "Indexed", false),
+        (8, 4, "Grayscale", true),
+        (16, 6, "RGB", true),
+        (8, 6, "RGB", true),
+    ] {
+        let mut bytes = header.to_vec();
+        bytes[24..26].copy_from_slice(&[depth, ty]);
+        app.click(2).unwrap();
+        app.media_result(Some(("image/png", bytes))).unwrap();
+        assert_eq!(app.views()[0].text, format!("{expected}, {depth} bit"));
+        assert_eq!(
+            app.views()[1].text,
+            if alpha {
+                "Alpha channel"
+            } else {
+                "No alpha channel"
+            }
+        );
+    }
+    for (depth, ty) in [(16, 3), (8, 1), (8, 5), (4, 2), (1, 4), (8, 255), (255, 3)] {
+        let mut bytes = header.to_vec();
+        bytes[24..26].copy_from_slice(&[depth, ty]);
+        app.click(2).unwrap();
+        app.media_result(Some(("image/png", bytes))).unwrap();
+        assert_eq!(app.views()[0].text, "Invalid PNG header");
+        app.click(3).unwrap();
+        assert!(!app.needs_save());
+    }
 }

@@ -439,6 +439,7 @@ pub(super) fn read(
             return Err(Bad);
         }
         let mut slots = Vec::new();
+        let mut has_ints = false;
         for (is_static, count) in [(true, statics), (false, instances)] {
             let mut key = 0usize;
             for i in 0..count {
@@ -465,6 +466,12 @@ pub(super) fn read(
                 let kind = match (is_static, member.ty) {
                     (false, "I") if instance.is_some() => {
                         instances::integer(instance.ok_or(Bad)?, i, access)?
+                    }
+                    (false, "[I") if instance.is_some() && !has_ints && access & 0x10 != 0 => {
+                        let class = instance.ok_or(Bad)?;
+                        instances::integer(class, i, access)?;
+                        has_ints = true;
+                        Field::MemberInts(class, i as u8)
                     }
                     _ if instance.is_some() => return Err(Error::Framework),
                     (false, ty) if screen && hierarchy.instances.contains_key(ty) => {

@@ -178,9 +178,15 @@ fn telegram_x_instance_methods_compile_without_execution() {
     }
 }
 
-// Restrict the symbol table to the *one* real this(...) edge. The terminal
-// constructor uses unsupported arrays, so no executable class is created.
-fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usize) {
+// Restrict the symbol table to the one call in the selected method.
+// The target body and the enclosing class are not admitted for execution.
+fn edge(
+    index: &DexIndex<'_>,
+    owner: &str,
+    (caller, sig): (&str, &str),
+    (dest, next): (&str, &str),
+    count: usize,
+) {
     let class = index.class(owner).unwrap().unwrap();
     let d = File(&index.parts[class.file - 1]);
     let row = index.find(owner).unwrap().offset(&d).unwrap();
@@ -188,9 +194,11 @@ fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usi
     let id = d.word(row).unwrap();
     let mut work = TEXT;
     let mut symbols = Symbols::checked(&d, &mut work).unwrap();
-    let method = class.method("<init>", sig).unwrap();
-    let callee = class.method("<init>", next).unwrap();
-    assert!(method.direct && callee.direct);
+    let method = class.method(caller, sig).unwrap();
+    let callee = class.method(dest, next).unwrap();
+    let init = caller == "<init>";
+    assert_eq!(method.direct, init);
+    assert_eq!(callee.direct, init);
     let p = method.code_offset.unwrap();
     let registers = d.u16(p).unwrap();
     let params = d.u16(p + 2).unwrap();
@@ -199,20 +207,28 @@ fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usi
     assert!((1..=MAX_REGISTERS).contains(&registers));
     assert!((1..=registers).contains(&params) && (1..=5).contains(&outs));
     let words = d.at(p + 16, 2 * method.code_units).unwrap();
-    let at = p + 16 + 2 * (method.code_units - 4);
-    assert_eq!(d.u16(at).unwrap() & 255, 0x70);
+    let at = p + 16 + if init { 2 * (method.code_units - 4) } else { 0 };
+    assert_eq!(d.u16(at).unwrap() & 255, if init { 0x70 } else { 0x6e });
     let slot = d.u16(at + 2).unwrap();
     let m = symbols.methods.at(slot).unwrap();
     assert_eq!(d.u16(m).unwrap(), id);
     let (name, proto) = symbols.signature(m).unwrap();
-    assert_eq!((name.as_str(), proto.descriptor.as_str()), ("<init>", next));
+    assert_eq!((name.as_str(), proto.descriptor.as_str()), (dest, next));
     let child = instances::target(0, slot, &name, &proto, callee.access).unwrap();
     assert_eq!(usize::from(child.argc), outs);
     let target_sig = Proto {
         descriptor: sig.into(),
         count: u8::try_from(params - 1).unwrap(),
     };
-    let target = instances::target(0, 0, "<init>", &target_sig, method.access).unwrap();
+    let target = instances::target(0, 0, caller, &target_sig, method.access).unwrap();
+    if !init {
+        assert_eq!(target.argc, 2);
+        assert_eq!(target.call, Call::Instance(0, 0, InstanceResult::Boolean));
+        assert_eq!(
+            child.call,
+            Call::Instance(0, slot as u16, InstanceResult::Int)
+        );
+    }
     let mut methods = Vec::new();
     methods.resize_with(slot + 1, || Ref {
         class: usize::MAX,
@@ -251,7 +267,7 @@ fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usi
         targets: &targets,
         fields: &[],
         strings: &[],
-        returns: false,
+        returns: target.returns,
         wide_return: false,
         widths: &[Widths::default()],
     }
@@ -272,9 +288,26 @@ fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usi
     };
     check.validate(&ops).unwrap();
     assert_eq!(ops.len(), count);
-    assert!(matches!(ops[count-2],Op::Invoke{target,..} if target==child.call));
+    let call = if init { count - 2 } else { 0 };
+    assert!(matches!(ops[call],Op::Invoke{target,..} if target==child.call));
     let mut expected = vec![false; count];
-    expected[count - 2..].fill(true);
+    if init {
+        expected[count - 2..].fill(true);
+    } else {
+        assert!(matches!(ops[1], Op::Result(1)));
+        assert!(matches!(
+            ops[2],
+            Op::If {
+                condition: 2,
+                left: 1,
+                right: None,
+                ..
+            }
+        ));
+        assert!(matches!(ops[3], Op::Const(1, 1)));
+        assert!(matches!(ops[5], Op::Const(1, 0)));
+        expected = vec![true, true, false, false, true, false, true];
+    }
     let (x86, arm) = crate::native::method_sizes(
         Method {
             registers: registers as u8,
@@ -287,9 +320,34 @@ fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usi
     );
     let to = callee.code_offset.unwrap();
     std::println!(
-        "DEX{} {owner}-><init>{sig} @{p:#x} -> {next} @{to:#x} ops={count} x86_64={x86} aarch64={arm}",
+        "DEX{} {owner}->{caller}{sig} @{p:#x} -> {dest}{next} @{to:#x} ops={count} x86_64={x86} aarch64={arm}",
         class.file
     );
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_integer_queries_compile_without_execution() {
+    let path = std::env::var_os("ORBITA_TELEGRAM_X_1752_APK").unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let index = DexIndex::inspect(&bytes).unwrap();
+    let links = ActivityLinks::read_at(bytes.len(), |at, out| {
+        out.copy_from_slice(bytes.get(at..at + out.len())?);
+        Some(out.len())
+    })
+    .unwrap();
+    let field = links.initial_field.unwrap();
+    assert_eq!(field.class, "Lg0/l;");
+    edge(&index, &field.class, ("d", "(I)Z"), ("g", "(I)I"), 7);
+    // Another complete class, with four int fields and two return paths.
+    assert_eq!(probe(&index, "Lv1/m$a;", None), 2);
+    let path = std::env::var_os("ORBITA_TELEGRAM_X_APK").unwrap();
+    let index = DexIndex::inspect(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(probe(&index, "Ld40;", Some(&[("c", "(I)Z")])), 1);
+}
+
+fn delegate(index: &DexIndex<'_>, owner: &str, sig: &str, next: &str, count: usize) {
+    edge(index, owner, ("<init>", sig), ("<init>", next), count)
 }
 
 #[test]

@@ -1,0 +1,9 @@
+<resources>
+    <string name="intro">Choose a PNG file</string>
+    <string name="choose">Choose image</string>
+    <string name="save">Save report</string>
+    <string name="cancel">No file selected</string>
+    <string name="unavailable">Invalid PNG header</string>
+    <string name="saved">Saved png-info.txt</string>
+    <string name="failed">Could not save</string>
+</resources>

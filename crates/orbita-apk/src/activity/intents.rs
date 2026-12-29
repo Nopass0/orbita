@@ -320,6 +320,7 @@ impl State {
             inputs: Vec::new(),
             private_clip,
             toast: None,
+            toast_count: 0,
             content: None,
             title: None,
             initialized: false,
@@ -351,12 +352,17 @@ impl State {
             return Err(Bad);
         }
         state.attached = true;
+        let fresh = running.is_none() && state.toast.is_none() && state.pending.is_none();
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
         match state.pending {
             None => {}
             Some(Action::Finish) if state.intent.incoming_text => {}
+            // A plain MAIN launch may show one message and finish during
+            // onCreate. No visible tree, request or persistent change can
+            // escape on this path. The shell drops the Activity immediately.
+            Some(Action::Finish) if fresh && state.finished_message(p) => {}
             // A headless launcher may finish with a request to ask the
             // user to open Files. No other action or data can follow it.
             Some(Action::Files { finished: true })
@@ -372,6 +378,24 @@ impl State {
             _ => return Err(Bad),
         }
         Ok(state)
+    }
+
+    fn finished_message(&self, p: &Program) -> bool {
+        self.created
+            && self.intent.target == p.entry
+            && self.intent.main
+            && !self.intent.incoming_text
+            && self.intent.link.is_none()
+            && self.intent.extras.is_none()
+            && self.toast_count == 1
+            && self.toast.is_some()
+            && self.content.is_none()
+            && self.camera.pending.is_none()
+            && self.media.is_none()
+            && self.web.node.is_none()
+            && self.private_clip.is_none()
+            && !self.preferences.dirty
+            && self.preferences.cache.is_empty()
     }
 
     pub(super) fn navigate(
@@ -972,6 +996,121 @@ mod tests {
         );
         assert!(p.uses_preferences());
         p.launch().unwrap()
+    }
+
+    fn with_completion(shows: usize) -> Program {
+        // Test-only host frame. No external APK is run by the host.
+        let mut p = Package::inspect(JOT.to_vec()).unwrap().program.unwrap();
+        let id = p.methods.len();
+        let mut ops = vec![
+            Op::Invoke {
+                target: Call::BaseCreate,
+                argc: 2,
+                args: [3, 4, 0, 0, 0],
+            },
+            Op::Invoke {
+                target: Call::ApplicationContext,
+                argc: 1,
+                args: [3, 0, 0, 0, 0],
+            },
+            Op::Result(2),
+            Op::Platform(0, "Converted"),
+            Op::Const(1, 1),
+            Op::Invoke {
+                target: Call::MakeTextToast,
+                argc: 3,
+                args: [2, 0, 1, 0, 0],
+            },
+            Op::Result(0),
+        ];
+        for _ in 0..shows {
+            ops.push(Op::Invoke {
+                target: Call::ShowToast,
+                argc: 1,
+                args: [0; 5],
+            });
+        }
+        ops.push(Op::Invoke {
+            target: Call::Navigate(Navigation::Finish),
+            argc: 1,
+            args: [3, 0, 0, 0, 0],
+        });
+        ops.push(Op::Return(None));
+        p.methods.push(Some(crate::dex::Method {
+            pairs: 0,
+            guard: None,
+            registers: 5,
+            params: 2,
+            ops,
+        }));
+        p.screens.get_mut(&p.entry).unwrap().create = id;
+        p
+    }
+
+    #[test]
+    fn launcher_toast_and_finish_returns_one_message_and_no_live_controls() {
+        let mut app = Activity::new(with_completion(1), Preferences::default()).unwrap();
+        assert_eq!(app.depth(), 0);
+        assert!(app.views().is_empty());
+        assert!(!app.requests_file_browser() && !app.accepts_drop() && !app.needs_save());
+        assert!(app.click(0).is_err());
+        let message = app.take_toast().unwrap();
+        assert_eq!(message.text, "Converted");
+        assert!(message.long);
+        assert!(app.take_toast().is_none());
+        assert!(!app.back().unwrap());
+    }
+
+    #[test]
+    fn launcher_toast_requires_a_fresh_main_intent_and_no_hidden_side_effects() {
+        for count in [0, 2] {
+            assert!(Activity::new(with_completion(count), Preferences::default()).is_err());
+        }
+        let p = with_completion(1);
+        let mut main = Intent::new(p.entry);
+        assert!(State::begin(&p, main.clone(), Preferences::default(), None, None).is_err());
+        main.main = true;
+        assert!(
+            State::begin(
+                &p,
+                main.clone(),
+                Preferences::default(),
+                Some("hidden".into()),
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            State::begin(
+                &p,
+                main.clone(),
+                Preferences::default(),
+                None,
+                Some(Default::default())
+            )
+            .is_err()
+        );
+        let prefs = Preferences {
+            dirty: true,
+            ..Preferences::default()
+        };
+        assert!(State::begin(&p, main.clone(), prefs, None, None).is_err());
+        let mut state = State::begin(&p, main, Preferences::default(), None, None).unwrap();
+        for changed in 0..7 {
+            let mut invalid = state.clone();
+            match changed {
+                0 => invalid.intent.incoming_text = true,
+                1 => invalid.intent.extras = Some(BTreeMap::new()),
+                2 => invalid.intent.link = Some(Arc::from("https://example.org")),
+                3 => invalid.content = Some(0),
+                4 => invalid.web.node = Some(0),
+                5 => invalid.created = false,
+                _ => invalid.intent.target += 1,
+            }
+            assert!(!invalid.finished_message(&p));
+        }
+        state.toast = None;
+        assert!(!state.finished_message(&p));
     }
 
     #[test]

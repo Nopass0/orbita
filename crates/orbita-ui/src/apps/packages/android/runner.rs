@@ -3,6 +3,7 @@
 use super::*;
 mod choice;
 mod feedback;
+pub(super) use feedback::Feedback;
 mod layout;
 mod list;
 mod meter;

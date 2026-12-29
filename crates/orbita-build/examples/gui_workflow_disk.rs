@@ -148,12 +148,14 @@ fn main() {
             image.0.sync_all().unwrap();
         }
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
-            || action.starts_with("seed-telegram-x=") => {
+            || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=") => {
             // Verified by the pinned release fixtures. Copy only onto a new
             // disposable volume. No APK code runs on the host.
             let telegram = action.starts_with("seed-telegram-x=");
             let (file, sizes) = if telegram {
                 ("/home/user/Загрузки/Telegram-X.apk", 47_891_189..=47_891_189)
+            } else if action.starts_with("seed-toast-apk=") {
+                ("/home/user/Загрузки/Toast.apk", 84_306..=84_306)
             } else if action.starts_with("seed-commons-apk=") {
                 ("/home/user/Загрузки/List.apk", 20_480..=40_960)
             } else {
@@ -440,7 +442,7 @@ fn main() {
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
-        | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" => {
+        | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -453,12 +455,14 @@ fn main() {
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
             } else if action == "seed-android-intervals" {
                 ("/home/user/Загрузки/Intervals.apk", include_bytes!("../../orbita-apk/tests/intervals/Intervals.apk"))
-            } else if matches!(action.as_str(), "seed-android-measure" | "seed-android-blocks") {
+            } else if matches!(action.as_str(), "seed-android-measure" | "seed-android-blocks" | "seed-android-png-info") {
                 let png = &include_bytes!("../../../assets/wallpapers/glacier-arc.png")[..];
                 let file = "/home/user/Изображения/Glacier.png";
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
-                if action == "seed-android-blocks" {
+                if action == "seed-android-png-info" {
+                    ("/home/user/Загрузки/PngInfo.apk", include_bytes!("../../orbita-apk/tests/pnginfo/PngInfo.apk"))
+                } else if action == "seed-android-blocks" {
                     ("/home/user/Загрузки/Blocks.apk", include_bytes!("../../orbita-apk/tests/blocks/Blocks.apk"))
                 } else {
                     ("/home/user/Загрузки/Measure.apk", include_bytes!("../../orbita-apk/tests/measure/Measure.apk"))

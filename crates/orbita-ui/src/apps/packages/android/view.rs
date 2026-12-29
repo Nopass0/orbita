@@ -124,6 +124,7 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
                 activity.title()
             }
         }
+        Page::Message { label, .. } => label.as_str(),
         Page::TextShare(_) => l.text("Отправка текста", "Share text"),
         Page::Review { deleting: true, .. } => l.text("Удаление", "Remove app"),
         Page::Review {

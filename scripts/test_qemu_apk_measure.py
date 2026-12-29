@@ -1,4 +1,4 @@
-"""Check offline Measure and Blocks inputs, result bytes and evidence checks without a guest."""
+"""Check offline Measure, Blocks and PngInfo inputs, result bytes and evidence checks without a guest."""
 from contextlib import redirect_stdout
 import hashlib
 import io
@@ -42,6 +42,46 @@ class MeasureTests(unittest.TestCase):
             self.assertEqual(params["source"], "/home/user/Загрузки/Measure.apk")
             self.assertEqual(params["saved"], "/home/user/Android/dev.orbita.measure.apk")
             self.assertEqual(params["runner"].keywords, {"arm": arm})
+
+    def test_png_info_has_a_distinct_apk_seed_and_native_event_sequence(self):
+        for arm in (True, False):
+            runner = Mock()
+            argv = ["measure", "--png-info", "--out", "test"] + (["--arm"] if arm else [])
+            with patch.dict(measure["release"], check=runner), patch.object(sys, "argv", argv):
+                measure["main"]()
+            args, params = runner.call_args
+            self.assertEqual(args[0].arm, arm)
+            self.assertEqual(args[2], HERE.parent / "crates/orbita-apk/tests/pnginfo/PngInfo.apk")
+            self.assertEqual(params["seed"], "seed-android-png-info")
+            self.assertEqual(params["source"], "/home/user/Загрузки/PngInfo.apk")
+            self.assertEqual(params["saved"], "/home/user/Android/dev.orbita.pnginfo.apk")
+            self.assertEqual(params["runner"].keywords, {"arm": arm, "png_info": True})
+            events = measure["events"]
+            records = measure["PNG_EVENTS"]
+            with redirect_stdout(io.StringIO()):
+                rows = events(serial(arm, records), arm, png_info=True)
+                self.assertEqual([row[1:] for row in rows], list(records))
+                for sequence in [measure["EVENTS"], measure["BLOCK_EVENTS"], records[:-1]]:
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        events(serial(arm, sequence), arm, png_info=True)
+
+    def test_png_info_matches_the_source_header_and_exact_saved_bytes(self):
+        apk = measure["PNG_APK"].read_bytes()
+        png = measure["INPUT"].read_bytes()
+        raw = measure["record"](apk, len(png), png=png)
+        head = b"ORBPREF\x02\x12dev.orbita.pnginfo" + hashlib.sha256(apk).digest()
+        value = b"RGB\nDepth 8\nType 2\nNo alpha channel\n"
+        self.assertEqual(raw, head + b"\x00\x01\x0cpng-info.txt\x01" +
+                         len(value).to_bytes(2, "little") + value)
+        header = bytearray(png[:33])
+        header[24:26] = bytes([16, 4])
+        self.assertEqual(measure["png_sample"](header), ("Grayscale", 16, 4, "Alpha channel"))
+        for depth, kind in [(4, 2), (8, 5), (16, 3)]:
+            header[24:26] = bytes([depth, kind])
+            with self.assertRaises((RuntimeError, ValueError)):
+                measure["png_sample"](header)
+        with self.assertRaises((RuntimeError, ValueError)):
+            measure["png_sample"](header[:20])
 
     def test_blocks_uses_its_own_apk_seed_and_event_sequence(self):
         for arm in (True, False):

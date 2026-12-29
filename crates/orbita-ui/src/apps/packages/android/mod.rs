@@ -63,6 +63,10 @@ enum Page {
     PcList(Vec<Entry>),
     Console(compat::Panel),
     TextShare(Box<text_share::Panel>),
+    Message {
+        label: String,
+        feedback: runner::Feedback,
+    },
     Loading(Job),
     Metadata {
         preview: Box<orbita_apk::Preview>,
@@ -577,6 +581,19 @@ impl Android {
                     self.visibility = Some(visibility::Consent::files(path, requester, cx)?);
                     return Ok(());
                 }
+                if activity.depth() == 0 {
+                    // No live DEX state, event receiver, or application action
+                    // survives finish(). The message stays inside this window.
+                    let message = activity.take_toast().ok_or(Error::State)?;
+                    self.set(Page::Message {
+                        label: name,
+                        feedback: runner::Feedback::completed(message),
+                    });
+                    cx.ui.focus = None;
+                    cx.ui.active = None;
+                    cx.ui.hide_keyboard = true;
+                    return Ok(());
+                }
                 self.set(Page::Running {
                     label: name,
                     activity,
@@ -968,6 +985,14 @@ impl Android {
                 None
             }
             Page::Failed(e) => view::failure(cx, main, *e),
+            Page::Message { feedback, .. } => {
+                if let Some((bounds, opacity)) = feedback.layout(cx, main) {
+                    feedback.draw(cx, bounds, opacity);
+                    None
+                } else {
+                    Some(Event::Catalog)
+                }
+            }
             Page::TextShare(panel) => panel.draw(
                 cx,
                 main,

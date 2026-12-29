@@ -193,7 +193,7 @@ impl Activity {
         }
         let closed = matches!(
             state.pending,
-            Some(intents::Action::Files { finished: true })
+            Some(intents::Action::Files { finished: true } | intents::Action::Finish)
         );
         let (views, title) = if closed {
             (Vec::new(), String::new())
@@ -398,6 +398,7 @@ enum Value {
     High(u32),
     Object(usize),
     Instance(u8),
+    Ints(u8),
     String(u16),
     Number(i32),
     Integer(i32),
@@ -574,6 +575,7 @@ struct State {
     inputs: Vec<Arc<str>>,
     private_clip: Option<String>,
     toast: Option<Toast>,
+    toast_count: u8,
     content: Option<usize>,
     title: Option<Value>,
     initialized: bool,
@@ -1296,18 +1298,28 @@ impl State {
                     let len = match frame.get(array)? {
                         Value::PermissionNames | Value::GrantResults(_) => 1,
                         Value::Bytes(i) => budget.bytes(i)?.len(),
+                        Value::Ints(i) => self.ints(frame, i)?.len(),
                         Value::Array(i) => budget.arrays.get(usize::from(i)).ok_or(Bad)?.len(),
                         a => p.words(a)?.len(),
                     };
                     frame.put(dst, Value::Int(len as i32));
                 }
                 Op::GetInt(dst, array, index) => {
-                    let (Value::GrantResults(granted), Value::Int(0)) =
-                        (frame.get(array)?, frame.get(index)?)
-                    else {
-                        return Err(Bad);
+                    let value = match (frame.get(array)?, frame.get(index)?) {
+                        (Value::GrantResults(granted), Value::Int(0)) => {
+                            if granted {
+                                0
+                            } else {
+                                -1
+                            }
+                        }
+                        (Value::Ints(slot), Value::Int(i)) => *self
+                            .ints(frame, slot)?
+                            .get(usize::try_from(i).map_err(|_| Bad)?)
+                            .ok_or(Bad)?,
+                        _ => return Err(Bad),
                     };
-                    frame.put(dst, Value::Int(if granted { 0 } else { -1 }));
+                    frame.put(dst, Value::Int(value));
                 }
                 Op::DownloadClass(dst) => frame.put(dst, Value::DownloadClass),
                 Op::DownloadCast(r) => {
@@ -1396,6 +1408,16 @@ impl State {
                 Op::PutByte(value, array, index) => {
                     budget.put_byte(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
                 }
+                Op::NewInts(dst, count) => {
+                    let handle = self.new_ints(frame, frame.get(count)?.int()?, &[])?;
+                    frame.put(dst, handle);
+                }
+                Op::PutInt(value, array, index) => self.put_int(
+                    frame,
+                    frame.get(array)?,
+                    frame.get(index)?.int()?,
+                    frame.get(value)?.int()?,
+                )?,
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
                     frame.put(dst, budget.array(n)?);
@@ -1452,7 +1474,10 @@ impl State {
                 } => {
                     let index = usize::from(field);
                     let kind = *p.fields.get(index).ok_or(Bad)?;
-                    if matches!(kind, Field::MemberInt(..) | Field::Instance(_)) {
+                    if matches!(
+                        kind,
+                        Field::MemberInt(..) | Field::MemberInts(..) | Field::Instance(_)
+                    ) {
                         self.instance_field(frame, kind, index, (actor, register), store)?;
                         continue;
                     }
@@ -1583,8 +1608,9 @@ impl State {
                         _ => 0,
                     };
                     frame.arguments(params, &args, pairs)?;
-                    if !matches!(target, Call::Instance(..) | Call::ObjectInit)
-                        && params.iter().any(|v| matches!(v, Value::Instance(_)))
+                    if params.iter().any(|v| matches!(v, Value::Ints(_)))
+                        || (!matches!(target, Call::Instance(..) | Call::ObjectInit)
+                            && params.iter().any(|v| matches!(v, Value::Instance(_))))
                     {
                         return Err(Bad);
                     }
@@ -1803,6 +1829,11 @@ impl State {
                             frame.result = self.web_call(p, op, params, budget)?;
                             None
                         }
+                        Call::FilledInts => {
+                            frame.result =
+                                Some(self.new_ints(frame, params.len() as i32, params)?);
+                            None
+                        }
                         Call::FilledArray
                         | Call::GetClass
                         | Call::ClassName
@@ -1928,7 +1959,7 @@ impl State {
                     if let Some(member) = frame.member {
                         self.finish_instance(member, value)?;
                     }
-                    if matches!(value, Some(Value::Instance(_))) {
+                    if matches!(value, Some(Value::Instance(_) | Value::Ints(_))) {
                         return Err(Bad);
                     }
                     if let Some(target) = stack.pop().ok_or(Bad)?.broadcasting {

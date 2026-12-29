@@ -266,6 +266,7 @@ impl State {
                 let message = b.messages.get(usize::from(*id)).ok_or(Bad)?.clone();
                 b.charge(message.text.len())?;
                 self.toast = Some(message);
+                self.toast_count = self.toast_count.saturating_add(1);
                 return Ok(None);
             }
             (
