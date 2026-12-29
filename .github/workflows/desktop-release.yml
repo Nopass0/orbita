@@ -241,6 +241,7 @@ jobs:
             target/proof/release-both-disabled.png
             target/proof/release-continue.png
             target/proof/release-dismissed.png
+            target/proof/release-address.png
             target/proof/release-focus.png
             target/proof/release-typed.png
             target/proof/release-navigate.png

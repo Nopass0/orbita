@@ -61,6 +61,63 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
 
 
 class OfflinePage(unittest.TestCase):
+    def allow_fixture(self):
+        signature = patch.object(page, "ADDRESS_SHA256", page._address_digest(frame()))
+        signature.start()
+        self.addCleanup(signature.stop)
+
+    def test_wrong_address_never_receives_a_click(self):
+        probe, qmp = page.Page(0), Mock()
+        fake = frame()
+        self.assertTrue(page.browser(fake))
+        self.assertFalse(page.original(fake))
+        for t in range(1, 12, 2):
+            self.assertIsNone(probe.observe(JOB, fake, Sample(t, t+1)))
+        with self.assertRaises(ValueError):
+            probe.press(qmp, "address", Mock())
+        qmp.call.assert_not_called()
+
+    def test_one_click_one_select_all_and_no_url_without_visible_selection(self):
+        self.allow_fixture()
+        probe, qmp = page.Page(0), Mock()
+        initial = frame()
+        def see(t, shot=initial):
+            return probe.observe(JOB, shot, Sample(t, t+1))
+        self.assertIsNone(see(1))
+        self.assertEqual(see(3), "address")
+        with patch.object(page.time, "monotonic_ns", return_value=5), patch.object(page.time, "sleep"):
+            probe.press(qmp, "address", Mock(return_value=(initial, Sample(6, 7))))
+        self.assertIsNone(see(8))
+        self.assertIsNone(see(10, frame("focused")))
+        self.assertIsNone(see(12))
+        self.assertEqual(see(14), "focus")
+        with patch.object(page.time, "monotonic_ns", return_value=16), patch.object(page.time, "sleep"):
+            probe.press(qmp, "focus", Mock(return_value=(initial, Sample(17, 18))))
+        for t in range(19, 40, 2):
+            self.assertIsNone(see(t))
+        for name in page.ACTIONS:
+            with self.assertRaises(ValueError):
+                probe.press(qmp, name, Mock())
+        self.assertEqual(len(qmp.call.call_args_list), 5)
+        self.assertEqual(probe.result(JOB), "offline_page_unconfirmed")
+
+    def test_interrupted_click_releases_the_button_and_cannot_repeat(self):
+        self.allow_fixture()
+        probe, qmp = page.Page(0), Mock()
+        initial = frame()
+        probe.observe(JOB, initial, Sample(1, 2))
+        self.assertEqual(probe.observe(JOB, initial, Sample(3, 4)), "address")
+        with patch.object(page, "move_pointer"), patch.object(page.time, "sleep", side_effect=OSError):
+            with self.assertRaises(OSError):
+                probe.press(qmp, "address", Mock())
+        self.assertEqual([c.kwargs["events"][0]["data"]["down"]
+                          for c in qmp.call.call_args_list], [True, False])
+        with self.assertRaises(ValueError):
+            probe.observe(JOB, initial, Sample(7, 8))
+        with self.assertRaises(ValueError):
+            probe.press(qmp, "address", Mock())
+
+
     def test_distinct_visual_states_and_actual_glyphs(self):
         self.assertTrue(page.browser(frame()))
         for invalid in (dict(alice=False), dict(title=False)):
@@ -81,6 +138,7 @@ class OfflinePage(unittest.TestCase):
                 detect((1920, 1080, b""))
 
     def test_no_blind_input_on_replayed_incomplete_or_foreign_controls(self):
+        self.allow_fixture()
         probe = page.Page(10)
         qmp = Mock()
         initial = frame()
@@ -98,17 +156,20 @@ class OfflinePage(unittest.TestCase):
         qmp.call.assert_not_called()
         self.assertNotEqual(probe.result(JOB), "offline_page_rendered")
 
-    def test_keyboard_only_and_two_confirmations_for_each_phase(self):
+    def test_one_address_click_then_keyboard_and_two_confirmations_for_each_phase(self):
+        self.allow_fixture()
         probe, qmp = page.Page(100), Mock()
-        capture = Mock(side_effect=[(frame("focused"), Sample(140, 145)),
+        capture = Mock(side_effect=[(frame("focused"), Sample(122, 124)),
+                                    (frame("focused"), Sample(147, 149)),
                                     (frame("typed"), Sample(181, 182)),
                                     (frame("typed"), Sample(184, 185)),
                                     (frame("typed"), Sample(187, 188)),
                                     (frame("typed"), Sample(190, 195)),
                                     (frame(), Sample(210, 215))])
-        with patch.object(page.time, "monotonic_ns", side_effect=(130, 180, 200)), \
+        with patch.object(page.time, "monotonic_ns", side_effect=(121, 146, 180, 200)), \
                 patch.object(page.time, "sleep"):
-            for t, stage, action in ((100, "blank", "focus"), (150, "focused", "navigate")):
+            for t, stage, action in ((100, "blank", "address"), (125, "focused", "focus"),
+                                     (150, "focused", "navigate")):
                 shot = frame(stage)
                 self.assertIsNone(probe.observe(JOB, shot, Sample(t+5, t+10)))
                 self.assertEqual(probe.observe(JOB, shot, Sample(t+15, t+20)), action)
@@ -118,15 +179,22 @@ class OfflinePage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     probe.press(qmp, action, capture)
         self.assertEqual([c.args[0] for c in capture.call_args_list],
-                         ["focus", None, None, None, "typed", "navigate"])
+                         ["address", "focus", None, None, None, "typed", "navigate"])
         self.assertEqual(probe.report["progress_ns"], [82, 85, 88])
         chords = []
-        for call in qmp.call.call_args_list:
+        pointer = qmp.call.call_args_list[:4]
+        self.assertTrue(all(c.args == ("input-send-event",) for c in pointer))
+        self.assertEqual(pointer[0].kwargs["events"],
+                         [dict(type="abs", data=dict(axis=axis, value=round(v*32767/limit)))
+                          for axis, v, limit in (("x", 702, 1920), ("y", 313, 1080))])
+        for c, down in zip(pointer[1:3], [True, False], strict=True):
+            self.assertEqual(c.kwargs["events"], [dict(type="btn", data=dict(button="left", down=down))])
+        for call in qmp.call.call_args_list[4:]:
             self.assertEqual(call.args, ("send-key",))
             self.assertEqual(call.kwargs["hold-time"], 55)
             self.assertTrue(all(key["type"] == "qcode" for key in call.kwargs["keys"]))
             chords.append(tuple(key["data"] for key in call.kwargs["keys"]))
-        self.assertEqual((chords[0], chords[-1]), (("ctrl", "l"), ("ret",)))
+        self.assertEqual((chords[0], chords[-1]), (("ctrl", "a"), ("ret",)))
         punctuation = {("shift", "semicolon"): ":", ("shift", "5"): "%", ("equal",): "=",
                        ("slash",): "/", ("comma",): ",", ("minus",): "-", ("semicolon",): ";"}
         decoded = "".join(punctuation.get(c, c[-1].upper() if len(c) == 2 else c[0])

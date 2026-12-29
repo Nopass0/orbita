@@ -1,8 +1,9 @@
-"""Offline navigation on the pinned Yandex desktop window, through the guest keyboard."""
+"""Offline navigation on the pinned Yandex desktop through its address field."""
 import hashlib
 import time
 
 import frame_timing
+from gui_fixture import move_pointer
 
 
 # Percent-escape spaces inside the data URL. No external references or script.
@@ -10,7 +11,11 @@ URL = ("data:text/html,%3cbody%20bgcolor=teal%3e%3cpre%20style=background:gold;"
        "width:6em;height:2em;margin:0;font-size:56px%3eORBITA")
 KEYS = {":": ("shift", "semicolon"), "/": ("slash",), ",": ("comma",),
         "%": ("shift", "5"), "=": ("equal",), ";": ("semicolon",), "-": ("minus",)}
-ACTIONS = ("focus", "navigate")
+ACTIONS = ("address", "focus", "navigate")
+# Exact browser.yandex.ru text crop shared by the original 829 and 835 captures.
+# A different initial address, window position or scale disables pointer input.
+ADDRESS = (702, 313)
+ADDRESS_SHA256 = "7d1932668c0dca1b9c497832f86ae6075a424f83b3d1fedb6c211958691aa1ac"
 W, H = 1920, 1080
 TEAL, GOLD = bytes((0, 128, 128)), bytes((255, 215, 0))
 
@@ -58,8 +63,17 @@ def browser(frame):
                     for p in _pixels(rgb, x, y, 25, 8)))
 
 
+def _address_digest(frame):
+    return hashlib.sha256(b"".join(_pixels(_rgb(frame), 642, 303, 122, 19))).hexdigest()
+
+
+def original(frame):
+    """Only the exact startup address may receive a pointer press."""
+    return browser(frame) and _address_digest(frame) == ADDRESS_SHA256
+
+
 def focused(frame):
-    """Look for a selected run in the address field after Ctrl+L."""
+    """Require a bounded selection covering the address, including its middle."""
     rgb = _rgb(frame)
     if not _chrome(rgb):
         return False
@@ -67,12 +81,34 @@ def focused(frame):
     # produce multiple long rows of highlighted address text.
     rows = 0
     for y in range(294, 333):
-        count = sum(max(p)-min(p) >= 16 or max(p) <= 205
-                    for p in _pixels(rgb, 603, y, 390, 1))
-        rows = rows+1 if count >= 60 else 0
+        line = [max(p)-min(p) >= 16 or max(p) <= 205
+                for p in _pixels(rgb, 603, y, 390, 1)]
+        rows = rows+1 if 84 <= sum(line) <= 345 and sum(line[72:127]) >= 38 else 0
         if rows >= 7:
             return True
     return False
+
+
+def _address_after_click(frame):
+    # Some clients select the URL on the first click. A second click would
+    # collapse that selection. Only allow Ctrl+A on a stable known state.
+    if original(frame):
+        return "original"
+    return "selected" if focused(frame) else None
+
+
+def _click_address(qmp):
+    move_pointer(qmp, *ADDRESS)
+
+    def button(down):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+
+    button(True)
+    try:
+        time.sleep(.15)
+    finally:
+        button(False)
+    move_pointer(qmp, 1540, 840)
 
 
 def _holes(points, width, height):
@@ -211,7 +247,7 @@ class Page:
             raise ValueError("browser owner changed")
         self.owner = pid
         step = len(self.report["presses"])
-        actual = (browser, focused, rendered)[step](frame)
+        actual = (original, _address_after_click, focused, rendered)[step](frame)
         if not actual:
             self.first = None
             self.missing = sample
@@ -238,13 +274,15 @@ class Page:
         index = len(self.report["presses"])
         if index >= len(ACTIONS) or name != ACTIONS[index] or self.pending != name:
             raise ValueError("unexpected browser navigation gesture")
-        self.pending = None
+        self.pending = "sent"  # A failed or interrupted gesture must not be retried.
         start = time.monotonic_ns()
         anchor = start
         if start < self.after:
             raise ValueError("invalid page input time")
-        if name == "focus":
-            _key(qmp, "ctrl", "l")
+        if name == "address":
+            _click_address(qmp)
+        elif name == "focus":
+            _key(qmp, "ctrl", "a")
         else:
             marks = {len(URL)*n//4 for n in (1, 2, 3)}
             self.report["progress_ns"] = []
@@ -269,8 +307,9 @@ class Page:
             _key(qmp, "ret")
         _, sample = capture(name)
         if sample.start <= anchor or sample.finish <= sample.start:
-            raise ValueError("stale post-key capture")
+            raise ValueError("stale post-input capture")
         self.after = sample.finish
+        self.pending = None
         self.missing = None
         self.report["presses"].append(dict(action=name, start_ns=start-self.start,
                                            capture_ns=sample.finish-self.start))
@@ -279,6 +318,6 @@ class Page:
         if "exit" in job or "failure" in job:
             return "browser_exited"
         if (self.report["rendered"] and job.get("pid") == self.owner
-                and "mount_ms" in job and len(self.report["presses"]) == 2):
+                and "mount_ms" in job and len(self.report["presses"]) == len(ACTIONS)):
             return "offline_page_rendered"
         return "offline_page_unconfirmed"
