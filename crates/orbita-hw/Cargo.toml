@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Strictly read-only, fixed-medium BOT admission for a selected boot device.
+test-source-desktop-usb = []
 # Transfer completed AHCI pairs with an independently reserved replacement.
 paired-buffer = []
 bluetooth-lab = ["orbita-mobile/bluetooth-lab"]

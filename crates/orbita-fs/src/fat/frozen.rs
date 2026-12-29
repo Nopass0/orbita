@@ -8,6 +8,9 @@ use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
 
+mod file;
+pub use file::{FatReadFile, ReadCounts};
+
 const FROZEN: usize = usize::MAX;
 
 /// One connected partition incarnation. Allocate a fresh object on each
@@ -77,6 +80,10 @@ pub trait ReadPartition: Send {
     /// Exactly one bounded transfer, at most 128 sectors. All LBAs are
     /// partition-relative. Never retry on a replacement device.
     fn read(&mut self, lba: u32, out: &mut [u8]) -> bool;
+
+    /// Monotonic time in ns, or None for a device without a calibrated
+    /// clock. The driver must not issue storage I/O to obtain this sample.
+    fn now_ns(&self) -> Option<u64> { None }
 }
 
 /// A read-only mount with exclusive ownership of the transport.
@@ -96,6 +103,12 @@ impl<D> Drop for Owner<D> {
     }
 }
 
+impl<D> Clone for FatReadMount<D> {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone() }
+    }
+}
+
 impl<D: ReadPartition> FatReadMount<D> {
     /// Freeze the physical owner before the first metadata read.
     pub fn new(device: D) -> Result<Self, FsError> {
@@ -106,13 +119,24 @@ impl<D: ReadPartition> FatReadMount<D> {
         epoch.use_count.compare_exchange(0, FROZEN, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| FsError::Busy)?;
         let inner = Arc::new(Owner { epoch, slot: Mutex::new(Some(device)) });
-        inner.access(|_| Ok(()))?;
+        inner.access(None, |_| Ok(()))?;
         Ok(Self { inner })
     }
 
     /// Recheck a literal path and the selected directory entry, checking
     /// all chain ownership before returning a file. Reads only metadata.
     pub fn open(&self, path: &str, entry: &FatDirEntry) -> Result<FatReadFile<D>, FsError> {
+        let file = self.deferred(path, entry)?;
+        file.index()?;
+        Ok(file)
+    }
+
+    /// Bind an existing directory selection to this generation without
+    /// issuing I/O. Check all chains on the first nonempty range request.
+    pub fn deferred(&self, path: &str, entry: &FatDirEntry) -> Result<FatReadFile<D>, FsError> {
+        if !self.is_live() {
+            return Err(FsError::InvalidHandle);
+        }
         let rest = path.strip_prefix('/').ok_or(FsError::InvalidPath)?;
         if path.len() > 4096 || rest.split('/').count() > 64
             || rest.split('/').any(|p| matches!(p, "" | "." | "..") || p.contains(['\\', '\0']))
@@ -120,15 +144,24 @@ impl<D: ReadPartition> FatReadMount<D> {
         {
             return Err(FsError::InvalidPath);
         }
-        let map = self.inner.access(|view| {
-            let capacity = u64::from(view.epoch.sectors);
-            let mut volume = FatVolume::mount(view)?;
-            if u64::from(volume.media.volume_sectors) > capacity {
-                return Err(FatError::UnsupportedGeometry);
-            }
-            volume.map_file(path, entry)
-        })?;
-        Ok(FatReadFile { map, inner: self.inner.clone() })
+        if entry.is_dir || entry.size == 0 {
+            return Err(FsError::Corrupted);
+        }
+        Ok(FatReadFile::new(self.inner.clone(), path, entry))
+    }
+
+    /// Check this connection without opening the partition or reading a sector.
+    pub fn is_live(&self) -> bool {
+        self.inner.live()
+    }
+
+    /// Use the same frozen partition for directory discovery or an
+    /// independently authenticated system volume. No command in this
+    /// operation is charged to an individual deferred file.
+    pub fn with_volume<T>(
+        &self, read: impl FnOnce(&mut FatVolume<'_>) -> Result<T, FsError>,
+    ) -> Result<T, FsError> {
+        self.inner.access(None, |view| read(&mut view.volume()?))
     }
 
     /// Permanently invalidate this mount and every file it issued.
@@ -137,78 +170,68 @@ impl<D: ReadPartition> FatReadMount<D> {
     }
 }
 
-/// One immutable file. Dropping a directory entry or the mount handle
-/// does not release its reservation until the final open file closes.
-pub struct FatReadFile<D> {
-    map: FatFileMap,
-    inner: Arc<Owner<D>>,
-}
-
-impl<D: ReadPartition> FileSource for FatReadFile<D> {
-    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
-        Err(FsError::Unsupported)
-    }
-
-    fn range_len(&self) -> Option<usize> {
-        Some(self.map.len())
-    }
-
-    fn range_failed(&self) -> bool {
-        let epoch = &self.inner.epoch;
-        if let Some(slot) = self.inner.slot.try_lock()
-            && let Some(device) = slot.as_ref()
-            && device.current().is_none_or(|e| !Arc::ptr_eq(epoch, e))
-        {
-            epoch.retire();
-        }
-        !epoch.live()
-    }
-
-    fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {
-        if offset.checked_add(out.len()).is_none_or(|end| end > self.map.len()) {
-            return Err(FsError::Corrupted);
-        }
-        let result = self.inner.access(|view| self.map.read_at(view, offset, out));
-        if result.is_err() {
-            out.fill(0);
-        }
-        result
+fn error(failure: FatError) -> FsError {
+    match failure {
+        FatError::NotFound => FsError::NotFound,
+        FatError::UnsupportedGeometry => FsError::Unsupported,
+        FatError::Io => FsError::Device(BlockDeviceError::IoError),
+        _ => FsError::Corrupted,
     }
 }
 
 impl<D: ReadPartition> Owner<D> {
-    fn access<T>(&self, work: impl FnOnce(&mut View<'_, D>) -> Result<T, FatError>) -> Result<T, FsError> {
+    fn live(&self) -> bool {
+        if let Some(slot) = self.slot.try_lock()
+            && let Some(device) = slot.as_ref()
+            && device.current().is_none_or(|e| !Arc::ptr_eq(&self.epoch, e))
+        {
+            self.epoch.retire();
+        }
+        self.epoch.live()
+    }
+
+    fn access<T>(
+        &self, counts: Option<&mut ReadCounts>,
+        work: impl FnOnce(&mut View<'_, D>) -> Result<T, FsError>,
+    ) -> Result<T, FsError> {
         if !self.epoch.live() {
             return Err(FsError::InvalidHandle);
         }
         // Move the device out of its slot. A conflicting or recursive call
         // observes Busy. No spinlock is held during any sector transfer.
         let mut device = self.slot.try_lock().and_then(|mut slot| slot.take()).ok_or(FsError::Busy)?;
-        let mut view = View { epoch: &self.epoch, device: &mut device };
-        let result = if view.current() { work(&mut view) } else { Err(FatError::Io) };
+        let mut view = View { epoch: &self.epoch, device: &mut device, counts, metadata: true };
+        let result = if view.current() { work(&mut view) } else { Err(FsError::InvalidHandle) };
         // Retire before returning the port so another reader cannot race
         // a failed command or continue on a newly attached medium.
-        if !view.current() || matches!(result, Err(FatError::Io)) {
+        if !view.current() {
             self.epoch.retire();
         }
         *self.slot.lock() = Some(device);
         if !self.epoch.live() {
             return Err(FsError::Device(BlockDeviceError::IoError));
         }
-        result.map_err(|failure| match failure {
-            FatError::NotFound => FsError::NotFound,
-            FatError::UnsupportedGeometry => FsError::Unsupported,
-            _ => FsError::Corrupted,
-        })
+        result
     }
 }
 
 struct View<'a, D> {
     epoch: &'a Arc<MediaEpoch>,
     device: &'a mut D,
+    counts: Option<&'a mut ReadCounts>,
+    metadata: bool,
 }
 
 impl<D: ReadPartition> View<'_, D> {
+    fn volume(&mut self) -> Result<FatVolume<'_>, FsError> {
+        let sectors = self.epoch.sectors;
+        let volume = FatVolume::mount(self).map_err(error)?;
+        if volume.media.volume_sectors > sectors {
+            return Err(FsError::Unsupported);
+        }
+        Ok(volume)
+    }
+
     fn current(&self) -> bool {
         self.epoch.live() && self.device.current().is_some_and(|e| Arc::ptr_eq(e, self.epoch))
     }
@@ -227,8 +250,16 @@ impl<D: ReadPartition> SectorDevice for View<'_, D> {
         {
             return false;
         }
+        let start = self.counts.as_ref().and_then(|_| self.device.now_ns());
         let ok = self.device.read(lba, out);
-        self.current() && ok
+        if let Some(counts) = self.counts.as_deref_mut() {
+            counts.command(self.metadata, count as u64, ok, start, self.device.now_ns());
+        }
+        if !self.current() || !ok {
+            self.epoch.retire();
+            return false;
+        }
+        true
     }
 
     fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {

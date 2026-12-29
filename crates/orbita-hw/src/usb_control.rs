@@ -56,6 +56,12 @@ impl ConfigurationRead {
 }
 
 impl SetupPacket {
+    /// Request the highest logical unit on an already selected BOT interface.
+    #[cfg(feature = "test-source-desktop-usb")]
+    pub const fn storage_max_lun(interface: u8) -> Self {
+        Self::new(0xa1, 0xfe, 0, interface as u16, 1)
+    }
+
     /// Encodes `kind: u8`, `request: u8`, `value: u16`, `index: u16`
     /// and `length: u16` into the checked module's fixed packet layout.
     const fn new(kind: u8, request: u8, value: u16, index: u16, length: u16) -> Self {

@@ -133,7 +133,7 @@ fn no_payload_on_open_and_no_lock_or_name_lookup_during_io() {
     mount.inner.slot.lock().as_mut().unwrap().observe = Some(alloc::boxed::Box::new(move || {
         let owner = weak.upgrade().unwrap();
         assert!(owner.slot.try_lock().expect("DMA under lock").is_none());
-        assert!(matches!(owner.access(|_| Ok(())), Err(FsError::Busy)));
+        assert!(matches!(owner.access(None, |_| Ok(())), Err(FsError::Busy)));
         assert!(matches!(owner.epoch.reserve_writer(), Err(FsError::Busy)));
     }));
     let file = mount.open(PATH, &Partition::entry()).unwrap();
@@ -245,4 +245,64 @@ fn the_writer_and_the_mount_cannot_win_the_same_race() {
             assert_ne!(reader.is_ok(), writer.join().unwrap());
         });
     }
+}
+
+struct Timed(Partition, AtomicUsize);
+impl ReadPartition for Timed {
+    fn current(&self) -> Option<&Arc<MediaEpoch>> { self.0.current() }
+    fn read(&mut self, lba: u32, out: &mut [u8]) -> bool { self.0.read(lba, out) }
+    fn now_ns(&self) -> Option<u64> { Some(self.1.fetch_add(7, Ordering::Relaxed) as u64) }
+}
+
+#[test]
+fn inventory_does_not_charge_a_deferred_file_or_touch_its_payload() {
+    let disk = Partition::new(&MediaEpoch::new(SECTORS));
+    let events = disk.events.clone();
+    let mount = FatReadMount::new(Timed(disk, AtomicUsize::new(1))).unwrap();
+    let inventory = mount.clone();
+    let file = mount.deferred(PATH, &Partition::entry()).unwrap();
+    assert_eq!(file.counts(), Some(ReadCounts::default()));
+    assert_eq!(file.range_usage(), Some((0, 0)));
+    assert_eq!(events.headers.load(Ordering::SeqCst), 0);
+    assert!(inventory.is_live());
+    let entry = inventory.with_volume(|fat| {
+        Ok(fat.list_dir("/").map_err(error)?.pop().unwrap())
+    }).unwrap();
+    assert_eq!(entry, Partition::entry());
+    assert_eq!(file.read_at(LEN, &mut []), Ok(0));
+    assert!(file.read_at(LEN, &mut [1]).is_err());
+    assert_eq!(file.counts(), Some(ReadCounts::default()));
+    assert_eq!(events.body.load(Ordering::SeqCst), 0);
+
+    assert_eq!(file.read_at(0, &mut [0; 8]), Ok(8));
+    let first = file.counts().unwrap();
+    assert_eq!((first.extents, first.commands, first.sectors, first.reads, first.bytes), (1, 1, 1, 1, 8));
+    assert!(first.metadata_commands > 1 && first.metadata_sectors > 1);
+    assert_eq!(first.wait_ns, 7 * (first.commands + first.metadata_commands));
+    assert_eq!(file.range_usage(), Some((first.wait_ns, first.metadata_sectors + 1)));
+
+    events.fail.store(3, Ordering::SeqCst);
+    let mut out = vec![7; 2 * 65_536];
+    assert!(file.read_at(0, &mut out).is_err());
+    assert!(out.iter().all(|&b| b == 0));
+    let failed = file.counts().unwrap();
+    assert_eq!(failed.metadata_commands, first.metadata_commands);
+    assert_eq!(failed.metadata_sectors, first.metadata_sectors);
+    assert_eq!((failed.commands, failed.sectors, failed.reads, failed.bytes, failed.errors), (3, 129, 1, 8, 1));
+    assert_eq!(file.range_usage(), Some((first.wait_ns + 14, first.metadata_sectors + 129)));
+    assert!(file.range_failed() && !inventory.is_live());
+    assert!(file.read_at(0, &mut [0]).is_err());
+    assert_eq!(file.counts(), Some(failed));
+}
+
+#[test]
+fn recheck_after_volume_callback_and_report_a_missing_clock() {
+    let epoch = MediaEpoch::new(SECTORS);
+    let mount = FatReadMount::new(Partition::new(&epoch)).unwrap();
+    let file = mount.open(PATH, &Partition::entry()).unwrap();
+    assert_eq!(file.range_usage(), None);
+    assert!(!file.counts().unwrap().clock_ok);
+    assert!(mount.with_volume(|_| { epoch.retire(); Ok(1) }).is_err());
+    assert!(!mount.is_live() && file.range_failed());
+    assert!(mount.with_volume::<()>(|_| panic!("reused a retired partition")).is_err());
 }

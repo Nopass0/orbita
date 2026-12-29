@@ -209,6 +209,11 @@ enum Phase<'a> {
     Stream(usize),
     Out(&'a [u8]),
 }
+#[cfg(feature = "test-source-desktop-usb")]
+mod fixed;
+#[cfg(feature = "test-source-desktop-usb")]
+pub use fixed::ReadOnlyDisk;
+
 /// A BOT connection to a block device with 512-byte logical sectors.
 pub struct Disk<B> {
     bulk: B,
@@ -293,6 +298,10 @@ impl<B: Bulk> Disk<B> {
     /// Open only a ready direct-access SCSI device, with LUN zero and a
     /// capacity expressible with READ CAPACITY(10). Clear power-on attention.
     pub fn open(bulk: B) -> Result<Self, &'static str> {
+        Self::identify(bulk).map(|(disk, _)| disk)
+    }
+
+    fn identify(bulk: B) -> Result<(Self, [u8; 36]), &'static str> {
         let mut disk = Self {
             bulk,
             tag: 0,
@@ -324,7 +333,7 @@ impl<B: Bulk> Disk<B> {
         disk.sectors = u32::from_be_bytes(cap[..4].try_into().unwrap())
             .checked_add(1)
             .ok_or("large USB")?;
-        Ok(disk)
+        Ok((disk, id))
     }
 
     /// Logical capacity in sectors.
