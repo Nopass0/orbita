@@ -173,13 +173,16 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
     if setup is not None:
         report["setup"] = setup.report
-        report["interaction_confirmed"] = setup.report["returned"]
+        report["interaction_confirmed"] = result in ("installer_cancelled", "installer_cancel_observed")
+        report["clean_exit"] = job.get("exit") == 0 and "failure" not in job
         report["installation_completed"] = False
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
-    expected = "installer_cancelled" if setup else "window_candidate"
-    if result != expected or reads == 0 or requests == 0:
+    # The Discord probe tests two visible gestures on a disconnected installer.
+    # A nonzero vendor exit is separately reported. No result implies a completed install.
+    confirmed = report["interaction_confirmed"] if setup else result == "window_candidate"
+    if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
 

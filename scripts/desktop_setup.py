@@ -118,6 +118,10 @@ class Setup:
             self.report.update(paused=frame_timing.bounds(self.start, self.missing, self.first),
                                confirmed_ns=sample.finish-self.start)
             return "retry"
+        if self.first.start < self.start + presses[0]["up_ns"]:
+            raise ValueError("stale installer frame after retry")
+        self.report.update(retry_seen_ns=self.first.start-self.start,
+                           retry_confirmed_ns=sample.finish-self.start)
         return "cancel"
 
     def press(self, qmp, name, capture):
@@ -141,7 +145,26 @@ class Setup:
         presses.append(dict(action=name, down_ns=down-self.start, up_ns=up-self.start))
         move_pointer(qmp, 1540, 840)
 
+    def observed_cancel(self, job):
+        """Confirm only the offline gesture sequence and the pinned vendor exit pair."""
+        r = self.report
+        if (not r["returned"] or not self.center or "mount_ms" not in job or "failure" in job
+                or job.get("exit") != 2 or [p["action"] for p in r["presses"]] != ["retry", "cancel"]):
+            return False
+        # wait4 delivered a normal exit of 130, not a death from signal 2.
+        # Keep the launcher's own exit_group(2) in the exported receipt.
+        expected = dict(error=0, children=0, protocol=0, exit_call=231, reaped=1,
+                        api=1, copied=1, exec=1, status=130 << 8, child_exit=130)
+        if job.get("wait") != expected:
+            return False
+        retry, cancel = r["presses"]
+        return (0 < r["paused"]["upper_ns"] <= r["confirmed_ns"] <= retry["down_ns"]
+                < retry["up_ns"] <= r.get("retry_seen_ns", 0) < r.get("retry_confirmed_ns", 0)
+                <= cancel["down_ns"] < cancel["up_ns"] < r["return_upper_ns"])
+
     def result(self, job):
+        if self.observed_cancel(job):
+            return "installer_cancel_observed"
         if self.report["returned"] and job.get("exit") == 0 and "failure" not in job:
             return "installer_cancelled"
         if "exit" in job:

@@ -74,6 +74,37 @@ class PausedInstaller(unittest.TestCase):
         self.assertTrue(trial.report["returned"])
         self.assertEqual(trial.result(dict(job, exit=1)), "installer_exited")
         self.assertEqual(trial.result(dict(job, exit=0)), "installer_cancelled")
+        wait = dict(error=0, children=0, protocol=0, exit_call=231, reaped=1,
+                    api=1, copied=1, exec=1, status=33280, child_exit=130)
+        stopped = dict(job, exit=2, wait=wait)
+        self.assertEqual(trial.result(stopped), "installer_cancel_observed")
+        self.assertEqual(trial.result(dict(job, exit=2)), "installer_exited")
+        self.assertEqual(trial.result(dict(stopped, failure={})), "installer_exited")
+        for key in wait:
+            with self.subTest(key=key):
+                other = dict(wait)
+                other[key] ^= 1
+                self.assertEqual(trial.result(dict(stopped, wait=other)), "installer_exited")
+                other.pop(key)
+                self.assertEqual(trial.result(dict(stopped, wait=other)), "installer_exited")
+        # A signal number is not a normal process exit. A lone cancellation
+        # without a stable second pause is not the requested sequence.
+        self.assertEqual(trial.result(dict(stopped, wait=dict(wait, status=2))), "installer_exited")
+        for fields in (dict(retry_seen_ns=92), dict(return_upper_ns=180),
+                       dict(presses=trial.report["presses"][1:]), dict(confirmed_ns=91),
+                       dict(retry_confirmed_ns=171), dict(returned=False)):
+            with patch.dict(trial.report, fields):
+                self.assertEqual(trial.result(stopped), "installer_exited")
+
+    def test_stable_retry_requires_two_frames_captured_after_release(self):
+        trial = setup.Setup(blank(), 500)
+        trial.center = (932, 701)
+        trial.report["presses"].append(dict(action="retry", down_ns=50, up_ns=60))
+        frame = blocks()
+        job = dict(pid=2, mount_ms=5)
+        self.assertIsNone(trial.observe(job, frame, Sample(556, 563)))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            trial.observe(job, frame, Sample(570, 580))
 
     def test_failure_cannot_leave_the_mouse_pressed(self):
         trial = setup.Setup(blank(), 0)
