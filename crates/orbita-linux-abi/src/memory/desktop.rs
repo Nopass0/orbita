@@ -237,11 +237,15 @@ impl Memory {
         version: Version,
         spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
     ) -> Result<u64> {
-        // Match only the two checked wire profiles. Both keep exactly
-        // one executable span and can defer at most two file extents.
+        // All checked profiles have one executable span and at most two
+        // deferred extents. A sealed executable child can have a third
+        // private writable range, never an additional executable one.
         let expected: &[u32] = match spans.len() {
             3 => &[5, 1, 3],
             4 => &[1, 5, 3, 3],
+            #[cfg(feature = "source-tools")]
+            5 if matches!(&version, Version::File(_))
+                && version.len() == 9_678_384 && size == 9_703_424 => &[1, 5, 3, 3, 3],
             _ => return Err(EINVAL),
         };
         if size == 0 || size > MAX_SPAN || !size.is_multiple_of(PAGE)
@@ -264,7 +268,7 @@ impl Memory {
                 || file.is_empty() || file.start < previous || file.end > version.len()
                 || skip >= PAGE || file.start as u64 % PAGE != skip
                 || skip + file.len() as u64 > length
-                || expected.len() == 4 && index < 2 && skip + file.len() as u64 <= length - PAGE
+                || expected.len() >= 4 && index < 2 && skip + file.len() as u64 <= length - PAGE
                 || index == 0 && (offset != 0 || skip != 64 || file.start != 64)
             {
                 return Err(EINVAL);

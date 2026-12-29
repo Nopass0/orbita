@@ -9,6 +9,8 @@ authors.workspace = true
 [features]
 source-plan = []
 source-desktop-disk = ["source-desktop", "storage"]
+# Dedicated reply for a pinned secondary process, separate from the desktop catalog.
+source-desktop-tool = ["source-desktop-disk"]
 source-desktop-extra = ["source-desktop-disk", "dep:sha2"]
 source-desktop = ["source-plan", "dep:orbita-abi"]
 source-dynamic = ["source-plan"]

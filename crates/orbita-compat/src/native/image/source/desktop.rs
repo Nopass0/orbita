@@ -25,7 +25,10 @@ const INSTALLED: u64 = 0x18_0ddf_ffff;
 const _: () = assert!(INSTALLED & CATALOG == CATALOG && INSTALLED & !SPLIT_CATALOG == 0);
 
 #[derive(Default)]
-pub(super) struct Metadata([Option<Range<usize>>; 3]);
+pub(super) struct Metadata(
+    [Option<Range<usize>>; 3],
+    #[cfg(feature = "source-desktop-tool")] Option<Range<usize>>,
+);
 
 impl Metadata {
     pub(super) fn record(&mut self, range: Range<usize>, table: usize) -> bool {
@@ -54,7 +57,10 @@ impl Metadata {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.0.iter().flatten().map(Range::len).sum()
+        let total = self.0.iter().flatten().map(Range::len).sum::<usize>();
+        #[cfg(feature = "source-desktop-tool")]
+        let total = total + self.1.as_ref().map_or(0, Range::len);
+        total
     }
 }
 
@@ -153,10 +159,16 @@ impl Gate {
             return Err(Error::Format);
         }
         let table = self.extra.ok_or(Error::Format)?;
-        let [Some(interpreter), Some(names), suffix] = self.desktop.ok_or(Error::Format)?.0 else {
+        let metadata = self.desktop.ok_or(Error::Format)?;
+        #[cfg(feature = "source-desktop-tool")]
+        if metadata.1.is_some() {
+            return Err(Error::Format);
+        }
+        let [Some(interpreter), Some(names), suffix] = metadata.0 else {
             return Err(Error::Format);
         };
-        validate(size, used, reply, table, [interpreter, names], suffix)
+        validate(size, used, reply, table, [interpreter, names], suffix,
+            #[cfg(feature = "source-desktop-tool")] None)
     }
 }
 
@@ -186,11 +198,22 @@ fn validate(
     table: Range<usize>,
     names: [Range<usize>; 2],
     suffix: Option<Range<usize>>,
+    #[cfg(feature = "source-desktop-tool")] relocated: Option<Range<usize>>,
 ) -> Result<Plan> {
     // Never infer the protocol solely from the caller's profile byte.
     // The exact number and order of metadata reads bind the reply shape.
     let split = suffix.is_some();
-    let (records, expected) = if split { (SPLIT_SPANS, SPLIT_REPLY) } else { (SPANS, REPLY) };
+    let (records, expected, wide_profile) = if split {
+        (SPLIT_SPANS, SPLIT_REPLY, SPLIT_PROFILE)
+    } else {
+        (SPANS, REPLY, 0)
+    };
+    #[cfg(feature = "source-desktop-tool")]
+    let (records, expected, wide_profile) = if relocated.is_some() {
+        (tool::SPANS, tool::REPLY, tool::PROFILE)
+    } else {
+        (records, expected, wide_profile)
+    };
     if !SIZE.contains(&size) || reply.len() != expected {
         return Err(Error::Limit);
     }
@@ -199,7 +222,7 @@ fn validate(
     let count = word(head, 12) as usize;
     let profile = word(head, 20);
     let (imports, catalog) = if split {
-        if profile != SPLIT_PROFILE {
+        if profile != wide_profile {
             return Err(Error::Format);
         }
         (u64::from_le_bytes(tail.try_into().map_err(|_| Error::Format)?), SPLIT_CATALOG)
@@ -272,6 +295,8 @@ fn validate(
                 && (address..address + memory).contains(&entry) => (5, 0),
             (_, 2, 6) if contains(&table) => (3, 0),
             (true, 3, 6) => (3, 0),
+            #[cfg(feature = "source-desktop-tool")]
+            (true, 4, 6) if relocated.as_ref().is_some_and(contains) => (3, 0),
             _ => return Err(Error::Layout),
         };
         spans.push(Span {
@@ -292,6 +317,8 @@ fn validate(
     })
 }
 
+#[cfg(feature = "source-desktop-tool")]
+mod tool;
 #[cfg(feature = "source-desktop-disk")]
 mod disk;
 #[cfg(feature = "source-desktop-extra")]

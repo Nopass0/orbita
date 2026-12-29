@@ -21,6 +21,9 @@ const KEYBOARD: Pin = Pin {
 const KEYBOARD_PATH: &str = "/usr/lib/x86_64-linux-gnu/libxkbcommon.so.0";
 const READ: InodePermissions = InodePermissions(0o444);
 
+#[cfg(feature = "source-tools")]
+mod tools;
+
 struct Module(&'static [u8]);
 
 impl FileSource for Module {

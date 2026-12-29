@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "source-desktop-tool")]
+mod tool;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use orbita_fs::{FileSource, FsError};
 

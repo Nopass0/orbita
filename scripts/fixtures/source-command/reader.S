@@ -14,15 +14,27 @@
     .equ file_bound, 320 << 20
     .equ count_slot, 59
     .equ catalog_size, 37
-    /* Only 3 or 4 LOADs. NEEDED offsets occupy private slots past
-     * the largest reply (4096 + 24 + 4*20 + 8 = 4208), never its bytes. */
-    .equ needed_slot, 80            /* rsp+4224..rsp+4520. */
+    /* Up to 5 LOADs. NEEDED occupies private slots after the
+     * largest reply (4096 + 24 + 5*20 + 8 = 4228), never its bytes. */
+    .equ needed_slot, 81            /* rsp+4232..rsp+4528. */
 .else
     .equ file_bound, 1 << 20
     .equ count_slot, 60
     .equ catalog_size, 16
     .equ needed_slot, 44
 .endif
+/* Keep the extra checks inside a single executable desktop page.
+ * Local branches target the same refusal. Compact aliases add no code. */
+.macro reject name
+.ifdef ORBITA_DESKTOP
+    jmp 9f
+\name:
+    jmp .Lbad
+9:
+.else
+    .set \name, .Lbad
+.endif
+.endm
 .section .text
 .global _start
 .type _start,@function
@@ -35,7 +47,7 @@ _start:
     mov $16, %edx
     syscall
     cmp $16, %rax
-    jne .Lbad
+    jne .LbadHeader
     xor %eax, %eax
     lea 16(%rsp), %rsi
     mov $48, %edx
@@ -46,22 +58,23 @@ _start:
     syscall
     cmp $64, %rax
 .endif
-    jne .Lbad
+    jne .LbadHeader
 
     cmpl $0x464c457f, (%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpw $0x0102, 4(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpb $1, 6(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     movzbl 7(%rsp), %eax
     test %eax, %eax
     jz .Labi
     cmp $3, %eax
-    jne .Lbad
+    jne .LbadHeader
 .Labi:
+    reject .LbadHeader
     cmpq $0, 8(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     mov 16(%rsp), %eax
 .ifdef ORBITA_DESKTOP
     cmp $0x003e0003, %eax           /* Linked x86-64 PIE only. */
@@ -69,28 +82,28 @@ _start:
     and $-2, %eax
     cmp $0x003e0002, %eax           /* x86-64 ET_EXEC or ET_DYN. */
 .endif
-    jne .Lbad
+    jne .LbadHeader
     cmpl $1, 20(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpl $0, 28(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpq $64, 32(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpl $0, 48(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     cmpl $0x00380040, 52(%rsp)
-    jne .Lbad
+    jne .LbadHeader
     movzwl 56(%rsp), %r12d
     lea -1(%r12), %eax
     cmp $63, %eax
-    ja .Lbad
+    ja .LbadHeader
     imul $56, %r12d, %edx
     lea 64(%rsp), %rsi
     xor %eax, %eax
     xor %edi, %edi
     syscall
     cmp %rdx, %rax
-    jne .Lbad
+    jne .LbadHeader
 
     lea 4096(%rsp), %r13
     movabs $0x0101474e5242524f, %rax  /* ORBRNG, version 1, arch 1 */
@@ -154,98 +167,95 @@ _start:
     /* The linker needs a PIE main with a canonical original PHDR table.
      * The literal name is checked later in this process, never opened. */
     cmpw $3, 16(%rsp)
-    jne .Lbad
+    jne .LbadField
     cmpq $0, 5080(%rsp)
-    jne .Lbad
+    jne .LbadField
     cmpl $4, 4(%rsi)
-    jne .Lbad
+    jne .LbadField
     cmpq $28, 32(%rsi)
-    jne .Lbad
+    jne .LbadField
     cmpq $28, 40(%rsi)
-    jne .Lbad
+    jne .LbadField
+    reject .LbadField
     cmpq $1, 48(%rsi)
-    jne .Lbad
+    jne .LbadField
     mov 8(%rsi), %rax
-.ifdef ORBITA_DESKTOP
-    cmp 16(%rsi), %rax
-    jne .Lbad
-.else
     mov 16(%rsi), %rdx
     mov %rdx, 5104(%rsp)            /* Check the owner once LOADs are known. */
-.endif
     imul $56, 12(%r13), %edx
     add $64, %edx
     cmp %rdx, %rax
-    jb .Lbad
+    jb .LbadField
     cmp $file_bound-28, %rax
-    ja .Lbad
+    ja .LbadField
     mov %rax, 5080(%rsp)
     jmp .Ladvance
 .Ldynamic:
     /* One writable table entirely inside an initialized RW load. A plain
      * ET_DYN without DF_1_PIE is not a standalone executable. */
     cmpw $3, 16(%rsp)
-    jne .Lbad
+    jne .LbadField
     test %rbp, %rbp
-    jnz .Lbad
+    jnz .LbadField
     cmpl $6, 4(%rsi)
-    jne .Lbad
+    jne .LbadField
     cmpq $8, 48(%rsi)
-    jne .Lbad
+    jne .LbadField
     testb $7, 8(%rsi)
-    jnz .Lbad
+    jnz .LbadField
     mov 32(%rsi), %rax
     cmp 40(%rsi), %rax
-    jne .Lbad
+    jne .LbadField
     cmp $32, %rax
-    jb .Lbad
+    jb .LbadField
     cmp $3584, %rax
-    ja .Lbad
+    ja .LbadField
     test $15, %eax
-    jnz .Lbad
+    jnz .LbadField
     mov %rsi, %rbp
     jmp .Lfields
 .Ltls:
     /* Only a read-only TLS description for the linked static runtime.
      * Never install a TLS block, thread pointer or mapping from this row. */
     test %r15, %r15
-    jnz .Lbad
+    jnz .LbadWidth
     cmpl $4, 4(%rsi)
-    jne .Lbad
+    jne .LbadWidth
     cmpq $0, 48(%rsi)
-    je .Lbad
+    je .LbadWidth
     cmpq $4096, 48(%rsi)
-    ja .Lbad
+    ja .LbadWidth
     cmpq $0, 40(%rsi)
-    je .Lbad
+    je .LbadWidth
     cmpq $0x400000, 40(%rsi)        /* Same bound as the entire image. */
-    ja .Lbad
+    ja .LbadWidth
     mov 32(%rsi), %rax
     cmp 40(%rsi), %rax
-    ja .Lbad
+    ja .LbadWidth
     mov %rsi, %r15
     jmp .Lfields
 .Lload:
     cmp $48, %r14d
-    jae .Lbad
+    jae .LbadWidth
 .Lfields:
+    reject .LbadWidth
     mov 12(%rsi), %eax
     or 20(%rsi), %eax
     or 36(%rsi), %eax
     or 44(%rsi), %eax
-    jnz .Lbad                       /* No truncation to Orbita u32 fields. */
+    jnz .LbadWidth                       /* No truncation to Orbita u32 fields. */
     mov 48(%rsi), %rax
     cmp $0x200000, %rax
-    ja .Lbad
+    ja .LbadWidth
     test %rax, %rax
     jz .Lrecord
     lea -1(%rax), %rdx
     test %rax, %rdx
-    jnz .Lbad
+    jnz .LbadWidth
     mov 16(%rsi), %rax
     sub 8(%rsi), %rax
     test %rax, %rdx
-    jnz .Lbad
+    jnz .LbadWidth
 .Lrecord:
     cmp %r15, %rsi
     je .Ladvance
@@ -268,36 +278,53 @@ _start:
     dec %r12d
     jnz .Lnext
 .ifdef ORBITA_DESKTOP
-    /* RX/R/RW or R/RX/RW/RW. The selected R load owns all metadata
-     * outside DYNAMIC. The gate independently checks every interval. */
+    /* RX/R/RW or R/RX/RW/RW. A fifth RW holds only the relocated
+     * symbols and interpreter. The gate independently checks ranges. */
     cmpq $1, 5096(%rsp)
-    jne .Lbad
+    jne .LbadShape
     cmpq $0, 5080(%rsp)
-    je .Lbad
+    je .LbadShape
     test %rbp, %rbp
-    jz .Lbad
+    jz .LbadShape
     cmpl $6, 80(%r13)
-    jne .Lbad
+    jne .LbadShape
+    reject .LbadShape
     lea 44(%r13), %r11
     cmp $3, %r14d
     je .Lthree
     cmp $4, %r14d
-    jne .Lbad
+    je .Lfour
+    cmp $5, %r14d
+    jne .LbadShape
+    cmpl $13, 12(%r13)
+    jne .LbadShape
+    cmpl $6, 120(%r13)
+    jne .LbadShape
+    mov 112(%r13), %eax
+    cmp $5128, %eax                 /* 211 symbols + 64 literal bytes. */
+    jne .LbadShape
+    testl $4095, 108(%r13)
+    jnz .LbadShape
+    testl $4095, 104(%r13)
+    jnz .LbadShape
+    cmp 116(%r13), %eax             /* No zero fill in the metadata load. */
+    jne .LbadShape
+.Lfour:
     cmpl $6, 100(%r13)
-    jne .Lbad
+    jne .LbadShape
     cmpl $5, 60(%r13)
-    jne .Lbad
+    jne .LbadShape
     lea 24(%r13), %r11
     jmp .Lreadable
 .Lthree:
     cmpl $5, 40(%r13)
-    jne .Lbad
+    jne .LbadShape
 .Lreadable:
     cmpl $4, 16(%r11)
-    jne .Lbad
+    jne .LbadShape
     mov (%r11), %eax
     cmp 4(%r11), %eax               /* Read-only metadata has no bias. */
-    jne .Lbad
+    jne .LbadShape
 .else
     test %r14d, %r14d
     jz .Lbad
@@ -405,12 +432,32 @@ _start:
     jz .Lmetadata_read
 .ifdef ORBITA_DESKTOP
     mov 4(%r11), %edx
-    cmp %rdx, %rax
-    jb .Lbad
     mov 8(%r11), %r15d
     add %rdx, %r15                  /* End of the selected R load. */
+    mov 5104(%rsp), %rcx
+    cmp $5, %r14d
+    je .Ltrailing_path
+    cmp %rax, %rcx                  /* Ordinary PT_INTERP has no bias. */
+    jne .LbadPath
+    cmp %rdx, %rax
+    jb .LbadPath
     add $28, %rax
     cmp %rax, %r15                  /* Full interpreter in this load. */
+    jmp .Lpath_bound
+.Ltrailing_path:
+    /* Dedicated final load: 24*n symbols and a 64-byte suffix.
+     * Require the same nonnegative delta in both coordinates. */
+    sub 108(%r13), %eax
+    jb .LbadPath
+    mov 104(%r13), %edx
+    sub %rdx, %rcx
+    cmp %rcx, %rax
+    jne .LbadPath
+    add $64, %eax                   /* File offset already bounded below 320 MiB. */
+    cmp 112(%r13), %eax
+    jne .LbadPath
+    jmp .Lphdr
+.Lpath_bound:
 .else
     mov 5104(%rsp), %rdx
     cmp %rax, %rdx
@@ -418,15 +465,15 @@ _start:
     /* The relocated literal must fit the same initialized bytes in
      * both coordinates. The moved-symbol rule verifies its data LOAD. */
     cmp $5, %r14d
-    jne .Lbad
+    jne .LbadPath
     mov -20(%rdi), %ecx
     sub %rcx, %rdx
-    jb .Lbad
+    jb .LbadPath
     mov -16(%rdi), %ecx
     sub %rcx, %rax
-    jb .Lbad
+    jb .LbadPath
     cmp %rdx, %rax
-    jne .Lbad
+    jne .LbadPath
     add $28, %rax
     mov -12(%rdi), %ecx
     cmp %rax, %rcx
@@ -436,23 +483,25 @@ _start:
     cmp %eax, 32(%r13)              /* Full interpreter in first R span. */
 .Lpath_bound:
 .endif
-    jb .Lbad
+    jb .LbadPath
+.Lphdr:
+    reject .LbadPath
     mov 5088(%rsp), %rsi
     test %rsi, %rsi
-    jz .Lbad
+    jz .LbadPath
     cmpl $4, 4(%rsi)
-    jne .Lbad
+    jne .LbadPath
     cmpq $64, 8(%rsi)
-    jne .Lbad
+    jne .LbadPath
     cmpq $64, 16(%rsi)
-    jne .Lbad
+    jne .LbadPath
     imul $56, 12(%r13), %eax
     cmp %rax, 32(%rsi)
-    jne .Lbad
+    jne .LbadPath
     cmp %rax, 40(%rsi)
-    jne .Lbad
+    jne .LbadPath
     cmpq $8, 48(%rsi)
-    jne .Lbad
+    jne .LbadPath
 .Lmetadata_read:
     /* Both template checks are complete. Reuse the header scratch area.
      * pread64 can only target this single immutable stdin file version. */
@@ -564,24 +613,25 @@ _start:
     mov 39*8(%r14), %eax
     and $-2, %eax                   /* DF_1_NOW is optional. */
     cmp $0x08000000, %eax           /* DF_1_PIE required. */
-    jne .Lbad
+    jne .LbadTag
     testl $-9, 30*8(%r14)           /* Only DF_BIND_NOW. */
-    jnz .Lbad
+    jnz .LbadTag
     mov 21*8(%r14), %eax
     or 24*8(%r14), %eax             /* DEBUG and BIND_NOW carry no data. */
-    jnz .Lbad
+    jnz .LbadTag
 
+    reject .LbadTag
     /* Fixed-width companion tags. Reject a missing member in either
      * direction, even when an unmatched size field contains zero. */
 .macro companion ptr, tag, value
     bt $\ptr, %r8
     jc 1f
     bt $\tag, %r8
-    jc .Lbad
+    jc .LbadTag
     jmp 2f
 1:
     cmpl $\value, \tag*8(%r14)
-    jne .Lbad
+    jne .LbadTag
 2:
 .endm
     companion 6, 11, 24             /* SYMTAB, SYMENT */
@@ -591,9 +641,9 @@ _start:
     jnc .Lcheck_spans
     imul $24, 40*8(%r14), %rax
     test %rax, %rax
-    jz .Lbad
+    jz .LbadTag
     cmp 8*8(%r14), %rax
-    ja .Lbad                        /* RELACOUNT <= RELASZ / 24. */
+    ja .LbadTag                        /* RELACOUNT <= RELASZ / 24. */
 
 .Lcheck_spans:
     lea .Lrules(%rip), %r10
@@ -628,10 +678,16 @@ _start:
     jmp .Lbyte_span
 .Lword:
 .ifdef ORBITA_DESKTOP
+    cmp $4, %ecx
+    jne .Lver_word
+    cmpl $5, 16(%r13)               /* SysV hash words in the 5-load order. */
+    je .Luint32
+.Lver_word:
     cmp $42, %ecx
     jne .Ldouble_word
     cmpl $4, 16(%r13)
-    jne .Ldouble_word
+    jb .Ldouble_word
+.Luint32:
     test $3, %ebx                   /* Elf64_Verneed is word-aligned. */
     jnz .Lbad
     jmp .Lbyte_span
@@ -665,6 +721,17 @@ _start:
     add %rbx, %r9                   /* u32 + u32 in u64. */
     movzbl 2(%r10), %edi
     lea 24(%r13), %rsi
+.ifdef ORBITA_DESKTOP
+    /* Only the symbol table can point to the final data load.
+     * The SysV nchain check below proves its complete extent. */
+    cmp $6, %ecx
+    jne .Lspan
+    cmpl $5, 16(%r13)
+    jne .Lspan
+    cmp 104(%r13), %ebx
+    jne .Lbad
+    jmp .Lnext_rule
+.endif
 .Lspan:
     cmp %edi, 16(%rsi)
     jne .Lnext_span
@@ -686,6 +753,11 @@ _start:
 .endif
 .Lnext_span:
     add $20, %rsi
+.ifdef ORBITA_DESKTOP
+    lea 104(%r13), %rax             /* Never admit other pointers to load #5. */
+    cmp %rax, %rsi
+    jae .Lbad
+.endif
     cmp %r12, %rsi
     jb .Lspan
 .ifdef ORBITA_DESKTOP
@@ -852,7 +924,7 @@ _start:
     add 10*8(%r14), %rax
 .ifdef ORBITA_DESKTOP
     cmpl $4, 16(%r13)
-    je .Lsplit_order
+    jae .Lsplit_order
 .endif
     cmp 41*8(%r14), %rax
 .ifdef ORBITA_DESKTOP
@@ -905,7 +977,7 @@ _start:
     jb .Lminimum
 .ifdef ORBITA_DESKTOP
     cmpl $4, 16(%r13)
-    je .Lsplit_read
+    jae .Lsplit_read
 .endif
     mov 5*8(%r14), %r15
     add %rbx, %r15
@@ -925,33 +997,70 @@ _start:
      * symbol names or the potentially large gap before the first import.
      * SYMTAB, VERSYM, VERNEED, GNU_HASH, STRTAB, RELA are all in R. */
     cmp 7*8(%r14), %rax
-    ja .Lbad
+    ja .LbadSymbol
+    cmpl $5, 16(%r13)
+    je .Ltool_order
     bt $4, %r8                      /* No additional SysV hash in this order. */
-    jc .Lbad
+    jc .LbadSymbol
     mov 41*8(%r14), %rax
     sub 6*8(%r14), %rax
-    jbe .Lbad
+    jbe .LbadSymbol
     xor %edx, %edx
     mov $24, %ecx
     div %rcx                        /* Count every complete Elf64_Sym. */
     test %rdx, %rdx
-    jnz .Lbad
+    jnz .LbadSymbol
+    jmp .Lsymbol_count
+.Ltool_order:
+    /* Hash header in R. Its two arrays must fit before dynstr. Read
+     * the count only, never data from the symbols or the hash arrays. */
+    bt $38, %r8
+    jnc .LbadSymbol
+    testb $3, 41*8(%r14)            /* The 211 halfwords have two padding bytes. */
+    jnz .LbadSymbol
+    reject .LbadSymbol
+    mov 4*8(%r14), %r10
+    mov 38*8(%r14), %rax
+    add $16, %rax
+    cmp %rax, %r10
+    jb .LbadSymbol
+    lea 8(%r10), %rdx
+    cmp 5*8(%r14), %rdx
+    ja .LbadSymbol
+    mov $8, %edx
+    metadata
+    mov (%rsp), %edx
+    test %edx, %edx
+    jz .LbadSymbol
+    mov 4(%rsp), %eax
+    test %eax, %eax
+    jz .LbadSymbol
+    add %rax, %rdx
+    lea 8(%r10,%rdx,4), %rdx
+    cmp 5*8(%r14), %rdx
+    ja .LbadSymbol
+    imul $24, %rax, %rdx
+    add $64, %rdx
+    mov 112(%r13), %ecx
+    cmp %rcx, %rdx                  /* Complete symbols up to PT_INTERP. */
+    jne .LbadSymbol
+.Lsymbol_count:
     mov 41*8(%r14), %rdx
     lea (%rdx,%rax,2), %rax
     mov 42*8(%r14), %r15
     mov %r15, %rdx
     sub %rax, %rdx
     cmp $2, %rdx                    /* VERSYM plus optional word padding. */
-    ja .Lbad
+    ja .LbadSymbol
     mov 38*8(%r14), %rdx
     lea 16(%rdx), %rax
     cmp 5*8(%r14), %rax
-    ja .Lbad
+    ja .LbadSymbol
     sub %r15, %rdx                  /* [VERNEED, GNU_HASH). */
     cmp $32, %rdx
-    jb .Lbad
+    jb .LbadSymbol
     cmp $3584, %rdx
-    ja .Lbad
+    ja .LbadSymbol
     jmp .Lfind_minimum
 .Lsplit_read:
     mov 10*8(%r14), %r9
@@ -1087,7 +1196,7 @@ _start:
     je .Lcursor
 .ifdef ORBITA_DESKTOP
     cmpl $4, 16(%r13)
-    jne .Lbad
+    jb .Lbad
 .else
     test %rbx, %rbx
     jns .Lbad
@@ -1165,7 +1274,7 @@ _start:
     je .Lversions_done
 .ifdef ORBITA_DESKTOP
     cmpl $4, 16(%r13)
-    jne .Lbad
+    jb .Lbad
 .else
     test %rbx, %rbx
     jns .Lbad
@@ -1182,9 +1291,15 @@ _start:
     jne .Lalignment
 .Lversions_done:
 .ifdef ORBITA_DESKTOP
-    cmpl $4, 16(%r13)
-    jne .Lshort_mask
-    movl $5, 20(%r13)               /* Four LOADs followed by a u64 mask. */
+    mov 16(%r13), %eax
+    cmp $4, %eax
+    jb .Lshort_mask
+    je .Lwide_mask
+    cmp $0x2000000f, %r8            /* Exactly five existing direct IDs. */
+    jne .Lbad
+.Lwide_mask:
+    inc %eax
+    mov %eax, 20(%r13)              /* Profile 5 or 6 and trailing u64 mask. */
     mov %r8, (%r12)
     add $8, %r12
     jmp .Lstandalone
@@ -1234,7 +1349,7 @@ _start:
     .asciz "librt.so.1"
     .byte 21
     .asciz "ld-linux-x86-64.so.2"
-    /* Bits 15..36 are only valid in profile 5. */
+    /* Profile 5 can use bits 15..36. Profile 6 allows only bit 29 here. */
     .byte 12
     .asciz "libX11.so.6"
     .byte 19

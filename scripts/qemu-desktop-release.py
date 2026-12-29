@@ -137,7 +137,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
                   operations=requests, hold_ns=released-start, window_log_ns=saw_window,
                   screenshots_ns=frames, changed_fraction=samples, media=pins,
                   vendor_sha256=release.PROGRAMS[app][0],
-                  entry_only=not any(".files/" in key for key in pins))
+                  private_executable=any(".tools/" in key for key in pins),
+                  entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
@@ -145,7 +146,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
         raise ValueError("no sustained upstream desktop frame")
 
 
-def verify_inputs(pins, app, program, resources):
+def verify_inputs(pins, app, program, resources, tools=()):
     """Check the one selected program and the complete, fixed set of required data."""
     key = BUILD["program_path"](program)
     expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
@@ -158,6 +159,12 @@ def verify_inputs(pins, app, program, resources):
         expected[path] = (release.DATA[app][name], release.deb.digest(source))
     if resources and len(expected) != len(release.DATA[app]) + 1:
         raise ValueError("incomplete program data")
+    if tools:
+        (source, path), locks = release.private.binding([program], tools)
+        if (not resources or app != release.private.PARENT or expected[key] != locks[key]
+                or release.deb.digest(source) != locks[path][1]):
+            raise ValueError("incorrect executable pair")
+        expected[path] = locks[path]
     if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
         raise ValueError("unexpected program or data on USB")
 
@@ -165,14 +172,15 @@ def verify_inputs(pins, app, program, resources):
 def boot(args, program):
     pins = {}
     resources = release.resources_for(args.app, program) if args.resources else []
+    tools = release.tools_for(args.app, program) if args.updater_root else []
 
     def media(image):
         if pins:
             raise ValueError("require one fresh boot")
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
-                                extra=args.extra, resources=resources)
+                                extra=args.extra, resources=resources, tools=tools)
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
-        verify_inputs(pins, args.app, program, resources)
+        verify_inputs(pins, args.app, program, resources, tools)
 
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins),
@@ -186,8 +194,14 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
+    parser.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
-    with tempfile.TemporaryDirectory() as directory:
-        boot(args, release.download(args.app, Path(directory), resources=args.resources))
+    if args.updater_root:
+        if args.app != release.private.PARENT or not args.resources:
+            parser.error("--updater-root requires Discord and --resources")
+        boot(args, args.updater_root / release.private.PARENT)
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            boot(args, release.download(args.app, Path(directory), resources=args.resources))

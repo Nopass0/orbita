@@ -149,6 +149,25 @@ fn stage_runtime(out: &Path, root: Option<&Path>) {
     }
 }
 
+// Called only after selected() authenticated the full system volume. No
+// supplementary application can supply a replacement for these two modules.
+#[cfg(feature = "desktop-usb-tools")]
+fn tool_runtime(archive: &[u8]) -> Option<[&[u8]; 2]> {
+    if archive.len() != ARCHIVE_SIZE {
+        return None;
+    }
+    let dl = archive.get(19_011_584..19_011_584 + 14_408)?;
+    let math = archive.get(37_644_288..37_644_288 + 977_112)?;
+    if format!("{:x}", Sha256::digest(dl))
+        != "80372b629d20237615f8fff8a503331dbe2e64f8a5f04ba755e80d1e6a5c437f"
+        || format!("{:x}", Sha256::digest(math))
+            != "a9e4785bb1e4124daf0c36b68256beafd228d5d7a9b43fbc93b374788929e07d"
+    {
+        return None;
+    }
+    Some([dl, math])
+}
+
 pub(super) fn stage(out: &Path) {
     println!("cargo:rerun-if-changed=build/source_system.rs");
     #[cfg(feature = "desktop-usb-files")]
@@ -164,6 +183,13 @@ pub(super) fn stage(out: &Path) {
     let parts = selected(&mut bytes).expect("invalid desktop package or unrecognized system library");
     for ((_, output, _, _), data) in FILES.into_iter().zip(parts) {
         fs::write(out.join(output), data).expect("stage private desktop library");
+    }
+    #[cfg(feature = "desktop-usb-tools")]
+    {
+        assert!(extra.is_some(), "secondary executable requires the reviewed runtime");
+        let [dl, math] = tool_runtime(&bytes).expect("secondary executable requires the full system archive");
+        fs::write(out.join("source-dl"), dl).expect("stage system dynamic linking module");
+        fs::write(out.join("source-math"), math).expect("stage system math module");
     }
 }
 

@@ -4,6 +4,9 @@ mod source_reader;
 #[cfg(feature = "desktop-source-window")]
 #[path = "build/source_system.rs"]
 mod source_system;
+#[cfg(feature = "desktop-usb-tools")]
+#[path = "build/source_tool.rs"]
+mod source_tool;
 
 use std::env;
 use std::fs;
@@ -109,6 +112,8 @@ fn main() {
     source_reader::stage(&out);
     #[cfg(feature = "desktop-source-window")]
     source_system::stage(&out);
+    #[cfg(feature = "desktop-usb-tools")]
+    source_tool::stage(&out);
     compile_compositor(&out, "../orbita-sdk/src/compose.wgsl", "compose.spv");
     compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");
     bake_startup(&out);

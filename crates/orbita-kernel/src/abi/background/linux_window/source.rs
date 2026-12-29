@@ -52,7 +52,10 @@ impl Pending {
     fn bind_data(self: Box<Self>, fs: &mut MemoryVolume) -> Result<SourceWindow, String> {
         let items = crate::boot::packages::desktop::program_data(fs, &self.path)
             .map_err(|_| "source data registration lost")?;
-        if items.is_empty() { return Ok(self.program); }
+        let empty = items.is_empty();
+        #[cfg(feature = "desktop-usb-tools")]
+        let empty = empty && !self.program.has_source_tool();
+        if empty { return Ok(self.program); }
         let compact = match &self.authority {
             Some(Authority::Usb(file)) => Some(file),
             None => None,
@@ -186,6 +189,10 @@ fn start_client(
             ));
         });
         let program = program?;
+        #[cfg(feature = "desktop-usb-tools")]
+        let program = if matches!(&authority, Authority::Usb(_)) {
+            crate::abi::foreign::source::desktop::attach_tool(fs, uid, path, program)?
+        } else { program };
         #[cfg(feature = "test-source-window")]
         { counters = (opened, micros(), program.system_bytes()); }
         #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]

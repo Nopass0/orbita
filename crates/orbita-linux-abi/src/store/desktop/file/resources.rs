@@ -7,6 +7,11 @@ use alloc::{format, rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::{Cell, OnceCell}, ops::Range};
 use orbita_fs::{AccessRequest, FileSource, InodeId, MemoryVolume};
 
+#[cfg(feature = "source-tools")]
+pub(crate) mod tools;
+#[cfg(feature = "source-tools")]
+use alloc::boxed::Box;
+
 const DENIED: i32 = 13;
 const MAX_DATA: usize = 32 << 20;
 const MAX_SET: usize = 96 << 20;
@@ -57,8 +62,8 @@ impl Input {
         let path = &self.disk;
         let meta = fs.metadata_literal_file(path).map_err(|_| DENIED)?;
         // The normal programs directory also contains unrelated executables.
-        // Only the dedicated data tree must remain frozen and root-owned.
-        if !execute {
+        // Every private subdirectory must remain frozen and root-owned.
+        if !execute || parent(path) != "/programs" {
             let mut folder = parent(path);
             while folder != "/programs" {
                 let dir = fs.stat_path_nofollow(folder).map_err(|_| DENIED)?;
@@ -91,6 +96,8 @@ pub(crate) struct Plan {
     epoch: (usize, u64),
     main: Input,
     files: Vec<Input>,
+    #[cfg(feature = "source-tools")]
+    tool: Option<Box<tools::Queued>>,
 }
 
 impl Plan {
@@ -98,12 +105,19 @@ impl Plan {
         fs: &mut MemoryVolume, uid: u32, path: &str,
         files: Vec<(String, Arc<dyn FileSource>)>,
     ) -> Result<Self> {
+        Self::collect(fs, uid, path, files, false)
+    }
+
+    fn collect(
+        fs: &mut MemoryVolume, uid: u32, path: &str,
+        files: Vec<(String, Arc<dyn FileSource>)>, allow_empty: bool,
+    ) -> Result<Self> {
         use orbita_compat::native::image::source::selected_source;
         let source = selected_source(fs, uid, path).map_err(|_| DENIED)?;
         let owner = path.strip_prefix("/programs/").ok_or(DENIED)?;
         let root = format!("/opt/{owner}");
         let main = Input::bind(fs, uid, path.into(), format!("{root}/{owner}"), source, true)?;
-        if files.is_empty() || files.len() > 32 || !main_path(&main.guest) {
+        if (!allow_empty && files.is_empty()) || files.len() > 32 || !main_path(&main.guest) {
             return Err(DENIED);
         }
         let mut inputs = Vec::<Input>::new();
@@ -130,7 +144,11 @@ impl Plan {
             }
             inputs.push(input);
         }
-        Ok(Self { uid, epoch: fs.desktop_epoch(), main, files: inputs })
+        Ok(Self {
+            uid, epoch: fs.desktop_epoch(), main, files: inputs,
+            #[cfg(feature = "source-tools")]
+            tool: None,
+        })
     }
 
     pub(crate) fn path(&self) -> &str {
@@ -175,7 +193,13 @@ impl Plan {
             store.modes.insert(path.into(), 0o444);
             readers.push(reader);
         }
-        store.resources = Some(Rc::new(Bound { plan: self, readers }));
+        #[cfg(feature = "source-tools")]
+        let tool = self.tool.as_ref().map(|t| t.install(store)).transpose()?;
+        store.resources = Some(Rc::new(Bound {
+            plan: self, readers,
+            #[cfg(feature = "source-tools")]
+            tool,
+        }));
         Ok(())
     }
 }
@@ -247,6 +271,8 @@ impl Reader for Data {
 pub(crate) struct Bound {
     plan: Plan,
     readers: Vec<Rc<Data>>,
+    #[cfg(feature = "source-tools")]
+    tool: Option<tools::Installed>,
 }
 
 pub(crate) enum Access<'a> {
@@ -301,6 +327,9 @@ impl Bound {
     pub(crate) fn uid(&self) -> u32 { self.plan.uid }
 
     pub(crate) fn grant(&self, fs: &MemoryVolume) -> Result<()> {
+        #[cfg(feature = "source-tools")]
+        self.tool_grant(fs)?;
+        #[cfg(not(feature = "source-tools"))]
         self.check_main(fs)?;
         for item in &self.plan.files {
             item.check(fs, self.plan.uid, false)?;
@@ -316,6 +345,8 @@ impl Bound {
             return Err(DENIED);
         }
         let direct_exe = raw == "/proc/self/exe" && path == raw && key == self.plan.path();
+        #[cfg(feature = "source-tools")]
+        let direct_exe = direct_exe || (raw == "/proc/self/exe" && path == raw && self.is_tool(key));
         let literal = raw.strip_prefix("./").unwrap_or(raw);
         if !direct_exe && (path != key
             || raw.starts_with('/') && raw != key
@@ -329,6 +360,8 @@ impl Bound {
             self.check_main(fs)?;
         }
         if !self.plan.main.current() { return Err(DENIED); }
+        #[cfg(feature = "source-tools")]
+        self.tool_open(key, access)?;
         if let Some(i) = self.plan.files.iter().position(|item| item.guest == key) {
             let item = &self.plan.files[i];
             if let Access::Volume(fs) = access {

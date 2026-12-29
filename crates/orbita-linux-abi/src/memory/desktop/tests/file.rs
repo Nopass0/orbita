@@ -6,6 +6,8 @@ use core::sync::atomic::Ordering;
 mod groups;
 #[cfg(feature = "source-r128")]
 mod pair;
+#[cfg(feature = "source-tools")]
+mod tool;
 
 #[test]
 fn split_disk_reads_only_edges_and_private_data_and_rolls_back_the_last_read() {

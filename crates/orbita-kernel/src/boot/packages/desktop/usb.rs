@@ -28,6 +28,10 @@ type Mount = FatReadMount<Partition>;
 mod resources;
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use resources::program_data;
+#[cfg(feature = "desktop-usb-tools")]
+mod tools;
+#[cfg(feature = "desktop-usb-tools")]
+pub(crate) use tools::program_tool;
 
 #[cfg(feature = "desktop-usb-extra")]
 mod supplement;
@@ -140,6 +144,8 @@ struct Catalog {
     extra: Option<System>,
     #[cfg(feature = "desktop-usb-resources")]
     data: resources::Registered,
+    #[cfg(feature = "desktop-usb-tools")]
+    tool: Option<tools::Registered>,
     entries: Vec<Program>,
 }
 
@@ -299,6 +305,8 @@ struct Inventory {
     entries: Vec<(String, FatDirEntry)>,
     #[cfg(feature = "desktop-usb-resources")]
     data: Vec<resources::Item>,
+    #[cfg(feature = "desktop-usb-tools")]
+    tool: Option<FatDirEntry>,
 }
 
 fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
@@ -312,7 +320,14 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     let mut entries = Vec::new();
     #[cfg(feature = "desktop-usb-resources")]
     let mut folders = Vec::new();
+    #[cfg(feature = "desktop-usb-tools")]
+    let mut tool = None;
     for entry in fat.list_dir("/programs").map_err(|_| FsError::NotFound)? {
+        #[cfg(feature = "desktop-usb-tools")]
+        if entry.is_dir && entry.name.to_ascii_lowercase().ends_with(".tools") {
+            if tool.replace(entry).is_some() { return Err(FsError::Corrupted); }
+            continue;
+        }
         #[cfg(feature = "desktop-usb-resources")]
         if entry.is_dir && entry.name.to_ascii_lowercase().ends_with(".files") {
             if folders.len() == 128 { return Err(FsError::Corrupted); }
@@ -352,8 +367,12 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     let system = if large { Some(archive(fat)?) } else { None };
     #[cfg(feature = "desktop-usb-resources")]
     let data = resources::discover(fat, folders, &entries)?;
+    #[cfg(feature = "desktop-usb-tools")]
+    let tool = tool.map(|dir| tools::discover(fat, dir, &entries)).transpose()?;
     Ok(Inventory {
         system, entries,
+        #[cfg(feature = "desktop-usb-tools")]
+        tool,
         #[cfg(feature = "desktop-usb-resources")]
         data,
     })
@@ -389,11 +408,15 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     }
     let Inventory {
         system: entry, entries: programs,
+        #[cfg(feature = "desktop-usb-tools")]
+        tool: child,
         #[cfg(feature = "desktop-usb-resources")]
         data: items,
     } = mount.with_volume(inventory)?;
     #[cfg(feature = "desktop-usb-resources")]
     let mut data = resources::Registered::default();
+    #[cfg(feature = "desktop-usb-tools")]
+    let mut tool = None;
     fs.create_dir_all("/system")?;
     fs.create_dir_all("/programs")?;
     let mut entries = Vec::new();
@@ -437,12 +460,18 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         }
         #[cfg(feature = "desktop-usb-resources")]
         data.install(fs, mount, items)?;
+        #[cfg(feature = "desktop-usb-tools")]
+        if let Some(entry) = child {
+            tool = Some(tools::register(fs, mount, entry)?);
+        }
         if !mount.is_live() {
             return Err(FsError::InvalidHandle);
         }
         Ok(())
     })();
     if let Err(e) = result {
+        #[cfg(feature = "desktop-usb-tools")]
+        if let Some(tool) = tool { tool.rollback(fs); }
         #[cfg(feature = "desktop-usb-resources")]
         data.rollback(fs);
         for file in entries {
@@ -463,6 +492,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     // Only the boot processor, before handing the volume to the desktop.
     CATALOG.call_once(|| Catalog {
         system,
+        #[cfg(feature = "desktop-usb-tools")]
+        tool,
         #[cfg(feature = "desktop-usb-extra")]
         extra,
         #[cfg(feature = "desktop-usb-resources")]

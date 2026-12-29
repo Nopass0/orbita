@@ -139,6 +139,11 @@ impl ParkedDesktop {
         let grant = match &self.access {
             #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
             Access::Isolated if self.machine.fs.resources.is_some() => {
+                #[cfg(feature = "source-tools")]
+                if self.machine.fs.resources.as_ref().is_some_and(|data| data.has_tool() && data.tool_grant(fs).is_err()) {
+                    self.access = Access::Revoked;
+                    return Err(WindowFailure::Revoked);
+                }
                 let app = self.app.take().expect("non-reentrant scheduler turn");
                 let mut active = app.with_home(None);
                 active.machine.resource_access = Some(ResourceAccess::Volume(fs));

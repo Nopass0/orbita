@@ -5,6 +5,9 @@ use crate::store::desktop::file::{TEST_ROOT, resources::Plan};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use orbita_fs::{FileSource, FsError};
 
+#[cfg(feature = "source-tools")]
+mod tools;
+
 const PROGRAM: &str = "/programs/player";
 const CONFIG: &str = "/programs/.player.files/launcher.conf";
 const LOCALE: &str = "/programs/.player.files/locales/en-US.pak";

@@ -103,6 +103,35 @@ impl Gate {
             };
             (plan, supplement)
         };
+        DiskImage::seal(source, plan, #[cfg(feature = "source-desktop-extra")] supplement)
+    }
+
+    #[cfg(feature = "source-desktop-tool")]
+    pub(in crate::native) fn finish_tool(
+        self, source: Arc<dyn FileSource>, size: usize, used: usize, reply: &[u8],
+    ) -> Result<DiskImage> {
+        if size != 9_678_384 || source.range_failed() || source.range_len() != Some(size) {
+            return Err(Error::Layout);
+        }
+        // Do not widen INSTALLED for other programs or use the extra archive.
+        // The approved child requests exactly libc, dl, m, pthread and gcc.
+        let plan = self.tool_layout(size, used, reply)?;
+        if plan.imports != ((1 << 29) | 0x0f) || plan.spans.len() != 5 {
+            return Err(Error::Dynamic);
+        }
+        let image = DiskImage::seal(source, plan, #[cfg(feature = "source-desktop-extra")] None)?;
+        if image.source.range_failed() || image.source.range_len() != Some(size) {
+            return Err(Error::Layout);
+        }
+        Ok(image)
+    }
+}
+
+impl DiskImage {
+    fn seal(
+        source: Arc<dyn FileSource>, plan: Plan,
+        #[cfg(feature = "source-desktop-extra")] supplement: Option<DesktopSupplement>,
+    ) -> Result<Self> {
         // check_payload only looks for a four-byte signature. Do not fetch
         // the body of any span at admission or cross into the next one.
         for span in &plan.spans {

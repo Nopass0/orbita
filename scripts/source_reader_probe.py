@@ -19,7 +19,7 @@ def _reply(status, used, data, expected_count, spans):
     if status != 0 or len(data) < REPLY.size:
         raise ValueError("unexpected reader outcome")
     magic, _, count, records, profile = REPLY.unpack_from(data)
-    extra = 8 if profile == 5 else 0
+    extra = 8 if profile in (5, 6) else 0
     if (magic != b"ORBRNG\x01\x01" or count != expected_count or not 1 <= count <= 64
             or used != 64 + count * 56 or not 1 <= records <= min(48, count)
             or records != len(spans) or len(data) != REPLY.size + 20 * records + extra):
@@ -32,8 +32,11 @@ def _reply(status, used, data, expected_count, spans):
     result = {"result": "ranges", "sequential_bytes": used, "records": records}
     if extra:
         mask = struct.unpack_from("<Q", data, len(data)-8)[0]
-        if ([span["flags"] for span in spans] != [4, 5, 6, 6]
-                or not mask & 1 or mask >> 37):
+        flags = [span["flags"] for span in spans]
+        if profile == 6:
+            if flags != [4, 5, 6, 6, 6] or mask != (1 << 29) | 15:
+                raise ValueError("invalid five-span tool")
+        elif flags != [4, 5, 6, 6] or not mask & 1 or mask >> 37:
             raise ValueError("invalid four-span catalog")
         result["direct_imports"] = mask.bit_count()
     return result

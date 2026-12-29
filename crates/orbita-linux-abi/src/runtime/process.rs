@@ -912,6 +912,20 @@ impl Machine<'_> {
         if args.is_empty() {
             args.push(String::new());
         }
+        // Only a direct request may select the private tool. Interpreters,
+        // built-ins and renamed aliases still go through code_file.
+        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(files) = self.fs.resources.clone().filter(|data| data.has_tool()) {
+            let (literal, key) = self.source_exec_paths(&requested)?;
+            if let Some(plan) = files.program(
+                &self.fs, self.resource_access.as_ref(), &requested, &literal, &key,
+            )? {
+                if self.fs.command(&key).is_some() { return Err(13); }
+                return self.exec_resolved(
+                    regs, key, alloc::borrow::Cow::Borrowed(&args), env, Some(plan),
+                );
+            }
+        }
         let (path, args) = scripts::resolve(self, &requested, &args, &env)?;
         if self.fs.command(&path).is_some() {
             // A built-in can consume inherited descriptors synchronously,
@@ -921,9 +935,17 @@ impl Machine<'_> {
                 // Built-in I/O has no guest syscall frame for this filter.
                 return Err(13);
             }
-            return self.with_native_fds(|m| m.exec_resolved(regs, path, args, env));
+            return self.with_native_fds(|m| m.exec_resolved(
+                regs, path, args, env,
+                #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+                None,
+            ));
         }
-        self.exec_resolved(regs, path, args, env)
+        self.exec_resolved(
+            regs, path, args, env,
+            #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+            None,
+        )
     }
 
     fn exec_resolved(
@@ -932,6 +954,8 @@ impl Machine<'_> {
         path: String,
         args: alloc::borrow::Cow<'_, [String]>,
         env: Vec<String>,
+        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+        tool: Option<&crate::runtime::console::linked::SourceMain>,
     ) -> Result<u64> {
         let (path, args, env) = if let Some(name) = self.fs.command(&path) {
             // A built-in executes synchronously and may write to inherited
@@ -963,6 +987,8 @@ impl Machine<'_> {
         let verified = self.fs.primary_plan(&path)?.is_some();
         #[cfg(not(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita")))))]
         let verified = false;
+        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+        let verified = verified || tool.is_some();
         if !verified {
             let image = self.fs.file(&path)?;
             super::Image::from_file(&image).map_err(|_| 8)?;
@@ -983,7 +1009,15 @@ impl Machine<'_> {
         { local.usage = self.local.usage; }
         local.private = Default::default();
         let previous = mem::replace(&mut self.local, local);
-        match self.load_path(&path, &args, &env, Some(&old)) {
+        #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+        let loaded = if let Some(main) = tool {
+            main.exec(self, &path, &args, &env)
+        } else {
+            self.load_path(&path, &args, &env, Some(&old))
+        };
+        #[cfg(not(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita")))))]
+        let loaded = self.load_path(&path, &args, &env, Some(&old));
+        match loaded {
             Ok(next) => {
                 *regs = next;
             }

@@ -11,6 +11,7 @@ import runpy
 import tempfile
 
 import deb_command as deb
+import desktop_tool as private
 import upstream_apps as upstream
 
 
@@ -111,7 +112,35 @@ def copy_member(package, entry, size, output, *, data=None, directory=None):
         raise ValueError("no pinned executable")
 
 
-def download(app, folder, *, resources=False):
+def copy_tool(package, entry, root):
+    """Separate executable selection. Hash the actual member, including a short last page."""
+    if (entry != upstream.DISCORD_PROGRAM or (root / "program").stat().st_size != private.PARENT_PIN[0]
+            or deb.digest(root / "program") != private.PARENT_PIN[1]):
+        raise ValueError("unexpected parent program")
+    child = root / private.NAME
+    with child.open("xb") as output:
+        copy_member(package, str(PurePosixPath(entry).with_name(private.NAME)), private.TOOL_PIN[0], output)
+    with child.open("rb") as source, (root / private.PAGES).open("xb") as table:
+        report = upstream.program_pages(source, source.read(20), private.TOOL_PIN[0], table)
+    if (report["sha256"] != private.TOOL_PIN[1]
+            or (report["pages"] * 32, report["page_table_sha256"]) != private.TABLE_PIN):
+        raise ValueError("unreviewed private executable or page table")
+
+
+def tools_for(app, program):
+    """Accept the fixed pair from a private staging directory, never a wildcard."""
+    directory = program.parent / (private.PARENT + ".tools")
+    child = directory / private.NAME
+    if (app != private.PARENT or program.name != app or directory.is_symlink()
+            or not directory.is_dir() or child.is_symlink() or not child.is_file()
+            or child.stat().st_size != private.TOOL_PIN[0]):
+        raise ValueError("unexpected private executable")
+    return [(app, private.NAME, child)]
+
+
+def download(app, folder, *, resources=False, tools=False):
+    if tools and (app != private.PARENT or not resources):
+        raise ValueError("private executable requires the reviewed Discord launch with data")
     digest, size, entry, length = PROGRAMS[app]
     url, hosts, package_name = upstream.OFFICIAL[app]
     path = folder / Path(entry).name
@@ -136,13 +165,19 @@ def download(app, folder, *, resources=False):
         manifest = DATA[app] if resources else {}
         with (root / "program").open("xb") as out:
             copy_member(package, entry, length, out, data=manifest, directory=root)
+        if tools:
+            copy_tool(package, entry, root)
+            binaries = folder / (path.name + ".tools")
+            binaries.mkdir()
+            (binaries / private.NAME).hardlink_to(root / private.NAME)
+            (folder / private.PAGES).hardlink_to(root / private.PAGES)
         # The optional target is a fresh directory in this test's temporary
         # root. A failed or partial copy must never produce an executable.
         if manifest:
-            private = folder / (path.name + ".files")
-            private.mkdir()
+            data_dir = folder / (path.name + ".files")
+            data_dir.mkdir()
             for i in range(len(manifest)):
-                (private / f"data-{i}").hardlink_to(root / f"data-{i}")
+                (data_dir / f"data-{i}").hardlink_to(root / f"data-{i}")
         path.hardlink_to(root / "program")
     return path
 
@@ -169,7 +204,11 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--tool", type=Path)
     parser.add_argument("--fetch", action="store_true")
+    parser.add_argument("--with-updater", action="store_true",
+                        help="include the reviewed Discord launcher data, executable and build-only digests")
     args = parser.parse_args()
+    if args.with_updater and args.profile != private.PARENT:
+        parser.error("--with-updater is restricted to the reviewed Discord release")
     if args.profile == "runtime":
         if not args.cache or not args.tool:
             parser.error("runtime requires --cache and --tool")
@@ -178,5 +217,5 @@ if __name__ == "__main__":
         if args.cache or args.tool or args.fetch:
             parser.error("supply only the release name and new output directory")
         args.out.mkdir()
-        program = download(args.profile, args.out)
+        program = download(args.profile, args.out, resources=args.with_updater, tools=args.with_updater)
         print(program.name, program.stat().st_size, deb.digest(program))

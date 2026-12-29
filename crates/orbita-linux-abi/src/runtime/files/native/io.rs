@@ -14,6 +14,13 @@ impl Machine<'_> {
         self.resolve_file(&self.path_at(&self.cwd, name)?)
     }
 
+    #[cfg(all(feature = "source-tools", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(in crate::runtime) fn source_exec_paths(&self, name: &str) -> Result<(String, String)> {
+        let path = self.path_at(&self.cwd, name)?;
+        let key = self.program_key(name)?;
+        Ok((path, key))
+    }
+
     pub(in crate::runtime) fn program_key(&self, name: &str) -> Result<String> {
         if self.family.root_owner().is_some() {
             return Err(13);

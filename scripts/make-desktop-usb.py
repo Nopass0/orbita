@@ -15,6 +15,7 @@ import stat
 import subprocess
 import tempfile
 
+import desktop_tool
 import desktop_usb
 
 
@@ -110,7 +111,7 @@ def resource_files(programs, resources):
     return result
 
 
-def plan(loader, system, index, programs, *, extra=None, resources=()):
+def plan(loader, system, index, programs, *, extra=None, resources=(), tools=()):
     if not programs:
         raise ValueError("at least one executable is required")
     locks = {}
@@ -145,6 +146,10 @@ def plan(loader, system, index, programs, *, extra=None, resources=()):
     executables = entries[first_program:]
     if resources:
         entries.extend(resource_files([file for file, _ in executables], resources))
+    if tools:
+        item, pins = desktop_tool.binding([source for source, _ in executables], tools)
+        entries.append(item)
+        locks.update(pins)
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
@@ -182,7 +187,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=()):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=()):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -190,7 +195,7 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
     output = parent / output.name
     if output.is_symlink() or output.exists():
         raise FileExistsError(f"destination already exists: {output}")
-    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources)
+    files, expected = plan(loader, system, index, programs, extra=extra, resources=resources, tools=tools)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
         report = {}

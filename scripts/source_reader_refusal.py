@@ -12,12 +12,12 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "fixtures/source-command/reader.S"
-EDGE = re.compile(r"^(\s*j[a-z]+\s+)\.Lbad(?=\s|$)")
+EDGE = re.compile(r"^(\s*j[a-z]+\s+)\.Lbad[A-Za-z]*(?=\s|$)")
 # Reviewed assembly and statically linked host-only .text for each profile.
-SOURCE_HASH = "51d7924ce26305e80df5cba07a95e823f102d68b02db6f44c5723730b9a14232"
+SOURCE_HASH = "30fd66c06619600fc4004c6132d42a1c40ec79354eae313f75bf0fcf67c12545"
 TEXT_HASH = {
-    "compact": "b303f1e19d80c8e4be3dd81e1aa3a7f682b2cd509177652e9139848a21b9630f",
-    "desktop": "c85ec08f2edfcada9047ff2f89552217f9c263e95801aa0b8dd5e32caf7e9e3d",
+    "compact": "3ae012bcc40955cf0737f7a05547072a6f0bb384ab347013b8a4b500b2853b37",
+    "desktop": "0370427910b7de2d8f585c8656be177122057781081dd845cbea58dfd404518a",
 }
 
 

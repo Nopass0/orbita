@@ -35,6 +35,8 @@ source-desktop-extra = ["source-desktop-index", "orbita-compat/source-desktop-ex
 archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
 # Optional immutable siblings of one explicitly selected USB program.
 source-resources = ["source-desktop-disk"]
+# An executable may have a separately admitted, immutable child. Data remains non-executable.
+source-tools = ["source-resources", "source-system", "orbita-compat/source-desktop-tool"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Limit only RX hardware reads of an immutable original file to 32 KiB.
 source-rx32 = ["source-desktop-disk"]

@@ -15,6 +15,8 @@ mod usb;
 pub(crate) use usb::{attach, disk_source, report};
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use usb::program_data;
+#[cfg(feature = "desktop-usb-tools")]
+pub(crate) use usb::program_tool;
 #[cfg(feature = "desktop-usb-work")]
 pub(crate) use usb::program_counts;
 

@@ -34,7 +34,7 @@ impl Version {
     }
 }
 
-pub(in crate::runtime) struct Main {
+pub(crate) struct Main {
     version: Version,
     spans: Vec<Span>,
     size: u64,
@@ -46,6 +46,40 @@ pub(in crate::runtime) struct Main {
 }
 
 impl Main {
+    #[cfg(feature = "source-desktop-disk")]
+    pub(crate) fn from_disk(image: &orbita_compat::native::image::source::DiskImage) -> Result<Self, &'static str> {
+        let mut spans = Vec::new();
+        spans.try_reserve_exact(image.spans().len()).map_err(|_| INVALID)?;
+        for (offset, size, rights, skip, data) in image.spans() {
+            spans.push(Span { offset, size, rights, skip, data });
+        }
+        let last = spans.last().ok_or(INVALID)?;
+        let size = last.offset.checked_add(last.size).ok_or(INVALID)?;
+        Ok(Self {
+            version: Version::File(image.source().clone()), spans, size,
+            origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
+        })
+    }
+
+    #[cfg(feature = "source-tools")]
+    pub(crate) fn tool_source(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        match &self.version {
+            Version::File(source) if self.deferred => Some(source),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "source-tools")]
+    pub(in crate::runtime) fn exec(
+        &self, machine: &mut Machine<'_>, path: &str, args: &[String], env: &[String],
+    ) -> Result<Registers, String> {
+        self.tool_source().ok_or(INVALID)?;
+        machine.local.set_name(path.rsplit('/').next().ok_or(INVALID)?.as_bytes());
+        let image = self.install(&mut machine.vm)?;
+        // An arbitrary argv[0] is not the executable's identity.
+        machine.start_loaded(path, args, env, Some(INTERPRETER), image)
+    }
+
     fn own(image: LinkedImage<'_>) -> Result<Self, &'static str> {
         Self::from_program(image.version(), image.program(), image.origin(), image.auxiliary())
     }
@@ -135,9 +169,38 @@ pub struct SourceWindow {
     system: Libraries,
     #[cfg(feature = "source-resources")]
     resources: Option<Box<crate::store::desktop::file::resources::Plan>>,
+    #[cfg(feature = "source-tools")]
+    tool: Option<Box<crate::store::desktop::file::resources::tools::Queued>>,
 }
 
 impl SourceWindow {
+    /// Attach one independently admitted, range-backed child to an
+    /// authenticated compact program with already installed libraries.
+    /// The plan remains private to this launch and its descendants.
+    #[cfg(feature = "source-tools")]
+    pub fn with_source_tool(
+        mut self, fs: &orbita_fs::MemoryVolume, uid: u32, path: &str, name: &str,
+        image: orbita_compat::native::image::source::DiskImage, files: &SourceSystem,
+    ) -> Result<Self, &'static str> {
+        use crate::store::desktop::file::resources::tools::Queued;
+        let Libraries::Client(system) = &mut self.system else { return Err(INVALID) };
+        if self.tool.is_some() || self.resources.is_some() || !matches!(&self.main.version, Version::Resident(_))
+            || path.strip_prefix("/programs/") != Some(self.name.as_str())
+            || !system.admits_source_tool(image.imports(), files)
+        {
+            return Err(INVALID);
+        }
+        #[cfg(feature = "source-desktop-extra")]
+        if image.supplement().is_some() { return Err(INVALID); }
+        let main = Main::from_disk(&image)?;
+        self.tool = Some(Box::new(Queued::new(fs, uid, &self.name, name, main).map_err(|_| INVALID)?));
+        Ok(self)
+    }
+
+    /// A selected helper still needs the private namespace even without data.
+    #[cfg(feature = "source-tools")]
+    pub fn has_source_tool(&self) -> bool { self.tool.is_some() }
+
     /// Check the command and every required system module before queueing.
     /// Only an exact direct Wayland import enables the private display path.
     pub fn open<D: SectorDevice>(
@@ -172,6 +235,8 @@ impl SourceWindow {
             name: name.into(), main, system,
             #[cfg(feature = "source-resources")]
             resources: None,
+            #[cfg(feature = "source-tools")]
+            tool: None,
         })
     }
 
@@ -195,6 +260,8 @@ impl SourceWindow {
             name: name.into(), main, system: Libraries::Desktop(system.into()),
             #[cfg(feature = "source-resources")]
             resources: None,
+            #[cfg(feature = "source-tools")]
+            tool: None,
         })
     }
 
@@ -212,21 +279,13 @@ impl SourceWindow {
         let system = system.into();
         #[cfg(feature = "source-desktop-extra")]
         let system = system.for_disk(&image)?;
-        let mut spans = Vec::new();
-        spans.try_reserve_exact(image.spans().len()).map_err(|_| INVALID)?;
-        for (offset, size, rights, skip, data) in image.spans() {
-            spans.push(Span { offset, size, rights, skip, data });
-        }
-        let last = spans.last().ok_or(INVALID)?;
-        let size = last.offset.checked_add(last.size).ok_or(INVALID)?;
-        let main = Main {
-            version: Version::File(image.source().clone()), spans, size,
-            origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
-        };
+        let main = Main::from_disk(&image)?;
         Ok(Self {
             name: name.into(), main, system: Libraries::Desktop(system),
             #[cfg(feature = "source-resources")]
             resources: None,
+            #[cfg(feature = "source-tools")]
+            tool: None,
         })
     }
 
@@ -290,7 +349,13 @@ impl SourceWindow {
                 if compact.is_none() && fs.file_source(path).is_ok_and(|f| Arc::ptr_eq(&f, original)) => {}
             _ => return Err(INVALID),
         }
-        self.resources = Some(Box::new(Plan::new(fs, uid, path, data).map_err(|_| INVALID)?));
+        #[cfg(feature = "source-tools")]
+        let plan = if let Some(tool) = self.tool.take() {
+            Plan::with_tool(fs, uid, path, data, tool)
+        } else { Plan::new(fs, uid, path, data) };
+        #[cfg(not(feature = "source-tools"))]
+        let plan = Plan::new(fs, uid, path, data);
+        self.resources = Some(Box::new(plan.map_err(|_| INVALID)?));
         Ok(self)
     }
 
@@ -337,6 +402,8 @@ impl SourceWindow {
             .unwrap_or_else(|| format!("/usr/bin/{}", self.name));
         #[cfg(not(feature = "source-resources"))]
         let path = format!("/usr/bin/{}", self.name);
+        #[cfg(feature = "source-tools")]
+        if self.tool.is_some() { return Err(INVALID); }
         let fs = match self.system {
             Libraries::Client(system) => system.mount(&path, self.main.version.resident()?.clone()),
             #[cfg(feature = "source-desktop")]

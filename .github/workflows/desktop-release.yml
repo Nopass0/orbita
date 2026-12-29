@@ -11,6 +11,14 @@ on:
         type: boolean
         description: Attach reviewed, read-only application data on the same USB
         default: false
+      tools:
+        type: boolean
+        description: Also bind the exact Discord updater executable (requires resources)
+        default: false
+      resource_table:
+        type: boolean
+        description: Share the verified data directory for multiple opens (requires resources)
+        default: false
 
 permissions:
   contents: read
@@ -30,11 +38,18 @@ jobs:
           components: rust-src
       - name: Install test tools and check KVM
         run: |
+          if [[ "${{ inputs.tools }}" == true ]]; then
+            [[ "${{ inputs.app }}" == discord && "${{ inputs.resources }}" == true ]]
+          fi
+          if [[ "${{ inputs.resource_table }}" == true ]]; then
+            [[ "${{ inputs.resources }}" == true ]]
+          fi
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
-          PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb
+          PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
+            test_desktop_tool test_source_desktop_tool
       - name: Prepare the embedded package volume for the USB test loader
         run: |
           mkdir -p target
@@ -90,23 +105,31 @@ jobs:
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-outcome
           if [[ "${{ inputs.resources }}" == true ]]; then features+=,desktop-usb-resources; fi
+          if [[ "${{ inputs.resource_table }}" == true ]]; then features+=,desktop-usb-resource-table; fi
           case "$APP" in
             discord)
               python3 -B scripts/desktop_release.py runtime target/runtime --fetch \
                 --cache target/system-debs --tool target/release/examples/source_module
               export ORBITA_SOURCE_EXTRA="$PWD/target/runtime"
+              if [[ "${{ inputs.tools }}" == true ]]; then
+                bin="$RUNNER_TEMP/discord-release"
+                python3 -B scripts/desktop_release.py discord "$bin" --with-updater
+                export ORBITA_DESKTOP_TOOL_PAGES="$bin/updater.pages"
+                features+=,desktop-usb-tools
+              fi
               ;;
             yandex) features+=,desktop-usb-extra ;;
             *) exit 2 ;;
           esac
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
-      - name: Download the pinned package and open the original launcher in Files
+      - name: Open the pinned original launcher in Files
         env:
           APP: ${{ inputs.app }}
         run: |
           bash scripts/qemu-ci-cpu.sh kvm
           options=()
           if [[ "${{ inputs.resources }}" == true ]]; then options+=(--resources); fi
+          if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
           if [[ "$APP" == yandex ]]; then
             options+=(--system target/desktop.tar --index target/desktop.idx --extra target/extra)
           fi

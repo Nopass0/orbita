@@ -10,7 +10,7 @@ use orbita_linux_abi::{DesktopSystem, runtime::console::linked::SourceWindow};
 use orbita_platform::log_record_fmt;
 
 const READER: &str = "/sys/desktop-reader.orbimg";
-static CODE: &[u8; 4074] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
+static CODE: &[u8; 4116] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
 const DENIED: &str = "bg: desktop program or libraries unavailable";
 
 #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
@@ -138,6 +138,32 @@ fn read_plan(
         ));
     }
     Ok((pid, status, console))
+}
+
+/// Select only a pinned child of this exact compact parent. The child
+/// reader is the same one-shot, capability-free desktop reader. Its special
+/// import set is accepted only by the tool gate and the existing system.
+#[cfg(feature = "desktop-usb-tools")]
+pub(crate) fn attach_tool(
+    fs: &mut MemoryVolume, uid: u32, path: &str, program: SourceWindow,
+) -> Result<SourceWindow, String> {
+    let selected = crate::boot::packages::desktop::program_tool(
+        fs, uid, path, program.resident_version()?,
+    ).map_err(|_| "source tool parent unavailable")?;
+    let Some((name, source)) = selected else { return Ok(program) };
+    let size = source.range_len().ok_or(DENIED)?;
+    let (_pid, status, console) = read_plan(uid, Input::Disk(source.clone()), size, micros())?;
+    #[cfg(feature = "desktop-usb-outcome")]
+    log_record_fmt(format_args!(
+        "desktop-source: tool reader={_pid} status={status} bytes={size}",
+    ));
+    let (image, _) = console.desktop_tool_launch(status)
+        .map_err(|_| "source tool reader refused")?;
+    if source.range_failed() || !Arc::ptr_eq(&source, image.source()) {
+        return Err(DENIED.into());
+    }
+    program.with_source_tool(fs, uid, path, name, image, crate::source_system::files()?)
+        .map_err(String::from)
 }
 
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]

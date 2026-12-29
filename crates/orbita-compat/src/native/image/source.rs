@@ -20,6 +20,8 @@ pub use pin::READER_DIGEST;
 
 #[cfg(feature = "source-desktop")]
 mod desktop;
+#[cfg(all(test, feature = "source-desktop-tool"))]
+pub(crate) mod tool_sample;
 #[cfg(feature = "source-desktop")]
 mod desktop_pin;
 #[cfg(feature = "source-desktop")]
@@ -135,9 +137,16 @@ impl Gate {
         self.step != Step::Failed
     }
 
-    fn record_names(&mut self, range: core::ops::Range<usize>, table: core::ops::Range<usize>) -> bool {
+    fn record_names(
+        &mut self, range: core::ops::Range<usize>, table: core::ops::Range<usize>,
+        #[cfg(feature = "source-desktop-tool")] size: usize,
+    ) -> bool {
         #[cfg(feature = "source-desktop")]
         if let Some(metadata) = &mut self.desktop {
+            #[cfg(feature = "source-desktop-tool")]
+            if metadata.trailing(&range, &table) {
+                return metadata.record_tool(range, table, size, self.input);
+            }
             return metadata.record(range, table.start);
         }
         #[cfg(feature = "source-dynamic")]
@@ -183,7 +192,9 @@ impl Gate {
         }
         let range = offset as usize..(offset + len) as usize;
         if let Some(table) = &self.extra {
-            if !self.record_names(range.clone(), table.clone()) {
+            if !self.record_names(
+                range.clone(), table.clone(), #[cfg(feature = "source-desktop-tool")] size,
+            ) {
                 return false;
             }
         } else {

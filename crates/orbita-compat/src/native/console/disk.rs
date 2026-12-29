@@ -69,17 +69,31 @@ impl Console {
         self.disk_plan(status, open)
     }
 
-    fn disk_plan(
-        self, status: i32,
-        #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,
-    ) -> Result<(DiskImage, usize)> {
+    fn disk_reply(self, status: i32) -> Result<(Gate, Input, Vec<u8>)> {
         if status != 0 || !self.errors.is_empty() || self.services.is_some() || self.input.is_some() {
             return Err(Error::Format);
         }
         let gate = self.reader.ok_or(Error::Format)?;
         let input = self.disk.ok_or(Error::Format)?;
+        Ok((gate, input, self.output))
+    }
+
+    /// Complete only the separately sealed child profile. The caller
+    /// checks the immutable parent, child and available system modules.
+    #[cfg(feature = "source-desktop-tool")]
+    pub fn desktop_tool_launch(self, status: i32) -> Result<(DiskImage, usize)> {
+        let (gate, input, reply) = self.disk_reply(status)?;
+        let plan = gate.finish_tool(input.source, input.size, input.used, &reply)?;
+        Ok((plan, input.used))
+    }
+
+    fn disk_plan(
+        self, status: i32,
+        #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,
+    ) -> Result<(DiskImage, usize)> {
+        let (gate, input, reply) = self.disk_reply(status)?;
         let plan = gate.finish_disk(
-            input.source, input.size, input.used, &self.output,
+            input.source, input.size, input.used, &reply,
             #[cfg(feature = "source-desktop-extra")]
             open,
         )?;
