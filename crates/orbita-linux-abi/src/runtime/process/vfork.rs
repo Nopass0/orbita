@@ -3,6 +3,8 @@ use super::*;
 
 const SPAWN: u64 = VM | VFORK | SIGCHLD;
 
+mod reporter;
+
 #[test]
 fn failed_spawn_reports_errno_via_the_callers_memory_before_wait() {
     let mut store = Store::new();

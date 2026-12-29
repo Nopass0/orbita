@@ -49,9 +49,9 @@ impl Action {
     }
 
     pub(super) fn after_exec(&mut self) {
-        if self.handler != 1 {
-            *self = Self::default();
-        }
+        // Both exec and CLONE_CLEAR_SIGHAND keep SIG_IGN. Flags, the
+        // restorer and the per-action mask belong to the old image.
+        *self = Self { handler: u64::from(self.handler == 1), ..Self::default() };
     }
 }
 
