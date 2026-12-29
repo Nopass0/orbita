@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -168,6 +169,17 @@ class Summary(unittest.TestCase):
             self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
         self.assertFalse(cases.valid_sample(trial, {"--fast-archive-pair"},
                                             run=True, full=True, profile=False))
+
+    def test_scalar_and_batched_fork_keep_the_same_private_fork_and_archive(self):
+        trial, flag = cases.FAST_FORK_SCALAR, "--fast-fork-scalar"
+        self.check_full_pair(trial, flag, "desktop-fork-scalar")
+        root = Path(__file__).resolve().parents[1]
+        kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
+        self.assertIn(cases.COW, kernel[cases.FAST])
+        self.assertNotIn("desktop-fork-scalar", kernel[cases.FAST])
+        self.assertEqual(kernel["desktop-fork-scalar"], [cases.COW])
+        for name in ("cow", "gdtr-cow", "base", cases.FAST_WORKER):
+            self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
 
     def test_fast_port_requires_one_consistent_switch_and_two_matching_full_images(self):
         self.check_full_pair(cases.FAST_PORT, "--fast-port-pair", "desktop-usb-port")

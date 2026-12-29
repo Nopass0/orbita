@@ -631,8 +631,13 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
         with_fresh_frames(tables, |fresh| {
             #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
             if deferred {
+                #[cfg(feature = "desktop-fork-scalar")]
                 return heap.aliases.lock().fork_private(
                     &mut mem, root, to, target, len, fresh, orbita_mm::persistent_frame_owned,
+                );
+                #[cfg(not(feature = "desktop-fork-scalar"))]
+                return heap.aliases.lock().fork_private_persistent(
+                    &mut mem, root, to, target, len, fresh,
                 );
             }
             heap.aliases.lock().map_program(

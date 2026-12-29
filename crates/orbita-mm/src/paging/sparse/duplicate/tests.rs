@@ -461,3 +461,83 @@ fn eager_child_and_deferred_writers_fit_the_exact_remaining_pool() {
     assert!(writable(&ram, parent, BASE, 2 * PAGE));
     assert_eq!((a.extra(), a.pending_writes()), (0, 0));
 }
+
+#[test]
+fn private_fork_owns_the_entire_source_in_bounded_batches() {
+    let (pool, mut ram, active, parked) = fixture(2 + ENTRIES + 2 * LEVELS.len());
+    map(&pool, &mut ram, active, BASE, LIMIT);
+    let mut tables = [0; LEVELS.len()];
+    let lookups = || pool.lock().as_ref().unwrap().ledger.lookups;
+    assert_eq!(pool.lock().as_mut().unwrap().allocate_batch(&mut tables), LEVELS.len());
+    let first = leaf(&ram, active, BASE).unwrap().1 & ADDR_MASK;
+    let before = lookups();
+    let mut aliases = Aliases::default();
+    aliases
+        .fork_from_pool(&pool, &mut ram, active, parked, BASE, LIMIT, &tables)
+        .unwrap();
+    // Two roots, three fresh destination tables, three source links.
+    // Depending on alignment each batch covers one or two ledger words.
+    let blocks = if (first / PAGE).is_multiple_of(BATCH as u64) { 1 } else { 2 };
+    assert_eq!(lookups() - before, 8 + ENTRIES / BATCH * blocks);
+    assert_eq!((aliases.extra(), aliases.pending_writes()), (ENTRIES, ENTRIES));
+    for i in 0..ENTRIES {
+        let at = BASE + i as u64 * PAGE;
+        let entry = leaf(&ram, active, at).unwrap().1;
+        assert_eq!(entry, leaf(&ram, parked, at).unwrap().1);
+        assert_eq!(entry & ADDR_MASK, first + PAGE * i as u64);
+        assert!(super::super::private::pending(entry));
+    }
+}
+
+#[test]
+fn private_fork_rejects_bad_or_recycled_late_leaves_before_access() {
+    for bad in [0, BATCH - 1, BATCH, 2 * BATCH + 2] {
+        let count = 2 * BATCH + 3;
+        let len = count as u64 * PAGE;
+        let (pool, mut ram, active, parked) = fixture(2 + count + 2 * LEVELS.len());
+        map(&pool, &mut ram, active, BASE, len);
+        let mut tables = [0; LEVELS.len()];
+        assert_eq!(pool.lock().as_mut().unwrap().allocate_batch(&mut tables), LEVELS.len());
+        let pt = leaf(&ram, active, BASE).unwrap().0;
+        let frame = ram.frame(pt).unwrap()[bad] & ADDR_MASK;
+        let mut aliases = Aliases::default();
+        ram.forbidden = Some(frame);
+        for corrupt in [true, false] {
+            if corrupt {
+                ram.frame_mut(pt).unwrap()[bad] |= HUGE;
+            } else {
+                ram.frame_mut(pt).unwrap()[bad] &= !HUGE;
+                release(&pool, frame);
+            }
+            let before = ram.pages.clone();
+            assert_eq!(
+                aliases.fork_from_pool(&pool, &mut ram, active, parked, BASE, len, &tables),
+                None
+            );
+            assert!(ram.pages == before);
+            assert_eq!((aliases.extra(), aliases.pending_writes()), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn private_fork_keeps_the_order_of_fragmented_and_reversed_runs() {
+    let (pool, mut ram, active, parked) = fixture(16);
+    map(&pool, &mut ram, active, BASE, 8 * PAGE);
+    let pt = leaf(&ram, active, BASE).unwrap().0;
+    let src = *ram.frame(pt).unwrap();
+    let order = [5, 6, 1, 0, 7, 2, 3, 4];
+    for (i, physical) in order.into_iter().enumerate() {
+        ram.frame_mut(pt).unwrap()[i] = src[physical];
+    }
+    let mut tables = [0; LEVELS.len()];
+    assert_eq!(pool.lock().as_mut().unwrap().allocate_batch(&mut tables), LEVELS.len());
+    let mut aliases = Aliases::default();
+    aliases
+        .fork_from_pool(&pool, &mut ram, active, parked, BASE, 8 * PAGE, &tables)
+        .unwrap();
+    for (i, physical) in order.into_iter().enumerate() {
+        let at = BASE + i as u64 * PAGE;
+        assert_eq!(leaf(&ram, parked, at).unwrap().1 & ADDR_MASK, src[physical] & ADDR_MASK);
+    }
+}

@@ -1,6 +1,6 @@
 //! Map complete, immutable program pages into vacant leaves. A single
 //! destination table bounds the publication to one chain of new links.
-use super::super::{LEVELS, NO_EXEC, Protection, TABLE, checked_path, private};
+use super::super::{LEVELS, NO_EXEC, Protection, TABLE, checked_path, duplicate, private};
 use super::{
     ADDR_MASK, Aliases, FrameMemory, Runs, USER, Vec, WRITABLE, committed_table, index, runs,
 };
@@ -37,6 +37,7 @@ impl Aliases {
             flags,
             tables,
             |_| true,
+            None,
         )
     }
 
@@ -51,6 +52,7 @@ impl Aliases {
         flags: u64,
         tables: &[u64],
         mut live: impl FnMut(u64) -> bool,
+        pool: Option<&duplicate::Pool>,
     ) -> Option<()> {
         if source_root == target_root {
             return None;
@@ -108,10 +110,13 @@ impl Aliases {
             } else {
                 committed_table(mem, source_root, at)?
             };
-            for &entry in &mem.frame(from)?[span] {
+            let leaves = &mem.frame(from)?[span];
+            if let Some(pool) = pool {
+                duplicate::owned_leaves(pool, leaves)?;
+            }
+            for &entry in leaves {
                 let frame = entry & ADDR_MASK;
-                if !runs::valid(entry)
-                    || !live(frame)
+                if (pool.is_none() && (!runs::valid(entry) || !live(frame)))
                     || tables.contains(&frame)
                     || if deferred {
                         !private::fork_source(entry, self.count(frame))

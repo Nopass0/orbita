@@ -172,6 +172,8 @@ test-paired-buffer = ["test-kit", "orbita-hw/paired-buffer", "orbita-linux-abi/p
 test-shared-read = ["test-kit"]
 # Opt-in direct BSP fork. No test kit, launch counters or serial reporting.
 desktop-private-fork = ["orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
+# Negative control: identical private fork, one pool lock per leaf.
+desktop-fork-scalar = ["desktop-private-fork"]
 # The same page handling with per-family teardown diagnostics for test runs.
 test-private-fork = ["test-kit", "desktop-private-fork"]
 # Observe both sides of a cold comparison without changing fork policy.

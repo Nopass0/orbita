@@ -1,6 +1,6 @@
 //! The private fork path only runs on stopped roots. A pending write must
 //! resolve under the same address-space and physical-reference guards.
-use super::super::{BASE, END, LEVELS, NO_EXEC, PAGE, checked_path, private};
+use super::super::{BASE, END, LEVELS, NO_EXEC, PAGE, checked_path, duplicate::Pool, private};
 use super::{ADDR_MASK, Aliases, FrameMemory, USER, WRITABLE, index, runs};
 
 impl Aliases {
@@ -32,6 +32,45 @@ impl Aliases {
             private::DEFERRED,
             tables,
             live,
+            None,
+        )
+    }
+
+    /// Like [Self::fork_private], using the kernel persistent allocator
+    /// for both stopped roots, all tables and all source data pages.
+    /// Keep the entire family pinned through validation and publication.
+    pub fn fork_private_persistent(
+        &mut self,
+        mem: &mut dyn FrameMemory,
+        parent: u64,
+        child: u64,
+        at: u64,
+        len: u64,
+        tables: &[u64],
+    ) -> Option<()> {
+        self.fork_from_pool(&crate::PERSISTENT_FRAMES, mem, parent, child, at, len, tables)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in super::super) fn fork_from_pool(
+        &mut self,
+        pool: &Pool,
+        mem: &mut dyn FrameMemory,
+        parent: u64,
+        child: u64,
+        at: u64,
+        len: u64,
+        tables: &[u64],
+    ) -> Option<()> {
+        self.map_stopped(
+            mem,
+            (parent, at),
+            (child, at),
+            len,
+            private::DEFERRED,
+            tables,
+            |frame| pool.lock().as_mut().is_some_and(|p| p.ledger.owns(frame)),
+            Some(pool),
         )
     }
 

@@ -8,7 +8,27 @@ use crate::{PERSISTENT_FRAMES, PageFrame, PersistentFrameAllocator, PhysAddr};
 use spin::Mutex;
 
 const BATCH: usize = 64;
-type Pool = Mutex<Option<PersistentFrameAllocator>>;
+pub(super) type Pool = Mutex<Option<PersistentFrameAllocator>>;
+
+// The caller pins all frames for the complete operation. Only inspect
+// PTE values while holding the pool lock. Never borrow physical data or
+// invoke the frame-access backend inside the critical section.
+pub(super) fn owned_leaves(pool: &Pool, entries: &[u64]) -> Option<()> {
+    for batch in entries.chunks(BATCH) {
+        let mut guard = pool.lock();
+        let owner = guard.as_mut()?;
+        // Only a valid physical successor can join a run. Check each
+        // head too, so an invalid interior PTE invalidates the batch.
+        let mut spans = batch
+            .chunk_by(|&a, &b| (a & ADDR_MASK) + PAGE == (b & ADDR_MASK) && runs::valid(b));
+        if !spans.all(|span| {
+            runs::valid(span[0]) && owner.ledger.owns_run(span[0] & ADDR_MASK, span.len())
+        }) {
+            return None;
+        }
+    }
+    Some(())
+}
 
 #[cfg(test)]
 mod tests;
@@ -69,19 +89,7 @@ fn duplicate_with<M: FrameMemory + ?Sized>(
         }
         let source = chain[depth];
         for batch in mem.frame(source)?[slots.clone()].chunks(BATCH) {
-            {
-                let mut guard = pool.lock();
-                let owner = guard.as_mut()?;
-                // Validate the head of every run below. Only a valid
-                // physical successor can join it, regardless of rights.
-                let mut spans = batch
-                    .chunk_by(|&a, &b| (a & ADDR_MASK) + PAGE == (b & ADDR_MASK) && runs::valid(b));
-                if !spans.all(|span| {
-                    runs::valid(span[0]) && owner.ledger.owns_run(span[0] & ADDR_MASK, span.len())
-                }) {
-                    return None;
-                }
-            }
+            owned_leaves(pool, batch)?;
             for &entry in batch {
                 mem.frame(entry & ADDR_MASK)?;
             }
