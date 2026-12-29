@@ -32,18 +32,26 @@ impl DesktopFiles<'_> {
             }
             self.authorize(meta.inode, AccessRequest::WRITE)?;
         }
-        self.fs.session_access(meta.inode, true)?;
-        let times = updated(meta.times, now_ns, chosen);
-        if times != meta.times {
-            // Content and outstanding immutable read pins have not changed.
-            let node = self
-                .fs
-                .nodes
-                .get_mut(&meta.inode)
-                .ok_or(FsError::NotFound)?;
-            self.fs.revision = self.fs.revision.wrapping_add(1);
+        self.fs.set_times_inode(meta.inode, now_ns, chosen)
+    }
+}
+
+impl MemoryVolume {
+    /// Set timestamps on a resolved inode in a private volume. A shared
+    /// desktop must bind a DesktopFiles view and check ownership first.
+    pub fn set_times_inode(
+        &mut self,
+        inode: InodeId,
+        now_ns: i64,
+        chosen: Option<[Option<i64>; 2]>,
+    ) -> Result<(), FsError> {
+        self.session_access(inode, true)?;
+        let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        let times = updated(node.metadata.times, now_ns, chosen);
+        if times != node.metadata.times {
+            self.revision = self.revision.wrapping_add(1);
             node.metadata.times = times;
-            node.metadata.generation = self.fs.revision;
+            node.metadata.generation = self.revision;
         }
         Ok(())
     }

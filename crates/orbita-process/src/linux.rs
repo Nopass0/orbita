@@ -30,6 +30,10 @@ pub trait Memory {
     fn write(&mut self, address: u64, data: &[u8]) -> bool;
     /// Kernel monotonic clock in nanoseconds.
     fn now(&self) -> u64;
+    /// Wall clock for file metadata. Never substitute monotonic uptime.
+    fn file_clock_ns(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// CPU state at a trap. The opaque portion includes the user registers,

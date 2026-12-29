@@ -206,6 +206,9 @@ impl linux::Memory for Memory {
     fn now(&self) -> u64 {
         self.nanos()
     }
+    fn file_clock_ns(&self) -> Option<u64> {
+        Host::unix_nanos(self)
+    }
 }
 impl Host for Memory {
     fn allocate(&mut self, length: u64) -> Option<u64> {

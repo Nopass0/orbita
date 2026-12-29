@@ -18,6 +18,9 @@ impl Memory for Ram {
     fn now(&self) -> u64 {
         300
     }
+    fn file_clock_ns(&self) -> Option<u64> {
+        Some(1_710_123_456_789_000_123)
+    }
 }
 
 fn init() -> (Linux<u32>, Ram, Frame<u32>) {
@@ -351,6 +354,7 @@ mod active_home {
     mod pending;
     mod allocation;
     mod rename;
+    mod timestamps;
     use super::*;
     use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
 

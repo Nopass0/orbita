@@ -4,6 +4,7 @@
 mod desktop;
 mod private;
 mod proc_fd;
+mod timestamps;
 use super::{AGAIN, BAD_FD, CLOEXEC, FAULT, Files, INVALID, Kind, Memory, NO_ENTRY, NONBLOCK};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_fs::{
@@ -556,11 +557,15 @@ impl Storage {
             | 80
             | 83..=85
             | 87..=90
+            | 132
+            | 235
             | 257
             | 258
+            | 261
             | 262
             | 263
             | 266..=269
+            | 280
             | 439 => Some(self.desktop),
             82 | 264 | 316 if self.desktop => Some(true),
             95 => Some(false),
@@ -589,6 +594,9 @@ impl Storage {
         }
         let mut op = || -> Result<u64> {
             match nr {
+                132 | 235 | 261 | 280 => {
+                    return self.set_times(files, cwd, mem, (nr, args), home.as_deref_mut());
+                }
                 82 | 264 | 316 => {
                     let view = home.as_deref_mut().ok_or(DENIED)?;
                     return self.desktop_rename(view, files, cwd, mem, (nr, args));
