@@ -1,10 +1,14 @@
-//! Metadata-only FAT16 indexing for one immutable read-only volume.
+//! Metadata-only FAT16/32 indexing for one immutable read-only volume.
 //! A run list cannot authenticate a mutable or substituted device.
 use super::{FatDirEntry, FatError, FatKind, FatVolume, SECTOR, SectorDevice};
 use FatError::{BadClusterChain as Bad, Io, UnsupportedGeometry};
 use alloc::vec::Vec;
 
 const BATCH: usize = 128; // Stay within the ordinary 64 KiB transport.
+
+// Bound temporary metadata even if a hostile FAT32 BPB claims an
+// exceptionally large number of clusters. Includes just the live links.
+const MAX_LINK_BYTES: usize = 16 << 20;
 
 struct Run {
     sector: u32,
@@ -95,13 +99,16 @@ fn transfer(disk: &mut dyn SectorDevice, first: u32, dst: &mut [u8]) -> Result<(
 }
 
 impl FatVolume<'_> {
-    /// Check the original directory binding and all live FAT16 chains,
+    /// Check the original directory binding and all live FAT16/32 chains,
     /// retaining only the selected file's runs. Reads metadata only and
     /// rejects shared clusters. The caller must guarantee the same immutable
     /// device version here and on every subsequent [FatFileMap::read_at].
+    /// FAT32 requires ordinary mirrored geometry and at most 16 MiB of
+    /// links per table. The root chain is reserved like any other directory.
     pub fn map_file(&mut self, path: &str, expected: &FatDirEntry) -> Result<FatFileMap, FatError> {
-        if self.kind() != FatKind::Fat16 || self.media.fat16_sectors == 0
-            || self.media.root_entries == 0 || !self.media.root_entries.is_multiple_of(16)
+        if self.media.map_stride == 0
+            || (self.kind() == FatKind::Fat16
+                && (self.media.root_entries == 0 || !self.media.root_entries.is_multiple_of(16)))
         {
             return Err(UnsupportedGeometry);
         }
@@ -113,16 +120,21 @@ impl FatVolume<'_> {
         // a directory alias into this file must not read its payload.
         let mut map = FatFileMap { len: expected.size as usize, runs: Vec::new() };
         table.claim(expected, Some(&mut map))?;
+        if self.kind() == FatKind::Fat32 {
+            table.chain(self.media.root_cluster, None, None)?;
+        }
         table.check_tree(self, expected)?;
         self.find_file(path, Some(expected))?;
         Ok(map)
     }
 }
 
-// A FAT16 table occupies at most 128 KiB. Clearing claimed links rejects
-// cycles and shared tails without another allocation per file or cluster.
+// Clearing claimed links rejects cycles and shared tails without a
+// second allocation per file or cluster.
 struct Table {
     links: Vec<u8>,
+    width: usize,
+    reserved: u32,
     data: u64,
     sectors: u32,
 }
@@ -131,9 +143,17 @@ impl Table {
     fn read(volume: &mut FatVolume<'_>) -> Result<Self, FatError> {
         let media = &volume.media;
         let first = u32::try_from(media.fat_start_lba).map_err(|_| Bad)?;
-        let stride = u32::from(media.fat16_sectors);
+        let stride = media.map_stride;
         let copies = (media.root_dir_lba - media.fat_start_lba) / u64::from(stride);
-        let bytes = (media.total_clusters as usize + 2) * 2;
+        let (width, reserved) = match media.kind {
+            FatKind::Fat16 => (2, 0xfff0),
+            FatKind::Fat32 => (4, 0x0fff_fff0),
+            FatKind::Fat12 => return Err(UnsupportedGeometry),
+        };
+        let bytes = (media.total_clusters as usize + 2) * width;
+        if bytes > MAX_LINK_BYTES {
+            return Err(UnsupportedGeometry);
+        }
         let mut links = Vec::new();
         let padded = bytes.next_multiple_of(SECTOR);
         links.try_reserve_exact(padded).map_err(|_| Io)?;
@@ -156,11 +176,19 @@ impl Table {
             }
         }
         links.truncate(bytes);
-        Ok(Self { links, data: media.data_start_lba, sectors: media.sectors_per_cluster as u32 })
+        Ok(Self { links, width, reserved, data: media.data_start_lba, sectors: media.sectors_per_cluster as u32 })
+    }
+
+    fn decode(link: &[u8]) -> u32 {
+        if link.len() == 2 {
+            u16::from_le_bytes([link[0], link[1]]) as u32
+        } else {
+            u32::from_le_bytes([link[0], link[1], link[2], link[3]]) & 0x0fff_ffff
+        }
     }
 
     fn claim(
-        &mut self, entry: &FatDirEntry, mut target: Option<&mut FatFileMap>,
+        &mut self, entry: &FatDirEntry, target: Option<&mut FatFileMap>,
     ) -> Result<(), FatError> {
         if entry.is_dir && entry.size != 0 {
             return Err(Bad);
@@ -168,17 +196,22 @@ impl Table {
         if !entry.is_dir && entry.size == 0 {
             return if entry.first_cluster == 0 { Ok(()) } else { Err(Bad) };
         }
-        let count = entry.size.div_ceil(self.sectors * SECTOR as u32);
-        let mut cluster = entry.first_cluster;
+        let count = (!entry.is_dir).then_some(entry.size.div_ceil(self.sectors * SECTOR as u32));
+        self.chain(entry.first_cluster, count, target)
+    }
+
+    fn chain(
+        &mut self, mut cluster: u32, count: Option<u32>, mut target: Option<&mut FatFileMap>,
+    ) -> Result<(), FatError> {
         let mut previous = 0;
         let mut n = 0;
         loop {
-            if !(2..0xfff0).contains(&cluster) {
+            if !(2..self.reserved).contains(&cluster) {
                 return Err(Bad);
             }
-            let at = cluster as usize * 2;
-            let link = self.links.get_mut(at..at + 2).ok_or(Bad)?;
-            let next = u16::from_le_bytes([link[0], link[1]]) as u32;
+            let at = cluster as usize * self.width;
+            let link = self.links.get_mut(at..at + self.width).ok_or(Bad)?;
+            let next = Self::decode(link);
             link.fill(0);
             if cluster != previous + 1 && let Some(map) = target.as_deref_mut() {
                 let lba = self.data + u64::from((cluster - 2) * self.sectors);
@@ -189,10 +222,10 @@ impl Table {
                 });
             }
             n += 1;
-            if next >= 0xfff8 {
-                return if entry.is_dir || n == count { Ok(()) } else { Err(Bad) };
+            if next >= self.reserved + 8 {
+                return if count.is_none_or(|limit| n == limit) { Ok(()) } else { Err(Bad) };
             }
-            if !entry.is_dir && n == count {
+            if count == Some(n) {
                 return Err(Bad);
             }
             previous = cluster;
@@ -201,7 +234,7 @@ impl Table {
     }
 
     fn check_tree(&mut self, volume: &mut FatVolume<'_>, selected: &FatDirEntry) -> Result<(), FatError> {
-        let mut pending = Vec::<u16>::new();
+        let mut pending = Vec::<u32>::new();
         let mut found = false;
         let mut parent = None;
         loop {
@@ -219,21 +252,22 @@ impl Table {
                     if pending.try_reserve(1).is_err() {
                         status = Err(Io);
                     } else {
-                        pending.push(e.first_cluster as u16);
+                        pending.push(e.first_cluster);
                     }
                 }
             })?;
             status?;
             let Some(next) = pending.pop() else { break };
-            parent = Some(u32::from(next));
+            parent = Some(next);
         }
         if !found {
             return Err(FatError::NotFound);
         }
         // A clean, read-only volume has no unreachable allocated chain
         // which could otherwise contain a hidden link into the file.
-        for link in self.links[4..].as_chunks::<2>().0 {
-            if !matches!(u16::from_le_bytes(*link), 0 | 0xfff7) {
+        for link in self.links[2 * self.width..].chunks_exact(self.width) {
+            let next = Self::decode(link);
+            if next != 0 && next != self.reserved + 7 {
                 return Err(Bad);
             }
         }
@@ -243,3 +277,5 @@ impl Table {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod fat32;

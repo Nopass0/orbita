@@ -158,7 +158,8 @@ pub struct FatVolume<'d> {
 struct Media {
     kind: FatKind,
     fat_start_lba: u64,
-    fat16_sectors: u16,
+    // Zero if metadata-only maps cannot verify all FAT copies.
+    map_stride: u32,
     root_dir_lba: u64,
     /// FAT12/16: entry count; FAT32: unused (root is a cluster chain).
     root_entries: usize,
@@ -264,7 +265,15 @@ impl<'d> FatVolume<'d> {
             media: Media {
                 kind,
                 fat_start_lba,
-                fat16_sectors: fat_sectors_16 as u16,
+                map_stride: match kind {
+                    FatKind::Fat16 => fat_sectors_16 as u32,
+                    // A volume with mirroring disabled can have stale
+                    // copies. This stricter policy applies to maps only.
+                    FatKind::Fat32 if fat_sectors_16 == 0 && total_sectors_16 == 0
+                        && root_entries == 0 && boot[40..44] == [0; 4] && fat_copies <= 2 =>
+                        fat_sectors_32 as u32,
+                    _ => 0,
+                },
                 root_dir_lba,
                 root_entries,
                 root_cluster,
