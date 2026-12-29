@@ -13,11 +13,15 @@
 .ifdef ORBITA_DESKTOP
     .equ file_bound, 320 << 20
     .equ count_slot, 59
-    .equ catalog_size, 15
+    .equ catalog_size, 37
+    /* Only 3 or 4 LOADs. NEEDED offsets occupy private slots past
+     * the largest reply (4096 + 24 + 4*20 + 8 = 4208), never its bytes. */
+    .equ needed_slot, 80            /* rsp+4224..rsp+4520. */
 .else
     .equ file_bound, 1 << 20
     .equ count_slot, 60
     .equ catalog_size, 16
+    .equ needed_slot, 44
 .endif
 .section .text
 .global _start
@@ -259,21 +263,35 @@ _start:
     dec %r12d
     jnz .Lnext
 .ifdef ORBITA_DESKTOP
-    /* Exactly RX / R / RW. The gate independently checks each span. */
-    cmp $3, %r14d
-    jne .Lbad
+    /* RX/R/RW or R/RX/RW/RW. The selected R load owns all metadata
+     * outside DYNAMIC. The gate independently checks every interval. */
     cmpq $1, 5096(%rsp)
     jne .Lbad
     cmpq $0, 5080(%rsp)
     je .Lbad
     test %rbp, %rbp
     jz .Lbad
-    cmpl $4, 60(%r13)
-    jne .Lbad
     cmpl $6, 80(%r13)
     jne .Lbad
-    mov 44(%r13), %eax
-    cmp 48(%r13), %eax              /* Read-only metadata has no bias. */
+    lea 44(%r13), %r11
+    cmp $3, %r14d
+    je .Lthree
+    cmp $4, %r14d
+    jne .Lbad
+    cmpl $6, 100(%r13)
+    jne .Lbad
+    cmpl $5, 60(%r13)
+    jne .Lbad
+    lea 24(%r13), %r11
+    jmp .Lreadable
+.Lthree:
+    cmpl $5, 40(%r13)
+    jne .Lbad
+.Lreadable:
+    cmpl $4, 16(%r11)
+    jne .Lbad
+    mov (%r11), %eax
+    cmp 4(%r11), %eax               /* Read-only metadata has no bias. */
     jne .Lbad
 .else
     test %r14d, %r14d
@@ -296,12 +314,10 @@ _start:
      * entries in the first read-only span, starting at file offset zero. */
     cmpl $0, 28(%r13)
     jne .Lbad
-.ifdef ORBITA_DESKTOP
-    cmpl $5, 40(%r13)
-.else
+.ifndef ORBITA_DESKTOP
     cmpl $4, 40(%r13)
-.endif
     jne .Lbad
+.endif
     imul $56, 12(%r13), %eax
     add $64, %eax
     cmp %eax, 32(%r13)
@@ -338,7 +354,11 @@ _start:
     jb .Lowner
     jmp .Lbad
 .Lowned:
-.ifndef ORBITA_DESKTOP
+.ifdef ORBITA_DESKTOP
+    lea 64(%r13), %rax              /* TLS and DYNAMIC belong to first RW. */
+    cmp %rsi, %rax
+    jne .Lbad
+.else
     lea 20(%rsi), %rax
     cmp %rdi, %rax
     jne 1f
@@ -357,13 +377,13 @@ _start:
     test %rax, %rax
     jz .Lmetadata_read
 .ifdef ORBITA_DESKTOP
-    mov 48(%r13), %edx
+    mov 4(%r11), %edx
     cmp %rdx, %rax
     jb .Lbad
-    mov 52(%r13), %ecx
-    add %rdx, %rcx
+    mov 8(%r11), %r15d
+    add %rdx, %r15                  /* End of the selected R load. */
     add $28, %rax
-    cmp %rax, %rcx                  /* Full interpreter in second R span. */
+    cmp %rax, %r15                  /* Full interpreter in this load. */
 .else
     add $28, %eax
     cmp %eax, 32(%r13)              /* Full interpreter in first R span. */
@@ -408,7 +428,7 @@ _start:
     jne .Lbad
 
     /* Reserve 64 slots. Only DT_NEEDED can repeat. Slots 38..43 hold
-     * GNU tags. Direct import offsets start at 44, followed by the count. */
+     * GNU tags. The count and direct import offsets have fixed slots. */
     lea 3584(%rsp), %r14
     mov %r14, %rdi
     xor %eax, %eax
@@ -474,7 +494,7 @@ _start:
     mov count_slot*8(%r14), %ecx
     cmp $catalog_size, %ecx
     jae .Lbad
-    mov %rdx, 44*8(%r14,%rcx,8)
+    mov %rdx, needed_slot*8(%r14,%rcx,8)
     incl count_slot*8(%r14)
     test %ecx, %ecx
     jnz .Ltag
@@ -559,7 +579,16 @@ _start:
     jnz .Lbad
     jmp .Lbyte_span
 .Lword:
-.ifndef ORBITA_DESKTOP
+.ifdef ORBITA_DESKTOP
+    cmp $42, %ecx
+    jne .Ldouble_word
+    cmpl $4, 16(%r13)
+    jne .Ldouble_word
+    test $3, %ebx                   /* Elf64_Verneed is word-aligned. */
+    jnz .Lbad
+    jmp .Lbyte_span
+.Ldouble_word:
+.else
     cmp $4, %ecx                    /* SysV hash words are Elf64_Word. */
     je .Luint32
     cmp $42, %ecx                   /* Elf64_Verneed has 4-byte alignment. */
@@ -670,11 +699,7 @@ _start:
     jz .Lbad
     cmp count_slot*8(%r14), %eax
     ja .Lbad
-.ifdef ORBITA_DESKTOP
-    mov 48(%r13), %r15d
-    mov 52(%r13), %eax
-    add %rax, %r15                  /* End of the read-only span. */
-.else
+.ifndef ORBITA_DESKTOP
     mov 32(%r13), %r15d
 .endif
     mov 5*8(%r14), %rax
@@ -765,6 +790,10 @@ _start:
      * Read this single interval once, regardless of dependency count. */
     mov 5*8(%r14), %rax
     add 10*8(%r14), %rax
+.ifdef ORBITA_DESKTOP
+    cmpl $4, 16(%r13)
+    je .Lsplit_order
+.endif
     cmp 41*8(%r14), %rax
 .ifdef ORBITA_DESKTOP
     ja .Lbad
@@ -802,10 +831,11 @@ _start:
     ja .Lbad
     cmp 42*8(%r14), %rdx
     jbe .Lbad
+.Lfind_minimum:
     mov 10*8(%r14), %rbx
     xor %ecx, %ecx
 .Lminimum:
-    mov 44*8(%r14,%rcx,8), %rax
+    mov needed_slot*8(%r14,%rcx,8), %rax
     cmp 10*8(%r14), %rax
     jae .Lbad
     cmp %rbx, %rax
@@ -813,6 +843,10 @@ _start:
     inc %ecx
     cmp count_slot*8(%r14), %ecx
     jb .Lminimum
+.ifdef ORBITA_DESKTOP
+    cmpl $4, 16(%r13)
+    je .Lsplit_read
+.endif
     mov 5*8(%r14), %r15
     add %rbx, %r15
     sub %r15, %rdx
@@ -824,7 +858,62 @@ _start:
     mov %r15, %r10
     metadata
     lea (%rsp,%rdx), %rbp           /* End of the only readable buffer. */
-.ifndef ORBITA_DESKTOP
+.ifdef ORBITA_DESKTOP
+    jmp .Lstrings
+.Lsplit_order:
+    /* LLD places the version rows before the GNU hash. Do not read
+     * symbol names or the potentially large gap before the first import.
+     * SYMTAB, VERSYM, VERNEED, GNU_HASH, STRTAB, RELA are all in R. */
+    cmp 7*8(%r14), %rax
+    ja .Lbad
+    bt $4, %r8                      /* No additional SysV hash in this order. */
+    jc .Lbad
+    mov 41*8(%r14), %rax
+    sub 6*8(%r14), %rax
+    jbe .Lbad
+    xor %edx, %edx
+    mov $24, %ecx
+    div %rcx                        /* Count every complete Elf64_Sym. */
+    test %rdx, %rdx
+    jnz .Lbad
+    mov 41*8(%r14), %rdx
+    lea (%rdx,%rax,2), %rax
+    mov 42*8(%r14), %r15
+    mov %r15, %rdx
+    sub %rax, %rdx
+    cmp $2, %rdx                    /* VERSYM plus optional word padding. */
+    ja .Lbad
+    mov 38*8(%r14), %rdx
+    lea 16(%rdx), %rax
+    cmp 5*8(%r14), %rax
+    ja .Lbad
+    sub %r15, %rdx                  /* [VERNEED, GNU_HASH). */
+    cmp $32, %rdx
+    jb .Lbad
+    cmp $3584, %rdx
+    ja .Lbad
+    jmp .Lfind_minimum
+.Lsplit_read:
+    mov 10*8(%r14), %r9
+    sub %rbx, %r9                   /* [first needed, end of dynstr). */
+    lea (%rdx,%r9), %rax
+    cmp $3584, %rax                 /* Same combined scratch and read bound. */
+    ja .Lbad
+    mov %r15, %r10
+    metadata
+    lea (%rsp,%rdx), %rbp           /* End of rows, start of string suffix. */
+    mov 5*8(%r14), %r10
+    add %rbx, %r10
+    sub %rdx, %rbx                  /* String bias relative to rsp. */
+    mov %r9, %rdx
+    mov %rbp, %rsi
+    xor %edi, %edi
+    mov $17, %eax
+    syscall
+    cmp %rdx, %rax
+    jne .Lbad
+.Lstrings:
+.else
     test %rbx, %rbx
     jns .Lstrings
     mov 38*8(%r14), %rax
@@ -875,7 +964,7 @@ _start:
     xor %r8d, %r8d
     xor %r9d, %r9d
 .Limport:
-    mov 44*8(%r14,%r9,8), %rax
+    mov needed_slot*8(%r14,%r9,8), %rax
     mov 10*8(%r14), %rdx
     sub %rax, %rdx
 .ifndef ORBITA_DESKTOP
@@ -904,7 +993,11 @@ _start:
     inc %r10d
     jmp .Lcandidate
 .Lmatched:
+.ifdef ORBITA_DESKTOP
+    bts %r10, %r8
+.else
     bts %r10d, %r8d
+.endif
     jc .Lbad
     inc %r9d
     cmp count_slot*8(%r14), %r9d
@@ -929,14 +1022,14 @@ _start:
     mov 4(%rsi), %eax
     xor %ecx, %ecx
 .Lowner_name:
-    cmp 44*8(%r14,%rcx,8), %rax
+    cmp needed_slot*8(%r14,%rcx,8), %rax
     je .Lconsume_name
     inc %ecx
     cmp count_slot*8(%r14), %ecx
     jb .Lowner_name
     jmp .Lbad
 .Lconsume_name:
-    movq $-1, 44*8(%r14,%rcx,8)
+    movq $-1, needed_slot*8(%r14,%rcx,8)
     movzwl 2(%rsi), %edx
     lea -1(%rdx), %eax
     cmp $63, %eax
@@ -971,12 +1064,14 @@ _start:
     test %r9d, %r9d
     jnz .Lgroup
     cmp %rbp, %rsi
+    je .Lversions_done
 .ifdef ORBITA_DESKTOP
+    cmpl $4, 16(%r13)
     jne .Lbad
 .else
-    je .Lversions_done
     test %rbx, %rbx
     jns .Lbad
+.endif
     mov %rbp, %rax
     sub %rsi, %rax
     cmp $7, %rax
@@ -988,6 +1083,16 @@ _start:
     cmp %rbp, %rsi
     jne .Lalignment
 .Lversions_done:
+.ifdef ORBITA_DESKTOP
+    cmpl $4, 16(%r13)
+    jne .Lshort_mask
+    movl $5, 20(%r13)               /* Four LOADs followed by a u64 mask. */
+    mov %r8, (%r12)
+    add $8, %r12
+    jmp .Lstandalone
+.Lshort_mask:
+    cmp $0x7fff, %r8                /* The three-LOAD catalog is unchanged. */
+    ja .Lbad
 .endif
     shl $8, %r8d
 .ifdef ORBITA_DESKTOP
@@ -1031,6 +1136,51 @@ _start:
     .asciz "librt.so.1"
     .byte 21
     .asciz "ld-linux-x86-64.so.2"
+    /* Bits 15..36 are only valid in profile 5. */
+    .byte 12
+    .asciz "libX11.so.6"
+    .byte 19
+    .asciz "libXcomposite.so.1"
+    .byte 16
+    .asciz "libXdamage.so.1"
+    .byte 13
+    .asciz "libXext.so.6"
+    .byte 15
+    .asciz "libXfixes.so.3"
+    .byte 15
+    .asciz "libXrandr.so.2"
+    .byte 15
+    .asciz "libasound.so.2"
+    .byte 16
+    .asciz "libatk-1.0.so.0"
+    .byte 23
+    .asciz "libatk-bridge-2.0.so.0"
+    .byte 14
+    .asciz "libatspi.so.0"
+    .byte 13
+    .asciz "libcups.so.2"
+    .byte 15
+    .asciz "libdbus-1.so.3"
+    .byte 14
+    .asciz "libexpat.so.1"
+    .byte 12
+    .asciz "libgbm.so.1"
+    .byte 14
+    .asciz "libgcc_s.so.1"
+    .byte 12
+    .asciz "libnspr4.so"
+    .byte 11
+    .asciz "libnss3.so"
+    .byte 15
+    .asciz "libnssutil3.so"
+    .byte 13
+    .asciz "libsmime3.so"
+    .byte 13
+    .asciz "libudev.so.1"
+    .byte 12
+    .asciz "libxcb.so.1"
+    .byte 18
+    .asciz "libxkbcommon.so.0"
     .byte 0
 .else
 .Lnames:

@@ -18,17 +18,25 @@ def _reply(status, used, data, expected_count, spans):
         return {"result": "declined", "sequential_bytes": used}
     if status != 0 or len(data) < REPLY.size:
         raise ValueError("unexpected reader outcome")
-    magic, _, count, records, _ = REPLY.unpack_from(data)
+    magic, _, count, records, profile = REPLY.unpack_from(data)
+    extra = 8 if profile == 5 else 0
     if (magic != b"ORBRNG\x01\x01" or count != expected_count or not 1 <= count <= 64
             or used != 64 + count * 56 or not 1 <= records <= min(48, count)
-            or records != len(spans) or len(data) != REPLY.size + 20 * records):
+            or records != len(spans) or len(data) != REPLY.size + 20 * records + extra):
         raise ValueError("inconsistent reader header")
     for i, span in enumerate(spans):
         row = struct.unpack_from("<5I", data, REPLY.size + 20 * i)
         expected = tuple(span[key] for key in ("relative", "offset", "stored", "memory", "flags"))
         if row != expected:
             raise ValueError("reader ranges disagree with inspected PIE")
-    return {"result": "ranges", "sequential_bytes": used, "records": records}
+    result = {"result": "ranges", "sequential_bytes": used, "records": records}
+    if extra:
+        mask = struct.unpack_from("<Q", data, len(data)-8)[0]
+        if ([span["flags"] for span in spans] != [4, 5, 6, 6]
+                or not mask & 1 or mask >> 37):
+            raise ValueError("invalid four-span catalog")
+        result["direct_imports"] = mask.bit_count()
+    return result
 
 
 def probe(path, report):
@@ -63,4 +71,7 @@ def probe(path, report):
                 raise ValueError("unexpected output from reader")
             checked = _reply(result.returncode, stream.tell(), result.stdout,
                              report["header_count"], report["spans"])
+            if checked["result"] == "declined":
+                from source_reader_refusal import refusal
+                checked["refusal_line"] = refusal(root, profile, stream, checked["sequential_bytes"])
         return dict(checked, profile=profile, reader_sha256=sha256(pinned).hexdigest())

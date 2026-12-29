@@ -63,6 +63,24 @@ class RangeChecks(unittest.TestCase):
 @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
                      and all(shutil.which(tool) for tool in ("as", "ld")), "requires GNU binutils")
 class HostReader(unittest.TestCase):
+    def test_refusal_markers_are_reviewed_and_never_accept_a_program(self):
+        from source_reader_refusal import SOURCE, TEXT_HASH, refusal
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            test = root / "plain"
+            test.write_bytes(bytes(64))
+            with test.open("rb") as stream:
+                for profile in ("compact", "desktop"):
+                    line = refusal(root, profile, stream, 64)
+                    self.assertIn(".Lbad", SOURCE.read_text().splitlines()[line - 1])
+                    with self.assertRaisesRegex(ValueError, "not reproduced"):
+                        refusal(root, profile, stream, 63)
+                    with patch.dict(TEXT_HASH, {profile: "0" * 64}), self.assertRaisesRegex(ValueError, "diagnostic"):
+                        refusal(root, profile, stream, 64)
+            test.write_bytes(metadata())
+            with test.open("rb") as stream, self.assertRaisesRegex(ValueError, "not reproduced"):
+                refusal(root, "desktop", stream, 0)
+
     def test_original_bytes_are_only_stdin_to_a_pinned_reader(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "not an executable"
@@ -70,11 +88,13 @@ class HostReader(unittest.TestCase):
             path.chmod(0o600)
             first = probe(path, summarize(path))
             self.assertEqual((first["profile"], first["result"]), ("compact", "declined"))
+            self.assertGreater(first["refusal_line"], 0)
             with path.open("ab") as f:
                 f.truncate((1 << 20)+1)
             good = summarize(path)
             second = probe(path, good)
             self.assertEqual((second["profile"], second["records"]), ("desktop", 3))
+            self.assertNotIn("refusal_line", second)
             self.assertNotEqual(first["reader_sha256"], second["reader_sha256"])
             self.assertEqual(path.read_bytes()[:0x6000], metadata())
             path.write_bytes(metadata())

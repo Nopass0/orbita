@@ -12,7 +12,7 @@ SOURCE = Path(__file__).parent / "fixtures" / "source-command" / "reader.S"
 READER_SHA256 = "2a575a1acfddd7414ed98e70c61f417576202cdf3ed497e46b44adeb4041cd16"
 
 
-DESKTOP_READER_SHA256 = "7513af7298d6e1fbf6ae81c1abca6928bac1bb23c45a18b8c54df66093ee2814"
+DESKTOP_READER_SHA256 = "7cd00a4a632f0afecc8e34a7661acc496910e2805cbd44801c0ef8ea25acfce0"
 
 
 def build(directory, source=SOURCE, *, desktop=False):
