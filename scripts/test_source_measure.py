@@ -20,6 +20,42 @@ def boot(source=True):
 
 
 class Measure(unittest.TestCase):
+    def test_program_stack_belongs_to_the_client_in_each_fresh_volume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / str(i) for i in range(4)]
+            for profile, size in (("eager", 2 << 20), ("demand", 32 << 10)):
+                for path, source in zip(paths, (False, True, True, False)):
+                    log, result = boot(source)
+                    pid = "2" if source else "1"
+                    marker = (f"v2-stack: pid={pid} initial_bytes={size} committed_bytes={size} "
+                              "faults=0 install_us=6 setup_us=10\n")
+                    log = log.replace("shell-clock: direct begin_us=1 returned_us=3\n", marker)
+                    log = log.replace("pid=4", "pid=1").replace("pid=5", "pid=" + pid)
+                    path.mkdir(exist_ok=True)
+                    (path / "serial.log").write_text(log)
+                    (path / "results.json").write_text(json.dumps(dict(result, first_command=True)))
+                table = m.compare(paths, first_command=True, stack_profile=profile)
+                self.assertEqual(table["command_stack"], profile)
+                self.assertEqual(table["median_dispatch_to_return_us"], {"source": 80, "ORBIMG": 80})
+                for trial in table["trials"]:
+                    self.assertEqual(trial["stack_committed_bytes"], size)
+                    self.assertEqual(trial["install_us"], 6)
+                for other in (None, "demand" if profile == "eager" else "eager", "bad"):
+                    with self.assertRaises(ValueError):
+                        m.compare(paths, first_command=True, stack_profile=other)
+                with self.assertRaises(ValueError):
+                    m.compare(paths, stack_profile=profile)
+                for wrong in ("", marker * 2, marker.replace("pid=1", "pid=2"),
+                              marker.replace("faults=0", "faults=1"), marker.replace("setup_us=10", "setup_us=61"),
+                              marker.replace("install_us=6", "install_us=11"), " " + marker,
+                              marker.replace(f"initial_bytes={size}", "initial_bytes=8192")):
+                    with self.subTest(profile=profile, marker=wrong), self.assertRaises(ValueError):
+                        (paths[-1] / "serial.log").write_text(log.replace(marker, wrong))
+                        m.compare(paths, first_command=True, stack_profile=profile)
+                (paths[-1] / "serial.log").write_text(log.replace(marker, "") + marker)
+                with self.assertRaises(ValueError):
+                    m.compare(paths, first_command=True, stack_profile=profile)
+
     def test_same_scope_before_reading_a_version(self):
         for source in (False, True):
             record = m.measure(*boot(source))

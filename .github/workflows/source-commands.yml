@@ -6,6 +6,11 @@ on:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
         default: false
+      command_stack:
+        description: Measure the first command with an eager or demand-backed program stack
+        type: choice
+        default: standard
+        options: [standard, eager, demand]
       reader:
         description: Test memory layout for the built-in user-mode reader
         type: choice
@@ -23,6 +28,7 @@ jobs:
     env:
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
+      COMMAND_STACK: ${{ inputs.command_stack }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -43,6 +49,12 @@ jobs:
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           features=v8-browser,test-kit,test-source-embedded
+          case "$COMMAND_STACK" in
+            standard) ;;
+            eager) features+=,test-v2-stack-profile ;;
+            demand) features+=,test-v2-stack ;;
+            *) exit 2 ;;
+          esac
           case "$READER" in
             baseline) ;;
             root) features+=,test-source-direct-root ;;
@@ -59,7 +71,9 @@ jobs:
         run: |
           dest=target/source-proof
           cold=()
-          if [[ "$FIRST_COMMAND" = true ]]; then cold=(--first-command); fi
+          stack=()
+          if [[ "$FIRST_COMMAND" = true || "$COMMAND_STACK" != standard ]]; then cold=(--first-command); fi
+          if [[ "$COMMAND_STACK" != standard ]]; then stack=(--command-stack "$COMMAND_STACK"); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")
             case "$test" in
@@ -71,7 +85,7 @@ jobs:
             python3 -B scripts/qemu-source-plan.py --cpu-accelerator kvm --embedded \
               --pkg target/reader.img --out "$dest/$test" "${extra[@]}"
           done
-          python3 -B scripts/source_measure.py "${cold[@]}" --reader-profile "$READER" --accelerator kvm --output "$dest/comparison.json" \
+          python3 -B scripts/source_measure.py "${cold[@]}" "${stack[@]}" --reader-profile "$READER" --accelerator kvm --output "$dest/comparison.json" \
             "$dest/control1" "$dest/direct1" "$dest/direct2" "$dest/control2"
           sha256sum -c "$dest/inputs.txt"
       - name: Exercise static sbase programs on new OrbitaFS volumes
