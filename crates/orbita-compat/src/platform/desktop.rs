@@ -330,35 +330,46 @@ impl Files {
             return Err(4);
         }
         let rights = u32::from(access.read) | (u32::from(access.write) << 1);
-        // Check sharing, resources and directory policy before CREATE_ALWAYS
-        // or TRUNCATE_EXISTING can modify an existing inode.
-        let exists = match home.lookup(&path, AccessRequest::NONE) {
-            Ok(meta) => {
-                if disposition == 1 {
-                    return Err(80);
-                }
-                if meta.is_directory() && flags & 0x0200_0000 == 0 {
-                    return Err(DENIED);
-                }
-                for file in &self.open {
-                    // Compatible grants cannot conflict even on the same
-                    // inode. Resolve identity only when rights can collide.
-                    if (file.rights & !sharing != 0 || rights & !file.sharing != 0)
-                        && file.description.stat(home).is_ok_and(|m| m.inode == meta.inode)
-                    {
-                        return Err(32);
-                    }
-                }
-                true
+        // OPEN_EXISTING cannot create or truncate. With no sharing
+        // constraints we can check the object type on the authorized
+        // handle and avoid walking the path twice for the first Open.
+        let first_existing = disposition == 3 && self.open.is_empty();
+        let allow_directory = flags & 0x0200_0000 != 0;
+        let existing = if first_existing {
+            None
+        } else {
+            match home.lookup(&path, AccessRequest::NONE) {
+                Ok(meta) => Some(meta),
+                Err(FsError::NotFound) => None,
+                Err(e) => return Err(winerror(e)),
             }
-            Err(FsError::NotFound) => false,
-            Err(e) => return Err(winerror(e)),
         };
+        // Resolve all possible conflicts before any creation or truncation.
+        if let Some(meta) = existing {
+            if disposition == 1 {
+                return Err(80);
+            }
+            if meta.is_directory() && !allow_directory {
+                return Err(DENIED);
+            }
+            for file in &self.open {
+                // Compatible grants cannot conflict even on the same
+                // inode. Resolve identity only when rights can collide.
+                if (file.rights & !sharing != 0 || rights & !file.sharing != 0)
+                    && file.description.stat(home).is_ok_and(|m| m.inode == meta.inode)
+                {
+                    return Err(32);
+                }
+            }
+        }
         let create = matches!(disposition, 1 | 2 | 4).then_some(0o644);
         self.open.try_reserve(1).map_err(|_| 8u32)?;
         let description = home
             .open_description(&path, access, create, disposition == 1, truncate, false)
             .map_err(winerror)?;
+        if first_existing && !allow_directory && description.handle().is_directory() {
+            return Err(DENIED);
+        }
         // The independent process that renames this file may borrow
         // the same volume much later, without our local handle table.
         let description = if sharing & 4 == 0 {
@@ -379,7 +390,7 @@ impl Files {
         });
         Ok((
             token,
-            if exists && matches!(disposition, 2 | 4) {
+            if existing.is_some() && matches!(disposition, 2 | 4) {
                 183
             } else {
                 0

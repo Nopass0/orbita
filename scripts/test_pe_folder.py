@@ -1,4 +1,6 @@
 """Offline tests for direct PE evidence. All log messages here are synthetic."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -108,6 +110,66 @@ class PeFolder(unittest.TestCase):
                                         call("private.1", PAGES[2][0]), call("nroff.exe", b"pinned bytes")],
                                        any_order=True)
             self.assertEqual((root / "pe-folder-second.txt").read_bytes(), PAGES[1][1])
+
+
+XXD_STATUS = (b"0", b"0", b"0", b"2", b"3")
+
+
+def xxd_trace():
+    log = "UEFI entry reached\n"
+    for i, (code, stdout, stderr) in enumerate(((0, 0, 0), (0, 0, 0), (0, 11, 0), (2, 0, 45), (3, 0, 46))):
+        log += ("native: PE32+ console bytes=44688 regions=8\n"
+                f"native: Windows ring3 pid={i+1} calls=25 exit={code} load_ms=2 "
+                "run_ms=4 peak_threads=1 unknown=0\n"
+                f"native: PE32+ streams stdout={stdout} stderr={stderr}\n")
+    return log
+
+
+class PeXxd(unittest.TestCase):
+    def test_native_file_output_and_two_distinct_errors(self):
+        check = DRIVER["xxd_records"]
+        results = check(xxd_trace(), XXD_STATUS)
+        self.assertEqual(list(results), ["encode", "decode", "tail", "read", "write"])
+        for old, new in (("pid=1", "pid=2"), ("calls=25", "calls=0"), ("unknown=0", "unknown=1"),
+                         ("PE32+", "ORBIMG"), ("regions=8", "regions=9"), ("44688", "44687"),
+                         ("stdout=0", "stdout=1"), ("stdout=11", "stdout=10"),
+                         ("stderr=46", "stderr=0"), ("stderr=45", "stderr=46")):
+            with self.subTest(replacement=new), self.assertRaises(ValueError):
+                check(xxd_trace().replace(old, new, 1), XXD_STATUS)
+        for code in (0, 2, 126, -1):
+            with self.assertRaises(ValueError):
+                check(xxd_trace().replace("exit=3", f"exit={code}"), [*XXD_STATUS[:4], str(code).encode()])
+
+    def test_guest_opens_both_outputs_and_preserves_outside_file(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "serial.log").write_text(xxd_trace())
+            sample = b"\0\x07\xff\x80Orbita\n"
+            status = iter(XXD_STATUS)
+            persisted = Mock(side_effect=lambda name, expected=None:
+                             next(status) if name.startswith("rc") else expected)
+            typed = []
+            gui = dict(type_console_text=lambda text, send: typed.append(text),
+                       wait_ready=Mock(), wait_for_gui_cycles=Mock())
+            exercise = DRIVER["exercise_xxd"]
+            actions = Mock(return_value=(Mock(), None, Mock(), persisted))
+            with patch.dict(exercise.__globals__, actions=actions, gui=gui):
+                exercise(None, root, root, None, original=b"original", sample=sample, protected=b"private")
+            prefix = "run --folder /home/user/grant ./xxd.exe "
+            self.assertEqual([cmd for cmd in typed if cmd.startswith("run")], [
+                prefix + "-p -u -c 8 sample.bin dump.hex", prefix + "-r -p dump.hex copy.bin",
+                prefix + "-p -s -5 copy.bin > tail", prefix + "-p ../source.hex",
+                prefix + "-p sample.bin ../source.hex",
+            ])
+            self.assertEqual([cmd for cmd in typed if cmd.startswith("cp ")], ["cp sample.bin grant/sample.bin"])
+            persisted.assert_has_calls([
+                call("grant/dump.hex", b"0007FF804F726269\n74610A\n"), call("grant/copy.bin", sample),
+                call("tail", b"626974610a\n"), call("xxd.exe", b"original"),
+                call("source.hex", b"private"), call("source.hex", b"private"),
+            ], any_order=True)
+            result = json.loads((root / "pe-xxd.json").read_bytes())
+            self.assertEqual(result["sample_sha256"], sha256(sample).hexdigest())
+            self.assertEqual(result["processes"]["write"]["exit"], 3)
 
 
 if __name__ == "__main__":

@@ -234,6 +234,37 @@ fn working_directory_and_full_path_share_the_same_resolution_as_create_file() {
 }
 
 #[test]
+fn first_existing_open_enforces_type_permissions_and_sharing() {
+    let mut t = Command::new();
+    let file = "/home/user/docs/doc";
+    let read = [128, 0x8000_0000, 7, 0];
+    assert_eq!(t.invoke(WinCall::OpenA, read, 3), u64::MAX);
+    assert_eq!(t.error(), 2);
+    t.fs.create_file_path(file, b"source").unwrap();
+    t.fs.set_permissions_path(file, orbita_fs::InodePermissions(0o400))
+        .unwrap();
+    assert_eq!(t.invoke(WinCall::OpenA, [128, 0x4000_0000, 7, 0], 3), u64::MAX);
+    assert_eq!(t.error(), 5);
+    t.mem.write(128, b"C:/docs\0");
+    assert_eq!(t.invoke(WinCall::OpenA, read, 3), u64::MAX);
+    assert_eq!(t.error(), 5);
+    t.mem.write(48, &0x0200_0000u64.to_le_bytes());
+    let dir = t.invoke(WinCall::OpenA, read, 3);
+    assert_ne!(dir, u64::MAX);
+    assert_eq!(t.invoke(WinCall::Close, [dir, 0, 0, 0], 0), 1);
+
+    let name: Vec<u8> = "doc\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    t.mem.write(128, &name);
+    t.mem.write(48, &0x80u64.to_le_bytes());
+    let first = t.invoke(WinCall::Open, [128, 0x8000_0000, 1, 0], 3);
+    assert_ne!(first, u64::MAX);
+    assert_eq!(t.invoke(WinCall::Open, [128, 0x4000_0000, 7, 0], 2), u64::MAX);
+    assert_eq!(t.error(), 32);
+    assert_eq!(t.invoke(WinCall::Read, [first, 320, 6, 409], 0), 1);
+    assert_eq!(&t.mem.0[320..326], b"source");
+}
+
+#[test]
 fn compatible_readers_never_hide_either_direction_of_a_sharing_conflict() {
     let mut t = Command::new();
     let path = "/home/user/docs/doc";
