@@ -61,7 +61,14 @@ pub(super) fn eject() -> Result<()> {
 }
 
 fn current(bsp: u32) -> bool {
-    smp_ap::apic_id() == bsp
+    // identify() samples CPUID under firmware. This guard starts at open(),
+    // after LGDT and LTR. Recheck the hardware table on every access.
+    // The AP tables and unpublished identities cannot authorize the disk.
+    #[cfg(feature = "desktop-media-gdtr")]
+    let same_cpu = orbita_arch_x86_64::gdt::current_bsp_apic() == Some(bsp);
+    #[cfg(not(feature = "desktop-media-gdtr"))]
+    let same_cpu = smp_ap::apic_id() == bsp;
+    same_cpu
         && !WRITABLE.load(Ordering::Acquire)
         && !SYNC.load(Ordering::Acquire)
         && !EJECT.load(Ordering::Acquire)

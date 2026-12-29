@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -214,10 +214,20 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
+          control=base
           case "$RELEASE_PAIR" in
             gdtr) extra=desktop-owner-gdtr ;;
             cow) extra=desktop-private-fork ;;
             gdtr-cow) extra=desktop-owner-gdtr,desktop-private-fork ;;
+            media-gdtr|gdtr-cow-media)
+              cargo test --locked -p orbita-arch-x86_64 --lib --features owner-gdtr -- gdt::tests
+              cargo test --locked -p orbita-hw --lib --features protected-usb -- usb_storage
+              if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then
+                control=gdtr-cow
+                features+=,desktop-owner-gdtr,desktop-private-fork
+              fi
+              extra=desktop-media-gdtr
+              ;;
             usb-pair)
               cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage
               cargo test --locked -p orbita-fs --lib --features protected-read-pair -- fat::frozen
@@ -230,13 +240,13 @@ jobs:
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$2"
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
           }
-          build_release base "$features"
+          build_release "$control" "$features"
           build_release "$RELEASE_PAIR" "$features,$extra"
-          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" <<'PYTHON'
+          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" "$control" <<'PYTHON'
           from pathlib import Path
           import runpy, sys
           live = runpy.run_path("scripts/make-live-usb.py")
-          images = [Path(f"target/desktop-{name}.efi").read_bytes() for name in ("base", sys.argv[1])]
+          images = [Path(f"target/desktop-{name}.efi").read_bytes() for name in (sys.argv[2], sys.argv[1])]
           for image in images:
               live["verify_loader"](image)
               print("verified live EFI bytes", len(image))
@@ -267,6 +277,8 @@ jobs:
         if: ${{ inputs.release_pair != 'disabled' }}
         run: |
           mkdir target/source-proof
+          control=base
+          if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then control=gdtr-cow; fi
           boot_release() {
             local sample="$1-$2"
             local -a measure=()
@@ -279,9 +291,9 @@ jobs:
           for rank in first second third; do
             if [[ "$rank" == second ]]; then
               boot_release "$rank" "$RELEASE_PAIR"
-              boot_release "$rank" base
+              boot_release "$rank" "$control"
             else
-              boot_release "$rank" base
+              boot_release "$rank" "$control"
               boot_release "$rank" "$RELEASE_PAIR"
             fi
           done
@@ -290,7 +302,8 @@ jobs:
           import json, runpy, sys
           pair = runpy.run_path("scripts/qemu-desktop-usb.py")
           out, variant = Path("target/source-proof"), sys.argv[1]
-          summary = pair["compare"](out, variant, Path("target/desktop-base.efi"),
+          control = pair["control_policy"](variant)
+          summary = pair["compare"](out, variant, Path(f"target/desktop-{control}.efi"),
                                     Path(f"target/desktop-{variant}.efi"), run_button=True, full_system=True)
           (out / "summary").mkdir()
           (out / "summary/results.json").write_text(json.dumps(summary, indent=2) + "\n")

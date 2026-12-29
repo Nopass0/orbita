@@ -275,7 +275,13 @@ pub(in crate::abi) fn library_root() -> Option<u64> {
         return None;
     }
     let root = stopped()?;
-    (smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+    // BSP registration and Slice::start retain their independent CPUID
+    // checks. Only the repeated check on a stopped disk owner uses GDTR.
+    #[cfg(all(feature = "desktop-media-gdtr", any(feature = "test-source-desktop-disk", feature = "desktop-usb-files")))]
+    let cpu = orbita_arch_x86_64::gdt::current_bsp_apic()?;
+    #[cfg(not(all(feature = "desktop-media-gdtr", any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))))]
+    let cpu = smp_ap::apic_id();
+    (cpu == BSP.load(Ordering::Acquire)
         && !FIXED.load(Ordering::Relaxed)
         && !syscall::switch_pending()
         && scheduler::direct_context(root)

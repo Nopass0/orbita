@@ -334,6 +334,41 @@ class ReleasePairTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(*args, run_button=True, full_system=True)
 
+    def test_media_identity_changes_only_one_policy_and_requires_full_archive_run(self):
+        compare = API["compare"]
+        size = API["CLIENT"]["SYSTEM"][0] + 512
+        for control, trial in (("base", "media-gdtr"), ("gdtr-cow", "gdtr-cow-media")):
+            with self.subTest(trial=trial), TemporaryDirectory() as temp, patch.dict(
+                    compare.__globals__, review_frames=Mock()):
+                root = Path(temp)
+                for policy, first in ((control, 85), (trial, 70)):
+                    (root / policy).write_bytes(policy.encode())
+                    for rank in API["RANKS"]:
+                        folder = root / f"{rank}-{policy}"
+                        folder.mkdir()
+                        record = API["result"](BOOT, BOOT + OPEN, .31, size, run_button=True, full_system=True)
+                        record.update(sample=folder.name, efi_sha256=hashlib.sha256(policy.encode()).hexdigest(),
+                                      host_observed_ns=API["observed"](1, 20, first, 120, 150, 500, 590, released=11))
+                        path = folder / "results.json"
+                        path.write_text(json.dumps(record))
+                args = root, trial, root / control, root / trial
+                with self.assertRaises(ValueError):
+                    compare(*args, run_button=True)
+                with self.assertRaises(ValueError):
+                    compare(*args, full_system=True)
+                with self.assertRaises(ValueError):
+                    compare(root, trial, root / trial, root / control, run_button=True, full_system=True)
+                summary = compare(*args, run_button=True, full_system=True)
+                self.assertEqual(summary["control"], control)
+                self.assertEqual(summary["paired_median_ns"]["press_to_welcome"], -15)
+                self.assertEqual(summary["device_reads_after_selection_bytes"], {control: [size]*3, trial: [size]*3})
+                for invalid in (dict(sample=f"third-{control}"), dict(device_read_operations_after_selection=1),
+                                dict(system_index=True), dict(device_reads_after_selection_bytes=size-1024),
+                                dict(device_reads_after_selection_bytes=size+1), dict(device_writes=1)):
+                    path.write_text(json.dumps({**record, **invalid}))
+                    with self.assertRaises(ValueError):
+                        compare(*args, run_button=True, full_system=True)
+
     def test_compare_run_buttons_rejects_a_hidden_hold_or_a_mixed_gesture(self):
         compare = API["compare"]
         with TemporaryDirectory() as temp, patch.dict(compare.__globals__, review_frames=Mock()):

@@ -147,6 +147,9 @@ command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-s
 # Only changes the stopped owner check if command-pages is already
 # selected. Does not enable a fault handler, new file source or diagnostics.
 desktop-owner-gdtr = ["orbita-arch-x86_64/owner-gdtr"]
+# Source-file and protected USB owner checks only. Page entry, firmware
+# discovery and the initial APIC binding stay independent of this switch.
+desktop-media-gdtr = ["orbita-arch-x86_64/owner-gdtr"]
 # Paired, aggregate stopped-owner costs in the same sparse window profile.
 test-owner-profile = ["test-kit", "command-pages"]
 # Compare CPUID and the published BSP GDT without changing stack handling.

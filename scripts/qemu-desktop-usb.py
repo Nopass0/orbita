@@ -175,7 +175,8 @@ def select(qmp, serial, key, capture, *, run_button=False):
 
 
 RANKS = ("first", "second", "third")
-POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair")
+MEDIA_POLICIES = ("media-gdtr", "gdtr-cow-media")
+POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", *MEDIA_POLICIES)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -238,18 +239,23 @@ def review_frames(folder, changed, *, run_button=False):
         raise ValueError("inconsistent login evidence")
 
 
-def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False):
-    """Only compare three fresh, matched pairs from these two kernel builds."""
+def control_policy(variant):
     if variant not in POLICIES[1:]:
         raise ValueError("unknown release variant")
+    return "gdtr-cow" if variant == "gdtr-cow-media" else "base"
+
+
+def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False):
+    """Only compare three fresh, matched pairs from these two kernel builds."""
+    control = control_policy(variant)
     hashes = {p: BUILD["identify"](efi, BUILD["file_size"](efi))[1]
-              for p, efi in (("base", control_efi), (variant, trial_efi))}
+              for p, efi in ((control, control_efi), (variant, trial_efi))}
     if len(set(hashes.values())) != 2:
         raise ValueError("comparison requires different release kernels")
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     expected_index = not full_system
     samples = {}
-    if variant == "usb-pair" and not (full_system and run_button):
+    if variant in ("usb-pair", *MEDIA_POLICIES) and not (full_system and run_button):
         raise ValueError("USB pairing requires a full system and Run")
     io = {policy: [] for policy in hashes}
     for policy, digest in hashes.items():
@@ -275,6 +281,11 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 io[policy].append(dict(bytes=count, operations=ops))
             elif "device_read_operations_after_selection" in data:
                 raise ValueError("unexpected USB pair sample")
+            if variant in MEDIA_POLICIES:
+                count = data["device_reads_after_selection_bytes"]
+                if type(count) is not int or count < CLIENT["SYSTEM"][0] or count % 512:
+                    raise ValueError("inconsistent full archive device sample")
+                io[policy].append(count)
             review_frames(folder, data["changed_fraction"], run_button=run_button)
             row = data["host_observed_ns"]
             if (set(row) != set(fields) or any(type(n) is not int or n <= 0 for n in row.values())
@@ -288,7 +299,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         samples[policy] = rows
     medians = {p: {f: median(r[f] for r in rows) for f in fields} for p, rows in samples.items()}
     changes = [{f: b[f] - a[f] for f in fields}
-               for a, b in zip(samples["base"], samples[variant], strict=True)]
+               for a, b in zip(samples[control], samples[variant], strict=True)]
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
                   gesture="run" if run_button else "double", system_index=not full_system,
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
@@ -296,6 +307,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = io
+    if variant in MEDIA_POLICIES:
+        report.update(control=control, device_reads_after_selection_bytes=io)
     return report
 
 
@@ -436,6 +449,8 @@ def main():
         parser.error("--usb-pair requires --full-system, --run-button and a matching --sample")
     if args.sample and args.sample.endswith("-usb-pair") and not args.usb_pair:
         parser.error("USB pair samples require --usb-pair")
+    if args.sample and args.sample.partition("-")[2] in MEDIA_POLICIES and (args.index is not None or not args.run_button):
+        parser.error("Media comparison requires --full-system and --run-button")
     if args.program.name != "Telegram":
         parser.error("use the original filename Telegram")
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
