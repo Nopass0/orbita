@@ -4,8 +4,7 @@
 use super::*;
 
 pub(super) const ACTION: &str = "android.intent.action.GET_CONTENT";
-pub(super) const OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
-pub(super) const OPENABLE: &str = "android.intent.category.OPENABLE";
+pub(super) use crate::dex::{OPEN_DOCUMENT, OPENABLE};
 
 /// A foreground request to select one document, image, video or APK. No data
 /// has reached the application at this point.

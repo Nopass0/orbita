@@ -1,0 +1,124 @@
+//! The platform inflates this Fragment from one settings XML resource.
+//! A public Preference handle designates a row of this creation only.
+use super::*;
+use FragmentOp::*;
+
+impl Definition {
+    pub(in crate::dex::read) fn permits(&self, owner: &str, op: FragmentOp) -> bool {
+        match op {
+            BaseInit | Create => owner == if self.settings { SETTINGS } else { CLASS },
+            AddPreferences | FindPreference | RemovePreference | SetSummary => self.settings,
+            Manager | Begin | Replace | Commit => true,
+            _ => !self.settings,
+        }
+    }
+}
+
+impl Fragment {
+    // Recover the single literal before addPreferencesFromResource from
+    // the verified method. No class lookup, ZIP re-open or DEX decode.
+    pub(crate) fn settings_xml(&self, p: &Program) -> Result<Option<u32>> {
+        if self.view.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(self.settings_prefix(p)?.1))
+    }
+
+    pub(crate) fn preference_base(&self, p: &Program) -> Result<usize> {
+        Ok(self.settings_prefix(p)?.0 - 2)
+    }
+
+    fn settings_prefix(&self, p: &Program) -> Result<(usize, u32)> {
+        let method = p
+            .methods
+            .get(self.create.ok_or(Bad)?)
+            .and_then(Option::as_ref)
+            .ok_or(Bad)?;
+        prefix(
+            &method.ops,
+            usize::from(method.registers),
+            usize::from(method.params),
+        )
+    }
+}
+
+fn prefix(ops: &[Op], registers: usize, params: usize) -> Result<(usize, u32)> {
+    let receiver = registers.checked_sub(params).ok_or(Bad)?;
+    // R8 may initialize primitive locals before invoke-super. No receiver
+    // or Bundle register can change and no service may run before it.
+    let n = ops
+        .iter()
+        .take_while(|op| {
+            matches!(
+                op, Op::Const(dst, 0 | 1) if usize::from(*dst) < receiver
+            )
+        })
+        .count();
+    let [
+        Op::Invoke {
+            target: Call::Fragment(Create),
+            argc: 2,
+            args: base,
+        },
+        Op::Const(id, xml),
+        Op::Invoke {
+            target: Call::Fragment(AddPreferences),
+            argc: 2,
+            args: add,
+        },
+        ..,
+    ] = &ops[n..]
+    else {
+        return Err(Unsupported);
+    };
+    if n > 2
+        || params != 2
+        || usize::from(base[0]) != receiver
+        || usize::from(base[1]) != receiver + 1
+        || base[0] == *id
+        || add[..2] != [base[0], *id]
+        || *xml as u32 >> 24 != 0x7f
+    {
+        return Err(Unsupported);
+    }
+    Ok((n + 3, *xml as u32))
+}
+
+pub(super) fn creation(ops: &[Op], registers: usize, params: usize, guarded: bool) -> Result<()> {
+    if guarded || ops.len() > 96 || !matches!(ops.last(), Some(Op::Return(None))) {
+        return Err(Unsupported);
+    }
+    setup(&ops[..ops.len() - 1], registers, params)
+}
+
+pub(in crate::dex::read) fn setup(ops: &[Op], registers: usize, params: usize) -> Result<()> {
+    let (start, _) = prefix(ops, registers, params)?;
+    let receiver = registers - params;
+    for (pc, op) in ops.iter().enumerate().skip(start) {
+        match op {
+            Op::Const(r, _) | Op::Label(r, _) | Op::Result(r) | Op::CategoryCast(r)
+                if usize::from(*r) != receiver =>
+            {
+                ()
+            }
+            Op::If { target, .. }
+                if (pc + 1..=ops.len()).contains(&usize::from(*target))
+                    && !matches!(ops.get(usize::from(*target)), Some(Op::Result(_))) =>
+            {
+                ()
+            }
+            Op::Invoke {
+                target: Call::Fragment(FindPreference),
+                argc: 2,
+                args,
+            } if usize::from(args[0]) == receiver => (),
+            Op::Invoke {
+                target: Call::Fragment(RemovePreference | SetSummary),
+                argc: 2,
+                args,
+            } if usize::from(args[0]) != receiver && usize::from(args[1]) != receiver => (),
+            _ => return Err(Unsupported),
+        }
+    }
+    Ok(())
+}

@@ -249,7 +249,7 @@ pub(super) fn read(
         let needs_public = access.is_some_and(|a| a.needs_public);
         let flags = d.word(def + 4)?;
         let application = hierarchy.application.contains(name);
-        if parent == fragments::CLASS {
+        if matches!(parent, fragments::CLASS | fragments::SETTINGS) {
             if package.is_empty() || base || screen || application || symbols.fragment.is_some() {
                 return Err(Error::Framework);
             }
@@ -319,17 +319,22 @@ pub(super) fn read(
                 || !name.ends_with(';')
                 || name.starts_with("Landroid/")
                 || name.starts_with("Ljava/"));
-        // Preserve the namespace checks for other classes. A relocated
-        // listener can only bind to its own declared screen in this DEX.
+        // A moved listener still needs a verified owner in this DEX.
+        // Fragment ownership is checked again after all definitions.
         let captured = if relocated {
             if screen {
                 return Err(Error::Framework);
             }
-            let id = capture::read(unit, def)?.activity()?;
-            if class(id)? != activity && !declared.contains(class(id)?) {
-                return Err(Error::Framework);
+            match capture::read(unit, def)? {
+                capture::Owner::Fragment(id) => Some((id, true)),
+                host => {
+                    let id = host.activity()?;
+                    if class(id)? != activity && !declared.contains(class(id)?) {
+                        return Err(Error::Framework);
+                    }
+                    Some((id, false))
+                }
             }
-            Some(id)
         } else {
             None
         };
@@ -361,23 +366,26 @@ pub(super) fn read(
             if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != LISTENER {
                 return Err(Error::Framework);
             }
-            let screen_id = if let Some(id) = captured {
-                id
+            let (host, fragment) = if let Some(link) = captured {
+                link
             } else {
-                types
-                    .iter()
-                    .position(|ty| {
-                        (*ty == activity || declared.contains(*ty))
-                            && ty
-                                .strip_suffix(';')
-                                .and_then(|prefix| name.strip_prefix(prefix))
-                                .is_some_and(|part| part.starts_with('$') && part.len() > 2)
-                    })
-                    .ok_or(Error::Framework)?
+                (
+                    types
+                        .iter()
+                        .position(|ty| {
+                            (*ty == activity || declared.contains(*ty))
+                                && ty
+                                    .strip_suffix(';')
+                                    .and_then(|prefix| name.strip_prefix(prefix))
+                                    .is_some_and(|part| part.starts_with('$') && part.len() > 2)
+                        })
+                        .ok_or(Error::Framework)?,
+                    false,
+                )
             };
             symbols
                 .listeners
-                .insert(owner, listeners::Definition::new(screen_id, relocated));
+                .insert(owner, listeners::Definition::new(host, relocated, fragment));
         } else if interfaces != 0 {
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;

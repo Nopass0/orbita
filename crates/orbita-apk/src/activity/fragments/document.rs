@@ -1,5 +1,5 @@
-//! The options dispatcher can ask the trusted picker for a text document.
-//! It never gives the fragment a general-purpose foreground gesture.
+//! A visible menu item or a button on this page may ask the trusted picker
+//! for a text document. Neither grants a general-purpose external handoff.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,7 @@ impl State {
             return Err(Bad);
         };
         let plan = p.fragment.ok_or(Bad)?;
-        if !self.fragments.selecting(plan, method)
+        if !(self.fragments.selecting(plan, method) || budget.fragment_click(p, self, method))
             || !self.attached
             || !self.created
             || self.media.is_some()
@@ -109,6 +109,17 @@ impl State {
 }
 
 impl Manager {
+    pub(in crate::activity) fn binding_root(&self) -> Result<usize> {
+        match (self.phase, self.transaction) {
+            (Phase::Inflating(root), Transaction::Committed(_)) => Ok(root),
+            _ => Err(Bad),
+        }
+    }
+
+    pub(in crate::activity) fn current_button(&self, root: usize) -> bool {
+        self.phase == Phase::Ready && self.mounted(root)
+    }
+
     pub(super) fn receiving(&self, plan: Plan, method: usize) -> bool {
         plan.result == Some(method)
             && self.phase == Phase::Receiving

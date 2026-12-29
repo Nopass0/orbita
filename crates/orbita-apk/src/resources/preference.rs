@@ -29,6 +29,10 @@ pub enum PreferenceKind<'a> {
 }
 
 impl Preference<'_> {
+    pub(crate) fn follows_selection(&self) -> bool {
+        self.summary.as_deref() == Some("%s") && matches!(self.kind, PreferenceKind::List { .. })
+    }
+
     pub fn summary(&self) -> Option<&str> {
         match (&self.kind, self.summary.as_deref()) {
             (PreferenceKind::List { entries, selected }, Some("%s")) => {
@@ -263,13 +267,53 @@ impl Resources {
     ) -> Result<PreferenceScreen<'_>> {
         let path = self.xml_files.get(&id).ok_or(Bad)?;
         let bytes = zip.extract_cow(path, 64 * 1024)?.ok_or(Bad)?;
+        self.inflate_preferences(&bytes, package, prefs)
+    }
+
+    // Retain just the declared XML when the verified Fragment needs it.
+    // This shares the layout/menu budget. Localized labels and private
+    // values are resolved only at addPreferencesFromResource.
+    pub(crate) fn load_settings(
+        &mut self,
+        zip: &Archive<'_>,
+        id: u32,
+        package: &str,
+    ) -> Result<()> {
+        let path = self.xml_files.get(&id).ok_or(Bad)?;
+        let bytes = zip
+            .extract_cow(path, self.xml_remaining.min(64 * 1024))?
+            .ok_or(Bad)?;
+        self.inflate_preferences(&bytes, package, &Preferences::default())?;
+        self.settings = Some((id, bytes.into_owned()));
+        Ok(())
+    }
+
+    pub(crate) fn settings_screen(
+        &self,
+        id: u32,
+        package: &str,
+        prefs: &Preferences,
+    ) -> Result<PreferenceScreen<'_>> {
+        let (expected, bytes) = self.settings.as_ref().ok_or(Bad)?;
+        if *expected != id {
+            return Err(Bad);
+        }
+        self.inflate_preferences(bytes, package, prefs)
+    }
+
+    fn inflate_preferences(
+        &self,
+        bytes: &[u8],
+        package: &str,
+        prefs: &Preferences,
+    ) -> Result<PreferenceScreen<'_>> {
         let mut screen = Screen {
             res: self,
             prefs,
             store: preferences::default_name(package)?,
             rows: PreferenceScreen(Vec::new()),
         };
-        xml::walk(&bytes, &mut screen).map_err(xml_error)?;
+        xml::walk(bytes, &mut screen).map_err(xml_error)?;
         if screen.rows.0.is_empty() {
             return Err(Bad);
         }

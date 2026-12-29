@@ -12,6 +12,7 @@ pub(super) enum Click {
 }
 
 pub(super) struct Bound {
+    page: Option<usize>,
     owner: alloc::sync::Weak<()>,
     init: usize,
     values: Vec<(u16, Value)>,
@@ -57,6 +58,17 @@ impl Click {
             Self::Activity(id) => (*id, Value::This),
             Self::Bound(handler) => {
                 handler.current(state)?;
+                if let Some(root) = handler.page
+                    && (!b.has_foreground_gesture()
+                        || !state.fragments.current_button(root)
+                        || state.display_root()? != root
+                        || state
+                            .object(target)?
+                            .frame
+                            .is_none_or(|(owner, _)| owner != root))
+                {
+                    return Err(Bad);
+                }
                 let id = p.listeners.get(&handler.init).ok_or(Bad)?.click;
                 (
                     id,
@@ -100,14 +112,32 @@ impl Budget {
         if spec.captures.len() + 1 != args.len() {
             return Err(Bad);
         }
+        let page = if spec.fragment {
+            if !state.attached
+                || !state.created
+                || self.transfer.is_some()
+                || self.selected
+                || self.watching
+                || !matches!(args, [Value::Listener(_), Value::Fragment])
+            {
+                return Err(Bad);
+            }
+            let root = state.fragments.binding_root()?;
+            if !state.object(root)?.detached {
+                return Err(Bad);
+            }
+            Some(root)
+        } else {
+            None
+        };
         let mut values = Vec::with_capacity(spec.captures.len());
         for &(field, arg) in &spec.captures {
             let kind = *p.fields.get(usize::from(field)).ok_or(Bad)?;
             let value = *args.get(usize::from(arg)).ok_or(Bad)?;
             match (kind, value) {
-                (Field::ListenerOwner, Value::This)
-                | (Field::Int, Value::Int(_))
-                | (Field::View, Value::Int(0)) => {}
+                (Field::ListenerOwner, Value::Fragment) if spec.fragment => {}
+                (Field::ListenerOwner, Value::This) if !spec.fragment => {}
+                (Field::Int, Value::Int(_)) | (Field::View, Value::Int(0)) => {}
                 (Field::View, Value::Object(id)) => {
                     state.object(id)?;
                 }
@@ -118,11 +148,30 @@ impl Budget {
         }
         let owner = Arc::downgrade(state.listener_owner.as_ref().ok_or(Bad)?);
         slot.bound = Some(Arc::new(Bound {
+            page,
             owner,
             init,
             values,
         }));
         Ok(())
+    }
+
+    // Only the callback that received this tap has a bound handler
+    // in its event budget. A new listener object or a different window
+    // can never substitute its method ID for that live instance.
+    pub(super) fn fragment_click(&self, p: &Program, state: &State, method: usize) -> bool {
+        self.has_foreground_gesture()
+            && self.handlers.iter().any(|slot| {
+                let Some(bound) = slot.bound.as_ref() else {
+                    return false;
+                };
+                bound.page.is_some_and(|root| {
+                    state.fragments.current_button(root) && state.display_root() == Ok(root)
+                }) && bound.current(state).is_ok()
+                    && p.listeners
+                        .get(&bound.init)
+                        .is_some_and(|s| s.fragment && s.click == method)
+            })
     }
 
     fn bound(&self, index: u8) -> Result<&Arc<Bound>> {
@@ -163,6 +212,16 @@ impl State {
             Value::Listener(id) => {
                 let callback = b.bound(id)?;
                 callback.current(self)?;
+                if let Some(root) = callback.page
+                    && (self.fragments.binding_root()? != root
+                        || !matches!(kind, Node::Button | Node::Text)
+                        || self
+                            .object(*i)?
+                            .frame
+                            .is_none_or(|(owner, _)| owner != root))
+                {
+                    return Err(Bad);
+                }
                 Some(Click::Bound(Arc::clone(callback)))
             }
             Value::Int(0) => None,

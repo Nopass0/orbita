@@ -60,7 +60,7 @@ impl State {
                         Transaction::Idle | Transaction::Begun
                     ) => {}
             (FragmentField::View(expected), Value::Object(id), Phase::Inflating(root))
-                if frame.method == plan.view
+                if Some(frame.method) == plan.view
                     && matches!(self.fragments.transaction, Transaction::Committed(_)) =>
             {
                 let view = self.object(id)?;

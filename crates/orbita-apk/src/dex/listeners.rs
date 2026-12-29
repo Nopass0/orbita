@@ -3,10 +3,12 @@
 //! It may not dispatch a framework event, branch, read state or execute code.
 use super::*;
 use Error::Framework as Bad;
+mod button;
 
 pub(super) struct Definition {
     pub owner: usize,
     pub relocated: bool,
+    pub fragment: bool,
     pub init: Option<usize>,
     pub click: Option<usize>,
     pub fields: usize,
@@ -35,10 +37,11 @@ pub(super) fn public_ui(owner: &str, call: Call, opcode: u8) -> bool {
 }
 
 impl Definition {
-    pub fn new(owner: usize, relocated: bool) -> Self {
+    pub fn new(owner: usize, relocated: bool, fragment: bool) -> Self {
         Self {
             owner,
             relocated,
+            fragment,
             init: None,
             click: None,
             fields: 0,
@@ -109,6 +112,7 @@ impl Definition {
             return Err(Bad);
         }
         Ok(Listener {
+            fragment: self.fragment,
             click: self.click.ok_or(Bad)?,
             captures,
         })
@@ -124,6 +128,7 @@ mod tests {
         let def = Definition {
             owner: 1,
             relocated: false,
+            fragment: false,
             init: Some(3),
             click: Some(4),
             fields: 2,

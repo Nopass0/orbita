@@ -95,8 +95,11 @@ impl Compiler<'_> {
             let word = take()?;
             let code = word as u8;
             // Do not inherit the enclosing class privileges of a nested
-            // listener. No class literals, allocations or static fields.
-            if relocated.is_some() && matches!(code, 0x1c | 0x22..=0x25 | 0x60..=0x6d) {
+            // listener. A button may only allocate the picker Intent
+            // checked below and in its complete method verifier.
+            if relocated.is_some_and(|h| !h.fragment || code != 0x22)
+                && matches!(code, 0x1c | 0x22..=0x25 | 0x60..=0x6d)
+            {
                 return Err(Error::Framework);
             }
             let high = word >> 8;
@@ -141,6 +144,7 @@ impl Compiler<'_> {
                                             | FragmentOp::HostActivity
                                             | FragmentOp::HostResources
                                             | FragmentOp::Defaults
+                                            | FragmentOp::FindPreference
                                             | FragmentOp::FindItem
                                             | FragmentOp::ShowItem
                                     )
@@ -177,7 +181,11 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
-                            | Call::Fragment(FragmentOp::Commit | FragmentOp::ItemId)
+                            | Call::Fragment(
+                                FragmentOp::Commit
+                                    | FragmentOp::ItemId
+                                    | FragmentOp::RemovePreference
+                            )
                             | Call::DebugLog
                             | Call::ContentEquals
                             | Call::Strings(StringOp::ParseDecimal)
@@ -339,6 +347,8 @@ impl Compiler<'_> {
                         Op::ConnectivityCast(a()?)
                     } else if target == download::MANAGER {
                         Op::DownloadCast(a()?)
+                    } else if target == "Landroid/preference/PreferenceCategory;" {
+                        Op::CategoryCast(a()?)
                     } else if target == catalog::INFO {
                         Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
@@ -458,6 +468,9 @@ impl Compiler<'_> {
                 0x22 => {
                     let index = usize::from(take()?);
                     let ty = *self.types.get(index).ok_or(Bad)?;
+                    if relocated.is_some() && ty != intents::INTENT {
+                        return Err(Error::Framework);
+                    }
                     if let Some(handler) = self.listeners.get(&index) {
                         if handler.owner != self.owner {
                             return Err(Error::Framework);
@@ -755,8 +768,9 @@ impl Compiler<'_> {
                         if let Some(handler) = relocated
                             && ((handler.init == Some(self.method))
                                 != (target.call == Call::ObjectInit)
-                                || !listeners::public_ui(
+                                || !handler.permits(
                                     self.types.get(m.class).copied().ok_or(Bad)?,
+                                    m.class,
                                     target.call,
                                     code,
                                 ))

@@ -54,6 +54,29 @@ fn fragment(
     let mut work = TEXT;
     let mut symbols = Symbols::checked(&d, &mut work).unwrap();
     let mut strings = vec![String::new(); symbols.strings.count];
+    let mut handlers = BTreeMap::new();
+    let button = owner == "La/d;";
+    let panel = owner == "La/b;" && name == "onCreate";
+    if button {
+        assert_eq!(range, 0..method.code_units);
+        assert_eq!(d.u16(at + 6).unwrap(), 0);
+        let unit =
+            Tables::read(&index.parts[class.file - 1], &mut link::Budget::default()).unwrap();
+        let classes::capture::Owner::Fragment(page) = classes::capture::read(&unit, def).unwrap()
+        else {
+            panic!("wrong click owner")
+        };
+        assert_eq!(unit.class(page).unwrap(), "La/f;");
+        let mut listener = listeners::Definition::new(page, true, true);
+        listener.fields = 1;
+        for (label, sig) in [("<init>", "(La/f;)V"), ("onClick", ONE_VIEW)] {
+            let m = class.method(label, sig).unwrap();
+            let id = usize::from(m.id);
+            let proto = &unit.protos[unit.methods[id].signature];
+            listener.declare(label, proto, m.access, id).unwrap();
+        }
+        handlers.insert(d.word(def).unwrap(), listener);
+    }
     let guarded = calls.first() == Some(&Call::AppCreate);
     let type_names;
     let mut types = if guarded {
@@ -66,6 +89,11 @@ fn fragment(
         );
         assert_eq!(d.u16(at + 6).unwrap(), 1);
         assert_eq!(words[0], 0x6f);
+        type_names = (0..symbols.types.count)
+            .map(|id| symbols.ty(id).unwrap())
+            .collect::<Vec<_>>();
+        type_names.iter().map(String::as_str).collect::<Vec<_>>()
+    } else if button || panel {
         type_names = (0..symbols.types.count)
             .map(|id| symbols.ty(id).unwrap())
             .collect::<Vec<_>>();
@@ -108,6 +136,26 @@ fn fragment(
                 strings[id()] = text;
                 4
             }
+            0x1f if panel => {
+                assert_eq!(types[id()], "Landroid/preference/PreferenceCategory;");
+                4
+            }
+            0x35 if panel => 4,
+            0x60 if panel => {
+                let field = d.section(80, 8, MAX_FIELDS).unwrap().nth(id()).unwrap();
+                let actor = d.u16(field).unwrap();
+                let name = symbols.symbol(d.word(field + 4).unwrap()).unwrap();
+                let ty = types[d.u16(field + 2).unwrap()];
+                assert_eq!(
+                    (types[actor], name.as_str(), ty),
+                    ("Landroid/os/Build$VERSION;", "SDK_INT", "I")
+                );
+                fields.resize(id() + 1, Field::Utf8);
+                field_owners.resize(id() + 1, usize::MAX);
+                fields[id()] = crate::device::field(types[actor], &name, ty).unwrap();
+                field_owners[id()] = actor;
+                4
+            }
             0x1f if owner == "La/f;" => {
                 types[id()] = match symbols.ty(id()).unwrap().as_str() {
                     SCROLL => SCROLL,
@@ -115,6 +163,17 @@ fn fragment(
                     BUTTON => BUTTON,
                     _ => panic!("unexpected Fragment view type"),
                 };
+                4
+            }
+            0x54 | 0x5b if button => {
+                let field = d.section(80, 8, MAX_FIELDS).unwrap().nth(id()).unwrap();
+                let actor = d.word(def).unwrap();
+                assert_eq!(d.u16(field).unwrap(), actor);
+                assert_eq!(types[d.u16(field + 2).unwrap()], "La/f;");
+                fields.resize(id() + 1, Field::Utf8);
+                field_owners.resize(id() + 1, usize::MAX);
+                fields[id()] = Field::ListenerOwner;
+                field_owners[id()] = actor;
                 4
             }
             0x54 | 0x5b if owner == "La/f;" => {
@@ -186,9 +245,9 @@ fn fragment(
     let (ops, guard) = code::Compiler {
         owner: d.word(def).unwrap(),
         application: None,
-        listeners: &Default::default(),
+        listeners: &handlers,
         instances: &Default::default(),
-        method: 0,
+        method: usize::from(method.id),
         client: None,
         client_init: None,
         launcher: usize::MAX,
@@ -219,6 +278,70 @@ fn fragment(
         })
         .collect();
     assert_eq!(resolved, calls);
+    if panel {
+        assert_eq!(class.parent.as_deref(), Some(fragments::SETTINGS));
+        assert_eq!((range.clone(), method.code_units), (0..44, 129));
+        let check = |ops: &[Op]| fragments::settings::setup(ops, registers.into(), params.into());
+        check(&ops).unwrap();
+        // Preserve the R8 local initializers. Neither may replace this or state.
+        let mut invalid = ops.clone();
+        invalid[0] = Op::Const(registers - params, 1);
+        assert!(check(&invalid).is_err());
+        assert!(check(&ops[3..]).is_err());
+        let mut invalid = ops.clone();
+        let branch = invalid
+            .iter_mut()
+            .find(|op| matches!(op, Op::If { .. }))
+            .unwrap();
+        if let Op::If { target, .. } = branch {
+            *target = 1;
+        }
+        assert!(check(&invalid).is_err());
+    }
+    if button {
+        let handler = &handlers[&d.word(def).unwrap()];
+        let (registers, params) = (usize::from(registers), usize::from(params));
+        if method.direct {
+            let binding = handler.constructor(&ops, registers, params).unwrap();
+            assert!(binding.fragment);
+            assert_eq!((binding.click, binding.captures), (10, vec![(3, 1)]));
+            return;
+        }
+        handler
+            .document(&ops, registers, params, &fields, &strings)
+            .unwrap();
+        assert_eq!(ops.len(), 12);
+        // Only mutate owned test inputs, never the authenticated DEX.
+        for (i, replacement) in [(3, "android.intent.action.SEND"), (5, "other"), (7, "*/*")] {
+            let Op::Label(_, label) = ops[i] else {
+                panic!()
+            };
+            let mut altered = strings.clone();
+            altered[usize::from(label)] = replacement.into();
+            assert!(
+                handler
+                    .document(&ops, registers, params, &fields, &altered)
+                    .is_err()
+            );
+        }
+        for index in [1, 10] {
+            let mut altered = ops.clone();
+            let Op::Invoke { args, .. } = &mut altered[index] else {
+                panic!()
+            };
+            args[0] = 0;
+            assert!(
+                handler
+                    .document(&altered, registers, params, &fields, &strings)
+                    .is_err()
+            );
+        }
+        assert!(
+            handler
+                .document(&ops[..11], registers, params, &fields, &strings)
+                .is_err()
+        );
+    }
     if owner == "La/f;" && name == "<init>" && range.end == method.code_units {
         assert!(method.direct && method.access == 0x10001);
         assert_eq!(range, 0..8);
@@ -450,41 +573,74 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     // viewer fragment. Neither is an Activity callback.
     use classes::capture::{self, Owner};
     let unit = Tables::read(&index.parts[0], &mut link::Budget::default()).unwrap();
-    // The listener and the menu use the same platform request. Check each
-    // actual invoke, including its receiver and the request code register.
-    // The surrounding listener and charset initializer are not yet linked.
-    for (origin, range) in [
+    // The original settings Fragment loads XML and conditionally removes
+    // an item. The later PackageManager and link handlers remain outside
+    // this checked span and are never treated as completed.
+    fragment(
+        &index,
+        ("La/b;", "<init>", "()V", 0x13b8),
+        0..4,
+        &[],
+        &[Call::Fragment(FragmentOp::BaseInit)],
+    );
+    fragment(
+        &index,
+        ("La/b;", "onCreate", BUNDLE, 0x13d0),
+        0..44,
+        &[
+            "pref_textviewer",
+            "pref_textviewer_hide_toolbar_when_scrolling",
+            "about_version",
+        ],
+        &[
+            Call::Fragment(FragmentOp::Create),
+            Call::Fragment(FragmentOp::AddPreferences),
+            Call::Fragment(FragmentOp::FindPreference),
+            Call::Fragment(FragmentOp::FindPreference),
+            Call::Fragment(FragmentOp::RemovePreference),
+            Call::Fragment(FragmentOp::FindPreference),
+        ],
+    );
+    // Resolve the complete relocated constructor and callback. The
+    // menu uses the same request through a different DEX register set.
+    fragment(
+        &index,
+        ("La/d;", "<init>", "(La/f;)V", 0x1610),
+        0..6,
+        &[],
+        &[Call::ObjectInit],
+    );
+    let labels = [
+        "android.intent.action.OPEN_DOCUMENT",
+        "android.intent.category.OPENABLE",
+        "text/*",
+    ];
+    let request = [
+        Call::GetClass,
+        Call::Navigate(Navigation::InitAction),
+        Call::Navigate(Navigation::AddCategory),
+        Call::Navigate(Navigation::SetType),
+        Call::Fragment(FragmentOp::StartForResult),
+    ];
+    fragment(
+        &index,
+        ("La/d;", "onClick", ONE_VIEW, 0x162c),
+        0..27,
+        &labels,
+        &request,
+    );
+    fragment(
+        &index,
         (
-            ("La/d;", "onClick", "(Landroid/view/View;)V", 0x162c),
-            5..26,
+            "La/f;",
+            "onOptionsItemSelected",
+            "(Landroid/view/MenuItem;)Z",
+            0x1874,
         ),
-        (
-            (
-                "La/f;",
-                "onOptionsItemSelected",
-                "(Landroid/view/MenuItem;)Z",
-                0x1874,
-            ),
-            10..30,
-        ),
-    ] {
-        fragment(
-            &index,
-            origin,
-            range,
-            &[
-                "android.intent.action.OPEN_DOCUMENT",
-                "android.intent.category.OPENABLE",
-                "text/*",
-            ],
-            &[
-                Call::Navigate(Navigation::InitAction),
-                Call::Navigate(Navigation::AddCategory),
-                Call::Navigate(Navigation::SetType),
-                Call::Fragment(FragmentOp::StartForResult),
-            ],
-        );
-    }
+        10..30,
+        &labels,
+        &request[1..],
+    );
     fragment(
         &index,
         (

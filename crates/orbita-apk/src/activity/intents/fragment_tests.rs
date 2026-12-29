@@ -12,6 +12,10 @@ fn prepare() -> (Program, State, Frame) {
 }
 
 fn prepare_from(bytes: &[u8]) -> (Program, State, Frame) {
+    prepare_layout(bytes, LAYOUT)
+}
+
+fn prepare_layout(bytes: &[u8], layout: i32) -> (Program, State, Frame) {
     let pkg = crate::Package::inspect(bytes.to_vec()).unwrap();
     pkg.installable().unwrap();
     let p = pkg.program.unwrap();
@@ -21,7 +25,7 @@ fn prepare_from(bytes: &[u8]) -> (Program, State, Frame) {
     s.attached = true;
     s.framework(&p, Call::BaseCreate, &[This, Int(0)], &mut 0)
         .unwrap();
-    s.framework(&p, Call::Inflate, &[This, Int(LAYOUT)], &mut 0)
+    s.framework(&p, Call::Inflate, &[This, Int(layout)], &mut 0)
         .unwrap();
     let frame = Frame::new(&p, s.screen.create, &[This, Int(0)]).unwrap();
     (p, s, frame)
@@ -67,7 +71,8 @@ fn commit(p: &Program, s: &mut State, frame: &mut Frame) {
         s.fragment_call(p, frame, Commit, &[FragmentTransaction])
             .is_err()
     );
-    for (id, page) in [(HOST, This), (LABEL, Fragment), (0, Fragment)] {
+    let host = s.objects[0].id;
+    for (id, page) in [(host, This), (host + 1, Fragment), (0, Fragment)] {
         assert!(
             s.fragment_call(
                 p,
@@ -82,7 +87,7 @@ fn commit(p: &Program, s: &mut State, frame: &mut Frame) {
         p,
         frame,
         Replace,
-        &[FragmentTransaction, Int(HOST), Fragment, tag],
+        &[FragmentTransaction, Int(host), Fragment, tag],
     )
     .unwrap();
     s.fragment_call(p, frame, Commit, &[FragmentTransaction])
@@ -109,7 +114,7 @@ fn fragment_screen_commits_after_activity_return_and_publishes_after_resume() {
     assert_eq!(Some(create.method), plan.create);
     base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
     let view = seq.advance(&mut s, &p, None).unwrap().unwrap();
-    assert_eq!(view.method, plan.view);
+    assert_eq!(view.method, plan.view.unwrap());
     let host = s.find(HOST).unwrap();
     let inflate = |s: &mut State, parent| {
         s.framework(
@@ -207,14 +212,14 @@ fn args_screen_aliases_only_an_initialized_scalar_bundle_for_this_event() {
     let put = |s: &mut State, b: &mut Budget, t| s.bundle_call(&p, PutText, &[data, key, t], b);
     assert!(put(&mut s, &mut b, Value::ArchiveUri).is_err());
     put(&mut s, &mut b, Value::Platform("First")).unwrap();
-    assert!(set(&s, &mut b, plan.view, data).is_err());
+    assert!(set(&s, &mut b, plan.view.unwrap(), data).is_err());
     b.selected = true;
     assert!(set(&s, &mut b, frame.method, data).is_err());
     b.selected = false;
     assert_eq!(set(&s, &mut b, frame.method, data), Ok(None));
     assert!(set(&s, &mut b, frame.method, data).is_err());
     put(&mut s, &mut b, Value::Platform("Arguments ready")).unwrap();
-    assert!(get(&s, &mut b, plan.view).is_err());
+    assert!(get(&s, &mut b, plan.view.unwrap()).is_err());
     commit(&p, &mut s, &mut frame);
     let mut seq = fragments::Sequence::start(&s, plan).unwrap();
     let attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
@@ -697,7 +702,7 @@ fn folio_screen_binds_the_picker_to_the_same_live_fragment_only() {
             .unwrap();
         for (method, actor, intent, code) in [
             (select.method, This, text, 1),
-            (plan.view, Fragment, text, 1),
+            (plan.view.unwrap(), Fragment, text, 1),
             (select.method, Fragment, other, 1),
             (select.method, Fragment, text, -1),
             (select.method, Fragment, text, 65536),
@@ -762,4 +767,266 @@ fn folio_screen_binds_the_picker_to_the_same_live_fragment_only() {
         );
         assert!(app.option_frame(OPEN).is_ok());
     }
+}
+
+#[test]
+fn leaf_screen_listener_needs_its_original_mounted_page_and_a_real_tap() {
+    use crate::dex::FragmentField as Slot;
+    use Navigation::{AddCategory, InitAction, SetType};
+    use Value::Platform as S;
+    let source = include_bytes!("../../../tests/leaf/Leaf.apk");
+    let (p, mut s, mut screen) = prepare_from(source);
+    let plan = p.fragment.unwrap();
+    let (&init, handler) = p.listeners.iter().next().unwrap();
+    let capture = handler.captures[0].0;
+    let field = p
+        .fields
+        .iter()
+        .position(|f| *f == Field::Fragment(Slot::View(Some(Node::Button))))
+        .unwrap();
+    let mut construct = Budget::new(&s).unwrap();
+    let listener = construct.listener_slot(init, None).unwrap();
+    let args = [listener, Fragment];
+    assert!(construct.bind_listener(&p, &s, init, &args).is_err());
+    queue(&p, &mut s, &mut screen);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let host = s.find(HOST).unwrap();
+    let root = s
+        .framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), host, Int(0)],
+            &mut 0,
+        )
+        .unwrap()
+        .unwrap();
+    let button = s
+        .framework(&p, Call::FindDescendant, &[root, Int(LABEL)], &mut 0)
+        .unwrap()
+        .unwrap();
+    let Value::Object(target) = button else {
+        panic!()
+    };
+    view.put(3, button);
+    s.fragment_field(&p, &mut view, field, (1, 3), true)
+        .unwrap();
+    for owner in [Int(0), This, button] {
+        assert!(
+            construct
+                .bind_listener(&p, &s, init, &[listener, owner])
+                .is_err()
+        );
+    }
+    assert!(s.set_click(&[button, listener], &construct).is_err());
+    construct.bind_listener(&p, &s, init, &args).unwrap();
+    assert!(construct.bind_listener(&p, &s, init, &args).is_err());
+    s.set_click(&[button, listener], &construct).unwrap();
+    let click = s.object(target).unwrap().listener.clone().unwrap();
+    construct.gesture = true;
+    assert!(click.frame(&p, &s, target, &mut construct).is_err());
+    assert!(s.class_of(&p, Fragment).is_err());
+    assert!(seq.advance(&mut s, &p, Some(root)).unwrap().is_none());
+    assert!(s.set_click(&[button, listener], &construct).is_err());
+    drop(construct);
+    let mut b = Budget::new(&s).unwrap();
+    assert!(click.frame(&p, &s, target, &mut b).is_err());
+    b.gesture = true;
+    let (_, foreign, _) = prepare_from(source);
+    assert!(click.frame(&p, &foreign, target, &mut b).is_err());
+    assert!(click.frame(&p, &s, 0, &mut b).is_err());
+    let frame = click.frame(&p, &s, target, &mut b).unwrap();
+    assert_eq!(frame.method, handler.click);
+    let receiver = frame.get(2).unwrap();
+    assert!(b.captured(receiver, init + 1, capture).is_err());
+    let page = b.captured(receiver, init, capture).unwrap();
+    assert_eq!(page, Fragment);
+    let Some(Value::Class(class)) = s.platform(&p, Call::GetClass, &[page], &mut b).unwrap() else {
+        panic!()
+    };
+    assert_eq!(class.name(&p), Ok("dev.orbita.leaf.ReaderFragment"));
+    let intent = b.allocate_intent().unwrap();
+    s.navigate(&p, InitAction, &[intent, S(content::OPEN_DOCUMENT)], &mut b)
+        .unwrap();
+    s.navigate(&p, AddCategory, &[intent, S(content::OPENABLE)], &mut b)
+        .unwrap();
+    s.navigate(&p, SetType, &[intent, S("text/*")], &mut b)
+        .unwrap();
+    let start = |state: &mut State, b: &Budget, method| {
+        state.fragment_document(&p, method, &[page, intent, Int(1)], b)
+    };
+    assert!(start(&mut s, &b, plan.view.unwrap()).is_err());
+    b.gesture = false;
+    assert!(start(&mut s, &b, frame.method).is_err());
+    b.gesture = true;
+    start(&mut s, &b, frame.method).unwrap();
+    assert!(start(&mut s, &b, frame.method).is_err());
+    drop(b);
+    let request = s.media.take().unwrap();
+    let result = s.document_frame(&p, request, -1, Value::Selection).unwrap();
+    assert_eq!(Some(result.method), plan.result);
+    assert_eq!(result.get(3), Ok(Fragment));
+    s.end_document(&p, request.recipient.unwrap()).unwrap();
+    assert_eq!(s.visible(&p).unwrap().0[0].text, "Choose a file");
+}
+
+const PANELS: &[u8] = include_bytes!("../../../tests/panels/Panels.apk");
+
+#[test]
+fn panels_screen_inflates_the_private_store_and_enforces_page_handles() {
+    use Value::{Platform as S, Preference as Item};
+    const XML: Value = Int(0x7f04_0000);
+    let (p, mut s, mut home) = prepare_layout(PANELS, 0x7f03_0000);
+    let plan = p.fragment.unwrap();
+    let method = plan.create.unwrap();
+    assert!(plan.view.is_none() && p.persistent);
+    let mut b = Budget::new(&s).unwrap();
+    let call = |s: &mut State, b: &mut Budget, op, args: &[Value]| {
+        s.settings_call(&p, method, op, args, b)
+    };
+    let find = |s: &mut State, b: &mut Budget, key| call(s, b, FindPreference, &[Fragment, S(key)]);
+    assert!(call(&mut s, &mut b, AddPreferences, &[Fragment, XML]).is_err());
+    queue(&p, &mut s, &mut home);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let mut create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(create.method, method);
+    assert!(call(&mut s, &mut b, AddPreferences, &[Fragment, XML]).is_err());
+    create.ip = 2;
+    assert!(
+        s.fragment_call(&p, &mut create, Create, &[Fragment, Int(0)])
+            .is_err()
+    );
+    create.ip = 0;
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    assert!(find(&mut s, &mut b, "wrap").is_err());
+    for args in [[This, XML], [Fragment, Int(0x7f02_0000)]] {
+        assert!(call(&mut s, &mut b, AddPreferences, &args).is_err());
+    }
+    assert!(
+        s.settings_call(&p, home.method, AddPreferences, &[Fragment, XML], &mut b)
+            .is_err()
+    );
+    call(&mut s, &mut b, AddPreferences, &[Fragment, XML]).unwrap();
+    assert!(call(&mut s, &mut b, AddPreferences, &[Fragment, XML]).is_err());
+    assert_eq!(find(&mut s, &mut b, "reader"), Ok(Some(Item(0))));
+    assert_eq!(find(&mut s, &mut b, "wrap"), Ok(Some(Item(1))));
+    assert_eq!(find(&mut s, &mut b, "legacy"), Ok(Some(Item(2))));
+    assert_eq!(find(&mut s, &mut b, "file"), Ok(Some(Item(3))));
+    assert_eq!(find(&mut s, &mut b, "missing"), Ok(Some(Int(0))));
+    assert!(s.category_cast(&p, method, Item(1)).is_err());
+    assert!(s.category_cast(&p, method, Int(0)).is_ok());
+    assert!(s.category_cast(&p, method, Item(0)).is_ok());
+    for args in [[Item(1), Item(2)], [Item(0), Item(9)], [This, Item(2)]] {
+        assert!(call(&mut s, &mut b, RemovePreference, &args).is_err());
+    }
+    for expected in [1, 0] {
+        assert_eq!(
+            call(&mut s, &mut b, RemovePreference, &[Item(0), Item(2)]),
+            Ok(Some(Int(expected)))
+        );
+    }
+    assert_eq!(find(&mut s, &mut b, "legacy"), Ok(Some(Int(0))));
+    assert_eq!(find(&mut s, &mut b, "file"), Ok(Some(Item(3))));
+    for args in [
+        [Item(2), S("hidden")],
+        [Item(1), S("other")],
+        [Item(3), Int(0)],
+    ] {
+        assert!(call(&mut s, &mut b, SetSummary, &args).is_err());
+    }
+    call(&mut s, &mut b, SetSummary, &[Item(3), S("Plain text")]).unwrap();
+    assert!(s.visible(&p).is_err());
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    assert!(find(&mut s, &mut b, "file").is_err());
+    drop(b);
+    let rows = s.visible(&p).unwrap().0;
+    assert_eq!(
+        rows.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+        [
+            "Reader",
+            "Wrap lines",
+            "File type",
+            "Plain text",
+            "Font size",
+            "Medium"
+        ]
+    );
+    assert_eq!(rows.iter().filter(|v| v.interactive).count(), 2);
+    let mut b = Budget::new(&s).unwrap();
+    let box_id = rows[1].object;
+    assert!(!rows[1].checked);
+    assert!(s.save_setting(&p, box_id, &mut b).is_err());
+    b.gesture = true;
+    assert!(s.save_setting(&p, rows[0].object, &mut b).is_err());
+    let hidden = s
+        .objects
+        .iter()
+        .position(|obj| obj.kind == Node::CheckBox && obj.checked)
+        .unwrap();
+    assert!(s.save_setting(&p, hidden, &mut b).is_err());
+    assert!(s.preferences.data.is_empty() && !s.preferences.dirty);
+    s.set_checked(&p, box_id, None).unwrap();
+    s.save_setting(&p, box_id, &mut b).unwrap();
+    assert!(s.preferences.dirty);
+    assert_eq!(s.preferences.data.len(), 1);
+    let profile = p
+        .resources
+        .settings_screen(0x7f04_0000, &p.package_name, &s.preferences)
+        .unwrap();
+    assert_eq!(
+        profile.find_preference("wrap").unwrap().kind,
+        crate::PreferenceKind::CheckBox(true)
+    );
+    drop(b);
+    let spinner = rows[5].object;
+    let second = s.object(spinner).unwrap().children[1];
+    assert!(s.list_click(&p, second).is_err());
+    s.objects[spinner].expanded = true;
+    let opened = s.visible(&p).unwrap().0;
+    assert_eq!(opened[7].text, "Large");
+    assert_eq!(opened[7].object, second);
+    let mut b = Budget::new(&s).unwrap();
+    b.gesture = true;
+    assert!(s.save_setting(&p, second, &mut b).is_err());
+    assert!(s.list_click(&p, second).unwrap().is_none());
+    s.save_setting(&p, second, &mut b).unwrap();
+    let closed = s.visible(&p).unwrap().0;
+    assert_eq!(closed.len(), 6);
+    assert_eq!(closed[5].text, "Large");
+    let saved = p
+        .resources
+        .settings_screen(0x7f04_0000, &p.package_name, &s.preferences)
+        .unwrap();
+    assert_eq!(
+        saved.find_preference("font").unwrap().summary(),
+        Some("Large")
+    );
+    assert_eq!(s.preferences.data.len(), 2);
+    assert_eq!(
+        s.preferences
+            .data
+            .get(&("dev.orbita.panels_preferences".into(), "font".into())),
+        Some(&preferences::Scalar::Text("large".into()))
+    );
+    assert_eq!(s.stores.as_slice(), ["dev.orbita.panels_preferences"]);
+}
+
+#[test]
+fn panels_screen_keeps_preferences_separate_from_activity_and_view_fragments() {
+    let (p, mut s, mut home) = prepare();
+    queue(&p, &mut s, &mut home);
+    let mut seq = fragments::Sequence::start(&s, p.fragment.unwrap()).unwrap();
+    let frame = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let mut b = Budget::new(&s).unwrap();
+    assert!(
+        s.settings_call(
+            &p,
+            frame.method,
+            AddPreferences,
+            &[Fragment, Int(0x7f04_0000)],
+            &mut b
+        )
+        .is_err()
+    );
+    assert!(s.category_cast(&p, frame.method, Int(0)).is_err());
 }

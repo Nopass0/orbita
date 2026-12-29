@@ -17,6 +17,7 @@ impl ClassId {
                 .ok_or(Bad)?,
             Self::Application => &program.application.as_ref().ok_or(Bad)?.name,
             Self::Provider => &program.provider.as_ref().ok_or(Bad)?.name,
+            Self::Fragment => program.fragment_name.as_deref().ok_or(Bad)?,
             Self::FrameworkApplication => "android.app.Application",
             Self::String => "java.lang.String",
             Self::Integer => "java.lang.Integer",
@@ -45,6 +46,9 @@ impl Program {
         if self.provider.as_ref().is_some_and(|item| item.name == name) {
             return Ok(ClassId::Provider);
         }
+        if self.fragment_name.as_deref() == Some(name) {
+            return Ok(ClassId::Fragment);
+        }
         let names = self.screen_names.as_ref().ok_or(Bad)?;
         if let Some((&id, _)) = names.iter().find(|(_, owner)| owner.as_str() == name) {
             self.screens.get(&id).ok_or(Bad)?;
@@ -64,6 +68,15 @@ impl State {
                 }
                 Ok(ClassId::Activity(target))
             }
+            Value::Fragment
+                if self.attached
+                    && self.created
+                    && p.fragment.is_some()
+                    && p.fragment_name.is_some()
+                    && self.fragments.mounted(self.display_root()?) =>
+            {
+                Ok(ClassId::Fragment)
+            }
             Value::Provider if p.provider.is_some() => Ok(ClassId::Provider),
             Value::Class(ClassId::Provider) if p.provider.is_none() => Err(Bad),
             Value::Application if p.application.is_some() => Ok(ClassId::Application),
@@ -71,7 +84,7 @@ impl State {
             Value::Class(ClassId::Activity(id)) if !p.screens.contains_key(&id) => Err(Bad),
             Value::Class(ClassId::Application) if p.application.is_none() => Err(Bad),
             Value::Class(id) => {
-                if matches!(id, ClassId::Defined(_)) {
+                if matches!(id, ClassId::Defined(_) | ClassId::Fragment) {
                     id.name(p)?;
                 }
                 Ok(ClassId::Class)

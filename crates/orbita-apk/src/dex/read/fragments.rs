@@ -4,9 +4,11 @@ use super::*;
 use Error::Framework as Unsupported;
 mod options;
 mod route;
+pub(super) mod settings;
 pub(super) mod slots;
 
 pub(super) const CLASS: &str = "Landroid/app/Fragment;";
+pub(super) const SETTINGS: &str = "Landroid/preference/PreferenceFragment;";
 const MANAGER: &str = "Landroid/app/FragmentManager;";
 const TRANSACTION: &str = "Landroid/app/FragmentTransaction;";
 const CREATE_MENU: &str = "(Landroid/view/Menu;Landroid/view/MenuInflater;)V";
@@ -35,6 +37,10 @@ pub(crate) enum FragmentOp {
     Resume,
     HasOptions,
     StartForResult,
+    AddPreferences,
+    FindPreference,
+    RemovePreference,
+    SetSummary,
     CreateMenu,
     InflateMenu,
     FindItem,
@@ -80,9 +86,23 @@ pub(in crate::dex) fn fragment_import(
         (CLASS, "getActivity", "()Landroid/app/Activity;") => HostActivity,
         (CLASS, "getResources", "()Landroid/content/res/Resources;") => HostResources,
         (CLASS, "startActivityForResult", "(Landroid/content/Intent;I)V") => StartForResult,
-        (CLASS, "<init>", "()V") => BaseInit,
+        (CLASS | SETTINGS, "<init>", "()V") => BaseInit,
+        (SETTINGS, "addPreferencesFromResource", "(I)V") => AddPreferences,
+        (
+            SETTINGS,
+            "findPreference",
+            "(Ljava/lang/CharSequence;)Landroid/preference/Preference;",
+        ) => FindPreference,
+        (
+            "Landroid/preference/PreferenceCategory;" | "Landroid/preference/PreferenceGroup;",
+            "removePreference",
+            "(Landroid/preference/Preference;)Z",
+        ) => RemovePreference,
+        ("Landroid/preference/Preference;", "setSummary", "(Ljava/lang/CharSequence;)V") => {
+            SetSummary
+        }
         (CLASS, "onAttach", ATTACH) => Attach,
-        (CLASS, "onCreate", BUNDLE) => Create,
+        (CLASS | SETTINGS, "onCreate", BUNDLE) => Create,
         (CLASS, "onViewCreated", VIEW_CREATED) => Created,
         (CLASS, "onResume", "()V") => Resume,
         (CLASS, "setHasOptionsMenu", "(Z)V") => HasOptions,
@@ -107,6 +127,8 @@ pub(in crate::dex) fn fragment_import(
                 | HostActivity
                 | HostResources
                 | FindItem
+                | FindPreference
+                | RemovePreference
                 | ItemId
                 | ShowItem
         ),
@@ -118,7 +140,7 @@ pub(crate) struct Fragment {
     pub init: usize,
     pub attach: Option<usize>,
     pub create: Option<usize>,
-    pub view: usize,
+    pub view: Option<usize>,
     pub created: Option<usize>,
     pub resume: Option<usize>,
     pub defaults: Option<usize>,
@@ -139,6 +161,7 @@ enum Hook {
 pub(super) struct Definition {
     pub owner: usize,
     relocated: bool,
+    settings: bool,
     pub slots: BTreeMap<u16, FragmentField>,
     hooks: BTreeMap<usize, Hook>,
 }
@@ -153,9 +176,10 @@ impl Definition {
         use FragmentOp::*;
         let d = &unit.d;
         let owner = d.word(at)?;
+        let settings = unit.class(d.word(at + 8)?)? == SETTINGS;
         if !inheritance::valid_base(unit.class(owner)?)
             || d.word(at + 4)? != 0x11
-            || unit.class(d.word(at + 8)?)? != CLASS
+            || !matches!(unit.class(d.word(at + 8)?)?, CLASS | SETTINGS)
             || d.word(at + 12)? != 0
             || d.word(at + 28)? != 0
         {
@@ -171,6 +195,9 @@ impl Definition {
             return Err(Unsupported);
         }
         let count = d.leb(&mut p)?;
+        if settings && (instances != 0 || count != 1) {
+            return Err(Unsupported);
+        }
         let slots = slots::read(unit, owner, &mut p, instances)?;
         if !(1..=8).contains(&count) {
             return Err(Unsupported);
@@ -237,12 +264,13 @@ impl Definition {
         Ok(Self {
             owner,
             relocated,
+            settings,
             slots,
             hooks,
         })
     }
 
-    pub fn bind(&self, base: usize) -> Result<Fragment> {
+    pub fn bind(&self, base: usize, buttons: bool) -> Result<Fragment> {
         use FragmentOp::*;
         let find = |wanted| {
             self.hooks
@@ -252,8 +280,15 @@ impl Definition {
         let options = find(Hook::Super(CreateMenu));
         let select = find(Hook::Select);
         let result = find(Hook::Result);
+        let view = find(Hook::View);
+        if self.settings != view.is_none()
+            || (self.settings && (buttons || find(Hook::Super(Create)).is_none()))
+        {
+            return Err(Unsupported);
+        }
         if options.is_some() != select.is_some()
-            || (result.is_some() && select.is_none())
+            || (result.is_some() && select.is_none() && !buttons)
+            || (buttons && result.is_none())
             || (options.is_some() && find(Hook::Super(Create)).is_none())
         {
             return Err(Unsupported);
@@ -265,7 +300,7 @@ impl Definition {
             init: find(Hook::Super(BaseInit)).ok_or(Unsupported)?,
             attach: find(Hook::Super(Attach)),
             create: find(Hook::Super(Create)),
-            view: find(Hook::View).ok_or(Unsupported)?,
+            view,
             created: find(Hook::Super(Created)),
             resume: find(Hook::Super(Resume)),
             defaults: find(Hook::Defaults),
@@ -276,6 +311,16 @@ impl Definition {
         let Some(&h) = self.hooks.get(&id) else {
             // D8 may name the exact checked subclass for inherited methods.
             // Its declared methods were exhausted by read() above.
+            if self.settings {
+                return fragment_import(SETTINGS, false, name, p)
+                    .filter(|target| {
+                        matches!(
+                            target.call,
+                            Call::Fragment(FragmentOp::AddPreferences | FragmentOp::FindPreference)
+                        )
+                    })
+                    .ok_or(Unsupported);
+            }
             return fragment_import(CLASS, false, name, p)
                 .filter(|target| {
                     matches!(
@@ -365,6 +410,9 @@ impl Definition {
             }
             return Ok(());
         };
+        if self.settings && hook == Hook::Super(Create) {
+            return settings::creation(ops, registers, params, guarded).map(|_| ());
+        }
         if hook == Hook::Select {
             let result = self.hooks.values().any(|h| *h == Hook::Result);
             return options::selection(&self.slots, ops, registers, params, result);
@@ -423,8 +471,40 @@ impl Definition {
         // Only prepare this fragment's views. No user actions, reads of
         // Activity fields, implicit delegation, branches or arbitrary local calls.
         let mut inflate = false;
-        for op in remaining {
+        let mut rest = remaining;
+        while let Some((op, next)) = rest.split_first() {
+            rest = next;
             match op {
+                Op::NewListener(dst, init) if hook == Hook::View && inflate => {
+                    // The owning fragment registers this exact instance on
+                    // its own detached page. No arbitrary calls in between.
+                    let [
+                        Op::Invoke {
+                            target: Call::ListenerInit(bound),
+                            argc: 2,
+                            args: ctor,
+                        },
+                        Op::Invoke {
+                            target: Call::SetListener,
+                            argc: 2,
+                            args: listener,
+                        },
+                        tail @ ..,
+                    ] = rest
+                    else {
+                        return Err(Unsupported);
+                    };
+                    if bound != init
+                        || ctor[0] != *dst
+                        || listener[1] != *dst
+                        || usize::from(ctor[1]) != registers.checked_sub(params).ok_or(Bad)?
+                        || ctor[1] == *dst
+                        || listener[0] == *dst
+                    {
+                        return Err(Unsupported);
+                    }
+                    rest = tail;
+                }
                 Op::Field {
                     store,
                     actor,
@@ -549,6 +629,7 @@ mod tests {
         let def = Definition {
             owner: 1,
             relocated: false,
+            settings: false,
             slots: BTreeMap::new(),
             hooks: BTreeMap::from([(0, Hook::Super(FragmentOp::Attach)), (1, Hook::View)]),
         };

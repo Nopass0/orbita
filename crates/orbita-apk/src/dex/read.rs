@@ -295,6 +295,7 @@ impl Program {
             factory: None,
             provider: None,
             fragment: None,
+            fragment_name: None,
             application: None,
             screens: BTreeMap::new(),
             screen_names: None,
@@ -571,7 +572,10 @@ impl<'a> Tables<'a> {
             if owner == usize::MAX || links.screens.len() != 1 || out.fragment.is_some() {
                 return Err(Error::Framework);
             }
-            out.fragment = Some(definition.bind(method_base)?);
+            let buttons = listeners.values().any(|h| h.fragment);
+            out.fragment = Some(definition.bind(method_base, buttons)?);
+            let name = class(definition.owner)?;
+            out.fragment_name = Some(name[1..name.len() - 1].replace('/', "."));
         }
         let mut imports =
             links
@@ -597,10 +601,16 @@ impl<'a> Tables<'a> {
         };
         let mut handlers = listeners;
         for (&id, listener) in &mut handlers {
-            if !screens.contains_key(&listener.owner) {
+            listener.fields = field_owners.iter().filter(|&&i| i == id).count();
+            if listener.fragment {
+                if listener.fields != 1
+                    || fragment.as_ref().map(|page| page.owner) != Some(listener.owner)
+                {
+                    return Err(Error::Framework);
+                }
+            } else if !screens.contains_key(&listener.owner) {
                 return Err(Error::Framework);
             }
-            listener.fields = field_owners.iter().filter(|&&i| i == id).count();
         }
         let mut targets = Vec::new();
         let mut clinit = None;
@@ -694,7 +704,9 @@ impl<'a> Tables<'a> {
                     name,
                     proto,
                 )?;
-                if matches!(target.call, Call::Fragment(_)) && fragment.is_none() {
+                if let Call::Fragment(op) = target.call
+                    && fragment.as_ref().is_none_or(|f| !f.permits(owner_name, op))
+                {
                     return Err(Error::Framework);
                 }
                 if target.call == Call::LoadClass {
@@ -1099,7 +1111,17 @@ impl<'a> Tables<'a> {
                 if launcher && methods[i].class != owner {
                     return Err(Error::Framework);
                 }
-                definition.verify(i, launcher, &ops, registers, params, guard.is_some())?;
+                if let Some(button) = handlers
+                    .get(&methods[i].class)
+                    .filter(|h| h.fragment && h.click == Some(method_base + i))
+                {
+                    if guard.is_some() || button.owner != definition.owner || launcher {
+                        return Err(Error::Framework);
+                    }
+                    button.document(&ops, registers, params, &fields, strings)?;
+                } else {
+                    definition.verify(i, launcher, &ops, registers, params, guard.is_some())?;
+                }
                 fragment_linked |= launcher;
             }
             bases.relocate(&mut ops, &inherited);
@@ -1181,6 +1203,9 @@ impl<'a> Tables<'a> {
                     _ => {}
                 }
             }
+        }
+        if out.fragment.is_some_and(|plan| plan.view.is_none()) {
+            out.persistent = true;
         }
         out.persistent |= out.reads_source
             || targets

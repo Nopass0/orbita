@@ -301,7 +301,7 @@ impl Budget {
 
     // A callback handling a grant, watcher or configuration change cannot
     // reuse a tap to open another external dialog.
-    fn has_foreground_gesture(&self) -> bool {
+    pub(super) fn has_foreground_gesture(&self) -> bool {
         self.gesture
             && self.transfer.is_none()
             && !self.selected

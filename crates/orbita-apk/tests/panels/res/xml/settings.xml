@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <PreferenceCategory android:key="reader" android:title="Reader">
+        <CheckBoxPreference android:key="wrap" android:title="Wrap lines" android:defaultValue="false" />
+        <CheckBoxPreference android:key="legacy" android:title="Legacy option" android:defaultValue="true" />
+        <Preference android:key="file" android:title="File type" android:summary="Unknown" />
+        <ListPreference android:key="font" android:title="Font size"
+            android:entries="@array/labels" android:entryValues="@array/values"
+            android:summary="%s" android:defaultValue="medium" />
+    </PreferenceCategory>
+</PreferenceScreen>

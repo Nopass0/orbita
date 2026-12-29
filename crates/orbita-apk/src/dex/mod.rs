@@ -19,7 +19,7 @@ pub(crate) use download::DownloadOp;
 mod drops;
 pub(crate) use drops::{CursorOp, DropOp};
 mod intents;
-pub(crate) use intents::{Navigation, UriPart, bundle::BundleOp};
+pub(crate) use intents::{Navigation, OPEN_DOCUMENT, OPENABLE, UriPart, bundle::BundleOp};
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
@@ -406,6 +406,7 @@ pub(super) enum Unary {
 pub(super) enum ClassId {
     Activity(usize),
     Defined(u8),
+    Fragment,
     Application,
     Provider,
     FrameworkApplication,
@@ -516,6 +517,7 @@ pub(super) enum Op {
     NewFilter(u8),
     BitmapCast(u8),
     PackageCast(u8),
+    CategoryCast(u8),
     DisplayRead {
         dst: u8,
         actor: u8,
@@ -634,6 +636,7 @@ pub(crate) fn callback_name(name: &str) -> bool {
 }
 
 pub(super) struct Listener {
+    pub fragment: bool,
     pub click: usize,
     // For each final field, the constructor parameter from which it came.
     pub captures: Vec<(u16, u8)>,
@@ -667,6 +670,7 @@ pub(super) struct Program {
     pub factory: Option<read::Factory>,
     pub provider: Option<read::Provider>,
     pub fragment: Option<Fragment>,
+    pub fragment_name: Option<String>,
     pub application: Option<read::Application>,
     // Keyed by the unique constructor index of the owning Activity.
     pub xml_clicks:

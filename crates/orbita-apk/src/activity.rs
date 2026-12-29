@@ -342,6 +342,7 @@ impl Activity {
         {
             state.run(p, frame, &mut budget)?;
         }
+        state.save_setting(p, target, &mut budget)?;
         if let Some(handler) = &state.object(target)?.listener {
             let frame = handler.frame(p, &state, target, &mut budget)?;
             state.run(p, frame, &mut budget)?;
@@ -387,6 +388,7 @@ enum Value {
     PackageLoader,
     Inflater,
     Fragment,
+    Preference(u8),
     Menu,
     MenuInflater,
     MenuItem(u8),
@@ -1538,6 +1540,7 @@ impl State {
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
                 Op::Device(a, property) => frame.put(a, Value::Platform(property.read(p.device))),
                 Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
+                Op::CategoryCast(r) => self.category_cast(p, frame.method, frame.get(r)?)?,
                 Op::PackageCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::PackageInfo(_)) {
                         return Err(Bad);
@@ -2049,6 +2052,16 @@ impl State {
                         ) => {
                             frame.result =
                                 self.fragment_arguments(p, frame.method, op, params, budget)?;
+                            None
+                        }
+                        Call::Fragment(
+                            op @ (crate::dex::FragmentOp::AddPreferences
+                            | crate::dex::FragmentOp::FindPreference
+                            | crate::dex::FragmentOp::RemovePreference
+                            | crate::dex::FragmentOp::SetSummary),
+                        ) => {
+                            frame.result =
+                                self.settings_call(p, frame.method, op, params, budget)?;
                             None
                         }
                         Call::Fragment(crate::dex::FragmentOp::StartForResult) => {

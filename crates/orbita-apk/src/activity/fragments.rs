@@ -6,6 +6,7 @@ use crate::dex::{Fragment as Plan, FragmentOp};
 mod document;
 pub(super) use document::Recipient;
 mod options;
+mod settings;
 mod slots;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -17,6 +18,7 @@ enum Phase {
     Ready,
     Inflating(usize),
     CreatingMenu,
+    Preferences,
     Selecting,
     Receiving,
 }
@@ -39,11 +41,12 @@ pub(super) struct Manager {
     phase: Phase,
     transaction: Transaction,
     options: options::Options,
+    settings: Option<Arc<settings::Page>>,
 }
 
 impl Manager {
     fn in_view(&self, plan: Plan, method: usize) -> bool {
-        (method == plan.view && matches!(self.phase, Phase::Inflating(_)))
+        (Some(method) == plan.view && matches!(self.phase, Phase::Inflating(_)))
             || (plan.created == Some(method) && self.phase == Phase::Ready)
     }
 
@@ -184,10 +187,20 @@ impl State {
                 }
                 _ => None,
             };
-            if expected != Some(frame.method) || frame.ip != 1 {
+            let settings = op == Create && plan.view.is_none();
+            // Only the verified 0..2 primitive local constants can precede
+            // PreferenceFragment.onCreate. Every other super call stays first.
+            let after_base = if settings {
+                plan.preference_base(p)?
+            } else {
+                1
+            };
+            if expected != Some(frame.method) || frame.ip != after_base {
                 return Err(Bad);
             }
-            self.fragments.phase = if op == CreateMenu {
+            self.fragments.phase = if settings {
+                Phase::Preferences
+            } else if op == CreateMenu {
                 Phase::CreatingMenu
             } else {
                 Phase::Ready
@@ -312,6 +325,9 @@ impl Sequence {
         }
         match (state.fragments.phase, result) {
             (Phase::Ready, None) => {}
+            (Phase::Preferences, None) if self.next == 2 && self.plan.view.is_none() => {
+                state.fragments.phase = Phase::Ready;
+            }
             (Phase::CreatingMenu, None)
                 if self.next == 6 && state.fragments.options.inflated.is_some() =>
             {
@@ -335,10 +351,14 @@ impl Sequence {
                 0 => (self.plan.attach, Attach, &[Fragment, This][..]),
                 1 => (self.plan.create, Create, &[Fragment, Int(0)][..]),
                 2 => {
+                    let Some(method) = self.plan.view else {
+                        self.root = Some(state.settings_root()?);
+                        continue;
+                    };
                     state.fragments.phase = Phase::Inflating(state.objects.len());
                     return Frame::new(
                         p,
-                        self.plan.view,
+                        method,
                         &[Fragment, Inflater, Value::Object(self.host), Int(0)],
                     )
                     .map(Some);

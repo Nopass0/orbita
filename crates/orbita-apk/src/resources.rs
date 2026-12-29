@@ -140,6 +140,8 @@ pub(crate) struct Resources {
     menus: BTreeMap<u32, Vec<menu::Entry>>,
     // Inflation uses a checked ZIP member only when requested.
     xml_files: BTreeMap<u32, String>,
+    settings: Option<(u32, Vec<u8>)>,
+    xml_remaining: usize,
 }
 
 pub(crate) fn supported_tag(tag: &str) -> bool {
@@ -178,6 +180,7 @@ impl Resources {
             let items = layout::read(&bytes, &mut table.res, &table.ids).map_err(xml_error)?;
             table.res.layouts.insert(id, items);
         }
+        table.res.xml_remaining = 256 * 1024 - total;
         let icon = table.icons.select(zip, icon, &table.res);
         Ok((table.res, icon))
     }

@@ -4,6 +4,8 @@
 pub(super) mod bundle;
 use super::{ACTIVITY, CONTEXT, LIST_ACTIVITY};
 
+pub(crate) const OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
+pub(crate) const OPENABLE: &str = "android.intent.category.OPENABLE";
 pub(super) const INTENT: &str = "Landroid/content/Intent;";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

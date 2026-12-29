@@ -1574,7 +1574,7 @@ fn signed_fragment_screen_compiles_real_callbacks_on_both_targets() {
     ] {
         assert_eq!(count(id, &[]), (2, 2));
     }
-    assert_eq!(count(page.view, &[]), (3, 5));
+    assert_eq!(count(page.view.unwrap(), &[]), (3, 5));
     assert_eq!(count(page.created.unwrap(), &[]), (7, 8));
 }
 
@@ -1866,7 +1866,7 @@ fn signed_fields_screen_typed_fragment_members_compile_on_both_targets() {
     let sites = inherited_services(p);
     let count = event_counter(p, &sites);
     assert_eq!(count(page.init, &[]), (4, 4));
-    assert_eq!(count(page.view, &[]), (9, 12));
+    assert_eq!(count(page.view.unwrap(), &[]), (9, 12));
     assert_eq!(count(page.created.unwrap(), &[]), (5, 5));
 }
 
@@ -1884,7 +1884,7 @@ fn signed_toolbar_screen_uses_the_same_menu_callbacks_on_both_targets() {
     assert_eq!(count(home.create, &[false]), (13, 16));
     assert_eq!(count(page.init, &[]), (2, 2));
     assert_eq!(count(page.create.unwrap(), &[]), (3, 4));
-    assert_eq!(count(page.view, &[]), (7, 10));
+    assert_eq!(count(page.view.unwrap(), &[]), (7, 10));
     assert_eq!(count(page.options.unwrap(), &[]), (8, 11));
     let select = page.select.unwrap();
     assert_eq!(count(select, &[false]), (8, 11));
@@ -2063,7 +2063,7 @@ fn signed_folio_screen_contains_both_fragment_branches_and_no_activity_receiver(
         ("create", (13, 16), home.create, &[false]),
         ("fragment", (2, 2), page.init, &[]),
         ("fragment_create", (3, 4), page.create.unwrap(), &[]),
-        ("view", (7, 10), page.view, &[]),
+        ("view", (7, 10), page.view.unwrap(), &[]),
         ("menu", (3, 4), page.options.unwrap(), &[]),
         ("unused", (3, 6), page.select.unwrap(), &[false]),
         ("open", (11, 14), page.select.unwrap(), &[true]),
@@ -2078,4 +2078,54 @@ fn signed_folio_screen_contains_both_fragment_branches_and_no_activity_receiver(
     ] {
         assert_eq!(count(id, path), expected, "{label}");
     }
+}
+
+#[test]
+fn signed_leaf_screen_keeps_the_listener_request_outside_startup() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/leaf/Leaf.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    let result = page.result.unwrap();
+    assert!(page.select.is_none() && page.options.is_none() && home.activity_result.is_none());
+    assert_eq!(p.listeners.len(), 1);
+    let callback = p.listeners.values().next().unwrap();
+    assert!(callback.fragment);
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(count(page.view.unwrap(), &[]), (11, 14));
+    assert_eq!(count(callback.click, &[]), (11, 12));
+    assert_eq!(count(result, &[false, true]), (4, 8));
+    assert_eq!(
+        count(result, &[false, false, true, false, false, false, true]),
+        (31, 47)
+    );
+}
+
+#[test]
+fn signed_panels_screen_has_one_fragment_create_and_no_invented_view_body() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/panels/Panels.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    assert!(pkg.uses_preferences());
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    assert!(page.view.is_none());
+    assert_eq!(page.settings_xml(p), Ok(Some(0x7f04_0000)));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(
+        count(page.create.unwrap(), &[false, false, false]),
+        (16, 20)
+    );
+    assert_eq!(count(page.create.unwrap(), &[true, true]), (13, 16));
 }

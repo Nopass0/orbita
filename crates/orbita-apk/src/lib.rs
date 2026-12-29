@@ -714,6 +714,11 @@ impl Package {
         }
         let program = info.load(&zip).and_then(|mut p| {
             p.resources = resources?;
+            if let Some(fragment) = p.fragment
+                && let Some(id) = fragment.settings_xml(&p)?
+            {
+                p.resources.load_settings(&zip, id, &info.id)?;
+            }
             if p.reads_catalog || p.reads_owner {
                 p.catalog.push(VisiblePackage::from_info(&info)?);
             }
