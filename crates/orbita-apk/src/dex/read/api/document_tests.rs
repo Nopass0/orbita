@@ -456,9 +456,60 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     fragment(
         &index,
         (screen, "onCreate", "(Landroid/os/Bundle;)V", 0x2638),
-        5..12,
-        &[],
-        &[Store(Access::DefaultStore), Store(Access::Register)],
+        0..26,
+        &["pref_textviewer_theme", "", "light"],
+        &[
+            Call::RequestWindowFeature,
+            Store(Access::DefaultStore),
+            Store(Access::Register),
+            Store(Access::Text),
+            Call::ContentEquals,
+        ],
+    );
+    // The actual request is FEATURE_ACTION_BAR_OVERLAY. There is no
+    // move-result or branch on its return, so an unavailable overlay does
+    // not control the following preference read. Inspect every theme path
+    // without assuming a preference value or executing the APK.
+    let d = File(&index.parts[class.file - 1]);
+    let method = class.method("onCreate", "(Landroid/os/Bundle;)V").unwrap();
+    let at = method.code_offset.unwrap();
+    assert_eq!(
+        (
+            method.code_units,
+            d.u16(at).unwrap(),
+            d.u16(at + 2).unwrap()
+        ),
+        (142, 5, 2)
+    );
+    let word = |pc: usize| d.u16(at + 16 + 2 * pc).unwrap();
+    assert_eq!(
+        (word(0), word(1), word(2), word(4), word(5)),
+        (0x0013, 9, 0x206e, 3, 0x1071)
+    );
+    assert_eq!((word(26), 26 + word(27)), (0x0138, 35));
+    assert_eq!((word(41), 41 + word(42)), (0x0038, 47));
+    assert_eq!((word(28), word(29), word(30)), (0x0014, 2, 0x7f0a));
+    assert_eq!(
+        (word(43), word(44), word(45), word(46)),
+        (0x0014, 1, 0x7f0a, 0xf128)
+    );
+    assert_eq!((word(47), word(48), word(49)), (0x0015, 0x7f0a, 0xee28));
+    assert_eq!((word(31), word(33), word(34)), (0x206e, 3, 0x1028));
+    let mut work = TEXT;
+    let mut symbols = Symbols::checked(&d, &mut work).unwrap();
+    let slot = symbols.methods.at(word(32)).unwrap();
+    assert_eq!(symbols.ty(d.u16(slot).unwrap()).unwrap(), CONTEXT);
+    let (name, proto) = symbols.signature(slot).unwrap();
+    assert_eq!(
+        (name.as_str(), proto.descriptor.as_str()),
+        ("setTheme", "(I)V")
+    );
+    assert!(matches!(
+        Target::framework(CONTEXT, false, &name, &proto),
+        Err(Error::Framework)
+    ));
+    std::println!(
+        "TextViewer MainActivity.onCreate: overlay result unused, unsupported Context.setTheme(I)V at pc=31"
     );
     let callback = (
         screen,

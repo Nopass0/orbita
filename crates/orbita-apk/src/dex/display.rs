@@ -87,6 +87,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_request_requires_activity_dispatch_and_boolean_result() {
+        let request = |owner, own, descriptor| {
+            Target::framework(
+                owner,
+                own,
+                "requestWindowFeature",
+                &Proto {
+                    descriptor: String::from(descriptor),
+                    count: 1,
+                },
+            )
+        };
+        for (owner, own) in [
+            (ACTIVITY, false),
+            (LIST_ACTIVITY, false),
+            ("Ldev/test/Main;", true),
+        ] {
+            let target = request(owner, own, "(I)Z").unwrap();
+            assert_eq!(target.call, Call::RequestWindowFeature);
+            assert!(target.returns && !target.is_static && target.argc == 2);
+            for bad in ["()Z", "(I)V", "(Z)Z", "(I)I"] {
+                assert!(request(owner, own, bad).is_err());
+            }
+        }
+        for owner in [
+            APPLICATION,
+            CONTEXT,
+            "Landroid/view/Window;",
+            "Ldev/test/Other;",
+        ] {
+            assert!(request(owner, false, "(I)Z").is_err());
+        }
+    }
+
+    #[test]
     fn display_fields_bind_the_exact_type_and_owner() {
         assert!(field(CONFIG, "locale", LOCALE).is_some());
         assert!(field(CONFIG, "locale", STRING).is_none());

@@ -107,7 +107,11 @@ Android SDK подтвердил v2 с RSA 1024. Orbita отклонила па�
 Повторная проверка того же снимка подтвердила `super_only` с
 `hook_detail=application`. Метод вызывает
 `Application.attachBaseContext(Context)` и возвращает управление.
-Данные о начале `onCreate` нужно получить отдельно.
+[Разбор того же файла от 29 декабря](https://github.com/Nopass0/orbita/actions/runs/52511477733)
+вернул `on_create_start=other`, `on_create_prefix=0` и
+`on_create_next=other`. Начало метода не совпало с проверяемыми формами.
+Результат для Telegram FOSS 645 к этому файлу неприменим. Проверка подписи
+Orbita завершилась отказом, запуск не выполнялся.
 
 Чтобы повторить разбор, выполните команду.
 

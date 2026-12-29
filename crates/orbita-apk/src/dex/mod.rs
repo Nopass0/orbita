@@ -305,6 +305,7 @@ pub(super) enum Call {
     BaseCreate,
     BaseConfiguration,
     SetContent,
+    RequestWindowFeature,
     Inflate,
     FindView,
     GetId,
@@ -925,6 +926,11 @@ impl Target {
                 (Construct(Node::Image), false)
             }
             (web::WEB, "<init>", "(Landroid/content/Context;)V") => (Construct(Node::Web), false),
+            (_, "requestWindowFeature", "(I)Z")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY) =>
+            {
+                (RequestWindowFeature, false)
+            }
             (ACTIVITY, "setContentView", ONE_VIEW) => (SetContent, false),
             (_, "setContentView", ONE_VIEW) if own => (SetContent, false),
             (_, "setTitle", "(Ljava/lang/CharSequence;)V") if own || owner == ACTIVITY => {
@@ -1075,6 +1081,7 @@ impl Target {
                     | MakeToast
                     | MakeTextToast
                     | FindView
+                    | RequestWindowFeature
                     | GetId
                     | GetString
                     | GetText

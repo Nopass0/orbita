@@ -252,6 +252,18 @@ impl Activity {
         &self.title
     }
 
+    /// Window label with the current Activity's title policy. The shell
+    /// owns its back button and Android badge regardless of this value.
+    pub fn window_title<'a>(&'a self, label: &'a str) -> &'a str {
+        if self.state.no_title {
+            ""
+        } else if self.title.is_empty() {
+            label
+        } else {
+            &self.title
+        }
+    }
+
     /// Toggle checkable controls before dispatching their click. Change
     /// listeners share the same execution budget. A failed callback leaves
     /// the previous fields, selection and visible controls untouched.
@@ -600,6 +612,7 @@ struct State {
     toast_count: u8,
     content: Option<usize>,
     title: Option<Value>,
+    no_title: bool,
     initialized: bool,
     // Application.attachBaseContext finishes before Activity construction.
     application_bound: bool,
@@ -1051,6 +1064,28 @@ impl State {
                     && arg(1)? == Value::Int(0) =>
             {
                 self.created = true;
+            }
+            RequestWindowFeature => {
+                let [Value::This, Value::Int(feature)] = args else {
+                    return Err(Bad);
+                };
+                // The window exists at attach, before super.onCreate. Even an
+                // unavailable feature must be requested before installing content.
+                if !self.initialized
+                    || !self.attached
+                    || self.content.is_some()
+                    || self.pending.is_some()
+                {
+                    return Err(Error::Framework);
+                }
+                match *feature {
+                    // Window.FEATURE_NO_TITLE. Keep setTitle's value intact.
+                    1 => self.no_title = true,
+                    // No Android ActionBar, overlay, transitions or custom decor.
+                    0 | 2..=13 => return Ok(Some(Value::Int(0))),
+                    _ => return Err(Error::Framework),
+                }
+                return Ok(Some(Value::Int(1)));
             }
             Inflate if this == Value::This => self.inflate(p, arg(1)?.int()? as u32)?,
             FindView if this == Value::This => return Ok(Some(self.find(arg(1)?.int()?)?)),
@@ -1750,6 +1785,7 @@ impl State {
                                 | Call::BindAdapter(_)
                                 | Call::Inflate
                                 | Call::SetContent
+                                | Call::RequestWindowFeature
                                 | Call::AddView
                                 | Call::CopyText
                                 | Call::GetClip
@@ -1793,6 +1829,7 @@ impl State {
                                 | Call::NewClip
                                 | Call::Inflate
                                 | Call::SetContent
+                                | Call::RequestWindowFeature
                                 | Call::AddView
                         )
                     {

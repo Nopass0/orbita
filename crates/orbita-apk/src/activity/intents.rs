@@ -23,6 +23,8 @@ mod notesize_tests;
 mod share;
 #[cfg(test)]
 mod tune_tests;
+#[cfg(test)]
+mod window_tests;
 pub use share::ShareText;
 mod uri;
 
@@ -353,6 +355,7 @@ impl State {
             toast_count: 0,
             content: None,
             title: None,
+            no_title: false,
             initialized: false,
             // A nested Activity shares its existing bound Application.
             // Without an override the platform binds the base context.
