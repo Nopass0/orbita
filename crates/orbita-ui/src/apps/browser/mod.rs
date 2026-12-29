@@ -740,6 +740,10 @@ impl Tab {
             let cost = self.session.initial_cost;
             if cost.clock.is_some() {
                 sys.web_script_cost(self.epoch, cost.calls, cost.us);
+                #[cfg(feature = "web-v8-wait")]
+                if let Some(counts) = self.session.initial_callback_waits() {
+                    sys.web_callback_waits(self.epoch, counts);
+                }
             }
         }
         match polled {

@@ -92,7 +92,7 @@ function distribution(root) {
         nodes.set(slot,[]);
     }
     if(first.size) for(const child of data.host.childNodes) {
-        if(child.nodeType!==1 && child.nodeType!==3) continue;
+        if(child.nodeType!==1 && !isText(child)) continue;
         const slot=first.get(child.nodeType===1?child.getAttribute("slot")||"":"");
         if(slot) {
             nodes.get(slot).push(child);
@@ -161,7 +161,7 @@ class HTMLSlotElement extends Element {
             if(assigned) {
                 const children=assigned.length?assigned:n.childNodes;
                 for(let i=children.length-1;i>=0;--i) stack.push(children[i]);
-            } else if(n.nodeType===1 || n.nodeType===3) out.push(n);
+            } else if(n.nodeType===1 || isText(n)) out.push(n);
         }
         return out;
     }

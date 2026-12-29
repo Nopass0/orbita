@@ -99,10 +99,10 @@ def check_dom_boundaries(worker):
     suffix = (bytes(8) + b"\xfe" + bytes(8) + b"\xfd" + bytes(1) + b"\xfc"
               + bytes(8) + b"\xfb" + bytes(5) + b"\xfa")
 
-    def sample(unit, length, fits):
+    def sample(unit, length, fits, profile=False):
         count, rest = divmod(length, len(unit.encode("utf-8")))
         boot = BOOT.copy()
-        boot[1] = (4, json.dumps(mount))
+        boot[1] = (4, json.dumps(mount + ([True] if profile else [])))
         boot += [(0, f"""
             if("__orbitaCodec" in globalThis) throw 1;
             Object.defineProperty(globalThis,"__orbitaCodec",{{get(){{throw 1}}}});
@@ -115,10 +115,19 @@ def check_dom_boundaries(worker):
         flags = FLAGS | CLUES | RECEIVER | MISSES | TIMING | FLUSH
         command = bytearray(site_request(1, flags, boot))
         command[15] |= 0x60  # read and filter
-        out = run(worker, bytes(command) + REPLY)
+        extra = request(2, FLUSH, [(0, "1")]) if profile else b""
+        out = run(worker, bytes(command) + REPLY + extra)
         require(out.startswith(LOOKUP), "unexpected callback")
         raw = out[len(LOOKUP):]
         size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+        if profile:
+            raw, following = raw[:4+size], raw[4+size:]
+            count, tag, index, status, failed = struct.unpack_from("<I4sIBI", following)
+            require(count == len(following)-4 and count <= 512 << 10 and tag == b"OBV1"
+                    and index == 2 and not status and not failed, "missing aggregate reply")
+            next_frame = json.loads(following[17:])
+            require(next_frame[7] == 0 and next_frame[11:] == [[0] * 30 + [21, 0]],
+                    "DOM breakdown migrated or deferred event counts lost")
         require(size == len(raw) - 4 and size <= 512 << 10 and magic == b"OBV1"
                 and seq == 1 and not kind and not errors, "incorrect DOM boundary frame")
         require(raw.endswith(suffix) and raw[-len(suffix)-1] == 255, "missing API or timing data")
@@ -132,12 +141,90 @@ def check_dom_boundaries(worker):
     # Measure the fixed size above the console deferral threshold. Vary
     # only the text payload. At +1 omit the optional JSON counters alone.
     fixed = sample("x", 100000, True) - 100000
+    # The extension cannot evict an existing DOM count at the boundary.
+    require(sample("x", (512 << 10) - fixed, True, True) == 512 << 10,
+            "request counters displaced existing DOM counts")
     for unit in ("x", "\u03bb", "\u9b5a", "\U0001f30d"):
         for delta in (-1, 0, 1):
             target = (512 << 10) + delta
             actual = sample(unit, target - fixed, delta <= 0)
             require(actual == target if delta <= 0 else actual < target - 1,
                     "incorrect UTF-8 boundary")
+
+
+def check_request_profile(worker):
+    """Only URL parsing callbacks. Never reply to a network request."""
+    from check_v8_timing import URL, packet
+    lookup = packet(16, struct.pack("<I", len(URL)) + URL.encode() * 2)
+    script = """
+        const url="https://example.test/";
+        for(const opt of [
+            {credentials:"include"}, {method:"PUT"}, {headers:{"X-Example":"privateValue"}},
+            {method:"POST",headers:{"content-type":"image/png"}},
+            {body:"bad"}, {method:"POST",body:"x".repeat(12289)}
+        ])fetch(url,opt).catch(()=>{});
+        const xhr=new XMLHttpRequest();
+        try{xhr.open("PUT",url)}catch{}
+        try{xhr.send()}catch{}
+        xhr.open("GET",url);
+        xhr.withCredentials=true;
+        xhr.send();
+        const used=new Request(url,{method:"POST",body:"x"});
+        used.bodyUsed=true;
+        fetch(used).catch(()=>{});
+        for(let i=0;i<17;i++)fetch(url).catch(()=>{});
+        try{new Headers({"bad key":"privateValue"})}catch{}
+        const obj=new EventTarget();
+        for(const type of ["load","error","message","DOMContentLoaded","privateEvent"]){
+            obj.addEventListener(type,()=>{throw 1});
+            obj.dispatchEvent(new Event(type));
+        }
+    """
+    for timing, profile in ((True, True), (True, False), (False, True)):
+        mount = json.loads(MOUNT)
+        mount += [False, None, "UTF-8", timing]
+        if profile:
+            mount.append(True)
+        boot = BOOT.copy()
+        boot[1] = (4, json.dumps(mount))
+        boot += [(0, script), (4, "[2]")]
+        data = request(1, FLUSH, boot) + REPLY * 27 + request(2, FLUSH, [(0, "1")])
+        out = run(worker, data)
+        prefix = LOOKUP + lookup * 26
+        require(out.startswith(prefix), "unexpected URL callbacks")
+        require(b"privateEvent" not in out and b"privateValue" not in out, "leaked page data")
+        out = out[len(prefix):]
+        for sequence in (1, 2):
+            size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", out)
+            require(magic == b"OBV1" and seq == sequence and not kind and not errors and
+                    13 <= size <= 512 << 10 and size + 4 <= len(out), "invalid profile envelope")
+            frame = json.loads(out[17:4 + size])
+            out = out[4 + size:]
+            if sequence == 2:
+                require(len(frame) <= 11 and not frame[2] and not frame[7], "replayed profile")
+                continue
+            require(frame[7] == 5 and frame[2] == [[i, URL, None, True] for i in range(1, 17)],
+                    "changed request budget, policy or event errors")
+            expected = [0] * 12
+            if profile:
+                expected += [25, 1, 26, 2, 1, 1, 1, 1, 1, 1, 1, 16, 1, 1, 1, 1, 1, 1, 1, 1]
+            require(frame[11:] == ([expected, [0, 0, 5, 0, 0, 0, 0]] if timing else []),
+                    "unexpected private request profile")
+        require(not out, "trailing request data")
+
+
+def check_cdata(worker):
+    fixture = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests/cdata.js"
+    boot = BOOT.copy() + [(4, "[2]"), (0, fixture.read_text(encoding="utf-8"))]
+    idle, active, updated = replies(worker, [
+        boot,
+        [(0, "document.body.append(document.adoptNode(cdataNonMarkup))")],
+        [(0, 'cdataNonMarkup.data="changed"')],
+    ])
+    require(idle[0] is None and not idle[7], "XML tree escaped into the active document")
+    for frame, literal in ((active, "<script>bad()</script>&"), (updated, "changed")):
+        require(not frame[7] and len(frame) <= 10 and len(frame[0]) == 4 and
+                frame[0][-1][1:] == [3, "#text", [], literal], "CDATA was not rendered as plain text")
 
 
 def check(worker, enabled):
@@ -191,4 +278,6 @@ if __name__ == "__main__":
     check_dom(binary, False)
     check_dom(binary, True)
     check_dom_boundaries(binary)
+    check_request_profile(binary)
+    check_cdata(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

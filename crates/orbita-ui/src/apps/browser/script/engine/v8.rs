@@ -984,6 +984,18 @@ mod tests {
     }
 }
 
+#[cfg(feature = "test-v8-pulse")]
+impl Incoming {
+    #[cfg(feature = "test-v8-inline-url")]
+    pub(in crate::apps::browser::script) fn short_url(&self) -> bool {
+        self.short_callback() && self.bytes.get(8) == Some(&URL)
+    }
+
+    pub(in crate::apps::browser::script) fn short_callback(&self) -> bool {
+        self.bytes.len() <= HEADER + 1024 && matches!(self.bytes.get(8), Some(&URL | &CSS))
+    }
+}
+
 impl Engine {
     pub(super) fn request(mut self: Box<Self>) -> State {
         let Some(remote) = Self::remote(&mut self.realm) else {
@@ -994,6 +1006,34 @@ impl Engine {
             Err(fault) => State::Failed(fault),
         }
     }
+    // Only canonicalize a bounded URL. Do not interpret the result as
+    // permission to navigate or fetch. Keep the ordinary response encoder.
+    #[cfg(feature = "test-v8-inline-url")]
+    pub(in crate::apps::browser::script) fn answer_url(
+        &mut self,
+        input: Incoming,
+    ) -> Result<(), Fault> {
+        if !input.short_url() {
+            return Err(Fault::Message);
+        }
+        let remote = Self::remote(&mut self.realm).ok_or(Fault::Engine)?;
+        match remote.handle(input, &mut self.batch)? {
+            Action::Waiting => Ok(()),
+            _ => Err(Fault::Engine),
+        }
+    }
+
+    #[cfg(feature = "test-v8-pulse")]
+    pub(in crate::apps::browser::script) fn pending_short_callback(&mut self) -> bool {
+        Self::remote(&mut self.realm)
+            .is_some_and(|remote| remote.port.pending_short_callback(remote.sequence))
+    }
+
+    #[cfg(feature = "web-v8-wait")]
+    pub(in crate::apps::browser::script) fn callback_waits(&mut self) -> Option<[u64; 8]> {
+        Self::remote(&mut self.realm)?.port.callback_waits()
+    }
+
     pub(in crate::apps::browser::script) fn receive(
         &mut self,
         sys: &mut dyn SystemPort,

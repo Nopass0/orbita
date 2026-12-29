@@ -2,6 +2,11 @@ name: Browser public origins
 on:
   workflow_dispatch:
     inputs:
+      callback_policy:
+        description: 'Compare the usual GUI loop, early service or local replies for short V8 requests'
+        type: choice
+        options: [control, pulse, inline]
+        default: control
       record_navigation:
         description: 'Save silent public page recordings from separate fresh guests for one day'
         type: boolean
@@ -48,11 +53,19 @@ jobs:
         timeout-minutes: 40
         env:
           ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
+          POLICY: ${{ inputs.callback_policy || 'control' }}
         run: |
           rustup show active-toolchain
           cargo run --release --locked -p orbita-build -- pack-all
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
-          cargo kernel --locked --features web-online-trace
+          case "$POLICY" in
+            control) timing=web-v8-wait ;;
+            pulse)   timing=test-v8-pulse ;;
+            inline)  timing=test-v8-inline-url ;;
+            *) echo "Unsupported V8 callback policy" >&2; exit 2 ;;
+          esac
+          echo "V8 callback policy: $POLICY"
+          cargo kernel --locked --features "web-online-trace,web-request-profile,$timing"
           python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
       - name: Check status classification
         run: |

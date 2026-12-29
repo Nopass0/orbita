@@ -871,6 +871,16 @@ impl SystemPort for KernelPort {
         );
     }
 
+    #[cfg(feature = "web-v8-wait")]
+    fn web_callback_waits(&self, document: u64, counts: [u64; 10]) {
+        let [url, css, entropy, canvas, short, pickup, answer, longest, early, inline] = counts;
+        let mode = if cfg!(feature = "test-v8-inline-url") { 2 } else { u8::from(cfg!(feature = "test-v8-pulse")) };
+        orbita_std::println!(
+            "web-online: js-wait {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, mode, url, css, entropy, canvas, short, pickup, answer, longest, early, inline
+        );
+    }
+
     #[cfg(feature = "web-online-trace")]
     fn web_script_errors(&self, document: u64, counts: [u32; 6]) {
         let [tag_limit, byte_limit, unavailable, submitted, dom_errors, v8_exceptions] = counts;
@@ -993,6 +1003,19 @@ impl SystemPort for KernelPort {
             "web-online: playback {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             document, file_ok, file_no, mse_ok, mse_no, decode_ok, decode_no, sources, existing,
             unavailable, gesture, loading, requests, commands, denied, deferred, surface
+        );
+    }
+
+    #[cfg(feature = "web-request-profile")]
+    fn web_request_profile(&self, document: u64, counts: [u32; 29]) {
+        let [fetch, xhr, request, policy, method, header, mime, body, size, limit,
+            reused, queued, open, state, load, error, message, ready, other, malformed,
+            get, post, local, cross, submit, destination, cancelled, budget, busy] = counts;
+        orbita_std::println!(
+            "web-online: requests-profile {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, fetch, xhr, request, policy, method, header, mime, body, size, limit,
+            reused, queued, open, state, load, error, message, ready, other, malformed,
+            get, post, local, cross, submit, destination, cancelled, budget, busy
         );
     }
 
@@ -2626,9 +2649,17 @@ pub(crate) fn run(
             && !link_clock.dirty && desktop.quiet_wait();
         #[cfg(feature = "test-kit")]
         charge(Part::Layout);
+        // Consume even stale hints. A due frame already polls all tabs, and
+        // an active gesture or display transition always has priority.
+        #[cfg(feature = "test-v8-pulse")]
+        let callback = crate::abi::script::PULSE.take();
         if !pacer.due_at_with_idle(
             now(), interaction, animating || link_clock.dirty, desktop.settings.animation_hz, slow_idle,
         ) {
+            #[cfg(feature = "test-v8-pulse")]
+            if !changed && input.buttons.0 == 0 && let Some(group) = callback {
+                desktop.service_v8_callback(group);
+            }
             if let Some(pipeline) = &mut pipeline {
                 pipeline.flush_pending(&mut desktop.ui.p);
             }

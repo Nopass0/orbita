@@ -61,6 +61,17 @@ impl<T: Send + 'static> Work<T> {
             self.pending = sys.script_worker(Box::new(move || dispatch(Execution::Spare)));
         }
     }
+    // A pulse may collect an already returned Waiting token only. Poll the
+    // ordinary ticket afterwards, so a failed handoff is still terminal.
+    #[cfg(feature = "test-v8-pulse")]
+    pub(super) fn returned(&self, accept: impl FnOnce(&T) -> bool) -> bool {
+        self.pending.is_some()
+            && self.slot.try_lock().is_some_and(|state| match &*state {
+                State::Done(output) => accept(output),
+                _ => false,
+            })
+    }
+
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> Poll<Result<T, Problem>> {
         self.prefetch(sys);
         if let Some(ticket) = &mut self.pending {
@@ -93,5 +104,38 @@ impl<T: Send + 'static> Work<T> {
             State::Done(result) => Ok(result),
             _ => Err(Problem::Cancelled),
         })
+    }
+}
+
+#[cfg(all(test, feature = "test-v8-pulse"))]
+mod pulse_tests {
+    use super::*;
+    use crate::system::NullSystem;
+
+    struct Ticket(bool);
+    impl ThumbnailTicket<()> for Ticket {
+        fn poll(&mut self) -> Poll<Option<()>> {
+            Poll::Ready(self.0.then_some(()))
+        }
+    }
+
+    #[test]
+    fn a_completed_result_is_still_owned_by_the_returning_ticket() {
+        for success in [false, true] {
+            let mut work = Work::script(|_| 42);
+            assert!(!work.returned(|_| true));
+            let run = work.dispatch();
+            work.pending = Some(Box::new(Ticket(success)));
+            assert!(!work.returned(|_| true));
+            run(Execution::Shared);
+            assert!(!work.returned(|n| *n != 42));
+            assert!(work.returned(|n| *n == 42));
+            let reply = work.poll(&mut NullSystem);
+            if success {
+                assert!(matches!(reply, Poll::Ready(Ok(42))));
+            } else {
+                assert!(matches!(reply, Poll::Ready(Err(Problem::Cancelled))));
+            }
+        }
     }
 }

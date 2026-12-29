@@ -105,6 +105,39 @@ class OriginTests(TestCase):
         failed = prefix.replace("published", "failed")
         self.assertNotIn("late_scripts", diagnostics(failed + row + page, 8))
 
+    def test_callback_intervals_are_attached_only_to_the_same_published_cost(self):
+        publication = "web-online: scripts 3000000 2 published 0\r\n"
+        cost = "web-online: js-cost 2 1 48 300 414 0 3 1 0 77 123 45 18750 0 167 34 0\r\n"
+        base = WORKER + publication + cost
+        row = "web-online: js-wait 2 1 2 1 0 0 3 1500 400 900 2 0\r\n"
+
+        def sample(data):
+            return diagnostics(data)["script_cost"].get("callback_waits")
+
+        valid = sample(base + row)
+        self.assertEqual(valid, dict(mode="pulse", url=2, css=1, entropy=0, canvas=0, short=3,
+                                     pickup_us=1500, answer_us=400, longest_us=900, early=2, inline=0))
+        control = "web-online: js-wait 2 0 2 1 0 0 3 1500 400 900 0 0\r\n"
+        self.assertEqual(sample(base + control)["mode"], "control")
+        inline = "web-online: js-wait 2 2 2 1 0 0 3 1500 400 900 2 1\r\n"
+        self.assertEqual(sample(base + inline)["mode"], "inline_url")
+        self.assertEqual(sample(base + inline)["inline"], 1)
+        for invalid in [inline.replace(" 2 1\r", " 2 0\r"), inline.replace(" 2 1\r", " 2 3\r"),
+                        inline.replace("wait 2 2", "wait 2 3")]:
+            self.assertIsNone(sample(base + invalid))
+        zero = "web-online: js-wait 2 0" + " 0" * 10 + "\r\n"
+        self.assertEqual(sample(base + zero)["url"], 0)
+        for invalid in [base, base + row + row, base + "\n" + row, base + row + cost,
+                        WORKER + cost + row, base.replace("published", "failed") + row,
+                        base + row.replace("wait 2", "wait 3"), base + row.replace("2 1 2", "2 0 2"),
+                        base + row.replace("2 1 2", "2 1 256"), base + row.replace(" 3 ", " 1 "),
+                        base + row.replace(" 3 ", " 4 "), base + row.replace(" 900 ", " 2000 "),
+                        base + row.replace(" 900 ", " 200 "), base + row.replace(" 900 ", " 0900 "),
+                        base + row.replace(" 1500 ", " 120000001 "), base + row.replace(" 2 0\r", " 2 1\r"),
+                        base + row.replace(" 900 ", " private "), base + row.replace(" 2 0\r", " 2 0 0\r")]:
+            self.assertIsNone(sample(invalid), invalid)
+            self.assertNotIn("private", repr(diagnostics(invalid)))
+
     def test_dom_diagnostics_must_describe_the_same_late_sample(self):
         page = "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 6\r\n"
         row = "web-online: js-late 2 7 0 1 0 0 1 5 4 3 1\r\n"
@@ -687,6 +720,31 @@ class OriginTests(TestCase):
             self.assertNotIn("media", sample)
             self.assertNotIn("private", repr(sample))
         self.assertNotIn("media", diagnostics(good + RESPONSE + PUBLICATION, 8))
+
+    def test_request_counts_are_separate_from_native_admission(self):
+        base = "web-online: requests-profile 2"
+        client = " 25 1 26 2 1 1 1 1 1 1 1 16 1 1 1 1 1 1 1 1"
+        host = " 6 2 1 1 1 2 1 1 1"
+        good = base + client + host + "\r\n"
+        previous = base + " 0" * 29 + "\n"
+        next_doc = good.replace("profile 2 ", "profile 20 ")
+        profile = diagnostics(PUBLICATION + previous + good + next_doc)["request_profile"]
+        self.assertEqual(profile["script"]["queued"], 16)
+        self.assertEqual(profile["script"]["policy_rejected"], 2)
+        self.assertEqual(profile["native"]["destination_rejected"], 2)
+        self.assertEqual(profile["native"]["post_received"], 2)
+        self.assertEqual(profile["native"]["cors_get_queued"], 1)
+        self.assertNotIn("request_profile", diagnostics(PUBLICATION + next_doc))
+        self.assertNotIn("request_profile", diagnostics(PUBLICATION))
+        self.assertIn("request_profile", diagnostics(PUBLICATION + previous))
+        for bad in [base, good[:-4], good.strip() + " private", good.strip() + " 0",
+                    good.replace(" 25 ", " 025 "), good.replace(" 25 ", " -1 "),
+                    good.replace(" 25 ", " 4294967296 "),
+                    base + client + " 6 2 1 1 3 0 1 1 1", base + client + " 6 2 1 1 1 3 1 1 1",
+                    base + client + " 1 7 1 1 1 2 1 1 1"]:
+            report = diagnostics(PUBLICATION + good + bad)
+            self.assertNotIn("request_profile", report)
+            self.assertNotIn("private", repr(report))
 
     def test_playback_only_accepts_bounded_counts_of_the_current_document(self):
         good = "web-online: playback 2 1 2 3 4 5 6 7 8 9 10 11 12 4 1 3 3\n"

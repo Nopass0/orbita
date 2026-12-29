@@ -5,6 +5,11 @@ use super::SCRIPT_BYTES;
 use super::{Request, Resources, Role, STYLES, SystemPort};
 use alloc::collections::BTreeMap;
 
+#[cfg(feature = "web-request-profile")]
+mod requests;
+#[cfg(feature = "web-request-profile")]
+pub(super) use requests::Admission;
+
 // Order on the js-missing trace. One reason per missing initial script,
 // regardless of how many unrelated resources failed on the same page.
 #[derive(Clone, Copy)]
@@ -64,6 +69,8 @@ struct Decoder {
 pub(super) struct Assets {
     decoder: Decoder,
     playback: Playback,
+    #[cfg(feature = "web-request-profile")]
+    requests: requests::Profile,
     pub(super) media: Media,
     pub(super) loaded: u32,
     large: u32,
@@ -188,6 +195,8 @@ impl Resources {
     }
 
     pub(in crate::apps::browser) fn trace_media(&mut self, sys: &dyn SystemPort, document: u64) {
+        #[cfg(feature = "web-request-profile")]
+        self.trace_requests(sys, document);
         let p = &mut self.diagnostics.playback;
         if p.enabled && p.sent < 32 && p.last != Some(p.counts) {
             p.sent += 1;

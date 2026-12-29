@@ -1468,6 +1468,11 @@ impl Resources {
             .ok()
     }
 
+    #[cfg(feature = "test-v8-pulse")]
+    pub(super) fn owns_active_group(&self, group: u64) -> bool {
+        group != 0 && !self.cancelled && self.group == group
+    }
+
     fn asset_group(&mut self) -> u64 {
         if self.group == 0 {
             self.group = Self::fresh_group().unwrap_or(0);
@@ -1720,4 +1725,19 @@ impl Resources {
         self.publish_styles(doc);
         true
     }
+}
+
+#[cfg(all(test, feature = "test-v8-pulse"))]
+#[test]
+fn callback_hints_never_create_or_migrate_an_asset_group() {
+    let mut resources = Resources::default();
+    assert!(!resources.owns_active_group(1));
+    assert_eq!(resources.group, 0);
+    let group = resources.asset_group();
+    assert_ne!(group, 0);
+    assert!(resources.owns_active_group(group));
+    assert!(!resources.owns_active_group(0));
+    assert!(!resources.owns_active_group(group.wrapping_add(1)));
+    resources.cancelled = true;
+    assert!(!resources.owns_active_group(group));
 }

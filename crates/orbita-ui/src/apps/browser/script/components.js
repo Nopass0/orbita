@@ -153,6 +153,7 @@ function cloneAttributes(node,copy) {
 function clone(node,deep,inert) {
     if(node.nodeType===2) return attributeNode({...attributeData(node),node:null,ownerElement:null},doc);
     if(node.nodeType===3) return fragmentText(node._raw);
+    if(node.nodeType===4) return new CDATASection(characterToken,node._raw);
     if(node.nodeType===8) return fragmentText(node._raw,true);
     if(node.nodeType===10) return new DocumentType(documentToken,doc,node.name,node.publicId,node.systemId);
     if(node.nodeType===11) {
@@ -181,6 +182,7 @@ function clone(node,deep,inert) {
         copy=plainElement(tag);
         if(node._attrs.size) copy._attrs=new Map(node._attrs);
     }else copy=fragmentElement(tag,ns,node._attrs);
+    if(xmlNames.has(node)) setXmlName(copy,xmlNames.get(node));
     cloneAttributes(node,copy);
     if(!inert && definitions.size) upgrade(copy);
     if(deep) {

@@ -61,6 +61,25 @@ fn adopting_the_active_root_hides_its_layout_and_pending_resources() {
 }
 
 #[test]
+fn xml_cdata_is_character_data_and_reaches_the_active_page_only_as_text() {
+    let mut eval = page();
+    eval(Mode::Script, include_str!("cdata.js"));
+    let read = |message: &str| super::super::Change::decode(message).unwrap();
+    let idle = read(&eval(Mode::Value, "__orbita.flush()"));
+    assert!(idle.tree.is_none() && idle.scripts.is_empty() && idle.fetch.is_empty());
+    eval(
+        Mode::Script,
+        "document.body.append(document.adoptNode(cdataNonMarkup))",
+    );
+    let active = read(&eval(Mode::Value, "__orbita.flush()"));
+    assert!(active.scripts.is_empty() && active.fetch.is_empty());
+    let tree = active.tree.unwrap();
+    let row = tree.nodes.last().unwrap();
+    assert_eq!(row.tag, "#text");
+    assert_eq!(row.text, "<script>bad()</script>&");
+}
+
+#[test]
 fn no_cookie_mode_still_supports_guards_links_and_open_state() {
     let mut eval = page();
     eval(

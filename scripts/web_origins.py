@@ -146,8 +146,24 @@ LATE_FIELDS = ("elements", "full_batches", "shared_limit", "request_denied", "in
 DOM_SOURCE_FIELDS = ("console_error", "console_assert", "event", "timer_or_frame", "component",
                      "observer", "other", "unclassified")
 DOM_REPLY_FIELDS = ("reply", "submitted_before", "submitted_here", "nodes", "dom_errors", "v8_exceptions")
+WAIT_FIELDS = ("url", "css", "entropy", "canvas", "short", "pickup_us", "answer_us",
+               "longest_us", "early", "inline")
+JS_WAIT = re.compile(r"web-online: js-wait ([1-9][0-9]{0,19}) ([012])((?: (?:0|[1-9][0-9]{0,8})){10})")
+WAIT_COST = re.compile(r"web-online: js-cost ([1-9][0-9]{0,19})(?: (?:0|[1-9][0-9]{0,19})){16}")
 JS_DOM = re.compile(r"web-online: js-dom ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){20})")
 JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
+REQUEST_SCRIPT = (
+    "fetch_calls", "xhr_sends", "request_constructors", "policy_rejected", "method_or_url_rejected",
+    "header_rejected", "mime_rejected", "body_rejected", "size_rejected", "queue_limit",
+    "body_reused", "queued", "xhr_open_rejected", "xhr_invalid_state", "load_errors",
+    "error_event_errors", "message_errors", "ready_errors", "other_event_errors", "invalid_header",
+)
+REQUEST_NATIVE = (
+    "get_received", "post_received", "local_get_queued", "cors_get_queued", "post_queued",
+    "destination_rejected", "cancelled", "budget_rejected", "busy",
+)
+REQUEST_PROFILE = re.compile(
+    r"web-online: requests-profile ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){29})")
 PLAYBACK_FIELDS = (
     "can_play_supported", "can_play_unsupported", "mse_supported", "mse_unsupported",
     "decoding_supported", "decoding_unsupported", "media_sources_created",
@@ -479,6 +495,32 @@ def terminal_worker(log, document):
     return result
 
 
+def callback_waits(log, document):
+    """Validated startup-only aggregate in the same guest as the phase clocks."""
+    lines = log.splitlines()
+    for i in range(len(lines) - 1, 1, -1):
+        if lines[i].startswith(("web-online: scripts ", "web-online: js-cost ")):
+            return None
+        if not lines[i].startswith("web-online: js-wait "):
+            continue
+        wait = JS_WAIT.fullmatch(lines[i])
+        cost = WAIT_COST.fullmatch(lines[i - 1])
+        scripts = SCRIPT.fullmatch(lines[i - 2])
+        if (not wait or not cost or not scripts or wait[1] != str(document)
+                or cost[1] != wait[1] or scripts[2] != wait[1] or scripts[3] != "published"):
+            return None
+        values = list(map(int, wait[3].split()))
+        url, css, _, _, short, pickup, answer, longest, early, inline = values
+        count, total = sum(values[:4]), pickup + answer
+        if (count > 256 or short > url + css or early > short or inline > min(early, url)
+                or (wait[2] != "2" and inline) or (wait[2] == "2" and early - inline > css)
+                or (wait[2] == "0" and early) or not longest <= total <= longest * count
+                or total > 120_000_000):
+            return None
+        return dict(mode=("control", "pulse", "inline_url")[int(wait[2])], **dict(zip(WAIT_FIELDS, values, strict=True)))
+    return None
+
+
 def late_dom_details(line, document, submitted, dom, exceptions):
     """Only completed late replies. A reply can cover zero, one or several sources."""
     sample = JS_DOM.fullmatch(line)
@@ -531,6 +573,28 @@ def late_script_state(log, document):
                                                               "web-online: js-late "))):
             result.update(late_dom_details(lines[i - 2], document, submitted, dom, exceptions))
         return result
+    return None
+
+
+def request_state(log, document):
+    """Last complete document sample. Admission is not a successful response."""
+    if not 0 < document <= 0xffff_ffff_ffff_ffff:
+        return None
+    prefix = f"web-online: requests-profile {document}"
+    for line in reversed(log.splitlines()):
+        if not line.startswith(prefix) or line[len(prefix):len(prefix)+1].isdigit():
+            continue
+        if not (match := REQUEST_PROFILE.fullmatch(line)):
+            return None
+        values = list(map(int, match[2].split()))
+        script, native = values[:20], values[20:]
+        get, post, local, cross, sent = native[:5]
+        ceiling = 0xffff_ffff
+        if (max(values) > ceiling or min(ceiling, local + cross) > get or sent > post
+                or min(ceiling, sum(native[2:])) != min(ceiling, get + post)):
+            return None
+        return dict(script=dict(zip(REQUEST_SCRIPT, script, strict=True)),
+                    native=dict(zip(REQUEST_NATIVE, native, strict=True)))
     return None
 
 
@@ -636,6 +700,8 @@ def diagnostics(log, navigation=None):
             continue
         if any(phase["calls"] for phase in cost["phases"].values()):
             result["script_cost"] = cost
+            if (waits := callback_waits(log, cost["document"])) is not None:
+                cost["callback_waits"] = waits
         break
     if rows:
         for row in reversed(rows):
@@ -658,6 +724,8 @@ def diagnostics(log, navigation=None):
             result["decoder"] = decoder
         if playback := playback_state(log, rows[-1]["document"]):
             result["playback"] = playback
+        if profile := request_state(log, rows[-1]["document"]):
+            result["request_profile"] = profile
         for doc, data in reversed(ASSETS.findall(log)):
             if int(doc) == rows[-1]["document"]:
                 result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
@@ -777,7 +845,7 @@ def observe_after_publication(serial, offset, report, seconds, play=None):
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
             "transport_errors", "script_overflows", "v8_terminal", "late_scripts", "media",
-            "playback", "decoder", "videos")
+            "playback", "request_profile", "decoder", "videos")
                            if key in latest}
 
 

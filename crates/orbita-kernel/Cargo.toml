@@ -202,6 +202,11 @@ v8-probe = ["test-kit", "v8-runtime"]
 v8-browser = ["v8-runtime"]
 v8-runtime = []
 web-online-trace = ["orbita-net/web-timing", "orbita-ui/web-timing", "orbita-arch-x86_64/private-fault-summary"]
+# Same callback accounting in both arms of the optional direct browser test.
+web-v8-wait = ["web-online-trace", "v8-browser", "orbita-ui/web-v8-wait"]
+test-v8-pulse = ["web-v8-wait", "orbita-ui/test-v8-pulse"]
+test-v8-inline-url = ["test-v8-pulse", "orbita-ui/test-v8-inline-url"]
+web-request-profile = ["web-online-trace", "v8-browser", "orbita-ui/web-request-profile"]
 web-online-proxy = ["web-online-trace", "orbita-net/https-egress-probe"]
 gpu-reset-smoke = []
 # Direct test-disk sector reads on demand, in a stopped single-owner session.

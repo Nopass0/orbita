@@ -6,6 +6,8 @@ mod console;
 pub(super) use console::COMMAND;
 mod debug;
 pub(super) use debug::{CallStep, Recording};
+#[cfg(feature = "test-v8-pulse")]
+mod pulse;
 mod dynamic;
 mod engine;
 mod imports;
@@ -170,6 +172,8 @@ pub(super) struct Change {
     pub media: Vec<media::Control>,
     #[cfg(feature = "web-timing")]
     playback: Option<[u16; 12]>,
+    #[cfg(feature = "web-request-profile")]
+    request_profile: Option<[u16; 20]>,
     #[cfg(feature = "web-timing")]
     dom_sources: Option<[u16; 7]>,
     pub capture: Option<super::capture::Command>,
@@ -381,6 +385,10 @@ pub(super) struct Session {
     native: bool,
     waiting: Option<Box<Engine>>,
     waiting_since: Option<u64>,
+    #[cfg(feature = "web-v8-wait")]
+    callback_counts: [u64; 2],
+    #[cfg(feature = "test-v8-pulse")]
+    callback_fault: Option<Fault>,
     work: Option<Work<State>>,
     media: media::Monitor,
     picture: picture::Picture,
@@ -430,6 +438,17 @@ impl Session {
     pub(super) fn awaiting_v8(&self) -> bool {
         self.waiting.is_some()
     }
+    #[cfg(feature = "web-v8-wait")]
+    pub(super) fn initial_callback_waits(&mut self) -> Option<[u64; 10]> {
+        if !self.native || self.initial || self.fault.is_some() {
+            return None;
+        }
+        let mut out = [0; 10];
+        out[..8].copy_from_slice(&self.ready.as_mut()?.callback_waits()?);
+        out[8..].copy_from_slice(&self.callback_counts);
+        Some(out)
+    }
+
     pub fn waiting_for_memory(&self) -> bool {
         self.retry_at.is_some()
     }
@@ -619,6 +638,8 @@ impl Session {
             snapshot,
             p.doc.charset.name(),
             #[cfg(feature = "web-timing")]
+            true,
+            #[cfg(feature = "web-request-profile")]
             true,
         ))
         .map_err(|_| Fault::Capacity)?;
@@ -946,6 +967,10 @@ impl Session {
         r: &mut Resources,
         p: &mut Page,
     ) -> Result<Poll<Option<(Change, DefaultAction)>>, Fault> {
+        #[cfg(feature = "test-v8-pulse")]
+        if let Some(error) = self.callback_fault.take() {
+            return Err(error);
+        }
         // Send visibilitychange first. A frozen heap can still have timers,
         // fetch replies and native events pending. They remain in their
         // bounded queues and keep their ordering across the transfer.
@@ -1126,6 +1151,10 @@ impl Session {
                 #[cfg(feature = "web-timing")]
                 if let Some(counts) = change.playback {
                     r.note_script_playback(counts);
+                }
+                #[cfg(feature = "web-request-profile")]
+                if let Some(counts) = change.request_profile {
+                    r.note_script_requests(counts);
                 }
                 self.initial = false;
                 self.asynchronous.completing = false;

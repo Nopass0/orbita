@@ -279,9 +279,23 @@ impl Change {
         } else {
             (None, extra)
         };
+        #[cfg(feature = "web-request-profile")]
+        let mut request_profile = None;
         #[cfg(feature = "web-timing")]
         let (playback, extra) = if let [_, _, _, sample] = extra {
-            (Some(counters::<12>(sample)?), &extra[..3])
+            // Preserve the old shape for workers without this profile. In
+            // particular, there is no page-supplied native admission count.
+            #[cfg(feature = "web-request-profile")]
+            let counts = if sample.as_array().is_some_and(|v| v.len() == 32) {
+                let all = counters::<32>(sample)?;
+                request_profile = Some(all[12..].try_into().map_err(|_| Fault::Message)?);
+                all[..12].try_into().map_err(|_| Fault::Message)?
+            } else {
+                counters::<12>(sample)?
+            };
+            #[cfg(not(feature = "web-request-profile"))]
+            let counts = counters::<12>(sample)?;
+            (Some(counts), &extra[..3])
         } else {
             (None, extra)
         };
@@ -518,6 +532,8 @@ impl Change {
             cost: Default::default(),
             #[cfg(feature = "web-timing")]
             playback,
+            #[cfg(feature = "web-request-profile")]
+            request_profile,
             #[cfg(feature = "web-timing")]
             dom_sources,
             canvases: Vec::new(),
@@ -573,6 +589,33 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_profile_requires_an_exact_negotiated_extension() {
+        let packet = |n: usize, end: &str| {
+            Change::decode(&alloc::format!(
+                "[null,[],[],null,false,null,null,0,null,[],[],[{}{end}]]",
+                "0,".repeat(n - 1)
+            ))
+        };
+        let old = packet(12, "1");
+        assert_eq!(old.is_ok(), cfg!(feature = "web-timing"));
+        let extended = packet(32, "65535");
+        assert_eq!(extended.is_ok(), cfg!(feature = "web-request-profile"));
+        #[cfg(feature = "web-request-profile")]
+        {
+            assert!(old.unwrap().request_profile.is_none());
+            let frame = extended.unwrap();
+            assert_eq!(frame.playback, Some([0; 12]));
+            assert_eq!(frame.request_profile.unwrap()[19], u16::MAX);
+        }
+        for n in [11, 13, 31, 33, 41] {
+            assert!(packet(n, "1").is_err());
+        }
+        for value in ["65536", "-1", "1.5", "null", "false", "[]"] {
+            assert!(packet(32, value).is_err());
+        }
+    }
+
     #[test]
     fn dom_sources_must_match_this_reply_and_require_a_playback_envelope() {
         let packet = |n: u32, sample: &str| {

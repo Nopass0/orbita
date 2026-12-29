@@ -96,7 +96,7 @@ class Headers {
     set(k,v) {
         const key=string(k).toLowerCase(),value=string(v);
         if (!key || /[^!#$%&'*+.^_~0-9a-z-]/.test(key) || /[\r\n\0]/.test(value))
-            throw TypeError("Invalid HTTP header");
+            throw rejectedRequest(19,TypeError("Invalid HTTP header"));
         this._m.set(key,value.trim());
     }
     append(k,v) { this.set(k,this.has(k)?this.get(k)+", "+v:v); }
@@ -182,6 +182,7 @@ class Response {
 }
 class Request {
     constructor(resource, init={}) {
+        if(requestCounters) countRequest(2);
         const raw=string(resource?.url ?? resource);
         this.url=URL.parse(raw,doc.baseURI)?.href ?? raw;
         this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
@@ -192,35 +193,35 @@ class Request {
         this.credentials=init.credentials??resource?.credentials??"same-origin";
         this.mode=init.mode??resource?.mode??"cors";
         if(!["omit","same-origin"].includes(this.credentials) || !["cors","same-origin"].includes(this.mode))
-            throw TypeError("Unsupported fetch policy");
+            throw rejectedRequest(3,TypeError("Unsupported fetch policy"));
         if (this.url.length>2048 || !["GET","POST"].includes(this.method))
-            throw TypeError("Unsupported request");
+            throw rejectedRequest(4,TypeError("Unsupported request"));
         for (const [name,value] of this.headers) {
             if (name==="accept" && value==="*/*") continue;
             if (name==="range" && this.method==="GET") {
                 const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
                 if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
-                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw TypeError("Invalid byte range");
+                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw rejectedRequest(5,TypeError("Invalid byte range"));
                 continue;
             }
             if (name!=="content-type" || this.method!=="POST")
-                throw TypeError("Unsupported request header");
+                throw rejectedRequest(5,TypeError("Unsupported request header"));
         }
         if (this.method==="GET") {
-            if (this.body!==null) throw TypeError("GET has no request body");
+            if (this.body!==null) throw rejectedRequest(7,TypeError("GET has no request body"));
             return;
         }
         const encoded=this.body instanceof URLSearchParams && !(this.body instanceof FormData);
         if (!encoded && this.body!==null && typeof this.body!=="string")
-            throw TypeError("Expected text or URLSearchParams");
+            throw rejectedRequest(7,TypeError("Expected text or URLSearchParams"));
         if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
             "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
         const kind=this.headers.get("content-type");
         if (kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
-            throw TypeError("Unsupported request media type");
+            throw rejectedRequest(6,TypeError("Unsupported request media type"));
         this.body=string(this.body??"");
         if (this.body.length>12288 || encodeURIComponent(this.body).replace(/%../g,".").length>12288)
-            throw RangeError("Request body too large");
+            throw rejectedRequest(8,RangeError("Request body too large"));
     }
     clone() {
         if (this.bodyUsed) throw TypeError("Already read");
@@ -228,11 +229,12 @@ class Request {
     }
 }
 function fetch(resource, init={}) {
+    if(requestCounters) countRequest(0);
     return new Promise((resolve,reject)=>{
         const req=new Request(resource,init);
-        if (pending.size>=16 || requests.length>=16) throw TypeError("Request limit");
+        if (pending.size>=16 || requests.length>=16) throw rejectedRequest(9,TypeError("Request limit"));
         if (resource instanceof Request && resource.body!==null) {
-            if (resource.bodyUsed) throw TypeError("Already read");
+            if (resource.bodyUsed) throw rejectedRequest(10,TypeError("Already read"));
             resource.bodyUsed=true;
         }
         const signal=req.signal;
@@ -252,6 +254,7 @@ function fetch(resource, init={}) {
         else if(req.headers.has("range") || req.mode==="cors")
             args.push(req.headers.get("range"),req.mode==="cors");
         requests.push(args);
+        if(requestCounters) countRequest(11);
     });
 }
 const receiving=new Map();
@@ -292,7 +295,7 @@ function deferredBody(id,signal,total) {
         },
         pull() {
             if(!receiving.has(id)) return;
-            if(requests.length>=16) {stop();throw TypeError("Request limit");}
+            if(requests.length>=16) {stop();throw rejectedRequest(9,TypeError("Request limit"));}
             requests.push([id,false]);
             return new Promise(done=>{resolve=done;});
         },
@@ -320,7 +323,7 @@ class XMLHttpRequest extends EventTarget {
     _ready(n) { this.readyState=n; this.dispatchEvent(new Event("readystatechange")); }
     open(method,url,async=true) {
         const verb=string(method).toUpperCase();
-        if (!async || !["GET","POST"].includes(verb)) throw Error("NotSupportedError");
+        if (!async || !["GET","POST"].includes(verb)) throw rejectedRequest(12,Error("NotSupportedError"));
         this._run?.controller.abort();
         this._run={method:verb,headers:new Headers(),sent:false,controller:new AbortController()};
         this._url=string(url); this.status=0; this._headers=null;
@@ -328,12 +331,13 @@ class XMLHttpRequest extends EventTarget {
         this._ready(1);
     }
     setRequestHeader(k,v) {
-        if (!this._run || this._run.sent) throw Error("InvalidStateError");
+        if (!this._run || this._run.sent) throw rejectedRequest(13,Error("InvalidStateError"));
         this._run.headers.append(k,v);
     }
     send(data=null) {
         const run=this._run;
-        if (!run || run.sent || this.readyState!==1) throw Error("InvalidStateError");
+        if (!run || run.sent || this.readyState!==1) throw rejectedRequest(13,Error("InvalidStateError"));
+        if(requestCounters) countRequest(1);
         run.sent=true;
         this.dispatchEvent(new Event("loadstart"));
         fetch(this._url,{credentials:this.withCredentials?"include":"same-origin",method:run.method,headers:run.headers,signal:run.controller.signal,body:run.method==="GET"?null:data})

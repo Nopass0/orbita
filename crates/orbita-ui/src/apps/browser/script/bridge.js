@@ -1,6 +1,6 @@
 let loading,parserFinished,contentReady,loadFinished;
-function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8",playback=false) {
-    enablePlaybackCounters(playback===true);
+function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8",playback=false,profile=false) {
+    enablePlaybackCounters(playback===true,profile===true);
     hydrateStorage(storage);
     parserFinished=contentReady=loadFinished=false;
     incremental=false;
@@ -320,7 +320,7 @@ function flush() {
     let rows=null;
     if (dirty) rows=flatten();
     else if(edits.size) rows={updates:Array.from(edits,([key,n])=>[
-        key,n.nodeType===3?n._raw:Array.from(n._attrs)
+        key,isText(n)?n._raw:Array.from(n._attrs)
     ])};
     if(!dirty && edits.size) for(const n of edits.values())
         if(n.localName==="script")prepareScript(n);

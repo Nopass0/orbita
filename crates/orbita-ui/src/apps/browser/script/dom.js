@@ -122,9 +122,17 @@ function reportDomFailure(site) {
     errors++;
     if(errorSources && errors<=65535) errorSources[site]++;
 }
-function safe(fn,site=6) {
+function safe(fn,site=6,eventKey=null) {
     try { return fn(); }
-    catch (error) { reportDomFailure(site); recordConsole(4,[error]); }
+    catch (error) {
+        reportDomFailure(site);
+        // The handler key is already resolved. Never inspect an event a
+        // second time, the thrown value or an arbitrary page property.
+        if(site===2 && requestCounters) countRequest(
+            eventKey==="onload"?14:eventKey==="onerror"?15:eventKey==="onmessage"?16:
+            eventKey==="onDOMContentLoaded" || eventKey==="onreadystatechange"?17:18);
+        recordConsole(4,[error]);
+    }
 }
 
 // The factory creates uninitialized events. Track the state privately so a
@@ -323,9 +331,9 @@ function notify(node, ev, capture, phase) {
         const handler = node[key];
         const source = node.getAttribute?.(key);
         if (typeof handler === "function") {
-            if (safe(() => handler.call(node,ev),2) === false) ev.preventDefault();
+            if (safe(() => handler.call(node,ev),2,key) === false) ev.preventDefault();
         } else if (source && handler === undefined && nodeDocument(node)===doc) {
-            if (safe(() => Function("event", source).call(node,ev),2) === false) ev.preventDefault();
+            if (safe(() => Function("event", source).call(node,ev),2,key) === false) ev.preventDefault();
         }
     }
     const target = node === win ? windowEvents : node;
@@ -333,7 +341,7 @@ function notify(node, ev, capture, phase) {
         if (ev.immediate) break;
         if (e.removed || e.capture !== capture) continue;
         if (e.once) removeListener(target,ev.type,e);
-        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev),2);
+        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev),2,key);
     }
 }
 const windowEvents = new EventTarget();
@@ -449,7 +457,7 @@ function compound(token) {
                 enabled:el=>!el.disabled, root:el=>el===nodeDocument(el).documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
                 "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
                 "only-child":el=>!el.nextElementSibling && !el.previousElementSibling,
-                empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || n.nodeType===3 && n._raw)
+                empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || isText(n) && n._raw)
             };
             if(!Object.hasOwn(condition,term)) return noMatch;
             tests.push(condition[term]);
@@ -533,6 +541,9 @@ function selectorPlan(source) {
     return result;
 }
 function matches(el,selector) { return !!selectorPlan(selector)(el); }
+// Text and CDATASection share the Text interface. normalize() alone
+// merges only *exclusive* Text nodes and must preserve CDATA boundaries.
+function isText(n) { return n.nodeType===3 || n.nodeType===4; }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
 function requireParent(node) {
     if(node instanceof CharacterData || node.nodeType===2 || node.nodeType===10)
@@ -556,7 +567,7 @@ function detached(target,node,before=null,replaced=null) {
         const items=node.nodeType===11?node.childNodes:[node];
         let element=false, type=false;
         function check(n) {
-            if(n.nodeType===3 || n.nodeType===1 && element || n.nodeType===10 && (type || element))
+            if(isText(n) || n.nodeType===1 && element || n.nodeType===10 && (type || element))
                 throw new DOMException("Invalid document child","HierarchyRequestError");
             if(n.nodeType===1) element=true;
             if(n.nodeType===10) type=true;
@@ -781,21 +792,21 @@ class Node extends EventTarget {
     get textContent() {
         if(this.nodeType===2) return attributeData(this).value;
         if(this.nodeType===9 || this.nodeType===10) return null;
-        if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
+        if (isText(this) || this.nodeType === 8) return this._raw;
         return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
     }
     set textContent(value) {
         if(this.nodeType===2) { this.value=value??""; return; }
         if(this.nodeType===9 || this.nodeType===10) return;
         const s=`${value ?? ""}`;
-        if (this.nodeType===3 || this.nodeType===8) {
+        if (isText(this) || this.nodeType===8) {
             setCharacterData(this,s);
         } else if (s) this.replaceChildren(new Text(s));
         else this.replaceChildren();
     }
     get nodeValue() {
         if(this.nodeType===2) return attributeData(this).value;
-        return this.nodeType===3 || this.nodeType===8 ? this._raw : null;
+        return isText(this) || this.nodeType===8 ? this._raw : null;
     }
     set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }
     querySelector(selector) {
@@ -835,8 +846,10 @@ class Node extends EventTarget {
     }
 }
 Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11});
-for(const target of [Node,Node.prototype])
+for(const target of [Node,Node.prototype]) {
     Object.defineProperty(target,"ATTRIBUTE_NODE",{value:2,enumerable:true});
+    Object.defineProperty(target,"CDATA_SECTION_NODE",{value:4,enumerable:true});
+}
 Object.defineProperty(Node.prototype,"DOCUMENT_TYPE_NODE",{value:10,enumerable:true});
 Object.defineProperty(Node.prototype,"parentNode",{enumerable:true});
 // Initial snapshots and fragment clones also use these prototypes. Keep
@@ -844,7 +857,7 @@ Object.defineProperty(Node.prototype,"parentNode",{enumerable:true});
 function setCharacterData(node,value) {
     const old=node._raw;
     node._raw=value;
-    if(old!==value && node.nodeType===3) mark(node);
+    if(old!==value && isText(node)) mark(node);
     mutation("characterData",node,null,old);
 }
 function dataAt(node,offset=0) {
@@ -917,10 +930,19 @@ class Text extends CharacterData {
         const siblings=parentOf(this)?.childNodes;
         if(!siblings) return this._raw;
         let i=siblings.indexOf(this), text="";
-        while(siblings[i-1]?.nodeType===3) i--;
-        while(siblings[i]?.nodeType===3) text+=siblings[i++]._raw;
+        while(i>0 && isText(siblings[i-1])) i--;
+        while(i>=0 && i<siblings.length && isText(siblings[i])) text+=siblings[i++]._raw;
         return text;
     }
+}
+class CDATASection extends Text {
+    constructor(token=null,data) {
+        if(token!==characterToken) throw TypeError("Illegal constructor");
+        super(data);
+        this.nodeType=4;
+        this.nodeName="#cdata-section";
+    }
+    get [Symbol.toStringTag]() { return "CDATASection"; }
 }
 class Comment extends CharacterData {
     constructor(value="") { super(characterToken,8,value); }

@@ -9,6 +9,13 @@ use orbita_ui::system::{V8_LARGE_REQUEST_LIMIT, V8_REPLY_LIMIT, V8_REQUEST_LIMIT
 
 const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
+#[cfg(feature = "web-v8-wait")]
+mod callback;
+#[cfg(feature = "test-v8-pulse")]
+pub(crate) use callback::PULSE;
+#[cfg(feature = "web-v8-wait")]
+type Channel = Arc<Mutex<callback::Channel>>;
+#[cfg(not(feature = "web-v8-wait"))]
 type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
     protocols: ScriptProtocols,
@@ -151,6 +158,14 @@ impl V8Port for Browser {
     fn prototype_filter(&self) -> bool {
         self.2.prototype_filter
     }
+    #[cfg(feature = "test-v8-pulse")]
+    fn pending_short_callback(&self, sequence: u32) -> bool {
+        self.0.try_lock().is_some_and(|channel| channel.callback_pending(sequence))
+    }
+    #[cfg(feature = "web-v8-wait")]
+    fn callback_waits(&self) -> Option<[u64; 8]> {
+        self.0.lock().snapshot()
+    }
     fn request_limit(&self) -> usize {
         self.1
     }
@@ -158,7 +173,13 @@ impl V8Port for Browser {
         packet.len() <= self.1 && self.0.lock().send(packet, monotonic_ms())
     }
     fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
-        self.0.lock().receive(monotonic_ms()).map(|m| m.ok_or(()))
+        let mut channel = self.0.lock();
+        let outcome = channel.receive(monotonic_ms());
+        #[cfg(feature = "web-v8-wait")]
+        if let Poll::Ready(Some(bytes)) = &outcome {
+            channel.collected(bytes);
+        }
+        outcome.map(|m| m.ok_or(()))
     }
 }
 
@@ -259,11 +280,14 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
     let wide = !fixture && limit > nr::SCRIPT_REQUEST_LIMIT;
     let large = wide && limit == V8_LARGE_REQUEST_LIMIT;
     let startup = worker_startup([], wide, large).ok()?;
-    let channel = Arc::new(Mutex::new(if large {
+    let channel = if large {
         Exchange::large_document(monotonic_ms())
     } else {
         Exchange::new(monotonic_ms())
-    }));
+    };
+    #[cfg(feature = "web-v8-wait")]
+    let channel = callback::Channel::new(channel, _group);
+    let channel = Arc::new(Mutex::new(channel));
     // A native worker owns a complete private root. Desktop job and
     // memory accounting therefore apply independently to every tab.
     let worker = Worker {
@@ -412,6 +436,8 @@ pub(in crate::abi) fn direct(
                     }
                     orbita_platform::log_line("desktop: v8 inspector continued");
                 }
+                #[cfg(feature = "web-v8-wait")]
+                q.delivered(&packet);
                 Some(packet.len() as u64)
             }
             Poll::Pending => {
@@ -447,6 +473,8 @@ pub(in crate::abi) fn direct(
             if !accepted {
                 return rejected;
             }
+            #[cfg(feature = "web-v8-wait")]
+            q.accepted(bytes);
             #[cfg(feature = "test-kit")]
             if bytes.starts_with(b"OBV1") && bytes.get(8) == Some(&22) {
                 orbita_platform::log_line("desktop: v8 inspector pause requested");

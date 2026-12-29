@@ -15,6 +15,10 @@ terminal-result = []
 source-key-proof = []
 # Guest-only timing probes. No per-frame work in ordinary builds.
 web-timing = []
+web-v8-wait = ["web-timing"]
+test-v8-pulse = ["web-v8-wait"]
+test-v8-inline-url = ["test-v8-pulse"]
+web-request-profile = ["web-timing"]
 # Hardware inspector and test shortcuts for the disposable USB image only.
 test-kit = []
 # Explicit user gestures on literal home executables. No loader at listing time.

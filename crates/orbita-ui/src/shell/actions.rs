@@ -180,6 +180,23 @@ impl Desktop {
         }
     }
 
+    /// Consume at most one hint between frames. No frame is invalidated.
+    /// A sign-in surface or pending account transition owns this turn.
+    #[cfg(feature = "test-v8-pulse")]
+    pub fn service_v8_callback(&mut self, group: u64) {
+        if group == 0 || self.sign_in_active() || self.ui.accounts.pending.is_some() {
+            return;
+        }
+        for window in &mut self.windows {
+            if !window.closing && !window.minimized
+                && let App::Browser(browser) = &mut window.app
+                && browser.service_v8_callback(self.sys.as_mut(), group)
+            {
+                break;
+            }
+        }
+    }
+
     pub(super) fn poll_browsers(&mut self) {
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];

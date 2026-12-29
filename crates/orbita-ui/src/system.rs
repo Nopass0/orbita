@@ -326,6 +326,12 @@ pub trait V8Port: Send {
     /// Numeric reasons why a correlated interface did not pass both absence checks.
     #[cfg(feature = "web-timing")]
     fn prototype_filter(&self) -> bool { false }
+    /// A hint cannot select another packet. Recheck the channel and sequence.
+    #[cfg(feature = "test-v8-pulse")]
+    fn pending_short_callback(&self, _sequence: u32) -> bool { false }
+    /// Host-measured callback round trips for this private channel.
+    #[cfg(feature = "web-v8-wait")]
+    fn callback_waits(&self) -> Option<[u64; 8]> { None }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -372,6 +378,9 @@ pub trait SystemPort {
     /// Worker calls and elapsed guest time by fixed phases. No URLs or JS.
     #[cfg(feature = "web-timing")]
     fn web_script_cost(&self, _document: u64, _calls: [u32; 8], _us: [u64; 8]) {}
+    /// Validated request counts and intervals for the completed startup batch.
+    #[cfg(feature = "web-v8-wait")]
+    fn web_callback_waits(&self, _document: u64, _counts: [u64; 10]) {}
     /// Completed initial V8 batch. Counts of tag and byte limit refusals,
     /// missing external bodies, submitted scripts, DOM errors and V8 exceptions.
     #[cfg(feature = "web-timing")]
@@ -434,6 +443,9 @@ pub trait SystemPort {
     /// Fixed aggregates for media feature checks and scripted playback.
     #[cfg(feature = "web-timing")]
     fn web_playback(&self, _document: u64, _counts: [u32; 16]) {}
+    /// Request and listener counts. Only the final nine are native admission data.
+    #[cfg(feature = "web-request-profile")]
+    fn web_request_profile(&self, _document: u64, _counts: [u32; 29]) {}
     /// Visibility, keyboard control and native decoder state for this document.
     /// The final three counters describe one uninterrupted run on one surface.
     #[cfg(feature = "web-timing")]

@@ -187,6 +187,8 @@ function parseFragment(markup,inert=false) {
 function html(n) {
     switch (n.nodeType) {
         case 3: return escape(n.data);
+        case 4: return documents.get(nodeDocument(n))==="text/html"?
+            escape(n.data):"<![CDATA["+n.data+"]]>";
         case 8: return "<!--"+n.data+"-->";
         case 1: return n.outerHTML;
         default: return n.childNodes.map(html).join("");
@@ -502,12 +504,14 @@ class Element extends Node {
         else this.replaceChildren(parseFragment(v,nodeDocument(this)!==doc));
     }
     get outerHTML() {
-        let s="<"+this.localName;
+        const xml=documents.get(nodeDocument(this))!=="text/html";
+        const name=xml && this.prefix?this.prefix+":"+this.localName:this.localName;
+        let s="<"+name;
         const entries=attrLists.get(this);
         if(entries) for(const {name,value} of entries) s+=" "+name+'="'+escape(value)+'"';
         else for(const [k,v] of this._attrs) s+=" "+k+'="'+escape(v)+'"';
         s+=">";
-        return empty.has(this.localName) ? s : s+this.innerHTML+"</"+this.localName+">";
+        return !xml && empty.has(name) ? s : s+this.innerHTML+"</"+name+">";
     }
     set outerHTML(markup) { this.replaceWith(parseFragment(markup,nodeDocument(this)!==doc)); }
     insertAdjacentElement(where,n) {
@@ -860,7 +864,7 @@ class HTMLBaseElement extends Element {
 // DOM edits append actual Text children. Ignore comments and descendants.
 function titleText(node) {
     let content=node._raw;
-    for(const child of node.childNodes) if(child.nodeType===3) content+=child._raw;
+    for(const child of node.childNodes) if(isText(child)) content+=child._raw;
     return content;
 }
 class HTMLTitleElement extends Element {
@@ -1346,7 +1350,27 @@ KeyboardEvent.prototype.initKeyboardEvent=function initKeyboardEvent(type,bubble
     this.repeat=false;
     setEventModifiers(this,ctrl,alt,shift,meta);
 };
-const documents=new WeakSet(), implementations=new WeakMap();
+// Document kind is a private brand. Neither an assigned contentType nor
+// a page-defined prototype can make the active document an XML document.
+const documents=new WeakMap(), implementations=new WeakMap();
+const xmlNames=new WeakMap();
+function setXmlName(el,parts) {
+    const {name,localName,namespaceURI,prefix}=parts;
+    el.nodeName=el.tagName=name;
+    el.localName=localName;
+    el.namespaceURI=namespaceURI;
+    el.prefix=prefix;
+    xmlNames.set(el,parts);
+    return el;
+}
+function xmlElement(owner,parts) {
+    const {namespaceURI:ns,localName:name}=parts;
+    // Creating a detached XML tree never registers a fresh page script.
+    const el=ns===svgNS?new SVGElement(name):ns===mathNS?new MathMLElement(name):
+        ns==="http://www.w3.org/1999/xhtml" && name===name.toLowerCase()?
+            plainElement(name):new Element(name);
+    return owned(setXmlName(el,parts),owner);
+}
 const documentToken=Symbol(), activeDocumentToken=Symbol();
 class DocumentType extends Node {
     constructor(token,owner,name,publicId,systemId) {
@@ -1386,6 +1410,19 @@ class DOMImplementation {
             throw new DOMException("Invalid document type","InvalidCharacterError");
         return new DocumentType(documentToken,owner,name,publicId,systemId);
     }
+    createDocument(namespace,qualifiedName,doctype=null) {
+        void this.#owner;
+        if(arguments.length<2) throw TypeError("Expected namespace and qualified name");
+        const ns=attrNamespace(namespace), name=qualifiedName===null?"":`${qualifiedName}`;
+        if(doctype!==null && !(doctype instanceof DocumentType)) throw TypeError("Expected a document type");
+        // Validate before moving the doctype out of its existing document.
+        const parts=name!==""?qualifiedAttribute(ns,name,""):null;
+        const owner=new XMLDocument(documentToken,ns);
+        const root=parts && xmlElement(owner,parts);
+        if(doctype) owner.appendChild(doctype);
+        if(root) owner.appendChild(root);
+        return owner;
+    }
     createHTMLDocument(title=undefined) {
         void this.#owner;
         if(title!==undefined) title=`${title}`;
@@ -1403,7 +1440,7 @@ class Document extends Node {
     constructor(token) {
         const active=token===activeDocumentToken;
         super("#document",9,active?0:undefined);
-        documents.add(this);
+        documents.set(this,"application/xml");
         this.readyState=active?"loading":"complete";
         this.defaultView=active?win:null;
         this.activeElement=null;
@@ -1436,7 +1473,7 @@ class Document extends Node {
     // standard document.cookie.split(...) path still needs a string.
     get cookie() { return ""; }
     set cookie(value) { string(value); }
-    get contentType() { return this instanceof HTMLDocument?"text/html":"application/xml"; }
+    get contentType() { return documents.get(this); }
     hasFocus() { return this===doc && !this.hidden; }
     get scrollingElement() { return this.documentElement; }
     get forms() { return this.querySelectorAll("form"); }
@@ -1469,6 +1506,14 @@ class Document extends Node {
         return this._base=address;
     }
     createElement(tag) {
+        const kind=documents.get(this);
+        if(kind!=="text/html") {
+            if(!kind || !arguments.length) throw TypeError("Expected a document and name");
+            tag=`${tag}`;
+            if(!attributeName.test(tag)) throw new DOMException("Invalid element name","InvalidCharacterError");
+            const ns=kind==="application/xhtml+xml"?"http://www.w3.org/1999/xhtml":null;
+            return xmlElement(this,attributeEntry(tag,"",null,ns,null,tag));
+        }
         tag=string(tag).toLowerCase();
         return this===doc?scriptElement(tag):owned(plainElement(tag),this);
     }
@@ -1498,6 +1543,10 @@ class Document extends Node {
         return owned(node,this);
     }
     createElementNS(ns,tag) {
+        if(documents.get(this)!=="text/html") {
+            if(!documents.has(this) || arguments.length<2) throw TypeError("Expected namespace and name");
+            return xmlElement(this,qualifiedAttribute(attrNamespace(ns),`${tag}`,""));
+        }
         if(ns===svgNS) return owned(new SVGElement(tag),this);
         if(ns===mathNS) return owned(new MathMLElement(tag),this);
         // A non-HTML namesake never acquires the specialized HTML interface.
@@ -1506,6 +1555,14 @@ class Document extends Node {
         n.namespaceURI=ns; return n;
     }
     createTextNode(value) { return owned(new Text(value),this); }
+    createCDATASection(data) {
+        if(!documents.has(this) || !arguments.length) throw TypeError("Expected document and data");
+        data=`${data}`;
+        if(documents.get(this)==="text/html")
+            throw new DOMException("CDATA is unavailable in HTML","NotSupportedError");
+        if(data.includes("]]>")) throw new DOMException("Invalid CDATA terminator","InvalidCharacterError");
+        return owned(new CDATASection(characterToken,data),this);
+    }
     createComment(value) { return owned(new Comment(value),this); }
     createDocumentFragment() { return owned(new DocumentFragment(),this); }
     createEvent(type) {
@@ -1551,10 +1608,20 @@ class Document extends Node {
     write(...args) { this.body.insertAdjacentHTML("beforeend",args.join("")); }
     writeln(...args) { this.write(...args,"\n"); }
 }
+class XMLDocument extends Document {
+    constructor(token=null,namespace) {
+        if(token!==documentToken) throw TypeError("Illegal constructor");
+        super();
+        if(namespace===svgNS) documents.set(this,"image/svg+xml");
+        if(namespace==="http://www.w3.org/1999/xhtml") documents.set(this,"application/xhtml+xml");
+    }
+    get [Symbol.toStringTag]() { return "XMLDocument"; }
+}
 class HTMLDocument extends Document {
     constructor(token) {
         if(token!==documentToken && token!==activeDocumentToken) throw TypeError("Illegal constructor");
         super(token);
+        documents.set(this,"text/html");
     }
     get [Symbol.toStringTag]() { return "HTMLDocument"; }
 }
@@ -1607,7 +1674,7 @@ Object.assign(win, {
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
-    Text, Comment, Document, HTMLDocument, DocumentType, DOMImplementation, DocumentFragment,
+    Text, CDATASection, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
     Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

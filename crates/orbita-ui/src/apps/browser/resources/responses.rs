@@ -2,6 +2,8 @@
 //! stay outside the VM until a reader asks for a bounded chunk. One reader
 //! cannot drain a navigation, another document's response or any OS file.
 use super::super::script::Fetch;
+#[cfg(feature = "web-request-profile")]
+use super::diagnostics::Admission;
 use super::{Destination, Request, Resources, Role, SystemPort, TOTAL};
 use alloc::{
     string::{String, ToString},
@@ -240,8 +242,16 @@ impl Resources {
                 .chain(self.loading.iter().map(|l| &l.request))
                 .any(|r| r.role == Role::Fetch && r.key == id)
         {
+            #[cfg(feature = "web-request-profile")]
+            self.note_fetch(body.is_some(), Admission::Busy);
             return;
         }
+        #[cfg(feature = "web-request-profile")]
+        let mut refused = if self.cancelled {
+            Admission::Cancelled
+        } else {
+            Admission::Destination
+        };
         if !self.cancelled
             && (body.is_none() || range.is_none() && !cors)
             && let Some(Destination { url, anonymous }) = Destination::resolve(
@@ -250,8 +260,25 @@ impl Resources {
                 Role::Fetch,
                 self.external && cors && body.is_none(),
             )
-            && self.admit_late(Role::Fetch)
+            && {
+                #[cfg(feature = "web-request-profile")]
+                {
+                    refused = Admission::Budget;
+                }
+                self.admit_late(Role::Fetch)
+            }
         {
+            #[cfg(feature = "web-request-profile")]
+            self.note_fetch(
+                body.is_some(),
+                if body.is_some() {
+                    Admission::Post
+                } else if anonymous {
+                    Admission::Anonymous
+                } else {
+                    Admission::Local
+                },
+            );
             self.queue.push_back(Request {
                 anonymous,
                 range,
@@ -259,6 +286,8 @@ impl Resources {
                 ..Request::local(id, Role::Fetch, url)
             });
         } else {
+            #[cfg(feature = "web-request-profile")]
+            self.note_fetch(body.is_some(), refused);
             self.replies.push_back(Reply::rejected(id));
         }
     }

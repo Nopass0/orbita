@@ -167,6 +167,25 @@ impl BrowserApp {
         self.transfers().next()
     }
 
+    #[cfg(feature = "test-v8-pulse")]
+    pub(crate) fn service_v8_callback(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        group: u64,
+    ) -> bool {
+        if self.sdk.is_some() || self.hidden || self.overview {
+            return false;
+        }
+        let Some(tab) = self.tabs.get_mut(self.active) else { return false };
+        if tab.pending.is_some() || tab.retune.is_some() || tab.problem.is_some()
+            || !tab.resources.owns_active_group(group)
+        {
+            return false;
+        }
+        tab.session.service_v8_callback(sys);
+        true
+    }
+
     /// Collect each independent transfer once. Do not short-circuit on the
     /// first active tab, which could otherwise starve all later requests.
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {

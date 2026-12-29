@@ -127,8 +127,24 @@ class URL {
     static canParse(value,base) { return !!URL.parse(value,base); }
 }
 
+const exceptionNames=["","IndexSize","DOMStringSize","HierarchyRequest","WrongDocument",
+    "InvalidCharacter","NoDataAllowed","NoModificationAllowed","NotFound","NotSupported",
+    "InUseAttribute","InvalidState","Syntax","InvalidModification","Namespace","InvalidAccess",
+    "Validation","TypeMismatch","Security","Network","Abort","URLMismatch","QuotaExceeded",
+    "Timeout","InvalidNodeType","DataClone"];
 class DOMException extends Error {
-    constructor(message="",name="Error") { super(string(message)); this.name=string(name); }
+    constructor(message="",name="Error") {
+        super(string(message));
+        this.name=string(name);
+        const code=this.name.endsWith("Error")?exceptionNames.indexOf(this.name.slice(0,-5)):0;
+        Object.defineProperty(this,"code",{value:code>0?code:0,enumerable:true});
+    }
+}
+for(let value=1;value<exceptionNames.length;value++) {
+    const key=exceptionNames[value].replace(/^DOMString/,"Domstring").replace(/^InUse/,"Inuse")
+        .replace(/^URL/,"Url").replace(/([a-z])([A-Z])/g,"$1_$2").toUpperCase()+"_ERR";
+    for(const target of [DOMException,DOMException.prototype])
+        Object.defineProperty(target,key,{value,enumerable:true});
 }
 class AbortSignal extends EventTarget {
     constructor() {

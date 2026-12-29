@@ -6,10 +6,25 @@ let mediaGesture=false;
 // Optional document-local diagnostics. Only counts cross the bridge.
 // Never stringify a URL, MIME type, codec, argument, error or stack here.
 let playbackCounters=null,playbackDirty=false;
-function enablePlaybackCounters(enabled) {
+// A negotiated extension to the playback sample. Counters are page
+// hints, never evidence of a network transfer or an authorization.
+let requestCounters=null,requestDirty=false;
+function countRequest(slot) {
+    if(requestCounters && requestCounters[slot]<65535) {
+        requestCounters[slot]++;
+        requestDirty=true;
+    }
+}
+function rejectedRequest(slot,error) {
+    countRequest(slot);
+    return error;
+}
+function enablePlaybackCounters(enabled,profile=false) {
     playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
     playbackDirty=enabled;
     errorSources=enabled?[0,0,0,0,0,0,0]:null;
+    requestDirty=enabled && profile;
+    requestCounters=requestDirty?[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]:null;
 }
 function countPlayback(index) {
     if(playbackCounters && playbackCounters[index]<65535) {
@@ -21,32 +36,49 @@ function countPlayback(index) {
 // kinds, timing, globals, clues, receiver, misses and prototype site.
 const domReplyBytes=512*1024-(13+29+57+9+9+2+9+6);
 const replySlice=Function.prototype.call.bind(String.prototype.slice);
-function counterArray(values) {
+function counterArray(values,more=null) {
     // These are private dense arrays of small integers. Do not invoke a
     // page-installed Array.prototype.toJSON on the diagnostic counters.
     let result="[";
     for(let i=0;i<values.length;i++) result+=(i?",":"")+values[i];
+    if(more) for(let i=0;i<more.length;i++) result+=","+more[i];
     return result+"]";
 }
 function playbackPacket(message,fields,sites) {
-    // Only playback counters carry over. Oversized DOM diagnostics stay
+    // Only aggregate counters carry over. Oversized DOM diagnostics stay
     // counted by slot 7 of this reply, never attributed to a later reply.
-    if(!sites && (!playbackDirty || message.length>96*1024)) return message;
-    if(message.length>domReplyBytes) return message;
+    const ordinary=!!sites || (playbackDirty && message.length<=96*1024);
+    if(!(ordinary || requestDirty) || message.length>domReplyBytes) return message;
     const prefix=fields===11?",":fields===10?",[],":fields===9?",[],[],":",null,[],[],";
-    const result=replySlice(message,0,-1)+prefix+counterArray(playbackCounters)+
-        (sites?","+counterArray(sites):"")+"]";
-    // One UTF-16 code unit needs at most three UTF-8 bytes. For larger
-    // replies measure the complete final JSON, including every separator.
-    // Older workers and QuickJS do not provide a length for mode 7.
-    if(result.length*3>domReplyBytes) {
-        if(result.length>domReplyBytes || typeof codec!=="function") return message;
-        const bytes=codec(7,result);
-        if(typeof bytes!=="number" || !(bytes>=result.length && bytes<=domReplyBytes)) return message;
+    const head=replySlice(message,0,-1)+prefix,tail=(sites?","+counterArray(sites):"")+"]";
+    let result;
+    if(requestDirty) {
+        const extended=head+counterArray(playbackCounters,requestCounters)+tail;
+        if(fitsReply(extended)) {
+            result=extended;
+            for(let i=0;i<20;i++) requestCounters[i]=0;
+            requestDirty=false;
+        }
+    }
+    // The opt-in extension must not displace existing counts. Carry its
+    // aggregate forward only to another ordinary flush in this document.
+    if(!result) {
+        if(!ordinary) return message;
+        result=head+counterArray(playbackCounters)+tail;
+        if(!fitsReply(result)) return message;
     }
     for(let i=0;i<12;++i) playbackCounters[i]=0;
     playbackDirty=false;
     return result;
+}
+function fitsReply(result) {
+    // One UTF-16 code unit needs at most three UTF-8 bytes. For larger
+    // replies measure the complete final JSON, including every separator.
+    // Older workers and QuickJS do not provide a length for mode 7.
+    if(result.length*3<=domReplyBytes) return true;
+    if(result.length>domReplyBytes || typeof codec!=="function") return false;
+    const bytes=codec(7,result);
+    return typeof bytes==="number" && bytes>=result.length && bytes<=domReplyBytes;
 }
 const mediaWrites=new Map();
 function mediaWrite(el) {
