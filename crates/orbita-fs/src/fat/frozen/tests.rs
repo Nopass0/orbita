@@ -1,6 +1,9 @@
 use super::*;
 use alloc::vec;
 
+#[cfg(feature = "resource-table")]
+mod resources;
+
 const SECTORS: u32 = 10_000;
 const ROOT: u32 = 41;
 const DATA: u32 = ROOT + 1;

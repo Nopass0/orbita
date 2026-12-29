@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Reuse only verified links for explicitly related frozen data files.
+resource-table = []
 # One optional large, contiguous transfer on a frozen file handle.
 archive-batch = []
 # Explicit observer-only transport for a protected archive.

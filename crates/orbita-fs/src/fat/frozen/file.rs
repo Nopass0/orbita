@@ -82,6 +82,8 @@ pub struct FatReadFile<D> {
     state: Mutex<State>,
     #[cfg(feature = "protected-file-pair")]
     pair: Option<program::Transfer<D>>,
+    #[cfg(feature = "resource-table")]
+    pub(super) shared_links: bool,
 }
 
 impl<D: ReadPartition> FatReadFile<D> {
@@ -90,6 +92,8 @@ impl<D: ReadPartition> FatReadFile<D> {
             inner, path: path.into(), entry: entry.clone(), state: Mutex::new(State::default()),
             #[cfg(feature = "protected-file-pair")]
             pair: None,
+            #[cfg(feature = "resource-table")]
+            shared_links: false,
         }
     }
 
@@ -117,7 +121,30 @@ impl<D: ReadPartition> FatReadFile<D> {
         };
         let result = self.inner.access(Some(&mut counts), |view| {
             if map.is_none() {
-                let checked = view.volume()?.map_file(&self.path, &self.entry).map_err(error)?;
+                // Owner::access is exclusive. Move the snapshot out of
+                // its slot before I/O. Publish only after successful chain
+                // and identity checks, dropping it on every map error.
+                #[cfg(feature = "resource-table")]
+                let mut snapshot = self.shared_links.then(|| self.inner.data_links.lock().take());
+                let parsed = view.volume();
+                #[cfg(feature = "resource-table")]
+                if let Some(Some(saved)) = &snapshot
+                    && !parsed.as_ref().is_ok_and(|volume| saved.same_boot_sector(volume))
+                {
+                    self.inner.retire();
+                    return Err(FsError::InvalidHandle);
+                }
+                let mut volume = parsed?;
+                let checked = volume.map_selected(
+                    &self.path, &self.entry,
+                    #[cfg(feature = "resource-table")]
+                    snapshot.as_mut(),
+                ).map_err(error)?;
+                #[cfg(feature = "resource-table")]
+                if let Some(links) = snapshot {
+                    if !view.current() { return Err(FsError::InvalidHandle); }
+                    *self.inner.data_links.lock() = links;
+                }
                 map = Some(checked);
             }
             view.metadata = false;

@@ -10,6 +10,19 @@ const BATCH: usize = 128; // Stay within the ordinary 64 KiB transport.
 // exceptionally large number of clusters. Includes just the live links.
 const MAX_LINK_BYTES: usize = 16 << 20;
 
+// Exact BPB followed by the verified, sector-padded FAT links. Never
+// retain directory listings, file bodies or Table::claim's cleared links.
+#[cfg(feature = "resource-table")]
+pub(super) struct VerifiedLinks(Vec<u8>);
+
+#[cfg(feature = "resource-table")]
+impl VerifiedLinks {
+    pub(super) fn same_boot_sector(&self, volume: &FatVolume<'_>) -> bool {
+        volume.media.cache_lba == u64::MAX
+            && self.0.get(..SECTOR) == Some(volume.media.cache.as_slice())
+    }
+}
+
 struct Run {
     sector: u32,
     lba: u32,
@@ -128,6 +141,17 @@ impl FatVolume<'_> {
     /// FAT32 requires ordinary mirrored geometry and at most 16 MiB of
     /// links per table. The root chain is reserved like any other directory.
     pub fn map_file(&mut self, path: &str, expected: &FatDirEntry) -> Result<FatFileMap, FatError> {
+        self.map_selected(
+            path, expected,
+            #[cfg(feature = "resource-table")]
+            None,
+        )
+    }
+
+    pub(super) fn map_selected(
+        &mut self, path: &str, expected: &FatDirEntry,
+        #[cfg(feature = "resource-table")] snapshot: Option<&mut Option<VerifiedLinks>>,
+    ) -> Result<FatFileMap, FatError> {
         if self.media.map_stride == 0
             || (self.kind() == FatKind::Fat16
                 && (self.media.root_entries == 0 || !self.media.root_entries.is_multiple_of(16)))
@@ -137,7 +161,11 @@ impl FatVolume<'_> {
         if expected.is_dir || expected.size == 0 {
             return Err(Bad);
         }
-        let mut table = Table::read(self)?;
+        let mut table = Table::read(
+            self,
+            #[cfg(feature = "resource-table")]
+            snapshot,
+        )?;
         // Claim the selected chain before visiting any subdirectory. Even
         // a directory alias into this file must not read its payload.
         let mut map = FatFileMap { len: expected.size as usize, runs: Vec::new() };
@@ -161,7 +189,10 @@ struct Table {
 }
 
 impl Table {
-    fn read(volume: &mut FatVolume<'_>) -> Result<Self, FatError> {
+    fn read(
+        volume: &mut FatVolume<'_>,
+        #[cfg(feature = "resource-table")] snapshot: Option<&mut Option<VerifiedLinks>>,
+    ) -> Result<Self, FatError> {
         let media = &mut volume.media;
         let first = u32::try_from(media.fat_start_lba).map_err(|_| Bad)?;
         let stride = media.map_stride;
@@ -178,21 +209,47 @@ impl Table {
         let mut links = Vec::new();
         let padded = bytes.next_multiple_of(SECTOR);
         links.try_reserve_exact(padded).map_err(|_| Io)?;
-        links.resize(padded, 0);
-        transfer(volume.device, first, &mut links)?;
-        if copies > 1 {
-            let mut tmp = Vec::new();
-            let size = padded.min(BATCH * SECTOR);
-            tmp.try_reserve_exact(size).map_err(|_| Io)?;
-            tmp.resize(size, 0);
-            for copy in 1..copies as u32 {
-                for (i, part) in links.chunks(size).enumerate() {
-                    let at = first + copy * stride + (i * size / SECTOR) as u32;
-                    let buf = &mut tmp[..part.len()];
-                    transfer(volume.device, at, buf)?;
-                    if buf != part {
-                        return Err(Bad);
+        #[cfg(feature = "resource-table")]
+        if let Some(saved) = snapshot.as_deref().and_then(Option::as_ref) {
+            // A fresh mount retains the original BPB until its first link
+            // lookup. The device owner independently checks its epoch.
+            if copies < 2 || media.cache_lba != u64::MAX || media.cache.len() != SECTOR
+                || saved.0.len() != padded + SECTOR || saved.0[..SECTOR] != media.cache[..]
+            {
+                return Err(Bad);
+            }
+            links.extend_from_slice(&saved.0[SECTOR..]);
+        }
+        if links.is_empty() {
+            links.resize(padded, 0);
+            transfer(volume.device, first, &mut links)?;
+            if copies > 1 {
+                let mut tmp = Vec::new();
+                let size = padded.min(BATCH * SECTOR);
+                tmp.try_reserve_exact(size).map_err(|_| Io)?;
+                tmp.resize(size, 0);
+                for copy in 1..copies as u32 {
+                    for (i, part) in links.chunks(size).enumerate() {
+                        let at = first + copy * stride + (i * size / SECTOR) as u32;
+                        let buf = &mut tmp[..part.len()];
+                        transfer(volume.device, at, buf)?;
+                        if buf != part {
+                            return Err(Bad);
+                        }
                     }
+                }
+            }
+            #[cfg(feature = "resource-table")]
+            if let Some(slot) = snapshot && copies >= 2 && media.cache_lba == u64::MAX
+                && media.cache.len() == SECTOR && padded + SECTOR <= 1 << 20
+            {
+                // This copy is optional. Allocation pressure falls back
+                // to the original one-map path with no retained data.
+                let mut saved = Vec::new();
+                if saved.try_reserve_exact(padded + SECTOR).is_ok() {
+                    saved.extend_from_slice(&media.cache);
+                    saved.extend_from_slice(&links);
+                    *slot = Some(VerifiedLinks(saved));
                 }
             }
         }

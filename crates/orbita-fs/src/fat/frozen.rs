@@ -106,6 +106,8 @@ pub struct FatReadMount<D> {
 pub(crate) struct Owner<D> {
     epoch: Arc<MediaEpoch>,
     slot: Mutex<Option<D>>,
+    #[cfg(feature = "resource-table")]
+    data_links: Mutex<Option<super::map::VerifiedLinks>>,
 }
 
 impl<D> Drop for Owner<D> {
@@ -155,6 +157,17 @@ impl<D: ReadPartition> FatReadMount<D> {
         Ok(FatReadFile::new(self.inner.clone(), path, entry))
     }
 
+    /// Bind immutable data with a shared, lazy snapshot of the mirrored
+    /// allocation table. No transport work or table allocation on admission.
+    /// Every file still checks its exact name, length and all chain owners.
+    /// This snapshot cannot cross a frozen mount, epoch or changed BPB.
+    #[cfg(feature = "resource-table")]
+    pub fn deferred_data(&self, path: &str, entry: &FatDirEntry) -> Result<FatReadFile<D>, FsError> {
+        let mut file = self.deferred(path, entry)?;
+        file.shared_links = true;
+        Ok(file)
+    }
+
     /// Check this connection without opening the partition or reading a sector.
     pub fn is_live(&self) -> bool {
         self.inner.live()
@@ -171,7 +184,7 @@ impl<D: ReadPartition> FatReadMount<D> {
 
     /// Permanently invalidate this mount and every file it issued.
     pub fn retire(&self) {
-        self.inner.epoch.retire();
+        self.inner.retire();
     }
 }
 
@@ -192,7 +205,11 @@ impl<D: ReadPartition> Owner<D> {
         }
         epoch.use_count.compare_exchange(0, FROZEN, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| FsError::Busy)?;
-        let inner = Arc::new(Owner { epoch, slot: Mutex::new(Some(device)) });
+        let inner = Arc::new(Owner {
+            epoch, slot: Mutex::new(Some(device)),
+            #[cfg(feature = "resource-table")]
+            data_links: Mutex::new(None),
+        });
         inner.access(None, |_| Ok(()))?;
         Ok(inner)
     }
@@ -203,6 +220,11 @@ impl<D: ReadPartition> Owner<D> {
 
     pub(crate) fn retire(&self) {
         self.epoch.retire();
+        #[cfg(feature = "resource-table")]
+        {
+            let saved = self.data_links.lock().take();
+            drop(saved);
+        }
     }
 
     pub(crate) fn inspect<T>(
@@ -216,7 +238,7 @@ impl<D: ReadPartition> Owner<D> {
             && let Some(device) = slot.as_ref()
             && device.current().is_none_or(|e| !Arc::ptr_eq(&self.epoch, e))
         {
-            self.epoch.retire();
+            self.retire();
         }
         self.epoch.live()
     }
@@ -236,7 +258,7 @@ impl<D: ReadPartition> Owner<D> {
         // Retire before returning the port so another reader cannot race
         // a failed command or continue on a newly attached medium.
         if !view.current() {
-            self.epoch.retire();
+            self.retire();
         }
         *self.slot.lock() = Some(device);
         if !self.epoch.live() {

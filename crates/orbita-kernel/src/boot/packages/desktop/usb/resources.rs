@@ -111,6 +111,9 @@ impl Registered {
         &mut self, fs: &mut MemoryVolume, mount: &Mount, items: Vec<Item>,
     ) -> Result<(), FsError> {
         self.files.try_reserve_exact(items.len()).map_err(|_| FsError::NoSpace)?;
+        // A single data handle already retains its checked file map.
+        #[cfg(feature = "desktop-usb-resource-table")]
+        let reuse_links = items.len() > 1;
         for Item { program, name, entry } in items {
             // Only the original program belongs in the Explorer listing.
             // Keep the literal FAT spelling for chain verification. The
@@ -122,7 +125,15 @@ impl Registered {
                 self.mkdir(fs, format!("{root}/{dir}"))?;
             }
             let path = format!("{root}/{name}");
-            let file = Arc::new(mount.deferred(&format!("{program}.files/{name}"), &entry)?);
+            let origin = format!("{program}.files/{name}");
+            #[cfg(feature = "desktop-usb-resource-table")]
+            let file = Arc::new(if reuse_links {
+                mount.deferred_data(&origin, &entry)?
+            } else {
+                mount.deferred(&origin, &entry)?
+            });
+            #[cfg(not(feature = "desktop-usb-resource-table"))]
+            let file = Arc::new(mount.deferred(&origin, &entry)?);
             let checked = install(fs, &path, entry.size as usize, 0o444, file)?;
             self.files.push(Bound { program, name, path, checked });
         }
