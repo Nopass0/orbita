@@ -41,6 +41,31 @@ class Layout(unittest.TestCase):
         self.assertNotIn("private", json.dumps(d))
         self.assertNotIn(str(0x7fff11223344), json.dumps(d))
 
+    def test_tls_and_dynamic_memory_ranges_do_not_assume_a_stored_template(self):
+        data = sample() + bytes(16)
+
+        def placement(offset, start, stored=0, memory=24):
+            PROGRAM.pack_into(data, 64 + 3*56, 7, 4, offset, start, 0, stored, memory, 8)
+            d = inspect(io.BytesIO(data), len(data))
+            self.assertEqual(d["dynamic_header"], dict(
+                owner=1, before=404, after=4140, writable=True,
+                template_fits=True, same_delta=True, zero_fill=False))
+            return d["tls"]["placement"]
+
+        self.assertEqual(placement(8192, 12288), dict(
+            owner=1, before=4096, after=488, writable=True,
+            template_fits=True, same_delta=True, zero_fill=True))
+        self.assertFalse(placement(8192, 12304)["same_delta"])
+        self.assertFalse(placement(8208, 12304)["template_fits"])
+        self.assertFalse(placement(8184, 12280, 16)["template_fits"])
+        self.assertFalse(placement(8, 8)["writable"])
+        self.assertIsNone(placement(8192, 12784))
+        self.assertIsNone(placement(4096, 4096))
+        self.assertIsNone(placement(4096, 8192, 8, 4))
+        orphan = placement(0x7fff44556678, 12288)
+        self.assertFalse(orphan["same_delta"])
+        self.assertNotIn(str(0x7fff44556678), json.dumps(orphan))
+
     def test_invalid_sizes_and_truncated_reads(self):
         for length in (0, 63, LIMIT + 1, 8191):
             with self.assertRaises(ValueError):

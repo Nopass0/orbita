@@ -94,6 +94,29 @@ def header_placement(spans, base, offset, virtual, width):
                 same_delta=file is not None and file == address)
 
 
+def writable_placement(spans, base, offset, virtual, stored, memory):
+    """Measure file and memory bounds independently, even for an empty TLS template.
+
+    Only report distances relative to a containing load. An empty interval at
+    the boundary of two loads has no unique file owner. The memory owner
+    still determines whether both deltas agree with the reader's rule.
+    """
+    if not memory or stored > memory:
+        return None
+    rows = []
+    for i, span in enumerate(spans):
+        delta = virtual - base - span["relative"]
+        after = span["memory"] - delta - memory
+        if delta < 0 or after < 0:
+            continue
+        file_delta = offset - span["offset"]
+        rows.append(dict(owner=i, writable=span["flags"] == 6, before=delta, after=after,
+                         same_delta=delta == file_delta, template_fits=(
+                             0 <= file_delta <= span["stored"] - stored),
+                         zero_fill=delta >= span["stored"]))
+    return rows[0] if len(rows) == 1 else None
+
+
 def version_groups(block, spans, fields, offsets):
     """Inspect relative distances within one bounded, read-only requirement list."""
     if not {10, 0x6ffffffe, 0x6fffffff}.issubset(fields):
@@ -174,7 +197,7 @@ def inspect(stream, length):
     headers = block(table, count * stride)
     spans, dynamic, extra = [], None, {}
     top, base = 0, None
-    phdr = interp = None
+    phdr = interp = tls = None
     for code, flags, offset, virtual, _, stored, memory, alignment in PROGRAM.iter_unpack(headers):
         if (stored and (offset > length or stored > length - offset)) or virtual + memory > 1 << 64:
             raise ValueError("member range")
@@ -193,6 +216,7 @@ def inspect(stream, length):
             if dynamic is not None or not 0 < stored <= 32768 or stored % TAG.size:
                 raise ValueError("dynamic")
             dynamic = (offset, stored)
+            dynamic_header = (offset, virtual, stored, memory)
         elif code == 6:
             if phdr is not None:
                 raise ValueError("duplicate PHDR")
@@ -204,6 +228,8 @@ def inspect(stream, length):
             extra[key] = dict(flags=flags, stored=stored, memory=memory, align=alignment)
             if code == 3:
                 interp = (offset, virtual, stored)
+            elif code == 7:
+                tls = (offset, virtual, stored, memory)
     if not spans:
         raise ValueError("no load")
     report = dict(bytes=length, pie=kind == 3, abi=ident[7], header_count=count, table_offset=table,
@@ -221,7 +247,10 @@ def inspect(stream, length):
         placement["canonical"] = (stored == 28 and placement["file"] is not None
                                   and block(offset, stored) == b"/lib64/ld-linux-x86-64.so.2\0")
         report["interpreter"]["placement"] = placement
+    if tls:
+        report["tls"]["placement"] = writable_placement(spans, base, *tls)
     if dynamic:
+        report["dynamic_header"] = writable_placement(spans, base, *dynamic_header)
         tags, offsets, fields = [], [], {}
         for tag, value in TAG.iter_unpack(block(*dynamic)):
             if tag == 0:
