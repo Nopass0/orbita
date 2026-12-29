@@ -1,0 +1,185 @@
+use super::*;
+
+const STEPS: &[u8] = include_bytes!("../../../../tests/stepsbase/StepsBase.apk");
+const COUNT: &[u8] = include_bytes!("../../../../tests/launchcount/LaunchCount.apk");
+
+fn read(bytes: &[u8], at: usize, out: &mut [u8]) -> Option<usize> {
+    assert!(out.len() <= 65536);
+    out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+    Some(out.len())
+}
+
+fn signed(bytes: &[u8]) -> SignedModules {
+    SignedModules::read_at(bytes.len(), |at, out| read(bytes, at, out)).unwrap()
+}
+
+#[test]
+fn all_definitions_are_checked_but_only_manifest_modules_are_revisited() {
+    let report = signed(COUNT);
+    assert_eq!((report.files, report.selected), (2, 1));
+    assert_eq!(
+        (report.dex_bytes, report.selected_bytes, report.dex_capacity),
+        (4164, 2924, 2924)
+    );
+    assert_eq!(report.classes, DexIndex::inspect(COUNT).unwrap().classes());
+    assert_eq!(report.reads.page_calls, 2);
+    assert_eq!(report.reads.digest_bytes, 32);
+    assert_eq!(report.reads.cache_bytes, COUNT.len());
+    assert!(report.retained_bytes() < report.dex_bytes);
+    assert!(report.entries.iter().all(|e| e.file == 1));
+    assert!(report.links.is_empty());
+    assert!(format!("{report}").contains("Static links and selected provider checks"));
+    let proof = crate::Package::inspect(COUNT.to_vec()).unwrap().signature();
+    assert_eq!(
+        proof,
+        crate::Signature::V2(report.verified.certificate_sha256)
+    );
+}
+
+#[test]
+fn links_check_the_declaring_file_local_id_parent_and_inherited_signature() {
+    let report = signed(STEPS);
+    assert_eq!((report.files, report.selected, report.classes), (2, 2, 7));
+    assert_eq!(report.dex_bytes, 3060);
+    assert_eq!(report.selected_bytes, 3060);
+    assert_eq!(report.dex_capacity, 2120);
+    assert_eq!(report.links.len(), 2);
+    let [init, create] = report.links.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(
+        (init.source, init.reference, init.target, init.method),
+        (1, 1, 2, 2)
+    );
+    assert_eq!(init.name, "<init>");
+    assert_eq!(init.requested, init.owner);
+    assert!(init.owner.ends_with("/SectionActivity;"));
+    assert_eq!(
+        (
+            create.source,
+            create.reference,
+            create.target,
+            create.method
+        ),
+        (1, 2, 2, 4)
+    );
+    assert_eq!((create.name, create.signature), ("onCreate", BUNDLE));
+    assert_eq!(create.requested, init.owner);
+    assert!(create.owner.ends_with("/TitleActivity;"));
+
+    let direct = signed(include_bytes!("../../../../tests/inherited/StepsMulti.apk"));
+    assert_eq!(direct.links.len(), 2);
+    assert_eq!((direct.links[1].reference, direct.links[1].method), (11, 3));
+    assert_eq!(direct.links[1].requested, direct.links[1].owner);
+}
+
+#[test]
+fn duplicates_in_a_secondary_module_and_excessive_class_text_fail() {
+    let index = DexIndex::inspect(COUNT).unwrap();
+    let mut directory = Directory::default();
+    for n in 1..=2 {
+        directory.index(n, &index.parts[1]).unwrap();
+    }
+    assert!(matches!(directory.finish(), Err(Error::Multidex)));
+    let mut directory = Directory {
+        declarations: NAME_BYTES,
+        ..Directory::default()
+    };
+    assert!(matches!(
+        directory.index(1, &index.parts[1]),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn a_second_pass_cannot_use_a_revoked_changed_or_unauthenticated_source() {
+    let good = signed(STEPS);
+    let last = good.reads.verification_calls + good.reads.page_calls;
+    for fault in [1, good.reads.verification_calls + 1, last] {
+        let mut calls = 0;
+        let result = SignedModules::read_at(STEPS.len(), |at, out| {
+            calls += 1;
+            if calls == fault {
+                return None;
+            }
+            read(STEPS, at, out)
+        });
+        assert_eq!(result.unwrap_err(), SignatureError::Input(Error::Storage));
+        assert_eq!(calls, fault);
+    }
+    let mut calls = 0;
+    let result = SignedModules::read_at(STEPS.len(), |at, out| {
+        calls += 1;
+        read(STEPS, at, out)?;
+        if calls == last {
+            out[0] ^= 1;
+        }
+        Some(out.len())
+    });
+    assert_eq!(result.unwrap_err(), SignatureError::Input(Error::Changed));
+    let mut broken = STEPS.to_vec();
+    broken[72] ^= 1;
+    assert!(SignedModules::read_at(broken.len(), |at, out| read(&broken, at, out)).is_err());
+    assert_eq!(
+        SignedModules::read_at(orbita_zip::MAX_MANIFEST_REPORT + 1, |_, _| unreachable!())
+            .unwrap_err(),
+        SignatureError::Input(Error::Limit)
+    );
+}
+
+#[test]
+fn provider_with_storage_effects_cannot_be_reported_as_a_constant_pair() {
+    let bytes = include_bytes!("../../../../tests/application/Application.apk");
+    let report = signed(bytes);
+    let e = report
+        .entries
+        .iter()
+        .find(|e| e.role == "Provider")
+        .unwrap();
+    assert!(e.owner.ends_with("/JournalProvider;"));
+    assert!(
+        e.methods
+            .iter()
+            .any(|m| m.name == "onCreate" && m.code_units > 2)
+    );
+    assert!(e.provider.is_none());
+    assert!(!format!("{report}").contains("Provider pair"));
+    // An ordinary complete package has a separate seven-method check.
+    crate::Package::inspect(bytes.to_vec())
+        .unwrap()
+        .installable()
+        .unwrap();
+}
+
+#[test]
+fn provider_entry_check_rejects_wrong_result_opcode_and_static_access() {
+    let bytes = include_bytes!("../../../../tests/application/Application.apk");
+    let mut class = DexIndex::inspect(bytes)
+        .unwrap()
+        .class("Ldev/orbita/application/JournalProvider;")
+        .unwrap()
+        .unwrap();
+    let method = class
+        .methods
+        .iter_mut()
+        .find(|m| m.name == "onCreate")
+        .unwrap();
+    let proto = Proto {
+        descriptor: "()Z".into(),
+        count: 0,
+    };
+    // Isolated verifier inputs, unrelated to the fixture's instruction bytes.
+    let words = [0x12, 0x10, 0x0f, 0];
+    let valid = [Op::Const(0, 1), Op::Return(Some(0))];
+    provider::check_entry(method, &proto, 2, &words, &valid).unwrap();
+    for invalid in [
+        [Op::Const(0, 2), Op::Return(Some(0))],
+        [Op::Const(0, 1), Op::Return(Some(1))],
+        [Op::Const(0, 1), Op::Return(None)],
+    ] {
+        assert!(provider::check_entry(method, &proto, 2, &words, &invalid).is_err());
+    }
+    assert!(provider::check_entry(method, &proto, 2, &[0x12, 0x10, 0x11, 0], &valid).is_err());
+    method.access |= 8;
+    assert!(provider::check_entry(method, &proto, 2, &words, &valid).is_err());
+}

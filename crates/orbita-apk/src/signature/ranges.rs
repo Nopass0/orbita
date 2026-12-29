@@ -175,9 +175,9 @@ pub struct SignedReads {
     pub selected_bytes: usize,
     /// Number of original pages, with the final page possibly shorter.
     pub pages: usize,
-    /// Allocated SHA-256 table capacity in bytes. Released before DEX parsing.
+    /// Allocated SHA-256 table capacity in bytes. Released before returning a report.
     pub digest_bytes: usize,
-    /// Allocated temporary page capacity. Released before DEX parsing.
+    /// Allocated temporary page capacity. Released before returning a report.
     pub cache_bytes: usize,
 }
 
@@ -316,4 +316,59 @@ pub(crate) fn primary(
     // publishing the snapshot. No code or offsets borrow this reader.
     pages.load(pages.stats.pages - 1)?;
     Ok((verified, pages.stats, selected))
+}
+
+/// No DEX bytes or signer identity escape until both passes and a final
+/// revalidation of the backing source have succeeded.
+pub(crate) trait ModuleReview: Sized {
+    fn manifest(info: Info) -> crate::Result<Self>;
+    fn index(&mut self, number: usize, bytes: &[u8], capacity: usize) -> crate::Result<()>;
+    fn select(&mut self) -> crate::Result<u32>;
+    fn inspect(&mut self, number: usize, bytes: &[u8], capacity: usize) -> crate::Result<()>;
+}
+
+pub(crate) fn modules<T: ModuleReview>(
+    size: usize,
+    read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+) -> Result<(VerifiedSignature, SignedReads, T)> {
+    let (mut pages, verified, layout) = Pages::verify(size, read)?;
+    let mut error = None;
+    let result = (|| -> crate::Result<T> {
+        let (manifest, members, current) = orbita_zip::AndroidModules::open(size, |at, out| {
+            if error.is_some() {
+                return None;
+            }
+            match pages.read(at, out) {
+                Ok(()) => Some(out.len()),
+                Err(e) => {
+                    error = Some(e);
+                    None
+                }
+            }
+        })?;
+        if current != layout {
+            return Err(Error::Changed);
+        }
+        let mut review = T::manifest(Info::manifest(&manifest)?)?;
+        drop(manifest);
+        let mut reader = members.scan(|file, body, capacity| review.index(file, body, capacity))?;
+        let mut selected = review.select()?;
+        for file in 1..=reader.files() {
+            if selected & 1 != 0 {
+                let body = reader.take(file)?;
+                review.inspect(file, &body, body.capacity())?;
+            }
+            selected >>= 1;
+        }
+        if selected != 0 {
+            return Err(Error::Multidex);
+        }
+        Ok(review)
+    })();
+    if let Some(e) = error {
+        return Err(e.into());
+    }
+    let review = result?;
+    pages.load(pages.stats.pages - 1)?;
+    Ok((verified, pages.stats, review))
 }

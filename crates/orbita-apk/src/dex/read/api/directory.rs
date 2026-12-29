@@ -9,6 +9,9 @@ pub use constructors::{ActivityLinks, ConstructorLink, InitialField};
 #[path = "signed.rs"]
 mod signed;
 pub use signed::{SignedStartup, StartupClass};
+#[path = "modules.rs"]
+mod modules;
+pub use modules::{ModuleClass, ModuleLink, ProviderCode, SignedModules};
 #[cfg(any(
     test,
     all(
@@ -78,6 +81,8 @@ pub struct DexClass {
 /// the validity or safety of any instruction in the indicated range.
 #[derive(Debug)]
 pub struct DexMethod {
+    /// Method index within this declaration's DEX file.
+    pub id: u16,
     /// DEX method name.
     pub name: String,
     /// Full descriptor including arguments and return type.
@@ -442,6 +447,7 @@ impl Symbols<'_, '_> {
                     d.at(code + 16, code_units.checked_mul(2).ok_or(Bad)?)?;
                 }
                 class.methods.push(DexMethod {
+                    id: u16::try_from(id).map_err(|_| Bad)?,
                     name,
                     signature: proto.descriptor,
                     direct,

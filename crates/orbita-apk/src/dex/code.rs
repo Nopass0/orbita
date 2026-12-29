@@ -98,6 +98,9 @@ impl Compiler<'_> {
                                 target: Call::GetClass
                                     | Call::ClassName
                                     | Call::FilledInts
+                                    | Call::File(
+                                        FileOp::ContextList | FileOp::List | FileOp::ListFiles
+                                    )
                                     | Call::Drop(
                                         DropOp::Projection | DropOp::Cursor(CursorOp::Text)
                                     ),
@@ -112,6 +115,12 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
+                            | Call::File(
+                                FileOp::Rename
+                                    | FileOp::CanRead
+                                    | FileOp::CanWrite
+                                    | FileOp::IsHidden
+                            )
                             | Call::Drop(DropOp::Cursor(
                                 CursorOp::First
                                     | CursorOp::Count
@@ -728,6 +737,13 @@ impl Compiler<'_> {
                         info.call,
                         Call::File(
                             FileOp::Length
+                                | FileOp::CanRead
+                                | FileOp::CanWrite
+                                | FileOp::IsHidden
+                                | FileOp::Rename
+                                | FileOp::ContextList
+                                | FileOp::List
+                                | FileOp::ListFiles
                                 | FileOp::Read
                                 | FileOp::ReadBlock
                                 | FileOp::CloseInput

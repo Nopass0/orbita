@@ -24,6 +24,11 @@ pub(super) fn parent(name: &str) -> &str {
     name.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+pub(super) fn descendant(parent: &str, name: &str) -> bool {
+    name.strip_prefix(parent)
+        .is_some_and(|tail| tail.starts_with('/'))
+}
+
 pub(super) fn directory(t: &Tree, path: &str) -> bool {
     path.is_empty() || t.get(path) == Some(&Node::Directory)
 }

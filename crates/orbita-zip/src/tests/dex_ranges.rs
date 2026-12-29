@@ -218,3 +218,73 @@ fn primary_never_ignores_unknown_numeric_slots_or_bad_crc() {
         Err(Error::Integrity)
     ));
 }
+
+#[test]
+fn module_scan_borrows_one_member_at_a_time_and_keeps_one_selection_per_slot() {
+    let names = [
+        "classes.dex",
+        "classes2.dex",
+        "classes3.dex",
+        "classes4.dex",
+        "classes5.dex",
+    ];
+    let b = fixture(&names);
+    assert!(AndroidDex::open(b.len(), reader(&b)).is_err());
+    let (manifest, scan, layout) = AndroidModules::open(b.len(), reader(&b)).unwrap();
+    assert_eq!(manifest, b"manifest");
+    assert!(layout.records_end <= layout.central);
+    let mut count = 0;
+    let mut selected = scan
+        .scan(|number, body, capacity| {
+            count += 1;
+            assert_eq!(number, count);
+            assert_eq!(body, names[number - 1].as_bytes());
+            assert_eq!(capacity, body.len());
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(count, names.len());
+    assert_eq!(selected.files(), count);
+    assert_eq!(selected.take(5).unwrap(), names[4].as_bytes());
+    assert!(selected.take(5).is_err());
+    assert_eq!(selected.take(3).unwrap(), names[2].as_bytes());
+
+    let (_, scan, _) = AndroidModules::open(b.len(), reader(&b)).unwrap();
+    let mut end = 0;
+    let result = scan.scan(|number, _, _| {
+        end = number;
+        if number == 2 {
+            Err(Error::Limit)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(result, Err(Error::Limit)));
+    assert_eq!(end, 2);
+}
+
+#[test]
+fn module_scan_rejects_missing_ranges_bad_secondary_crc_and_oversize_before_publication() {
+    assert!(matches!(
+        AndroidModules::open(MAX_MANIFEST_REPORT + 1, |_, _| unreachable!()),
+        Err(Error::Limit)
+    ));
+    let mut b = fixture(&["classes.dex", "classes2.dex"]);
+    assert!(AndroidModules::open(b.len(), |_, out| out.len().checked_sub(1)).is_err());
+    let start = 30
+        + XML.len()
+        + "manifest".len()
+        + 30
+        + 2 * "classes.dex".len()
+        + 30
+        + "classes2.dex".len();
+    b[start] ^= 1;
+    let (_, scan, _) = AndroidModules::open(b.len(), reader(&b)).unwrap();
+    let mut count = 0;
+    let result = scan.scan(|_, _, _| {
+        count += 1;
+        Ok::<_, Error>(())
+    });
+    assert!(matches!(result, Err(Error::Integrity)));
+    assert_eq!(count, 1);
+}

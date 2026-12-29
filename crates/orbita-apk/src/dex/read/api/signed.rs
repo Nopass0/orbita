@@ -158,7 +158,7 @@ impl SignedStartup {
     }
 }
 
-fn selected(role: &str, method: &DexMethod) -> bool {
+pub(super) fn selected(role: &str, method: &DexMethod) -> bool {
     matches!(
         (role, method.name.as_str(), method.signature.as_str()),
         (_, "<init>" | "<clinit>", "()V")

@@ -80,6 +80,10 @@ impl Path {
             &mut prefs.files
         }
     }
+    // Compare path components, keeping "a" independent of "ab".
+    fn includes(&self, name: &str) -> bool {
+        name == self.name || tree::descendant(&self.name, name)
+    }
     fn publish(&self, prefs: &mut Preferences, data: Arc<Vec<u8>>) -> Result<()> {
         let t = self.entries_mut(prefs);
         if self.name.is_empty()
@@ -100,6 +104,7 @@ impl Path {
 enum Handle {
     Empty(Flavor),
     File(Path),
+    Listing(Vec<Path>),
     Reader(Arc<Vec<u8>>, usize),
     Writer(Path, Arc<Vec<u8>>),
     Closed(Flavor),
@@ -134,13 +139,17 @@ impl Handles {
         Ok(())
     }
     fn file(&self, v: Value) -> Result<&Path> {
-        let Value::Private(id) = v else {
-            return Err(Bad);
-        };
-        let Some(Handle::File(path)) = self.0.get(usize::from(id)) else {
-            return Err(Bad);
-        };
-        Ok(path)
+        match v {
+            Value::Private(id) => match self.0.get(usize::from(id)) {
+                Some(Handle::File(path)) => Ok(path),
+                _ => Err(Bad),
+            },
+            Value::ListedFile(list, item) => match self.0.get(usize::from(list)) {
+                Some(Handle::Listing(paths)) => paths.get(usize::from(item)).ok_or(Bad),
+                _ => Err(Bad),
+            },
+            _ => Err(Bad),
+        }
     }
     pub(super) fn finish(&mut self, prefs: &mut Preferences) -> Result<()> {
         // A Java event cannot retain streams. Finalize an implicitly closed
@@ -153,6 +162,63 @@ impl Handles {
         }
         Ok(())
     }
+    fn writing_under(&self, path: &Path) -> bool {
+        self.0.iter().any(|h| {
+            matches!(h,Handle::Writer(p,_) if
+            p.cache == path.cache && path.includes(&p.name))
+        })
+    }
+
+    // The original trees and open readers remain intact until the new
+    // destination, every parent link, depth and the full byte cost pass.
+    fn rename(&self, prefs: &mut Preferences, from: &Path, to: &Path) -> bool {
+        let source = from.entries(prefs);
+        let Some(node) = source.get(&from.name) else {
+            return false;
+        };
+        if to.name.is_empty() || self.writing_under(from) || self.writing_under(to) {
+            return false;
+        }
+        if from == to {
+            return true;
+        }
+        let same_area = from.cache == to.cache;
+        let target = to.entries(prefs);
+        if same_area && from.includes(&to.name) || !tree::directory(target, tree::parent(&to.name))
+        {
+            return false;
+        }
+        match (node, target.get(&to.name)) {
+            (_, None) | (Entry::File(_), Some(Entry::File(_))) => {}
+            (Entry::Directory, Some(Entry::Directory))
+                if !target.keys().any(|name| tree::parent(name) == to.name) => {}
+            _ => return false,
+        }
+        let mut next = target.clone();
+        if same_area {
+            next.retain(|name, _| !from.includes(name));
+        }
+        next.remove(&to.name);
+        for (name, entry) in source {
+            if from.includes(name) {
+                let dest = format!("{}{}", to.name, &name[from.name.len()..]);
+                if next.insert(dest, entry.clone()).is_some() {
+                    return false;
+                }
+            }
+        }
+        if tree::size(&next).is_err() {
+            return false;
+        }
+        if !same_area {
+            from.entries_mut(prefs)
+                .retain(|name, _| !from.includes(name));
+        }
+        *to.entries_mut(prefs) = next;
+        prefs.dirty |= !from.cache || !to.cache;
+        true
+    }
+
     fn writing(&self, path: &Path) -> bool {
         self.0
             .iter()
@@ -171,9 +237,20 @@ impl From<Error> for Failure {
     }
 }
 
+impl Budget {
+    pub(super) fn directory_at(&self, slot: u8, index: Value) -> Result<Value> {
+        let item = usize::try_from(index.int()?).map_err(|_| Bad)?;
+        self.arrays
+            .get(usize::from(slot))
+            .and_then(|list| list.get(item))
+            .copied()
+            .ok_or(Bad)
+    }
+}
+
 impl State {
     fn private_path(&self, p: &Program, arg: Value, b: &mut Budget) -> Result<Path> {
-        if let Value::Private(_) = arg {
+        if let Value::Private(_) | Value::ListedFile(..) = arg {
             return b.files.file(arg).cloned();
         }
         let s = arg.string_ref(p, self)?;
@@ -196,6 +273,13 @@ impl State {
         let answer = match op {
             Files | Cache if matches!(first, This | Value::Application) => {
                 b.files.push(File(Path::root(op == Cache)))?
+            }
+            ContextList if matches!(first, This | Value::Application) => {
+                self.directory_list(&Path::root(false), false, b)?
+            }
+            List | ListFiles => {
+                let path = b.files.file(first)?.clone();
+                self.directory_list(&path, op == ListFiles, b)?
             }
             StreamPath | Remove | OpenInput | OpenOutput
                 if matches!(first, This | Value::Application) =>
@@ -279,11 +363,25 @@ impl State {
                 });
                 Value::Long(size as i64)
             }
-            Exists | IsFile | IsDirectory => {
+            Rename => {
+                let from = b.files.file(first)?;
+                let to = b.files.file(arg(1)?)?;
+                Int(i32::from(b.files.rename(&mut self.preferences, from, to)))
+            }
+            Exists | CanRead | CanWrite | IsHidden | IsFile | IsDirectory => {
                 let path = b.files.file(first)?;
                 let set = path.entries(&self.preferences);
                 Int(i32::from(match op {
-                    Exists => path.name.is_empty() || set.contains_key(&path.name),
+                    // The private root and all its nodes belong to this
+                    // app. Permission bits do not imply free quota.
+                    Exists | CanRead | CanWrite => {
+                        path.name.is_empty() || set.contains_key(&path.name)
+                    }
+                    IsHidden => path
+                        .name
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.starts_with('.')),
                     IsFile => matches!(set.get(&path.name), Some(Entry::File(_))),
                     _ => tree::directory(set, &path.name),
                 }))
@@ -291,7 +389,7 @@ impl State {
             MakeDir | MakeDirs | Delete => {
                 let path = b.files.file(first)?;
                 let set = path.entries_mut(&mut self.preferences);
-                let changed = !b.files.writing(path)
+                let changed = !b.files.writing_under(path)
                     && if op == Delete {
                         tree::delete(set, &path.name)
                     } else {
@@ -392,6 +490,49 @@ impl State {
         Ok(Some(answer))
     }
 
+    // No host path is exposed. Each listing captures immediate names only.
+    // A listed File remains bound to that path even after a rename.
+    fn directory_list(&mut self, path: &Path, files: bool, b: &mut Budget) -> Result<Value> {
+        let tree = path.entries(&self.preferences);
+        if !tree::directory(tree, &path.name) {
+            return Ok(Value::Int(0));
+        }
+        if b.arrays.len() >= platform::ARRAY_COUNT {
+            return Err(Error::Budget);
+        }
+        let mut paths = Vec::new();
+        for name in tree.keys().filter(|name| tree::parent(name) == path.name) {
+            if paths.len() >= tree::MAX_NODES {
+                return Err(Error::Budget);
+            }
+            b.charge(name.len())?;
+            paths.push(Path {
+                cache: path.cache,
+                name: name.clone(),
+            });
+        }
+        let count = paths.len();
+        let values = if files && count != 0 {
+            // A full 32-node directory still takes a single snapshot slot.
+            let Value::Private(id) = b.files.push(Handle::Listing(paths))? else {
+                return Err(Bad);
+            };
+            (0..count)
+                .map(|item| Value::ListedFile(id, item as u8))
+                .collect()
+        } else {
+            let mut names = Vec::with_capacity(count);
+            for child in paths {
+                let leaf = child.name.rsplit('/').next().ok_or(Bad)?;
+                names.push(self.keep_text(leaf, &mut b.live)?);
+            }
+            names
+        };
+        let key = b.arrays.len() as u8;
+        b.arrays.push(values);
+        Ok(Value::Directory(key))
+    }
+
     fn private_reader(&self, path: Path) -> core::result::Result<Handle, Failure> {
         let Some(Entry::File(data)) = path.entries(&self.preferences).get(&path.name) else {
             return Err(Failure::Checked(Fault::Missing));
@@ -447,6 +588,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod moves;
 
 #[cfg(test)]
 mod isolation {

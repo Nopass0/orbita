@@ -227,3 +227,75 @@ fn telegram_x_document_metadata_compiles_without_execution() {
         check(close, &[], &[cursor(CursorOp::Close)]);
     }
 }
+
+fn signed_release(source: &str, sha256: &str, certificate: &str) -> Vec<u8> {
+    let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+    let proof = crate::Signature::verify_at(bytes.len(), |at, out| {
+        out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+        Some(out.len())
+    })
+    .unwrap();
+    let hex = |id: [u8; 32]| {
+        id.iter()
+            .map(|byte| alloc::format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(hex(proof.file_sha256), sha256);
+    assert_eq!(hex(proof.certificate_sha256), certificate);
+    bytes
+}
+
+#[test]
+#[ignore = "requires original ORBITA_BOX_BREATHING_APK and ORBITA_LITTLE_FILE_EXPLORER_APK"]
+fn signed_releases_compile_private_file_calls_without_execution() {
+    use FileOp::*;
+    let sound = signed_release(
+        "ORBITA_BOX_BREATHING_APK",
+        "0710c7a39787a10f0f37417e20a73374080f7167ff0f9ebf7370464b58d872c8",
+        "3b7eed3c527315a58199592d78a0ff0fca241f3f4a5fc97d4858f33f5739535c",
+    );
+    let index = DexIndex::inspect(&sound).unwrap();
+    fragment(
+        &index,
+        (
+            "Ldev/cosmoslab/boxbreathing/Sounds;",
+            "write",
+            "(Ljava/io/File;[S)Z",
+            0x6e3c,
+        ),
+        143..147,
+        &[],
+        &[Call::File(Rename)],
+    );
+    let explorer = signed_release(
+        "ORBITA_LITTLE_FILE_EXPLORER_APK",
+        "83e9ff3d7895658b30ebddaa01b200415febd101b169de5271b559a3ce21ca76",
+        "e7de6a6e56d431b54d6e7452a3c9b69f4f0d89115685b1e46c73dfb251c38806",
+    );
+    let index = DexIndex::inspect(&explorer).unwrap();
+    for (origin, start, op) in [
+        (
+            ("La/b;", "a", "(Ljava/io/File;Ljava/io/File;)Z", 0x2624),
+            63,
+            ListFiles,
+        ),
+        (("La/b;", "b", "(Ljava/io/File;)Z", 0x2788), 18, ListFiles),
+        (
+            ("La/b;", "g", "(Ljava/io/File;Ljava/io/File;)Z", 0x2804),
+            91,
+            Rename,
+        ),
+        (
+            ("La/h;", "onClick", "(Landroid/view/View;)V", 0x3378),
+            253,
+            CanRead,
+        ),
+        (
+            ("La/j;", "accept", "(Ljava/io/File;)Z", 0x36f0),
+            6,
+            IsHidden,
+        ),
+    ] {
+        fragment(&index, origin, start..start + 4, &[], &[Call::File(op)]);
+    }
+}

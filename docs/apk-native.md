@@ -174,6 +174,39 @@ python3 scripts/qemu-apk-factory.py --efi "$EFI" --verifier "$VERIFY" --out "$OU
 python3 scripts/qemu-apk-factory.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/factory-arm"
 ```
 
+## Ссылки между файлами DEX
+
+[Реестр методов](../crates/orbita-apk/src/dex/read/registry.rs) принадлежит
+одному APK. В каждом DEX свои номера типов и методов. Для разрешения
+внешней ссылки должны совпасть полное имя владельца, имя метода и
+дескриптор со всеми аргументами и результатом. Повторная декларация
+или второй номер того же импортированного типа либо метода прерывают
+связывание. Идентификатор нативного метода получается из локального
+номера определения с учётом размеров предыдущих таблиц.
+
+```mermaid
+flowchart LR
+    C["DEX 1 · CountApplication"] --> Q["Ledger.open, ссылка 22"]
+    C --> R["Ledger.record, ссылка 23"]
+    Q --> V["Проверка типа и сигнатуры"]
+    R --> V
+    V --> A["DEX 2 · метод 8 → слот 37"]
+    V --> B["DEX 2 · метод 9 → слот 38"]
+    V --> X["Отказ при неоднозначности"]
+```
+
+В подписанном [LaunchCount.apk](../crates/orbita-apk/tests/launchcount)
+запуск использует эти методы до первого экрана. `attachBaseContext` и
+`onCreate` передают проверенный объект `Context`. Число запусков видно
+в первой Activity. Идентичность методов не заменяет проверку иерархии,
+видимости, допустимых аргументов, доступности API и бюджета.
+Фабрика, провайдер и экран не становятся произвольными внешними целями.
+
+```sh
+cargo test --locked -p orbita-apk --features storage dex::read::registry
+cargo test --locked -p orbita-apk --features storage launch_count_reads
+```
+
 ## Экземпляры в нескольких DEX
 
 [IntervalsActivity](../crates/orbita-apk/tests/intervals/IntervalsActivity.java)
@@ -252,6 +285,74 @@ cargo test --locked -p orbita-apk --lib --features storage signed_intervals
 python3 -B scripts/test_qemu_apk_intervals.py
 python3 -B scripts/qemu-apk-intervals.py --efi "$EFI" --pkg "$PKG" \
   --verifier target/release/examples/gui_workflow_disk --out target/android-intervals
+```
+
+## Личные каталоги приложений
+
+[Служба файлов](../crates/orbita-apk/src/activity/files.rs) обслуживает
+код APK после проверки получателя и точного прототипа вызова. У каждой
+программы есть два закрытых корня `files` и `cache`. Вызов `fileList()`
+у Activity или Application возвращает имена непосредственных элементов
+`files`. Методы `File.list()` и `File.listFiles()` работают и для подкаталогов.
+Для пустого каталога получается массив длины ноль. Для файла или
+отсутствующего пути Java получает `null`. Перегрузки с `FileFilter`
+и `FilenameFilter` пока недоступны.
+
+Снимок доступен до конца события. `array-length` и `aget-object` читают
+только его элементы. Изменение такого массива не поддерживается.
+Снимок `File[]` из 32 записей занимает один слот файловой службы.
+Для всех списков действуют общие ограничения события на массивы и строки.
+При их превышении событие отклоняется целиком. Переименование
+не меняет пути в старом снимке. `isHidden()` проверяет точку в начале
+последнего компонента. Все существующие узлы в личных корнях доступны
+для чтения и записи. `canWrite()` не гарантирует наличие свободного места.
+
+`File.renameTo(File)` может заменить файл, перенести каталог или переместить
+готовый отчёт из `cache` в `files`. Обе ссылки должны принадлежать
+текущему приложению. На неподходящий тип ссылки проверка отвечает ошибкой.
+Имена из URI и системные пути не дают доступа к другим файлам.
+
+```mermaid
+flowchart TD
+    A[Две личные ссылки File] --> B{Источник и родитель цели существуют}
+    B -->|Нет| F[Оставить оба дерева без изменений]
+    B -->|Да| C{Нет цикла и активной записи}
+    C -->|Нет| F
+    C -->|Да| D[Проверить типы, все пути и объём после замены]
+    D -->|Отказ| F
+    D -->|Готово| E[Обновить личные деревья в состоянии события]
+    E --> G{Успешное событие меняло files}
+    G -->|Да| H[Записать состояние пакета в OrbitaFS]
+```
+
+Нельзя заменять корни, помещать каталог в него самого или заменять
+непустой каталог. Для каждого дерева сохраняются пределы в 32 узла,
+6 компонентов пути и 64 КиБ вместе с метаданными. Один файл занимает
+до 16 КиБ. Читатель, открытый до замены, получает прежние байты.
+Обе операции над деревьями применяются вместе в пределах события.
+За сохранение `files` в OrbitaFS после успеха отвечает обычная
+[служба состояния](../crates/orbita-apk/src/storage/state.rs).
+Содержимое `cache` между запусками не сохраняется.
+
+### Проверка исходных вызовов двух выпусков
+
+Для локальных копий [Box Breathing 1.0.13](https://github.com/cosmoslab58/box-breathing/releases/download/v1.0.13/box-breathing.apk)
+и [Little File Explorer 4.18](https://github.com/martinmimigames/little-file-explorer/releases/download/v4.18/little.file.explorer.4.18.apk)
+[отдельный тест](../crates/orbita-apk/src/dex/read/api/document_tests.rs)
+сначала проверяет подпись v2 и сверяет SHA-256 APK и сертификата.
+Идентификаторы выпусков нужны только этому тесту. Он компилирует
+фрагменты с `renameTo` в обоих APK, а также `canRead`, `isHidden` и два
+вызова `listFiles` в Little File Explorer. Проверяются исходные команды
+вызова и получения результата. Весь метод и обработчики исключений
+в этот тест не входят. Код внешних APK не запускается. Программы
+содержат 44 и 35 классов при текущем пределе установщика в 32.
+
+```sh
+export ORBITA_BOX_BREATHING_APK=/path/to/box-breathing.apk
+export ORBITA_LITTLE_FILE_EXPLORER_APK=/path/to/little.file.explorer.4.18.apk
+cargo test --locked -p orbita-apk --lib --features storage files::moves
+cargo test --locked -p orbita-apk --lib --features storage signed_releases_compile_private \
+  -- --ignored --nocapture
 ```
 
 ## Цепочки конструкторов и чтение заголовка PNG

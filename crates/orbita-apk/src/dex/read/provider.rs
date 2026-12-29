@@ -202,6 +202,26 @@ pub(super) fn validate(
     if guarded {
         return Err(Error::Framework);
     }
+    validate_body(role, registers, code, ops)
+}
+
+// Check an individual complete entry for the signed diagnostic. It cannot
+// produce Definition, bind an object, or satisfy the seven-method contract.
+pub(super) fn check_entry(
+    method: &DexMethod,
+    proto: &Proto,
+    registers: usize,
+    code: &[u8],
+    ops: &[Op],
+) -> Result<()> {
+    let role = Role::parse(method.direct, method.access, &method.name, proto)?;
+    if !matches!(role, Role::Init | Role::Create) {
+        return Err(Error::Framework);
+    }
+    validate_body(role, registers, code, ops)
+}
+
+fn validate_body(role: Role, registers: usize, code: &[u8], ops: &[Op]) -> Result<()> {
     let valid = match (role, ops) {
         (
             Role::Init,

@@ -29,6 +29,13 @@ pub(crate) enum FileOp {
     Absolute,
     SameFile,
     Exists,
+    CanRead,
+    CanWrite,
+    IsHidden,
+    Rename,
+    ContextList,
+    List,
+    ListFiles,
     Length,
     IsFile,
     IsDirectory,
@@ -84,6 +91,7 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
     let op = match (owner, name, p.descriptor.as_str()) {
         (_, "getFilesDir", "()Ljava/io/File;") if context => Files,
         (_, "getCacheDir", "()Ljava/io/File;") if context => Cache,
+        (_, "fileList", "()[Ljava/lang/String;") if context => ContextList,
         (_, "getFileStreamPath", "(Ljava/lang/String;)Ljava/io/File;") if context => StreamPath,
         (_, "deleteFile", "(Ljava/lang/String;)Z") if context => Remove,
         (_, "openFileInput", "(Ljava/lang/String;)Ljava/io/FileInputStream;") if context => {
@@ -108,6 +116,12 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         ) => Absolute,
         (FILE, "getAbsoluteFile" | "getCanonicalFile", "()Ljava/io/File;") => SameFile,
         (FILE, "exists", "()Z") => Exists,
+        (FILE, "canRead", "()Z") => CanRead,
+        (FILE, "canWrite", "()Z") => CanWrite,
+        (FILE, "isHidden", "()Z") => IsHidden,
+        (FILE, "renameTo", "(Ljava/io/File;)Z") => Rename,
+        (FILE, "list", "()[Ljava/lang/String;") => List,
+        (FILE, "listFiles", "()[Ljava/io/File;") => ListFiles,
         (FILE, "length", "()J") => Length,
         (FILE, "isFile", "()Z") => IsFile,
         (FILE, "isDirectory", "()Z") => IsDirectory,
@@ -139,4 +153,80 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         is_static: false,
         returns: !p.descriptor.ends_with(")V"),
     })
+}
+
+#[test]
+fn file_dispatch_requires_exact_owner_and_descriptor_and_never_ignores_a_filter() {
+    let link = |owner, name, proto: &str, count| {
+        Target::framework(
+            owner,
+            false,
+            name,
+            &Proto {
+                descriptor: proto.into(),
+                count,
+            },
+        )
+    };
+    for (owner, name, sig, argc, op) in [
+        (
+            CONTEXT,
+            "fileList",
+            "()[Ljava/lang/String;",
+            1,
+            FileOp::ContextList,
+        ),
+        (
+            ACTIVITY,
+            "fileList",
+            "()[Ljava/lang/String;",
+            1,
+            FileOp::ContextList,
+        ),
+        (
+            APPLICATION,
+            "fileList",
+            "()[Ljava/lang/String;",
+            1,
+            FileOp::ContextList,
+        ),
+        (FILE, "list", "()[Ljava/lang/String;", 1, FileOp::List),
+        (FILE, "listFiles", "()[Ljava/io/File;", 1, FileOp::ListFiles),
+        (FILE, "renameTo", "(Ljava/io/File;)Z", 2, FileOp::Rename),
+        (FILE, "isHidden", "()Z", 1, FileOp::IsHidden),
+        (FILE, "canRead", "()Z", 1, FileOp::CanRead),
+        (FILE, "canWrite", "()Z", 1, FileOp::CanWrite),
+    ] {
+        let target = link(owner, name, sig, argc - 1).unwrap();
+        assert_eq!(target.call, Call::File(op));
+        assert_eq!(target.argc, argc);
+        assert!(target.returns && !target.is_static);
+    }
+    for (owner, name, sig, count) in [
+        (
+            FILE,
+            "listFiles",
+            "(Ljava/io/FileFilter;)[Ljava/io/File;",
+            1,
+        ),
+        (
+            FILE,
+            "listFiles",
+            "(Ljava/io/FilenameFilter;)[Ljava/io/File;",
+            1,
+        ),
+        (
+            FILE,
+            "list",
+            "(Ljava/io/FilenameFilter;)[Ljava/lang/String;",
+            1,
+        ),
+        (FILE, "renameTo", "(Ljava/lang/String;)Z", 1),
+        (FILE, "renameTo", "(Ljava/io/File;)V", 1),
+        (INPUT, "canRead", "()Z", 0),
+        (FILE, "fileList", "()[Ljava/lang/String;", 0),
+        (CONTEXT, "listFiles", "()[Ljava/io/File;", 0),
+    ] {
+        assert!(link(owner, name, sig, count).is_err());
+    }
 }

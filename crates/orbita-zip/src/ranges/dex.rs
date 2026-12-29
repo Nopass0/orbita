@@ -177,8 +177,12 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
             .get_mut(number.checked_sub(1).ok_or(Bad)?)
             .and_then(Option::take)
             .ok_or(Bad)?;
+        self.extract(&m)
+    }
+
+    fn extract(&mut self, m: &Member) -> Result<Vec<u8>> {
         let bytes = if m.deflated {
-            self.inflate(&m)?
+            self.inflate(m)?
         } else {
             self.source.bytes(m.offset, m.packed)?
         };
@@ -218,5 +222,37 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>, const FILES: usize> AndroidDex
             }
         }
         Err(Error::Integrity)
+    }
+}
+
+/// Two bounded passes over canonical DEX members for static analysis. The caller
+/// must authenticate the archive independently and serve one immutable version.
+/// None of these reads install or authorize an APK.
+pub struct AndroidModules<F>(AndroidDex<F, 32>);
+
+impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> AndroidModules<F> {
+    /// Check the manifest, directory, and aggregate sizes before reading a DEX.
+    /// At most 32 members, 16 MiB per member and 64 MiB in total are accepted.
+    /// Every requested range (up to 64 KiB) must return its exact byte count.
+    pub fn open(size: usize, read_at: F) -> Result<(Vec<u8>, Self, crate::Layout)> {
+        let (manifest, archive, layout) = AndroidDex::checked(size, read_at, REPORT)?;
+        Ok((manifest, Self(archive), layout))
+    }
+
+    /// Visit all DEX files in numeric order. The callback borrows the sole
+    /// decoded member and receives its one-based number and allocation capacity.
+    /// A failure drops the reader. On success each member is available for
+    /// one additional selective read through the same checked ZIP offsets.
+    pub fn scan<E: From<Error>>(
+        mut self,
+        mut visit: impl FnMut(usize, &[u8], usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<AndroidDex<F, 32>, E> {
+        for i in 0..self.0.files() {
+            let entry = self.0.members[i].take().ok_or(Bad)?;
+            let bytes = self.0.extract(&entry)?;
+            self.0.members[i] = Some(entry);
+            visit(i + 1, &bytes, bytes.capacity())?;
+        }
+        Ok(self.0)
     }
 }

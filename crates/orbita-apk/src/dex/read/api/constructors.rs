@@ -124,7 +124,7 @@ impl ActivityLinks {
     }
 }
 
-fn accessible(owner: &str, caller: &str, access: usize, subclass: bool) -> bool {
+pub(super) fn accessible(owner: &str, caller: &str, access: usize, subclass: bool) -> bool {
     match access & 7 {
         1 => true,
         0 => inheritance::namespace(owner) == inheritance::namespace(caller),
@@ -133,7 +133,7 @@ fn accessible(owner: &str, caller: &str, access: usize, subclass: bool) -> bool 
     }
 }
 
-fn constructor<'a>(class: &'a DexClass, prototype: &str) -> Result<&'a DexMethod> {
+pub(super) fn constructor<'a>(class: &'a DexClass, prototype: &str) -> Result<&'a DexMethod> {
     let method = class.method("<init>", prototype).ok_or(Error::Framework)?;
     if !method.direct
         || method.access & 0x10000 == 0

@@ -170,6 +170,7 @@ flowchart TD
 ```sh
 android constructors Counter.apk
 android check-startup Counter.apk
+android check-modules StepsBase.apk
 android inspect Counter.apk
 android inspect Words.apk de-DE
 android install Counter.apk
@@ -190,6 +191,12 @@ android remove dev.orbita.counter
 DEX и библиотеки не распаковываются. Команда не устанавливает пакет,
 не запускает код и не выдаёт разрешения. Потеря файлового источника
 прерывает операцию без загрузки файла целиком.
+
+Команда `android check-modules FILE.apk` проверяет подпись, каталоги
+всех DEX и [ссылки между модулями](telegram-foss.md#подписанные-ссылки-между-dex)
+на пути от первого экрана к его родителям. Для чтения по диапазонам
+достаточно одного распакованного DEX за раз. Проверка отдельных связей
+не заменяет проверку всех методов при установке.
 
 `android` без аргументов открывает каталог. Команды `install`, `open` и
 `remove` передают запрос в графическую оболочку. Код выхода 0 означает

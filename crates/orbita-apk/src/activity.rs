@@ -430,6 +430,9 @@ enum Value {
     DownloadManager,
     DownloadRequest,
     Private(u8),
+    // An immutable File[] or String[] and its per-event File identity.
+    Directory(u8),
+    ListedFile(u8, u8),
     ConnectivityClass,
     ConnectivityManager,
     Network(Network),
@@ -1328,7 +1331,9 @@ impl State {
                         Value::PermissionNames | Value::GrantResults(_) => 1,
                         Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
-                        Value::Array(i) => budget.arrays.get(usize::from(i)).ok_or(Bad)?.len(),
+                        Value::Array(i) | Value::Directory(i) => {
+                            budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
+                        }
                         a => p.words(a)?.len(),
                     };
                     frame.put(dst, Value::Int(len as i32));
@@ -1418,6 +1423,7 @@ impl State {
                         (Value::PermissionNames, Value::Int(0)) => {
                             Value::Platform(camera::PERMISSION)
                         }
+                        (Value::Directory(slot), index) => budget.directory_at(slot, index)?,
                         (a, i) => p.word(a, i)?,
                     };
                     frame.put(dst, value);

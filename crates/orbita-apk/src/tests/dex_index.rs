@@ -315,6 +315,10 @@ mod cold {
                 storage::signed_startup(&fs, path).unwrap_err(),
                 SignatureError::Rejected(Signature::RsaSize(1024))
             );
+            assert_eq!(
+                storage::signed_modules(&fs, path).unwrap_err(),
+                SignatureError::Rejected(Signature::RsaSize(1024))
+            );
             assert_eq!(fs.revision(), before);
             std::println!("{source} OrbitaFS read {expected} of {size} bytes\n{links}");
         }
@@ -345,6 +349,88 @@ mod cold {
         assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
         assert!(fs.file_source(PATH).is_ok());
         std::println!("OrbitaFS cold {report}");
+    }
+
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+    fn verified_foss_module_references_do_not_run_or_grant_component_access() {
+        let (fs, cold, size) = open("ORBITA_TELEGRAM_FOSS_APK");
+        assert_eq!(size, 125978938);
+        let before = fs.revision();
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        let report = storage::signed_modules(&fs, PATH).unwrap();
+        let transferred = cold.bytes.load(Ordering::Relaxed);
+        assert_eq!(
+            cold.calls.load(Ordering::Relaxed),
+            report.reads.verification_calls + report.reads.page_calls
+        );
+        assert_eq!(fs.revision(), before);
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        assert!(fs.file_source(PATH).is_ok());
+        let hex =
+            |bytes: [u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        assert_eq!(
+            hex(report.verified.file_sha256),
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        assert_eq!(
+            hex(report.verified.certificate_sha256),
+            "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+        );
+        std::println!("{report}\n{:?}", report.reads);
+        assert_eq!((report.files, report.selected), (6, 4));
+        assert_eq!(
+            (report.dex_bytes, report.selected_bytes, report.dex_capacity),
+            (44_587_180, 33_843_144, 10_630_444)
+        );
+        assert_eq!(
+            report.reads.verification_bytes + report.reads.page_bytes,
+            transferred
+        );
+        let link = |name| {
+            report
+                .links
+                .iter()
+                .find(|l| l.name == name && l.source == 5 && l.target == 3)
+                .unwrap()
+        };
+        let init = link("<init>");
+        assert_eq!(
+            (init.reference, init.method, init.offset),
+            (2230, 20388, 0x250908)
+        );
+        assert!(init.owner.ends_with("/FragmentActivity;"));
+        let create = link("onCreate");
+        assert_eq!(
+            (create.reference, create.method, create.offset),
+            (12352, 20418, 0x250b40)
+        );
+        assert_eq!(create.owner, init.owner);
+        assert!(create.requested.ends_with("/BasePermissionsActivity;"));
+        let provider = report
+            .entries
+            .iter()
+            .find(|e| e.owner.ends_with("/CallNotificationSoundProvider;"))
+            .unwrap();
+        assert_eq!(provider.file, 4);
+        let pair = provider.provider.as_ref().unwrap();
+        assert_eq!((pair.init, pair.create, pair.operations), (33787, 33791, 4));
+        assert!(pair.native_bytes.is_some_and(|n| n > 0));
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .filter(|e| e.provider.is_some())
+                .count(),
+            1
+        );
+        assert!(format!("{report}").contains("no registration"));
+        assert!(
+            provider
+                .methods
+                .iter()
+                .any(|m| m.id == 33791 && m.code_offset == Some(0x401158))
+        );
     }
 
     #[test]
@@ -399,6 +485,13 @@ mod cold {
             let revision = fs.revision();
             assert_eq!(
                 storage::signed_startup(&fs, PATH).unwrap_err(),
+                SignatureError::Input(mode)
+            );
+            assert_eq!(fs.revision(), revision);
+            assert_eq!(source.calls.load(Ordering::Relaxed), fail);
+            source.calls.store(0, Ordering::Relaxed);
+            assert_eq!(
+                storage::signed_modules(&fs, PATH).unwrap_err(),
                 SignatureError::Input(mode)
             );
             assert_eq!(fs.revision(), revision);

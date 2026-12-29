@@ -6,7 +6,7 @@
 extern crate alloc;
 mod ranges;
 pub use ranges::android_manifest_at;
-pub use ranges::dex::{AndroidDex, AndroidPrimary};
+pub use ranges::dex::{AndroidDex, AndroidModules, AndroidPrimary};
 pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_layout_at, android_manifest_report_at};
 pub mod volume;
 #[cfg(any(test, feature = "write"))]

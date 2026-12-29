@@ -205,7 +205,7 @@ impl Lineage {
         registers: usize,
         ops: &[Op],
     ) -> Result<()> {
-        if links.base_methods.is_empty() && self.next.is_empty() {
+        if !links.has_bases() && self.next.is_empty() {
             return Ok(());
         }
         let current = &unit.methods[i];
@@ -233,7 +233,7 @@ impl Lineage {
                 links.inherited_create(descriptor).ok_or(Error::Framework)?
             } else {
                 let key = (descriptor, name, proto);
-                Call::Local(*links.base_methods.get(&key).ok_or(Error::Framework)?)
+                Call::Local(links.base(key).ok_or(Error::Framework)?)
             };
             if callee.class != owner
                 || current.name != callee.name

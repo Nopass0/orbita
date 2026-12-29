@@ -117,6 +117,12 @@ fn signed_startup_at(file: &mut (impl Read + Seek), size: usize) -> Result<Strin
         .map_err(|e| e.to_string())
 }
 
+fn signed_modules_at(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
+    orbita_apk::SignedModules::read_at(size, |at, out| read_part(file, at, out))
+        .map(|report| report.to_string())
+        .map_err(|e| e.to_string())
+}
+
 fn ranged_signature(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
     use orbita_apk::Signature;
     use std::fmt::Write;
@@ -152,14 +158,15 @@ fn constructors_at(file: &mut (impl Read + Seek), size: usize) -> Result<String,
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --check-startup-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --check-startup-at | --check-modules-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
     let signature = first == "--signature-at";
     let constructors = first == "--constructors-at";
     let startup = first == "--check-startup-at";
-    let ranged = first == "--manifest-at" || signature || constructors || startup;
+    let modules = first == "--check-modules-at";
+    let ranged = first == "--manifest-at" || signature || constructors || startup || modules;
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
@@ -207,9 +214,11 @@ fn main() -> Result<(), String> {
         let size = stat.len() as usize;
         let text = if constructors {
             constructors_at(&mut file, size)?
-        } else if signature || startup {
+        } else if signature || startup || modules {
             stat.modified().map_err(|e| e.to_string())?;
-            if startup {
+            if modules {
+                signed_modules_at(&mut file, size)?
+            } else if startup {
                 signed_startup_at(&mut file, size)?
             } else {
                 ranged_signature(&mut file, size)?
@@ -404,6 +413,17 @@ mod tests {
         assert!(text.contains("Provider Ldev/orbita/application/JournalProvider;"));
         assert!(text.contains("Retained report="));
         assert!(signed_startup_at(&mut std::io::Cursor::new(bytes), bytes.len() + 1).is_err());
+    }
+
+    #[test]
+    fn signed_modules_checks_each_file_and_identifies_declaring_ancestors() {
+        let bytes = include_bytes!("../tests/stepsbase/StepsBase.apk");
+        let text = signed_modules_at(&mut std::io::Cursor::new(bytes), bytes.len()).unwrap();
+        assert!(text.starts_with("APK v2 verified") && text.contains("2 DEX selected"));
+        assert!(text.contains("constructor call DEX1 #1") && text.contains("to DEX2 #2"));
+        assert!(text.contains("table reference DEX1 #2") && text.contains("to DEX2 #4"));
+        assert!(text.contains("No installation, execution or permissions"));
+        assert!(signed_modules_at(&mut std::io::Cursor::new(bytes), bytes.len() + 1).is_err());
     }
 
     #[test]

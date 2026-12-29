@@ -12,8 +12,8 @@ mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
 pub use api::{
-    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,
-    StartupClass,
+    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, ModuleClass,
+    ModuleLink, ProviderCode, SignedModules, SignedStartup, StartupClass,
 };
 pub(crate) use application::Application;
 mod factory;
@@ -28,6 +28,7 @@ mod inheritance;
 mod instances;
 pub(super) mod io;
 mod link;
+mod registry;
 mod resource_ids;
 use super::*;
 use Error::Dex as Bad;
@@ -266,8 +267,8 @@ impl Program {
         let mut links = link::Links::default();
         for unit in &tables {
             let syms = classes::read(unit, &hierarchy, package)?;
-            links.declare(unit, &syms)?;
-            symbols.push(syms);
+            let module = links.declare(unit, &syms)?;
+            symbols.push((module, syms));
         }
         let mut app = hierarchy.application;
         let mut out = Self {
@@ -499,7 +500,7 @@ impl<'a> Tables<'a> {
 
     fn compile(
         &self,
-        symbols: classes::Symbols,
+        (module, symbols): (registry::Module, classes::Symbols),
         links: &link::Links<'_>,
         out: &mut Program,
         string_base: usize,
@@ -543,6 +544,10 @@ impl<'a> Tables<'a> {
             out.entry = screen_ids[&owner];
         }
         let method_base = out.methods.len();
+        let mut imports =
+            links
+                .registry
+                .imports(module, method_base, types.len(), methods.len())?;
         if let Some(definition) = &factory
             && out.factory.replace(definition.bind(method_base)?).is_some()
         {
@@ -625,17 +630,13 @@ impl<'a> Tables<'a> {
             }
             let Some(body) = bodies.get(&i) else {
                 let key = (class(m.class)?, name, proto.descriptor.as_str());
-                if let Some(&id) = links.base_methods.get(&key) {
-                    // A local duplicate method_id must not borrow another
-                    // slot's body. Only an external parent needs relocation.
-                    if (method_base..method_base + methods.len()).contains(&id) {
-                        return Err(Bad);
-                    }
+                if let Some(definition) = imports.resolve(m.class, i, key)? {
+                    let is_static = definition.kind == registry::Kind::Helper;
                     targets.push(Target {
-                        call: Call::Local(id),
-                        argc: proto.count + 1,
-                        is_static: false,
-                        returns: false,
+                        call: Call::Local(definition.site.slot),
+                        argc: proto.count + u8::from(!is_static),
+                        is_static,
+                        returns: is_static && !proto.descriptor.ends_with(")V"),
                     });
                     continue;
                 }
@@ -650,19 +651,6 @@ impl<'a> Tables<'a> {
                         argc: 2,
                         is_static: false,
                         returns: false,
-                    });
-                    continue;
-                }
-                if let Some(&id) = links.helpers.get(&key) {
-                    // Only references from another DEX may borrow a body.
-                    if (method_base..method_base + methods.len()).contains(&id) {
-                        return Err(Bad);
-                    }
-                    targets.push(Target {
-                        call: Call::Local(id),
-                        argc: proto.count,
-                        is_static: true,
-                        returns: !proto.descriptor.ends_with(")V"),
                     });
                     continue;
                 }

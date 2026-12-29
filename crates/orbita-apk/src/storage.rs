@@ -133,13 +133,33 @@ pub fn signed_startup(
     fs: &MemoryVolume,
     path: &str,
 ) -> core::result::Result<SignedStartup, SignatureError> {
+    signed(fs, path, |size, read| SignedStartup::read_at(size, read))
+}
+
+/// Verify one local APK and review inter-DEX constructor and lifecycle
+/// references. A cold source must support ranges. No launch is requested.
+pub fn signed_modules(
+    fs: &MemoryVolume,
+    path: &str,
+) -> core::result::Result<SignedModules, SignatureError> {
+    signed(fs, path, |size, read| SignedModules::read_at(size, read))
+}
+
+fn signed<T>(
+    fs: &MemoryVolume,
+    path: &str,
+    inspect: impl FnOnce(
+        usize,
+        &mut dyn FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> core::result::Result<T, SignatureError>,
+) -> core::result::Result<T, SignatureError> {
     let size = literal_size(fs, path, orbita_zip::MAX_MANIFEST_REPORT)?;
     fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
     match fs.file_source(path) {
-        Ok(source) => SignedStartup::read_at(size as usize, |at, out| source.read_at(at, out).ok()),
+        Ok(source) => inspect(size as usize, &mut |at, out| source.read_at(at, out).ok()),
         Err(FsError::Unsupported) => {
             let bytes = version(fs, path, size)?;
-            SignedStartup::read_at(bytes.len(), |at, out| {
+            inspect(bytes.len(), &mut |at, out| {
                 out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
                 Some(out.len())
             })

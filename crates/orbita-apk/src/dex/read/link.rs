@@ -34,11 +34,10 @@ impl Budget {
 #[derive(Default)]
 pub(super) struct Links<'a> {
     pub screens: BTreeMap<&'a str, usize>,
-    pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
+    pub registry: registry::Registry<'a>,
     pub instances: BTreeMap<&'a str, u8>,
     pub members: BTreeMap<(&'a str, &'a str, &'a str), Target>,
     pub bootstrap: BTreeMap<usize, (&'a str, application::Scope)>,
-    pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     base_ids: BTreeSet<usize>,
     pub inherited: fields::Catalog<'a>,
     resources: BTreeMap<(&'a str, &'a str), (usize, i32)>,
@@ -74,15 +73,22 @@ impl<'a> Links<'a> {
         Ok((kinds, bindings))
     }
 
+    pub fn base(&self, key: registry::Key<'_>) -> Option<usize> {
+        let definition = self.registry.get(key)?;
+        (definition.kind == registry::Kind::Base).then_some(definition.site.slot)
+    }
+
+    pub fn has_bases(&self) -> bool {
+        !self.base_ids.is_empty()
+    }
+
     /// Resolve onCreate from a *verified base*, including classes without
     /// an override. Constructors never use this search. A screen, helper,
     /// absent class or method_id alone cannot introduce a superclass.
     pub fn inherited_create<'b>(&'b self, mut owner: &'b str) -> Option<Call> {
         for _ in 0..inheritance::MAX_BASES {
-            if !self.base_methods.contains_key(&(owner, "<init>", "()V")) {
-                return None;
-            }
-            if let Some(&id) = self.base_methods.get(&(owner, "onCreate", BUNDLE)) {
+            self.base((owner, "<init>", "()V"))?;
+            if let Some(id) = self.base((owner, "onCreate", BUNDLE)) {
                 return Some(Call::Local(id));
             }
             owner = self.inherited.parent(owner)?;
@@ -97,7 +103,12 @@ impl<'a> Links<'a> {
         self.base_ids.contains(&id)
     }
 
-    pub fn declare(&mut self, unit: &'a Tables<'_>, symbols: &classes::Symbols) -> Result<()> {
+    pub fn declare(
+        &mut self,
+        unit: &'a Tables<'_>,
+        symbols: &classes::Symbols,
+    ) -> Result<registry::Module> {
+        let module = self.registry.module(unit.types.len(), unit.methods.len())?;
         // Hierarchy already rejected duplicate class definitions, including
         // non-screen classes, before checking the per-file declarations.
         for &id in symbols.screens.keys() {
@@ -139,7 +150,11 @@ impl<'a> Links<'a> {
                 // Only these two non-static methods may be bound by an
                 // immediate child. Lineage checks each use after decoding.
                 if !matches!((method, proto), ("<init>", "()V") | ("onCreate", BUNDLE))
-                    || self.base_methods.insert(key, id).is_some()
+                    || self
+                        .registry
+                        .declare(module, m.class, index, key, registry::Kind::Base)?
+                        .slot
+                        != id
                 {
                     return Err(Error::Framework);
                 }
@@ -148,7 +163,12 @@ impl<'a> Links<'a> {
                 && !symbols.screens.contains_key(&m.class)
                 && !matches!(method, "<init>" | "<clinit>")
             {
-                if self.helpers.insert(key, id).is_some() {
+                if self
+                    .registry
+                    .declare(module, m.class, index, key, registry::Kind::Helper)?
+                    .slot
+                    != id
+                {
                     return Err(Bad);
                 }
                 if let Some(scope) = body.bootstrap {
@@ -172,7 +192,7 @@ impl<'a> Links<'a> {
         self.fields += symbols.fields.len();
         self.types += unit.types.len();
         self.methods += unit.methods.len();
-        Ok(())
+        Ok(module)
     }
 }
 

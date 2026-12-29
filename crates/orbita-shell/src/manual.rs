@@ -122,6 +122,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("android list / open ID / remove ID", "Список, запуск и удаление APK", "List, open or remove APKs"),
         ("android manifest / constructors FILE.apk", "Манифест или связи DEX без запуска", "Manifest or DEX links without execution"),
         ("android check-startup FILE.apk", "Подпись и первый DEX без запуска", "Signature and primary DEX without execution"),
+        ("android check-modules FILE.apk", "Подпись и связи между DEX без запуска", "Signature and DEX links without execution"),
         ("android inspect FILE.apk [LANG]", "Разобрать APK", "Inspect APK"),
         ("android install FILE.apk", "Установка APK", "Install APK"),
     ]),
@@ -328,9 +329,17 @@ mod tests {
         for (english, label) in [(false, "Подпись"), (true, "Signature")] {
             let result = page("android", None, english, false).unwrap();
             assert_eq!(result.total, 1);
-            assert!(result.rows.iter().any(|&(usage, help)| {
-                usage == "android check-startup FILE.apk" && help.starts_with(label)
-            }));
+            for command in [
+                "android check-startup FILE.apk",
+                "android check-modules FILE.apk",
+            ] {
+                assert!(
+                    result
+                        .rows
+                        .iter()
+                        .any(|&(usage, help)| { usage == command && help.starts_with(label) })
+                );
+            }
         }
     }
 
