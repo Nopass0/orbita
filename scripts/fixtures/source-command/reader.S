@@ -357,7 +357,28 @@ _start:
     add $20, %rsi
     cmp %rdi, %rsi
     jb .Lowner
+.ifdef ORBITA_DESKTOP
     jmp .Lbad
+.else
+    /* A linked PIE can reserve .tbss in a gap. With no initial bytes
+     * the linker only allocates per-thread zeroes. Do not infer a LOAD
+     * or read a byte here. Both coordinates must precede the final
+     * span (it may contain moved symbols). The dynamic table always
+     * has a nonempty template and still needs a complete RW owner. */
+    test %rbp, %rbp
+    jz .Lbad
+    cmpq $0, 32(%r15)
+    jne .Lbad
+    mov 16(%r15), %rax
+    add 40(%r15), %rax
+    mov -20(%rdi), %edx
+    cmp %rdx, %rax
+    ja .Lbad
+    mov -16(%rdi), %edx
+    cmp 8(%r15), %rdx
+    jb .Lbad
+    jmp .Ldynamic_owner
+.endif
 .Lowned:
 .ifdef ORBITA_DESKTOP
     lea 64(%r13), %rax              /* TLS and DYNAMIC belong to first RW. */
@@ -374,6 +395,7 @@ _start:
     jz .Lreply
     cmp %rbp, %r15
     je .Ltable
+.Ldynamic_owner:
     mov %rbp, %r15
     lea 24(%r13), %rsi
     jmp .Lowner

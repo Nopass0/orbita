@@ -1,7 +1,7 @@
 use super::*;
 
 const WORDS: usize = DirectRoot::READER_FRAMES;
-const TEXT: [u8; 4080] = [0xab; 4080];
+const TEXT: [u8; 4133] = [0xab; 4133];
 const ARGS: [u8; 240] = [0x57; 240];
 
 struct Check {

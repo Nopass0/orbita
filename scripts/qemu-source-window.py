@@ -146,7 +146,7 @@ def admission(log, *, size, metadata, embedded, reader_profile, batched, rejecte
     if reader_profile in ("high", "both"):
         take(f"source-code: pid={reader} sparse_rx_bytes=4096")
     if embedded:
-        take(f"source-reader: pid={reader} embedded_bytes=4080")
+        take(f"source-reader: pid={reader} embedded_bytes=4133")
     if (initial % 16 or initial + free != 8192 or free < 5120
             or begin + access + opening + reading + checking != ready
             or not begin + access + opening <= entered - prepare <= entered <= ready - checking):

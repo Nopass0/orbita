@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 // The embedded reader is part of the verified kernel. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
-static EMBEDDED: &[u8; 4080] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; 4133] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(any(feature = "test-source-embedded", feature = "desktop-source-window"))]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(any(feature = "test-source-embedded", feature = "desktop-source-window")))]

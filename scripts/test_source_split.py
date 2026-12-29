@@ -119,6 +119,22 @@ class SplitSymbols(unittest.TestCase):
         struct.pack_into("<Q", data, TABLE+16*2+8, 0x1300)
         self.assertEqual(self.read(data)["result"], "declined")
 
+    def test_pure_tbss_in_a_gap_is_not_an_initialized_mapping(self):
+        def check(offset=0x6000, start=0x7000, width=0, length=24, alignment=8, flags=4):
+            data = sample()
+            PROGRAM.pack_into(data, 64+7*56, 7, flags, offset, start, start, width, length, alignment)
+            return self.read(data)["result"]
+        self.assertEqual(check(), "ranges")
+        self.assertEqual(check(offset=0x8000, start=0x9000, length=0x1000), "ranges")
+        for case in (dict(width=1), dict(flags=6), dict(length=0), dict(alignment=3),
+                     dict(offset=0x8008), dict(start=0xaff0), dict(start=0x7001),
+                     dict(start=0xffffffF8), dict(length=1 << 32)):
+            with self.subTest(**case):
+                self.assertEqual(check(**case), "declined")
+        data = sample()
+        struct.pack_into("<Q", data, 64 + 8*56 + 16, 0x9300)
+        self.assertEqual(self.read(data)["result"], "declined")
+
     def test_names_versions_and_backing_cannot_be_forged(self):
         for at, fmt, value in [
             (TABLE+16*14+8, "Q", SIZE), (TABLE+16*15+8, "Q", SIZE+1),

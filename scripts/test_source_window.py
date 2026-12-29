@@ -18,7 +18,7 @@ native: source reader_pid=1 bytes=31328 header_bytes=848 regions=4 begin_us=1000
 source-extra: pid=1 bytes=981
 source-stack: pid=1 committed_bytes=8192 initial_bytes=240 free_bytes=7952
 source-code: pid=1 sparse_rx_bytes=4096
-source-reader: pid=1 embedded_bytes=4080
+source-reader: pid=1 embedded_bytes=4133
 """
 ADMIT = "source-window: pid=2 system_bytes=2345560 opened_us=2800 verified_us=4700\n"
 DISK = "source-disk: pid=2 requests=11 sectors=4656 callback_bytes=1806336\n"
@@ -129,10 +129,10 @@ class SourceWindow(unittest.TestCase):
 
     def test_inconsistent_time_identity_checks_bytes_or_input_are_rejected(self):
         for original, wrong in [
-            ("calls=7", "calls=9"), ("bytes=31328", "bytes=4080"), ("header_bytes=848", "header_bytes=792"),
+            ("calls=7", "calls=9"), ("bytes=31328", "bytes=4133"), ("header_bytes=848", "header_bytes=792"),
             ("unknown=0", "unknown=1"), ("reader=true", "reader=false"), ("pid=2", "pid=1"),
             ("ready_us=2700", "ready_us=2701"), ("prepare_us=800", "prepare_us=801"),
-            ("free_bytes=7952", "free_bytes=4000"), ("embedded_bytes=4080", "embedded_bytes=3334"),
+            ("free_bytes=7952", "free_bytes=4000"), ("embedded_bytes=4133", "embedded_bytes=3334"),
             ("bytes=981", "bytes=646"), ("opened_us=2800", "opened_us=2500"),
             ("verified_us=4700", "verified_us=2000"), ("frame_us=17000", "frame_us=1699"),
             ("system_bytes=2345560", "system_bytes=2220792"), ("requests=11", "requests=9"),
