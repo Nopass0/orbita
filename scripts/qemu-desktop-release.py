@@ -14,6 +14,7 @@ import time
 
 import desktop_browser
 import desktop_browser_page
+import desktop_child_report
 import desktop_release as release
 import desktop_reuse as reuse
 import desktop_reuse_pair as paired
@@ -192,7 +193,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                         if len(frames) > limit - 7:
                             break
                         page.press(qmp, action, record)
-                    if page.report["rendered"]:
+                    if page.report["rendered"] or page.report.get("input_blocked"):
                         break
                 elif sample.start >= start + browser.report["confirmed_ns"] + 8_000_000_000:
                     break
@@ -231,6 +232,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     if page is not None:
         result = page.result(job)
         report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
+        report["child_history"] = desktop_child_report.read(before, after, job)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
     if dialog is not None:
         dialog.finish(report, before, after, root / "packages.img")

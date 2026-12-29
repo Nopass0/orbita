@@ -2,6 +2,8 @@
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
+#[cfg(feature = "desktop-usb-child-proof")]
+mod child_proof;
 mod file;
 #[cfg(feature = "desktop-usb-key-proof")]
 mod key_proof;
@@ -337,6 +339,8 @@ pub(super) struct Session {
     frames: u64,
     #[cfg(feature = "desktop-usb-outcome")]
     presented_owner: Option<u32>,
+    #[cfg(feature = "desktop-usb-child-proof")]
+    child_proof: child_proof::Probe,
     #[cfg(feature = "desktop-usb-key-proof")]
     key_proof: key_proof::Probe,
     #[cfg(feature = "test-kit")]
@@ -388,6 +392,8 @@ impl Session {
             frames: 0,
             #[cfg(feature = "desktop-usb-outcome")]
             presented_owner: None,
+            #[cfg(feature = "desktop-usb-child-proof")]
+            child_proof: child_proof::Probe::default(),
             #[cfg(feature = "desktop-usb-key-proof")]
             key_proof: key_proof::Probe::default(),
             #[cfg(feature = "test-kit")]
@@ -965,6 +971,8 @@ impl Session {
         let now = monotonic_ms();
         #[cfg(feature = "desktop-usb-key-proof")]
         let mut queued = None;
+        #[cfg(feature = "desktop-usb-child-proof")]
+        let mut proof_owner = None;
         let event = BRIDGE
             .lock()
             .as_mut()
@@ -972,6 +980,10 @@ impl Session {
                 #[cfg(feature = "desktop-usb-key-proof")]
                 {
                     queued = Some((b.owner, b.inbox.pending_actions()));
+                }
+                #[cfg(feature = "desktop-usb-child-proof")]
+                {
+                    proof_owner = Some(b.owner);
                 }
                 b.take_event(now)
             })
@@ -1025,6 +1037,13 @@ impl Session {
         if let Some(first) = first_key {
             let receipt = first.finish(step.keys, step.parked, app.statistics().protocol_errors);
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
+        }
+        #[cfg(feature = "desktop-usb-child-proof")]
+        if self.frames != 0 && self.presented_owner.is_some() {
+            self.child_proof.record(
+                self.presented_owner, proof_owner, now, app.child_exits(),
+                |line| orbita_platform::log_record_fmt(line),
+            );
         }
         self.keys += step.keys as u64;
         // A full wait scan may back off. Charge elapsed work against that

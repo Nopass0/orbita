@@ -647,6 +647,8 @@ impl Machine<'_> {
         if self.tasks.pending.is_empty() {
             self.exit = Some(code)
         } else {
+            #[cfg(all(feature = "source-child-proof", not(feature = "tools")))]
+            self.family.child_proof.thread();
             self.tasks.exiting = Some(code)
         }
     }

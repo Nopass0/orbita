@@ -17,6 +17,8 @@ use core::mem;
 
 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
 mod census;
+#[cfg(all(feature = "source-child-proof", not(feature = "tools")))]
+mod child_proof;
 #[cfg(not(feature = "tools"))]
 mod fault;
 mod fs;
@@ -177,6 +179,8 @@ struct Zombie {
 pub(super) struct Family {
     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
     receipt: reaped::Receipt,
+    #[cfg(all(feature = "source-child-proof", not(feature = "tools")))]
+    pub(super) child_proof: child_proof::Proof,
     active: Identity,
     queue: VecDeque<Branch>,
     zombies: BTreeMap<u64, Zombie>,
@@ -217,6 +221,8 @@ impl Default for Family {
             queue: VecDeque::new(),
             #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
             receipt: reaped::Receipt::default(),
+            #[cfg(all(feature = "source-child-proof", not(feature = "tools")))]
+            child_proof: child_proof::Proof::default(),
             zombies: BTreeMap::new(),
             pidfds: BTreeMap::new(),
             next: 1,
@@ -859,6 +865,10 @@ impl Machine<'_> {
                     keep = branch.actions[SIGCHLD as usize - 1]
                         .report_child_exit(&mut branch.tasks, branch.identity.scope.local(id), status);
                 }
+            }
+            #[cfg(all(feature = "source-child-proof", not(feature = "tools")))]
+            if id != 1 {
+                self.family.child_proof.child(status, b.identity.execed, keep);
             }
             if keep {
                 self.family.zombies.insert(id, Zombie {

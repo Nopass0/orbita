@@ -331,10 +331,15 @@ class Page:
                     last = sample.finish
                     self.report["progress_ns"].append(last-self.start)
             typed, sample = capture("typed")
-            if (sample.start < last or sample.finish <= sample.start or not _chrome(_rgb(typed))
+            if sample.start < last or sample.finish <= sample.start:
+                raise ValueError("stale typed address capture")
+            if (not _chrome(_rgb(typed))
                     or _address_digest(typed) in (ADDRESS_SHA256, SELECTED_SHA256)
                     or _ink(typed[2], 618, 298, 539, 31) < 460):
-                raise ValueError("unconfirmed typed address")
+                # Preserve the film and the numeric owner reports even if
+                # the client did not process the input. Never send Enter.
+                self.report.update(input_blocked=True, blocked_ns=sample.finish-self.start)
+                return
             self.report["typed_ns"] = sample.finish-self.start
             anchor = time.monotonic_ns()
             if anchor < sample.finish:
@@ -356,4 +361,6 @@ class Page:
         if (self.report["rendered"] and job.get("pid") == self.owner
                 and "mount_ms" in job and len(self.report["presses"]) == len(ACTIONS)):
             return "offline_page_rendered"
+        if self.report.get("input_blocked"):
+            return "address_input_unconfirmed"
         return "offline_page_unconfirmed"

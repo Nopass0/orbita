@@ -63,6 +63,8 @@ desktop-usb-outcome = [
 desktop-usb-key-proof = [
     "desktop-usb-outcome", "orbita-ui/source-key-proof", "orbita-linux-abi/source-key-proof",
 ]
+# Bounded exit status receipts for a running, already presented USB job.
+desktop-usb-child-proof = ["desktop-usb-outcome", "orbita-linux-abi/source-child-proof"]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.

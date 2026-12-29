@@ -97,6 +97,23 @@ class OfflinePage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 page.keyboard(before, after, owner)
 
+    def test_an_unchanged_field_retains_diagnostics_and_never_receives_enter(self):
+        initial, qmp = frame(), Mock()
+        self.allow_fixture()
+        probe = page.Page(0)
+        probe.pending = "navigate"
+        probe.owner = JOB["pid"]
+        probe.report["presses"] = [{"action": "address"}, {"action": "focus"}]
+        captures = Mock(side_effect=[(initial, Sample(t, t+1)) for t in (14, 18, 21, 28)])
+        with patch.object(page.time, "monotonic_ns", return_value=12), patch.object(page.time, "sleep"):
+            probe.press(qmp, "navigate", captures)
+        self.assertTrue(probe.report["input_blocked"])
+        self.assertNotIn("enter_ns", probe.report)
+        self.assertEqual(qmp.call.call_count, len(page.URL))
+        self.assertEqual(probe.result(JOB), "address_input_unconfirmed")
+        with self.assertRaises(ValueError):
+            probe.press(qmp, "navigate", captures)
+
     def test_wrong_address_never_receives_a_click(self):
         probe, qmp = page.Page(0), Mock()
         fake = frame()

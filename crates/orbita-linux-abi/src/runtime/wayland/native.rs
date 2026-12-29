@@ -460,6 +460,13 @@ impl<'a> Desktop<'a> {
         self.machine.family.wait_outcome()
     }
 
+    /// Totals and the first 32 process exits, including non-waitable children.
+    /// Excludes the primary process and never consumes any wait status.
+    #[cfg(feature = "source-child-proof")]
+    pub fn child_exits(&self) -> (u32, u32, impl ExactSizeIterator<Item = impl core::fmt::Display + '_> + '_) {
+        self.machine.family.child_proof.snapshot()
+    }
+
     /// Numeric history of the same first stopped group as launch_outcome().
     #[cfg(feature = "source-outcome")]
     pub fn child_outcome(&self) -> Option<impl core::fmt::Display + '_> {

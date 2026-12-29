@@ -90,6 +90,8 @@ syscall-tail = []
 source-outcome = ["syscall-tail"]
 # Inspect only the currently presented key target for an explicit USB input probe.
 source-key-proof = ["source-outcome"]
+# Keep bounded, anonymous process exits separate from individual thread exits.
+source-child-proof = ["source-outcome"]
 # Time one pointer release and same-surface capture without collecting a syscall tail.
 input-profile = []
 # Two isolated native user frames per turn, only for the kernel test kit.

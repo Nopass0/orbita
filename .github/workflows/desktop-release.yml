@@ -81,7 +81,7 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
-            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page
+            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_child_report
       - name: Check private browser helper layout and parent binding
         if: inputs.crashpad
         run: |
@@ -153,7 +153,7 @@ jobs:
           if [[ "${{ inputs.resource_table }}" == true ]]; then features+=,desktop-usb-resource-table; fi
           if [[ "${{ inputs.reexec }}" == true ]]; then features+=,desktop-usb-reexec; fi
           if [[ "${{ inputs.offline_page }}" == true ]]; then
-            features+=,desktop-usb-key-proof,desktop-usb-reuse
+            features+=,desktop-usb-key-proof,desktop-usb-child-proof,desktop-usb-reuse
           fi
           case "$APP" in
             discord)
