@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -308,9 +308,11 @@ jobs:
                 cargo test --locked -p orbita-hw --lib --features protected-csw -- usb_storage::
               fi
               ;;
-            fast-index|fast-index-reads|fast-port)
+            fast-index|fast-index-reads|fast-port|fast-worker)
               command -v mshowfat
-              if [[ "$variant" == fast-port ]]; then
+              if [[ "$variant" == fast-worker ]]; then
+                cargo test --locked -p orbita-linux-abi --lib --features source-desktop-disk,source-system,private-fork,worker-budget -- wayland::tests::startup
+              elif [[ "$variant" == fast-port ]]; then
                 cargo test --locked -p orbita-hw --lib --features protected-usb -- usb_storage
               fi
               PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_index test_desktop_usb_index_reads test_desktop_usb_pairs test_qemu_desktop_usb

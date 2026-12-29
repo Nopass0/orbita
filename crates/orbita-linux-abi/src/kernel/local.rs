@@ -6,33 +6,33 @@ const LIMIT: u16 = 64;
 const SECOND: u64 = 1_000_000_000;
 
 /// Ordinary builds return only the number of successful same-root replies.
-#[cfg(not(any(feature = "repeat-profile", feature = "source-outcome")))]
+#[cfg(not(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome")))]
 pub type LocalReplies = u16;
 
-/// Diagnostics travel with this validated entry, including when a fault
+/// The optional scheduling suffix and fault belong to this entry, even if a fault
 /// follows a batch of local replies. No task-global last-fault slot.
-#[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+#[cfg(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LocalReplies {
     count: u16,
-    #[cfg(feature = "repeat-profile")]
+    #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
     pub(crate) tail: [u8; 2],
     #[cfg(feature = "source-outcome")]
     pub(crate) fault: [u8; 4],
 }
 
-#[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+#[cfg(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome"))]
 impl LocalReplies {
     /// The second entry can contain the fatal stop even when it completed
     /// no new local replies. Preserve the original count and overflow rules.
     pub fn checked_add(self, next: Self) -> Option<Self> {
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
         let merged = match (self.count, next.count) {
             (0, _) => next,
             (_, 0) => self,
             _ => return None,
         };
-        #[cfg(not(feature = "repeat-profile"))]
+        #[cfg(not(any(feature = "repeat-profile", feature = "worker-budget")))]
         let merged = Self { count: self.count.checked_add(next.count)?, ..self };
         #[cfg(feature = "source-outcome")]
         let merged = Self { fault: next.fault, ..merged };
@@ -70,7 +70,7 @@ impl LocalReplies {
 pub struct LocalCalls {
     labels: Linux,
     completed: u16,
-    #[cfg(feature = "repeat-profile")]
+    #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
     tail: [u8; 2],
 }
 
@@ -80,7 +80,7 @@ impl LocalCalls {
         Self {
             labels,
             completed: 0,
-            #[cfg(feature = "repeat-profile")]
+            #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
             tail: [0; 2],
         }
     }
@@ -105,21 +105,21 @@ impl LocalCalls {
 
     /// Return the accounting for this stopped entry along with its CPU time.
     pub fn snapshot(&self) -> LocalReplies {
-        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome"))]
         return LocalReplies {
             count: self.completed,
-            #[cfg(feature = "repeat-profile")]
+            #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
             tail: self.tail,
             #[cfg(feature = "source-outcome")]
             fault: [0; 4],
         };
-        #[cfg(not(any(feature = "repeat-profile", feature = "source-outcome")))]
+        #[cfg(not(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome")))]
         self.completed
     }
 
     /// Read the same reply count in ordinary and diagnostic kernels.
     pub fn count(batch: LocalReplies) -> u16 {
-        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome"))]
         let batch = batch.count;
         batch
     }
@@ -137,7 +137,7 @@ impl LocalCalls {
         let result = self.with_wall(number, args, now, || (super::services()?.wall_ns)(), write);
         // Only successful replies 63 and 64 can form a contiguous ABAB
         // with the following two real traps on the very same worker.
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
         if result.is_some() && (LIMIT - 1..=LIMIT).contains(&self.completed) {
             self.tail[usize::from(self.completed - (LIMIT - 1))] =
                 u8::try_from(number).unwrap_or_default();
@@ -224,7 +224,7 @@ mod tests {
     use super::*;
     use crate::memory::{Memory, PAGE};
 
-    #[cfg(feature = "repeat-profile")]
+    #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
     #[test]
     fn full_reply_tail_counts_only_successes_and_survives_an_empty_retry() {
         let mut batch = LocalCalls::new(Linux::new(1, 17, 0).unwrap());
@@ -263,7 +263,7 @@ mod tests {
         }
         assert_eq!(prior.with_page_denial(20).fault, [7, 3, 0, 0]);
         assert_eq!(prior.with_page_denial(u64::MAX).fault, [7, 0, 0, 0]);
-        #[cfg(not(feature = "repeat-profile"))]
+        #[cfg(not(any(feature = "repeat-profile", feature = "worker-budget")))]
         assert!(LocalReplies::count_only(u16::MAX).checked_add(prior).is_none());
     }
 

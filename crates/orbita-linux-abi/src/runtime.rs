@@ -948,7 +948,7 @@ impl<'a> Machine<'a> {
             // Never carry a candidate across a return to the desktop.
             #[cfg(feature = "batch-turn")]
             self.tasks.cancel_batch_turn();
-            #[cfg(feature = "repeat-profile")]
+            #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
             self.tasks.cancel_repeat();
         }
         #[cfg(not(feature = "tools"))]
@@ -988,14 +988,14 @@ impl<'a> Machine<'a> {
             // A retry resumes an earlier blocking call. It has no reply batch.
             #[cfg(not(feature = "tools"))]
             let mut local_replies = crate::kernel::LocalReplies::default();
-            #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+            #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
             let mut repeat = None;
             if !self.tasks.take_io_retry() {
                 #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
                 if self.local.ready_signals() != 0 {
                     self.tasks.cancel_batch_turn();
                 }
-                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
                 if self.local.ready_signals() != 0 {
                     self.tasks.cancel_repeat();
                 }
@@ -1027,7 +1027,7 @@ impl<'a> Machine<'a> {
                 let local = self.linux_labels();
                 // Force a real trap through the ordinary dispatcher for
                 // exactly one entry. Do not change labels or reply counts.
-                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
                 let local = {
                     repeat = self.take_repeat(local.is_some());
                     if repeat.is_some() { None } else { local }
@@ -1186,7 +1186,7 @@ impl<'a> Machine<'a> {
             #[cfg(not(feature = "tools"))]
             launch_time!(self, RotateSyscall, self.after_entry(
                 regs, local_replies, n, result.is_ok(),
-                #[cfg(feature = "repeat-profile")] repeat,
+                #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))] repeat,
             ))?;
             #[cfg(feature = "tools")]
             launch_time!(self, RotateSyscall, self.rotate(regs, false))?;

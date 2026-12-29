@@ -56,11 +56,16 @@ pub const WORKER_HANDOFF_LIMIT: u16 = if cfg!(feature = "extended-batch") { 256 
 
 /// Active policy, not merely the build request. Other scheduler experiments
 /// keep their original behaviour if features are unified.
-#[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
-pub const REPEAT_HANDOFF: bool = cfg!(feature = "repeat-handoff") && !cfg!(any(
+#[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
+pub const REPEAT_HANDOFF: bool = (cfg!(feature = "repeat-handoff")
+    || cfg!(all(feature = "worker-budget", not(feature = "repeat-profile")))) && !cfg!(any(
     feature = "parallel-quantum", feature = "baseline-rotation", feature = "baseline-batch",
     feature = "extended-batch", feature = "batch-turn",
 ));
+
+// An existing repeat-profile pair must keep the combined limit.
+#[cfg(all(feature = "worker-budget", not(feature = "tools")))]
+pub(super) const SPLIT_BUDGET: bool = REPEAT_HANDOFF && !cfg!(feature = "repeat-profile");
 
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
@@ -123,16 +128,31 @@ impl Display {
     }
 
     #[cfg(not(feature = "tools"))]
-    pub(super) fn allow_batch_handoff(&self) -> bool {
+    pub(super) fn allow_batch_handoff(&self, #[cfg(feature = "worker-budget")] short: bool) -> bool {
         self.interactive && !self.clients.is_empty()
             && self.frame.metrics.as_deref().is_some_and(|stats| {
-                !stats.initial_configure && stats.commits == 0 && stats.batch_handoffs < WORKER_HANDOFF_LIMIT
+                if stats.initial_configure || stats.commits != 0 {
+                    return false;
+                }
+                // The last full handoff can still earn its single short
+                // return. Missed offers do not replenish the full budget.
+                #[cfg(feature = "worker-budget")]
+                if SPLIT_BUDGET && short {
+                    return stats.short_handoffs < stats.batch_handoffs
+                        && stats.short_handoffs < WORKER_HANDOFF_LIMIT;
+                }
+                stats.batch_handoffs < WORKER_HANDOFF_LIMIT
             })
     }
 
     #[cfg(not(feature = "tools"))]
-    pub(super) fn record_batch_handoff(&mut self) {
+    pub(super) fn record_batch_handoff(&mut self, #[cfg(feature = "worker-budget")] short: bool) {
         if let Some(stats) = self.frame.metrics.as_deref_mut() {
+            #[cfg(feature = "worker-budget")]
+            if SPLIT_BUDGET && short {
+                stats.short_handoffs += 1;
+                return;
+            }
             stats.batch_handoffs += 1;
         }
     }

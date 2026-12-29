@@ -262,23 +262,6 @@ pub(super) enum Miss {
     OtherLocal,
 }
 
-#[cfg(feature = "repeat-profile")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Offer {
-    pub worker: u64,
-    pub number: u64,
-    pub tail: [u8; 2],
-}
-
-#[cfg(feature = "repeat-profile")]
-impl Offer {
-    // Entries 63 and 64 were answered locally. Only use this evidence
-    // after entries 65 and 66 were each dispatched in full for this TID.
-    pub(super) fn alternating(self, number: u64) -> bool {
-        self.number != number && self.tail.map(u64::from) == [self.number, number]
-    }
-}
-
 impl Monitor {
     #[cfg(feature = "repeat-profile")]
     pub(super) fn paired_match(&mut self) {
@@ -307,7 +290,7 @@ impl Monitor {
     }
 
     #[cfg(feature = "repeat-profile")]
-    pub(super) fn other_local(&mut self, offer: Offer, number: u64) {
+    pub(super) fn other_local(&mut self, offer: super::tasks::Offer, number: u64) {
         let transition = match (offer.number, number) {
             (39, 186) => Miss::PidTid,
             (186, 39) => Miss::TidPid,

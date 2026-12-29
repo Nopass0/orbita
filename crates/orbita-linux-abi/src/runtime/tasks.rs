@@ -6,7 +6,24 @@ use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use alloc::collections::VecDeque;
 use crate::time::Duration;
 #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
-use super::launch::{Miss, Offer, Repeat};
+use super::launch::{Miss, Repeat};
+
+#[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Offer {
+    pub worker: u64,
+    pub number: u64,
+    pub tail: [u8; 2],
+}
+
+#[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
+impl Offer {
+    // Entries 63 and 64 were answered locally. Only use this evidence
+    // after entries 65 and 66 were each dispatched in full for this TID.
+    pub(super) fn alternating(self, number: u64) -> bool {
+        self.number != number && self.tail.map(u64::from) == [self.number, number]
+    }
+}
 
 // Keep the paired controls and the parallel scheduler independent.
 #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
@@ -82,7 +99,7 @@ pub(super) struct Tasks {
     after_batch: Option<u64>,
     // One full worker batch for an ordinary return from the leader. Never
     // across a process switch, wait, desktop boundary or different peer.
-    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
     repeat: Option<Offer>,
     reschedule: bool,
     extended: bool,
@@ -142,7 +159,7 @@ impl Tasks {
         self.after_batch = None;
     }
 
-    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
     pub(super) fn cancel_repeat(&mut self) {
         self.repeat = None;
     }
@@ -642,7 +659,7 @@ impl Machine<'_> {
     // Take the offer before ring 3. Only a normal, unfiltered worker entry
     // can use it. A timer, fault or deferred operation consumes this chance
     // without affecting any future entry. A queued signal always wins.
-    #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+    #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
     pub(super) fn take_repeat(&mut self, local: bool) -> Option<Offer> {
         if self.tid == 1 {
             return None;
@@ -653,16 +670,20 @@ impl Machine<'_> {
             || self.exit.is_some() || self.tasks.exiting.is_some()
             || self.tasks.wait.is_some() || self.local.ready_signals() != 0
             || self.should_pause() || self.expires.is_some_and(|limit| Instant::now() >= limit)
-            || !self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
+            || !self.display.as_deref().is_some_and(|d| d.allow_batch_handoff(
+                #[cfg(feature = "worker-budget")] true,
+            ))
             || !self.tasks.pending.iter().any(|t| t.tid == 1 && t.wait.is_none()
                 && !t.was_blocked && t.local.ready_signals() == 0)
         {
             return None;
         }
+        #[cfg(feature = "repeat-profile")]
         self.launch.repeat(Repeat::Eligible);
         if !super::wayland::REPEAT_HANDOFF {
             return None;
         }
+        #[cfg(feature = "repeat-profile")]
         self.launch.repeat(Repeat::Issued);
         Some(key)
     }
@@ -675,9 +696,9 @@ impl Machine<'_> {
         number: u64,
         success: bool,
     ) -> core::result::Result<(), String> {
-        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget", feature = "source-outcome"))]
         let completed = crate::kernel::LocalReplies::count_only(completed);
-        self.after_entry(r, completed, number, success, #[cfg(feature = "repeat-profile")] None)
+        self.after_entry(r, completed, number, success, #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))] None)
     }
 
     // A run of consecutive local queries can outlive many other useful
@@ -691,14 +712,14 @@ impl Machine<'_> {
         batch: crate::kernel::LocalReplies,
         number: u64,
         success: bool,
-        #[cfg(feature = "repeat-profile")] repeat: Option<Offer>,
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))] repeat: Option<Offer>,
     ) -> core::result::Result<(), String> {
         use crate::kernel::LocalCalls;
 
         let completed = LocalCalls::count(batch);
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
         let paired = repeat.is_some_and(|key| key.alternating(number));
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
         let early = super::wayland::REPEAT_HANDOFF && completed == 0 && success
             && repeat.is_some_and(|key| key.worker == self.tid && self.family.pid() == 1
                 && (key.number == number || paired))
@@ -722,7 +743,7 @@ impl Machine<'_> {
                 self.launch.other_local(key, number);
             }
         }
-        #[cfg(not(feature = "repeat-profile"))]
+        #[cfg(not(any(feature = "repeat-profile", feature = "worker-budget")))]
         let early = false;
         if !cfg!(any(feature = "baseline-batch", feature = "baseline-rotation"))
             && (LocalCalls::full(completed) || early)
@@ -733,12 +754,22 @@ impl Machine<'_> {
             && self.tasks.wait.is_none() && self.local.ready_signals() == 0
             && !self.should_pause()
             && self.expires.is_none_or(|limit| Instant::now() < limit)
-            && self.display.as_deref().is_some_and(super::wayland::Display::allow_batch_handoff)
+            && self.display.as_deref().is_some_and(|d| d.allow_batch_handoff(
+                #[cfg(feature = "worker-budget")] early,
+            ))
             && let Some(_main) = self.tasks.pending.iter().find(|t| t.tid == 1 && t.wait.is_none())
         {
+            // Signal delivery or a wake can invalidate the leader while
+            // the selected worker is in the ordinary dispatcher.
+            #[cfg(feature = "worker-budget")]
+            if super::wayland::SPLIT_BUDGET && early
+                && (_main.was_blocked || _main.local.ready_signals() != 0)
+            {
+                return self.rotate(r, false);
+            }
             #[cfg(feature = "batch-turn")]
             let eligible = BATCH_TURN && !_main.was_blocked && _main.local.ready_signals() == 0;
-            #[cfg(feature = "repeat-profile")]
+            #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
             let offer = !early && !_main.was_blocked && _main.local.ready_signals() == 0;
             self.preempt_thread(r)?;
             let worker = self.tid;
@@ -748,16 +779,18 @@ impl Machine<'_> {
             if !self.scheduler_parked && self.tid != worker
                 && let Some(display) = self.display.as_deref_mut()
             {
-                display.record_batch_handoff();
-                // A short stop consumes the same display budget as a full
-                // batch and cannot create another offer. No peer is skipped.
+                display.record_batch_handoff(#[cfg(feature = "worker-budget")] early);
+                // A short stop can never create another offer. Both
+                // paths went through the same FIFO poll.
                 #[cfg(feature = "repeat-profile")]
                 if early {
                     self.launch.repeat(Repeat::Handoff);
                     if self.tid == 1 {
                         self.launch.repeat(Repeat::Leader);
                     }
-                } else if offer && self.tid == 1 {
+                }
+                #[cfg(any(feature = "repeat-profile", feature = "worker-budget"))]
+                if offer && self.tid == 1 {
                     self.tasks.repeat = Some(Offer { worker, number, tail: batch.tail });
                 }
                 // No bypass of an earlier peer or of an already ready
@@ -845,7 +878,7 @@ impl Machine<'_> {
         }
         #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
         self.tasks.cancel_batch_turn();
-        #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+        #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
         self.tasks.cancel_repeat();
         if dead.is_some() || swap && self.family.count() != 0 {
             self.switch_process(dead)?;
@@ -898,7 +931,7 @@ impl Machine<'_> {
         let standard = can_extend && !self.tasks.extended;
         #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
         let worker = self.tasks.after_batch.take();
-        #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+        #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
         let repeat = self.tasks.repeat.take()
             .filter(|_| can_extend && self.local.ready_signals() == 0);
         self.tasks.extended = false;
@@ -940,7 +973,7 @@ impl Machine<'_> {
                 // Only a normal timer choosing the very same, continuously
                 // runnable worker can preserve the offer. The usual first
                 // leader extension and the subsequent FIFO poll are unchanged.
-                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                #[cfg(all(any(feature = "repeat-profile", feature = "worker-budget"), not(feature = "tools")))]
                 if let Some(key) = repeat {
                     let next = &self.tasks.pending[i];
                     if key.worker == next.tid && next.wait.is_none() && !next.was_blocked

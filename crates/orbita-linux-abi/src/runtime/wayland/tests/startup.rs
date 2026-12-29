@@ -201,3 +201,11 @@ fn a_woken_waiter_is_selected_before_an_already_runnable_peer() {
         feature = "baseline-batch", feature = "extended-batch", feature = "batch-turn"))
 ))]
 mod repeat;
+
+#[cfg(all(
+    feature = "worker-budget",
+    not(any(feature = "parallel-quantum", feature = "baseline-rotation",
+        feature = "baseline-batch", feature = "extended-batch",
+        feature = "batch-turn", feature = "repeat-profile"))
+))]
+mod budget;

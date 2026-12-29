@@ -153,10 +153,19 @@ class Summary(unittest.TestCase):
                 (folder / "results.json").write_text(json.dumps(r))
 
     def test_fast_port_requires_one_consistent_switch_and_two_matching_full_images(self):
-        trial = cases.FAST_PORT
-        flag = "--fast-port-pair"
+        self.check_full_pair(cases.FAST_PORT, "--fast-port-pair", "desktop-usb-port")
+
+    def test_fast_worker_is_the_only_changed_feature_and_rejects_other_pair_flags(self):
+        self.check_full_pair(cases.FAST_WORKER, "--fast-worker-pair", "desktop-worker-budget")
+        for name in (cases.FAST_PORT, cases.FAST_WORKER, FULL):
+            self.assertFalse(cases.valid_sample(name, {"--fast-port-pair", "--fast-worker-pair"},
+                                                run=True, full=True, profile=False))
+        self.assertFalse(cases.valid_sample(cases.FAST_WORKER, {"--fast-port-pair"},
+                                            run=True, full=True, profile=False))
+
+    def check_full_pair(self, trial, flag, feature):
         self.assertEqual(cases.fields(trial),
-                         (trial, FULL, cases.FAST, "desktop-usb-port", flag, "-", "1"))
+                         (trial, FULL, cases.FAST, feature, flag, "-", "1"))
         for policy in [trial, FULL]:
             self.assertTrue(cases.valid_sample(policy, {flag}, run=True, full=True, profile=False))
             for options, run, full, profile in [

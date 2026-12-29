@@ -29,7 +29,8 @@ FAST_READS = "fast-index-reads"
 ARCHIVE_TRIALS = (FAST_INDEX, FAST_READS)
 ARCHIVE_MODES = (FAST_FULL, *ARCHIVE_TRIALS)
 FAST_PORT = "fast-port"
-FULL_TRIALS = (FAST_PORT,)
+FAST_WORKER = "fast-worker"
+FULL_TRIALS = (FAST_PORT, FAST_WORKER)
 
 # All names are internal constants. The caller can only select one row.
 # Compact media have their own disk, command and acceptance criteria.
@@ -53,6 +54,7 @@ PAIRS = {
     FAST_INDEX: Pair("desktop-usb-index", FAST_FULL, FAST, "--fast-index-pair"),
     FAST_READS: Pair("desktop-usb-index-reads", FAST_INDEX, FAST + ",desktop-usb-index", "--index-reads-pair"),
     FAST_PORT: Pair("desktop-usb-port", FAST_FULL, FAST, "--fast-port-pair"),
+    FAST_WORKER: Pair("desktop-worker-budget", FAST_FULL, FAST, "--fast-worker-pair"),
 }
 
 MEASURED = tuple(name for name, pair in PAIRS.items() if pair.profile)

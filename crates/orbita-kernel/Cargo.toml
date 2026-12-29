@@ -50,6 +50,8 @@ desktop-usb-outcome = [
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.
 desktop-local-profile = ["desktop-usb-work"]
+# One short FIFO return per completed worker batch, without launch instrumentation.
+desktop-worker-budget = ["desktop-usb-files", "orbita-linux-abi/worker-budget"]
 # The measurement is identical across both variants of the group comparison.
 desktop-group-profile = ["desktop-usb-work", "orbita-linux-abi/launch-groups"]
 desktop-rx32 = ["desktop-usb-files", "orbita-linux-abi/source-rx32"]

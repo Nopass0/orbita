@@ -212,6 +212,8 @@ pub(super) struct Frames {
     pub(super) leader_turns: u16,
     #[cfg(not(feature = "tools"))]
     pub(super) batch_handoffs: u16,
+    #[cfg(all(feature = "worker-budget", not(feature = "tools")))]
+    pub(super) short_handoffs: u16,
     #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
     pub(super) batch_turns: u16,
     pub(super) requests: u64,

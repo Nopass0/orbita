@@ -98,6 +98,8 @@ batch-turn = ["launch-profile"]
 # just its next local reply budget. The controls still use the same FIFO.
 repeat-profile = ["launch-profile"]
 repeat-handoff = ["repeat-profile"]
+# Keep the ordinary full-batch budget independent of short FIFO returns.
+worker-budget = []
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 
