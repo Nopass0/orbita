@@ -10,12 +10,32 @@ const INTERVAL_MS: u64 = 250;
 pub(super) struct Probe {
     owner: Option<u32>,
     reported: u32,
+    fault_reported: bool,
     summaries: u8,
     previous: Option<(u32, u32)>,
     next: u64,
 }
 
 impl Probe {
+    /// SIGSEGV in wait status alone is insufficient. Require the CPU
+    /// observation from the same owner before publishing a numeric history.
+    pub(super) fn fault(
+        &mut self,
+        presented: Option<u32>,
+        active: Option<u32>,
+        detail: Option<impl fmt::Display>,
+        mut log: impl FnMut(fmt::Arguments<'_>),
+    ) {
+        let Some(pid) = self.owner else { return };
+        if self.fault_reported || self.reported == 0 || Some(pid) != presented || active != presented {
+            return;
+        }
+        if let Some(detail) = detail {
+            self.fault_reported = true;
+            log(format_args!("usb-child-fault: pid={pid}{detail}"));
+        }
+    }
+
     /// Called only after a successful turn. Keep the exits made before
     /// presentation and flush each just once while the parent is alive.
     pub(super) fn record<T: fmt::Display>(

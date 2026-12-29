@@ -1,4 +1,21 @@
 use super::*;
+
+#[test]
+fn first_exception_requires_a_presented_exit_of_the_same_owner() {
+    let mut p = Probe::default();
+    let row = " fault=3/1/2/0/0/5/0/0/0/0 ce=- cf=- recent=- proc=-";
+    p.fault(Some(3), Some(3), Some(row), |_| panic!());
+    collect(&mut p, 0, 0, 1);
+    p.fault(Some(3), Some(3), Some(row), |_| panic!());
+    collect(&mut p, 1, 1, 3);
+    p.fault(Some(3), Some(4), Some(row), |_| panic!());
+    p.fault(Some(4), Some(4), Some(row), |_| panic!());
+    p.fault(Some(3), Some(3), None::<&str>, |_| panic!());
+    let mut log = String::new();
+    p.fault(Some(3), Some(3), Some(row), |s| log.push_str(&s.to_string()));
+    assert_eq!(log, alloc::format!("usb-child-fault: pid=3{row}"));
+    p.fault(Some(3), Some(3), Some(row), |_| panic!());
+}
 use alloc::{string::{String, ToString}, vec::Vec};
 
 const ROW: &str = "exec=0 kept=1 code=0 signal=11 threads=2";

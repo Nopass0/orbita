@@ -18,6 +18,26 @@ class ChildReport(unittest.TestCase):
         self.assertEqual(len(result["summaries"]), 2)
         self.assertEqual([(r["code"], r["signal"]) for r in result["exits"]], [(0, 11), (139, 0)])
 
+    def test_frozen_exception_needs_an_exit_not_an_application_status(self):
+        line = ("usb-child-fault: pid=3 fault=3/1/2/0/0/5/1/19/1/1 ce=3/59/2/1 cf=1/1/0,2/0/2 "
+                "recent=3/59/2/1,3/1/0/1 proc=1/5,2/0\r\n")
+        receipt = report.read("", ROW + TOTAL + line, JOB)
+        fault = receipt["first_fault"]
+        self.assertEqual(fault["vector"], 13)
+        self.assertEqual(fault["proc"], [[1, "status"], [2, None]])
+        self.assertEqual(fault["recent"], [[3, 59, 2, 1], [3, 1, 0, 1]])
+        self.assertNotIn("first_fault", report.read("", ROW, JOB))
+        for invalid in (line, ROW + line + line, ROW + line.rstrip(),
+                        ROW.replace("signal=11", "signal=0") + line,
+                        ROW + line.replace("pid=3", "pid=9"),
+                        ROW + line.replace("proc=1/5", "proc=2/5"),
+                        ROW + line.replace("ce=3", "ce=1"),
+                        ROW + line.replace("fault=3", "fault=1"),
+                        ROW + line.replace("recent=", "data=private recent="),
+                        ROW + line.replace("fault=3/1/2/0/0/5/1/19/1/1", "fault=-")):
+            with self.assertRaises(ValueError):
+                report.read("", invalid, JOB)
+
     def test_invalid_format_owner_and_counter_sequences(self):
         for value in [ROW + ROW, ROW.strip(), "x" + ROW, ROW + TOTAL + TOTAL, TOTAL,
                       ROW.replace("code=0", "code=139"), ROW.replace("signal=11", "signal=65"),

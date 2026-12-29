@@ -93,6 +93,36 @@ impl Tail {
     }
 }
 
+/// Unlike a failed launch, the app may keep running after a tab goes
+/// away. Restrict this receipt to the first stopped group's frozen data.
+#[cfg(feature = "source-child-proof")]
+struct PresentedChild<'a>([u8; 10], Child<'a>);
+
+#[cfg(feature = "source-child-proof")]
+impl Tail {
+    pub(in crate::runtime) fn presented_child(&self) -> Option<impl fmt::Display + '_> {
+        let snapshot = self.snapshots[0].as_ref()?;
+        Some(PresentedChild(
+            self.launch.child?,
+            Child(snapshot, self.launch.waited.as_ref()),
+        ))
+    }
+}
+
+#[cfg(feature = "source-child-proof")]
+impl fmt::Display for PresentedChild<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        field(f, "fault", &Some(self.0))?;
+        let Child(snapshot, _) = &self.1;
+        let (errors, files) = snapshot.failure();
+        f.write_str(" ce=")?;
+        errors.numbers(f, 2)?;
+        f.write_str(" cf=")?;
+        files.numbers(f, 2)?;
+        write!(f, " {}", self.1)
+    }
+}
+
 impl fmt::Display for Child<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("recent=")?;
@@ -249,6 +279,13 @@ mod tests {
         assert!(result.ends_with(
             " child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=- ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2"
         ), "{result}");
+        #[cfg(feature = "source-child-proof")]
+        {
+            assert!(Tail::default().presented_child().is_none());
+            assert_eq!(tail.presented_child().unwrap().to_string(), alloc::format!(
+                " fault=3/1/2/0/0/5/1/19/1/1 ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2 {detail}"
+            ));
+        }
         assert!(!result.contains("49177"));
         assert!(!result.contains("private"));
     }

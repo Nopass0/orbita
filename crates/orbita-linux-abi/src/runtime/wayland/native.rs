@@ -474,6 +474,12 @@ impl<'a> Desktop<'a> {
         self.machine.family.child_proof.snapshot()
     }
 
+    /// First confirmed child fault for the presented desktop owner's profile.
+    #[cfg(feature = "source-child-proof")]
+    pub fn presented_child(&self) -> Option<impl core::fmt::Display + '_> {
+        self.machine.tail.presented_child()
+    }
+
     /// Numeric history of the same first stopped group as launch_outcome().
     #[cfg(feature = "source-outcome")]
     pub fn child_outcome(&self) -> Option<impl core::fmt::Display + '_> {

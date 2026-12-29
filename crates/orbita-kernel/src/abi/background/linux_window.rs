@@ -1044,6 +1044,10 @@ impl Session {
                 self.presented_owner, proof_owner, now, app.child_exits(),
                 |line| orbita_platform::log_record_fmt(line),
             );
+            self.child_proof.fault(
+                self.presented_owner, proof_owner, app.presented_child(),
+                |line| orbita_platform::log_record_fmt(line),
+            );
         }
         self.keys += step.keys as u64;
         // A full wait scan may back off. Charge elapsed work against that
