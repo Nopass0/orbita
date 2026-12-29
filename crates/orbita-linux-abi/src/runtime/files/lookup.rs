@@ -23,7 +23,7 @@ impl Machine<'_> {
         // The private task namespace exposes only canonical task leaves.
         // Never infer a task entry from a longer, unsupported name.
         if path.starts_with("/proc/self/task/") {
-            return if self.status_tid(path).is_some() {
+            return if self.task_file_tid(path).is_some() {
                 20
             } else {
                 2
@@ -46,7 +46,7 @@ impl Machine<'_> {
         }
         if self.fs.has_file(key)
             || self.fs.command(key).is_some()
-            || self.status_tid(key).is_some()
+            || self.task_file_tid(key).is_some()
             || self.info_fd(key).is_some()
             || key == userns::USER
             || key == super::PID

@@ -1,4 +1,4 @@
-//! Private process and task status. Each read-only description pins a
+//! Private process and task status and maps. Each read-only description pins a
 //! consistent snapshot, even if an inherited fd outlives the selected TID.
 use super::{Bytes, Machine, Result, proc_tasks::TASKS};
 #[cfg(not(feature = "tools"))]
@@ -7,6 +7,7 @@ use crate::runtime::signals::Local;
 use alloc::rc::Rc;
 
 pub(super) const STATUS: &str = "/proc/self/status";
+pub(super) const MAPS: &str = "/proc/self/maps";
 pub(super) const THREAD_SELF: &str = "/proc/thread-self";
 
 fn decimal(value: &str) -> Option<u64> {
@@ -16,15 +17,14 @@ fn decimal(value: &str) -> Option<u64> {
     value.parse::<u32>().ok().map(u64::from)
 }
 
-pub(super) fn status_name(path: &str) -> bool {
-    path == STATUS || task_status(path).is_some()
+pub(super) fn task_file_name(path: &str) -> bool {
+    matches!(path, STATUS | MAPS) || task_file(path).is_some()
 }
 
-fn task_status(path: &str) -> Option<u64> {
-    decimal(
-        path.strip_prefix("/proc/self/task/")?
-            .strip_suffix("/status")?,
-    )
+fn task_file(path: &str) -> Option<u64> {
+    let (tid, leaf) = path.strip_prefix("/proc/self/task/")?.split_once('/')?;
+    matches!(leaf, "status" | "maps").then_some(())?;
+    decimal(tid)
 }
 
 impl Machine<'_> {
@@ -63,11 +63,11 @@ impl Machine<'_> {
         }
     }
 
-    pub(super) fn status_tid(&self, path: &str) -> Option<u64> {
-        let tid = if path == STATUS {
+    pub(super) fn task_file_tid(&self, path: &str) -> Option<u64> {
+        let tid = if matches!(path, STATUS | MAPS) {
             self.family.local_pid()
         } else {
-            task_status(path)?
+            task_file(path)?
         };
         self.status_local(tid).map(|_| tid)
     }

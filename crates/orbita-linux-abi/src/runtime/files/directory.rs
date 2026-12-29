@@ -120,13 +120,15 @@ impl Machine<'_> {
             });
         }
         if self.task_directory(dir)
-            || dir == "/proc/self" && self.status_tid(super::proc_status::STATUS).is_some()
+            || dir == "/proc/self" && self.task_file_tid(super::proc_status::STATUS).is_some()
         {
-            items.push(Item {
-                name: "status".into(),
-                kind: 8,
-                inode: self.locks.inode(&format!("{dir}/status")),
-            });
+            for name in ["maps", "status"] {
+                items.push(Item {
+                    name: name.into(),
+                    kind: 8,
+                    inode: self.locks.inode(&format!("{dir}/{name}")),
+                });
+            }
         }
         if dir == "/proc/self" {
             for key in crate::runtime::userns::CONTROLS {

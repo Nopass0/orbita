@@ -122,6 +122,7 @@ impl Memory {
         let last = self.split(end);
         for area in &mut self.areas[first..last] {
             area.anonymous = true;
+            area.name = source.name;
             area.dont_fork = source.dont_fork;
             area.wipe_on_fork = source.wipe_on_fork;
             area.noexec = source.noexec;

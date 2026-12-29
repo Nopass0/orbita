@@ -6,10 +6,10 @@ use super::{EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, Result, extent};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Shared {
     // Zero denotes an anonymous shared mapping, inherited only by fork.
-    inode: u64,
+    pub(super) inode: u64,
     // At virtual address p the offset is p.wrapping_add(bias). The file
     // extent is checked once and the relation survives splitting an area.
-    bias: u64,
+    pub(super) bias: u64,
     pub(super) writable: bool,
     // An alias imported after exec must not later gain extra permissions
     // via mprotect or a second alias of the same shared pages.

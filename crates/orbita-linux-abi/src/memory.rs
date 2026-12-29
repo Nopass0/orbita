@@ -49,6 +49,8 @@ mod desktop;
 mod deferred_stack;
 #[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
 mod initial_stack;
+mod names;
+pub(crate) use names::MapSnapshot;
 mod program;
 mod resident;
 #[cfg(not(feature = "tools"))]
@@ -80,6 +82,7 @@ struct Area {
     #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
     stack: Option<deferred_stack::Kind>,
     anonymous: bool,
+    name: u16,
     dont_fork: bool,
     wipe_on_fork: bool,
     noexec: bool,
@@ -147,6 +150,7 @@ impl Area {
             && self.backed == next.backed
             && self.deferred_stack() == next.deferred_stack()
             && self.anonymous == next.anonymous
+            && self.name == next.name
             && self.dont_fork == next.dont_fork
             && self.wipe_on_fork == next.wipe_on_fork
             && self.noexec == next.noexec
@@ -173,6 +177,8 @@ pub struct Memory {
     #[cfg(not(feature = "tools"))]
     last_file: Option<remap::FilePages>,
     areas: Vec<Area>,
+    names: Vec<names::Label>,
+    map_owner: Option<alloc::rc::Rc<()>>,
     resident: resident::Resident,
     // Only search hints, never mappings, pointers, or protection bits.
     // Threads revisiting a poll table often access the same few pages.
@@ -256,6 +262,10 @@ impl Memory {
             .areas
             .try_reserve_exact(self.areas.len())
             .map_err(|_| ENOMEM)?;
+        // Inherit names, never authority to read an open snapshot of
+        // the parent's mappings. A child has its own address space.
+        child.names.try_reserve_exact(self.names.len()).map_err(|_| ENOMEM)?;
+        child.names.extend_from_slice(&self.names);
         child.program = self.program.clone();
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         {
@@ -677,6 +687,7 @@ impl Memory {
             #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
             stack: None,
             anonymous,
+            name: 0,
             dont_fork: false,
             wipe_on_fork: false,
             noexec: false,
@@ -1567,7 +1578,7 @@ mod lending_tests {
     fn only_backed_private_writable_anonymous_mappings_can_be_lent() {
         let a = Area {
             lo: MAP_BASE, hi: MAP_BASE + PAGE, prot: 3, backed: true, anonymous: true,
-            dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
+            name:0, dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
             file:FileSnapshot::None,shared:None,
             #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
             stack:None,

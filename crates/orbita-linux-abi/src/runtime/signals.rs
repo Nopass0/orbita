@@ -32,6 +32,8 @@ const MINSIGSTKSZ: u64 = 2048;
 const _: () = assert!(MAX_FRAME as u64 + 63 + RED_ZONE <= MINSIGSTKSZ);
 const PR_SET_NO_NEW_PRIVS: u32 = 38;
 const PR_GET_NO_NEW_PRIVS: u32 = 39;
+const PR_SET_VMA: u32 = 0x5356_4d41;
+const PR_SET_VMA_ANON_NAME: u64 = 0;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Action {
@@ -432,6 +434,9 @@ impl Machine<'_> {
             }
             157 if matches!(a as u32, 23 | 24 | 47) => {
                 return super::capabilities::prctl(a as u32, b, c, d, e);
+            }
+            157 if a as u32 == PR_SET_VMA && b == PR_SET_VMA_ANON_NAME => {
+                return vm.name_anonymous(c, d, e);
             }
             157 if a == 15 => {
                 let mut name = [0; 16];

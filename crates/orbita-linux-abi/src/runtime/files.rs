@@ -34,6 +34,7 @@ mod timestamps;
 #[derive(Clone)]
 enum ProcFile {
     Snapshot(Bytes),
+    Maps { pid: u64, snapshot: crate::memory::MapSnapshot },
     // An inherited directory must not enumerate a different file table.
     FdDirectory(u64),
     ProcRoot(u64),
@@ -295,7 +296,7 @@ impl Machine<'_> {
             if !self.desktop_lookup(&base, 0)?.is_directory() {
                 return Err(20);
             }
-        } else if self.fs.has_file(&base) || self.status_tid(&base).is_some() || self.info_fd(&base).is_some() {
+        } else if self.fs.has_file(&base) || self.task_file_tid(&base).is_some() || self.info_fd(&base).is_some() {
             return Err(20);
         }
         store::path(&base, file)
@@ -369,6 +370,12 @@ impl Machine<'_> {
         if let Some(file) = &desc.proc_data {
             return match file {
                 ProcFile::Snapshot(data) => Ok(data.clone()),
+                // vfork can share the current address space but is a
+                // separate process. It must open its own maps description.
+                ProcFile::Maps { pid, snapshot } if *pid == self.family.pid() => {
+                    self.vm.map_data(snapshot)
+                }
+                ProcFile::Maps { .. } => Err(13),
                 ProcFile::FdDirectory(_) | ProcFile::ProcRoot(_) | ProcFile::TaskCount(_)
                 | ProcFile::FdLinks { .. } => Err(21),
                 ProcFile::Control(control) => control.read(&self.family),
@@ -542,21 +549,21 @@ impl Machine<'_> {
             self.socket_access(&key, 0)?;
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
-        let status = self.status_tid(&key);
+        let task_file = self.task_file_tid(&key);
         let info = self.info_fd(&key);
         if info.is_none() && key.starts_with(fdinfo::PREFIX) {
             return Err(if create { 13 } else { self.directory_error(&key) });
         }
-        if !directory && status.is_none() && key.starts_with("/proc/self/task/") {
+        if !directory && task_file.is_none() && key.starts_with("/proc/self/task/") {
             return Err(2);
         }
-        if flags & 0x20000 != 0 && (status.is_some() || self.task_directory(&key)) {
+        if flags & 0x20000 != 0 && (task_file.is_some() || self.task_directory(&key)) {
             let leaf = self.unfollowed(&path)?;
             if leaf == proc_status::THREAD_SELF || self.fs.links.contains_key(&leaf) {
                 return Err(40);
             }
         }
-        let exists = directory || status.is_some() || info.is_some() || self.fs.has_file(&key);
+        let exists = directory || task_file.is_some() || info.is_some() || self.fs.has_file(&key);
         if exists && create && flags & 128 != 0 {
             return Err(17);
         }
@@ -611,7 +618,7 @@ impl Machine<'_> {
         if flags & 3 != 0 {
             self.fs.promote(&key)?;
         }
-        let offset = if flags & 1024 != 0 && status.is_none() && info.is_none() {
+        let offset = if flags & 1024 != 0 && task_file.is_none() && info.is_none() {
             self.fs.file(&key)?.len()
         } else {
             0
@@ -626,8 +633,12 @@ impl Machine<'_> {
             desc.proc_data = Some(ProcFile::FdDirectory(self.family.root_owner().unwrap_or(self.family.pid())));
         } else if let Some(source) = info {
             desc.proc_data = Some(ProcFile::Snapshot(self.fd_snapshot(source)?));
-        } else if let Some(tid) = status {
-            desc.proc_data = Some(ProcFile::Snapshot(self.status_snapshot(tid)?));
+        } else if let Some(tid) = task_file {
+            desc.proc_data = Some(if desc.path.ends_with("/maps") {
+                ProcFile::Maps { pid: self.family.pid(), snapshot: self.vm.map_snapshot()? }
+            } else {
+                ProcFile::Snapshot(self.status_snapshot(tid)?)
+            });
         } else if desc.path == super::system::cpu::INFO {
             desc.proc_data = Some(ProcFile::Snapshot(self.cpu_snapshot()));
         } else if store::is_kernel_tree(&desc.path) {
@@ -975,10 +986,11 @@ impl Machine<'_> {
             && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.info_fd(&name).is_some())
         {
             (0o100400, 0)
-        } else if proc_status::status_name(&name)
-            && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.status_tid(&name).is_some())
+        } else if proc_status::task_file_name(&name)
+            && (matches!(pinned, Some(ProcFile::Snapshot(_) | ProcFile::Maps { .. }))
+                || self.task_file_tid(&name).is_some())
         {
-            // Like procfs, status reports zero size. Reads run to EOF.
+            // Like procfs, status and maps report zero size. Reads run to EOF.
             (0o100444, 0)
         } else if task || name == proc_tasks::TASKS {
             (0o40555, 0)
@@ -1225,7 +1237,7 @@ impl Machine<'_> {
                     };
                 }
                 if self.is_directory(&key)
-                    || self.status_tid(&key).is_some()
+                    || self.task_file_tid(&key).is_some()
                     || self.info_fd(&key).is_some()
                     || self.fs.has_file(&key)
                     || self.fs.command(&key).is_some()
@@ -1595,7 +1607,7 @@ impl Machine<'_> {
                     None if k == proc_status::THREAD_SELF => Cow::Owned(self.thread_target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.has_file(&k)
-                        || self.status_tid(&k).is_some()
+                        || self.task_file_tid(&k).is_some()
                         || self.info_fd(&k).is_some()
                         || self.family.userns().control(&k).is_some()
                         || self.is_directory(&k)

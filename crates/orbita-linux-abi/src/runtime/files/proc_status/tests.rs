@@ -1,6 +1,8 @@
 use super::*;
 use crate::{runtime::Registers, store::Store};
 
+mod maps;
+
 fn call(m: &mut Machine<'_>, n: u64, args: [u64; 6]) -> Result<u64> {
     let mut r = Registers {
         rax: n,
@@ -284,6 +286,8 @@ fn directory_entries_have_the_right_kind_and_reference_the_same_inode() {
     for (path, name, kind) in [
         ("/proc", "thread-self", 10),
         ("/proc/self", "status", 8),
+        ("/proc/self", "maps", 8),
+        ("/proc/thread-self", "maps", 8),
         ("/proc/thread-self", "status", 8),
     ] {
         let fd = open(&mut m, p, path, 65536).unwrap();

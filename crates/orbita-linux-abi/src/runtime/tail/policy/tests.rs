@@ -74,11 +74,11 @@ fn denied_map_keeps_the_previous_mapping_and_preserves_first_class_across_retrie
 }
 
 #[test]
-fn unsupported_landlock_and_vma_requests_never_expose_guest_data_or_claim_support() {
+fn unsupported_landlock_and_invalid_vma_requests_never_expose_guest_data_or_claim_support() {
     let mut store = Store::new();
     let mut m = Machine::new(&mut store, false);
     let p = m.vm.allocate(PAGE, PAGE, 3).unwrap();
-    m.vm.write(p, b"private data").unwrap();
+    m.vm.write(p, b"private]data").unwrap();
     for (attr, size, flags) in [(0, 0, 1), (0, 0, 2), (p, 8, 0), (p, 8, 1), (0, 8, 0)] {
         assert_eq!(call(&mut m, 444, [attr, size, flags, 0, 0, 0]), Err(38));
     }
@@ -86,7 +86,7 @@ fn unsupported_landlock_and_vma_requests_never_expose_guest_data_or_claim_suppor
         assert_eq!(call(&mut m, nr, [1, p, 0, 0, 0, 0]), Err(38));
     }
     assert_eq!(call(&mut m, 157, [0x53564d41, 0, p, PAGE, p, 0]), Err(22));
-    assert_eq!(m.vm.read(p, 12).unwrap(), b"private data");
+    assert_eq!(m.vm.read(p, 12).unwrap(), b"private]data");
     let text = m.tail.policy.report().unwrap().to_string();
     assert!(text.ends_with("first_wx=none memfd_exec=0 memfd_overlap=0 anon_name=1 landlock_version=1 errata=1 create=1 other=2 add=1 restrict=1"));
     assert!(!text.contains("private"));
