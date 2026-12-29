@@ -908,7 +908,12 @@ impl Desktop {
             resize_prev: Vec2::ZERO,
         });
         let now = self.ui.now;
-        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
+        // A native process arrives here only after publishing an actual
+        // view. Paint it in this frame, using one progress value for opacity,
+        // position and scale. A fully visible first frame needs no timer.
+        let initial = self.design.window_initial;
+        let duration = if initial == 1. { 0. } else { self.design.window_open };
+        self.ui.anims.start(win_key(id, 1), initial, 1.0, duration, Ease::Out, now);
         self.focus(id);
         if owner.is_none() && kind == AppKind::Terminal {
             self.sys.terminal_window(id, true);
@@ -999,7 +1004,7 @@ impl Desktop {
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
-                self.ui.anims.start(win_key(id, 1), cur, 0.0, self.design.window_transition, Ease::Soft, now);
+                self.ui.anims.start(win_key(id, 1), cur, 0.0, self.design.window_close, Ease::Soft, now);
             }
         }
         if self.focused == Some(id) {
@@ -1908,7 +1913,7 @@ impl Desktop {
             self.ui.anims.mark_active();
         }
         let minimized = self.windows[idx].minimized;
-        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, self.design.window_open, Ease::Out);
+        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, self.design.window_minimize, Ease::Out);
         if min_t > 0.999 && minimized {
             return;
         }
@@ -2725,6 +2730,29 @@ mod focus_tests {
         d.dismiss_toast(latest);
         d.notify(make("/a",Status::Success));
         assert_ne!(d.notices[0].id,latest);
+    }
+
+    #[test]
+    fn first_native_window_frame_honors_opacity_and_reverses_without_a_jump() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.ui.anims.set_speed(1.);
+        let id = desktop.open_native_view("wayland", true);
+        let key = win_key(id, 1);
+        let now = desktop.ui.now;
+        assert_eq!(desktop.ui.anims.get(key, now), Some(desktop.design.window_initial));
+        desktop.ui.now += 0.025;
+        let mid = desktop.ui.anims.get(key, desktop.ui.now).unwrap();
+        assert!(mid > desktop.design.window_initial && mid < 1.);
+        desktop.close(id);
+        assert_eq!(desktop.ui.anims.get(key, desktop.ui.now), Some(mid));
+        assert_eq!(desktop.ui.anims.get(key, desktop.ui.now + 0.136), Some(0.));
+        desktop.design.window_initial = 1.;
+        let id = desktop.open_native_view("office", true);
+        assert!(desktop.ui.anims.finished(win_key(id, 1), desktop.ui.now));
+        desktop.design.window_initial = 0.2;
+        desktop.ui.anims.set_speed(0.);
+        let id = desktop.open_native_view("wayland", true);
+        assert_eq!(desktop.ui.anims.get(win_key(id, 1), desktop.ui.now), Some(1.));
     }
 
     #[test]

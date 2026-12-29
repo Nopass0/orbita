@@ -23,7 +23,10 @@
 #dock button:focus .indicator { width: 14px; }
 #launcher { width: 814px; border-radius: 22px; }
 #launcher .online { width: 212px; }
-#window { border-radius: 18px; animation-duration: 300ms; transition-duration: 220ms; }
+#window { border-radius: 18px; animation-duration: 155ms; transition-duration: 220ms; }
+#window:opening { opacity: 84%; }
+#window:closing { transition-duration: 135ms; }
+#window:minimized { transition-duration: 225ms; }
 #window .grain { opacity: 0%; }
 #window header { height: 46px; }
 #window:fullscreen header { height: 44px; }

@@ -241,6 +241,9 @@ pub(super) struct ShellDesign {
     pub fullscreen_caption: bool,
     pub window_radius: f32,
     pub window_open: f32,
+    pub window_initial: f32,
+    pub window_close: f32,
+    pub window_minimize: f32,
     pub window_transition: f32,
     pub window_grain: f32,
     pub controls: ControlStyle,
@@ -448,6 +451,10 @@ impl ShellDesign {
         let active_indicator = take("#dock button:focus .indicator", "width")
             .map_or(Some(indicator), |v| px(v, indicator as u16, 24))?;
         let title_height = px(take("#window header", "height")?, 36, 64)?;
+        // Old sheets used the opening time for minimizing and the geometry
+        // transition for closing. Inherit their actual values on omission.
+        let opening = take("#window", "animation-duration").unwrap_or("420ms");
+        let geometry = take("#window", "transition-duration").unwrap_or("240ms");
         let design = Self {
             workspace: html != LAYOUT || css != STYLE,
             pins,
@@ -492,8 +499,11 @@ impl ShellDesign {
                 .map_or(Some(title_height), |v| px(v, 36, 64))?,
             fullscreen_caption: display(take("#window:fullscreen header .caption", "display").unwrap_or("flex"))?,
             window_radius: px(take("#window", "border-radius")?, 0, 32)?,
-            window_open: duration(take("#window", "animation-duration").unwrap_or("420ms"))?,
-            window_transition: duration(take("#window", "transition-duration").unwrap_or("240ms"))?,
+            window_open: duration(opening)?,
+            window_initial: number(take("#window:opening", "opacity").unwrap_or("0%"), "%", 0, 100)? / 100.,
+            window_close: duration(take("#window:closing", "transition-duration").unwrap_or(geometry))?,
+            window_minimize: duration(take("#window:minimized", "transition-duration").unwrap_or(opening))?,
+            window_transition: duration(geometry)?,
             window_grain: number(take("#window .grain", "opacity").unwrap_or("100%"), "%", 0, 100)? / 100.,
             controls: ControlStyle {
                 padding,

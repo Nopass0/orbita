@@ -99,18 +99,40 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
 }
 
 #[test]
+fn opening_is_visible_immediately_and_three_window_actions_are_independent() {
+    let stock = ShellDesign::bundled();
+    assert_eq!((stock.window_initial, stock.window_close, stock.window_minimize), (0.84, 0.135, 0.225));
+    let old = STYLE.lines().filter(|s| !["#window:opening", "#window:closing", "#window:minimized"]
+        .iter().any(|name| s.starts_with(name))).collect::<String>()
+        .replace("animation-duration: 155ms", "animation-duration: 308ms");
+    let legacy = ShellDesign::parse(LAYOUT, &old).unwrap();
+    assert_eq!((legacy.window_initial, legacy.window_minimize, legacy.window_close), (0., 0.308, 0.22));
+    let custom = format!("{old}\n#window:opening {{ opacity: 100%; }}
+        #window:minimized {{ transition-duration: 31ms; }}
+        #window:closing {{ transition-duration: 0ms; }}");
+    let next = ShellDesign::parse(LAYOUT, &custom).unwrap();
+    assert_eq!((next.window_initial, next.window_minimize, next.window_close), (1., 0.031, 0.));
+    assert_eq!((next.window_open, next.window_transition), (0.308, 0.22));
+    for bad in ["101%", "24", "-10%", "nan%", "0.9"] {
+        assert!(ShellDesign::parse(LAYOUT, &custom.replace("opacity: 100%", &format!("opacity: {bad}"))).is_none());
+    }
+    assert!(ShellDesign::parse(LAYOUT, &custom.replace("31ms", "1001ms")).is_none());
+    assert!(ShellDesign::parse(LAYOUT, &custom.replace("#window:closing", "#window:minimized")).is_none());
+}
+
+#[test]
 fn shell_motion_customizes_controls_and_accepts_old_sheets() {
     let d = ShellDesign::bundled();
-    assert_eq!((d.window_open, d.window_transition), (0.3, 0.22));
+    assert_eq!((d.window_open, d.window_transition), (0.155, 0.22));
     assert_eq!(d.panel_duration, 0.135);
     let no_motion = STYLE.replace("135ms", "0ms");
     assert_eq!(ShellDesign::parse(LAYOUT, &no_motion).unwrap().panel_duration, 0.);
     assert_eq!((d.indicator, d.active_indicator), (4., 14.));
     assert_eq!((d.controls.padding, d.controls.pressed), (2., 4.));
-    let instant = STYLE.replace("300ms", "0ms");
+    let instant = STYLE.replace("animation-duration: 155ms", "animation-duration: 0ms");
     assert_eq!(ShellDesign::parse(LAYOUT, &instant).unwrap().window_open, 0.);
     for invalid in [
-        STYLE.replace("300ms", "1001ms"),
+        STYLE.replace("animation-duration: 155ms", "animation-duration: 1001ms"),
         STYLE.replace("135ms", "1001ms"),
         format!("{STYLE}\n#panel button {{ transition-duration: 40ms; }}"),
         STYLE.replace("165ms", "1s"),
@@ -125,7 +147,7 @@ fn shell_motion_customizes_controls_and_accepts_old_sheets() {
             && !line.contains("button:hover") && !line.contains("header button") && !line.contains("#panel button"))
         .collect::<String>()
         .replace(" transition-duration: 165ms;", "")
-        .replace(" animation-duration: 300ms; transition-duration: 220ms;", "");
+        .replace(" animation-duration: 155ms; transition-duration: 220ms;", "");
     let d = ShellDesign::parse(LAYOUT, &legacy).unwrap();
     assert_eq!((d.window_open, d.window_transition), (0.42, 0.24));
     assert_eq!(d.panel_duration, 0.140);
