@@ -18,19 +18,24 @@ pub(super) fn namespace(owner: &str) -> &str {
     owner.rsplit_once('/').map_or("", |(name, _)| name)
 }
 
+pub(super) fn app_namespace(path: &str, separator: char) -> bool {
+    !matches!(
+        path.split(separator).next(),
+        Some("android" | "java" | "javax" | "dalvik")
+    )
+}
+
 pub(super) fn valid_base(name: &str) -> bool {
     let Some(path) = name.strip_prefix('L').and_then(|s| s.strip_suffix(';')) else {
         return false;
     };
-    !matches!(
-        path.split('/').next(),
-        Some("android" | "java" | "javax" | "dalvik")
-    ) && path.split('/').all(|part| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-    })
+    app_namespace(path, '/')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        })
 }
 
 // Use the same opcode and incoming-register checks for a checked DEX
@@ -55,6 +60,8 @@ pub(super) fn super_arguments(op: u8, registers: usize, params: usize, args: &[u
 /// is compared with a number in another file.
 pub(super) struct Hierarchy<'a> {
     pub launcher: String,
+    // Reuse the global uniqueness check when linking APK-local class names.
+    pub definitions: BTreeMap<&'a str, &'a str>,
     pub declared: BTreeSet<String>,
     pub bases: BTreeMap<&'a str, BaseAccess>,
     pub instances: BTreeMap<&'a str, u8>,
@@ -78,6 +85,7 @@ impl<'a> Hierarchy<'a> {
         let descriptor = |name: &str| format!("L{};", name.replace('.', "/"));
         let mut tree = Self {
             launcher: descriptor(launcher),
+            definitions: BTreeMap::new(),
             declared: activities.iter().map(|s| descriptor(s)).collect(),
             bases: BTreeMap::new(),
             instances: BTreeMap::new(),
@@ -141,6 +149,7 @@ impl<'a> Hierarchy<'a> {
                 tree.provider = Some(owner);
             }
         }
+        tree.definitions = edges;
         Ok(tree)
     }
 

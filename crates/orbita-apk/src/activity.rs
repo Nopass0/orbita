@@ -1904,6 +1904,8 @@ impl State {
                         Call::FilledArray
                         | Call::GetClass
                         | Call::ClassName
+                        | Call::GetClassLoader
+                        | Call::LoadClass
                         | Call::Format
                         | Call::GetApplication
                         | Call::ApplicationContext

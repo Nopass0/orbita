@@ -14,6 +14,59 @@ fn signed(bytes: &[u8]) -> SignedModules {
 }
 
 #[test]
+fn signed_class_path_resolves_cross_file_parents_without_rereading_sources() {
+    let mut calls = 0;
+    let index = SignedClassPath::read_at(STEPS.len(), |at, out| {
+        calls += 1;
+        read(STEPS, at, out)
+    })
+    .unwrap();
+    assert_eq!(index.classes(), 7);
+    let base = index
+        .lookup("dev.orbita.reading.SectionActivity")
+        .unwrap()
+        .unwrap();
+    let child = index
+        .lookup("dev.orbita.stepsbase.BookActivity")
+        .unwrap()
+        .unwrap();
+    assert_eq!((child.file, base.file), (1, 2));
+    assert_eq!(child.parent, base.descriptor);
+    assert_eq!(child.parent_definition, Some((2, base.type_id)));
+    assert_eq!(index.lookup("dev.orbita.other.SectionActivity"), Ok(None));
+    assert_eq!(
+        calls,
+        index.reads.verification_calls + index.reads.page_calls
+    );
+    for bad in [
+        "",
+        "a..b",
+        ".Example",
+        "example.",
+        "../Activity",
+        "java.lang.Object",
+        "dalvik.system.DexFile",
+        "android.os.Build",
+        "javax.crypto.Cipher",
+        "Ldev/orbita/reading/SectionActivity;",
+    ] {
+        assert!(index.lookup(bad).is_err());
+    }
+    let mut remaining = calls;
+    let revoked = SignedClassPath::read_at(STEPS.len(), |at, out| {
+        remaining -= 1;
+        if remaining == 0 {
+            return None;
+        }
+        read(STEPS, at, out)
+    });
+    assert!(revoked.is_err());
+    let mut bad = STEPS.to_vec();
+    bad[0] ^= 1;
+    assert!(SignedClassPath::read_at(bad.len(), |at, out| read(&bad, at, out)).is_err());
+}
+
+#[test]
 fn all_definitions_are_checked_but_only_manifest_modules_are_revisited() {
     let report = signed(COUNT);
     assert_eq!((report.files, report.selected), (2, 1));

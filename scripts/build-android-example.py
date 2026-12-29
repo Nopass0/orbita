@@ -34,6 +34,7 @@ EXAMPLES = {
     "launchcount": ("LaunchCount", "CountActivity"),
     "sessionowner": ("SessionOwner", "HomeActivity"),
     "typenames": ("TypeNames", "NameActivity"),
+    "classpath": ("ClassPath", "LookupActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -91,6 +92,7 @@ SECONDARY = {
     "launchcount": "launchcount/Ledger",
     "sessionowner": "sessionowner/Session",
     "typenames": "typenames/NameApplication",
+    "classpath": "classpath/Helper",
 }
 
 
@@ -124,6 +126,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "launchbase":
             classes.extend(source / f"{part}Application.java" for part in
                            ("Launch", "Reading", "Session", "Journal"))
+        if example == "classpath":
+            classes.append(source / "Helper.java")
         if example == "typenames":
             classes.append(source / "NameApplication.java")
         if example == "sessionowner":
@@ -174,7 +178,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "inherited"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
@@ -185,7 +189,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         elif example == "launchbase":
             groups = [sorted(classes_dir.glob("*.class")),
                       sorted((classes_dir.parent / "bootstrap").glob("*.class"))]
-        elif multidex or example in {"stepsapp", "launchcount", "sessionowner", "typenames", "intervals", "blocks", "pnginfo"}:
+        elif multidex or example in {"stepsapp", "launchcount", "sessionowner", "typenames", "classpath", "intervals", "blocks", "pnginfo"}:
             other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
             if other.parent == classes_dir:
                 dex_classes.remove(other)
@@ -277,6 +281,8 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",
                          help="build two Activities sharing the Application context across DEX files")
+    samples.add_argument("--class-path", action="store_const", dest="example", const="classpath",
+                         help="resolve class loader names across DEX files")
     samples.add_argument("--type-names", action="store_const", dest="example", const="typenames",
                          help="check Activity and Application class names across two DEX files")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
@@ -391,12 +397,12 @@ if __name__ == "__main__":
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in SECONDARY:
-        parser.error("--multidex requires --jot, --basket, --inherited, --steps-app, --launch-count, --session-owner, --type-names, --intervals, --blocks or --png-info")
+        parser.error("--multidex requires --jot, --basket, --inherited, --steps-app, --launch-count, --session-owner, --type-names, --class-path, --intervals, --blocks or --png-info")
     if args.non_final_ids and (args.example != "jot" or not args.multidex):
         parser.error("--non-final-ids requires --jot --multidex")
     if args.out is None:
         suffix = ".apk"
-        if args.multidex and args.example not in {"stepsapp", "launchcount", "sessionowner", "typenames", "intervals", "blocks", "pnginfo"}:
+        if args.multidex and args.example not in {"stepsapp", "launchcount", "sessionowner", "typenames", "classpath", "intervals", "blocks", "pnginfo"}:
             suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
         if args.non_final_ids:
             suffix = "-ids.apk"

@@ -207,6 +207,47 @@ cargo test --locked -p orbita-apk --features storage dex::read::registry
 cargo test --locked -p orbita-apk --features storage launch_count_reads
 ```
 
+## Поиск класса по бинарному имени
+
+В уже подключённой Activity вызов `Context.getClassLoader()` выдаёт
+непрозрачную ссылку на загрузчик текущего APK. Такой же запрос доступен
+через связанный с ней объект Application. Для
+`ClassLoader.loadClass(String)` компилятор проверяет имя владельца,
+точную сигнатуру и виртуальный вызов. Служба принимает только эту ссылку
+и строку. Затраты на обработку имени учитываются в бюджете события.
+
+[Компоновщик](../crates/orbita-apk/src/dex/read.rs) использует определения
+`class_def`, уже собранные при проверке иерархии. Когда APK ссылается
+на `loadClass`, он сохраняет отсортированные имена разрешённых классов.
+Во время поиска достаточно двоичного поиска в памяти. Повторного чтения
+APK и компиляции класса нет. [Идентификатор класса](../crates/orbita-apk/src/activity/java.rs)
+совпадает с соответствующим литералом Activity и сохраняет точное имя
+для `Class.getName()`. Получение ссылки не запускает инициализаторы.
+Классу из вспомогательного DEX это не даёт прав Activity.
+
+Принимаются бинарные имена с точками и знаком `$` во вложенных именах.
+Запрос неизвестного класса, платформенного имени, пути, массива,
+дескриптора или другой перегрузки приводит к отказу. Не поддерживаются
+подключение чужого кода, изменение пути поиска, рефлексия и перехват
+`ClassNotFoundException`. Пределы установки и проверки прав сохранены.
+
+[LookupActivity](../crates/orbita-apk/tests/classpath/LookupActivity.java)
+лежит в первом DEX примера, [Helper](../crates/orbita-apk/tests/classpath/Helper.java)
+во втором. Кнопка Second DEX запрашивает имя Helper. Кнопка Activity
+сравнивает результат поиска с `LookupActivity.class`. При расхождении
+Java-код выводит `Wrong class`. [Сценарий для телефона](../scripts/qemu-apk-classpath.py)
+требует подтверждения установки, неизменности обоих файлов, правильного
+порядка событий и смены видимых надписей. Сборщик генерирует новый ключ,
+поэтому для повторной сборки задавайте отдельный выходной файл.
+
+```sh
+python3 scripts/build-android-example.py --tools "$ANDROID_TOOLS" --class-path --out "$TMPDIR/ClassPath.apk"
+cargo test --locked -p orbita-apk --lib --features storage signed_class_path
+python3 scripts/test_qemu_apk_classpath.py
+python3 scripts/qemu-apk-classpath.py --efi "$EFI" --verifier "$VERIFY" --out "$OUT/classes-x86"
+python3 scripts/qemu-apk-classpath.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/classes-arm"
+```
+
 ## Экземпляры в нескольких DEX
 
 [IntervalsActivity](../crates/orbita-apk/tests/intervals/IntervalsActivity.java)

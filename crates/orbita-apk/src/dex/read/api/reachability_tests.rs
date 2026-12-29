@@ -76,6 +76,67 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
             target: 34
         }
     ));
+    // Check the non-null path from the actual instructions, without
+    // injecting a version property. Both decimal conversions must succeed.
+    let Op::Label(2, separator) = code[3] else {
+        panic!()
+    };
+    assert_eq!(e.literals[&separator], ".");
+    assert_eq!(
+        service(code[4], &[1, 8, 2]),
+        Service::Init(ObjectKind::Tokens)
+    );
+    for (at, expected) in [
+        (5, Service::More),
+        (9, Service::Next),
+        (13, Service::More),
+        (16, Service::Next),
+    ] {
+        assert_eq!(service(code[at], &[1]), expected);
+    }
+    for (at, reg) in [(18, 2), (19, 3)] {
+        assert!(
+            matches!(code[at], Op::If { condition: 0, left, right: None, target: 34 } if left == reg)
+        );
+    }
+    assert_eq!(service(code[20], &[2]), Service::Decimal);
+    assert_eq!(service(code[22], &[3]), Service::Decimal);
+    // major > 2 || (major == 2 && minor >= 1). A failed conversion
+    // takes the NumberFormatException handler with v0 still false.
+    assert!(matches!(
+        code[21..34],
+        [
+            Op::Result(4),
+            Op::Invoke { .. },
+            Op::Result(5),
+            Op::Const(6, 1),
+            Op::Const(7, 2),
+            Op::If {
+                condition: 4,
+                left: 4,
+                right: Some(7),
+                target: 31
+            },
+            Op::If {
+                condition: 1,
+                left: 4,
+                right: Some(7),
+                target: 30
+            },
+            Op::If {
+                condition: 2,
+                left: 5,
+                right: Some(6),
+                target: 30
+            },
+            Op::Goto(31),
+            Op::Const(6, 0),
+            Op::Move(0, 6),
+            Op::Goto(34),
+            Op::Startup(StartupOp::Catch(4))
+        ]
+    ));
+    assert_eq!(e.catch.as_ref().unwrap().handler, 33);
     assert!(e.allows(e.predicate, 0, 34, 3, 1));
     assert!(!e.allows(e.predicate, 0, 34, 3, 1 << 8));
     assert!(matches!(

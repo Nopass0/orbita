@@ -9,6 +9,9 @@ mod body;
 #[path = "module_links.rs"]
 mod linking;
 pub use body::ProviderCode;
+#[path = "class_path.rs"]
+mod class_path;
+pub use class_path::{ClassLocation, SignedClassPath};
 #[cfg(test)]
 #[path = "module_tests.rs"]
 mod tests;

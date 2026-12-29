@@ -12,8 +12,9 @@ mod directory;
 pub(crate) use directory::bootstrap;
 pub(super) use directory::type_letter;
 pub use directory::{
-    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, ModuleClass,
-    ModuleLink, ProviderCode, SignedModules, SignedStartup, StartupClass,
+    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
+    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
+    StartupClass,
 };
 #[cfg(any(unix, windows))]
 mod lifecycle;

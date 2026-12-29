@@ -150,6 +150,12 @@ impl State {
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
             (GetClass, [receiver]) => Value::Class(self.class_of(p, *receiver)?),
+            (GetClassLoader, [This | Value::Application]) if self.attached => Value::PackageLoader,
+            (LoadClass, [Value::PackageLoader, key]) => {
+                let name = key.string_ref(p, self)?;
+                b.charge(name.len())?;
+                Value::Class(p.load_class(&name)?)
+            }
             (ClassName, [Value::Class(class)]) => {
                 let name = class.name(p)?;
                 b.charge(name.len())?;

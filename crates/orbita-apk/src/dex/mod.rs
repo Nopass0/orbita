@@ -44,8 +44,9 @@ pub(crate) use read::SECTIONS;
 ))]
 pub(crate) use read::bootstrap;
 pub use read::{
-    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, ModuleClass,
-    ModuleLink, ProviderCode, SignedModules, SignedStartup, StartupClass,
+    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
+    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
+    StartupClass,
 };
 pub(crate) use read::{Component, Startup};
 mod web;
@@ -259,6 +260,8 @@ pub(super) enum Call {
     ObjectInit,
     GetClass,
     ClassName,
+    GetClassLoader,
+    LoadClass,
     FactoryInit,
     ProviderInit,
     ProviderContext,
@@ -367,6 +370,7 @@ pub(super) enum Unary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClassId {
     Activity(usize),
+    Defined(u8),
     Application,
     Provider,
     FrameworkApplication,
@@ -621,6 +625,8 @@ pub(super) struct Program {
     pub xml_clicks:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<String, usize>>,
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
+    // Sorted names from class_def, only for users of ClassLoader.loadClass.
+    pub loader_names: Option<Vec<String>>,
     // At most eight names, needed by Class.getName and instantiateActivity.
     pub screen_names: Option<alloc::collections::BTreeMap<usize, String>>,
     pub arrays: Vec<Vec<u16>>,
@@ -803,6 +809,12 @@ impl Target {
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
             ("Ljava/lang/Object;", "getClass", "()Ljava/lang/Class;") => (GetClass, false),
             ("Ljava/lang/Class;", "getName", "()Ljava/lang/String;") => (ClassName, false),
+            (_, "getClassLoader", "()Ljava/lang/ClassLoader;") if context_owner(owner, own) => {
+                (GetClassLoader, false)
+            }
+            ("Ljava/lang/ClassLoader;", "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
+                (LoadClass, false)
+            }
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
             (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
                 if context_owner(owner, own) =>
@@ -1030,6 +1042,8 @@ impl Target {
                     | LongString
                     | GetClass
                     | ClassName
+                    | GetClassLoader
+                    | LoadClass
                     | Integer
                     | Format
                     | GetApplication

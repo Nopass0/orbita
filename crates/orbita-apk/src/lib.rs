@@ -36,8 +36,9 @@ pub use activity::{
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
 pub use dex::{
-    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, ModuleClass,
-    ModuleLink, ProviderCode, SignedModules, SignedStartup, StartupClass,
+    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
+    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
+    StartupClass,
 };
 pub use headers::Diagnostic;
 pub use signature::{Preview, Signature};

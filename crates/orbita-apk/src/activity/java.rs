@@ -10,6 +10,11 @@ impl ClassId {
                 .as_ref()
                 .and_then(|names| names.get(&index))
                 .ok_or(Bad)?,
+            Self::Defined(index) => program
+                .loader_names
+                .as_ref()
+                .and_then(|names| names.get(usize::from(index)))
+                .ok_or(Bad)?,
             Self::Application => &program.application.as_ref().ok_or(Bad)?.name,
             Self::Provider => &program.provider.as_ref().ok_or(Bad)?.name,
             Self::FrameworkApplication => "android.app.Application",
@@ -17,6 +22,35 @@ impl ClassId {
             Self::Integer => "java.lang.Integer",
             Self::Class => "java.lang.Class",
         })
+    }
+}
+
+impl Program {
+    // Only exact binary names from this already linked APK can produce
+    // identities. ClassLoader.loadClass does not initialize the class.
+    pub(super) fn load_class(&self, name: &str) -> Result<ClassId> {
+        let slot = self
+            .loader_names
+            .as_ref()
+            .ok_or(Error::Framework)?
+            .binary_search_by(|candidate| candidate.as_str().cmp(name))
+            .map_err(|_| Error::Framework)?;
+        if self
+            .application
+            .as_ref()
+            .is_some_and(|app| app.name == name)
+        {
+            return Ok(ClassId::Application);
+        }
+        if self.provider.as_ref().is_some_and(|item| item.name == name) {
+            return Ok(ClassId::Provider);
+        }
+        let names = self.screen_names.as_ref().ok_or(Bad)?;
+        if let Some((&id, _)) = names.iter().find(|(_, owner)| owner.as_str() == name) {
+            self.screens.get(&id).ok_or(Bad)?;
+            return Ok(ClassId::Activity(id));
+        }
+        Ok(ClassId::Defined(u8::try_from(slot).map_err(|_| Bad)?))
     }
 }
 
@@ -36,7 +70,12 @@ impl State {
             Value::Application => Ok(ClassId::FrameworkApplication),
             Value::Class(ClassId::Activity(id)) if !p.screens.contains_key(&id) => Err(Bad),
             Value::Class(ClassId::Application) if p.application.is_none() => Err(Bad),
-            Value::Class(_) => Ok(ClassId::Class),
+            Value::Class(id) => {
+                if matches!(id, ClassId::Defined(_)) {
+                    id.name(p)?;
+                }
+                Ok(ClassId::Class)
+            }
             Value::Integer(_) => Ok(ClassId::Integer),
             // Null also matches string fields. A discarded getClass
             // result must still fail on a null or primitive receiver.
@@ -57,6 +96,55 @@ impl State {
 mod tests {
     use super::*;
     use crate::Package;
+
+    #[test]
+    fn signed_class_path_binds_names_and_compiles_both_loader_callbacks_without_running_them() {
+        const APK: &[u8] = include_bytes!("../../tests/classpath/ClassPath.apk");
+        let package = Package::inspect(APK.to_vec()).unwrap();
+        package.installable().unwrap();
+        let p = package.program.as_ref().unwrap();
+        let activity = "dev.orbita.classpath.LookupActivity";
+        let helper = "dev.orbita.classpath.Helper";
+        assert!(p.image.is_some());
+        assert_eq!(p.load_class(activity), Ok(ClassId::Activity(p.entry)));
+        let other = p.load_class(helper).unwrap();
+        assert!(matches!(other, ClassId::Defined(_)));
+        assert_eq!(other.name(p), Ok(helper));
+        for wrong in [
+            "dev.orbita.classpath.Missing",
+            "dev.orbita.classpath.helper",
+            "Ldev/orbita/classpath/Helper;",
+            "dev/orbita/classpath/Helper",
+            "java.lang.String",
+            "android.app.Activity",
+            "[Ldev.orbita.classpath.Helper;",
+        ] {
+            assert_eq!(p.load_class(wrong), Err(Error::Framework));
+        }
+        let count = |call| {
+            p.methods
+                .iter()
+                .flatten()
+                .flat_map(|method| &method.ops)
+                .filter(|op| matches!(op, Op::Invoke { target, .. } if *target == call))
+                .count()
+        };
+        assert_eq!(count(Call::GetClassLoader), 2);
+        assert_eq!(count(Call::LoadClass), 2);
+        assert_eq!(count(Call::ClassName), 2);
+        let index = crate::SignedClassPath::read_at(APK.len(), |at, dst| {
+            dst.copy_from_slice(APK.get(at..at + dst.len())?);
+            Some(dst.len())
+        })
+        .unwrap();
+        assert_eq!(index.files, 2);
+        assert_eq!(index.lookup(activity).unwrap().unwrap().file, 1);
+        assert_eq!(index.lookup(helper).unwrap().unwrap().file, 2);
+        assert_eq!(
+            package.signature(),
+            crate::Signature::V2(index.verified.certificate_sha256)
+        );
+    }
 
     #[test]
     fn class_lookup_validates_identity_and_never_promotes_null_or_an_integer() {

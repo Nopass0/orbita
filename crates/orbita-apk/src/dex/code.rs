@@ -97,6 +97,8 @@ impl Compiler<'_> {
                             | Op::Invoke {
                                 target: Call::GetClass
                                     | Call::ClassName
+                                    | Call::GetClassLoader
+                                    | Call::LoadClass
                                     | Call::FilledInts
                                     | Call::File(
                                         FileOp::ContextList | FileOp::List | FileOp::ListFiles
@@ -767,7 +769,11 @@ impl Compiler<'_> {
                     if info.call == Call::Initializer
                         || (matches!(
                             info.call,
-                            Call::GetApplication | Call::GetClass | Call::ClassName
+                            Call::GetApplication
+                                | Call::GetClass
+                                | Call::ClassName
+                                | Call::GetClassLoader
+                                | Call::LoadClass
                         ) && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
@@ -1291,8 +1297,70 @@ mod tests {
     }
 
     #[test]
+    fn signed_class_path_load_class_requires_exact_virtual_string_import() {
+        let owner = "Ljava/lang/ClassLoader;";
+        let resolve = |owner, sig: &str| {
+            Target::framework(
+                owner,
+                false,
+                "loadClass",
+                &Proto {
+                    descriptor: sig.into(),
+                    count: 1,
+                },
+            )
+        };
+        let sig = "(Ljava/lang/String;)Ljava/lang/Class;";
+        let target = resolve(owner, sig).unwrap();
+        assert_eq!(target.call, Call::LoadClass);
+        assert!(target.returns && !target.is_static && target.argc == 2);
+        assert!(resolve("Lfoo/ClassLoader;", sig).is_err());
+        assert!(resolve(owner, "(Ljava/lang/String;Z)Ljava/lang/Class;").is_err());
+        assert!(resolve(owner, "(Ljava/lang/String;)Ljava/lang/Object;").is_err());
+        let compile = |opcode, regs, result| {
+            decode(
+                &[opcode, 0, regs, result, 0x0e],
+                &[],
+                &[Ref {
+                    class: 1,
+                    name: 0,
+                    signature: 0,
+                }],
+                &[target],
+            )
+        };
+        for (op, regs) in [(0x206e, 0x0010), (0x0274, 0)] {
+            assert!(matches!(
+                &compile(op, regs, 0x020c).unwrap()[..],
+                [
+                    Op::Invoke {
+                        target: Call::LoadClass,
+                        argc: 2,
+                        ..
+                    },
+                    Op::Result(2),
+                    Op::Return(None)
+                ]
+            ));
+            assert!(compile(op, regs, 0x020a).is_err());
+            assert!(compile(op, regs, 0x020b).is_err());
+        }
+        for wrong in [
+            0x106e, 0x206f, 0x2070, 0x2071, 0x2072, 0x0174, 0x0275, 0x0276, 0x0277, 0x0278,
+        ] {
+            assert!(compile(wrong, 0, 0x020c).is_err());
+        }
+    }
+
+    #[test]
     fn class_queries_require_exact_owners_and_virtual_reference_results() {
         for (owner, name, signature, call) in [
+            (
+                "Landroid/content/Context;",
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                Call::GetClassLoader,
+            ),
             (
                 "Ljava/lang/Object;",
                 "getClass",
@@ -1313,8 +1381,14 @@ mod tests {
             let target = Target::framework(owner, false, name, &proto).unwrap();
             assert_eq!(target.call, call);
             assert!(target.returns && !target.is_static && target.argc == 1);
-            for wrong in ["Lfoo/Object;", "Landroid/content/Context;"] {
-                assert!(Target::framework(wrong, false, name, &proto).is_err());
+            for wrong in [
+                "Lfoo/Object;",
+                "Ljava/lang/ClassLoader;",
+                "Landroid/content/Context;",
+            ] {
+                if wrong != owner {
+                    assert!(Target::framework(wrong, false, name, &proto).is_err());
+                }
             }
             let integer = Proto {
                 descriptor: "()I".into(),

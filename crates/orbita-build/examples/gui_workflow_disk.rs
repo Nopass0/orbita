@@ -461,7 +461,7 @@ fn main() {
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
-        | "seed-android-factory"
+        | "seed-android-factory" | "seed-android-classpath"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -501,6 +501,8 @@ fn main() {
                 ("/home/user/Загрузки/LaunchCount.apk", include_bytes!("../../orbita-apk/tests/launchcount/LaunchCount.apk"))
             } else if action == "seed-android-sessionowner" {
                 ("/home/user/Загрузки/SessionOwner.apk", include_bytes!("../../orbita-apk/tests/sessionowner/SessionOwner.apk"))
+            } else if action == "seed-android-classpath" {
+                ("/home/user/Загрузки/ClassPath.apk", include_bytes!("../../orbita-apk/tests/classpath/ClassPath.apk"))
             } else if action == "seed-android-typenames" {
                 ("/home/user/Загрузки/TypeNames.apk", include_bytes!("../../orbita-apk/tests/typenames/TypeNames.apk"))
             } else if action == "seed-android-launchbase" {

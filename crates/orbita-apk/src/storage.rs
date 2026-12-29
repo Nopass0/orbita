@@ -145,6 +145,15 @@ pub fn signed_modules(
     signed(fs, path, |size, read| SignedModules::read_at(size, read))
 }
 
+/// Resolve APK-local binary class names from a single v2-verified file.
+/// Deferred files remain range-only. No class initialization is requested.
+pub fn signed_class_path(
+    fs: &MemoryVolume,
+    path: &str,
+) -> core::result::Result<SignedClassPath, SignatureError> {
+    signed(fs, path, |size, read| SignedClassPath::read_at(size, read))
+}
+
 fn signed<T>(
     fs: &MemoryVolume,
     path: &str,

@@ -12,8 +12,9 @@ mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
 pub use api::{
-    ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, ModuleClass,
-    ModuleLink, ProviderCode, SignedModules, SignedStartup, StartupClass,
+    ActivityLinks, ClassLocation, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField,
+    ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
+    StartupClass,
 };
 pub(crate) use application::Application;
 mod factory;
@@ -292,6 +293,7 @@ impl Program {
             application: None,
             screens: BTreeMap::new(),
             screen_names: None,
+            loader_names: None,
             xml_clicks: BTreeMap::new(),
             persistent: false,
             reads_source: false,
@@ -316,6 +318,18 @@ impl Program {
             unit.compile(syms, &links, &mut out, string_base, &mut budget, &mut app)?;
             string_base += unit.strings.len();
         }
+        if let Some(names) = &mut out.loader_names {
+            // Never use type references, string literals or the manifest as
+            // proof of an actual definition. All linked modules passed the
+            // same declaration, instruction and owner checks above.
+            for owner in hierarchy.definitions.keys() {
+                if inheritance::valid_base(owner) {
+                    names.push(owner[1..owner.len() - 1].replace('/', "."));
+                }
+            }
+            names.sort_unstable();
+        }
+        drop(hierarchy.definitions);
         instances::chains(links.members.values().map(|t| t.call), &out.methods)?;
         out.application = app.finish(&mut out.methods, &links)?;
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
@@ -663,7 +677,10 @@ impl<'a> Tables<'a> {
                     name,
                     proto,
                 )?;
-                if target.call == Call::ClassName {
+                if target.call == Call::LoadClass {
+                    out.loader_names.get_or_insert_with(Vec::new);
+                }
+                if matches!(target.call, Call::ClassName | Call::LoadClass) {
                     out.screen_names.get_or_insert_with(BTreeMap::new);
                 }
                 targets.push(target);

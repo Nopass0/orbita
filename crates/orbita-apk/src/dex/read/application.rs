@@ -317,6 +317,7 @@ pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
         target.call,
         Call::Preferences(Access::Open)
             | Call::ApplicationContext
+            | Call::GetClassLoader
             | Call::GetPackageName
             | Call::AppInit
             | Call::AppAttach

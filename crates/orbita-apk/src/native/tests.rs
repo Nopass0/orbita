@@ -1174,6 +1174,23 @@ fn class_queries_and_literals_have_identical_native_service_sites() {
 }
 
 #[test]
+fn signed_class_path_trace_counts_match_both_emitters_without_running_code() {
+    let bytes = include_bytes!("../../tests/classpath/ClassPath.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let activity = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&activity.init];
+    assert_eq!(count(activity.init, &[]), (2, 2));
+    assert_eq!(count(activity.create, &[]), (10, 12));
+    assert_eq!(count(clicks["showHelper"], &[]), (10, 10));
+    assert_eq!(count(clicks["showSelf"], &[false]), (11, 13));
+    assert_eq!(count(clicks["showSelf"], &[true]), (10, 11));
+}
+
+#[test]
 fn type_names_class_comparisons_take_the_expected_metered_paths() {
     let bytes = include_bytes!("../../tests/typenames/TypeNames.apk");
     let package = crate::Package::inspect(bytes.to_vec()).unwrap();

@@ -11,7 +11,9 @@ mod signed;
 pub use signed::{SignedStartup, StartupClass};
 #[path = "modules.rs"]
 mod modules;
-pub use modules::{ModuleClass, ModuleLink, ProviderCode, SignedModules};
+pub use modules::{
+    ClassLocation, ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules,
+};
 #[cfg(any(
     test,
     all(

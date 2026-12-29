@@ -353,6 +353,65 @@ mod cold {
 
     #[test]
     #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+    fn verified_foss_signed_class_path_without_execution() {
+        let (fs, cold, size) = open("ORBITA_TELEGRAM_FOSS_APK");
+        let before = fs.revision();
+        assert_eq!(size, 125_978_938);
+        let index = storage::signed_class_path(&fs, PATH).unwrap();
+        assert_eq!(index.package, "org.telegram.messenger.beta");
+        assert_eq!((index.files, index.classes()), (6, 32_710));
+        let hex =
+            |bytes: [u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        assert_eq!(
+            hex(index.verified.file_sha256),
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        assert_eq!(
+            hex(index.verified.certificate_sha256),
+            "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+        );
+        let reads = cold.calls.load(Ordering::Relaxed);
+        for (name, file, ty) in [
+            ("androidx.multidex.MultiDex", 1, 430),
+            ("androidx.multidex.MultiDexExtractor", 1, 434),
+            ("org.telegram.messenger.ApplicationLoaderImpl", 1, 2179),
+            ("j$.lang.Iterable$-CC", 2, 11),
+            ("j$.lang.Iterable", 2, 13),
+            ("androidx.fragment.app.FragmentActivity", 3, 2830),
+            ("com.google.zxing.qrcode.decoder.Decoder", 4, 583),
+            ("org.telegram.ui.LaunchActivity", 5, 6998),
+            ("org.telegram.ui.Components.AlertsCreator", 6, 2153),
+        ] {
+            let hit = index.lookup(name).unwrap().unwrap();
+            std::println!("{name} {hit:?}");
+            assert_eq!((hit.file, hit.type_id), (file, ty));
+            assert_eq!(hit.descriptor, format!("L{};", name.replace('.', "/")));
+        }
+        assert_eq!(
+            index
+                .lookup("org.telegram.ui.LaunchActivity")
+                .unwrap()
+                .unwrap()
+                .parent_definition,
+            Some((5, 2644))
+        );
+        assert_eq!(index.lookup("androidx.multidex.Unknown"), Ok(None));
+        assert_eq!(
+            index.lookup("android.support.multidex.MultiDex"),
+            Err(Error::Framework)
+        );
+        assert_eq!(cold.calls.load(Ordering::Relaxed), reads);
+        assert_eq!(
+            reads,
+            index.reads.verification_calls + index.reads.page_calls
+        );
+        assert_eq!(fs.revision(), before);
+        assert!(fs.file_source(PATH).is_ok());
+        std::println!("Signed class path {:?}", index.reads);
+    }
+
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
     fn verified_foss_module_references_do_not_run_or_grant_component_access() {
         let (fs, cold, size) = open("ORBITA_TELEGRAM_FOSS_APK");
         assert_eq!(size, 125978938);
