@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -18,13 +19,28 @@ TWO = ("Orbita OS: smp started_cpus=1 package_apic_id_capacity=2 initial_apic_id
 
 
 class Pairs(unittest.TestCase):
+    def test_usb_alias_and_original_release_use_the_exact_three_measured_options(self):
+        root = Path(__file__).resolve().parents[1]
+        aliases = tomllib.loads((root / ".cargo/config.toml").read_text())["alias"]
+        kernel = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
+        self.assertEqual(kernel[cases.FAST], ["desktop-usb-files", cases.OWNER, cases.COW, cases.MEDIA])
+        self.assertFalse(set(kernel["desktop-usb-files"]) & set(kernel[cases.FAST]))
+        self.assertEqual(aliases["desktop-usb"].split()[:4],
+                         ["kernel", "--locked", "--no-default-features", "--features"])
+        self.assertEqual(aliases["desktop-usb"].split()[-1].split(","),
+                         ["v8-browser", "desktop-screenshots", "package-pipeline", cases.FAST])
+        self.assertIn(cases.COMBINED, cases.MEDIA_POLICIES)
+        self.assertEqual(cases.fields(cases.WITH_AP)[3], cases.FAST)
+        workflow = (root / ".github/workflows/desktop-release.yml").read_text()
+        self.assertIn("features=" + aliases["desktop-usb"].split()[-1] + ",desktop-usb-outcome", workflow)
+
     def test_literal_plans_keep_previous_comparisons_distinct(self):
         self.assertEqual(cases.fields("gdtr-cow-media"),
                          ("gdtr-cow-media", "gdtr-cow", "desktop-owner-gdtr,desktop-private-fork",
                           "desktop-media-gdtr", "-", "-", "1"))
         self.assertEqual(cases.fields(cases.COMBINED),
                          (cases.COMBINED, "base", "-",
-                          "desktop-owner-gdtr,desktop-private-fork,desktop-media-gdtr",
+                          "desktop-usb-fast",
                           "--base-media-pair", "-", "1"))
         self.assertEqual(cases.fields(cases.WITH_AP), (*cases.fields(cases.COMBINED)[:-1], "2"))
         self.assertEqual(large.API["control_policy"](cases.COMBINED), "base")

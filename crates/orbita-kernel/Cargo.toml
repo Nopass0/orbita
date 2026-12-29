@@ -25,6 +25,11 @@ desktop-usb-files = [
     "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
     "orbita-ui/source-desktop-disk",
 ]
+# Default for the standalone desktop USB build. Keep desktop-usb-files as
+# the unmodified control for paired startup tests and targeted feature checks.
+desktop-usb-fast = [
+    "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
+]
 # Optional read-only, non-executable data next to each explicitly chosen program.
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
 # One explicitly pinned, independently verified subordinate program.

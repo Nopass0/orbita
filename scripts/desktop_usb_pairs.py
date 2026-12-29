@@ -19,6 +19,7 @@ OWNER = "desktop-owner-gdtr"
 COW = "desktop-private-fork"
 MEDIA = "desktop-media-gdtr"
 BOTH = f"{OWNER},{COW}"
+FAST = "desktop-usb-fast"
 COMBINED = "base-gdtr-cow-media"
 WITH_AP = COMBINED + "-smp"
 
@@ -40,11 +41,12 @@ PAIRS = {
     "usb-r128": Pair("desktop-r128", "usb-work", "desktop-r128-profile", "--r128-pair", True),
     "media-gdtr": Pair(MEDIA),
     "gdtr-cow-media": Pair(MEDIA, "gdtr-cow", BOTH),
-    COMBINED: Pair(f"{BOTH},{MEDIA}", switch="--base-media-pair"),
+    COMBINED: Pair(FAST, switch="--base-media-pair"),
 }
 
 MEASURED = tuple(name for name, pair in PAIRS.items() if pair.profile)
-MEDIA_POLICIES = tuple(name for name, pair in PAIRS.items() if MEDIA in pair.extra.split(","))
+MEDIA_POLICIES = tuple(name for name, pair in PAIRS.items()
+                       if pair.extra == FAST or MEDIA in pair.extra.split(","))
 
 
 def lookup(name):

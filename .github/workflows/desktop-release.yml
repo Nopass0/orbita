@@ -103,7 +103,7 @@ jobs:
           APP: ${{ inputs.app }}
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-outcome
+          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-usb-outcome
           if [[ "${{ inputs.resources }}" == true ]]; then features+=,desktop-usb-resources; fi
           if [[ "${{ inputs.resource_table }}" == true ]]; then features+=,desktop-usb-resource-table; fi
           case "$APP" in
