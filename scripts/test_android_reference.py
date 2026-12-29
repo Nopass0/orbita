@@ -116,7 +116,7 @@ Signer #1 key size (bits): 2048
 
 class AttachmentReference(unittest.TestCase):
     line = ("Static APK reference only: min=23 dex=4 attach=super_only file=1 "
-            "units=4 create_file=2 create_units=32\n")
+            "units=4 create_file=2 create_units=32 detail=application\n")
     digest = sha256(b"snapshot").hexdigest()
 
     def parse(self, line, **kwargs):
@@ -131,14 +131,31 @@ class AttachmentReference(unittest.TestCase):
 
     def test_both_multidex_libraries_and_argument_origins_are_distinct(self):
         self.assertEqual(self.parse(self.line), dict(min_sdk=23, dex_files=4, hook="super_only",
-                         hook_dex=1, hook_units=4, on_create_dex=2, on_create_units=32))
+                         hook_dex=1, hook_units=4, on_create_dex=2, on_create_units=32, hook_detail="application"))
         for name in ("androidx", "support"):
             for arg in ("self", "context"):
                 tag = f"super_{name}_{arg}"
                 line = self.line.replace("super_only", tag).replace("units=4", "units=7")
                 self.assertEqual(self.parse(line)["hook"], tag)
         inherited = self.line.replace("super_only file=1 units=4", "inherited file=0 units=0")
-        self.assertIsNone(self.parse(inherited)["hook_dex"])
+        self.assertIsNone(self.parse(inherited.replace("application", "absent"))["hook_dex"])
+
+    def test_attachment_detail_is_restricted_by_result_and_width(self):
+        for owner in ("application", "context_wrapper", "local_parent"):
+            line = self.line.replace("application", owner)
+            self.assertEqual(self.parse(line)["hook_detail"], owner)
+        other = self.line.replace("super_only", "other")
+        for units, reason in [(4, "member"), (4, "owner"), (4, "dispatch"), (4, "registers"),
+                              (4, "parameters"), (4, "tries"), (4, "tail"), (4, "access"),
+                              (4, "multiple"), (7, "installer"), (11, "width"), (0, "no_code")]:
+            line = other.replace("units=4", f"units={units}").replace("application", reason)
+            self.assertEqual(self.parse(line)["hook_detail"], reason)
+        for line in [self.line.replace("application", "owner"), self.line.replace(" detail=application", ""),
+                     other, other.replace("application", "width"), other.replace("application", "installer"),
+                     other.replace("application", "no_code"), other.replace("application", "private_symbol"),
+                     other.replace("application", "owner\nsecret"), other.replace("application", "absent")]:
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.parse(line)
 
     def test_no_ambiguous_output_untrusted_strings_or_impossible_code_spans(self):
         for bad in ["", self.line * 2, self.line.replace("file=1", "file=0"),

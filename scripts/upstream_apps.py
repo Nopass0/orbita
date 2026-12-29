@@ -449,18 +449,34 @@ def android_attachment(path, reader, digest, files):
     match = re.fullmatch(
         r"Static APK reference only: min=(\d{1,10}) dex=(\d{1,2}) "
         r"attach=(inherited|other|super_only|super_(?:androidx|support)_(?:self|context)) "
-        r"file=(\d{1,2}) units=(\d{1,8}) create_file=(\d{1,2}) create_units=(\d{1,8})\n",
+        r"file=(\d{1,2}) units=(\d{1,8}) create_file=(\d{1,2}) create_units=(\d{1,8}) "
+        r"detail=([a-z_]{4,20})\n",
         result.stdout, re.ASCII)
     if result.returncode or result.stderr or not match:
         raise ValueError("unexpected Android attachment reference")
-    minimum, count, body, slot, units, create, size = match.groups()
+    minimum, count, body, slot, units, create, size, detail = match.groups()
     minimum, count, slot, units, create, size = map(int, (minimum, count, slot, units, create, size))
     if (minimum >= 1 << 32 or not 1 <= count == files <= 32 or max(slot, create) > count
             or (not slot) != (body == "inherited") or not slot and units or not create and size
             or max(units, size) > 8 << 20
             or body.startswith("super_") and units != (4 if body == "super_only" else 7)):
         raise ValueError("inconsistent Android attachment reference")
-    return dict(min_sdk=minimum or None, dex_files=count, hook=body, hook_dex=slot or None,
+    # No source symbol or arbitrary detail can enter the report. Check
+    # consistency with the observed code width and the recognized hook.
+    if body.startswith("super_"):
+        valid = detail in {"application", "context_wrapper", "local_parent"}
+    elif body == "inherited":
+        valid = detail == "absent"
+    else:
+        valid = (detail in {"multiple", "access"}
+                 or detail == "no_code" and units == 0
+                 or detail == "width" and units not in {4, 7}
+                 or detail == "installer" and units == 7
+                 or units in {4, 7} and detail in {
+                     "parameters", "tries", "tail", "dispatch", "registers", "member", "owner"})
+    if not valid:
+        raise ValueError("inconsistent Android attachment detail")
+    return dict(min_sdk=minimum or None, dex_files=count, hook=body, hook_detail=detail, hook_dex=slot or None,
                 hook_units=units, on_create_dex=create or None, on_create_units=size)
 
 

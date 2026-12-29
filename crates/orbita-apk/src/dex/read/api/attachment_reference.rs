@@ -5,6 +5,7 @@ use super::*;
 use alloc::format;
 use sha2::{Digest, Sha256};
 
+const WRAPPER: &str = "Landroid/content/ContextWrapper;";
 const NAME: &str = "attachBaseContext";
 const SIGNATURE: &str = "(Landroid/content/Context;)V";
 
@@ -43,7 +44,7 @@ impl AndroidApi {
             .iter()
             .find(|(kind, _)| *kind == "Application");
         let mut report = Shape::default();
-        if [APPLICATION, CONTEXT, "Landroid/content/ContextWrapper;"]
+        if [APPLICATION, CONTEXT, WRAPPER]
             .iter()
             .any(|name| index.find(name).is_some())
         {
@@ -69,112 +70,150 @@ impl AndroidApi {
                 };
                 if report.file != 0 {
                     // A local super chain needs a separate call graph.
-                    report.kind = Some("other");
+                    report.kind = Some(("other", "multiple"));
                     continue;
                 }
                 report.file = class.file;
                 report.units = method.code_units;
-                report.kind = Some(
-                    if class.parent.as_deref() == Some(APPLICATION)
-                        && !method.direct
-                        && matches!(method.access, 1 | 4)
-                        && let Some(offset) = method.code_offset
-                    {
-                        shape(
-                            &index,
-                            &File(&index.parts[class.file - 1]),
-                            offset,
-                            method.code_units,
-                        )?
-                    } else {
-                        "other"
-                    },
-                );
+                report.kind = Some(if method.direct || !hook_flags(method.access) {
+                    ("other", "access")
+                } else if let Some(offset) = method.code_offset {
+                    shape(
+                        &index,
+                        &File(&index.parts[class.file - 1]),
+                        offset,
+                        method.code_units,
+                        class.parent.as_deref().ok_or(Bad)?,
+                    )?
+                } else {
+                    ("other", "no_code")
+                });
             }
         }
+        let (kind, detail) = report.kind.unwrap_or(("inherited", "absent"));
         Ok(format!(
-            "Static APK reference only: min={} dex={} attach={} file={} units={} create_file={} create_units={}",
+            "Static APK reference only: min={} dex={} attach={} file={} units={} create_file={} create_units={} detail={}",
             info.min_sdk.unwrap_or(0),
             parts.len(),
-            report.kind.unwrap_or("inherited"),
+            kind,
             report.file,
             report.units,
             report.create_file,
             report.create_units,
+            detail,
         ))
     }
 }
 
 #[derive(Default)]
 struct Shape {
-    kind: Option<&'static str>,
+    kind: Option<Classification>,
     file: usize,
     units: usize,
     create_file: usize,
     create_units: usize,
 }
 
-// Check the actual receiver, argument and method_id. No class or method
-// name anywhere else in the ZIP can select a positive result.
-fn shape(index: &DexIndex<'_>, d: &File<'_>, code: usize, units: usize) -> Result<&'static str> {
-    if !matches!(units, 4 | 7)
-        || d.u16(code + 2)? != 2
-        || d.u16(code + 4)? < 2
-        || d.u16(code + 6)? != 0
-        || d.u16(code + 16 + 2 * (units - 1))? != 0x000e
-    {
-        return Ok("other");
+// Both fields are fixed labels. Never copy a method name, owner or
+// any other text from the APK into a build log.
+type Classification = (&'static str, &'static str);
+
+fn hook_flags(flags: usize) -> bool {
+    // ACC_FINAL and ACC_SYNTHETIC do not change virtual invocation.
+    // Exclude private/static, bridge, synchronized, native and abstract.
+    matches!(flags & !(0x10 | 0x1000), 1 | 4)
+}
+
+fn super_owner(owner: &str, parent: &str) -> Option<&'static str> {
+    // attachment_reference checks the entire Application lineage and
+    // rejects local definitions of all three framework classes. Another
+    // local attach declaration always overrides this result with "multiple".
+    Some(match owner {
+        APPLICATION => "application",
+        WRAPPER => "context_wrapper",
+        name if name == parent => "local_parent",
+        _ => return None,
+    })
+}
+
+// Check the receiver, argument and method_id. Four words alone are
+// insufficient to identify a super call.
+fn shape(
+    index: &DexIndex<'_>,
+    d: &File<'_>,
+    code: usize,
+    units: usize,
+    parent: &str,
+) -> Result<Classification> {
+    if !matches!(units, 4 | 7) {
+        return Ok(("other", "width"));
+    }
+    if d.u16(code + 2)? != 2 || d.u16(code + 4)? < 2 {
+        return Ok(("other", "parameters"));
+    }
+    if d.u16(code + 6)? != 0 {
+        return Ok(("other", "tries"));
+    }
+    if d.u16(code + 16 + 2 * (units - 1))? != 0x000e {
+        return Ok(("other", "tail"));
     }
     let registers = d.u16(code)?;
     let this = registers.checked_sub(2).ok_or(Bad)?;
     let base = this + 1;
     let op = d.u16(code + 16)?;
     let args = d.u16(code + 20)?;
+    if !matches!(op, 0x206f | 0x0275) {
+        return Ok(("other", "dispatch"));
+    }
     if !((op == 0x206f && base <= 15 && args == (this | (base << 4)))
         || (op == 0x0275 && args == this))
     {
-        return Ok("other");
+        return Ok(("other", "registers"));
     }
     let mut work = TEXT;
     let mut symbols = Symbols::checked(d, &mut work)?;
     let row = symbols.methods.at(d.u16(code + 18)?)?;
     let (name, proto) = symbols.signature(row)?;
-    if symbols.ty(d.u16(row)?)? != APPLICATION || name != NAME || proto.descriptor != SIGNATURE {
-        return Ok("other");
+    let receiver = symbols.ty(d.u16(row)?)?;
+    if name != NAME || proto.descriptor != SIGNATURE {
+        return Ok(("other", "member"));
     }
+    let Some(detail) = super_owner(&receiver, parent) else {
+        return Ok(("other", "owner"));
+    };
     if units == 4 {
-        return Ok("super_only");
+        return Ok(("super_only", detail));
     }
     let call = d.u16(code + 22)?;
     let arg = d.u16(code + 26)?;
     // Both this Application (p0) and the supplied base Context (p1)
     // can be passed to the installer. Preserve the distinction.
     if !(call == 0x0177 || (call == 0x1071 && arg <= 15)) || (arg != this && arg != base) {
-        return Ok("other");
+        return Ok(("other", "installer"));
     }
     let row = symbols.methods.at(d.u16(code + 24)?)?;
     let (name, proto) = symbols.signature(row)?;
     let owner = symbols.ty(d.u16(row)?)?;
     if name != "install" || proto.descriptor != SIGNATURE {
-        return Ok("other");
+        return Ok(("other", "installer"));
     }
     let library = match (owner.as_str(), arg == this) {
         ("Landroidx/multidex/MultiDex;", true) => "super_androidx_self",
         ("Landroidx/multidex/MultiDex;", false) => "super_androidx_context",
         ("Landroid/support/multidex/MultiDex;", true) => "super_support_self",
         ("Landroid/support/multidex/MultiDex;", false) => "super_support_context",
-        _ => return Ok("other"),
+        _ => return Ok(("other", "installer")),
     };
     let Some(class) = index.class(&owner)? else {
-        return Ok("other");
+        return Ok(("other", "installer"));
     };
     if !class
         .method("install", SIGNATURE)
         .is_some_and(|m| m.direct && m.access & 0x0f == 9 && m.code_offset.is_some())
     {
-        return Ok("other");
+        return Ok(("other", "installer"));
     }
-    Ok(library)
+    Ok((library, detail))
 }
 
 #[cfg(test)]
@@ -191,13 +230,13 @@ mod tests {
     fn attachment_reference_uses_manifest_inheritance_and_excludes_other_context_helpers() {
         assert_eq!(
             read(APP).unwrap(),
-            "Static APK reference only: min=28 dex=1 attach=inherited file=0 units=0 create_file=1 create_units=52"
+            "Static APK reference only: min=28 dex=1 attach=inherited file=0 units=0 create_file=1 create_units=52 detail=absent"
         );
         // Ledger.open(this) is also a static call in a seven-unit method.
         // Only the real AndroidX or legacy MultiDex reference can match.
         assert_eq!(
             read(COUNT).unwrap(),
-            "Static APK reference only: min=26 dex=2 attach=other file=1 units=7 create_file=1 create_units=11"
+            "Static APK reference only: min=26 dex=2 attach=other file=1 units=7 create_file=1 create_units=11 detail=installer"
         );
         assert_eq!(
             AndroidApi::attachment_reference(APP, &[0; 32]),
@@ -223,27 +262,64 @@ mod tests {
             for v in [2, 2, 2, tries, 0, 0, 4, 0].into_iter().chain(ops) {
                 test.extend_from_slice(&v.to_le_bytes());
             }
-            shape(&index, &File(&test), at, 4)
+            shape(&index, &File(&test), at, 4, APPLICATION)
         };
         let id = File(table).u16(original + 18).unwrap() as u16;
         for ops in [[0x206f, id, 0x10, 0x0e], [0x0275, id, 0, 0x0e]] {
-            assert_eq!(check(ops, 0), Ok("super_only"));
-            assert_eq!(check(ops, 1), Ok("other"));
+            assert_eq!(check(ops, 0), Ok(("super_only", "application")));
+            assert_eq!(check(ops, 1), Ok(("other", "tries")));
         }
-        for ops in [
-            [0x206f, id, 0x01, 0x0e],
-            [0x206f, id, 0x10, 0x0f],
-            [0x206e, id, 0x10, 0x0e],
-            [
-                0x206f,
-                class.method("onCreate", "()V").unwrap().id,
-                0x10,
-                0x0e,
-            ],
-            [0x0275, id, 1, 0x0e],
+        for (ops, reason) in [
+            ([0x206f, id, 0x01, 0x0e], "registers"),
+            ([0x206f, id, 0x10, 0x0f], "tail"),
+            ([0x206e, id, 0x10, 0x0e], "dispatch"),
+            (
+                [
+                    0x206f,
+                    class.method("onCreate", "()V").unwrap().id,
+                    0x10,
+                    0x0e,
+                ],
+                "member",
+            ),
+            (
+                [
+                    0x206f,
+                    class.method(NAME, SIGNATURE).unwrap().id,
+                    0x10,
+                    0x0e,
+                ],
+                "owner",
+            ),
+            ([0x0275, id, 1, 0x0e], "registers"),
         ] {
-            assert_eq!(check(ops, 0), Ok("other"));
+            assert_eq!(check(ops, 0), Ok(("other", reason)));
         }
+    }
+
+    #[test]
+    fn attachment_reference_checks_virtual_flags_and_exact_framework_owner() {
+        for visibility in [1, 4] {
+            for modifier in [0, 0x10, 0x1000, 0x1010] {
+                assert!(hook_flags(visibility | modifier));
+            }
+            for forbidden in [2, 8, 0x20, 0x40, 0x80, 0x100, 0x400, 0x10000, 0x20000] {
+                assert!(!hook_flags(visibility | forbidden));
+            }
+        }
+        for access in [0, 2, 5, 0x1000] {
+            assert!(!hook_flags(access));
+        }
+        let local = "Ldev/orbita/Base;";
+        assert_eq!(super_owner(APPLICATION, local), Some("application"));
+        assert_eq!(super_owner(WRAPPER, APPLICATION), Some("context_wrapper"));
+        assert_eq!(super_owner(local, local), Some("local_parent"));
+        assert_eq!(super_owner(CONTEXT, local), None);
+        assert_eq!(
+            super_owner("Landroid/content/ContextWrapperX;", local),
+            None
+        );
+        assert_eq!(super_owner("Ldev/orbita/Other;", local), None);
     }
 
     #[test]
