@@ -319,6 +319,17 @@ pub trait ShellHost {
         Err("run: ORBIMG command execution unavailable".into())
     }
 
+    /// Submit a pinned home executable to the one-shot reader. The host
+    /// must verify this exact version and the owner's execution rights.
+    /// There is no fallback to a package or inherited directory authority.
+    #[cfg(feature = "source-window")]
+    fn start_source_window(
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
+        _version: Arc<Vec<u8>>, _args: &[String],
+    ) -> Result<(i32, String), String> {
+        Err("bg: source window unavailable".into())
+    }
+
     /// Select when to read a literal file. The default host completes
     /// admission synchronously. A desktop may instead own the read in a job.
     fn open_window(
@@ -2456,7 +2467,49 @@ mod file_command_tests {
         assert!(!host.images.contains_key("measured"));
     }
 
+    #[cfg(feature = "source-window")]
+    #[test]
+    fn source_windows_are_explicit_pinned_home_files_without_folder_grants() {
+        let mut fs = volume();
+        let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        fs.create_dir_all("/home/user").unwrap();
+        fs.create_dir_all("/pkg").unwrap();
+        for name in ["/home/user/client", "/home/user/fake.orbimg", "/pkg/client.orbimg", "/work/client"] {
+            fs.create_file_path(name, raw).unwrap();
+        }
+        fs.create_symlink_path("/home/user/jump", "/home/user/client").unwrap();
+        let mut host = ManualTestHost::default();
+        for line in [
+            "bg --window /home/user/fake.orbimg", "bg --window client", "bg --window ./client",
+            "bg --window /home/user/jump", "bg --window /home/user/../user/client",
+            "bg --window-home /home/user /home/user/client", "run --window /home/user/client",
+            "bg --window /home/user/client < client",
+        ] {
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0, "{line}");
+            assert!(host.launched.is_none() && !host.background);
+        }
+        let version = fs.file_version("/home/user/client").unwrap();
+        let (status, message) = run_with_host(
+            &mut fs, &mut host, "bg --window /home/user/client 'two words' --tcp",
+        );
+        assert_eq!((status, message.as_str()), (0, "private display"));
+        assert!(Arc::ptr_eq(host.launched.as_ref().unwrap(), &version));
+        assert!(!host.background);
+    }
+
     impl ShellHost for ManualTestHost {
+        #[cfg(feature = "source-window")]
+        fn start_source_window(
+            &mut self, _: &ShellEnvironment, _: &mut MemoryVolume,
+            path: &str, version: Arc<Vec<u8>>, args: &[String],
+        ) -> Result<(i32, String), String> {
+            assert!(self.background);
+            assert_eq!(path, "/home/user/client");
+            assert_eq!(args, ["two words", "--tcp"]);
+            assert!(self.launched.replace(version).is_none());
+            Ok((0, "private display".into()))
+        }
+
         #[cfg(feature = "source-plan")]
         fn direct_start_us(&self) -> Option<u64> { Some(1234) }
 

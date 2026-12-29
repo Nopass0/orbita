@@ -81,6 +81,18 @@ impl<'a> WindowSource<'a> {
         Ok(Self { body, expected })
     }
 
+    // A raw command must be a literal, already pinned local file.
+    // Never probe a deferred disk package or convert an installed name.
+    #[cfg(feature = "source-window")]
+    pub(super) fn local_source(&self) -> Option<Arc<Vec<u8>>> {
+        match &self.body {
+            Body::Pinned(data) if self.expected.is_none() && data.starts_with(b"\x7fELF") => {
+                Some(data.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Load synchronously on a host without a desktop pump or when a
     /// medium cannot deliver this version in bounded steps.
     pub fn load(self) -> Result<Arc<Vec<u8>>, &'static str> {

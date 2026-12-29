@@ -23,9 +23,9 @@ macro_rules! library {
     };
 }
 
-// Bit positions 1..11 follow the reader's exact SONAME list. The masks
+// Bit positions 1..13 follow the reader's exact SONAME list. The masks
 // include only direct dependencies. The fixed linker is not a mask bit.
-const LIBRARIES: [Library; 11] = [
+const LIBRARIES: &[Library] = &[
     library!("libcap.so.2", 47288, 0x001, [
         0xaf, 0x01, 0x3d, 0xcf, 0x98, 0x76, 0x9b, 0xf4,
         0x5a, 0xe1, 0xfa, 0x29, 0x39, 0x3a, 0x61, 0x3d,
@@ -92,6 +92,20 @@ const LIBRARIES: [Library; 11] = [
         0xcc, 0x51, 0xb3, 0x4d, 0x41, 0x11, 0x97, 0xa2,
         0xac, 0xfa, 0x1b, 0x64, 0x27, 0x2f, 0xce, 0x12,
     ]),
+    #[cfg(feature = "source-window")]
+    library!("libffi.so.8", 47576, 0x001, [
+        0x0b, 0xc1, 0xca, 0xbe, 0x06, 0x15, 0x9a, 0x8b,
+        0x23, 0xa3, 0x77, 0x0a, 0xe6, 0xbb, 0x34, 0x4d,
+        0x0e, 0xc4, 0xdb, 0xab, 0xc2, 0xbf, 0xd7, 0x32,
+        0x5a, 0x5a, 0xf4, 0x33, 0x7e, 0x68, 0x7b, 0x17,
+    ]),
+    #[cfg(feature = "source-window")]
+    library!("libwayland-client.so.0", 77192, 0x1001, [
+        0x4d, 0x1e, 0x71, 0xb1, 0xe9, 0xd5, 0xf2, 0xe4,
+        0xa7, 0xeb, 0x36, 0x6a, 0x2c, 0xcb, 0xaf, 0xc7,
+        0xd1, 0xbf, 0x17, 0x92, 0x19, 0x15, 0xfe, 0xc7,
+        0x00, 0x7e, 0x05, 0xd2, 0x49, 0x01, 0x2d, 0xd1,
+    ]),
 ];
 
 fn selected(mask: u16) -> impl Iterator<Item = &'static Library> {
@@ -132,7 +146,9 @@ mod tests {
         assert_eq!(closure(0x203), Ok(0x283)); // selinux -> pcre2, cap
         assert_eq!(closure(0x009), Ok(0x059)); // jq -> m, onig
         assert_eq!(closure(0x021), Ok(0x025)); // mpfr -> gmp
-        for mask in 0u16..=0xfff {
+        #[cfg(feature = "source-window")]
+        assert_eq!(closure(0x2001), Ok(0x3001)); // wayland-client -> ffi
+        for mask in 0u16..(2 << LIBRARIES.len()) {
             if mask & 1 == 0 {
                 assert!(required(mask).is_err());
                 continue;
@@ -145,7 +161,7 @@ mod tests {
                 assert_eq!(lib.needs & set, lib.needs);
             }
         }
-        for invalid in [0x1001, 0x2001, 0x4001, 0x8001, u16::MAX] {
+        for invalid in [(2 << LIBRARIES.len()) | 1, 0x4001, 0x8001, u16::MAX] {
             assert!(required(invalid).is_err());
         }
     }
@@ -162,6 +178,6 @@ mod tests {
             assert!(LIBRARIES[..i].iter().all(|other| other.guest != lib.guest));
             total += lib.pin.len;
         }
-        assert_eq!(total, 7_143_848);
+        assert_eq!(total, if cfg!(feature = "source-window") { 7_268_616 } else { 7_143_848 });
     }
 }

@@ -11,6 +11,11 @@ use alloc::sync::Arc;
 use orbita_compat::native::image::source::LinkedImage;
 use orbita_fs::{DesktopFiles, diskfs::{OrbitaDiskFs, SectorDevice}};
 
+#[cfg(feature = "source-window")]
+mod window;
+#[cfg(feature = "source-window")]
+pub use window::SourceWindow;
+
 /// Minimum system payload for a linked command, including the linker and libc.
 pub const SYSTEM_BYTES: usize = crate::store::linked::SYSTEM_BYTES;
 
@@ -77,23 +82,35 @@ fn install(vm: &mut Memory, main: &LinkedImage<'_>) -> Result<Loaded, &'static s
     let origin = main.origin();
     let last = program.regions().last().ok_or("missing source ranges")?;
     let size = last.address() - origin + last.length();
-    let base = vm.allocate(size, 2 << 20, 0).map_err(|_| "no linked address range")?;
-    let mapped = (|| {
+    map(vm, size, origin, program.entry(), main.auxiliary(), |vm, base| {
         let mut scratch = Vec::new();
         for region in program.regions() {
             let offset = region.address() - origin;
             let (skip, bytes) = region.initial();
             commit(vm, base + offset, region.length(), region.rights(), skip, bytes, &mut scratch)?;
         }
-        let (phdr, phnum) = main.auxiliary();
-        Ok(Loaded {
+        Ok(())
+    })
+}
+
+// Foreground mains borrow the reader's source. A queued window holds only
+// the checked offsets into its own immutable version. Both use this exact
+// reservation, rollback and entry calculation.
+fn map(
+    vm: &mut Memory, size: u64, origin: u64, entry: u64, auxiliary: (u64, u64),
+    populate: impl FnOnce(&mut Memory, u64) -> Result<(), &'static str>,
+) -> Result<Loaded, &'static str> {
+    let base = vm.allocate(size, 2 << 20, 0).map_err(|_| "no linked address range")?;
+    let mapped = populate(vm, base).map(|()| {
+        let (phdr, phnum) = auxiliary;
+        Loaded {
             base,
-            entry: base + (program.entry() - origin),
+            entry: base + (entry - origin),
             end: base + size,
             phdr: base + (phdr - origin),
             phnum,
-        })
-    })();
+        }
+    });
     if mapped.is_err() {
         vm.release(base, size).map_err(|_| "linked mapping rollback failed")?;
     }
@@ -143,8 +160,8 @@ mod tests {
 
     // Reproduce the reader's bounded protocol. No raw source parser or
     // unchecked constructor is needed, including on the host test path.
-    fn consume(
-        source: Arc<Vec<u8>>, reply: &[u8], reads: [(u64, u64); 5],
+    pub(super) fn consume<const N: usize>(
+        source: Arc<Vec<u8>>, reply: &[u8], reads: [(u64, u64); N],
         run: impl FnOnce(LinkedImage<'_>),
     ) {
         let mut v2 = Vec::from(*b"ORBIMG\x02\x01");

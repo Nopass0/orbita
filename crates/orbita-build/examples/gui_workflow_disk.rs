@@ -37,7 +37,7 @@ impl SectorDevice for Image {
 /// Create an ordinary owner-executable file using the same desktop and
 /// mirror interfaces as the OS. No app code is run, converted, or mapped.
 /// This helper is used only for newly formatted, disposable test volumes.
-fn save_launch_mode(disk: &mut OrbitaDiskFs, image: &mut Image) {
+fn save_launch_mode(disk: &mut OrbitaDiskFs, image: &mut Image, paths: &[&str]) {
     use orbita_fs::{AccessRequest, BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
     let block_size = BlockSize(512);
     let mut ram = MemoryVolume::new(
@@ -47,7 +47,7 @@ fn save_launch_mode(disk: &mut OrbitaDiskFs, image: &mut Image) {
     ram.select_desktop_home(1000, [0; 16], false).unwrap();
     {
         let mut home = DesktopFiles::bind(&mut ram, 1000).unwrap();
-        for path in ["/home/user/old", "/home/user/hello.orbimg"] {
+        for &path in paths {
             let handle = home.open(path, AccessRequest::READ, None, false, false, false).unwrap();
             home.chmod(handle, 0o700).unwrap();
         }
@@ -185,9 +185,13 @@ fn main() {
         }
         _ if action.starts_with("seed-source-linked=")
             || action.starts_with("seed-source-linked-dd=")
-            || action.starts_with("seed-source-linked-bc=") => {
-            // Only the raw executable and independent system components
-            // enter this fresh volume. Never seed executable permission.
+            || action.starts_with("seed-source-linked-bc=")
+            || action.starts_with("seed-source-window=")
+            || action.starts_with("seed-source-window-denied=") => {
+            // Only the original command and pinned system files enter
+            // this volume. A window runs as the first shell command.
+            let window = action.starts_with("seed-source-window");
+            let client = if window { "/home/user/weston-simple-shm" } else { "/home/user/old" };
             let dir = std::path::Path::new(action.split_once('=').unwrap().1);
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test directory");
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
@@ -205,10 +209,16 @@ fn main() {
                 assert!(fs.read_file(&mut image, "/home/user/clone").is_none());
             }
             let mut files = vec![
-                ("old", "/home/user/old", 1 << 20),
+                ("old", client, 1 << 20),
                 ("ld-orbita", "/system/lib/x86-64/ld-orbita.orbimg", 225576),
                 ("libc", "/system/lib/x86-64/libc.so.6.orbimg", 1995216),
             ];
+            if window {
+                files.extend([
+                    ("ffi", "/system/lib/x86-64/libffi.so.8.orbimg", 47576),
+                    ("wayland", "/system/lib/x86-64/libwayland-client.so.0.orbimg", 77192),
+                ]);
+            }
             if action.starts_with("seed-source-linked-bc=") {
                 files.extend([
                     ("sample", "/home/user/sample", 8192),
@@ -224,6 +234,9 @@ fn main() {
                 assert!(!data.is_empty() && data.len() <= max as usize);
                 assert!(fs.write_file(&mut image, target, &data));
                 assert_eq!(fs.read_file(&mut image, target).as_deref(), Some(data.as_slice()));
+            }
+            if action.starts_with("seed-source-window=") {
+                save_launch_mode(&mut fs, &mut image, &[client]);
             }
             image.0.sync_all().unwrap();
         }
@@ -392,7 +405,7 @@ fn main() {
                 assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
             }
             if action == "seed-source-cold" {
-                save_launch_mode(&mut fs, &mut image);
+                save_launch_mode(&mut fs, &mut image, &["/home/user/old", "/home/user/hello.orbimg"]);
             }
             image.0.sync_all().unwrap();
         }

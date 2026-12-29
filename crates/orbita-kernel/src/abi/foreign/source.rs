@@ -3,14 +3,13 @@
 use super::{Arc, LaunchRecords, Origin, Startup, String, Vec, execute};
 use orbita_compat::native::image::{self, source};
 use orbita_fs::MemoryVolume;
-use orbita_shell::ConsoleOutput;
 #[cfg(not(feature = "test-source-embedded"))]
 use sha2::{Digest, Sha256};
 
 // Only the measured profile links this immutable object. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(feature = "test-source-embedded")]
-static EMBEDDED: &[u8; 3334] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; 3371] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(feature = "test-source-embedded")]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(feature = "test-source-embedded"))]
@@ -22,13 +21,13 @@ pub(crate) fn micros() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }
 
-pub(crate) fn launch(
+pub(crate) fn launch<T>(
     fs: &mut MemoryVolume,
     uid: u32,
     path: &str,
     version: Arc<Vec<u8>>,
-    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords) -> Result<ConsoleOutput, String>,
-) -> Result<ConsoleOutput, String> {
+    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords) -> Result<T, String>,
+) -> Result<T, String> {
     let begin = micros();
     source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
     let checked = micros();
@@ -80,7 +79,7 @@ pub(crate) fn launch(
             crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
         ));
         // The first-enter marker is taken immediately before enter_ring3.
-        // Print the component timings only after the original command stops.
+        // Drain after the command stops or the desktop owns the complete plan.
         orbita_platform::log_record_fmt(format_args!(
             "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
             version.len(),

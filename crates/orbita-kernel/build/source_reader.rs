@@ -8,15 +8,15 @@ mod pin;
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
-const SOURCE_SHA256: &str = "26a6216530496cb263041432e426cb7e5c62a0f01ee6b48ebd809759bc7641e9";
+const SOURCE_SHA256: &str = "bee367e6ea3acc0415523e4850d42d30843d381fa4aac3275ec3effef9a7b00d";
 
-fn verified(source: &str, hex: &str) -> Option<[u8; 3334]> {
+fn verified(source: &str, hex: &str) -> Option<[u8; 3371]> {
     // Git may check out text as CRLF on a Windows builder.
     let source = source.replace("\r\n", "\n");
     if format!("{:x}", Sha256::digest(source.as_bytes())) != SOURCE_SHA256 {
         return None;
     }
-    let mut image = [0; 3334];
+    let mut image = [0; 3371];
     let hex = hex.replace("\r\n", "\n");
     let mut lines = hex.strip_suffix('\n')?.split('\n');
     for chunk in image.chunks_mut(32) {

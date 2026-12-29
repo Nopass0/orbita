@@ -492,6 +492,13 @@ fn packed_reply_requires_a_known_mask_and_the_original_read_only_interval() {
         assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
         c
     };
+    for mask in [0x1001, 0x2001, 0x3fff] {
+        let result = exchange(3 | mask << 8, 328, 648).source_launch(0, |launch, _| {
+            let Launch::Linked(main) = launch else { panic!() };
+            assert_eq!(main.imports(), mask as u16);
+        });
+        assert_eq!(result.is_ok(), cfg!(feature = "source-window"));
+    }
     for mask in [3, 0x101, 0xfff] {
         let profile = 3 | mask << 8;
         let c = exchange(profile, 328, 648);
@@ -506,7 +513,7 @@ fn packed_reply_requires_a_known_mask_and_the_original_read_only_interval() {
         assert!(exchange(profile, 328, 647).source_launch(0, |_, _| panic!()).is_err());
         assert!(exchange(profile, 10, 648).source_launch(0, |_, _| panic!()).is_err());
     }
-    for profile in [0, 1, 2, 3, 0x103, 0x203, 0x301, 0x307, 0x10_0103, u32::MAX] {
+    for profile in [0, 1, 2, 3, 0x103, 0x203, 0x301, 0x307, 0x40_0103, u32::MAX] {
         assert!(exchange(profile, 328, 648).source_launch(0, |_, _| panic!()).is_err());
     }
     assert_eq!(Arc::strong_count(&version), 1);

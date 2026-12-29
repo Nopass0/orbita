@@ -329,7 +329,7 @@ _start:
     jne .Lbad
 
     /* Reserve 64 slots. Only DT_NEEDED can repeat. Slots 38..43 hold
-     * GNU tags, 44..55 the direct import offsets, 56 their count. */
+     * GNU tags, 44..57 the direct import offsets, 58 their count. */
     lea 3584(%rsp), %r14
     mov %r14, %rdi
     xor %eax, %eax
@@ -392,11 +392,11 @@ _start:
     jne .Lunique
     test %edx, %edx
     jz .Lbad
-    mov 56*8(%r14), %ecx
-    cmp $12, %ecx
+    mov 58*8(%r14), %ecx
+    cmp $14, %ecx
     jae .Lbad
     mov %rdx, 44*8(%r14,%rcx,8)
-    incl 56*8(%r14)
+    incl 58*8(%r14)
     test %ecx, %ecx
     jnz .Ltag
 .Lunique:
@@ -531,7 +531,7 @@ _start:
     mov 43*8(%r14), %eax
     test %eax, %eax
     jz .Lbad
-    cmp 56*8(%r14), %eax
+    cmp 58*8(%r14), %eax
     ja .Lbad
     mov 32(%r13), %r15d
     mov 5*8(%r14), %rax
@@ -556,7 +556,7 @@ _start:
     mov $28, %ecx
     repe cmpsb
     jne .Lbad
-    cmpl $1, 56*8(%r14)
+    cmpl $1, 58*8(%r14)
     jne .Lcatalog
     mov 1*8(%r14), %rax
     add $10, %rax
@@ -638,7 +638,7 @@ _start:
     cmp %rbx, %rax
     cmovb %rax, %rbx
     inc %ecx
-    cmp 56*8(%r14), %ecx
+    cmp 58*8(%r14), %ecx
     jb .Lminimum
     mov 5*8(%r14), %r15
     add %rbx, %r15
@@ -685,7 +685,7 @@ _start:
     bts %r10d, %r8d
     jc .Lbad
     inc %r9d
-    cmp 56*8(%r14), %r9d
+    cmp 58*8(%r14), %r9d
     jb .Limport
     test $1, %r8d                   /* libc remains mandatory. */
     jz .Lbad
@@ -710,7 +710,7 @@ _start:
     cmp 44*8(%r14,%rcx,8), %rax
     je .Lconsume_name
     inc %ecx
-    cmp 56*8(%r14), %ecx
+    cmp 58*8(%r14), %ecx
     jb .Lowner_name
     jmp .Lbad
 .Lconsume_name:
@@ -751,7 +751,7 @@ _start:
     cmp %rbp, %rsi
     jne .Lbad
     shl $8, %r8d
-    or $3, %r8d                     /* 12-bit direct mask, profile 3. */
+    or $3, %r8d                     /* 14-bit direct mask, profile 3. */
     mov %r8d, 20(%r13)
     jmp .Lstandalone
 
@@ -781,6 +781,10 @@ _start:
     .asciz "libsigsegv.so.2"
     .byte 14
     .asciz "libtinfo.so.6"
+    .byte 12
+    .asciz "libffi.so.8"
+    .byte 23
+    .asciz "libwayland-client.so.0"
     .byte 0
 .Lpath:
     .asciz "/lib64/ld-linux-x86-64.so.2"

@@ -230,7 +230,7 @@ mod tests {
         OrbitaDiskFs::format(&mut d, 4096).unwrap();
         let fs = OrbitaDiskFs::mount(&mut d).unwrap();
         let before = d.reads;
-        for invalid in [0, 2, 0x1001, u16::MAX] {
+        for invalid in [0, 2, 0x4001, u16::MAX] {
             assert!(System::open(&fs, &mut d, invalid).is_err());
         }
         #[cfg(not(feature = "source-catalog"))]

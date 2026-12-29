@@ -1,6 +1,6 @@
 //! Keep a large package transfer off the synchronous shell launch path.
 //! The owner is the original desktop job. No staging file or second task.
-use super::WindowProgram;
+use super::{Desktop, MemoryVolume, String, WindowProgram};
 use orbita_shell::{WindowRead, WindowSource};
 
 pub(super) enum Window {
@@ -10,6 +10,11 @@ pub(super) enum Window {
         cost: Cost,
     },
     Checked(WindowProgram),
+    #[cfg(feature = "test-source-window")]
+    Source {
+        name: String,
+        pending: Option<alloc::boxed::Box<super::source::Pending>>,
+    },
 }
 
 #[cfg(feature = "test-kit")]
@@ -38,7 +43,28 @@ impl Window {
         match self {
             Self::Checked(program) => Ok(program),
             Self::Loading { .. } => Err("incomplete window file"),
+            #[cfg(feature = "test-source-window")]
+            Self::Source { .. } => Err("a source window cannot receive a folder grant"),
         }
+    }
+
+    pub(super) fn name(&self) -> Result<&str, &'static str> {
+        #[cfg(feature = "test-source-window")]
+        if let Self::Source { name, .. } = self {
+            return Ok(name);
+        }
+        Ok(self.ready()?.name())
+    }
+
+    pub(super) fn open_private(
+        &mut self, args: &[String], _volume: &mut MemoryVolume,
+    ) -> Result<Desktop<'static>, String> {
+        #[cfg(feature = "test-source-window")]
+        if let Self::Source { pending, .. } = self {
+            let launch = pending.take().ok_or("source window already started")?;
+            return launch.open(_volume, args);
+        }
+        Desktop::open_command(self.ready()?, args)
     }
 
     pub(super) fn advance(&mut self) -> Result<bool, &'static str> {

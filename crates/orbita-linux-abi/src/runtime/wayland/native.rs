@@ -146,6 +146,22 @@ impl Desktop<'static> {
         Self::command(program, arguments, None)
     }
 
+    /// Start an admitted, unconverted client on a fresh offline display.
+    /// No live volume, SDK endpoint or network grant enters this process.
+    #[cfg(all(feature = "source-window", not(target_os = "orbita")))]
+    pub fn open_source(
+        program: crate::runtime::console::linked::SourceWindow, arguments: &[String],
+    ) -> Result<Self, String> {
+        let (mut fs, path, main) = program.into_parts();
+        let args = crate::runtime::console::argv(path, arguments)?;
+        let env = command_environment(&mut fs);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        crate::runtime::console::Capture::watch_window(&mut machine);
+        Self::prepare_with(machine, &args, false, env, false, |machine, args, env| {
+            main.enter(machine, args, env)
+        })
+    }
+
     /// Prepare a command in the supplied private tree. `preview` reserves
     /// close-button handling for the read-only Telegram bundle.
     pub fn open(mut root: Store, args: &[String], preview: bool) -> Result<Self, String> {
@@ -203,11 +219,18 @@ impl<'a> Desktop<'a> {
     }
 
     fn prepare(
+        machine: Machine<'a>, args: &[String], preview: bool, env: Vec<String>, client_frame: bool,
+    ) -> Result<Self, String> {
+        Self::prepare_with(machine, args, preview, env, client_frame, Machine::load)
+    }
+
+    fn prepare_with(
         mut machine: Machine<'a>,
         args: &[String],
         preview: bool,
         mut env: Vec<String>,
         client_frame: bool,
+        enter: impl FnOnce(&mut Machine<'a>, &[String], &[String]) -> Result<Registers, String>,
     ) -> Result<Self, String> {
         env.push("QT_WAYLAND_DISABLE_WINDOWDECORATION=1".into());
         machine.start_display(&mut env)?;
@@ -222,7 +245,7 @@ impl<'a> Desktop<'a> {
         if let Some(bus) = &mut machine.notices {
             bus.client_frame = client_frame;
         }
-        let regs = machine.load(args, &env)?;
+        let regs = enter(&mut machine, args, &env)?;
         let done = machine.exit;
         Ok(Self {
             machine,

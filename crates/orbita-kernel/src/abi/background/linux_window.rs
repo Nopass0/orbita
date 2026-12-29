@@ -3,6 +3,10 @@
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
 mod file;
+#[cfg(feature = "test-source-window")]
+mod source;
+#[cfg(feature = "test-source-window")]
+pub(crate) use source::start_source;
 #[cfg(feature = "test-kit")]
 mod launch;
 mod delivery;
@@ -150,6 +154,13 @@ pub(crate) fn start_window(
     folder: Option<DesktopGrant>,
 ) -> Result<u32, String> {
     let program = file::Window::select(file)?;
+    queue_window(program, args, uid, fs, folder)
+}
+
+fn queue_window(
+    program: file::Window, args: &[String], uid: u32,
+    fs: &MemoryVolume, folder: Option<DesktopGrant>,
+) -> Result<u32, String> {
     let mut startup = Startup::new("wayland", args.iter().map(String::as_str), [])?
         .with_identity(uid, uid);
     startup.bounding_capabilities = 0;
@@ -200,7 +211,7 @@ fn show(source: &Source) -> Result<(), &'static str> {
         Source::Window(program, ..) => {
             // WindowProgram admits only an ASCII basename. The native
             // title field holds at most 96 UTF-8 bytes.
-            let name = program.ready()?.name();
+            let name = program.name()?;
             title = alloc::format!("{} · Wayland", &name[..name.len().min(84)]);
             &title
         }
@@ -705,10 +716,11 @@ impl Session {
                         // The selected directory is rebound only after admission.
                         return Ok(None);
                     }
-                    let program = window.ready()?;
                     let app = match core::mem::replace(admission, Admission::Started) {
-                        Admission::Private => ParkedDesktop::isolated(Desktop::open_command(program, args)?),
-                        Admission::Folder(grant) => match ParkedDesktop::open_in(program, args, grant, volume) {
+                        Admission::Private => {
+                            ParkedDesktop::isolated(window.open_private(args, volume)?)
+                        }
+                        Admission::Folder(grant) => match ParkedDesktop::open_in(window.ready()?, args, grant, volume) {
                             Ok(app) => app,
                             Err(WindowFailure::Revoked) => return self.revoke(),
                             Err(WindowFailure::Client(error)) => return Err(error),
@@ -725,7 +737,7 @@ impl Session {
                     self.app = Some(Box::new(app));
                     log_line_fmt(format_args!(
                         "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
-                        program.name(), monotonic_ms().saturating_sub(self.started)
+                        window.name()?, monotonic_ms().saturating_sub(self.started)
                     ));
                     return Ok(None);
                 }
@@ -874,6 +886,14 @@ impl Session {
                 app.recycle(frame);
                 self.frames += 1;
                 if self.frames == 1 {
+                    #[cfg(feature = "test-source-window")]
+                    if let Source::Window(file::Window::Source { .. }, ..) = &self.source {
+                        // Accepted client pixels. Never a placeholder or the
+                        // moment the job happened to enter the queue.
+                        orbita_platform::log_record_fmt(format_args!(
+                            "source-window: frame_us={}", crate::abi::foreign::source::micros(),
+                        ));
+                    }
                     #[cfg(feature = "test-kit")]
                     if self.source.prepared_telegram() {
                         crate::gui::between::SUBMISSION.accept(crate::gui::between::now_ns());

@@ -23,7 +23,7 @@ native: source reader_pid=2 bytes=35544 header_bytes=848 regions=4 begin_us=1000
 source-extra: pid=2 bytes=646
 source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000
 source-code: pid=2 sparse_rx_bytes=4096
-source-reader: pid=2 embedded_bytes=3334
+source-reader: pid=2 embedded_bytes=3371
 """
 TRACE = READER + BODY + SUMMARY
 
@@ -61,7 +61,7 @@ class Evidence(unittest.TestCase):
                          ("opened_us=2800", "opened_us=2699"), ("end_us=15400", "end_us=8299"),
                          ("ready_us=2700", "ready_us=2699"), ("local_calls=16", "local_calls=32"),
                          ("prepare_ms=5", "prepare_ms=3"), ("reader=true", "reader=false"),
-                         ("embedded_bytes=3334", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
+                         ("embedded_bytes=3371", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
             with self.subTest(src=src), self.assertRaises(ValueError):
                 result(TRACE.replace(src, dst))
         for extra in ("PANIC:", "native: old command", "source-linked: pid=4", "desktop: load elf"):
@@ -154,10 +154,10 @@ class Evidence(unittest.TestCase):
         raw = reader.split(".Lnames:", 1)[1].split(".Lpath:", 1)[0]
         names = re.findall(r'\.byte (\d+)\s+\.asciz "([^"]+)"', raw)
         entries = re.findall(r'library!\("([^"]+)", (\d+), 0x([0-9a-f]+), \[([^]]+)\]\)', table)
-        self.assertEqual(len(entries), 11)
+        self.assertEqual(len(entries), 13)
         self.assertEqual([name for _, name in names], ["libc.so.6"] + [row[0] for row in entries])
         self.assertTrue(all(int(n) == len(name) + 1 for n, name in names))
-        self.assertEqual(len(set(name for _, name in names)), 12)
+        self.assertEqual(len(set(name for _, name in names)), 14)
         for name, length, dependencies, words in entries:
             digest = bytes(int(word, 16) for word in re.findall(r"0x([a-f0-9]{2})", words))
             self.assertEqual(len(digest), 32)

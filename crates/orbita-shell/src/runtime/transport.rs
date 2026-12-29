@@ -74,7 +74,7 @@ pub(super) fn run_delivered(
 }
 
 /// A short name must match the embedded program. Explicit paths can use
-/// other file names, but never symlinks, raw input formats or SDK bundles.
+/// other file names, but never symlinks or SDK bundles.
 pub(super) fn window(
     env: &ShellEnvironment,
     fs: &mut MemoryVolume,
@@ -113,6 +113,15 @@ pub(super) fn window(
         Ok(source) => source,
         Err(reason) => return CommandResult::err(reason, None),
     };
+    #[cfg(feature = "source-window")]
+    if let Some(version) = source.local_source() {
+        if folder.is_some() || !path.starts_with("/home/user/") || path.ends_with(".orbimg")
+            || name.split('/').any(|part| part == "..")
+        {
+            return CommandResult::err("bg: expected an explicit private home executable", None);
+        }
+        return result(true, name, host.start_source_window(env, fs, &path, version, args));
+    }
     // The folder is an explicit shell operand, never an environment variable
     // or a program argument. Do not normalize a path into a broader grant.
     let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);

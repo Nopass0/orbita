@@ -46,7 +46,8 @@ impl Metadata {
             2 if self.0[1].as_ref().is_some_and(|span| span.len() >= 32)
                 && profile & 0xff == 3 => {
                 let mask = profile >> 8;
-                if mask > 0xfff || mask & 1 == 0 || mask == 1 {
+                let known = if cfg!(feature = "source-window") { 0x3fff } else { 0xfff };
+                if mask > known || mask & 1 == 0 || mask == 1 {
                     return Err(Error::Format);
                 }
                 Ok(mask as u16)
