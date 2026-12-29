@@ -384,12 +384,9 @@ pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileS
     Ok(source)
 }
 
-/// Read the counters of the selected file only. No device work here.
-pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
-    if cfg!(all(feature = "desktop-usb-files", not(feature = "test-kit"))) {
-        return;
-    }
-    let Some(c) = CATALOG
+/// Snapshot a single registered source without any device work or file load.
+pub(crate) fn program_counts(name: &str) -> Option<orbita_fs::fat::frozen::ReadCounts> {
+    CATALOG
         .get()
         .and_then(|catalog| {
             catalog
@@ -399,7 +396,14 @@ pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
         })
         .and_then(|item| item.file.upgrade())
         .and_then(|file| file.counts())
-    else {
+}
+
+/// Read the counters of the selected file only. No device work here.
+pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
+    if cfg!(all(feature = "desktop-usb-files", not(feature = "test-kit"))) {
+        return;
+    }
+    let Some(c) = program_counts(name) else {
         return;
     };
     log_record_fmt(format_args!(

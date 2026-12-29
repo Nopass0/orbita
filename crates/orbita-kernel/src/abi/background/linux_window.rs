@@ -855,6 +855,10 @@ impl Session {
                         ));
                     }
                     self.app = Some(Box::new(app));
+                    #[cfg(feature = "desktop-usb-work")]
+                    if let Some(app) = &mut self.app {
+                        window.start_work(app);
+                    }
                     if window.diagnostics() {
                         #[cfg(any(feature = "test-owner-profile", feature = "test-fork-profile"))]
                         if let Some(app) = &mut self.app {
@@ -1022,6 +1026,10 @@ impl Session {
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
                 #[cfg(feature = "desktop-usb-profile")]
                 if self.frames == 0 { self.source.profile_accepted(); }
+                #[cfg(feature = "desktop-usb-work")]
+                if self.frames == 0 && let Source::Window(window, ..) = &mut self.source {
+                    window.stop_work(app);
+                }
                 // Only an accepted snapshot can seed a later partial update.
                 app.recycle(frame);
                 self.frames += 1;

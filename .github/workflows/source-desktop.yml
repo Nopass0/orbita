@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, compact-fat]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|compact-fat)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -214,8 +214,8 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
-          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile ]]; then
-            PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile
+          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work ]]; then
+            PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile test_desktop_usb_work
             rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/timing.rs \
               -o target/usb-startup-tests
             target/usb-startup-tests --test-threads=1
@@ -237,6 +237,12 @@ jobs:
           control=base
           case "$RELEASE_PAIR" in
             usb-profile) extra=desktop-usb-profile ;;
+            usb-work)
+              rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/work/payload.rs \
+                -o target/usb-work-tests
+              target/usb-work-tests
+              extra=desktop-usb-work
+              ;;
             gdtr) extra=desktop-owner-gdtr ;;
             cow) extra=desktop-private-fork ;;
             gdtr-cow) extra=desktop-owner-gdtr,desktop-private-fork ;;
@@ -344,7 +350,7 @@ jobs:
             local sample="$1-$2"
             local -a measure=()
             if [[ "$RELEASE_PAIR" == usb-pair ]]; then measure+=(--usb-pair); fi
-            if [[ "$2" == usb-profile ]]; then measure+=(--usb-profile); fi
+            if [[ "$2" == usb-profile || "$2" == usb-work ]]; then measure+=(--usb-profile); fi
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
               --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \

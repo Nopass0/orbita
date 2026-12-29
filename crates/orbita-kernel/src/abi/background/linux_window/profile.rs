@@ -1,6 +1,8 @@
 //! Per-launch USB timings. Observe the actual live owner, never a global
 //! "last launch". No file, argument, frame or app-controlled text is retained.
 mod timing;
+#[cfg(feature = "desktop-usb-work")]
+mod work;
 
 use super::{Session, Source, file::Window};
 use crate::abi::foreign::source::micros;
@@ -72,6 +74,8 @@ impl Session {
             && let Some(receipt) = t.presented(owner, self.frames, micros())
         {
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
+            #[cfg(feature = "desktop-usb-work")]
+            t.emit_work(owner);
         }
     }
 }

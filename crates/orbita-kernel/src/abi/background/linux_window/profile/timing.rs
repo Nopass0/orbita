@@ -33,6 +33,8 @@ pub(crate) struct Timing {
     active: u64,
     turns: u64,
     accepted: u64,
+    #[cfg(feature = "desktop-usb-work")]
+    pub(super) work: Option<super::work::Work>,
 }
 
 impl Timing {
@@ -87,6 +89,8 @@ impl Timing {
             active: 0,
             turns: 0,
             accepted: 0,
+            #[cfg(feature = "desktop-usb-work")]
+            work: None,
         }
     }
 

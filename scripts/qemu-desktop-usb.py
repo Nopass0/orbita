@@ -13,6 +13,7 @@ import time
 
 import desktop_usb
 import desktop_usb_profile as profile
+import desktop_usb_work as work
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -42,11 +43,11 @@ def boot_state(text, *, sectors=desktop_usb.SECTORS):
 
 def cold(text, *, sectors=desktop_usb.SECTORS):
     boot_state(text, sectors=sectors)
-    if LOAD in text or WINDOW in text or profile.TAG in text:
+    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text:
         raise ValueError("program ran before activation in Files")
 
 
-def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False):
+def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False):
     """Correlate the release admission and window, independent of test logging."""
     cold(before)
     boot_state(after)
@@ -65,7 +66,9 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
     if usb_profile and not (run_button and full_system):
         raise ValueError("USB launch measurements require a full system and Run")
     guest = profile.read(before, after, pid, 1, CLIENT["SYSTEM"][0], expected=usb_profile)
+    activity = work.read(before, after, guest, expected=usb_work)
     return dict(program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], pid=pid,
+                **({"guest_work": activity} if activity else {}),
                 launched_from="files", double_clicks=int(not run_button), run_clicks=int(run_button),
                 welcome_clicks=1, network=False, system_index=not full_system,
                 device_reads_after_selection_bytes=reads, device_writes=0,
@@ -180,7 +183,8 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
 
 RANKS = ("first", "second", "third")
 MEDIA_POLICIES = ("media-gdtr", "gdtr-cow-media")
-POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", "usb-profile", *MEDIA_POLICIES)
+MEASURED = ("usb-profile", "usb-work")
+POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", *MEASURED, *MEDIA_POLICIES)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -259,8 +263,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     expected_index = not full_system
     samples = {}
-    guest = []
-    if variant in ("usb-pair", "usb-profile", *MEDIA_POLICIES) and not (full_system and run_button):
+    guest, activities = [], []
+    if variant in ("usb-pair", *MEASURED, *MEDIA_POLICIES) and not (full_system and run_button):
         raise ValueError("USB pairing requires a full system and Run")
     io = {policy: [] for policy in hashes}
     for policy, digest in hashes.items():
@@ -286,11 +290,15 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 io[policy].append(dict(bytes=count, operations=ops))
             elif "device_read_operations_after_selection" in data:
                 raise ValueError("unexpected USB pair sample")
-            if policy == "usb-profile":
+            if policy in MEASURED:
                 guest.append(profile.check(data.get("guest_start"), data.get("pid"), 1, CLIENT["SYSTEM"][0]))
             elif "guest_start" in data:
                 raise ValueError("unexpected guest measurement in an ordinary USB boot")
-            if variant in (*MEDIA_POLICIES, "usb-profile"):
+            if policy == "usb-work":
+                activities.append(work.check(data.get("guest_work"), guest[-1]))
+            elif "guest_work" in data:
+                raise ValueError("unexpected USB activity outside measured kernel")
+            if variant in (*MEDIA_POLICIES, *MEASURED):
                 count = data["device_reads_after_selection_bytes"]
                 if type(count) is not int or count < CLIENT["SYSTEM"][0] or count % 512:
                     raise ValueError("inconsistent full archive device sample")
@@ -316,9 +324,13 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = io
-    if variant in (*MEDIA_POLICIES, "usb-profile"):
+    if variant in (*MEDIA_POLICIES, *MEASURED):
         report.update(control=control, device_reads_after_selection_bytes=io)
-    if variant == "usb-profile":
+    if variant == "usb-work":
+        report["guest_work"] = activities
+        report["guest_work_median"] = {k: median(row[k] for row in activities)
+                                       for k in (*work.TIMES, *work.IO, "forks")}
+    if variant in MEASURED:
         report["guest_starts"] = guest
         report["guest_median_us"] = {k: median(row[k] for row in guest) for k in profile.DURATIONS}
     return report
@@ -397,9 +409,10 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
         raise TimeoutError("no transition to login after one click")
     final = CLIENT["media_stats"](qmp, operations=usb_pair)
     reads = final[0] - baseline[0] if usb_pair else final - baseline
-    measured = usb_profile or sample is not None and sample[0].partition("-")[2] == "usb-profile"
+    policy = sample[0].partition("-")[2] if sample is not None else None
+    measured = usb_profile or policy in MEASURED
     report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system,
-                    usb_profile=measured)
+                    usb_profile=measured, usb_work=policy == "usb-work")
     if usb_pair:
         operations = final[1] - baseline[1]
         if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
@@ -467,7 +480,7 @@ def main():
         parser.error("USB pair samples require --usb-pair")
     if args.sample and args.sample.partition("-")[2] in MEDIA_POLICIES and (args.index is not None or not args.run_button):
         parser.error("Media comparison requires --full-system and --run-button")
-    if args.sample and args.usb_profile != (args.sample.partition("-")[2] == "usb-profile"):
+    if args.sample and args.usb_profile != (args.sample.partition("-")[2] in MEASURED):
         parser.error("USB startup profile does not match the selected trial")
     if args.usb_profile and (args.index is not None or not args.run_button or args.usb_pair):
         parser.error("--usb-profile requires --run-button and --full-system without --usb-pair")
