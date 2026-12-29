@@ -15,6 +15,12 @@ pub(super) struct Allowance {
 }
 
 impl Resources {
+    /// From this point each late request must have a role-specific
+    /// ticket. The ordinary pool is never replenished during a document.
+    pub(in crate::apps::browser) fn uses_late_reserve(&self) -> bool {
+        self.attempts >= REQUESTS
+    }
+
     /// Only call after URL, policy, duplicate and integrity metadata checks.
     /// Parser hints never enter this path. An actual import can extend the
     /// reserved tickets up to the evaluator's remaining import ceiling.
@@ -24,6 +30,7 @@ impl Resources {
         {
             return false;
         }
+        let reserved = self.uses_late_reserve();
         let imports = self.import_limit();
         let (spent, limit) = match role {
             Role::Fetch => (&mut self.late.fetches, FETCHES),
@@ -31,7 +38,7 @@ impl Resources {
             Role::Import => (&mut self.reserved_imports, imports),
             _ => return false,
         };
-        if self.attempts < REQUESTS {
+        if !reserved {
             self.attempts += 1;
             return true;
         }

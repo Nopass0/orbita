@@ -59,7 +59,9 @@ impl ClassicBudget {
     }
 
     pub(super) fn reserve(self) -> usize {
-        if self.wide { 14 << 20 } else { CLASSIC_BYTES }
+        // Allow the same 6 MiB of earlier bundles before one full source
+        // in either negotiated profile. Keep the ordinary pool separate.
+        if self.wide { self.source() + (6 << 20) } else { CLASSIC_BYTES }
     }
 
     pub(super) fn room(self, spent: usize, ordinary: usize) -> usize {
@@ -69,7 +71,7 @@ impl ClassicBudget {
     }
 
     pub(super) fn page_extension(self) -> usize {
-        if self.wide { 8 << 20 } else { 0 }
+        if self.wide { self.source() } else { 0 }
     }
 }
 
@@ -1081,6 +1083,8 @@ impl Session {
                     .validate(&p.doc.tree)
                     .map_err(|_| Fault::Message)?;
                 p.stores.apply(core::mem::take(&mut change.writes))?;
+                #[cfg(feature = "web-timing")]
+                self.record_late_reply(change.cost.errors);
                 self.initial = false;
                 self.asynchronous.completing = false;
                 self.ready = Some(realm);

@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from web_timings import REPLY, SCRIPT, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
+from web_timings import PAGE, REPLY, SCRIPT, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
 from web_v8 import COMMITTED, FAILED, PINNED, STARTED
 
 
@@ -141,6 +141,9 @@ ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
                 "mime", "encoding", "integrity", "policy", "transport", "http",
                 "total_limit", "images", "other", "js_bytes", "css_bytes", "asset_bytes")
 ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
+LATE_FIELDS = ("elements", "full_batches", "shared_limit", "request_denied", "inline_denied",
+               "body_rejected", "prepared", "submitted", "dom_errors", "v8_exceptions")
+JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
 MEDIA_FIELDS = ("video_elements", "selected_sources", "blob_sources", "mse_opens", "mse_appends",
                 "mse_rejections", "mse_quota_errors", "mse_decode_errors", "mse_attached", "mse_indexed")
 MEDIA = re.compile(r"web-online: media ([0-9]{1,20})((?: [0-9]{1,10}){10})")
@@ -447,6 +450,29 @@ def terminal_worker(log, document):
     return result
 
 
+def late_script_state(log, document):
+    """Read only an adjacent pair for the final page sample, never a stale reply."""
+    lines = log.splitlines()
+    for i in range(len(lines) - 1, 0, -1):
+        if lines[i].startswith("web-online: js-late "):
+            return None  # Another sample started without a complete page row.
+        if not lines[i].startswith("web-online: page "):
+            continue
+        page = PAGE.fullmatch(lines[i])
+        late = JS_LATE.fullmatch(lines[i - 1])
+        if (not page or not late or late[1] != str(document) or page[2] != late[1]
+                or page[3] == "document" or (i > 1 and lines[i - 2].startswith("web-online: js-late "))):
+            return None
+        values = list(map(int, late[2].split()))
+        elements, full, _, _, _, _, _, submitted, dom, exceptions = values
+        if (max(values) > 0xffff_ffff or elements > 32 or (full and elements != 32)
+                or sum(values[2:7]) > elements or exceptions > submitted
+                or min(full + dom + exceptions, 0xffff_ffff) > int(page.groups()[-1])):
+            return None
+        return dict(zip(LATE_FIELDS, values, strict=True))
+    return None
+
+
 def media_state(log, document):
     """Only numeric browser state for this document. Frame submissions are separate."""
     for line in reversed(log.splitlines()):
@@ -526,6 +552,10 @@ def diagnostics(log, navigation=None):
                 and view["scripts"][-1]["document"] == rows[-1]["document"]
                 and (terminal := terminal_worker(log, rows[-1]["document"]))):
             result["v8_terminal"] = terminal
+        if (view["scripts"] and view["scripts"][-1]["status"] == "published"
+                and view["scripts"][-1]["document"] == rows[-1]["document"]
+                and (late := late_script_state(log, rows[-1]["document"]))):
+            result["late_scripts"] = late
         if media := media_state(log, rows[-1]["document"]):
             result["media"] = media
         for doc, data in reversed(ASSETS.findall(log)):
@@ -610,7 +640,8 @@ def observe_after_publication(serial, offset, report, seconds):
         after["status"] = "observed"
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
-            "transport_errors", "script_overflows", "v8_terminal", "media", "videos") if key in latest}
+            "transport_errors", "script_overflows", "v8_terminal", "late_scripts", "media", "videos")
+                           if key in latest}
 
 
 def scripts_published(report):

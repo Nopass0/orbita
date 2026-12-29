@@ -135,7 +135,7 @@ struct Find {
 
 struct Tab {
     #[cfg(feature = "web-timing")]
-    trace: Option<(u64, &'static str, [u32; 8], u8)>,
+    trace: Option<(u64, &'static str, [u32; 8], Option<[u32; 10]>, u8)>,
     slot: u64,
     private: bool,
     transport_partition: u64,
@@ -890,21 +890,25 @@ impl Tab {
             self.session.import_attempts() as u32,
             self.session.errors,
         ];
+        let late = self.session.late_v8_counts();
         let mut events = 0;
-        if let Some((doc, last, before, sent)) = self.trace
+        if let Some((doc, last, before, previous_late, sent)) = self.trace
             && doc == self.epoch
         {
             // Avoid serial I/O on a spinning timer. Still report a later
             // terminal fault at the first transition into a failed state.
-            if (last == state && before == counts)
+            if (last == state && before == counts && previous_late == late)
                 || (sent >= 48 && (self.session.fault.is_none() || last == state))
             {
                 return;
             }
             events = sent;
         }
-        self.trace = Some((self.epoch, state, counts, events + 1));
+        self.trace = Some((self.epoch, state, counts, late, events + 1));
         sys.web_assets(self.epoch, self.resources.asset_counts());
+        if let Some(late) = late {
+            sys.web_late_scripts(self.epoch, late);
+        }
         sys.web_page(self.epoch, state, counts);
     }
 

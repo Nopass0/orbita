@@ -421,6 +421,63 @@ mod tests {
         assert_eq!(batch.cost.errors.missing, [0; 7]);
     }
 
+    #[test]
+    fn late_classic_tickets_cover_execution_after_a_full_parser_queue() {
+        // One other resource, 109 external scripts and 12 inline scripts
+        // leave just five ordinary execution slots for late elements.
+        let mut html = String::from("<img src=cover.png>");
+        html.push_str(&"<script>0</script>".repeat(12));
+        for i in 0..109 {
+            html.push_str(&format!("<script src=part-{i}.js></script>"));
+        }
+        let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut doc, PAGE, Default::default());
+        assert_eq!(r.admission_counts(), (110, 0));
+        for _ in 0..109 {
+            r.respond_script(&mut doc, "text/javascript", 200, 1);
+        }
+        let (_, mut session) = plan(&doc, &mut r);
+        session.configure(&doc, true);
+        assert_eq!((session.errors, session.script_count), (0, 27));
+
+        // Spend the remaining shared slots, reject an invalid URL, then
+        // use every dedicated ticket and try to exceed both limits.
+        html.push_str(&"<script>1</script>".repeat(5));
+        html.push_str("<script src=file:///private></script>");
+        for i in 0..17 {
+            html.push_str(&format!("<script src=late-{i}.js></script>"));
+        }
+        html.push_str("<script>2</script><script type=module src=late.mjs></script>");
+        let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+        r.scan(&mut doc, PAGE, Default::default());
+        let added: Vec<_> = doc
+            .tree
+            .nodes
+            .iter()
+            .filter(|n| n.script())
+            .skip(121)
+            .map(|n| (n.key, false))
+            .collect();
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added.clone());
+        assert_eq!(session.script_count, MAX_SCRIPTS);
+        assert_eq!(r.admission_counts(), (126, 0));
+        for bytes in 1..=16 {
+            r.respond_script(&mut doc, "text/javascript", 200, bytes);
+        }
+        let sizes: Vec<_> = core::iter::from_fn(|| session.next_script(&mut r, &doc.tree))
+            .map(|batch| batch.largest_source())
+            .collect();
+        assert_eq!(&sizes[..6], &[1, 1, 1, 1, 1, 0]);
+        assert!(sizes[6..22].iter().copied().eq(1..=16));
+        assert_eq!(&sizes[22..], &[0, 0, 0]);
+        assert_eq!(session.errors, 4);
+        assert!(r.scripts.is_empty());
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added);
+        assert!(session.next_script(&mut r, &doc.tree).is_none());
+        assert_eq!(r.admission_counts(), (126, 0));
+    }
+
     #[cfg(feature = "web-timing")]
     #[test]
     fn missing_sources_are_attributed_once_per_initial_script_only() {

@@ -406,6 +406,10 @@ pub trait SystemPort {
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]
     fn web_scripts(&self, _document: u64, _finished: bool, _errors: u32) {}
+    /// Dynamic elements and refusals, prepared sources, then completed
+    /// V8 steps, DOM errors and exceptions since initial publication.
+    #[cfg(feature = "web-timing")]
+    fn web_late_scripts(&self, _document: u64, _counts: [u32; 10]) {}
     /// Asset processing counters. Only in an explicitly instrumented guest.
     #[cfg(feature = "web-timing")]
     fn web_assets(&self, _document: u64, _counts: [u32; 16]) {}

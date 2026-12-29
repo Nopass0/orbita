@@ -71,6 +71,21 @@ def large_document(worker):
         require(exchange(start + late + check) == expected + done(2, data=DOM) + done(3, data=DOM),
                 "late 12 MiB source changed or was truncated")
 
+    # Use all 18 MiB over separate batches. Local code must retain early
+    # functions without renewing the per-source or per-packet allowance.
+    def padded(size, tail):
+        return " " * (size - len(tail.encode())) + tail
+
+    before = 5_387_327
+    early = padded(before, 'globalThis.saved=function early(){return "начало"};')
+    late = padded(cap, 'globalThis.extra=function late(){return 17};')
+    last = padded((18 << 20) - before - cap,
+                  'if(saved()!=="начало"||extra()!==17||!saved.toString().includes("early"))throw 1;')
+    stream = start + b"".join(request(i, FLUSH, [(0, src)])
+                               for i, src in enumerate((early, late, last), start=2))
+    require(exchange(stream) == expected + b"".join(done(i, data=DOM) for i in range(2, 5)),
+            "lost retained code after a full late source on a large document")
+
     for mode, size in ((0, cap + 1), (2, ORDINARY + 1), (6, ORDINARY + 1),
                        (4, ORDINARY + 1), (5, 2049)):
         invalid = request(1, FLUSH, BOOT + [(mode, " " * size)])

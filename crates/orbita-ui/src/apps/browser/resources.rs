@@ -371,8 +371,8 @@ pub(super) struct Resources {
     pub failures: usize,
     #[cfg(feature = "web-timing")]
     diagnostics: diagnostics::Assets,
-    // Keep the original 12 MiB shared allowance, with at most 8 MiB
-    // additional response bytes usable only by external classic scripts.
+    // Keep the original 12 MiB shared allowance. The extra space for
+    // classic responses cannot exceed one negotiated source per document.
     used: usize,
     classic_extension: usize,
     script_budget: Option<ClassicBudget>,

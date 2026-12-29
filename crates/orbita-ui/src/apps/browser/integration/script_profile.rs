@@ -186,3 +186,78 @@ fn local_script_costs() {
     sys.replay = Some(site);
     measure(sys, main.as_str(), read("0", 1024 * 1024), width);
 }
+
+#[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+#[test]
+fn v8_runs_sixteen_ordered_additions_after_full_parser_queue() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut site = Site::default();
+    site.files.insert(
+        "https://example.test/site.css".into(),
+        ("text/css", b"main{color:#234}".to_vec()),
+    );
+    let mut html = String::from(
+        "<html><head><title>Waiting</title><link rel=stylesheet href=/site.css>",
+    );
+    html.push_str(&"<script>globalThis.inlines=(globalThis.inlines||0)+1;</script>".repeat(11));
+    for i in 0..109 {
+        let name = alloc::format!("part-{i}.js");
+        let body = b"globalThis.parts=(globalThis.parts||0)+1;";
+        site.files.insert(
+            alloc::format!("https://example.test/{name}"),
+            ("text/javascript", body.to_vec()),
+        );
+        html.push_str(&alloc::format!("<script src='/{name}'></script>"));
+    }
+    for i in 0..16 {
+        let body = alloc::format!("if(globalThis.received++!=={i}) throw Error('order');");
+        site.files.insert(
+            alloc::format!("https://example.test/follow-{i}.js"),
+            ("text/javascript", body.into_bytes()),
+        );
+    }
+    html.push_str(
+        r#"</head><body><main>Queue</main><script>
+        if(inlines!==11||parts!==109)throw Error("missing dependency");
+        globalThis.received=0;
+        globalThis.loads=0;
+        for(let i=0;i<16;i++) {
+            const tag=document.createElement("script");
+            tag.async=false;
+            tag.setAttribute("src","/follow-"+i+".js");
+            tag.onload=()=>{
+                if(loads++!==i)throw Error("load sequence");
+                if(loads===16&&received===16)document.title="Loaded 16";
+            };
+            document.head.appendChild(tag);
+        }
+        </script></body></html>"#,
+    );
+    let mut sys = Broker {
+        replay: Some(site),
+        ..Default::default()
+    };
+    let mut tab = start(&html);
+    let mut ui = Ui::new();
+    for tick in 0..1200 {
+        tab.session.now = 10 + tick * 20;
+        if tick == 0 || (tab.document.needs_layout() && !tab.resources.waiting_for_styles()) {
+            frame(&mut tab, &mut sys, &mut ui, 900, None, false);
+            ui.p.end_frame();
+        }
+        tab.poll(&mut sys);
+        assert_eq!(tab.session.fault, None);
+        if tab.document.title == "Loaded 16" {
+            break;
+        }
+    }
+    assert_eq!(sys.requests.len(), 126);
+    assert_eq!(sys.script_origins.len(), 1);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "Loaded 16");
+    assert_eq!(tab.session.initial_v8_errors(), Some([0, 0, 0, 121, 0, 0]));
+    assert_eq!(
+        tab.session.late_v8_counts(),
+        Some([16, 0, 0, 0, 0, 0, 16, 16, 0, 0])
+    );
+}

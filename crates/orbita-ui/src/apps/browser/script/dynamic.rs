@@ -19,8 +19,26 @@ struct Task {
     ordered: bool,
     source: Body,
 }
+// Counts only. Dynamic element admission and completed V8 batches
+// are different milestones. The latter also cover late parser async.
+#[cfg(feature = "web-timing")]
+#[derive(Default)]
+struct Late {
+    full_batches: u32,
+    shared: u32,
+    request: u32,
+    inline: u32,
+    body: u32,
+    prepared: u32,
+    submitted: u32,
+    dom_errors: u32,
+    exceptions: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Dynamic {
+    #[cfg(feature = "web-timing")]
+    late: Late,
     started: BTreeSet<u32>,
     tasks: VecDeque<Task>,
 }
@@ -43,6 +61,33 @@ impl Dynamic {
 }
 
 impl Session {
+    #[cfg(feature = "web-timing")]
+    pub(super) fn record_late_reply(&mut self, errors: super::ScriptErrors) {
+        if self.native && !self.initial {
+            let n = &mut self.dynamic.late;
+            n.submitted = n.submitted.saturating_add(errors.submitted);
+            n.dom_errors = n.dom_errors.saturating_add(errors.dom_errors);
+            n.exceptions = n.exceptions.saturating_add(errors.v8_exceptions);
+        }
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(in crate::apps::browser) fn late_v8_counts(&self) -> Option<[u32; 10]> {
+        let n = &self.dynamic.late;
+        (self.native && !self.initial).then_some([
+            self.dynamic.started.len() as u32,
+            n.full_batches,
+            n.shared,
+            n.request,
+            n.inline,
+            n.body,
+            n.prepared,
+            n.submitted,
+            n.dom_errors,
+            n.exceptions,
+        ])
+    }
+
     pub(in crate::apps::browser) fn prepare_scripts(
         &mut self,
         r: &mut Resources,
@@ -56,6 +101,11 @@ impl Session {
         let base = tree.base(url);
         for (key, asynchronous) in items {
             if self.dynamic.started.len() >= MAX_SCRIPTS {
+                #[cfg(feature = "web-timing")]
+                {
+                    let n = &mut self.dynamic.late;
+                    n.full_batches = n.full_batches.saturating_add(1);
+                }
                 self.errors = self.errors.saturating_add(1);
                 return;
             }
@@ -72,10 +122,16 @@ impl Session {
             }
             let module = n.get("type").trim().eq_ignore_ascii_case("module");
             let external = n.has("src");
-            let source = if self.script_count >= MAX_SCRIPTS {
+            // Once ordinary network slots run out the broker charges
+            // each accepted external classic a separate late ticket.
+            // Like a parser ticket, it covers this element's execution
+            // only. Inline scripts and modules still need a shared slot.
+            let dedicated = external && !module && r.uses_late_reserve();
+            let limited = !dedicated && self.script_count >= MAX_SCRIPTS;
+            let source = if limited {
                 Body::Denied
             } else {
-                self.script_count += 1;
+                self.script_count += usize::from(!dedicated);
                 if external {
                     if r.queue_script(&base, n) {
                         Body::Remote
@@ -92,6 +148,17 @@ impl Session {
                     Body::Denied
                 }
             };
+            #[cfg(feature = "web-timing")]
+            if matches!(source, Body::Denied) {
+                let n = &mut self.dynamic.late;
+                if limited {
+                    n.shared += 1;
+                } else if external {
+                    n.request += 1;
+                } else {
+                    n.inline += 1;
+                }
+            }
             self.dynamic.tasks.push_back(Task {
                 key,
                 module,
@@ -118,6 +185,8 @@ impl Session {
                 && !element.has("nomodule")
                 && (!external || !element.get("src").trim().is_empty())
                 && module == element.get("type").trim().eq_ignore_ascii_case("module");
+            #[cfg(feature = "web-timing")]
+            let denied = matches!(source, Body::Denied);
             let data = match source {
                 Body::Inline { base, code } => Some((base, code)),
                 Body::Remote => r.scripts.remove(&key),
@@ -130,9 +199,17 @@ impl Session {
                 && accepted
                 && (!external || self.script_bytes.charge(code.len(), !module))
             {
+                #[cfg(feature = "web-timing")]
+                {
+                    self.dynamic.late.prepared += 1;
+                }
                 batch.begin_script(key, module, external);
                 batch.script(base, code, module, external, self.recording.as_deref_mut());
             } else {
+                #[cfg(feature = "web-timing")]
+                if !denied {
+                    self.dynamic.late.body += 1;
+                }
                 self.errors = self.errors.saturating_add(1);
                 batch.script_error(key);
             }
@@ -175,17 +252,18 @@ mod tests {
     }
 
     #[test]
-    fn wide_document_shares_fourteen_mib_with_late_chunks_and_preserves_inline_room() {
+    fn negotiated_classic_pool_covers_late_chunks_and_preserves_inline_room() {
         const START: &str =
             "<script>0</script><script src='a.js'></script><script src='b.js'></script>";
         for (before, chunk, large) in [(6_026_947, orbita_web::WIDE_CLASSIC_SCRIPT_BYTES, false),
-                                       (1_636_947, orbita_web::LARGE_CLASSIC_SCRIPT_BYTES, true)] {
+                                       (5_387_327, orbita_web::LARGE_CLASSIC_SCRIPT_BYTES, true)] {
             exercise(START, before, chunk, large);
         }
     }
 
     fn exercise(start: &str, before: usize, chunk: usize, large: bool) {
-        let last = (14 << 20) - before - chunk;
+        let pool = if large { 18 << 20 } else { 14 << 20 };
+        let last = pool - before - chunk;
         let mut initial = Document::html(start, true).unwrap();
         let mut r = Resources::default();
         r.select_script_budget(|| (true, large));
@@ -225,7 +303,7 @@ mod tests {
         assert_eq!((r.failures, r.scripts.len()), (1, 2));
         assert_eq!(sources(&mut session, &mut r, &doc), [chunk, last, 0]);
         let bytes = &mut session.script_bytes;
-        assert_eq!((bytes.classic, bytes.ordinary), (14 << 20, 1));
+        assert_eq!((bytes.classic, bytes.ordinary), (pool, 1));
         assert!(!bytes.charge(1, true));
         assert!(!bytes.charge(MESSAGE_BYTES + 1, false));
         assert!(bytes.charge_source(SCRIPT_BYTES - 1, false));
@@ -301,6 +379,53 @@ mod tests {
         assert_eq!(session.errors, 3);
         assert_eq!(session.script_bytes.classic, 1);
         assert!(r.scripts.is_empty());
+    }
+
+    #[test]
+    fn ordinary_download_cannot_escape_the_shared_execution_limit() {
+        let doc = Document::html("<script src=ordinary.js></script>", true).unwrap();
+        let mut r = Resources::default();
+        let mut session = Session::default();
+        session.configure(&doc, true);
+        session.script_count = MAX_SCRIPTS;
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 0));
+        assert_eq!(r.admission_counts(), (0, 0));
+        assert_eq!(sources(&mut session, &mut r, &doc), [0]);
+        assert_eq!(session.errors, 1);
+    }
+
+    #[cfg(feature = "web-timing")]
+    #[test]
+    fn late_counters_separate_rejections_from_completed_v8_steps() {
+        let mut doc = Document::html(
+            "<script src=file:///private></script><script></script>
+             <script src=missing.js></script><script src=loaded.js></script>",
+            true,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        let mut session = Session::default();
+        session.configure(&doc, true);
+        let errors = super::super::ScriptErrors {
+            submitted: 2,
+            dom_errors: 3,
+            v8_exceptions: 1,
+            ..Default::default()
+        };
+        session.native = true;
+        session.record_late_reply(errors);
+        assert_eq!(session.late_v8_counts(), None);
+        session.initial = false;
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 0));
+        r.respond_script(&mut doc, "text/javascript", 404, 1);
+        r.respond_script(&mut doc, "text/javascript", 200, 2);
+        assert_eq!(sources(&mut session, &mut r, &doc), [0, 0, 0, 2]);
+        assert_eq!(session.late_v8_counts(), Some([4, 0, 0, 1, 1, 1, 1, 0, 0, 0]));
+        session.record_late_reply(errors);
+        session.record_late_reply(errors);
+        assert_eq!(session.late_v8_counts(), Some([4, 0, 0, 1, 1, 1, 1, 4, 6, 2]));
+        session.native = false;
+        assert_eq!(session.late_v8_counts(), None);
     }
 
     #[test]

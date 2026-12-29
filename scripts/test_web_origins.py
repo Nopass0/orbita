@@ -64,6 +64,36 @@ class OriginTests(TestCase):
             self.assertNotIn("script_overflows", sample)
             self.assertNotIn("private", repr(sample))
 
+    def test_late_scripts_follow_the_latest_published_page_only(self):
+        row = "web-online: js-late 2 7 0 1 0 0 1 5 4 3 1\r\n"
+        page = "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 6\r\n"
+        prefix = RESPONSE + PUBLICATION
+        sample = diagnostics(prefix + row + page, 8)
+        self.assertEqual(sample["late_scripts"], dict(
+            elements=7, full_batches=0, shared_limit=1, request_denied=0,
+            inline_denied=0, body_rejected=1, prepared=5, submitted=4,
+            dom_errors=3, v8_exceptions=1))
+        self.assertEqual(sample["script_sample"]["errors"], 0)
+        self.assertEqual(sample["page_sample"]["errors"], 6)
+        for invalid in (row + page + row, row + row + page, row + page + page,
+                        row.replace("late 2", "late 3") + page,
+                        row + page.replace(" 2 idle", " 3 idle"),
+                        row + page.replace(" idle ", " document "),
+                        row + page.replace(" 6\r", " 3\r"),
+                        row.replace(" 7 ", " 6 ") + page,
+                        row.replace(" 7 ", " 33 ") + page,
+                        row.replace(" 7 0 ", " 7 1 ") + page,
+                        row.replace(" 4 3 1", " 0 3 1") + page,
+                        row.replace(" 4 3 1", " 4294967296 3 1") + page,
+                        row.replace(" 7 ", " 07 ") + page,
+                        row.replace("\r", " private-value\r") + page):
+            sample = diagnostics(prefix + invalid, 8)
+            self.assertNotIn("late_scripts", sample, invalid)
+            self.assertNotIn("private", repr(sample))
+        self.assertNotIn("late_scripts", diagnostics(RESPONSE + row + page, 8))
+        failed = prefix.replace("published", "failed")
+        self.assertNotIn("late_scripts", diagnostics(failed + row + page, 8))
+
     def test_v8_memory_refusal_is_distinct_from_a_previous_worker(self):
         log = (WORKER + PUBLICATION + RESPONSE + "desktop: v8 worker stopped exit=125\n"
                "web-online: v8 memory 120000 60000000 0\n"
@@ -227,6 +257,7 @@ class OriginTests(TestCase):
             + "web-online: error 10 BODY_SIZE\nweb-online: error 11 private-reason\n"
             + "web-online: media 2 3 2 1 1 5 0 0 0 1 1\r\n"
             + "web-online: video 5000100 42 1 0 0\n"
+            + "web-online: js-late 2 2 0 0 0 0 0 2 2 0 0\n"
             + "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 0\n")
         with patch("web_origins.time.sleep") as pause, \
                 patch("web_origins.time.monotonic", side_effect=[2, 8.01]):
@@ -243,6 +274,8 @@ class OriginTests(TestCase):
         self.assertEqual(latest["media"], dict(video_elements=3, selected_sources=2, blob_sources=1,
                          mse_opens=1, mse_appends=5, mse_rejections=0, mse_quota_errors=0,
                          mse_decode_errors=0, mse_attached=1, mse_indexed=1))
+        self.assertEqual(latest["late_scripts"]["submitted"], 2)
+        self.assertNotIn("late_scripts", report["sample"])
         self.assertEqual(latest["page_sample"]["state"], "idle")
         self.assertEqual(latest["responses"]["media"]["statuses"], {"206": 1})
         self.assertEqual(latest["transport_errors"], {"BODY_SIZE": 1, "NETWORK": 1})

@@ -310,19 +310,24 @@ mod tests {
     #[test]
     fn late_large_source_requires_both_grants_and_the_remaining_page_room() {
         use orbita_web::{BrowserRequest, LARGE_CLASSIC_SCRIPT_BYTES as CAP};
-        const BEFORE: usize = 1_636_947;
+        // After 15 external scripts the former 14 MiB aggregate
+        // truncated an otherwise eligible large response at 9_292_737.
+        const PRIOR: usize = 5_387_327;
         const PAGE: &str = "https://news.example.org/";
-        for (wide, large, expected) in [(false, true, 4 << 20), (true, false, 8 << 20),
-                                         (true, true, CAP)] {
+        for (wide, large, before, total, expected) in [
+            (false, true, 1_636_947, 5_532_673, 4 << 20),
+            (true, false, PRIOR, 9_897_437, 8 << 20),
+            (true, true, PRIOR, 9_897_437, CAP),
+        ] {
             let mut doc = Document::html("<script src='/late.js'></script>", true).unwrap();
             let mut r = Resources::default();
             r.select_script_budget(|| (wide, large));
             r.select_script_budget(|| panic!("a document cannot renegotiate"));
             r.scan(&mut doc, PAGE, Default::default());
-            r.classic_bytes = BEFORE;
-            r.script_bytes = BEFORE;
-            r.classic_extension = if wide { BEFORE } else { 0 };
-            r.used = 5_532_673 - r.classic_extension;
+            r.classic_bytes = before;
+            r.script_bytes = before;
+            r.classic_extension = if wide { before } else { 0 };
+            r.used = total - r.classic_extension;
             assert_eq!(r.script_room(true), expected);
             let mut req = r.next_dispatch().unwrap();
             let action = req.transport(PAGE, &doc, &r, 2);
@@ -330,8 +335,10 @@ mod tests {
                 assert!(matches!(action, Some(BrowserRequest::LargeClassicScript {
                     document: PAGE, anonymous: false, max_bytes: CAP,
                 })));
+                assert_eq!(r.classic_page_room(), (24 << 20) - total);
                 r.used = super::super::TOTAL - 3;
                 let room = r.classic_page_room();
+                assert_eq!(room, CAP - before + 3);
                 assert!(room < orbita_web::WIDE_CLASSIC_SCRIPT_BYTES);
                 assert!(matches!(req.transport(PAGE, &doc, &r, 2),
                     Some(BrowserRequest::ClassicScript {max_bytes, ..}) if max_bytes == room));
