@@ -182,7 +182,45 @@ def summarize(log, changed, *, disk=False):
                 first_calls=calls, first_frames=frames, changed=round(changed, 5), clicks=1, pid=2)
 
 
-def exercise(qmp, out, root, verifier, *, disk=None):
+def owner_activity(log, mode):
+    """One owner sample per first frame. Do not export arbitrary serial text."""
+    prefix = "linux: Wayland owner first "
+    if mode is None and prefix not in log:
+        return {}
+    if mode == "plain":
+        if prefix in log:
+            raise ValueError("unexpected entry profiling")
+        return {}
+    matches = re.findall(r"^linux: Wayland owner first compact=([01]) entries=(\d+) checks=(\d+) "
+                         r"check_ns=(\d+) faults=(\d+) resolve_ns=(\d+)$", log, re.M)
+    if len(matches) != 1 or log.count(prefix) != 1:
+        raise ValueError("need one owner record")
+    compact, entries, checks, check_ns, faults, resolve_ns = map(int, matches[0])
+    if (mode is not None and (mode == "compact") != bool(compact)
+            or not entries or checks != (3-compact)*entries + 2*faults):
+        raise ValueError("inconsistent owner profile")
+    return dict(owner=dict(compact=compact, entries=entries, checks=checks, check_ns=check_ns,
+                           faults=faults, resolve_ns=resolve_ns))
+
+
+def checkpoints(out):
+    """Save only boolean observations, including on failed or incomplete runs."""
+    serial = out / "serial.log"
+    if not serial.is_file():
+        return
+    text = serial.read_text(errors="replace")
+    marks = dict(boot="Orbita OS: UEFI entry reached", cold="desktop-volume: programs=1 deferred=true",
+                 fixture="desktop-disk: fixture=", command="desktop-disk: stage=begin ",
+                 disk_gate="desktop-disk: stage=checked ", disk_frame="desktop-disk: stage=first ",
+                 reader="desktop-reader:", system="desktop-source: reader=", queued="desktop-source: queued ",
+                 mapped="linux: Wayland mapped ", frame="source-window: frame_us=",
+                 window="desktop: native window opened wayland ", click="view updated after pointer input")
+    progress = {key: (tag in text) for key, tag in marks.items()}
+    progress["stopped"] = any(tag in text for tag in STOP)
+    (out / "checkpoints.json").write_text(json.dumps(progress, indent=2) + "\n")
+
+
+def exercise(qmp, out, root, verifier, *, disk=None, owner=None):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -238,7 +276,9 @@ def exercise(qmp, out, root, verifier, *, disk=None):
             break
     else:
         raise TimeoutError("no change after a single click")
-    result = summarize(current(), changed, disk=bool(disk))
+    final = current()
+    result = summarize(final, changed, disk=bool(disk))
+    result.update(owner_activity(final, owner))
     if disk:
         total = media_stats(qmp) - disk_before
         counted = result["disk"]["first"]
@@ -257,11 +297,16 @@ def main():
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     parser.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
+    parser.add_argument("--owner", choices=("plain", "profile", "compact"),
+                        help="verify the selected owner profile at the first frame")
     args = parser.parse_args()
     args.pkg = lambda image: medium(image, args.program, args.system)
     def trial(*values):
-        exercise(*values, disk=args.cpu_accelerator if args.disk else None)
-    run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
+        exercise(*values, disk=args.cpu_accelerator if args.disk else None, owner=args.owner)
+    try:
+        run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
+    finally:
+        checkpoints(args.out)
 
 
 if __name__ == "__main__":

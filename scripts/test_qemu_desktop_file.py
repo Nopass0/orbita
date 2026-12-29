@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import hashlib
+import json
 import runpy
 import tempfile
 import unittest
@@ -109,6 +110,33 @@ class DesktopLaunch(unittest.TestCase):
         API["session_start"](BOOT + FIXTURE)
         with self.assertRaises(ValueError):
             API["session_start"](BOOT + FIXTURE + BEGIN)
+
+    def test_owner_accounting_is_bound_to_the_selected_kernel(self):
+        activity = API["owner_activity"]
+        self.assertEqual(activity(TRACE, "plain"), {})
+        for mode, compact, count in [("profile", 0, 34), ("compact", 1, 24)]:
+            record = (f"linux: Wayland owner first compact={compact} entries=10 checks={count} "
+                      "check_ns=40 faults=2 resolve_ns=50\n")
+            self.assertEqual(activity(record, mode)["owner"]["checks"], count)
+            wrong = "compact" if mode == "profile" else "profile"
+            for text, selected in [(record, "plain"), (record, wrong), ("", mode),
+                                   (record * 2, mode), (record.replace("faults=2", "faults=1"), mode)]:
+                with self.assertRaises(ValueError):
+                    activity(text, selected)
+
+    def test_checkpoints_do_not_export_guest_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            API["checkpoints"](out)
+            proof = out / "checkpoints.json"
+            self.assertFalse(proof.exists())
+            (out / "serial.log").write_text(BOOT + BEGIN + "PANIC: secret text\n")
+            API["checkpoints"](out)
+            events = json.loads(proof.read_text())
+            self.assertTrue(events["command"] and events["stopped"])
+            self.assertFalse(events["window"] or events["click"])
+            self.assertTrue(all(type(v) is bool for v in events.values()))
+            self.assertNotIn("secret", proof.read_text())
 
     def test_device_counters_require_one_read_only_program_disk(self):
         def stats(*rows):

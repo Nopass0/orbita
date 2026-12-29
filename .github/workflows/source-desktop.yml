@@ -1,6 +1,16 @@
 name: Cold desktop launch from the original file
 on:
   workflow_dispatch:
+    inputs:
+      disk:
+        description: Read ranges of the original program on the immutable test medium
+        type: boolean
+        default: true
+      owner:
+        description: Measure entry checks or test a single initial decision
+        type: choice
+        options: [plain, profile, compact]
+        default: plain
 
 permissions:
   contents: read
@@ -9,6 +19,9 @@ jobs:
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
+    env:
+      DISK: ${{ inputs.disk }}
+      OWNER: ${{ inputs.owner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -28,8 +41,20 @@ jobs:
             test_source_desktop_volume test_desktop_source
       - name: Build the kernel with a pinned reader in user mode
         run: |
-          features=v8-browser,desktop-screenshots,package-pipeline,test-source-desktop-pages
+          features=v8-browser,desktop-screenshots,package-pipeline
           features+=,test-source-direct-root,test-source-high-page
+          case "$DISK" in
+            true)  features+=,test-source-desktop-disk ;;
+            false) features+=,test-source-desktop-pages ;;
+            *) exit 2 ;;
+          esac
+          case "$OWNER" in
+            plain) ;;
+            profile) features+=,test-owner-profile ;;
+            compact) features+=,test-compact-owner ;;
+            *) exit 2 ;;
+          esac
+          echo "kernel features $features"
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
           cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
       - name: Build the system volume without downloading an application
@@ -49,8 +74,10 @@ jobs:
             '
           python3 -B scripts/build-source-desktop.py target/system-debs target/desktop.tar \
             --modules target/release/examples/source_module
+          abi=source-desktop-pages
+          if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
-            -p orbita-linux-abi --lib --features source-desktop-pages pinned_system_volume -- --ignored
+            -p orbita-linux-abi --lib --features "$abi" -- --ignored store::desktop
       - name: Verify and copy the unmodified release executable
         run: |
           python3 -B - <<'PY'
@@ -74,10 +101,12 @@ jobs:
       - name: Open the release and click once on each new system
         run: |
           mkdir target/source-proof
+          args=(--owner "$OWNER")
+          if [[ "$DISK" == true ]]; then args+=(--disk); fi
           for trial in first second third; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-file.py --cpu-accelerator kvm --program target/Telegram \
-              --system target/desktop.tar --out "target/source-proof/$trial"
+              --system target/desktop.tar --out "target/source-proof/$trial" "${args[@]}"
           done
       - name: Convert the captured frames
         if: always()
@@ -96,3 +125,4 @@ jobs:
           path: |
             target/source-proof/*/desktop-*.png
             target/source-proof/*/results.json
+            target/source-proof/*/checkpoints.json
