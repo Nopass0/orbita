@@ -63,6 +63,48 @@ class TelegramPair(unittest.TestCase):
             path.write_text(json.dumps(fixture(visible, leader)))
             self.paths[name] = path
 
+    def test_capture_edges_keep_full_precision_and_cannot_mix_units_or_legacy_samples(self):
+        ft = pair.frame_timing
+        for path in self.paths.values():
+            report = json.loads(path.read_text())
+            host = report["host_timings_ms"]
+            host.update(launch_to_input_down=host["launch_to_stable_controls"],
+                        launch_to_input_up=host["launch_to_input_repaint"] - 1)
+            report["first_click"] = pair.input_observations(host, False)
+            frames = {}
+            for name in pair.FRAME_EVENTS:
+                end = round(host[name] * 1_000_000) + 321
+                frames[name] = ft.bounds(0, ft.Sample(end-3000, end-2000), ft.Sample(end-1000, end))
+            pair.elf_telegram.publish_frames(report, frames)
+            path.write_text(json.dumps(report))
+        summary = pair.compare(self.root)
+        self.assertEqual(summary["mean_enabled_minus_baseline"]["host_launch_to_visible_ms"], 1.5625)
+        self.assertEqual(summary["host_frame_bounds"]["samples"]["measure"]["launch_to_visible"]["upper_ns"],
+                         15_125_321)
+        for kind in ("old", "fraction", "unit", "offset", "miss", "rounded", "stamp", "stable"):
+            row = json.loads(json.dumps(report))
+            data = row["host_frame_bounds"]
+            events = data["events"]
+            if kind == "old":
+                del row["host_frame_bounds"]
+            elif kind == "fraction":
+                events["launch_to_visible"]["upper_ns"] += .0001
+            elif kind == "unit":
+                data["unit"] = "ms"
+            elif kind == "offset":
+                events["release_to_login"]["upper_ns"] += 1
+            elif kind == "miss":
+                events["launch_to_visible"]["lower_ns"] = 1
+            elif kind == "rounded":
+                events["launch_to_visible"]["upper_ns"] += 1000
+            elif kind == "stamp":
+                del events["settings_to_panel"]
+            elif kind == "stable":
+                events["launch_to_stable_controls"].update(previous_end_ns=None, lower_ns=0)
+            path.write_text(json.dumps(row))
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                pair.compare(self.root)
+
     def test_requires_matching_click_modes_and_measured_edges(self):
         reports = {}
         for name, path in self.paths.items():

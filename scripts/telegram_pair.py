@@ -8,9 +8,10 @@ import runpy
 from statistics import mean
 
 if __package__:
-    from . import elf_telegram, telegram_stack, telegram_tlb
+    from . import elf_telegram, frame_timing, telegram_stack, telegram_tlb
 else:
     import elf_telegram
+    import frame_timing
     import telegram_stack
     import telegram_tlb
 
@@ -21,6 +22,9 @@ cold_observations = _runner["cold_observations"]
 input_observations = _runner["input_observations"]
 BOOTS = ("measure", "baseline1", "baseline2", "repeat")
 ENABLED = ("measure", "repeat")
+FRAME_EVENTS = ("launch_to_visible", "launch_to_stable_controls", "launch_to_login", "release_to_login",
+                "release_to_settings", "settings_to_panel", "release_to_returned", "dismiss_to_login",
+                "release_to_closed", "close_to_desktop")
 
 
 def counter(row, key, minimum=1):
@@ -56,6 +60,27 @@ def transfer(medium, guest):
             raise ValueError("conflicting AHCI counters")
         geometry["ahci"] = medium["ahci"]
     return geometry
+
+
+def frame_bounds(report):
+    """Reconcile exact capture boundaries with independently rounded host milestones."""
+    events = frame_timing.checked(report, FRAME_EVENTS, milliseconds=True)
+    if events is None:
+        return
+    host = report["host_timings_ms"]
+    visible, stable = events["launch_to_visible"], events["launch_to_stable_controls"]
+    if stable["previous_end_ns"] is None:
+        raise ValueError("missing confirmation of stable Telegram controls")
+    frame_timing.after(stable, visible["upper_ns"])
+    launch, release = events["launch_to_login"], events["release_to_login"]
+    up = launch["upper_ns"] - release["upper_ns"]
+    frame_timing.same_capture(launch, release, up)
+    if up <= 0 or round(up / 1_000_000, 3) != host["launch_to_input_up"]:
+        raise ValueError("login sample disagrees with the first click")
+    for event, marker in ((visible, "launch_to_frame"), (launch, "launch_to_input_repaint")):
+        first = event["accepted_start_ns"] if event["previous_end_ns"] is None else event["lower_ns"]
+        if round(first / 1_000_000, 3) < host[marker]:
+            raise ValueError("Telegram capture before the host log observation")
 
 
 def cold_launch(report, *, parallel=False, demand=False):
@@ -94,6 +119,7 @@ def cold_launch(report, *, parallel=False, demand=False):
         t = host[key]
         if type(t) not in (int, float) or not math.isfinite(t) or t <= 0:
             raise ValueError(f"invalid {key}")
+    frame_bounds(report)
     return cold
 
 
@@ -820,9 +846,11 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in sparse TLB builds")
         comparison = paging.replace("-", "_")
+    frames = {name: r.get(frame_timing.KEY, {}).get("events") for name, r in zip(BOOTS, reports, strict=True)}
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if two_cpus else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
-                  mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
+                  mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta,
+                  **frame_timing.comparison(frames))
     if tlb:
         result["sparse_tlb"] = tlb
         result["first_tlb_costs"] = {

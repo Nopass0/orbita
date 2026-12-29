@@ -413,7 +413,7 @@ def input_observations(timings, quick):
 
 
 def boot(args):
-    timings = {}
+    timings, frame_events = {}, {}
     stats = getattr(args, "elf_stats", False)
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
@@ -545,19 +545,20 @@ def boot(args):
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
                                              restore=restore, medium=medium, require_cold=cold,
-                                             quick_input=quick)
+                                             quick_input=quick, frame_events=frame_events)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.
                         second = out / "relaunch"
                         second.mkdir()
-                        more = {}
+                        more, second_frames = {}, {}
                         again = desktop["desktop"](
                             qmp, second, serial, helper, args.timeout, timings=more,
                             native=True, launcher=True, settings=True, keyboard=keyboard,
-                            offset=len(log), restore=restore)
+                            offset=len(log), restore=restore, frame_events=second_frames)
                         pair = desktop["relaunch_measurements"](log, again, keyboard=keyboard)
                         pair["host_timings_ms"] = more
+                        desktop["publish_frames"](pair, second_frames)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -582,6 +583,7 @@ def boot(args):
                   checks=REQUIRED[args.suite])
     if timings:
         report["host_timings_ms"] = timings
+        desktop["publish_frames"](report, frame_events)
         report["elf_stats"] = stats
         if direct:
             report["telegram_direct"] = True

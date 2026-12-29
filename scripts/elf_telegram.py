@@ -10,6 +10,8 @@ import runpy
 import time
 import subprocess
 
+FRAME = runpy.run_path(str(Path(__file__).with_name("frame_timing.py")))
+
 
 def welcome_button(frame):
     """Detect the button, its surrounding panel and the wide blue header."""
@@ -353,14 +355,22 @@ def restored_button(before, current):
 
 
 def first_picture(capture, name, ready, deadline):
-    """Return observation time before Python's pixel analysis or later settling waits."""
+    """Keep both QMP intervals, even if decoding or recognition takes longer."""
+    previous = None
     while time.monotonic() < deadline:
-        frame = capture(name)
-        seen = time.monotonic_ns()
+        frame, sample = capture(name, timed=True)
         if ready(frame):
-            return frame, seen
+            return frame, previous, sample
+        previous = sample
         time.sleep(.05)
     raise TimeoutError(f"no verified {name} frame")
+
+
+def publish_frames(report, events, *, timings="host_timings_ms"):
+    """Keep full nanoseconds alongside the existing, rounded millisecond observations."""
+    if events:
+        FRAME["add"](report, events)
+        FRAME["checked"](dict(report, host_timings_ms=report[timings]), events, milliseconds=True)
 
 
 def visual_samples(count, cold, deadline, wait_cycles):
@@ -1850,7 +1860,7 @@ def on_demand(log, medium):
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
             native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, medium=None,
-            require_cold=False, quick_input=False, folder=False):
+            require_cold=False, quick_input=False, folder=False, frame_events=None):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -1914,20 +1924,25 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             timings[name] = round(elapsed_ms, 3)
         print(f"host monotonic {profile} {name} ms={elapsed_ms:.3f}", flush=True)
 
+    def picture_note(name, since, previous, sample):
+        if frame_events is not None:
+            frame_events[name] = FRAME["bounds"](since, previous, sample)
+        note(name, since, sample.finish)
+
     def timed_click(target, name, ready):
         press, release = click_edges(qmp, *target)
-        _, seen = first_picture(
+        _, previous, sample = first_picture(
             capture, "first-" + name, ready, min(until, time.monotonic() + 120))
-        note("release_to_" + name, release, seen)
+        picture_note("release_to_" + name, release, previous, sample)
         return press
 
-    def capture(name):
+    def capture(name, *, timed=False):
         path = out / (name + ".ppm")
-        qmp.call("screendump", filename=str(path))
+        sample = FRAME["screendump"](qmp, path, timed=timed)
         frame = helper["read_ppm"](path)
         if frame[:2] != (1920, 1080):
             raise ValueError("expected a single 1920x1080 guest output")
-        return frame
+        return (frame, sample) if timed else frame
 
     if not offset:
         wait("gui first frame", 180)
@@ -2066,48 +2081,48 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     def settled():
         # Shell placement and the client's first configure can arrive on
         # different frames. Use only a repeated, freshly calibrated target.
-        previous = None
+        previous = prior = None
         for _ in range(80 if cold else 8):
             if cold:
                 time.sleep(.05)
             else:
                 gui["wait_for_gui_cycles"](serial, 1)
-            frame = capture("welcome")
+            frame, stamp = capture("welcome", timed=True)
             candidate = welcome_button(frame)
             buttons = client_buttons(frame) if client else None
             if candidate and (not client or buttons) and previous == (candidate, buttons):
+                if cold:
+                    picture_note("launch_to_stable_controls", launch, prior, stamp)
                 return frame, candidate, buttons
-            previous = (candidate, buttons)
+            previous, prior = (candidate, buttons), stamp
         raise ValueError("no stable Start Messaging button and title controls")
 
     if restore or cold:
-        _, observed = first_picture(capture, "first-visible", welcome_button, min(until, time.monotonic() + 90))
-        note("launch_to_visible", launch, observed)
+        _, prior, stamp = first_picture(capture, "first-visible", welcome_button, min(until, time.monotonic() + 90))
+        picture_note("launch_to_visible", launch, prior, stamp)
     before, button, title = settled()
-    if cold:
-        note("launch_to_stable_controls", launch)
     if restore:
         owner = same_window(log)
         target = dock_indicator(before)
         if not target:
             raise ValueError("ambiguous active dock indicator")
         _, released = click_edges(qmp, *target)
-        hidden, seen = first_picture(
+        hidden, prior, stamp = first_picture(
             capture, "minimized",
             lambda f: transition(before, f, button) > .70 and not welcome_button(f),
             min(until, time.monotonic() + 90))
-        note("release_to_minimized", released, seen)
+        picture_note("release_to_minimized", released, prior, stamp)
         move(qmp, 1440, 833)
         gui["wait_for_gui_cycles"](serial, 1)
         if same_window(serial.read_text(errors="replace")[offset:]) != owner:
             raise ValueError("lost minimized process")
         _, released = click_edges(qmp, *target)
-        _, seen = first_picture(
+        _, prior, stamp = first_picture(
             capture, "restored",
             lambda f: transition(hidden, f, button) > .70 and transition(before, f, button) < .08
             and restored_button(button, welcome_button(f)),
             min(until, time.monotonic() + 90))
-        note("release_to_restored", released, seen)
+        picture_note("release_to_restored", released, prior, stamp)
         move(qmp, 1440, 833)
         original = button
         before, button, title = settled()
@@ -2141,13 +2156,13 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         note("release_to_repaint", release, observed)
         if cold:
             note("launch_to_input_repaint", launch, observed)
-            _, seen = first_picture(
+            _, prior, stamp = first_picture(
                 capture, "first-login",
                 lambda frame: (transition(before, frame, button) >= .15 and past_header(frame, button)
                                and not welcome_button(frame) and login_controls(frame, button, title)),
                 min(until, time.monotonic() + 120))
-            note("release_to_login", release, seen)
-            note("launch_to_login", launch, seen)
+            picture_note("release_to_login", release, prior, stamp)
+            picture_note("launch_to_login", launch, prior, stamp)
     def samples(count):
         return visual_samples(count, cold, until, lambda: gui["wait_for_gui_cycles"](serial, 2))
 
@@ -2198,8 +2213,9 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             else:
                 press = click(qmp, *link)
             complete = 0
+            previous = None
             for _ in samples(20):
-                panel = capture("settings-reopened" if again else "settings")
+                panel, stamp = capture("settings-reopened" if again else "settings", timed=True)
                 current = client_buttons(panel) if client else close_target(panel, button)
                 if (not settings_target(panel, button, title) and transition(after, panel, button) > .12
                         and current == (title or outer)):
@@ -2208,9 +2224,10 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                         break
                 else:
                     complete = 0
+                previous = stamp
             else:
                 raise ValueError("Settings did not open")
-            note("reopen_to_panel" if again else "settings_to_panel", press)
+            picture_note("reopen_to_panel" if again else "settings_to_panel", press, previous, stamp)
             return panel
 
         panel = open_panel()
@@ -2219,14 +2236,16 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 raise ValueError("no focused Settings panel for keyboard proof")
             press = time.monotonic_ns()
             key("esc", hold=75)
+            prior = None
             for _ in samples(24):
-                escaped = capture("escaped")
+                escaped, stamp = capture("escaped", timed=True)
                 if (client_buttons(escaped) == title and settings_target(escaped, button, title)
                         and transition(after, escaped, button) < .04):
                     break
+                prior = stamp
             else:
                 raise ValueError("Escape did not dismiss Settings")
-            note("escape_to_login", press)
+            picture_note("escape_to_login", press, prior, stamp)
             panel = open_panel(again=True)
         if client:
             dismiss = panel_close(panel, button, title)
@@ -2243,15 +2262,17 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                     done=lambda f: transition(after, f, button) < .04)
             else:
                 press = click(qmp, *dismiss)
+            prior = None
             for _ in samples(15):
-                returned = capture("returned")
+                returned, stamp = capture("returned", timed=True)
                 if (client_buttons(returned) == title
                         and settings_target(returned, button, title)
                         and transition(after, returned, button) < .04):
                     break
+                prior = stamp
             else:
                 raise ValueError("Settings did not close")
-            note("dismiss_to_login", press)
+            picture_note("dismiss_to_login", press, prior, stamp)
         if restore or (cold and client):
             press = timed_click(
                 outer, "closed",
@@ -2263,15 +2284,17 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 done=lambda f: transition(after, f, button) > .70)
         else:
             press = click(qmp, *outer)
+        prior = None
         for _ in samples(12):
-            closed = capture("closed")
+            closed, stamp = capture("closed", timed=True)
             current = client_buttons(closed) if client else close_target(closed, button)
             if (not current and transition(after, closed, button) > .70
                     and transition(panel, closed, button) > .27):
                 break
+            prior = stamp
         else:
             raise ValueError("Orbita window did not close")
-        note("close_to_desktop", press)
+        picture_note("close_to_desktop", press, prior, stamp)
         if native:
             def stopped(txt):
                 return re.search(r"^desktop job telegram exit=.*\n", txt[offset:], re.M)

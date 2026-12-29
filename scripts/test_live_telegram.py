@@ -6,7 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __package__:
     from . import native_v8
@@ -24,6 +24,39 @@ spec.loader.exec_module(live)
 
 
 class LiveCommands(unittest.TestCase):
+    def test_live_keeps_full_precision_only_when_telegram_was_available(self):
+        app = runpy.run_path(str(Path(__file__).with_name("qemu-live-telegram.py")))
+        runner = app["APP"]
+        shared = app["LIVE"]["LIVE_MARKER"].decode("ascii") + " bundle(s) from embedded live image"
+
+        def desktop(*args, timings, frame_events, medium, **kwargs):
+            self.assertEqual(medium, {"device": "live"})
+            timings["launch_to_visible"] = 1.235
+            frame_events["launch_to_visible"] = dict(lower_ns=0, previous_end_ns=None,
+                                                     accepted_start_ns=700_000, upper_ns=1_234_789)
+            return "welcome"
+
+        gui = dict(wait_for_gui_cycles=Mock(), type_console_text=Mock())
+        for low in (False, True):
+            marker = ("usb: Telegram skipped (requires a 640 MiB heap)" if low else
+                      "usb: Telegram boot partition registered for on-demand reads "
+                      "linux: Telegram launch source registered")
+            run = Mock(side_effect=desktop)
+            with self.subTest(low=low), patch.object(runpy, "run_path", return_value=gui), \
+                    patch.dict(runner, desktop=run, native_measurements=Mock(return_value={"first_frame_ms": 7})), \
+                    patch.dict(app["VM"], wait_for=Mock(return_value=shared + marker), read_serial=Mock(return_value="")), \
+                    patch.dict(app["USB"], internal_stats=Mock(return_value={}), live_writes=Mock(return_value=0)):
+                report = app["proof"](Mock(), Path("."), 30, False, low)
+            self.assertEqual(run.call_count, int(not low))
+            if low:
+                self.assertNotIn("host_frame_bounds", report)
+                self.assertFalse(report["timings_ms"])
+            else:
+                self.assertEqual(report["guest"]["first_frame_ms"], 7)
+                self.assertEqual(report["timings_ms"]["launch_to_visible"], 1.235)
+                event = report["host_frame_bounds"]["events"]["launch_to_visible"]
+                self.assertEqual(event["upper_ns"], 1_234_789)
+
     def test_setup_reuses_the_unlocked_terminal_and_opens_one_in_demo(self):
         execute = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))["commands"]
 

@@ -80,8 +80,10 @@ def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False, release
     result = {"low_memory": low_memory, "v8_required": expect_v8, "timings_ms": {}}
     if not low_memory:
         result["launch_medium"] = {"device": "live"}
-        text = APP["desktop"](q, out, log, VM, timeout, timings=result["timings_ms"],
+        frames = {}
+        text = APP["desktop"](q, out, log, VM, timeout, timings=result["timings_ms"], frame_events=frames,
                               native=True, launcher=True, settings=True, medium=result["launch_medium"])
+        APP["publish_frames"](result, frames, timings="timings_ms")
         result["guest"] = APP["native_measurements"](text, True, True)
     else:
         def key(*codes, hold=145):

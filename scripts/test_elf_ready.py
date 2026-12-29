@@ -814,16 +814,30 @@ linux: Wayland view presented 720x500 elapsed_ms=432
         from unittest.mock import patch
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         frames = iter(["splash", "welcome"])
-        steps = []
+        steps, now = [], [100]
+        clock = module["FRAME"]
+
+        class Qmp:
+            def call(self, *args, **kwargs):
+                now[0] += 50
+
+        def capture(name, *, timed):
+            stamp = clock["screendump"](Qmp(), name, timed=timed)
+            now[0] += 1_000_000  # PPM parsing
+            return next(frames), stamp
 
         def accept(frame):
             steps.append(frame)
+            now[0] += 100_000  # Recognition
             return frame == "welcome"
 
         with patch("time.monotonic", return_value=2), patch("time.sleep"), \
-                patch("time.monotonic_ns", side_effect=[100, 500]):
-            result = module["first_picture"](lambda name: next(frames), "welcome", accept, 4)
-            self.assertEqual(result, ("welcome", 500))
+                patch("time.monotonic_ns", side_effect=lambda: now[0]):
+            frame, prior, sample = module["first_picture"](capture, "welcome", accept, 4)
+            self.assertEqual(frame, "welcome")
+            self.assertEqual(prior, (100, 150))
+            self.assertEqual(sample, (1_100_150, 1_100_200))
+            self.assertEqual(now[0], 2_200_200)
             self.assertEqual(steps, ["splash", "welcome"])
             with self.assertRaises(TimeoutError):
                 module["first_picture"](lambda name: self.fail("late capture"), "welcome", accept, 1)
