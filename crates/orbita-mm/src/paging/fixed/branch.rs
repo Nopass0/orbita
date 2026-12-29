@@ -36,7 +36,8 @@ impl Overlay {
         active: Option<&Self>,
     ) -> Option<Self> {
         let dir = directory(mem, root)?;
-        if frames.len() != TABLES || active.is_some_and(|a| a.dir != dir) {
+        if frames.len() != TABLES || active.is_some_and(|a| a.dir != dir || a.slots.len() != TABLES)
+        {
             return None;
         }
         let mut slots = Vec::new();
@@ -105,7 +106,9 @@ impl Overlay {
         let flags = prot.into().flags()?;
         let count = self.branch_count(start, len)?;
         if count != frames.len()
-            || source.is_some_and(|s| self.dir != s.dir || self.slots[0].1 == s.slots[0].1)
+            || source.is_some_and(|s| {
+                s.slots.len() != TABLES || self.dir != s.dir || self.slots[0].1 == s.slots[0].1
+            })
         {
             return None;
         }
@@ -113,13 +116,13 @@ impl Overlay {
         ready.try_reserve_exact(count).ok()?;
         self.shadows.try_reserve(count).ok()?;
         for (at, &frame) in pages(start, len)?.zip(frames) {
-            let (table, j) = self.slot(at);
+            let (table, j) = self.slot(at)?;
             let dest = mem.frame(table)?[j];
             if !owned(frame) || dest & (ADDR_MASK | PRIVATE | USER | PRESENT) != at | PRESENT {
                 return None;
             }
             let bits = if let Some(src) = source {
-                let (f, k) = src.slot(at);
+                let (f, k) = src.slot(at)?;
                 let leaf = mem.frame(f)?[k];
                 if leaf & (PRESENT | PRIVATE) != PRESENT | PRIVATE {
                     return None;
@@ -143,7 +146,7 @@ impl Overlay {
             ready.push((at, frame, bits));
         }
         for &(at, frame, bits) in &ready {
-            let (table, j) = self.slot(at);
+            let (table, j) = self.slot(at)?;
             mem.frame_mut(table).expect("validated private table")[j] =
                 frame | PRESENT | PRIVATE | bits;
         }
@@ -167,7 +170,7 @@ impl Overlay {
         frames.try_reserve_exact(end - begin).ok()?;
         self.set(mem, start, len, Operation::Release)?;
         for &(at, frame) in &self.shadows[begin..end] {
-            let (table, j) = self.slot(at);
+            let (table, j) = self.slot(at)?;
             mem.frame_mut(table).expect("released private table")[j] = at | PRESENT | WRITABLE;
             frames.push(frame);
         }

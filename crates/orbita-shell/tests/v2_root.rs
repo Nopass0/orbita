@@ -8,6 +8,8 @@ extern crate self as orbita_process;
 mod console_startup;
 #[path = "../../orbita-process/src/startup.rs"]
 pub mod startup;
+#[path = "../../orbita-kernel/src/abi/foreign/v2_fixed.rs"]
+mod v2_fixed;
 #[path = "../../orbita-kernel/src/abi/foreign/v2_root.rs"]
 mod v2_root;
 
@@ -153,4 +155,42 @@ fn original_command_and_control_use_the_same_fixed_mapping_policy() {
     };
     assert_eq!(spans(&program), spans(&reference));
     assert_eq!(program.entry(), reference.entry());
+}
+
+#[test]
+fn only_a_complete_single_slot_is_eligible() {
+    let start = prepare(&ordinary_shell());
+    let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+    let program = native::Program::parse(raw).unwrap();
+    assert_eq!(
+        v2_fixed::single(select(&program, &start).unwrap(), &program),
+        Some(0x400000)
+    );
+    for (base, len, expected) in [
+        (0x200000, 0x200000, Some(0x200000)), // entire first slot
+        (0x401000, 0x1ff000, Some(0x400000)), // slot tail including zero-fill
+        (0x401000, 0x200000, None),           // zero-fill crosses a PT boundary
+        (0x5ff000, 0x2000, None),
+        (0x9fff000, 0x1000, Some(0x9e00000)), // last eligible page
+    ] {
+        let blob = image(1, base, len);
+        let p = native::image::read(&blob).unwrap();
+        let layout = select(&p, &start).unwrap();
+        assert_eq!(v2_fixed::single(layout, &p), expected);
+    }
+    let pie = image(2, 0, 4096);
+    let p = native::image::read(&pie).unwrap();
+    assert_eq!(v2_fixed::single(select(&p, &start).unwrap(), &p), None);
+    // Even a read-only data segment in a different PT excludes the fast path.
+    let mut split = image(1, 0x400000, 4096);
+    split[16] = 2;
+    split.splice(
+        48..48,
+        [0x800000u32, 0, 4096, 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    let p = native::image::read(&split).unwrap();
+    let layout = select(&p, &start).unwrap();
+    assert_eq!(v2_fixed::single(layout, &p), None);
 }

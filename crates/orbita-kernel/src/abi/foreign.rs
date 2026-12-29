@@ -12,6 +12,8 @@ mod dialog;
 mod source_io;
 #[cfg(feature = "test-v2-root")]
 mod v2_root;
+#[cfg(feature = "test-v2-fixed")]
+mod v2_fixed;
 #[cfg(feature = "test-v2-stack")]
 mod v2_stack;
 #[cfg(feature = "v8-runtime")]
@@ -1279,6 +1281,14 @@ fn execute(
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
     #[cfg(feature = "test-v2-stack-profile")]
     let install_us = mark_stack();
+    #[cfg(feature = "test-v2-fixed")]
+    let fixed_shadows = if let Some(base) = direct_client.and_then(|v| v2_fixed::single(v, program)) {
+        let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
+        Some(scheduler::prepare_console_table(owner, base)
+            .ok_or("run: private console table unavailable")?)
+    } else {
+        None
+    };
     let initial = install(root, program, &stack, stack_bytes)?;
     #[cfg(feature = "test-v2-root")]
     if direct_client.is_some()
@@ -1424,6 +1434,12 @@ fn execute(
                 paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
                 u8::from(layout.fixed()),
             ));
+            #[cfg(feature = "test-v2-fixed")]
+            if let Some(shadows) = fixed_shadows {
+                console_line(records.as_deref(), format_args!(
+                    "v2-fixed: pid={pid} tables=1 shadows={shadows}"
+                ));
+            }
         }
     }
     if cfg!(feature = "test-kit") && program.ia32() {

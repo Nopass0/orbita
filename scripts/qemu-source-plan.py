@@ -239,7 +239,8 @@ def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False, c
 
 
 def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
-             embedded=False, file_command=None, reader_profile="baseline", first_command=False, chmod=False):
+             embedded=False, file_command=None, reader_profile="baseline", first_command=False, chmod=False,
+             command_fixed=False):
     command, capture, persisted, serial, before = authorize(
         qmp, out, root, verifier, check_renamed=not copy and file_command is None,
         first_command=first_command, chmod=chmod)
@@ -313,9 +314,12 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         capture("revoked")
         result["owner_grant_revoked"] = True
     if first_command:
-        from source_measure import measure
+        from source_measure import command_root, measure
         result["first_command"] = True
-        measure(serial.read_text(errors="replace"), result)
+        log = serial.read_text(errors="replace")
+        measure(log, result)
+        if command_fixed:
+            command_root(log, True, not control, result, compact=True)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_PLAN_PASS", json.dumps(result), flush=True)
 
@@ -330,11 +334,15 @@ if __name__ == "__main__":
                       help="grant and revoke execute with the shell builtin, without a helper")
     parser.add_argument("--first-command", action="store_true",
                         help="boot with persisted owner permissions and run no prior shell command")
+    parser.add_argument("--command-fixed", action="store_true",
+                        help="require the first fixed command to use one split page table")
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
     parser.add_argument("--embedded", action="store_true",
                         help="verify the reader-free package and, except in the control, require the built-in reader")
     reader_arguments(parser)
     args = parser.parse_args()
+    if args.command_fixed and not args.first_command:
+        parser.error("a compact root comparison needs the first command")
     if args.first_command and args.chmod:
         parser.error("a permission change cannot precede a first-command trial")
     if args.first_command and args.copy:
@@ -350,7 +358,7 @@ if __name__ == "__main__":
             copy = tools["copy_fixture"](temp)
             seed = "seed-source-copy=" + str(Path(temp).resolve())
         run(args, lambda *a: exercise(*a, control=args.control, copy=copy, first_command=args.first_command,
-                                      chmod=args.chmod,
+                                      chmod=args.chmod, command_fixed=args.command_fixed,
                                       require_compact_stack=args.require_compact_stack,
                                       reader_profile=args.reader_profile,
                                       embedded=args.embedded and not args.control), cpus=1, seed=seed)

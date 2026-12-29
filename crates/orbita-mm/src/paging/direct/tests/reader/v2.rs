@@ -17,7 +17,8 @@ fn command_source() -> (Source, u64) {
 }
 
 fn publish(mem: &mut Stopped, root: u64, map: &fixed::Overlay, frames: &[u64]) {
-    let shadow = &frames[fixed::TABLES..];
+    let tables = frames.len() - PAGES.len();
+    let shadow = &frames[tables..];
     for &frame in shadow {
         mem.frame_mut(frame).unwrap().fill(u64::MAX);
     }
@@ -31,7 +32,7 @@ fn publish(mem: &mut Stopped, root: u64, map: &fixed::Overlay, frames: &[u64]) {
         assert!(mem.frame(shadow[i]).unwrap().iter().all(|x| *x == 0));
         assert!(fixed::permits(mem, root, at, PAGE, true));
         assert!(!fixed::executable(mem, root, at));
-        let pt = mem.frame(frames[1]).unwrap();
+        let pt = mem.frame(frames[usize::from(tables > 1)]).unwrap();
         assert_ne!(pt[i] & NO_EXEC, 0);
         mem.frame_mut(shadow[i]).unwrap()[0] = 0x1234 + i as u64;
         let rights = if i == 1 { 5 } else { 1 };
@@ -51,11 +52,21 @@ fn publish(mem: &mut Stopped, root: u64, map: &fixed::Overlay, frames: &[u64]) {
 
 #[test]
 fn fixed_command_returns_overlay_and_partial_stack_before_releasing_root() {
+    stopped_command(fixed::TABLES);
+}
+
+#[cfg(feature = "compact-fixed")]
+#[test]
+fn one_table_preserves_the_same_code_stack_and_rollback_contract() {
+    stopped_command(1);
+}
+
+fn stopped_command(tables: usize) {
     let (src, source) = command_source();
     let before = src.0.clone();
-    // All low PTs, three private replacements for the host's unmapped
+    // Selected low PTs, three private replacements for the host's unmapped
     // physical 0x400000..0x403000, then three sparse tables and two leaves.
-    let fixed_frames = fixed::TABLES + PAGES.len();
+    let fixed_frames = tables + PAGES.len();
     let ready = DirectRoot::TABLE_COUNT + fixed_frames;
     for budget in [
         3,
@@ -82,10 +93,42 @@ fn fixed_command_returns_overlay_and_partial_stack_before_releasing_root() {
         assert!(owner.validate(&mem));
         let mut frames = vec![0; fixed_frames];
         let n = pool.lock().as_mut().unwrap().allocate_batch(&mut frames);
-        let map = fixed::Overlay::test_build(&mut mem, root, &frames[..n], &PAGES);
+        let map = match tables {
+            fixed::TABLES => fixed::Overlay::test_build(&mut mem, root, &frames[..n], &PAGES),
+            #[cfg(feature = "compact-fixed")]
+            1 => {
+                // Firmware outside the selected table keeps its original
+                // supervisor mapping and never consumes a private frame.
+                let gaps = [
+                    START - PAGE,
+                    PAGES[0],
+                    PAGES[1],
+                    PAGES[2],
+                    START + PAGE_SIZE_2M,
+                ];
+                let plan = fixed::SingleTable::test_plan(START, &gaps).unwrap();
+                assert_eq!(plan.frame_count(), fixed_frames);
+                plan.attach(&mut mem, root, &frames[..n])
+            }
+            _ => unreachable!(),
+        };
         assert_eq!(map.is_some(), budget >= ready);
         if let Some(map) = map {
             publish(&mut mem, root, &map, &frames);
+            if tables == 1 {
+                let active = *mem.frame(dir).unwrap();
+                for i in 0..ENTRIES {
+                    if i != 2 {
+                        assert_eq!(original[i], active[i]);
+                    }
+                }
+                map.show(&mut mem, false);
+                assert_eq!(*mem.frame(dir).unwrap(), original);
+                assert!(!fixed::accessible(&mem, root, START));
+                map.show(&mut mem, true);
+                assert_eq!(*mem.frame(dir).unwrap(), active);
+                assert!(fixed::executable(&mem, root, START + PAGE));
+            }
             assert!(owner.validate(&mem));
             let stack = install(&mut mem, root, &pool, STACK, 2 * PAGE, 3);
             assert_eq!(stack, budget == ready + 5);

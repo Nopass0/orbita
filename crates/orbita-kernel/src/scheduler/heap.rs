@@ -671,6 +671,13 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     }
     let mut mem = CloneFrames::new();
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    #[cfg(feature = "test-v2-fixed")]
+    if heap.fixed.as_ref().is_some_and(fixed::Overlay::single)
+        && (!isolated || !matches!(req.a1, COMMIT | PROTECT | RELEASE))
+    {
+        // A single-table console never lends pages to another family.
+        return None;
+    }
     // Shared executable pages are never handed to the mutable family
     // ledger. In particular no indirect alias, parked root or exchange can
     // turn the pinned code into a writable mapping or retire it early.
@@ -940,6 +947,47 @@ fn release_sparse(
         }
     }
     Some(count)
+}
+
+/// Install one overlay before publishing a single user page. The same low
+/// lease, COW reserve and ordinary heap owner outlive every installed leaf.
+#[cfg(feature = "test-v2-fixed")]
+pub(crate) fn prepare_console_table(owner: &DirectRoot, base: u64) -> Option<usize> {
+    let root = owner.address();
+    let mut mem = CloneFrames::new();
+    if read_cr3() != root || !direct_context(root) || !owns_context(root) || !owner.validate(&mem) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.root != 0
+        || heap.pages != 0
+        || heap.sparse_frames != 0
+        || heap.shared().is_some()
+        || heap.fixed.is_some()
+        || heap.lease.is_some()
+        || !heap.frames.is_empty()
+        || heap.parked.iter().any(Option::is_some)
+    {
+        return None;
+    }
+    // Admission and the complete physical lease match the general overlay.
+    // Only table and shadow allocations for untouched slots are elided.
+    let required = (fixed::END - fixed::BASE) / PAGE_SIZE as u64 + fixed::TABLES as u64;
+    available_frames().checked_sub(required)?;
+    let reserve = u64::from(PARKED_COPIES.load(Ordering::Relaxed)) + fixed::TABLES as u64;
+    let lease = fixed::Lease::acquire(reserve)?;
+    available_frames().checked_sub(lease.frame_count() as u64)?;
+    let plan = lease.single_table(base)?;
+    let count = plan.frame_count();
+    with_fresh_frames(count, |frames| {
+        heap.fixed = Some(plan.attach(&mut mem, root, frames)?);
+        Some(())
+    })?;
+    heap.lease = Some(lease);
+    heap.root = root;
+    flush(root);
+    Some(count - 1)
 }
 
 fn new_overlay(

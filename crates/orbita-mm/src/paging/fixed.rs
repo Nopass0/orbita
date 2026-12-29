@@ -21,6 +21,10 @@ const MAP: u64 = PRESENT | WRITABLE | USER | PRIVATE;
 const MAX_SHADOW: u64 = 4 << 20;
 
 mod branch;
+#[cfg(feature = "compact-fixed")]
+mod compact;
+#[cfg(feature = "compact-fixed")]
+pub use compact::SingleTable;
 
 impl PersistentFrameAllocator {
     /// Validate before altering the frame walk. Keep ACPI descriptors in
@@ -206,22 +210,36 @@ impl Overlay {
         Self::build(mem, root, frames, gaps)
     }
     fn build(mem: &mut dyn FrameMemory, root: u64, frames: &[u64], gaps: &[u64]) -> Option<Self> {
-        if frames.len() != TABLES + gaps.len()
+        Self::build_tables::<TABLES>(mem, root, frames, gaps, 0)
+    }
+
+    fn build_tables<const COUNT: usize>(
+        mem: &mut dyn FrameMemory,
+        root: u64,
+        frames: &[u64],
+        gaps: &[u64],
+        offset: usize,
+    ) -> Option<Self> {
+        if COUNT == 0
+            || offset.checked_add(COUNT)? > TABLES
+            || frames.len() != COUNT.checked_add(gaps.len())?
             || frames
                 .iter()
                 .any(|&f| f == 0 || f & !ADDR_MASK != 0 || (BASE..END).contains(&f))
         {
             return None;
         }
-        let (frames, extra) = frames.split_at(TABLES);
+        let (frames, extra) = frames.split_at(COUNT);
         let mut shadows = Vec::new();
         shadows.try_reserve_exact(gaps.len()).ok()?;
         shadows.extend(gaps.iter().copied().zip(extra.iter().copied()));
         let mut gap = 0;
         let dir = directory(mem, root)?;
         let mut slots = super::alloc::vec::Vec::new();
-        slots.try_reserve_exact(TABLES).ok()?;
-        for (i, &f) in frames.iter().enumerate() {
+        slots.try_reserve_exact(COUNT).ok()?;
+        // Every original low PDE must remain a supervisor identity mapping,
+        // including the ones left unsplit by the one-table console path.
+        for i in 0..TABLES {
             let base = BASE + i as u64 * SIZE;
             let old = mem.frame(dir)?[FIRST + i];
             if old & ADDR_MASK != base
@@ -229,6 +247,10 @@ impl Overlay {
             {
                 return None;
             }
+            if !(offset..offset + COUNT).contains(&i) {
+                continue;
+            }
+            let f = frames[i - offset];
             let table = mem.frame_mut(f)?;
             for (j, e) in table.iter_mut().enumerate() {
                 let at = base + j as u64 * PAGE_SIZE as u64;
@@ -254,23 +276,35 @@ impl Overlay {
         map.show(mem, true);
         Some(map)
     }
+    // A nonempty, contiguous set of validated huge identity leaves.
+    // Keep the saved addresses private even while the directory is visible.
+    fn base(&self) -> u64 {
+        #[cfg(feature = "compact-fixed")]
+        if self.slots.len() == 1 {
+            return self.slots[0].0 & ADDR_MASK;
+        }
+        BASE
+    }
+
     /// Temporarily hide the leased window for nested launches or restore it
     /// on return. The owning CPU must invalidate the root after this call.
     pub fn show(&self, mem: &mut dyn FrameMemory, show: bool) {
         let dir = mem.frame_mut(self.dir).expect("active leased directory");
+        let first = (self.base() / SIZE) as usize;
         for (i, &(original, f)) in self.slots.iter().enumerate() {
-            dir[FIRST + i] = if show { f | MAP } else { original };
+            dir[first + i] = if show { f | MAP } else { original };
         }
     }
     /// Take back all owned table frames after detaching the window.
     pub fn into_frames(self) -> impl Iterator<Item = u64> {
         self.slots.into_iter().chain(self.shadows).map(|(_, f)| f)
     }
-    fn slot(&self, at: u64) -> (u64, usize) {
-        (
-            self.slots[((at - BASE) / SIZE) as usize].1,
+    fn slot(&self, at: u64) -> Option<(u64, usize)> {
+        let index = at.checked_sub(self.base())? / SIZE;
+        Some((
+            self.slots.get(index as usize)?.1,
             (at as usize / PAGE_SIZE) % ENTRIES,
-        )
+        ))
     }
 
     /// Allocate new leaves after zeroing, preserving data on protection
@@ -294,9 +328,13 @@ impl Overlay {
             return None;
         }
         let end = start.checked_add(len).filter(|&n| n <= END)?;
+        #[cfg(feature = "compact-fixed")]
+        if self.single() && (start < self.base() || end > self.base() + SIZE) {
+            return None;
+        }
         let range = (start..end).step_by(PAGE_SIZE);
         for at in range.clone() {
-            let (f, i) = self.slot(at);
+            let (f, i) = self.slot(at)?;
             let entry = mem.frame(f)?[i];
             let frame = self
                 .shadows
@@ -314,7 +352,7 @@ impl Overlay {
             }
         }
         for at in range {
-            let (f, i) = self.slot(at);
+            let (f, i) = self.slot(at)?;
             let frame = mem.frame(f)?[i] & ADDR_MASK;
             if matches!(op, Operation::Commit(_)) {
                 mem.frame_mut(frame)?.fill(0);
@@ -529,6 +567,90 @@ mod tests {
         assert_eq!(ram.0[2], original);
         assert!(!accessible(&ram, 0, BASE));
         assert!(!executable(&ram, 0, BASE));
+    }
+
+    #[cfg(feature = "compact-fixed")]
+    #[test]
+    fn one_table_keeps_the_rest_supervisor_only_and_cannot_be_branched() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 516]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let original = ram.0[2];
+        let frames = (3..3 + TABLES)
+            .map(|i| (i * PAGE_SIZE) as u64)
+            .collect::<Vec<_>>();
+        let rw = Operation::Commit(Protection::isolated(3));
+        for base in [BASE, BASE + SIZE, END - SIZE] {
+            let one = || SingleTable::test_plan(base, &[]).unwrap();
+            let other = if base == BASE {
+                FIRST + TABLES - 1
+            } else {
+                FIRST
+            };
+            ram.0[2][other] |= USER;
+            let bad = ram.0[2];
+            assert!(one().attach(&mut ram, 0, &frames[..1]).is_none());
+            assert_eq!(ram.0[2], bad);
+            ram.0[2] = original;
+            assert_eq!(one().frame_count(), 1);
+            assert!(one().attach(&mut ram, 0, &[BASE]).is_none());
+            assert!(one().attach(&mut ram, 0, &frames[..2]).is_none());
+            let mut child = Overlay::detached(&mut ram, 0, &frames[0..TABLES], None).unwrap();
+            let table = (100 * PAGE_SIZE) as u64;
+            assert!(
+                SingleTable::test_plan(base, &[base])
+                    .unwrap()
+                    .attach(&mut ram, 0, &[table, table])
+                    .is_none()
+            );
+            assert_eq!(ram.0[2], original);
+            let map = one().attach(&mut ram, 0, &[table]).unwrap();
+            assert!(map.single());
+            assert!(!map.is_branch());
+            assert_eq!(ram.0[2][other], original[other]);
+            let leaf = ram.0[100];
+            for at in [base - 4096, base + SIZE] {
+                for op in [
+                    rw,
+                    Operation::Release,
+                    Operation::Protect(Protection::isolated(5)),
+                ] {
+                    assert!(map.set(&mut ram, at, 4096, op).is_none());
+                }
+            }
+            assert!(
+                map.set(&mut ram, base + SIZE - 4096, 8192, Operation::Release)
+                    .is_none()
+            );
+            assert_eq!(ram.0[100], leaf);
+            if base == BASE {
+                ram.0[512].fill(123);
+                map.set(&mut ram, base, 4096, rw).unwrap();
+                assert_eq!(ram.0[512], [0; ENTRIES]);
+                assert!(permits(&ram, 0, base, 4096, true));
+                assert!(!executable(&ram, 0, base));
+            }
+            assert!(Overlay::detached(&mut ram, 0, &frames, Some(&map)).is_none());
+            let out = [(300 * PAGE_SIZE) as u64];
+            assert!(
+                child
+                    .populate(
+                        &mut ram,
+                        base,
+                        4096,
+                        &out,
+                        Protection::isolated(1),
+                        Some(&map)
+                    )
+                    .is_none()
+            );
+            map.show(&mut ram, false);
+            assert_eq!(ram.0[2], original);
+            assert_eq!(map.into_frames().collect::<Vec<_>>(), [table]);
+        }
     }
 
     #[test]

@@ -40,6 +40,28 @@ class Measure(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.command_root(valid, True, not source, {})
 
+    def test_compact_mapping_requires_the_same_client_immediately_after_its_root(self):
+        for source, pid in ((True, 2), (False, 1)):
+            stack = f"v2-stack: pid={pid} initial_bytes=32768 committed_bytes=32768 faults=0 install_us=6 setup_us=10\n"
+            root = f"v2-root: pid={pid} tables=3 supervisor_2m=8 fixed=1\n"
+            fixed = f"v2-fixed: pid={pid} tables=1 shadows=512\n"
+            end = "shell-clock: direct begin_us=30 returned_us=110\n"
+            valid = stack + root + fixed + end
+            for count in (0, 1, 512):
+                result = {}
+                m.command_root(valid.replace("512", str(count)), True, source, result, compact=True)
+                self.assertEqual((result["fixed_tables"], result["fixed_shadows"]), (1, count))
+            for invalid in (valid + fixed, stack + root + end, stack + fixed + root + end,
+                            stack + root + end + fixed, valid.replace("512", "513"),
+                            valid.replace("512", "00"), valid.replace("512", "-1"),
+                            valid.replace("tables=1", "tables=2"), valid.replace(fixed, " " + fixed),
+                            valid.replace(fixed, fixed.replace(f"pid={pid}", "pid=3"))):
+                with self.subTest(log=invalid), self.assertRaises(ValueError):
+                    m.command_root(invalid, True, source, {}, compact=True)
+            for enabled, compact in [(False, True), (False, False), (True, False)]:
+                with self.assertRaises(ValueError):
+                    m.command_root(valid, enabled, source, {}, compact=compact)
+
     def test_terminal_result_must_match_the_only_measured_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / str(i) for i in range(4)]

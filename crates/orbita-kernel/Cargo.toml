@@ -116,6 +116,8 @@ test-thread-stacks = ["test-demand-stack", "orbita-linux-abi/thread-stacks"]
 test-v2-stack-profile = ["test-kit"]
 # Opt-in foreground Linux console root. Independent of the reader and stack modes.
 test-v2-root = ["test-v2-stack-profile"]
+# Split a single low 2 MiB mapping only for eligible private console images.
+test-v2-fixed = ["test-v2-root", "orbita-mm/compact-fixed"]
 test-v2-stack = ["test-v2-stack-profile", "orbita-arch-x86_64/stack-stop"]
 # Update the existing per-source digest while the next FAT batch is in flight.
 package-pipeline = []
