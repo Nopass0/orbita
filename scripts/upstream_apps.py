@@ -450,11 +450,12 @@ def android_attachment(path, reader, digest, files):
         r"Static APK reference only: min=(\d{1,10}) dex=(\d{1,2}) "
         r"attach=(inherited|other|super_only|super_(?:androidx|support)_(?:self|context)) "
         r"file=(\d{1,2}) units=(\d{1,8}) create_file=(\d{1,2}) create_units=(\d{1,8}) "
-        r"detail=([a-z_]{4,20})\n",
+        r"detail=([a-z_]{4,20}) create_start=([a-z_]{5,22}) create_prefix=(0|2|3|11|13) "
+        r"create_next=(absent|unknown|return|branch|static_read|static_write|invoke|other)\n",
         result.stdout, re.ASCII)
     if result.returncode or result.stderr or not match:
         raise ValueError("unexpected Android attachment reference")
-    minimum, count, body, slot, units, create, size, detail = match.groups()
+    minimum, count, body, slot, units, create, size, detail, start, prefix, following = match.groups()
     minimum, count, slot, units, create, size = map(int, (minimum, count, slot, units, create, size))
     if (minimum >= 1 << 32 or not 1 <= count == files <= 32 or max(slot, create) > count
             or (not slot) != (body == "inherited") or not slot and units or not create and size
@@ -476,8 +477,17 @@ def android_attachment(path, reader, digest, files):
                      "parameters", "tries", "tail", "dispatch", "registers", "member", "owner"})
     if not valid:
         raise ValueError("inconsistent Android attachment detail")
+    widths = {"inherited": 0, "other": 0, "receiver": 2, "super": 3,
+              "receiver_context_super": 11, "receiver_catch_super": 13}
+    prefix = int(prefix)
+    if (widths.get(start) != prefix or (not create) != (start == "inherited")
+            or (following == "absent") != (not create) or following == "unknown" and start != "other"
+            or following not in {"absent", "unknown"} and size <= prefix
+            or prefix and size < 4):
+        raise ValueError("inconsistent Android creation reference")
     return dict(min_sdk=minimum or None, dex_files=count, hook=body, hook_detail=detail, hook_dex=slot or None,
-                hook_units=units, on_create_dex=create or None, on_create_units=size)
+                hook_units=units, on_create_dex=create or None, on_create_units=size,
+                on_create_start=start, on_create_prefix=prefix, on_create_next=following)
 
 
 def inspect(app, report, reader, cache=None, output=None, builder=None, apksigner=None,

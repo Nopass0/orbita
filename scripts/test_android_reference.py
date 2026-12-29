@@ -116,7 +116,8 @@ Signer #1 key size (bits): 2048
 
 class AttachmentReference(unittest.TestCase):
     line = ("Static APK reference only: min=23 dex=4 attach=super_only file=1 "
-            "units=4 create_file=2 create_units=32 detail=application\n")
+            "units=4 create_file=2 create_units=32 detail=application "
+            "create_start=super create_prefix=3 create_next=invoke\n")
     digest = sha256(b"snapshot").hexdigest()
 
     def parse(self, line, **kwargs):
@@ -131,7 +132,8 @@ class AttachmentReference(unittest.TestCase):
 
     def test_both_multidex_libraries_and_argument_origins_are_distinct(self):
         self.assertEqual(self.parse(self.line), dict(min_sdk=23, dex_files=4, hook="super_only",
-                         hook_dex=1, hook_units=4, on_create_dex=2, on_create_units=32, hook_detail="application"))
+                         hook_dex=1, hook_units=4, on_create_dex=2, on_create_units=32, hook_detail="application",
+                         on_create_start="super", on_create_prefix=3, on_create_next="invoke"))
         for name in ("androidx", "support"):
             for arg in ("self", "context"):
                 tag = f"super_{name}_{arg}"
@@ -156,6 +158,29 @@ class AttachmentReference(unittest.TestCase):
                      other.replace("application", "owner\nsecret"), other.replace("application", "absent")]:
             with self.subTest(line=line), self.assertRaises(ValueError):
                 self.parse(line)
+
+    def test_create_prefix_requires_consistent_width_and_a_following_opcode(self):
+        def sample(start, prefix, following, size=32, slot=2):
+            return (self.line.replace("create_start=super", f"create_start={start}")
+                    .replace("prefix=3", f"prefix={prefix}").replace("next=invoke", f"next={following}")
+                    .replace("file=2", f"file={slot}").replace("units=32", f"units={size}"))
+
+        for name, width, next_op in [("super", 3, "return"), ("receiver", 2, "branch"),
+                                     ("receiver_context_super", 11, "static_write"),
+                                     ("receiver_catch_super", 13, "static_read"), ("other", 0, "other")]:
+            value = self.parse(sample(name, width, next_op))
+            self.assertEqual((value["on_create_start"], value["on_create_prefix"], value["on_create_next"]),
+                             (name, width, next_op))
+            for args in [(name, width, next_op, width), (name, width + 1, next_op), (name, width, "absent")]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    self.parse(sample(*args))
+        self.assertIsNone(self.parse(sample("inherited", 0, "absent", 0, 0))["on_create_dex"])
+        self.assertEqual(self.parse(sample("other", 0, "unknown", 0))["on_create_start"], "other")
+        for args in [("inherited", 0, "absent"), ("other", 0, "unknown", 0, 0), ("super", 3, "unknown"),
+                     ("super", 3, "secret"), ("super", 3, "invoke\nsecret"), ("secret", 0, "branch"),
+                     ("receiver", 2, "invoke", 3), ("receiver_context_super", 13, "return")]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.parse(sample(*args))
 
     def test_no_ambiguous_output_untrusted_strings_or_impossible_code_spans(self):
         for bad in ["", self.line * 2, self.line.replace("file=1", "file=0"),

@@ -5,6 +5,9 @@ use super::*;
 use alloc::format;
 use sha2::{Digest, Sha256};
 
+#[path = "creation_reference.rs"]
+mod creation;
+
 const WRAPPER: &str = "Landroid/content/ContextWrapper;";
 const NAME: &str = "attachBaseContext";
 const SIGNATURE: &str = "(Landroid/content/Context;)V";
@@ -57,13 +60,19 @@ impl AndroidApi {
             if parent != APPLICATION || local.is_empty() {
                 return Err(Error::Framework);
             }
+            let mut context_override = false;
             for name in local {
                 let class = index.class(name)?.ok_or(Bad)?;
-                if let Some(method) = class.method("onCreate", "()V")
-                    && report.create_file == 0
-                {
-                    report.create_file = class.file;
-                    report.create_units = method.code_units;
+                context_override |= creation::overrides_context(&class);
+                if let Some(method) = class.method("onCreate", "()V") {
+                    if report.create_file == 0 {
+                        report.create_file = class.file;
+                        report.create_units = method.code_units;
+                        report.prefix =
+                            Some(creation::inspect(&index, &class, method, context_override)?);
+                    } else {
+                        report.prefix = Some(creation::UNKNOWN);
+                    }
                 }
                 let Some(method) = class.method(NAME, SIGNATURE) else {
                     continue;
@@ -91,8 +100,9 @@ impl AndroidApi {
             }
         }
         let (kind, detail) = report.kind.unwrap_or(("inherited", "absent"));
+        let start = report.prefix.unwrap_or(creation::ABSENT);
         Ok(format!(
-            "Static APK reference only: min={} dex={} attach={} file={} units={} create_file={} create_units={} detail={}",
+            "Static APK reference only: min={} dex={} attach={} file={} units={} create_file={} create_units={} detail={} create_start={} create_prefix={} create_next={}",
             info.min_sdk.unwrap_or(0),
             parts.len(),
             kind,
@@ -101,6 +111,9 @@ impl AndroidApi {
             report.create_file,
             report.create_units,
             detail,
+            start.form,
+            start.words,
+            start.next,
         ))
     }
 }
@@ -112,6 +125,7 @@ struct Shape {
     units: usize,
     create_file: usize,
     create_units: usize,
+    prefix: Option<creation::Prefix>,
 }
 
 // Both fields are fixed labels. Never copy a method name, owner or
@@ -230,13 +244,13 @@ mod tests {
     fn attachment_reference_uses_manifest_inheritance_and_excludes_other_context_helpers() {
         assert_eq!(
             read(APP).unwrap(),
-            "Static APK reference only: min=28 dex=1 attach=inherited file=0 units=0 create_file=1 create_units=52 detail=absent"
+            "Static APK reference only: min=28 dex=1 attach=inherited file=0 units=0 create_file=1 create_units=52 detail=absent create_start=super create_prefix=3 create_next=invoke"
         );
         // Ledger.open(this) is also a static call in a seven-unit method.
         // Only the real AndroidX or legacy MultiDex reference can match.
         assert_eq!(
             read(COUNT).unwrap(),
-            "Static APK reference only: min=26 dex=2 attach=other file=1 units=7 create_file=1 create_units=11 detail=installer"
+            "Static APK reference only: min=26 dex=2 attach=other file=1 units=7 create_file=1 create_units=11 detail=installer create_start=super create_prefix=3 create_next=invoke"
         );
         assert_eq!(
             AndroidApi::attachment_reference(APP, &[0; 32]),
@@ -334,6 +348,9 @@ mod tests {
         );
         let text = AndroidApi::attachment_reference(&bytes, &sha.into()).unwrap();
         std::println!("{text}");
-        assert!(text.contains(" dex=6 attach=super_androidx_self file=1 units=7 create_file=1 "));
+        assert_eq!(
+            text,
+            "Static APK reference only: min=19 dex=6 attach=super_androidx_self file=1 units=7 create_file=1 create_units=273 detail=application create_start=receiver_catch_super create_prefix=13 create_next=static_read"
+        );
     }
 }
