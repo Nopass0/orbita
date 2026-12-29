@@ -5,7 +5,8 @@
 //! Subsequent ranges use only the sectors that contain requested bytes.
 use super::{
     BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, ReadFileError, SECTOR, SectorDevice,
-    mirror::MirrorReport, read::ChainError,
+    mirror::MirrorReport,
+    read::{ChainError, SectorMap},
 };
 use crate::{
     FileSource, FsError, MemoryVolume, VolumeInspector,
@@ -127,7 +128,7 @@ struct FrozenFile<D> {
     disk: Arc<Owner<D>>,
     fs: Arc<OrbitaDiskFs>,
     inode: Inode,
-    map: Once<Vec<u32>>,
+    map: Once<SectorMap>,
     invalid: AtomicBool,
 }
 
@@ -201,7 +202,7 @@ impl<D: ReadPartition> FileSource for FrozenFile<D> {
 
 fn copy_range(
     disk: &mut impl SectorDevice,
-    map: &[u32],
+    map: &SectorMap,
     offset: usize,
     mut out: &mut [u8],
 ) -> Result<(), FsError> {
@@ -218,18 +219,11 @@ fn copy_range(
         &mut sector[..]
     };
     while !out.is_empty() {
-        let first = *map.get(index).ok_or(FsError::Corrupted)?;
+        let first = map.sector(index).ok_or(FsError::Corrupted)?;
         let max = (skip + out.len())
             .div_ceil(BLOCK_PAYLOAD)
             .min(buf.len() / SECTOR);
-        let mut run = 1;
-        while run < max
-            && first
-                .checked_add(run as u32)
-                .is_some_and(|next| map.get(index + run) == Some(&next))
-        {
-            run += 1;
-        }
+        let run = map.run(index, first, max);
         let chunk = &mut buf[..run * SECTOR];
         if !disk.read_sectors(first, chunk) {
             return Err(FsError::InvalidHandle);
@@ -237,7 +231,7 @@ fn copy_range(
         for block in chunk.as_chunks::<SECTOR>().0 {
             index += 1;
             let next = u64::from_le_bytes(block[..8].try_into().unwrap());
-            if next != u64::from(map.get(index).copied().unwrap_or(0)) {
+            if next != u64::from(map.sector(index).unwrap_or(0)) {
                 return Err(FsError::Corrupted);
             }
             let count = out.len().min(BLOCK_PAYLOAD - skip);

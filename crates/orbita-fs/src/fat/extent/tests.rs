@@ -212,7 +212,7 @@ impl SectorDevice for Runs {
         assert!((1..=FAT_BATCH_SECTORS).contains(&count));
         assert!(lba >= 2 && lba + count - 1 <= 1 + self.last / per_sector);
         self.reads.push((lba, count));
-        for (index, sector) in out.chunks_exact_mut(SECTOR).enumerate() {
+        for (index, sector) in out.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
             let at = lba + index as u32;
             if self.fail_at == Some(at) {
                 return false;

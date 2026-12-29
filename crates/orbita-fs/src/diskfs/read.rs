@@ -4,6 +4,8 @@ use super::{
     BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, ReadFileError, SECTOR, SectorDevice, bit_set,
 };
 use alloc::vec::Vec;
+mod index;
+pub(super) use index::SectorMap;
 
 // A short contiguous run fits a single 32 KiB request on the AHCI backend.
 // Small configuration files and low-memory fallback need no heap scratch.
@@ -67,15 +69,15 @@ impl OrbitaDiskFs {
     // during the same scan. Never publish the map until the final link is 0.
     pub(super) fn index_range<D: SectorDevice>(
         &self, device: &mut D, inode: &Inode, offset: usize, dst: &mut [u8],
-    ) -> Result<Vec<u32>, ChainError> {
-        let mut map = Vec::new();
+    ) -> Result<SectorMap, ChainError> {
+        let mut map = SectorMap::new(inode.first_block);
         self.scan_chain::<false, _>(device, inode, &mut |_| {}, Some((&mut map, offset, dst)))?;
         Ok(map)
     }
 
     fn scan_chain<const OBSERVE: bool, D: SectorDevice>(
         &self, device: &mut D, inode: &Inode, digest: &mut dyn FnMut(&[u8]),
-        mut range: Option<(&mut Vec<u32>, usize, &mut [u8])>,
+        mut range: Option<(&mut SectorMap, usize, &mut [u8])>,
     ) -> Result<(Vec<u8>, ScanCounts), ChainError> {
         let mut counts = ScanCounts::default();
         let mut observed = 0;
@@ -91,11 +93,10 @@ impl OrbitaDiskFs {
                 && !self.names.has_block(block)
         };
         let mut out = Vec::new();
-        if let Some((map, offset, dst)) = &mut range {
+        if let Some((_, offset, dst)) = &mut range {
             if offset.checked_add(dst.len()).is_none_or(|end| end > length) {
                 return Err(ChainError::Invalid);
             }
-            map.try_reserve_exact(blocks).map_err(|_| ChainError::Allocation)?;
         } else {
             out.try_reserve_exact(length).map_err(|_| ChainError::Allocation)?;
         }
@@ -165,7 +166,7 @@ impl OrbitaDiskFs {
                     .map_err(|_| ChainError::Invalid)?;
                 let take = BLOCK_PAYLOAD.min(length - done);
                 if let Some((map, offset, dst)) = &mut range {
-                    map.push(block);
+                    map.record(block, blocks)?;
                     let start = (*offset).max(done);
                     let end = (*offset + dst.len()).min(done + take);
                     if start < end {

@@ -88,7 +88,7 @@ impl ReadPartition for Partition {
                 // Extent lookup can request the complete table at once.
                 assert!(lba + (dst.len() / SECTOR) as u32 <= ROOT);
                 let first = (lba - 1) as usize * (SECTOR / 2);
-                for (i, field) in dst.chunks_exact_mut(2).enumerate() {
+                for (i, field) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let cluster = first + i;
                     if (2..=COUNT as usize + 1).contains(&cluster) {
                         let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
