@@ -71,6 +71,11 @@ impl<'a> Previous<'a> {
                 }
             }
             let tag = n.tag.as_str();
+            if tag == "video"
+                && let Some(url) = self.tree.media_provider(n.key)
+            {
+                b.provider(n.key, url)?;
+            }
             b.add(
                 Node {
                     key: n.key,
@@ -128,6 +133,46 @@ mod tests {
         assert_eq!(result.nodes[8].key, 6);
         assert_eq!(result.nodes[9].key, 17);
         assert_eq!(old.contents(2), "xy");
+    }
+
+    #[test]
+    fn video_provider_survives_a_splice_but_cannot_be_injected_as_an_attribute() {
+        let url = "blob:https://example.test/0123456789abcdef0123456789abcdef";
+        let mut rows = json!([
+            [1, 0, "html", [], ""],
+            [2, 1, "head", [], ""],
+            [3, 1, "body", [], ""],
+            [4, 3, "div", [], ""],
+            [5, 4, "video", [["src", "/fallback"]], "", 0, url]
+        ]);
+        let tree = Tree::replace(rows.as_array().unwrap()).unwrap();
+        assert_eq!(tree.media_provider(5), Some(url));
+        assert_eq!(tree.nodes[4].attrs.len(), 1);
+        assert_eq!(tree.nodes[4].get("src"), "/fallback");
+        assert!(tree.snapshot().is_err());
+
+        let mut references = rows.as_array().unwrap()[..3].to_vec();
+        references.push(json!([4, 3]));
+        let copied = tree.splice(&references).unwrap();
+        assert_eq!(copied.media_provider(5), Some(url));
+        assert_eq!(copied.nodes[4].get("src"), "/fallback");
+
+        let long = alloc::format!("blob:{}", "a".repeat(2048));
+        for bad in [
+            json!([5, 4, "img", [], "", 0, url]),
+            json!([5, 4, "video", [], "", 0, "https://example.test/"]),
+            json!([5, 4, "video", [], "", 0, null]),
+            json!([5, 4, "video", [], "", 0, url, url]),
+            json!([5, 4, "video", [], "", 4, url]),
+            json!([5, 4, "video", [], "", 0, long]),
+        ] {
+            rows[4] = bad;
+            assert!(Tree::replace(rows.as_array().unwrap()).is_err());
+        }
+        rows[4] = json!([5, 4, "video", [["srcobject", url]], ""]);
+        let detached = tree.splice(rows.as_array().unwrap()).unwrap();
+        assert_eq!(detached.media_provider(5), None);
+        assert!(detached.snapshot().is_ok());
     }
 
     #[test]

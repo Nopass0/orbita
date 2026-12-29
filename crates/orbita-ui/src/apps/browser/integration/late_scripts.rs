@@ -246,6 +246,55 @@ fn dynamic_modules_require_real_permission_integrity_and_credential_free_transpo
 }
 
 #[test]
+fn late_route_loads_linked_styles_after_a_full_classic_script_fanout() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut html = String::from(
+        r#"<link rel=stylesheet href=/style.css><script>
+            let count=0;
+            function onClassic(el) {
+                if(!(el instanceof HTMLScriptElement)) throw Error("script identity");
+                count++;
+            }
+        </script>"#,
+    );
+    html.push_str(&"<script src=/scripts/classic.js></script>".repeat(109));
+    html.push_str(
+        r#"<script>
+        const add=(tag,src,integrity="")=>new Promise(resolve=>{
+            const el=document.createElement(tag);
+            if(tag==="link") {
+                el.rel="stylesheet";
+                el.href=src;
+                if(integrity) el.setAttribute("integrity",integrity);
+            } else el.src=src;
+            el.onload=el.onerror=e=>resolve(e.type);
+            document.head.appendChild(el);
+        });
+        const styles=Promise.all([
+            add("link","file:///blocked"),
+            add("link","/blocked.css","invalid"),
+            add("link","/styles/ports.css"),
+            add("link","/answer"),
+            add("link","/excess.css")
+        ]);
+        const scripts=Promise.all(Array.from({length:16},()=>add("script","/scripts/classic.js")));
+        Promise.all([styles,scripts]).then(([css,js])=>{
+            document.title=[count,js.filter(x=>x==="load").length,...css].join("/");
+        });
+    </script>"#,
+    );
+    let mut tab = start(&html);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "125/16/error/error/load/error/error");
+    assert_eq!(tab.document.styles.len(), 2);
+    assert_eq!(tab.resources.admission_counts(), (128, 0));
+    assert_eq!(sys.requests.len(), 128);
+}
+
+#[test]
 fn dynamic_stylesheets_settle_loader_promises_without_image_loading() {
     let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut sys = Broker::default();
@@ -316,4 +365,54 @@ fn split_module_graph_reuses_hints_and_has_a_hard_stop_without_starving_fetch() 
     assert_eq!(tab.document.title, "64:ok");
     assert_eq!(sys.requests.len(), 65);
     assert!(sys.requests.last().unwrap().ends_with("/answer"));
+}
+
+#[test]
+fn late_scripts_allow_message_channel_animation_and_mse_to_run_between_chunks() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for media in [false, true] {
+        let mut sys = Broker::default();
+        let mut t = start(&alloc::format!(
+            r#"
+            <video id=v muted></video>
+            <script>
+            const media={media}, channel=new MessageChannel();
+            let ran=0, message=null, frame=null, open=media?null:0;
+            function update() {{
+                if(ran===16 && message!==null && frame!==null && open!==null)
+                    document.title=[ran,message,frame,open].join("/");
+            }}
+            function chunk(n) {{
+                if(n!==ran++) throw Error("script order");
+                update();
+            }}
+            channel.port1.onmessage=()=>{{message=ran;update();}};
+            channel.port2.postMessage(1);
+            requestAnimationFrame(()=>{{frame=ran;update();}});
+            if(media) {{
+                const source=new MediaSource();
+                source.onsourceopen=()=>{{open=ran;update();}};
+                document.getElementById("v").src=URL.createObjectURL(source);
+            }}
+            for(let i=0;i<16;++i) {{
+                const el=document.createElement("script");
+                el.text="chunk("+i+")";
+                document.head.appendChild(el);
+            }}
+            </script>"#
+        ));
+        drain(&mut t, &mut sys);
+        assert_eq!(t.session.fault, None);
+        assert_eq!(t.session.errors, 0);
+        let turns: Vec<_> = t
+            .document
+            .title
+            .split('/')
+            .map(|v| v.parse::<u32>().unwrap())
+            .collect();
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[0], 16);
+        assert!(turns[1] <= 4 && turns[2] <= 4 && turns[3] <= 1, "{turns:?}");
+        assert!(sys.requests.is_empty());
+    }
 }

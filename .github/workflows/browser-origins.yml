@@ -26,7 +26,7 @@ concurrency:
 jobs:
   public-pages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 82
+    timeout-minutes: 92
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -59,7 +59,7 @@ jobs:
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings test_web_recording
       - name: Check cold navigations and transitions on the default guest network
-        timeout-minutes: 37
+        timeout-minutes: 42
         env:
           RECORD_NAVIGATION: ${{ github.event_name == 'workflow_dispatch' && inputs.record_navigation }}
         run: |
@@ -67,6 +67,12 @@ jobs:
           failed=0
           accel=auto
           for mode in origins watch-pages; do
+            observation=(--observe-after 15)
+            if [ "$mode" = watch-pages ]; then
+              # First observe autoplay. Only the browser's visible video can
+              # receive a Play key. Require real frame submissions on one decoder.
+              observation=(--observe-after 30 --check-playback frames)
+            fi
             for site in youtube twitch both; do
               # Never re-request a page in this run after a cold HTTP 429.
               if [ "$site" = both ] && grep -qs '"status": 429' target/public/"$mode"-*/origins.json; then
@@ -79,7 +85,12 @@ jobs:
               if [ "$RECORD_NAVIGATION" = true ] && [ "$site" != both ]; then
                 record=(--record-navigation)
               fi
-              timeout 355s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 75 --observe-after 6 \
+              budget=355s
+              # A transition can spend 2*(45+75+30)s on navigation, plus boot and key pacing.
+              if [ "$site" = both ]; then
+                budget=455s
+              fi
+              timeout "$budget" python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 75 "${observation[@]}" \
                 --cpu-accelerator "$accel" --scripts --origin-site "$site" "${record[@]}" --out "target/public/$mode-$site" || failed=1
             done
           done

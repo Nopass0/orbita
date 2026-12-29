@@ -3,6 +3,29 @@
 // The JS gesture check is for Promise semantics only. The host checks the
 // actual native click before it starts playback or increases audible gain.
 let mediaGesture=false;
+// Optional document-local diagnostics. Only counts cross the bridge.
+// Never stringify a URL, MIME type, codec, argument, error or stack here.
+let playbackCounters=null,playbackDirty=false;
+function enablePlaybackCounters(enabled) {
+    playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
+    playbackDirty=enabled;
+}
+function countPlayback(index) {
+    if(playbackCounters && playbackCounters[index]<65535) {
+        playbackCounters[index]++;
+        playbackDirty=true;
+    }
+}
+function playbackPacket(message,fields) {
+    // Preserve the normal envelope, especially a full append or DOM diff.
+    // Carry deferred counts into the next small reply without waking JS.
+    if(!playbackDirty || message.length>96*1024) return message;
+    const prefix=fields===11?",":fields===10?",[],":fields===9?",[],[],":",null,[],[],";
+    const result=message.slice(0,-1)+prefix+stringify(playbackCounters)+"]";
+    for(let i=0;i<12;++i) playbackCounters[i]=0;
+    playbackDirty=false;
+    return result;
+}
 const mediaWrites=new Map();
 function mediaWrite(el) {
     if(!mediaWrites.has(el)) {
@@ -49,6 +72,30 @@ function directVideoType(mime,codecs) {
     }
     return true;
 }
+function filePlayType(type) {
+    const raw=string(type);
+    if(raw.length>256) return "";
+    const [mime,...args]=raw.toLowerCase().split(";").map(s=>s.trim());
+    const codecs=args.find(s=>s.startsWith("codecs="))?.slice(7).replace(/["']/g,"");
+    if(mime==="video/webm" || mime==="video/mp4") return directVideoType(mime, codecs)?"maybe":"";
+    let formats;
+    if(/^video\/(avi|x-msvideo)$/.test(mime)) formats=["jpeg","mjpeg","mjpg","pcm"];
+    if(mime==="video/quicktime") {
+        formats=["jpeg","mjpeg","mjpg","pcm"];
+        if(env[10]) formats.push("avc1","mp4a");
+    }
+    if(/^audio\/(wav|wave|x-wav)$/.test(mime)) formats=["1","pcm"];
+    if(env[10]) {
+        if(/^audio\/(mp3|mpeg)$/.test(mime)) formats=["mp3"];
+        if(/^audio\/(flac|x-flac)$/.test(mime)) formats=["flac"];
+        if(/^audio\/(opus|ogg|webm)$/.test(mime)) formats=["opus"];
+        if(/^audio\/(mp4|x-m4a|aac|aacp)$/.test(mime)) formats=["aac","mp4a"];
+        if(/^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/.test(mime)) formats=["avc1","mp4a"];
+        if(mime==="application/dash+xml") formats=["avc1","avc3","mp4a"];
+    }
+    if(!formats || codecs && !codecs.split(",").every(c=>formats.includes(c.trim().split(".")[0]))) return "";
+    return "maybe";
+}
 class TimeRanges {
     constructor(end,start=0) { this._end=end;this._start=start; }
     get length() { return this._end>this._start?1:0; }
@@ -79,8 +126,16 @@ class HTMLMediaElement extends Element {
         const event=new Event("addtrack");event.track=track;tracks.dispatchEvent(event);
         return track;
     }
-    get currentSrc() { return this._source || this.src || this.querySelector("source")?.src || ""; }
-    get networkState() { return this.error?3:this._loading?2:this.readyState?1:this.currentSrc?2:0; }
+    get currentSrc() {
+        if(sourceProviders.has(this) || captureState?.video===this) return "";
+        return this._source || this.src || this.querySelector("source")?.src || "";
+    }
+    get networkState() {
+        if(this.error) return 3;
+        if(this._loading) return 2;
+        if(this.readyState) return 1;
+        return sourceProviders.has(this) || this.currentSrc?2:0;
+    }
     get readyState() { return !this._duration?0:this._waiting?1:this._loading?3:4; }
     get error() { return this._error??null; }
     get currentTime() { return this._position??0; }
@@ -110,7 +165,7 @@ class HTMLMediaElement extends Element {
         if(!(v>=0 && v<=1)) throw new DOMException("Volume must be between 0 and 1","IndexSizeError");
         if(v===this.volume || v>this.volume && !this.muted && !mediaGesture) return;
         this._gain=v;
-        if(this.readyState) mediaWrite(this)[3]=Math.round(v*100);
+        if(this.readyState || this._pending?.source) mediaWrite(this)[3]=Math.round(v*100);
     }
     get preservesPitch() { return this._preservePitch??true; }
     set preservesPitch(value) {
@@ -146,46 +201,62 @@ class HTMLMediaElement extends Element {
     }
     get played() { return new TimeRanges(this._played); }
     canPlayType(type) {
-        const raw=string(type);
-        if(raw.length>256) return "";
-        const [mime,...args]=raw.toLowerCase().split(";").map(s=>s.trim());
-        const codecs=args.find(s=>s.startsWith("codecs="))?.slice(7).replace(/["']/g,"");
-        if(mime==="video/webm" || mime==="video/mp4") return directVideoType(mime, codecs)?"maybe":"";
-        let formats;
-        if(/^video\/(avi|x-msvideo)$/.test(mime)) formats=["jpeg","mjpeg","mjpg","pcm"];
-        if(mime==="video/quicktime") {
-            formats=["jpeg","mjpeg","mjpg","pcm"];
-            if(env[10]) formats.push("avc1","mp4a");
-        }
-        if(/^audio\/(wav|wave|x-wav)$/.test(mime)) formats=["1","pcm"];
-        if(env[10]) {
-            if(/^audio\/(mp3|mpeg)$/.test(mime)) formats=["mp3"];
-            if(/^audio\/(flac|x-flac)$/.test(mime)) formats=["flac"];
-            if(/^audio\/(opus|ogg|webm)$/.test(mime)) formats=["opus"];
-            if(/^audio\/(mp4|x-m4a|aac|aacp)$/.test(mime)) formats=["aac","mp4a"];
-            if(/^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/.test(mime)) formats=["avc1","mp4a"];
-            if(mime==="application/dash+xml") formats=["avc1","avc3","mp4a"];
-        }
-        if(!formats || codecs && !codecs.split(",").every(c=>formats.includes(c.trim().split(".")[0]))) return "";
-        return "maybe";
+        const answer=filePlayType(type);
+        countPlayback(answer?0:1);
+        return answer;
     }
     play() {
         if(cameraPlay(this,true)) return Promise.resolve();
-        if(!this.paused && !this._waiting) return Promise.resolve();
-        if(this._pending) return this._pending.promise;
-        if(this.error || !this.currentSrc) return Promise.reject(new DOMException("Unavailable media","NotSupportedError"));
-        if(!mediaGesture) return Promise.reject(new DOMException("Playback requires a tap","NotAllowedError"));
-        if(!this.readyState && !this._liveReady) return Promise.reject(new DOMException("Media is still loading","InvalidStateError"));
-        mediaWrite(this)[1]=1;
+        if(!this.paused && !this._waiting) {
+            countPlayback(7);
+            return Promise.resolve();
+        }
+        if(this._pending) {
+            countPlayback(7);
+            return this._pending.promise;
+        }
+        if(this._sourceWaiting) {
+            countPlayback(7);
+            return this._waitForPlay(selectedSource(this));
+        }
+        if(this.error || !sourceProviders.has(this) && !this.currentSrc) {
+            countPlayback(8);
+            return Promise.reject(new DOMException("Unavailable media","NotSupportedError"));
+        }
+        if(!mediaGesture) {
+            countPlayback(9);
+            return Promise.reject(new DOMException("Playback requires a tap","NotAllowedError"));
+        }
+        let source=null;
+        if(!this.readyState && !this._liveReady) {
+            source=playableSource(this);
+            if(!source) {
+                countPlayback(10);
+                return Promise.reject(new DOMException("Media is still loading","InvalidStateError"));
+            }
+        }
+        const command=mediaWrite(this);
+        countPlayback(11);
+        command[1]=1;
+        if(source) {
+            command[3]=Math.round(this.volume*100);
+            command[4]=this.muted;
+        }
+        return this._waitForPlay(source);
+    }
+    _waitForPlay(source) {
         let resolve,reject;
         const promise=new Promise((ok,no)=>{resolve=ok;reject=no});
-        this._pending={promise,resolve,reject};
+        this._pending={promise,resolve,reject,source};
         return promise;
     }
     pause() {
         if(cameraPlay(this,false)) return;
+        if(this.readyState || this._liveReady || this._sourceWaiting || this._pending?.source)
+            mediaWrite(this)[1]=2;
+        const waiting=this._sourceWaiting;
         this._cancelPlay("Playback was paused");
-        if(this.readyState || this._liveReady) mediaWrite(this)[1]=2;
+        if(waiting) enqueueMicrotask(()=>this._event("pause"));
     }
     load() {
         this.pause();
@@ -194,6 +265,7 @@ class HTMLMediaElement extends Element {
     }
     _event(type) { this.dispatchEvent(new Event(type)); }
     _cancelPlay(reason) {
+        if(this._sourceWaiting) this._sourceWaiting=this._playing=this._waiting=false;
         this._pending?.reject(new DOMException(reason,"AbortError"));
         this._pending=null;
     }
@@ -208,11 +280,13 @@ class HTMLMediaElement extends Element {
         if(active) this._event("emptied");
     }
     setAttribute(k,v) {
-        if(string(k).toLowerCase()==="src" && this.getAttribute(k)!==string(v)) this._resetMedia();
+        if(string(k).toLowerCase()==="src" && !sourceProviders.has(this) && this.getAttribute(k)!==string(v))
+            this._resetMedia();
         super.setAttribute(k,v);
     }
     removeAttribute(k) {
-        if(string(k).toLowerCase()==="src" && this.hasAttribute(k)) this._resetMedia();
+        if(string(k).toLowerCase()==="src" && !sourceProviders.has(this) && this.hasAttribute(k))
+            this._resetMedia();
         super.removeAttribute(k);
     }
 }
@@ -310,6 +384,22 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
         el._event("error");
         return;
     }
+    // A native Play accepted on this MSE binding can precede the very
+    // first append. Wait until sourceopen has been delivered in this turn.
+    // The play promise and all readiness signals still require real bytes.
+    if((flags&66)===66) {
+        enqueueMicrotask(()=>{
+            // A native keyboard command has no pending JavaScript promise.
+            // A pause or source swap in sourceopen wins over this notice.
+            if(activeSource?._element!==el || activeSource._url!==source ||
+               selectedSource(el)!==source || (el._pending && el._pending.source!==source) ||
+               mediaWrites.get(el)?.[1]===2 || el._sourceWaiting || el.readyState) return;
+            el._sourceWaiting=el._playing=el._waiting=true;
+            el._event("play");
+            if(el._sourceWaiting) el._event("waiting");
+        });
+        return;
+    }
     // A live manifest authorizes an explicit Play without claiming a
     // frame, duration or buffer before the first verified media group.
     if(flags&64) {
@@ -321,7 +411,7 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
         return;
     }
     const live=el._liveReady && el._source===source;
-    el._liveReady=false;
+    el._sourceWaiting=el._liveReady=false;
     const first=!el.readyState || el._source!==source;
     const paused=el.paused, waiting=el._waiting, ended=el.ended;
     const seek=el.seeking,previous=el.currentTime,oldVolume=el._sound;

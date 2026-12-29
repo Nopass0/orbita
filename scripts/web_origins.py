@@ -1,4 +1,4 @@
-"""Observe top-level navigation to fixed public pages without playing video."""
+"""Observe fixed public pages. Only a bounded native media shortcut is available on request."""
 
 import hashlib
 import json
@@ -12,8 +12,8 @@ from web_v8 import COMMITTED, FAILED, PINNED, STARTED
 
 SCRIPT_GUEST = {"cpus": 2, "memory_mib": 3072}
 HOSTS = ("www.youtube.com", "www.twitch.tv")
-# A short spoken clip and a public space agency's channel. The network
-# check never chooses a stream, controls playback or signs in.
+# A short spoken clip and a public space agency's channel. No account,
+# arbitrary URL, stream selection, coordinate clicks or script injection.
 WATCH = ("/watch?v=jNQXAC9IVRw", "/nasa")
 
 
@@ -144,6 +144,20 @@ ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
 LATE_FIELDS = ("elements", "full_batches", "shared_limit", "request_denied", "inline_denied",
                "body_rejected", "prepared", "submitted", "dom_errors", "v8_exceptions")
 JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
+PLAYBACK_FIELDS = (
+    "can_play_supported", "can_play_unsupported", "mse_supported", "mse_unsupported",
+    "decoding_supported", "decoding_unsupported", "media_sources_created",
+    "play_existing", "play_unavailable", "play_without_activation", "play_loading",
+    "play_requested", "native_play_commands", "native_without_click",
+    "native_deferred_mse", "native_surface_play",
+)
+PLAYBACK = re.compile(r"web-online: playback ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){16})")
+DECODER_FIELDS = (
+    "target", "keys", "accepted", "live_pending", "loaded", "play_called", "playing",
+    "waiting", "failed", "submitted", "run_frames", "run_media_ms", "run_wall_ms",
+)
+DECODER = re.compile(r"web-online: decoder ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){13})")
+PAGE_FAILURES = {"timeout", "capacity", "message", "engine", "entropy"}
 MEDIA_FIELDS = ("video_elements", "selected_sources", "blob_sources", "mse_opens", "mse_appends",
                 "mse_rejections", "mse_quota_errors", "mse_decode_errors", "mse_attached", "mse_indexed")
 MEDIA = re.compile(r"web-online: media ([0-9]{1,20})((?: [0-9]{1,10}){10})")
@@ -281,6 +295,14 @@ def prototype_site(log, document, names):
                 "indexed", "global_index", "call", "other")
     stops = ("unresolved", "syntax", "scope", "reused", "expression", "caller",
              "argument_slot", "filtered", "limit", "clipped_syntax")
+    # PROTOREAD01 narrows an unresolved computed lookup, never a site
+    # spelling or a property value. The last miss may be unrelated.
+    reads = ("observer_inactive", "no_missing_read", "name_budget", "trace_budget",
+             "last_name_unlisted", "stack_unavailable", "context_mismatch",
+             "initializer_mismatch", "candidate_filtered")
+    if (access, binding, member) == (6, 6, 0) and 10 <= stop < 10 + len(reads):
+        return dict(use=uses[6], binding=bindings[6], stop="expression", member=None,
+                    computed_read=reads[stop - 10])
     if (access >= len(uses) or binding >= len(bindings) or stop >= len(stops)
             or member > len(names) or (member and access not in (2, 7, 8))):
         return None
@@ -473,6 +495,41 @@ def late_script_state(log, document):
     return None
 
 
+def playback_state(log, document):
+    """The client can report feature probes. Only native counts describe accepted controls."""
+    for line in reversed(log.splitlines()):
+        if not line.startswith(f"web-online: playback {document} "):
+            continue
+        if not (match := PLAYBACK.fullmatch(line)):
+            return None
+        counts = list(map(int, match[2].split()))
+        commands, denied, deferred, started = counts[-4:]
+        if (max(counts) > 0xffff_ffff or
+                min(0xffff_ffff, denied + max(deferred, started)) > commands):
+            return None
+        return dict(zip(PLAYBACK_FIELDS, counts, strict=True))
+    return None
+
+
+def decoder_state(log, document):
+    """Use only a native, complete snapshot for this document. Never add different runs."""
+    for line in reversed(log.splitlines()):
+        if not line.startswith(f"web-online: decoder {document} "):
+            continue
+        if not (match := DECODER.fullmatch(line)) or int(match[1]) >= 1 << 64:
+            return None
+        values = list(map(int, match[2].split()))
+        target, keys, accepted, live, loaded, started, playing, _, _, total, run, media, wall = values
+        if (max(values) > 0xffff_ffff or target > 3 or accepted > keys or max(values[3:9]) > 1
+                or live + loaded > 1 or (not loaded and any(values[5:]))
+                or (target == 1 and (not loaded or playing)) or (target >= 2 and (loaded or live))
+                or run > total or (run and not started) or (run < 2 and (media or wall))
+                or wall < run - 1):
+            return None
+        return dict(zip(DECODER_FIELDS, values, strict=True))
+    return None
+
+
 def media_state(log, document):
     """Only numeric browser state for this document. Frame submissions are separate."""
     for line in reversed(log.splitlines()):
@@ -547,7 +604,7 @@ def diagnostics(log, navigation=None):
                 result["document_sample"] = row
                 break
         result["page_sample"] = rows[-1]
-        if (rows[-1]["state"] in {"timeout", "capacity", "message", "engine", "entropy"}
+        if (rows[-1]["state"] in PAGE_FAILURES
                 and view["scripts"] and view["scripts"][-1]["status"] == "published"
                 and view["scripts"][-1]["document"] == rows[-1]["document"]
                 and (terminal := terminal_worker(log, rows[-1]["document"]))):
@@ -558,6 +615,10 @@ def diagnostics(log, navigation=None):
             result["late_scripts"] = late
         if media := media_state(log, rows[-1]["document"]):
             result["media"] = media
+        if decoder := decoder_state(log, rows[-1]["document"]):
+            result["decoder"] = decoder
+        if playback := playback_state(log, rows[-1]["document"]):
+            result["playback"] = playback
         for doc, data in reversed(ASSETS.findall(log)):
             if int(doc) == rows[-1]["document"]:
                 result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
@@ -578,7 +639,7 @@ def settlement(report, sample):
     doc = sample.get("document_sample")
     if not page or (doc and page["document"] != doc["document"]):
         return None
-    if page["state"] in {"timeout", "capacity", "message", "engine", "entropy"}:
+    if page["state"] in PAGE_FAILURES:
         return "document_failed"
     if not script or page["document"] != script["document"] or page["state"] == "document":
         return None
@@ -618,17 +679,53 @@ def wait_for_sample(serial, offset, report, seconds):
         time.sleep(min(.12, seconds - elapsed))
 
 
-def observe_after_publication(serial, offset, report, seconds):
-    """Keep initial JS verdicts immutable. Re-sample cumulative counters without input."""
+def try_native_play(serial, offset, report, started, seconds, play):
+    """Allow autoplay to run first. Submit at most one trusted shortcut, never a page click."""
+    if not native_document(report):
+        return
+    document = report["sample"]["script_sample"]["document"]
+    for tick in range(min(8, seconds // 2), seconds - 3):
+        time.sleep(max(0, started + tick - time.monotonic()))
+        sample = diagnostics(guest_log(serial)[offset:], report["ticket"])
+        page = sample.get("page_sample", {})
+        script = sample.get("script_sample", {})
+        worker = sample["v8"]
+        if (not worker["direct"] or worker.get("document") != document
+                or page.get("document") != document or script.get("document") != document
+                or script.get("status") != "published" or page["state"] in PAGE_FAILURES):
+            return
+        d = sample.get("decoder")
+        if d is None:
+            continue
+        if d["keys"] or d["play_called"] or d["playing"] or d["failed"] or d["live_pending"]:
+            return
+        if d["target"]:
+            elapsed = time.monotonic() - started
+            if elapsed > seconds - 3:
+                return
+            play("ctrl", "shift", "u")
+            return dict(target=("video", "live", "media_source")[d["target"] - 1],
+                        sent_after_ms=round(elapsed * 1000, 2))
+
+
+def observe_after_publication(serial, offset, report, seconds, play=None):
+    """Keep initial JS verdicts immutable. The optional native Play is inside the deadline."""
     if not seconds or report["settle"]["status"] not in ("published", "published_with_errors"):
         return
     document = report["sample"]["script_sample"]["document"]
     started = time.monotonic()
-    time.sleep(seconds)
+    control = None
+    if play is not None:
+        control = try_native_play(serial, offset, report, started, seconds, play)
+        time.sleep(max(0, started + seconds - time.monotonic()))
+    else:
+        time.sleep(seconds)
     log = guest_log(serial)[offset:]
     elapsed = time.monotonic() - started
     latest = diagnostics(log, report["ticket"])
     after = dict(document=document, window_s=seconds, observed_ms=round(elapsed * 1000, 2))
+    if control:
+        after["play_key"] = control
     report["after_publication"] = after
     page = latest.get("page_sample")
     script = latest.get("script_sample")
@@ -640,18 +737,96 @@ def observe_after_publication(serial, offset, report, seconds):
         after["status"] = "observed"
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
-            "transport_errors", "script_overflows", "v8_terminal", "late_scripts", "media", "videos")
+            "transport_errors", "script_overflows", "v8_terminal", "late_scripts", "media",
+            "playback", "decoder", "videos")
                            if key in latest}
 
 
-def scripts_published(report):
-    """Require one native worker and an error-free publication for this page."""
+def script_play_stage(p):
+    """Classify the furthest observed script stage separately from native input."""
+    if p is None:
+        return "no_counters"
+    if p["native_surface_play"]:
+        return "surface_called"
+    if p["native_deferred_mse"]:
+        return "mse_deferred"
+    if p["native_play_commands"] > p["native_without_click"]:
+        return "native_received"
+    if p["native_without_click"]:
+        return "native_denied"
+    if p["play_requested"]:
+        return "command_not_observed"
+    if p["play_without_activation"]:
+        return "autoplay_denied"
+    if p["play_loading"]:
+        return "loading"
+    if p["play_unavailable"]:
+        return "unavailable"
+    if p["play_existing"]:
+        return "already_pending_or_playing"
+    return "no_request"
+
+
+def play_check(report):
+    """Frame evidence must come from the current native surface, never a script counter."""
+    after = report.get("after_publication", {})
+    if after.get("status") != "observed":
+        return dict(status="document_changed" if after.get("status") == "document_changed"
+                    else "unobserved")
+    sample = after["sample"]
+    script = script_play_stage(sample.get("playback"))
+    d = sample.get("decoder")
+    if sample["page_sample"]["state"] in PAGE_FAILURES:
+        status = "document_failed"
+    elif not d:
+        status = "no_decoder_sample"
+    elif "play_key" in after and d["keys"] != 1:
+        status = "key_unconfirmed"
+    elif "play_key" in after and d["accepted"] != 1:
+        status = "key_declined"
+    elif d["failed"]:
+        status = "decoder_error"
+    elif d["live_pending"]:
+        status = "awaiting_live"
+    elif not d["play_called"]:
+        queued = (d["accepted"] or script == "mse_deferred") and sample.get("media", {}).get("mse_attached")
+        status = "awaiting_mse" if queued else "no_start"
+    elif "play_key" not in after and (d["keys"] or script not in {"native_received", "surface_called"}):
+        status = "start_unattributed"
+    elif d["run_frames"] >= 3 and min(d["run_media_ms"], d["run_wall_ms"]) >= 100:
+        status = "advancing"
+    elif d["waiting"]:
+        status = "waiting"
+    elif d["run_frames"]:
+        status = "insufficient_motion"
+    else:
+        status = "no_playing_frames"
+    return dict(status=status, script=script)
+
+
+def play_observed(report, level):
+    """An explicit policy refusal establishes a request only. It never proves playback."""
+    check = report["play_check"]
+    if level == "frames":
+        return check["status"] == "advancing"
+    return check["status"] != "document_failed" and check.get("script") in {
+        "surface_called", "mse_deferred", "native_received", "native_denied", "autoplay_denied",
+    }
+
+
+def native_document(report):
+    """Allow the native shortcut only for the pinned worker of the current document."""
     sample = report.get("sample", {})
     worker = sample.get("v8", {})
     return (report["result"] == "html" and worker.get("pinned", False)
             and worker.get("direct", False) and worker.get("memory_ok") is not False
-            and worker.get("document") == sample.get("script_sample", {}).get("document")
-            and settlement(report, sample) == "published")
+            and worker.get("document") is not None
+            and worker["document"] == sample.get("script_sample", {}).get("document"))
+
+
+def scripts_published(report):
+    """Require one native worker and an error-free publication for this page."""
+    return native_document(report) and settlement(report, report["sample"]) == "published"
 
 
 def address_keys(host, path):
@@ -735,7 +910,10 @@ def probe(qmp, out, root, verifier, args, open_browser):
             wait_for_sample(serial, len(before), report, args.settle_seconds)
             (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
             if args.observe_after:
-                observe_after_publication(serial, len(before), report, args.observe_after)
+                observe_after_publication(serial, len(before), report, args.observe_after,
+                                          key if args.check_playback == "frames" else None)
+                if args.check_playback:
+                    report["play_check"] = play_check(report)
                 (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
         name = host.split(".")[1]
         if handset:
@@ -755,3 +933,7 @@ def probe(qmp, out, root, verifier, args, open_browser):
         if not all(scripts_published(r) for r in reports):
             raise RuntimeError("missing error-free initial V8 publication, see origins.json")
         print("BROWSER_ONLINE_ORIGINS_SCRIPT_PASS", flush=True)
+    if args.check_playback:
+        if not all(play_observed(r, args.check_playback) for r in reports):
+            raise RuntimeError(f"missing Play {args.check_playback} observation, see origins.json")
+        print(f"BROWSER_ONLINE_PLAY_{args.check_playback.upper()}_OBSERVED", flush=True)

@@ -61,7 +61,8 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
     if ((input[9] & kApiReceiver) && !(input[9] & kApiClues)) return false;
     if ((input[9] & kApiMisses) && !(input[9] & kApiReceiver)) return false;
     if ((input[11] & kApiSite) && !(input[9] & kApiMisses)) return false;
-    const auto count = unsigned(input[10]) | (unsigned(input[11] & ~kApiSite) << 8);
+    if ((input[11] & kApiRead) && !(input[11] & kApiSite)) return false;
+    const auto count = unsigned(input[10]) | (unsigned(input[11] & ~(kApiSite | kApiRead)) << 8);
 #else
     if (input[9] & 0xfe) return false;
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
@@ -305,13 +306,15 @@ public:
         const bool receiver = input[9] & kApiReceiver;
         const bool misses = input[9] & kApiMisses;
         const bool site = input[11] & kApiSite;
+        const bool read = input[11] & kApiRead;
         if (requested && link.seq == 1) {
-            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver, misses, site);
+            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver, misses, site, read);
             if (!kinds->capture(vm, ctx)) return false;
         }
         if (requested != bool(kinds) || (kinds && (kinds->globals_enabled() != globals ||
             kinds->clues_enabled() != clues || kinds->receiver_enabled() != receiver ||
-            kinds->misses_enabled() != misses || kinds->site_enabled() != site))) return false;
+            kinds->misses_enabled() != misses || kinds->site_enabled() != site ||
+            kinds->read_enabled() != read))) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();

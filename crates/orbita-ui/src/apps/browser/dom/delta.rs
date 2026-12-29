@@ -88,7 +88,8 @@ impl Edits {
         if self.0.is_empty() {
             return Ok(());
         }
-        let (mut count, mut visible, mut hidden) = (0, 0, 0);
+        let (mut count, mut hidden) = (0, 0);
+        let mut visible = tree.provider_bytes();
         for node in &tree.nodes {
             count += node.attrs.len();
             visible += bytes(&node.attrs);

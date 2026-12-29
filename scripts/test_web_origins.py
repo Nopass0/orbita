@@ -2,7 +2,7 @@
 from unittest import TestCase, main
 
 from web_origins import (HOSTS, WATCH, address_keys, diagnostics, observe, observe_after_publication, plan,
-                         scripts_published, settlement, wait_for_sample)
+                         play_check, play_observed, scripts_published, settlement, wait_for_sample)
 
 
 START = "web-online: start 8 site.test\n"
@@ -32,7 +32,18 @@ class OriginTests(TestCase):
                     online()
                 self.assertEqual(run.call_args.kwargs["memory_mib"], 3072)
                 self.assertEqual(run.call_args.kwargs["cpus"], 2)
+            watch = [path, "--out", "unused", "--watch-pages", "--scripts", "--settle-seconds",
+                     "75", "--observe-after", "30", "--check-playback", "frames"]
+            with patch("sys.argv", watch):
+                online()
             run.reset_mock()
+            for extra in (["--phone"], ["--proxy"], ["--observe-after", "9"],
+                          ["--check-playback", "unrestricted"], ["--observe-after", "0"]):
+                with patch("sys.argv", watch + extra), patch("sys.stderr"), self.assertRaises(SystemExit):
+                    online()
+            for arg in ("--watch-pages", "--scripts"):
+                with patch("sys.argv", [a for a in watch if a != arg]), patch("sys.stderr"), self.assertRaises(SystemExit):
+                    online()
             for options in (["--scripts"], ["--settle-seconds", "151"], ["--actions"],
                             ["--observe-after", "6"], ["--settle-seconds", "1", "--observe-after", "-1"],
                             ["--settle-seconds", "1", "--observe-after", "151"]):
@@ -149,7 +160,7 @@ class OriginTests(TestCase):
         from gui_fixture import gui
         from web_origins import probe
         args = SimpleNamespace(phone=False, origin_site="both", watch_pages=False, cpu_accelerator="kvm",
-                               scripts=True, seconds=1, settle_seconds=1, observe_after=6)
+                               scripts=True, seconds=1, settle_seconds=1, observe_after=6, check_playback=None)
         with TemporaryDirectory() as work:
             root = Path(work)
             serial = root / "serial.log"
@@ -181,6 +192,51 @@ class OriginTests(TestCase):
             self.assertEqual([r["after_publication"]["document"] for r in reports], [2, 3])
             self.assertEqual(pause.call_count, 2)
             output.assert_called_with("BROWSER_ONLINE_ORIGINS_HTML_PASS", flush=True)
+
+    def test_frame_gate_confirms_one_native_shortcut_on_the_pinned_guest_only(self):
+        import json
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from gui_fixture import gui
+        from web_origins import probe
+        args = SimpleNamespace(phone=False, origin_site="youtube", watch_pages=True, cpu_accelerator="kvm",
+                               scripts=True, seconds=1, settle_seconds=1, observe_after=10,
+                               check_playback="frames")
+        for variant in ("moving", "still", "unverified", "blocked"):
+            with self.subTest(variant=variant), TemporaryDirectory() as work:
+                root = Path(work)
+                serial = root / "serial.log"
+                serial.write_text(BOOT if variant != "unverified" else "UEFI entry reached\n")
+                def submit(*_args, **_kwargs):
+                    with serial.open("a") as log:
+                        log.write(f"web-online: start 8 {HOSTS[0]}\n"
+                                  f"web-online: done 8 200 500 {HOSTS[0]} text/html\n"
+                                  + WORKER + PUBLICATION
+                                  + "web-online: playback 2 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n")
+                        if variant != "blocked":
+                            log.write("web-online: decoder 2 1 0 0 0 1 0 0 0 0 1 0 0 0\n")
+                def press(*codes):
+                    if codes == ("ctrl", "shift", "u"):
+                        with serial.open("a") as log:
+                            frames = "30 28 410 430" if variant == "moving" else "1 0 0 0"
+                            log.write(f"web-online: decoder 2 0 1 1 0 1 1 1 0 0 {frames}\n")
+                key = Mock(side_effect=press)
+                qmp = Mock()
+                qmp.call.side_effect = submit
+                expected = (nullcontext() if variant == "moving" else
+                            self.assertRaisesRegex(RuntimeError, "V8" if variant == "unverified" else "Play"))
+                with patch.dict(gui, wait_for_gui_cycles=Mock()), \
+                        patch("gui_fixture.actions", return_value=(None, None, Mock(), None)), \
+                        patch("web_origins.time.sleep"), patch("builtins.print"), expected:
+                    probe(qmp, root, root, None, args, Mock(return_value=(key, None)))
+                self.assertEqual([call.args for call in key.call_args_list if "ctrl" in call.args],
+                                 [] if variant in {"blocked", "unverified"} else [("ctrl", "shift", "u")])
+                report, = json.loads((root / "origins.json").read_text())
+                self.assertEqual(report["play_check"]["script"], "autoplay_denied")
+                self.assertEqual(play_observed(report, "frames"), variant == "moving")
 
     def test_cold_and_same_tab_runs_use_identical_targets(self):
         for watch in [True, False]:
@@ -246,6 +302,7 @@ class OriginTests(TestCase):
         from unittest.mock import Mock, patch
         initial = (BOOT + START + RESPONSE + WORKER
                    + "web-online: media 2 1 0 0 0 0 0 0 0 0 0\n"
+                   + "web-online: playback 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
                    + PUBLICATION.replace("published 0", "published 2"))
         serial = Mock()
         serial.read_text.return_value = initial
@@ -256,6 +313,7 @@ class OriginTests(TestCase):
             + "web-online: done 9 206 78422 private.test video/mp4\n"
             + "web-online: error 10 BODY_SIZE\nweb-online: error 11 private-reason\n"
             + "web-online: media 2 3 2 1 1 5 0 0 0 1 1\r\n"
+            + "web-online: playback 2 1 2 3 4 5 6 1 0 0 0 0 1 1 0 1 1\r\n"
             + "web-online: video 5000100 42 1 0 0\n"
             + "web-online: js-late 2 2 0 0 0 0 0 2 2 0 0\n"
             + "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 0\n")
@@ -271,6 +329,8 @@ class OriginTests(TestCase):
         self.assertEqual(after["observed_ms"], 6010)
         self.assertEqual(after["status"], "observed")
         latest = after["sample"]
+        self.assertEqual(report["sample"]["playback"]["native_surface_play"], 0)
+        self.assertEqual(latest["playback"]["native_surface_play"], 1)
         self.assertEqual(latest["media"], dict(video_elements=3, selected_sources=2, blob_sources=1,
                          mse_opens=1, mse_appends=5, mse_rejections=0, mse_quota_errors=0,
                          mse_decode_errors=0, mse_attached=1, mse_indexed=1))
@@ -282,6 +342,154 @@ class OriginTests(TestCase):
         self.assertEqual(latest["errors"], 2)
         self.assertEqual(latest["videos"][0]["submitted"], 1)
         self.assertNotIn("private", repr(after))
+
+    def test_decoder_requires_a_single_valid_sample_from_the_same_document(self):
+        base = RESPONSE + PUBLICATION
+        good = "web-online: decoder 2 0 1 1 0 1 1 1 0 0 43 38 479 502\r\n"
+        sample = diagnostics(base + good, 8)
+        self.assertEqual(sample["decoder"], dict(target=0, keys=1, accepted=1,
+                         live_pending=0, loaded=1, play_called=1, playing=1, waiting=0, failed=0,
+                         submitted=43, run_frames=38, run_media_ms=479, run_wall_ms=502))
+        for row in (
+                good.replace("decoder 2 ", "decoder 3 "),
+                good.replace("43 38", "43 44"),
+                good.replace("43 38", "43 1"),
+                good.replace("479 502", "479 33"),
+                good.replace("43 38", "4294967296 38"),
+                good.replace("0 1 1 0", "0 0 1 0", 1),
+                good.replace("0 1 1 0", "1 1 1 0", 1),
+                good.replace("0 1 1 0", "3 1 1 0", 1),
+                good.replace("0 1 1 0", "4 1 1 0", 1),
+                good.replace("1 1 1 0 0", "1 0 1 0 0"),
+                good.replace("1 1 1 0 0", "0 1 1 0 0"),
+                good.replace("1 1 1 0 0", "1 1 2 0 0"),
+                good.replace("479", "0479"), good.replace("479", "-1"),
+                good.rstrip() + " secret.example"):
+            self.assertNotIn("decoder", diagnostics(base + row, 8), row)
+        self.assertNotIn("decoder", diagnostics(base + good + good.rstrip() + " private", 8))
+        self.assertNotIn("decoder", diagnostics(good + base, 8))
+
+    def test_only_native_motion_can_satisfy_frames_even_after_autoplay_denial(self):
+        from unittest.mock import Mock, patch
+        initial = (BOOT + START + RESPONSE + WORKER + PUBLICATION
+                   + "web-online: playback 2 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n"
+                   + "web-online: decoder 2 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+        ready = initial + "web-online: decoder 2 1 0 0 0 1 0 0 0 0 1 0 0 0\n"
+        motion = "web-online: decoder 2 0 1 1 0 1 1 1 0 0 12 11 321 330\n"
+        serial = Mock()
+        serial.read_text.return_value = initial
+        report = dict(result="html", ticket=8)
+        wait_for_sample(serial, len(BOOT), report, 1)
+        elapsed = 0
+        def wait(delay):
+            nonlocal elapsed
+            elapsed += delay
+            if elapsed == 9:
+                serial.read_text.return_value = ready
+        def submit(*codes):
+            self.assertEqual(codes, ("ctrl", "shift", "u"))
+            self.assertEqual(elapsed, 9)
+            serial.read_text.return_value = ready + motion
+            wait(.16)
+        play = Mock(side_effect=submit)
+        with patch("web_origins.time.sleep", side_effect=wait), \
+                patch("web_origins.time.monotonic", side_effect=lambda: elapsed):
+            observe_after_publication(serial, len(BOOT), report, 30, play)
+        play.assert_called_once_with("ctrl", "shift", "u")
+        self.assertEqual(elapsed, 30)
+        self.assertTrue(scripts_published(report))
+        after = report["after_publication"]
+        self.assertEqual(after["play_key"], dict(target="video", sent_after_ms=9000))
+        self.assertEqual(report["sample"]["decoder"]["loaded"], 0)
+        report["play_check"] = play_check(report)
+        self.assertEqual(report["play_check"], dict(status="advancing", script="autoplay_denied"))
+        self.assertTrue(play_observed(report, "frames"))
+        after["sample"]["videos"] = [dict(submitted=300, media_elapsed_ms=15000)]
+        current = after["sample"]["decoder"]
+        for fields, status in (
+                (dict(keys=0, accepted=0), "key_unconfirmed"),
+                (dict(accepted=0), "key_declined"),
+                (dict(failed=1), "decoder_error"),
+                (dict(run_frames=0, run_media_ms=0, run_wall_ms=0), "no_playing_frames"),
+                (dict(run_frames=2), "insufficient_motion"),
+                (dict(run_media_ms=99), "insufficient_motion"),
+                (dict(run_wall_ms=99), "insufficient_motion"),
+                (dict(run_frames=1, waiting=1), "waiting")):
+            after["sample"]["decoder"] = dict(current, **fields)
+            report["play_check"] = play_check(report)
+            self.assertEqual(report["play_check"]["status"], status)
+            self.assertFalse(play_observed(report, "frames"))
+            self.assertTrue(play_observed(report, "request"))
+        del after["sample"]["decoder"]
+        report["play_check"] = play_check(report)
+        self.assertFalse(play_observed(report, "frames"))
+        self.assertEqual(report["play_check"]["status"], "no_decoder_sample")
+
+    def test_automatic_play_check_avoids_input_without_a_visible_paused_surface(self):
+        from unittest.mock import Mock, patch
+        initial = BOOT + START + RESPONSE + WORKER + PUBLICATION
+        serial = Mock()
+        report = dict(result="html", ticket=8)
+        serial.read_text.return_value = initial
+        wait_for_sample(serial, len(BOOT), report, 1)
+        ready = "web-online: decoder 2 2 0 0 0 0 0 0 0 0 0 0 0 0\n"
+        play = Mock()
+        with patch("web_origins.time.sleep"):
+            for extra in ("", ready.rstrip() + " secret", ready.replace("decoder 2", "decoder 5"),
+                          ready + WORKER,
+                          ready + PUBLICATION.replace(" 2 ", " 5 "),
+                          ready + PUBLICATION.replace(" busy ", " engine "),
+                          "web-online: decoder 2 0 0 0 1 0 0 0 0 0 0 0 0 0\n",
+                          "web-online: decoder 2 0 0 0 0 1 1 1 0 0 30 16 200 210\n",
+                          "web-online: media 2 1 1 1 1 1 0 0 0 1 1\n"):
+                serial.read_text.return_value = initial + extra
+                observe_after_publication(serial, len(BOOT), report, 10, play)
+                self.assertNotIn("play_key", report["after_publication"])
+                self.assertNotIn("secret", repr(report))
+                self.assertNotEqual(play_check(report)["status"], "advancing")
+            play.assert_not_called()
+            serial.read_text.return_value = initial + ready
+            observe_after_publication(serial, len(BOOT), report, 10, play)
+            play.assert_called_once_with("ctrl", "shift", "u")
+            self.assertEqual(report["after_publication"]["play_key"]["target"], "live")
+            self.assertEqual(play_check(report)["status"], "key_unconfirmed")
+            play.reset_mock()
+            serial.read_text.return_value = initial + ready.replace("2 2 0", "2 3 0")
+            def wait_for_source(*_):
+                serial.read_text.return_value += ("web-online: decoder 2 0 1 1 0 0 0 0 0 0 0 0 0 0\n"
+                                                  "web-online: media 2 1 1 1 1 0 0 0 0 1 0\n")
+            play.side_effect = wait_for_source
+            observe_after_publication(serial, len(BOOT), report, 10, play)
+            play.assert_called_once_with("ctrl", "shift", "u")
+            self.assertEqual(report["after_publication"]["play_key"]["target"], "media_source")
+            self.assertEqual(play_check(report)["status"], "awaiting_mse")
+
+    def test_play_request_requires_policy_or_native_evidence_and_cannot_prove_frames(self):
+        from web_origins import PLAYBACK_FIELDS
+        for field, expected, seen in (
+                (None, "no_request", False),
+                ("play_unavailable", "unavailable", False),
+                ("play_loading", "loading", False),
+                ("play_requested", "command_not_observed", False),
+                ("play_without_activation", "autoplay_denied", True),
+                ("native_without_click", "native_denied", True),
+                ("native_play_commands", "native_received", True),
+                ("native_deferred_mse", "mse_deferred", True),
+                ("native_surface_play", "surface_called", True)):
+            counts = dict.fromkeys(PLAYBACK_FIELDS, 0)
+            if field:
+                counts[field] = 1
+                if field.startswith("native_"):
+                    counts["native_play_commands"] = 1
+            sample = dict(playback=counts, page_sample=dict(state="busy"))
+            report = dict(after_publication=dict(status="observed", sample=sample))
+            report["play_check"] = play_check(report)
+            self.assertEqual(report["play_check"]["script"], expected)
+            self.assertEqual(play_observed(report, "request"), seen)
+            self.assertFalse(play_observed(report, "frames"))
+            sample["page_sample"]["state"] = "timeout"
+            report["play_check"] = play_check(report)
+            self.assertFalse(play_observed(report, "request"))
 
     def test_late_worker_failure_keeps_only_the_last_matching_wire_counters(self):
         from copy import deepcopy
@@ -443,6 +651,22 @@ class OriginTests(TestCase):
             self.assertNotIn("media", sample)
             self.assertNotIn("private", repr(sample))
         self.assertNotIn("media", diagnostics(good + RESPONSE + PUBLICATION, 8))
+
+    def test_playback_only_accepts_bounded_counts_of_the_current_document(self):
+        good = "web-online: playback 2 1 2 3 4 5 6 7 8 9 10 11 12 4 1 3 3\n"
+        state = diagnostics(PUBLICATION + good)["playback"]
+        self.assertEqual(state["mse_unsupported"], 4)
+        self.assertEqual(state["play_without_activation"], 10)
+        self.assertEqual(state["native_play_commands"], 4)
+        self.assertEqual(state["native_surface_play"], 3)
+        for bad in (good.rstrip() + " private\n", good.replace(" 10 ", " 4294967296 "),
+                    good.replace(" 10 ", " 010 "), good.replace(" 10 ", " -1 "),
+                    good.replace(" 4 1 3 3", " 4 2 3 3"), good[:-3]):
+            sample = diagnostics(PUBLICATION + good + bad)
+            self.assertNotIn("playback", sample)
+            self.assertNotIn("private", repr(sample))
+        self.assertNotIn("playback", diagnostics(PUBLICATION + good.replace("playback 2", "playback 1")))
+        self.assertNotIn("playback", diagnostics(good + RESPONSE + PUBLICATION, 8))
 
     def test_guest_sample_contains_only_bounded_diagnostic_fields(self):
         report = diagnostics(START + "web-online: error 8 private-value\n"
@@ -654,7 +878,15 @@ class OriginTests(TestCase):
         unknown = row.replace("7 1 4 559", "2 6 9 0")
         self.assertEqual(first(empty + unknown + end)["prototype_site"],
                          dict(use="member", binding="global_index", stop="clipped_syntax", member=None))
-        for bad in ("14 1 4 559", "7 9 4 559", "7 1 10 559", "7 1 4 684", "6 1 4 559",
+        for code, why in enumerate(("observer_inactive", "no_missing_read", "name_budget", "trace_budget",
+                                    "last_name_unlisted", "stack_unavailable", "context_mismatch",
+                                    "initializer_mismatch", "candidate_filtered"), 10):
+            detail = row.replace("7 1 4 559", f"6 6 {code} 0")
+            self.assertEqual(first(empty + detail + end)["prototype_site"],
+                             dict(use="object_create", binding="global_index", stop="expression",
+                                  member=None, computed_read=why))
+        for bad in ("6 6 19 0", "6 6 10 1", "6 6 10 0 private", "6 1 10 0", "2 6 10 0",
+                    "14 1 4 559", "7 9 4 559", "7 1 10 559", "7 1 4 684", "6 1 4 559",
                     "-1 1 4 559", "7 1 4 559 private", "7 1 4", "7 1 04 559"):
             self.assertEqual(first(empty + row.replace("7 1 4 559", bad) + end), old)
         for tail in (row + empty + end, empty + row + row + end, empty + end + row,

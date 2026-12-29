@@ -3,7 +3,10 @@
 // The panel still grants audio and play solely through native gestures.
 const objectURLs=new Map(), sourceKey=Symbol(), sourceRandom=Math.random;
 const sourceBlock=256*1024, sourceCapacity=4*1024*1024;
-let activeSource=null, sourceGeneration=0;
+// srcObject uses a private native binding. Its URL is never registered
+// with URL.createObjectURL or exposed as an HTML attribute to the page.
+const sourceProviders=new WeakMap(), mediaSourceInstances=new WeakSet();
+let activeSource=null, sourceGeneration=0, hasProviders=false;
 const sourceInvalid=()=>new DOMException("Media source is not ready","InvalidStateError");
 const sourceType=()=>new DOMException("Unsupported stream or operation","NotSupportedError");
 const sourceQuota=()=>new DOMException("Media buffer is full","QuotaExceededError");
@@ -11,7 +14,7 @@ const sourceQuota=()=>new DOMException("Media buffer is full","QuotaExceededErro
 function liveSource(element) {
     const s=activeSource;
     return s && s._element===element && s._duration===Infinity &&
-        element.getAttribute("src")===s._url && nodeDocument(element)===doc?s:null;
+        selectedSource(element)===s._url && nodeDocument(element)===doc?s:null;
 }
 
 function streamFormat(type) {
@@ -40,15 +43,191 @@ function streamFormat(type) {
     if(audio?video:codecs && !video) return null;
     return {id:audio?1:0,muxed:!audio && aac};
 }
-URL.createObjectURL=value=>{
-    if(!(value instanceof MediaSource)) throw sourceType();
-    if(objectURLs.size>=8) throw sourceQuota();
+
+// Capability queries never create elements, open a stream, or attempt playback.
+// Read the page's dictionaries once. Only converted Web IDL fields are returned.
+function capabilityTrack(input,kind,type,encode) {
+    if(input===undefined) return;
+    const invalid=()=>{throw TypeError("Invalid "+kind+" configuration");};
+    const video=kind==="video", rtc=type==="webrtc";
+    const {contentType,bitrate}=input;
+    if(contentType===undefined) invalid();
+    const track={contentType:`${contentType}`};
+    if(bitrate!==undefined) {
+        const n=Math.trunc(+bitrate);
+        track.bitrate=!Number.isFinite(n)?0:n>=0 && n<2**64?n:Number(BigInt.asUintN(64,BigInt(n)));
+    }
+    if(video) {
+        const {width,height,framerate,hasAlphaChannel,hdrMetadataType,colorGamut,
+            transferFunction,scalabilityMode,spatialScalability}=input;
+        if(width===undefined || height===undefined || bitrate===undefined) invalid();
+        track.width=width>>>0;
+        track.height=height>>>0;
+        track.framerate=+framerate;
+        if(!Number.isFinite(track.framerate) || track.framerate<=0) invalid();
+        if(hasAlphaChannel!==undefined) track.hasAlphaChannel=!!hasAlphaChannel;
+        if(scalabilityMode!==undefined) {
+            if(!rtc || !encode) invalid();
+            track.scalabilityMode=`${scalabilityMode}`;
+        }
+        if(spatialScalability!==undefined) {
+            if(encode) invalid();
+            track.spatialScalability=!!spatialScalability;
+        }
+        function option(key,value,values) {
+            if(value===undefined) return;
+            const name=`${value}`;
+            if(encode || rtc || !values.includes(name)) invalid();
+            track[key]=name;
+        }
+        option("hdrMetadataType",hdrMetadataType,["smpteSt2086","smpteSt2094-10","smpteSt2094-40"]);
+        option("colorGamut",colorGamut,["srgb","p3","rec2020"]);
+        option("transferFunction",transferFunction,["srgb","pq","hlg"]);
+    } else {
+        const {channels,samplerate,spatialRendering}=input;
+        if(type==="record" && (channels!==undefined || samplerate!==undefined)) invalid();
+        if(channels!==undefined) track.channels=`${channels}`;
+        if(samplerate!==undefined) track.samplerate=samplerate>>>0;
+        if(spatialRendering!==undefined) {
+            if(encode || rtc) invalid();
+            track.spatialRendering=!!spatialRendering;
+        }
+    }
+    // Each dictionary describes one elementary track, even in a muxed file.
+    if(track.contentType.length>256) invalid();
+    const m=/^(audio|video|application)\/([\w!#$%&'*+.^`|~-]+)(?:[ \t]*;[ \t]*codecs[ \t]*=[ \t]*(?:"([\w.-]+)"|([\w.-]+)))?$/.exec(track.contentType.trim().toLowerCase());
+    if(!m || m[1]!==kind && m[1]!=="application") invalid();
+    const codec=m[3] || m[4], mime=m[1]+"/"+m[2];
+    if(!rtc && !codec && /^(webm|mp4|x-m4a|quicktime|ogg|avi|x-msvideo)$/.test(m[2])) invalid();
+    if(codec && /^(mp3|flac|x-flac|aac|aacp|opus)$/.test(m[2])) invalid();
+    return {track,mime,codec,container:m[2],format:codec?mime+'; codecs="'+codec+'"':mime};
+}
+
+function decodableAudio({channels,samplerate:rate,spatialRendering},mime,codec) {
+    if(spatialRendering || channels!==undefined && !["1","2"].includes(channels)) return false;
+    // A file type hint may identify a codec family. A capabilities query
+    // for AAC must specifically describe LC, the object type in video/aac.rs.
+    if(codec && !["1","pcm","mp3","opus","mp4a.40.2"].includes(codec)) return false;
+    if(rate===undefined) return true;
+    if(codec==="opus" || mime==="audio/opus") return rate===48000;
+    if(codec==="mp4a.40.2" || mime==="audio/aac" || mime==="audio/aacp")
+        return [8000,11025,12000,16000,22050,24000,32000,44100,48000,64000,88200,96000].includes(rate);
+    if(mime==="audio/mp3" || mime==="audio/mpeg")
+        return [8000,11025,12000,16000,22050,24000,32000,44100,48000].includes(rate);
+    return rate>=8000 && rate<=96000;
+}
+
+function decodableTrack({track,mime,codec,format},source) {
+    const accepted=source?streamFormat(format):filePlayType(format);
+    if(!accepted) return false;
+    if(mime.startsWith("audio/")) return decodableAudio(track,mime,codec);
+    const {width:w,height:h,framerate:fps,colorGamut,transferFunction}=track;
+    if(!w || !h || fps<1 || fps>60 || track.hasAlphaChannel || track.spatialScalability ||
+        track.hdrMetadataType || colorGamut && colorGamut!=="srgb" ||
+        transferFunction && transferFunction!=="srgb") return false;
+    // Match video/avc.rs and video/webm/{tracks,vpx}.rs. The actual bitstream
+    // still has to pass the native decoder's setup and reference-frame checks.
+    if(/^avc[13]\.(42|4d|64)[0-9a-f][048c][0-9a-f]{2}$/.test(codec)) {
+        const level=parseInt(codec.slice(-2),16);
+        return [10,11,12,13,20,21,22,30,31,32,40,41,42,50,51,52,60,61,62].includes(level) &&
+            w<=1280 && h<=720 && !(w%2 || h%2);
+    }
+    if(codec==="vp8" || codec==="vp9" || packetVideoType(codec))
+        return w<=1280 && h<=1280 && w*h<=1280*720 && (mime==="video/webm" || h<=1080);
+    return ["jpeg","mjpg","mjpeg"].includes(codec) && w<=1920 && h<=1080;
+}
+
+function installMediaCapabilities(navigator,secure) {
+    class MediaCapabilities { constructor(){throw TypeError("Illegal constructor");} }
+    const capabilities=Object.create(MediaCapabilities.prototype);
+    function query(input,encode) {
+        const type=`${input.type}`;
+        if(!(encode?["record","webrtc"]:["file","media-source","webrtc"]).includes(type))
+            throw TypeError("Invalid media type");
+        const audio=capabilityTrack(input.audio,"audio",type,encode);
+        const video=capabilityTrack(input.video,"video",type,encode);
+        if(!audio && !video) throw TypeError("Missing media tracks");
+        const config={type};
+        if(audio) config.audio=audio.track;
+        if(video) config.video=video.track;
+        // No WebRTC, recording encoder, EME, hardware decoder or reliable
+        // real-time prediction. Never infer smoothness from codec support.
+        const info={supported:false,smooth:false,powerEfficient:false,configuration:config};
+        if(encode) return info;
+        info.keySystemAccess=null;
+        const keys=input.keySystemConfiguration;
+        if(keys!==undefined) {
+            const {keySystem,audio:a,video:v}=keys;
+            if(type==="webrtc" || keySystem===undefined || a!==undefined && !audio || v!==undefined && !video)
+                throw TypeError("Invalid key system configuration");
+            config.keySystemConfiguration={keySystem:`${keySystem}`};
+            if(!secure) throw new DOMException("Insecure context","SecurityError");
+            return info;
+        }
+        if(type==="webrtc") return info;
+        const source=type==="media-source";
+        // SourceBuffer pairs must share a container family, as in addSourceBuffer.
+        if(video && audio && video.container!==audio.container) return info;
+        info.supported=(!audio || decodableTrack(audio,source)) && (!video || decodableTrack(video,source));
+        return info;
+    }
+    exposeInterface(MediaCapabilities,{
+        async decodingInfo(input) {
+            checkReceiver(this,capabilities);
+            const answer=query(input,false);
+            countPlayback(answer.supported?4:5);
+            return answer;
+        },
+        async encodingInfo(input) { checkReceiver(this,capabilities);return query(input,true); }
+    });
+    Object.defineProperty(Object.getPrototypeOf(navigator),"mediaCapabilities",{
+        get(){checkReceiver(this,navigator);return capabilities;},enumerable:true,configurable:true
+    });
+}
+
+function sourceURL() {
     // Identifiers have no authority outside this realm. Keep revocation
     // independent even if the same source has several object URLs.
     let id="";
     for(let i=0;i<4;++i) id+=(sourceRandom()*4294967296>>>0).toString(16).padStart(8,"0");
     const url="blob:"+win.location.origin+"/"+id;
     if(objectURLs.has(url)) throw sourceQuota();
+    return url;
+}
+function selectedSource(video) {
+    return sourceProviders.get(video)?.url??video.getAttribute("src");
+}
+// A user can attach an MSE object and press Play before its first append,
+// including in the same event. Revoking a URL after attachment is legal.
+function playableSource(video) {
+    if(!(video instanceof HTMLVideoElement) || !video.isConnected || nodeDocument(video)!==doc) return null;
+    const url=selectedSource(video);
+    if(activeSource?._element===video && activeSource._url===url) return url;
+    const provider=sourceProviders.get(video);
+    return (provider?!provider.closed:objectURLs.has(url))?url:null;
+}
+function setProvider(video,source) {
+    const old=sourceProviders.get(video);
+    if(source) {
+        if(old?.source===source && !old.closed) return;
+        sourceProviders.set(video,{source,url:sourceURL(),closed:false});
+        hasProviders=true;
+    } else {
+        if(!old) return;
+        sourceProviders.delete(video);
+    }
+    // This is a change to the rendering snapshot, not a DOM mutation.
+    // An ordinary attribute delta cannot carry the binding or its removal.
+    if(nodeDocument(video)===doc && video.isConnected) {
+        mark(video,"src");
+        dirty=true;
+    }
+    video._resetMedia();
+}
+URL.createObjectURL=value=>{
+    if(!mediaSourceInstances.has(value)) throw sourceType();
+    if(objectURLs.size>=8) throw sourceQuota();
+    const url=sourceURL();
     objectURLs.set(url,value);
     return url;
 };
@@ -118,7 +297,8 @@ class SourceBuffer extends EventTarget {
     appendBuffer(input) {
         const source=this._check(), bytes=webView(input);
         const n=bytes.byteLength;
-        if(!source._video) throw sourceType();
+        // A separate audio track can arrive first. The native pair waits
+        // for both tracks before publishing any buffered interval.
         if(source._held+source._reserved+n>sourceCapacity) throw sourceQuota();
         // Snapshot the supplied view synchronously. A multi-packet append
         // retains raw bytes and base64-encodes just the next native block.
@@ -162,10 +342,16 @@ class SourceBuffer extends EventTarget {
 class MediaSource extends EventTarget {
     constructor() {
         super();
+        mediaSourceInstances.add(this);
+        countPlayback(6);
         this._buffers=new SourceBufferList(sourceKey);
         this._reset();
     }
-    static isTypeSupported(type){return !!streamFormat(type);}
+    static isTypeSupported(type){
+        const supported=!!streamFormat(type);
+        countPlayback(supported?2:3);
+        return supported;
+    }
     get readyState(){return this._state;}
     get sourceBuffers(){return this._buffers;}
     get activeSourceBuffers(){return this._buffers;}
@@ -199,8 +385,11 @@ class MediaSource extends EventTarget {
         const f=streamFormat(type);
         const other=(f?.id?this._video:this._audio)?._format;
         if(!f || other && !!other.webm!==!!f.webm) throw sourceType();
-        if(this._held || this._inflight || f.id && (this._audio || this._video?._format.muxed)
-                         || !f.id && (this._video || f.muxed && this._audio)) throw sourceQuota();
+        // Audio can join a video-only initialization segment. Published
+        // frames lock the track layout, as do explicit muxed formats.
+        // An audio-first append already reserved a paired native parser.
+        if(f.id ? this._audio || other?.muxed || this._inflight || this._end>0
+                : this._video || f.muxed && this._audio) throw sourceQuota();
         const b=new SourceBuffer(sourceKey,this,f);
         if(f.id) this._audio=b;else this._video=b;
         this._buffers._set([...this._buffers,b],"addsourcebuffer");
@@ -249,22 +438,34 @@ Object.assign(win,{MediaSource,SourceBuffer,SourceBufferList});
 function sourcePacket(packet,media) {
     let s=activeSource;
     if(s && (nodeDocument(s._element)!==doc || handles.get(s._key)!==s._element ||
-        s._element.getAttribute("src")!==s._url)) {
+        selectedSource(s._element)!==s._url)) {
         activeSource=null;
+        if(s._element._sourceWaiting || s._element._pending?.source===s._url)
+            s._element._cancelPlay("Source detached");
         s._close();
         s=null;
         packet[3]=0;
     }
-    if(!s && objectURLs.size) {
+    if(!s && (objectURLs.size || hasProviders && packet[0])) {
         for(const [key,el] of handles) {
             if(!(el instanceof HTMLVideoElement) || nodeDocument(el)!==doc || handles.get(key)!==el) continue;
-            const url=el.getAttribute("src"), match=objectURLs.get(url);
-            if(!match) continue;
+            const provider=sourceProviders.get(el),url=selectedSource(el);
+            const match=provider?provider.source:objectURLs.get(url);
+            if(!match || provider?.closed) continue;
             s=activeSource=match;
             s._key=key;s._url=url;s._element=el;
             s._generation=++sourceGeneration;
             s._queue.push({kind:0,n:0,data:null});
             break;
+        }
+    }
+    // Only one video can own the document's media pipeline. Never
+    // transfer a queued Play to a different attachment or leave it pending.
+    for(const command of media) {
+        const el=handles.get(command[0]), pending=el?._pending?.source;
+        if(command[1]===1 && pending && (s?._element!==el || s._url!==pending)) {
+            command[1]=0;
+            el._cancelPlay("Source unavailable");
         }
     }
     if(!s || s._inflight || !s._queue.length) return null;
@@ -288,7 +489,8 @@ function sourcePacket(packet,media) {
         data=codec(6,op.data.subarray(0,sourceBlock));
         op.data=op.n>sourceBlock?op.data.subarray(sourceBlock):null;
     } else op.data=null;
-    const tracks=s._video?._format.webm?(s._audio?"webm-paired":"webm"):!!s._audio;
+    const webm=(s._video||s._audio)?._format.webm;
+    const tracks=webm?(s._audio?"webm-paired":"webm"):!!s._audio;
     return [s._generation,s._key,++s._sequence,op.kind,op.buffer?._format.id??0,tracks,duration,data];
 }
 function sourceReply([generation,sequence,status,held,base,end]) {
@@ -298,7 +500,9 @@ function sourceReply([generation,sequence,status,held,base,end]) {
         // Closing an image/video permission discards already-indexed
         // media as well as outstanding appends and future object links.
         activeSource=null;
-        objectURLs.delete(s._url);
+        const provider=sourceProviders.get(s._element);
+        if(provider?.url===s._url) provider.closed=true;
+        else objectURLs.delete(s._url);
         s._element._resetMedia();
         s._close();
         return;

@@ -364,6 +364,42 @@ def site_request(seq, flags, steps=()):
     return bytes(data)
 
 
+def check_read_detail(worker):
+    flags = FLAGS | CLUES | RECEIVER | MISSES
+
+    def extended(seq, bits, steps):
+        data = bytearray(site_request(seq, bits, steps))
+        data[15] |= 0x40
+        return bytes(data)
+
+    helpers = """function choose(){return 'XPath'+'Result'}
+                 function secret(){return 'privateCase'}"""
+    setup = BOOT + [(0, helpers)] + [(0, "1")] * 7
+    first = extended(1, flags, setup) + REPLY
+    before = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+    before += bytes([1, 0xfc])
+    for prefix, code, stop in (
+        ('const x=window[choose()];', 320, 0),
+        ('const x=window[secret()];', 0, 14),
+        ('const x=window[choose()+"π"];', 0, 14),
+        ('const x=window[choose()];if(1)', 0, 17),
+        ('for(let i=0;i<64;i++)window[choose()];const x=window[choose()];', 0, 13),
+        ('for(let i=0;i<2048;i++)window[secret()];const x=window[choose()];', 0, 12),
+    ):
+        script = prefix + "Object.create(x.prototype)"
+        expected = before + struct.pack("<4HB", code, 0, 0, 0, 0xfb)
+        expected += struct.pack("<3BHB", 0 if code else 6, 0 if code else 6, stop, 0, 0xfa)
+        data = run(worker, first + extended(2, flags | FLUSH, [(0, script)]))
+        require(data == LOOKUP + done(1) + done(2, 1, expected),
+                f"incorrect closed global-read classification {stop}")
+    # No upgrade in the middle of the first series of fragments.
+    require(run(worker, first + site_request(2, flags | FLUSH)) == LOOKUP + done(1),
+            "accepted changed read protocol")
+    malformed = bytearray(request(1, flags, BOOT))
+    malformed[15] |= 0x40
+    require(not run(worker, bytes(malformed) + REPLY), "read protocol without use-site")
+
+
 def check_observed_read(worker):
     # The same anonymous script-9 failure as in the browser. Define the key
     # suppliers in a different script so no literal is near the throw.
@@ -625,6 +661,8 @@ def check(worker):
             check_site(worker)
             check_observed_read(worker)
             check_capacity(worker, misses=True, site=True)
+            if image.find(b"OBV1:PROTOREAD01") % 16 == 0:
+                check_read_detail(worker)
     check_order(worker)
     check_clues(worker)
     check_fragments(worker)

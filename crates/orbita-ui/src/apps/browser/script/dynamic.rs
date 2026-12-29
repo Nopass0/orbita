@@ -252,6 +252,30 @@ mod tests {
     }
 
     #[test]
+    fn late_scripts_preserve_the_old_deadline_until_a_page_turn() {
+        let mut s = Session::default();
+        let mut r = Resources::default();
+        s.schedule_wakeup(Some(16));
+        for i in 1..=4 {
+            s.now = u64::from(i) * 6;
+            s.late_since_cycle = i;
+            s.schedule_wakeup(Some(16));
+            assert_eq!(s.deadline, Some(16));
+            assert_eq!(s.page_turn_due(&r), i == 4);
+        }
+        s.schedule_wakeup(None);
+        assert_eq!(s.deadline, None);
+        assert!(!s.page_turn_due(&r));
+        s.late_since_cycle = 1;
+        r.source_reply = Some([1, 1, 0, 0, 0, 0]);
+        assert!(s.page_turn_due(&r));
+        s.late_since_cycle = 0;
+        assert!(!s.page_turn_due(&r));
+        s.schedule_wakeup(Some(16));
+        assert_eq!(s.deadline, Some(40));
+    }
+
+    #[test]
     fn negotiated_classic_pool_covers_late_chunks_and_preserves_inline_room() {
         const START: &str =
             "<script>0</script><script src='a.js'></script><script src='b.js'></script>";

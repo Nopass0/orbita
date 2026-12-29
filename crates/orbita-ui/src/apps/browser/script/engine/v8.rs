@@ -305,10 +305,13 @@ impl Remote {
                             data[HEADER] |= crate::system::V8_API_RECEIVER;
                             if self.port.api_misses() {
                                 data[HEADER] |= crate::system::V8_API_MISSES;
-                                // The count is a u16 capped at 1024. Its high bit
-                                // is reserved only for a negotiated PROTOSITE01.
+                                // Bits 15 and 14 of the command count are
+                                // negotiated independently. At most 1024 steps.
                                 if self.port.prototype_site() {
                                     data[HEADER + 2] |= 0x80;
+                                    if self.port.prototype_read() {
+                                        data[HEADER + 2] |= 0x40;
+                                    }
                                 }
                             }
                         }
@@ -391,7 +394,7 @@ impl Remote {
                 let expect_misses = expect_receiver && self.port.api_misses();
                 #[cfg(feature = "web-timing")]
                 let (body, site) = if expect_misses && self.port.prototype_site() {
-                    kinds::site(body)?
+                    kinds::site(body, self.port.prototype_read())?
                 } else {
                     (body, None)
                 };

@@ -3,7 +3,13 @@
 //! recursion. Remote DOM updates are validated against the same limits.
 
 use super::{MAX_DOCUMENT, Problem};
-use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec,
+    vec::Vec,
+};
 
 mod delta;
 mod disclosure;
@@ -95,6 +101,9 @@ impl Node {
 pub(super) struct Tree {
     pub nodes: Vec<Node>,
     pub body: usize,
+    // Only for video.srcObject. Keep the binding out of CSS, attributes
+    // and markup and avoid charging every ordinary node for an extra URL.
+    media_providers: BTreeMap<u32, String>,
 }
 
 fn shadow_host(tag: &str) -> bool {
@@ -364,6 +373,20 @@ impl Builder {
         if node.attrs.is_empty() {
             node.attrs = attrs;
         }
+        Ok(())
+    }
+
+    fn provider(&mut self, key: u32, url: &str) -> Result<(), Problem> {
+        // A provider is only a hint. The player checks the full object
+        // URL against this document's exact origin before accepting it.
+        if url.len() > super::location::LIMIT || !url.starts_with("blob:") {
+            return Err(Problem::Invalid);
+        }
+        self.bytes += url.len();
+        if self.bytes > MAX_DOCUMENT {
+            return Err(Problem::Limit);
+        }
+        self.tree.media_providers.insert(key, url.into());
         Ok(())
     }
 
@@ -678,6 +701,10 @@ impl Tree {
     /// JSON is data, not part of the JavaScript source grammar. Script bodies
     /// travel separately as scripts to keep the DOM message small.
     pub fn snapshot(&self) -> Result<String, Problem> {
+        // Page-owned providers cannot be rehydrated in a fresh realm.
+        if !self.media_providers.is_empty() {
+            return Err(Problem::Invalid);
+        }
         let mut result = String::from("[");
         for (index, n) in self.nodes.iter().enumerate() {
             // Initialization accepts only the original light tree. A
@@ -709,6 +736,14 @@ impl Tree {
         }
         result.push(']');
         Ok(result)
+    }
+
+    fn provider_bytes(&self) -> usize {
+        self.media_providers.values().map(String::len).sum()
+    }
+
+    pub fn media_provider(&self, key: u32) -> Option<&str> {
+        self.media_providers.get(&key).map(String::as_str)
     }
 
     /// Validate the whole replacement before publishing even one node.
@@ -746,18 +781,22 @@ impl Tree {
             else {
                 return Err(Problem::Invalid);
             };
-            // Only the two composition edges extend the ordinary row.
+            let key = u32_key(key)?;
+            let parent = u32_key(parent)?;
+            let tag = tag.as_str().ok_or(Problem::Invalid)?;
+            // Optional composition flags precede the private video binding.
             // A projection is valid only as a child of a real shadow slot.
             let bits = match flags {
                 [] => 0,
                 [value] => u32_key(value)?,
+                [value, url] if tag == "video" => {
+                    b.provider(key, url.as_str().ok_or(Problem::Invalid)?)?;
+                    u32_key(value)?
+                }
                 _ => return Err(Problem::Invalid),
             };
             let host = bits & 1 != 0;
             let assigned = bits & 2 != 0;
-            let key = u32_key(key)?;
-            let parent = u32_key(parent)?;
-            let tag = tag.as_str().ok_or(Problem::Invalid)?;
             let text = text.as_str().ok_or(Problem::Invalid)?;
             if key == 0
                 || bits > 3

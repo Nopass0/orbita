@@ -977,6 +977,28 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_playback(&self, document: u64, counts: [u32; 16]) {
+        let [file_ok, file_no, mse_ok, mse_no, decode_ok, decode_no, sources, existing,
+            unavailable, gesture, loading, requests, commands, denied, deferred, surface] = counts;
+        orbita_std::println!(
+            "web-online: playback {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, file_ok, file_no, mse_ok, mse_no, decode_ok, decode_no, sources, existing,
+            unavailable, gesture, loading, requests, commands, denied, deferred, surface
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    fn web_decoder(&self, document: u64, counts: [u32; 13]) {
+        let [target, keys, accepted, live, loaded, started, playing, waiting, error,
+            submitted, run, media, wall] = counts;
+        orbita_std::println!(
+            "web-online: decoder {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, target, keys, accepted, live, loaded, started, playing, waiting, error,
+            submitted, run, media, wall
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_video(&self, scope: u64, frames: u32, pts_us: u64, dropped: u32) {
         // Keep serial I/O small at high rates. The first two submissions
         // distinguish the initially decoded picture from a running movie.

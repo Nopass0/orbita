@@ -561,7 +561,22 @@ static void test_site() {
     assert(clipped.stop == Site::ClippedSyntax && clipped.member == 559);
 }
 
+static void test_wide_interface_names() {
+    unsigned id = 0;
+    for (std::string_view name : orbita::api_names) {
+        ++id;
+        std::vector<std::uint16_t> units(name.begin(), name.end());
+        assert(orbita::ApiMisses::wide_interface(units.data(), units.size()) == (id <= 320 ? id : 0));
+        units[0] += 256;
+        assert(!orbita::ApiMisses::wide_interface(units.data(), units.size()));
+    }
+    assert(!orbita::ApiMisses::wide_interface(nullptr, 0));
+    const std::uint16_t long_name[65]{};
+    assert(!orbita::ApiMisses::wide_interface(long_name, 65));
+}
+
 int main() {
+    test_wide_interface_names();
     test_site();
     test_literal_callbacks();
     test_indexed_interface_lists();

@@ -42,7 +42,7 @@ impl Driver {
 
     fn input(&mut self, mouse: Option<Vec2>, down: bool, command: Option<crate::input::Key>) {
         use crate::input::{Key, KeyEvent, Modifiers};
-        let shortcut = command == Some(Key::Char('p'));
+        let shortcut = matches!(command, Some(Key::Char('p' | 'u')));
         let mods = Modifiers {
             ctrl: shortcut || command == Some(Key::Tab),
             shift: shortcut,
@@ -240,6 +240,19 @@ fn pip_revokes_on_hide_cancel_disabled_attribute_and_invalid_owner() {
     d.open();
     assert!(d.app.tabs[0].pip_node().is_none());
     assert!(!d.app.tabs[0].request_pip(Some(key)));
+}
+
+#[test]
+fn playback_shortcut_reaches_the_inline_player_through_the_pip_handler() {
+    use crate::input::Key;
+    let _lock = JS_SLOT.lock().unwrap();
+    let mut d = Driver::new(PAGE, false);
+    let requests = d.sys.requests.len();
+    assert!(!d.player().playing());
+    d.input(None, false, Some(Key::Char('u')));
+    assert!(d.app.tabs[0].pip_node().is_none());
+    assert!(d.player().playing() && d.player().muted());
+    assert_eq!(d.sys.requests.len(), requests);
 }
 
 #[test]

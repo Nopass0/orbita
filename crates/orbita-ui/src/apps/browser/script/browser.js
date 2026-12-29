@@ -549,6 +549,7 @@ function setClient(view) {
             javaEnabled(){return false;}
         };
         installEmptyCollections(navigator,win.location);
+        installMediaCapabilities(navigator,secure);
         if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
         if(secure && win.location.protocol==="https:")
             Object.defineProperty(navigator,"mediaDevices",{value:cameraDevices,enumerable:true});

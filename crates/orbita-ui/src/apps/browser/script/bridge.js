@@ -1,5 +1,6 @@
 let loading,parserFinished,contentReady,loadFinished;
-function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8") {
+function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8",playback=false) {
+    enablePlaybackCounters(playback===true);
     hydrateStorage(storage);
     parserFinished=contentReady=loadFinished=false;
     incremental=false;
@@ -286,7 +287,9 @@ function flatten() {
             if(n._key>handles.count) handles.dynamic.push(n._key);
             else visible[n._key]=composed || shadow?2:1;
         }
-        if(shadow || projected) row.push((shadow?1:0)|(projected?2:0));
+        const provider=tag==="video"?sourceProviders.get(n):null;
+        if(shadow || projected || provider) row.push((shadow?1:0)|(projected?2:0));
+        if(provider) row.push(provider.url);
         rows.push(row);
         if (terminal || empty.has(tag)) continue;
         if(n===root) {
@@ -362,6 +365,7 @@ function flush() {
             message=stringify(packet);
         }
     }
+    const fieldsSent=preparedScripts.length?11:wroteLog?10:packet.length;
     if(preparedScripts.length) {
         // Leave the existing state and console fields at fixed indexes.
         const prefix=wroteLog?",":packet.length===8?",null,[],":",[],";
@@ -377,7 +381,7 @@ function flush() {
     focus=nextLocation=null;
     errors=0;
     dirty=prevented=false;
-    return message;
+    return playbackPacket(message,fieldsSent);
 }
 function dispatch([action,...args]) {
     switch (action) {

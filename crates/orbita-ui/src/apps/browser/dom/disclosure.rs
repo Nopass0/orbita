@@ -23,7 +23,7 @@ impl Tree {
             // The native default action must respect the same budgets as
             // a DOM update coming back from JavaScript.
             let mut count = 0;
-            let mut bytes = "open".len();
+            let mut bytes = "open".len() + self.provider_bytes();
             for node in &self.nodes {
                 count += node.attrs.len();
                 bytes += node.text.len();
@@ -45,4 +45,22 @@ impl Tree {
         }
         Some((self.nodes[owner].key, open))
     }
+}
+
+#[test]
+fn opening_details_keeps_the_video_provider_in_the_document_budget() {
+    let mut tree = Tree::parse("<details><video></video>x</details>").unwrap();
+    let owner = tree.children(tree.body).next().unwrap();
+    let video = tree.children(owner).next().unwrap();
+    let text = tree.nodes[video].end;
+    let url = "blob:https://example.test/0123456789abcdef0123456789abcdef";
+    tree.media_providers
+        .insert(tree.nodes[video].key, url.into());
+    tree.nodes[text].text = "x".repeat(MAX_DOCUMENT - url.len());
+    assert!(tree.toggle_details(owner).is_none());
+    tree.nodes[text].text.truncate(MAX_DOCUMENT - url.len() - 4);
+    assert_eq!(
+        tree.toggle_details(owner),
+        Some((tree.nodes[owner].key, true))
+    );
 }

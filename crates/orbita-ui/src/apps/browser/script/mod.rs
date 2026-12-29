@@ -168,6 +168,8 @@ pub(super) struct Change {
     splice: Option<Vec<serde_json::Value>>,
     pub edits: Edits,
     pub media: Vec<media::Control>,
+    #[cfg(feature = "web-timing")]
+    playback: Option<[u16; 12]>,
     pub capture: Option<super::capture::Command>,
     video_watch: Vec<u32>,
     pub source: Option<super::resources::source::Command>,
@@ -369,6 +371,7 @@ pub(super) struct Session {
     offset: u64,
     deadline: Option<u64>,
     next_immediate_message: u64,
+    late_since_cycle: u8,
     view: Option<View>,
     watch_geometry: bool,
     watch_scroll: bool,
@@ -523,6 +526,7 @@ impl Session {
     // The first posted task may run in the next poll. Bound repeated
     // self-posting as strictly as timers, even for forged zero delays.
     fn schedule_wakeup(&mut self, delay: Option<u32>) {
+        let previous = self.deadline;
         self.deadline = delay.map(|ms| {
             if ms != 0 {
                 return self.now.saturating_add(u64::from(ms.max(4)));
@@ -535,6 +539,24 @@ impl Session {
             self.next_immediate_message = at.saturating_add(4);
             at
         });
+        // A script-only batch does not advance the JS event clock. Repeated
+        // flushes can report the same relative delay, even after the real
+        // deadline has passed. A cancellation still clears it immediately.
+        if self.late_since_cycle != 0
+            && let (Some(old), Some(new)) = (previous, self.deadline)
+        {
+            self.deadline = Some(old.min(new));
+        }
+    }
+
+    fn page_turn_due(&self, r: &Resources) -> bool {
+        // Yield at a script boundary. Alternate ready response bodies and
+        // SourceBuffer acknowledgements with scripts. Amortize timer and
+        // message dispatch across short bursts of already available chunks.
+        self.late_since_cycle != 0
+            && (r.source_reply.is_some()
+                || !r.replies.is_empty()
+                || self.late_since_cycle >= 4 && self.deadline.is_some_and(|at| at <= self.now))
     }
 
     pub fn timed(&self) -> bool {
@@ -594,6 +616,8 @@ impl Session {
             true,
             snapshot,
             p.doc.charset.name(),
+            #[cfg(feature = "web-timing")]
+            true,
         ))
         .map_err(|_| Fault::Capacity)?;
         self.view = Some(view);
@@ -686,6 +710,7 @@ impl Session {
                 self.now, self.hidden, snapshot
             ));
             self.was_hidden = self.hidden;
+            self.late_since_cycle = 0;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
         }
@@ -716,14 +741,17 @@ impl Session {
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
         }
-        if self.events.is_empty()
+        let page_turn = self.page_turn_due(r);
+        if !page_turn
+            && self.events.is_empty()
             && let Some(batch) = self.next_async_script(r, &p.doc.tree)
         {
             let realm = self.ready.take().ok_or(Fault::Engine)?;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
         }
-        if self.events.is_empty()
+        if !page_turn
+            && self.events.is_empty()
             && let Some(message) = r.sockets.next()
         {
             let mut batch = Batch::default();
@@ -732,9 +760,11 @@ impl Session {
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
         }
-        if self.events.is_empty()
+        if !page_turn
+            && self.events.is_empty()
             && let Some(batch) = self.next_script(r, &p.doc.tree)
         {
+            self.late_since_cycle = self.late_since_cycle.saturating_add(1);
             let realm = self.ready.take().ok_or(Fault::Engine)?;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
@@ -746,7 +776,8 @@ impl Session {
             .flatten();
         // Caption batches carry plain strings in a separate envelope.
         // Do not delay a click, an awaited request or a SourceBuffer ACK.
-        if self.events.is_empty()
+        if !page_turn
+            && self.events.is_empty()
             && link.is_none()
             && r.images.is_empty()
             && r.replies.is_empty()
@@ -852,6 +883,7 @@ impl Session {
         }
         self.view = Some(view);
         self.deadline = None;
+        self.late_since_cycle = 0;
         let mut batch = Batch::default();
         batch.setup(encoded);
         self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
@@ -1085,6 +1117,10 @@ impl Session {
                 p.stores.apply(core::mem::take(&mut change.writes))?;
                 #[cfg(feature = "web-timing")]
                 self.record_late_reply(change.cost.errors);
+                #[cfg(feature = "web-timing")]
+                if let Some(counts) = change.playback {
+                    r.note_script_playback(counts);
+                }
                 self.initial = false;
                 self.asynchronous.completing = false;
                 self.ready = Some(realm);

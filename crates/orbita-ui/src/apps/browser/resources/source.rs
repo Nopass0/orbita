@@ -20,7 +20,8 @@ pub(in crate::apps::browser) enum Action {
 
 /// A page attaches its buffer before it knows which tracks will be
 /// appended. An empty attachment may select one of the two containers.
-/// Once bytes have been accepted, the container and plan are immutable.
+/// Once bytes have been accepted, only the same container's video-only
+/// initialization may acquire a separate audio track before its first frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::apps::browser) enum Tracks {
     Mp4,
@@ -58,6 +59,16 @@ struct ResultSlot {
     result: Result<Update, Fault>,
 }
 
+// Held by this exact MSE attachment until its first verified prefix.
+// Dropping the binding also revokes any authorization to start it.
+#[derive(Clone, Copy)]
+pub(in crate::apps::browser) struct Start {
+    pub muted: bool,
+    pub volume: u8,
+    #[cfg(feature = "web-timing")]
+    pub from_script: bool,
+}
+
 pub(super) struct Binding {
     key: u32,
     generation: u32,
@@ -67,6 +78,7 @@ pub(super) struct Binding {
     base: f64,
     source: Option<MediaSource>,
     worker: Option<Work<ResultSlot>>,
+    start: Option<Start>,
 }
 
 fn milliseconds(value: f64) -> u32 {
@@ -98,6 +110,7 @@ impl Binding {
             base: 0.,
             source: Some(MediaSource::new()),
             worker: None,
+            start: None,
         }
     }
 
@@ -115,10 +128,23 @@ impl Binding {
         let Some(mut source) = self.source.take() else {
             return false;
         };
-        let replace = self.tracks != cmd.tracks;
-        if replace && (source.len() != 0 || !matches!(cmd.action, Action::Append(..))) {
-            self.source = Some(source);
-            return false;
+        let change = self.tracks != cmd.tracks;
+        let replace = change && source.len() == 0;
+        if change {
+            // Only the original native parser knows whether its retained
+            // initialization is video-only. Its constant-time check rejects
+            // a muxed header or an already committed media segment. Never
+            // replace a populated parser or replay its untrusted input.
+            let pair = matches!(
+                (self.tracks, cmd.tracks),
+                (Tracks::Mp4, Tracks::Separate) | (Tracks::Webm, Tracks::WebmSeparate)
+            );
+            if !matches!(cmd.action, Action::Append(..))
+                || (!replace && (!pair || source.separate_audio().is_err()))
+            {
+                self.source = Some(source);
+                return false;
+            }
         }
         self.tracks = cmd.tracks;
         self.sequence = cmd.sequence;
@@ -180,6 +206,15 @@ impl Binding {
                 if seal && !player.media_end() {
                     return false;
                 }
+                if let Some(start) = self.start.take() {
+                    player.set_volume(start.volume);
+                    player.set_muted(start.muted);
+                    player.play();
+                    #[cfg(feature = "web-timing")]
+                    if start.from_script {
+                        r.note_surface_play();
+                    }
+                }
                 doc.resize_media(self.key, player.size());
                 r.surfaces
                     .insert(self.key, Surface::Movie(Box::new(player)));
@@ -215,6 +250,35 @@ impl Binding {
 }
 
 impl Resources {
+    pub(in crate::apps::browser) fn pending_source_start(
+        &mut self,
+        key: u32,
+    ) -> Option<&mut Option<Start>> {
+        let binding = self.source.as_mut().filter(|s| s.key == key)?;
+        Some(&mut binding.start)
+    }
+
+    // An unvalidated blob attribute has no native binding. A replacement,
+    // a queued Play or the first real picture also ends eligibility here.
+    pub(in crate::apps::browser) fn unloaded_source(&self) -> Option<u32> {
+        let binding = self.source.as_ref()?;
+        let key = binding.key;
+        (!self.cancelled
+            && binding.start.is_none()
+            && !self.surfaces.contains_key(&key)
+            && self.seen.contains_key(&(Role::Movie, key)))
+        .then_some(key)
+    }
+
+    // Authoritative acknowledgement of a Play waiting for its first prefix.
+    // Dropping the binding or cancelling Play removes this notice.
+    pub(in crate::apps::browser) fn pending_source_notice(&self) -> Option<(u32, &str, Start)> {
+        let binding = self.source.as_ref()?;
+        let start = binding.start?;
+        let url = self.seen.get(&(Role::Movie, binding.key))?;
+        Some((binding.key, url, start))
+    }
+
     fn attach_source(&mut self, cmd: &Command, doc: &Document, page: &str) -> bool {
         if self.source.is_some()
             || self.playlist.is_some()
@@ -228,7 +292,10 @@ impl Resources {
             return false;
         };
         let element = &doc.tree.nodes[index];
-        let src = element.get("src");
+        let src = doc
+            .tree
+            .media_provider(cmd.key)
+            .unwrap_or_else(|| element.get("src"));
         if element.tag != "video" || !object_url(src, page) {
             return false;
         }
@@ -253,7 +320,10 @@ impl Resources {
                 if self.attach_source(&cmd, doc, page) {
                     reply[2] = 0;
                 } else if let Some(i) = doc.tree.index(cmd.key) {
-                    let src = doc.tree.nodes[i].get("src");
+                    let src = doc
+                        .tree
+                        .media_provider(cmd.key)
+                        .unwrap_or_else(|| doc.tree.nodes[i].get("src"));
                     if src.starts_with("blob:")
                         && src.len() <= super::location::LIMIT
                         && self.denied.len() < super::REQUESTS
@@ -417,6 +487,42 @@ mod tests {
         assert!(!movie.playing() && !movie.loading() && movie.muted());
         assert_eq!(movie.duration(), 2.);
         assert_eq!(movie.buffered(), 2.);
+    }
+
+    #[test]
+    fn video_provider_precedes_src_but_never_crosses_origins() {
+        use serde_json::json;
+        let local = "blob:https://example.test/0123456789abcdef0123456789abcdef";
+        let rows = json!([
+            [1, 0, "html", [], ""],
+            [2, 1, "head", [], ""],
+            [3, 1, "body", [], ""],
+            [4, 3, "video", [["src", "/fallback.webm"]], "", 0, local]
+        ]);
+        let mut page = Document::html("<video></video>", true).unwrap();
+        page.tree = super::super::Tree::replace(rows.as_array().unwrap()).unwrap();
+        let cmd = Command {
+            key: 4,
+            generation: 8,
+            sequence: 1,
+            duration: None,
+            tracks: Tracks::Mp4,
+            action: Action::Open,
+        };
+        for (origin, allowed) in [
+            ("https://example.test/lesson", true),
+            ("http://example.test/lesson", false),
+            ("https://other.test/lesson", false),
+            ("https://example.test:8443/lesson", false),
+        ] {
+            let mut r = Resources::default();
+            r.scan_with_source(&mut page, origin, Preferences::default(), Some(4));
+            assert!(r.queue.is_empty());
+            assert_eq!(r.attach_source(&cmd, &page, origin), allowed);
+            r.scan(&mut page, origin, Preferences::default());
+            assert!(r.queue.is_empty());
+            assert_eq!(r.source.is_some(), allowed);
+        }
     }
 
     #[test]

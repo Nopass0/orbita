@@ -450,13 +450,32 @@ public:
         };
         enum Stop : std::uint8_t {
             Unresolved, Syntax, Scope, Reuse, Expression, Caller, ArgumentSlot,
-            Filtered, Limit, ClippedSyntax
+            Filtered, Limit, ClippedSyntax,
+            // PROTOREAD01 only. The last miss might be unrelated to the
+            // exception. Do not turn a failed correlation into a name.
+            ReadInactive, ReadNone, ReadNameBudget, ReadTraceBudget, ReadUnlisted,
+            ReadStack, ReadContext, ReadShape, ReadFiltered
         };
         Access access = None;
         Binding binding = Unknown;
         Stop stop = Unresolved;
         std::uint16_t member = 0;
     };
+    // A V8 string containing a standard ASCII key can still be backed by
+    // UTF-16 storage. Compare code units in place, without conversions.
+    static unsigned wide_interface(const std::uint16_t *key, size_t length) {
+        if (!key || !length || length > 64) return 0;
+        const auto end = api_names + interfaces;
+        const auto at = std::lower_bound(api_names, end, key,
+            [length](View name, const std::uint16_t *value) {
+                return std::lexicographical_compare(name.begin(), name.end(), value, value + length);
+            });
+        if (at == end) return 0;
+        const View name(*at);
+        return name.size() == length && std::equal(name.begin(), name.end(), key)
+            ? unsigned(at - api_names) + 1 : 0;
+    }
+
     // IDs only. Candidates are still checked against the baseline and
     // current global object before any of the four output slots is used.
     struct Keys {
@@ -952,6 +971,7 @@ public:
         int script = -1, position = -1, caller_script = 0, caller_position = -1;
         std::uint16_t id = 0;
         bool running = false;
+        Site::Stop reason = Site::ReadNone;
 
         static unsigned match(v8::Isolate *vm, v8::Local<v8::Name> name) {
             if (!name->IsString()) return 0;
@@ -959,7 +979,7 @@ public:
             if (!key->Length() || key->Length() > 64) return 0;
             // No allocation, JS, conversion or copy while borrowing V8 storage.
             const v8::String::ValueView contents(vm, key);
-            if (!contents.is_one_byte()) return 0;
+            if (!contents.is_one_byte()) return wide_interface(contents.data16(), contents.length());
             const auto code = api_id({reinterpret_cast<const char *>(contents.data8()),
                                       contents.length()});
             return code <= interfaces ? code : 0;
@@ -970,11 +990,14 @@ public:
             auto *read = active(vm);
             if (!read || !read->running) return v8::Intercepted::kNo;
             read->id = 0; // unknown or over budget must invalidate any earlier hit
+            read->reason = read->names ? Site::ReadTraceBudget : Site::ReadNameBudget;
             if (!read->names || !read->remaining) return v8::Intercepted::kNo;
             --read->names;
+            read->reason = Site::ReadUnlisted;
             const auto id = match(vm, key);
             if (!id) return v8::Intercepted::kNo;
             --read->remaining;
+            read->reason = Site::ReadStack;
             v8::HandleScope scope(vm);
             using Trace = v8::StackTrace;
             const auto stack = Trace::CurrentStackTrace(vm, 2,
@@ -1032,10 +1055,15 @@ public:
             return position;
         }
         unsigned code() const { return id; }
+        Site::Stop status(int at, bool exact) const {
+            if (!id) return reason;
+            if (at < 0) return Site::ReadContext;
+            return exact ? Site::ReadFiltered : Site::ReadShape;
+        }
     };
 
 private:
-    bool enabled = false, with_site = false;
+    bool enabled = false, with_site = false, with_read = false;
     Site site;
     bool absent[interfaces]{};
     std::uint16_t codes[4]{};
@@ -1058,7 +1086,7 @@ private:
         return false;
     }
 public:
-    void enable_site(bool enabled) { with_site = enabled; }
+    void enable_site(bool enabled, bool read) { with_site = enabled; with_read = read; }
     void installed(v8::Isolate *vm, Context ctx) {
         v8::HandleScope local(vm);
         using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
@@ -1120,6 +1148,9 @@ public:
         for (unsigned i = 0; i < keys.count; ++i) candidate(keys.ids[i]);
         if (binding.slot) site.stop = Site::Caller;
         if ((binding.id || keys.count) && !count) site.stop = Site::Filtered;
+        if (with_read && !count && site.access == Site::Create &&
+            site.binding == Site::GlobalIndex && site.stop == Site::Expression)
+            site.stop = read ? read->status(offset, keys.exact) : Site::ReadInactive;
     }
 
     void finish(Bytes &response) const {
@@ -1155,5 +1186,10 @@ static_assert(sizeof(site_protocol) - 1 == 16);
 // Bit 15 of the little-endian command count. Counts remain capped at
 // 1024 including when this extension is negotiated.
 constexpr Byte kApiSite = 0x80;
+__attribute__((used,retain,aligned(16)))
+static const char read_protocol[] = "OBV1:PROTOREAD01";
+static_assert(sizeof(read_protocol) - 1 == 16);
+// Bit 14, meaningful only in addition to PROTOSITE01.
+constexpr Byte kApiRead = 0x40;
 #endif
 } // namespace orbita

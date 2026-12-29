@@ -1,6 +1,7 @@
 //! Only the initial parser on a page without a module graph can borrow
-//! import slots for external classics. A final, separate allowance for such
-//! pages leaves future dynamic imports, late scripts and fetches intact.
+//! import slots for external classics. Once parsing ends, the unused tail
+//! of the separate classic allowance can carry a chunk's linked styles.
+//! Future imports, late scripts and fetches keep their existing budgets.
 use super::super::script::MAX_IMPORTS;
 use super::{Resources, TOTAL, Tree, preload};
 
@@ -26,7 +27,19 @@ impl Resources {
         let extra = self.classic_tickets.len();
         self.used < TOTAL
             && (extra + self.reserved_imports < BORROWED
-                || self.reserved_imports == 0 && extra < EXTRA_CLASSICS)
+                || self.reserved_imports == 0 && extra + self.late.sheets < EXTRA_CLASSICS)
+    }
+
+    // A lazy route can wait for both its script and a stylesheet. Only
+    // documents that used extra classic tickets have a tail to share.
+    // Never borrow from the import budget or grow the lifetime ceiling.
+    pub(super) fn can_extend_sheets(&self) -> bool {
+        let extra = self.classic_tickets.len();
+        !self.cancelled
+            && self.used < TOTAL
+            && self.css_bytes < super::STYLES
+            && extra != 0
+            && extra.saturating_sub(BORROWED) + self.late.sheets < PARSER_ONLY
     }
 
     // Both the evaluator and request broker consult the same lifetime cap.
@@ -123,6 +136,39 @@ mod tests {
         r.scan(&mut doc, PAGE, Preferences::default());
         assert!(!r.busy());
         assert_eq!(r.admission_counts(), (112, 0));
+    }
+
+    #[test]
+    fn linked_styles_use_only_unspent_parser_slots_after_classic_overflow() {
+        for (extra, available) in [(0, 0), (1, 16), (48, 16), (49, 15), (62, 2), (64, 0)] {
+            let (mut r, _) = scan(&"<script src=part.js></script>".repeat(extra));
+            assert_eq!(r.classic_tickets.len(), extra);
+            while let Some(request) = r.next_dispatch() {
+                r.failed(request);
+            }
+            let imports = r.import_limit();
+            let mut doc =
+                Document::html(&"<link rel=stylesheet href=chunk.css>".repeat(17), true).unwrap();
+            let original = r.css_bytes;
+            r.css_bytes = super::super::STYLES;
+            assert!(!r.can_extend_sheets());
+            r.css_bytes = original;
+            r.scan(&mut doc, PAGE, Preferences::default());
+            assert_eq!(r.queue.len(), available);
+            assert_eq!(r.late.sheets, available);
+            assert_eq!(r.admission_counts(), (REQUESTS + extra + available, 0));
+            assert_eq!(r.import_limit(), imports);
+            assert_eq!(r.classic_tickets.len(), extra);
+            assert!(!r.can_extend_sheets());
+            while let Some(request) = r.next_dispatch() {
+                assert_eq!(request.role, Role::Sheet);
+                r.failed(request);
+            }
+            let mut other = Document::html("<link rel=stylesheet href=other.css>", true).unwrap();
+            r.scan(&mut other, PAGE, Preferences::default());
+            assert!(r.queue.is_empty());
+            assert_eq!(r.late.sheets, available);
+        }
     }
 
     #[test]

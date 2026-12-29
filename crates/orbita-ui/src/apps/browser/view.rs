@@ -97,7 +97,15 @@ impl Tab {
         {
             ui.focus = None;
         }
-        if keyboard {
+        if keyboard && ui.input.ctrl_shift('u') {
+            ui.keys_taken = true;
+            let accepted = ui.focus.is_none() && self.play_visible_video();
+            #[cfg(feature = "web-timing")]
+            self.resources.note_play_key(accepted);
+            if accepted {
+                ui.anims.mark_active();
+            }
+        } else if keyboard {
             let input = &ui.input;
             if input.ctrl('l') {
                 ui.focus = Some(address);

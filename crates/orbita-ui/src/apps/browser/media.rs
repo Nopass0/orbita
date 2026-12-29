@@ -13,6 +13,70 @@ use crate::{
 use alloc::format;
 use orbita_abi::appearance::Language;
 
+pub(super) enum PlayTarget {
+    Movie(u32),
+    Live(u32),
+    MediaSource(u32),
+}
+
+impl super::Tab {
+    // Only the native, visible surface can be targeted. An arbitrary HTML
+    // link, label, image or script's click handler is never a media control.
+    pub(super) fn play_target(&self) -> Option<PlayTarget> {
+        let r = &self.resources;
+        if self.panel != super::Panel::Page
+            || self.session.hidden
+            || self.pending.is_some()
+            || self.problem.is_some()
+            || r.pip.is_some()
+            || r.fullscreen.is_some()
+        {
+            return None;
+        }
+        let key = r.visible_video?;
+        let tree = &self.document.tree;
+        if tree.nodes[tree.index(key)?].tag != "video" {
+            return None;
+        }
+        if r.live_poster(key) == Some(false) {
+            return Some(PlayTarget::Live(key));
+        }
+        if r.unloaded_source() == Some(key) {
+            return Some(PlayTarget::MediaSource(key));
+        }
+        let (loaded, _, clip) = r.loaded_movie()?;
+        (loaded == key && !clip.audio_only() && !clip.playing() && clip.size().0 != 0)
+            .then_some(PlayTarget::Movie(key))
+    }
+
+    // Play is idempotent under repeated key-down events. Do not synthesize
+    // a DOM activation, grant a script a gesture or change the audio gate.
+    pub(super) fn play_visible_video(&mut self) -> bool {
+        match self.play_target() {
+            Some(PlayTarget::Live(key)) => self.resources.start_live(key, true),
+            Some(PlayTarget::MediaSource(key)) => {
+                let Some(start) = self.resources.pending_source_start(key) else {
+                    return false;
+                };
+                *start = Some(super::resources::source::Start {
+                    muted: true,
+                    volume: 100,
+                    #[cfg(feature = "web-timing")]
+                    from_script: false,
+                });
+            }
+            Some(PlayTarget::Movie(key)) => {
+                let Some(Surface::Movie(clip)) = self.resources.surfaces.get_mut(&key) else {
+                    return false;
+                };
+                clip.play();
+            }
+            None => return false,
+        }
+        true
+    }
+}
+
 impl Resources {
     pub fn freeze(&mut self) {
         self.pip = None;

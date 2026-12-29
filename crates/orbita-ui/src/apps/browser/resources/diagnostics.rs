@@ -42,7 +42,28 @@ pub(super) struct Media {
 }
 
 #[derive(Default)]
+struct Playback {
+    // The first twelve fields are advisory script counters only. A page
+    // cannot write the final four fields or grant itself playback rights.
+    counts: [u32; 16],
+    enabled: bool,
+    last: Option<[u32; 16]>,
+    sent: u8,
+}
+
+#[derive(Default)]
+struct Decoder {
+    keys: u32,
+    accepted: u32,
+    last: Option<[u32; 13]>,
+    sent: u8,
+    milestones: u8,
+}
+
+#[derive(Default)]
 pub(super) struct Assets {
+    decoder: Decoder,
+    playback: Playback,
     pub(super) media: Media,
     pub(super) loaded: u32,
     large: u32,
@@ -94,7 +115,85 @@ impl Resources {
         ]
     }
 
+    pub(in crate::apps::browser) fn note_script_playback(&mut self, sample: [u16; 12]) {
+        let p = &mut self.diagnostics.playback;
+        p.enabled = true;
+        for (total, value) in p.counts.iter_mut().zip(sample) {
+            *total = total.saturating_add(u32::from(value));
+        }
+    }
+
+    pub(in crate::apps::browser) fn note_play_key(&mut self, accepted: bool) {
+        let d = &mut self.diagnostics.decoder;
+        d.keys = d.keys.saturating_add(1);
+        d.accepted = d.accepted.saturating_add(u32::from(accepted));
+    }
+
+    pub(in crate::apps::browser) fn trace_decoder(
+        &mut self,
+        sys: &dyn SystemPort,
+        document: u64,
+        target: u32,
+    ) {
+        let mut sample = [0; 13];
+        sample[0] = target;
+        sample[3] = u32::from(self.live_notice().is_some_and(|(_, _, requested)| requested));
+        if let Some((_, _, clip)) = self.loaded_movie()
+            && !clip.audio_only()
+        {
+            sample[4] = 1;
+            sample[5..].copy_from_slice(&clip.decoder_sample());
+        }
+        let d = &mut self.diagnostics.decoder;
+        sample[1] = d.keys;
+        sample[2] = d.accepted;
+        // Keep a slot for each first milestone even if a page toggled
+        // visibility or buffering often enough to spend its regular budget.
+        let moving = sample[10] >= 3 && sample[11].min(sample[12]) >= 100;
+        let marks = u8::from(target != 0)
+            | (u8::from(d.keys != 0) << 1)
+            | (u8::from(d.accepted != 0) << 2)
+            | (u8::from(sample[5] != 0) << 3)
+            | (u8::from(sample[8] != 0) << 4)
+            | (u8::from(moving) << 5);
+        if d.last == Some(sample) || (d.sent >= 32 && marks & !d.milestones == 0) {
+            return;
+        }
+        d.milestones |= marks;
+        d.last = Some(sample);
+        d.sent += 1;
+        sys.web_decoder(document, sample);
+    }
+
+    pub(in crate::apps::browser) fn note_play_command(&mut self, gesture: bool) {
+        let counts = &mut self.diagnostics.playback.counts;
+        counts[12] = counts[12].saturating_add(1);
+        counts[13] = counts[13].saturating_add(u32::from(!gesture));
+    }
+
+    pub(in crate::apps::browser) fn note_deferred_play(&mut self) {
+        let total = &mut self.diagnostics.playback.counts[14];
+        *total = total.saturating_add(1);
+    }
+
+    pub(in crate::apps::browser) fn note_surface_play(&mut self) {
+        let total = &mut self.diagnostics.playback.counts[15];
+        *total = total.saturating_add(1);
+    }
+
+    #[cfg(test)]
+    pub(in crate::apps::browser) fn playback_sample(&self) -> Option<[u32; 16]> {
+        let p = &self.diagnostics.playback;
+        p.enabled.then_some(p.counts)
+    }
+
     pub(in crate::apps::browser) fn trace_media(&mut self, sys: &dyn SystemPort, document: u64) {
+        let p = &mut self.diagnostics.playback;
+        if p.enabled && p.sent < 32 && p.last != Some(p.counts) {
+            p.sent += 1;
+            p.last = Some(p.counts);
+            sys.web_playback(document, p.counts);
+        }
         if self.diagnostics.media.sent >= 48 {
             return;
         }
@@ -164,6 +263,45 @@ impl Resources {
             self.used.saturating_add(self.classic_extension) as u32,
         ]
     }
+}
+
+#[test]
+fn decoder_timing_preserves_keyboard_milestones_after_the_visibility_budget() {
+    use crate::system::NullSystem;
+    let mut r = Resources::default();
+    for i in 0..96 {
+        r.trace_decoder(&NullSystem, 1, i % 2);
+    }
+    assert_eq!(r.diagnostics.decoder.sent, 32);
+    for i in 0..96 {
+        r.note_play_key(i > 0);
+        r.trace_decoder(&NullSystem, 1, 0);
+    }
+    assert_eq!(r.diagnostics.decoder.sent, 34);
+    assert_eq!(&r.diagnostics.decoder.last.unwrap()[..5], &[0, 2, 1, 0, 0]);
+    assert!(r.loaded_movie().is_none());
+}
+
+#[test]
+fn playback_counters_do_not_grant_access_or_flood_the_guest_log() {
+    use crate::system::NullSystem;
+    let mut r = Resources::default();
+    r.trace_media(&NullSystem, 3);
+    assert!(r.playback_sample().is_none());
+    assert_eq!(r.diagnostics.playback.sent, 0);
+    r.note_script_playback([u16::MAX; 12]);
+    for _ in 0..2 {
+        r.trace_media(&NullSystem, 3);
+    }
+    assert_eq!(r.diagnostics.playback.sent, 1);
+    assert_eq!(&r.playback_sample().unwrap()[12..], &[0; 4]);
+    for _ in 0..48 {
+        r.note_play_command(false);
+        r.trace_media(&NullSystem, 3);
+    }
+    assert_eq!(r.diagnostics.playback.sent, 32);
+    assert_eq!(&r.playback_sample().unwrap()[12..], &[48, 48, 0, 0]);
+    assert!(r.loaded_movie().is_none() && r.source.is_none());
 }
 
 #[test]

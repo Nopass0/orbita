@@ -109,6 +109,24 @@ impl Monitor {
                 Snapshot::read(key, clip),
                 milliseconds(clip.position()),
             )
+        } else if let Some((key, url, start)) = r.pending_source_notice() {
+            // Bits 6 and 1 together denote an accepted MSE start without
+            // metadata. A player may wait for `play` to fetch its first bytes.
+            (
+                key,
+                url,
+                Snapshot {
+                    key,
+                    width: 0,
+                    height: 0,
+                    duration: 0,
+                    buffered: 0,
+                    flags: 64 | 2 | 1 | (u8::from(start.muted) << 3),
+                    rate: 100,
+                    volume: start.volume,
+                },
+                0,
+            )
         } else if let Some((key, url, requested)) = r.live_notice() {
             // A live playlist is available, but no bytes have been
             // requested for playback yet. Metadata follows the gesture.
@@ -187,21 +205,49 @@ pub(in super::super) struct Control {
 
 impl Control {
     pub fn apply(self, r: &mut Resources, action: DefaultAction) {
-        use super::super::resources::Surface;
+        use super::super::resources::{Surface, source::Start};
         if let Some(track) = self.caption {
             r.select_caption(self.key, track);
         }
+        // JavaScript can forge any field of a message, including a synthetic
+        // click. Only native hit testing can set this independent action.
+        let gesture = matches!(action, DefaultAction::Click(_));
+        #[cfg(feature = "web-timing")]
+        if self.state == Playback::Play {
+            r.note_play_command(gesture);
+        }
         let Some(Surface::Movie(clip)) = r.surfaces.get_mut(&self.key) else {
-            if self.state == Playback::Pause {
+            if let Some(start) = r.pending_source_start(self.key) {
+                if self.state == Playback::Pause {
+                    *start = None;
+                } else if self.state == Playback::Play && gesture {
+                    *start = Some(Start {
+                        muted: self.muted.unwrap_or(true),
+                        volume: self.volume.unwrap_or(100),
+                        #[cfg(feature = "web-timing")]
+                        from_script: true,
+                    });
+                    #[cfg(feature = "web-timing")]
+                    r.note_deferred_play();
+                } else if let Some(request) = start {
+                    if let Some(muted) = self.muted
+                        && (muted || gesture)
+                    {
+                        request.muted = muted;
+                    }
+                    if let Some(volume) = self.volume
+                        && (gesture || request.muted || volume <= request.volume)
+                    {
+                        request.volume = volume;
+                    }
+                }
+            } else if self.state == Playback::Pause {
                 r.start_live(self.key, false);
-            } else if self.state == Playback::Play && matches!(action, DefaultAction::Click(_)) {
+            } else if self.state == Playback::Play && gesture {
                 r.play_live_script(self.key, self.muted == Some(false));
             }
             return;
         };
-        // JavaScript can forge any field of a message, including a synthetic
-        // click. Only native hit testing can set this independent action.
-        let gesture = matches!(action, DefaultAction::Click(_));
         if let Some(muted) = self.muted
             && (muted || gesture)
         {
@@ -226,6 +272,8 @@ impl Control {
         }
         if self.state == Playback::Play && gesture {
             clip.play();
+            #[cfg(feature = "web-timing")]
+            r.note_surface_play();
         }
     }
 }
@@ -257,6 +305,73 @@ mod tests {
                 (1..=8).any(|n| speed == n * 25)
             );
         }
+    }
+
+    #[test]
+    fn media_source_start_requires_native_activation_and_cannot_outlive_the_binding() {
+        use crate::apps::browser::{
+            document::Document,
+            profile::Preferences,
+            resources::source::{Action, Command, Tracks},
+        };
+        let page = "https://example.test/";
+        let doc = Document::html(
+            r#"<video src="blob:https://example.test/12345678123456781234567812345678"></video>"#,
+            true,
+        )
+        .unwrap();
+        let key = doc
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.tag == "video")
+            .unwrap()
+            .key;
+        let mut r = Resources::default();
+        let open = |r: &mut Resources, generation| {
+            let cmd = Command {
+                generation,
+                key,
+                sequence: 1,
+                tracks: Tracks::Mp4,
+                duration: None,
+                action: Action::Open,
+            };
+            r.source_command(cmd, &doc, page, Preferences::default());
+            assert_eq!(r.source_reply.take().unwrap()[2], 0);
+        };
+        let command = |key: u32, control: &str| {
+            Change::decode(&format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[[{key},{control}]]]]"
+            ))
+            .unwrap()
+            .media[0]
+        };
+        open(&mut r, 1);
+        let play = command(key, "1,null,40,false");
+        play.apply(&mut r, DefaultAction::None);
+        command(key + 1, "1,null,40,false").apply(&mut r, DefaultAction::Click(10));
+        assert!(r.pending_source_start(key).unwrap().is_none());
+        let mut monitor = super::Monitor::default();
+        assert!(monitor.report(&r, 0).is_none());
+        play.apply(&mut r, DefaultAction::Click(10));
+        let [(id, _, w, h, pos, end, buffered, flags, volume, _)] = monitor.report(&r, 1).unwrap();
+        assert_eq!((id, w, h, pos, end, buffered, flags, volume), (key, 0, 0, 0, 0, 0, 67, 40));
+        assert!(monitor.report(&r, 2).is_none() && r.loaded_movie().is_none());
+        command(key, "0,null,95,null").apply(&mut r, DefaultAction::None);
+        let start = r.pending_source_start(key).unwrap().unwrap();
+        assert!(!start.muted && start.volume == 40);
+        command(key, "0,null,15,true").apply(&mut r, DefaultAction::None);
+        play.apply(&mut r, DefaultAction::None);
+        assert!(r.pending_source_start(key).unwrap().unwrap().muted);
+        command(key, "2,null,null,null").apply(&mut r, DefaultAction::None);
+        assert!(r.pending_source_start(key).unwrap().is_none());
+        assert!(monitor.report(&r, 3).is_none());
+        play.apply(&mut r, DefaultAction::Click(10));
+        r.drop_source(true);
+        open(&mut r, 2);
+        assert!(r.pending_source_start(key).unwrap().is_none());
+        assert!(monitor.report(&r, 4).is_none());
     }
 
     #[test]

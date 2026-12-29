@@ -1,0 +1,81 @@
+// The same selector runs offline for both JS engines. Return the first
+// supported rendition, leaving the actual SourceBuffer work to the caller.
+async function chooseVideo() {
+    "use strict";
+    const check=(ok,why)=>{if(!ok) throw Error(why);};
+    function fails(fn) {
+        try {fn();} catch(e) {return e instanceof TypeError;}
+        return false;
+    }
+    async function rejects(p,name="TypeError") {
+        check(p instanceof Promise,"not a promise");
+        try {await p;} catch(e) {check(e.name===name,"wrong rejection");return;}
+        throw Error("missing rejection");
+    }
+    const api=navigator.mediaCapabilities;
+    const attr=Object.getOwnPropertyDescriptor(Navigator.prototype,"mediaCapabilities");
+    check(api instanceof MediaCapabilities && attr.get.call(navigator)===api &&
+          !Reflect.set(navigator,"mediaCapabilities",null) && fails(()=>attr.get.call({})) &&
+          fails(()=>new MediaCapabilities()) && String(api)==="[object MediaCapabilities]","interface");
+    const mse="media-source", vp9='video/webm; codecs="vp9"';
+    const sample={contentType:vp9,width:96,height:64,bitrate:40000,framerate:6};
+    const opus={contentType:'audio/webm; codecs="opus"',channels:"2",samplerate:48000};
+    const avc={...sample,contentType:'video/mp4; codecs="avc1.42E01E"'};
+    const aac={contentType:"audio/mp4; codecs=mp4a.40.2",samplerate:44100};
+    const read=(video,audio,type=mse)=>api.decodingInfo({type,video,audio});
+    const extra=MediaSource.isTypeSupported(avc.contentType);
+    const config={...sample,ignored:true};
+    const promise=read(config);
+    config.width=4000;
+    const result=await promise;
+    check(result.supported && !result.smooth && !result.powerEfficient &&
+        result.keySystemAccess===null && result.configuration.type===mse &&
+        result.configuration.video.width===96 && !("ignored" in result.configuration.video),"snapshot");
+    const valid=await Promise.all([
+        read({...sample,width:720,height:1280,framerate:60}),
+        read({...sample,contentType:"video/webm; codecs=av01.0.00M.08"},undefined,"file"),
+        read(undefined,{contentType:"audio/wav",channels:1}, "file")
+    ]);
+    check(valid.every(x=>x.supported),"valid file or stream");
+    check((await read(avc,aac)).supported===extra && (await read(sample,opus)).supported===extra &&
+        (await read(undefined,opus)).supported===extra,"feature flag");
+    const getter={...sample,get width(){reads++;return 96;},bitrate:2**32+100};
+    let reads=0;
+    const copied=(await read(getter)).configuration.video;
+    check(reads===1 && copied.width===96 && copied.bitrate===2**32+100,"conversion");
+    const negative=await Promise.all([
+        read({...sample,width:1280,height:721}), read({...sample,framerate:120}),
+        read({...sample,contentType:"video/webm; codecs=vp09.02.10.10"}),
+        read({...sample,hdrMetadataType:"smpteSt2086"}), read({...sample,transferFunction:"hlg"}),
+        read({...sample,hasAlphaChannel:true}), read({...sample,spatialScalability:true}),
+        read({...avc,width:97}), read({...avc,height:722}),
+        read({...avc,contentType:"video/mp4; codecs=avc1.6e001f"}),
+        read({...avc,contentType:"video/mp4; codecs=avc1.6400ff"}),
+        read(sample,aac), read(avc,opus), read(sample,aac,"file"),
+        read(sample,{...opus,channels:"6"}), read(sample,{...opus,samplerate:44100}),
+        read(undefined,{...aac,samplerate:96001}), read(undefined,{...aac,samplerate:44444}),
+        read(sample,{...opus,spatialRendering:true}), read(avc,{...aac,contentType:"audio/mp4; codecs=mp4a.40.5"}),
+        read({...sample,contentType:"video/VP8"},undefined,"webrtc"),
+        api.encodingInfo({type:"record",video:sample})
+    ]);
+    check(negative.every(x=>!x.supported && !x.smooth && !x.powerEfficient),"unsupported track");
+    await Promise.all([
+        rejects(read()), rejects(read({})), rejects(read(sample,undefined,"any")),
+        rejects(read({...sample,framerate:0})), rejects(read({...sample,framerate:Infinity})),
+        rejects(read({...sample,contentType:"video/webm"})),
+        rejects(read({...sample,contentType:opus.contentType})),
+        rejects(read({...sample,contentType:'video/webm; codecs="vp9,opus"'})),
+        rejects(api.decodingInfo.call({}, {type:mse,video:sample})),
+        rejects(api.decodingInfo({type:mse,video:sample,keySystemConfiguration:{keySystem:"example",audio:{}}}))
+    ]);
+    const encrypted=api.decodingInfo({type:mse,video:sample,keySystemConfiguration:{keySystem:"example"}});
+    if(isSecureContext) {
+        const info=await encrypted;
+        check(info.keySystemAccess===null && !info.supported,"encrypted media");
+    } else await rejects(encrypted,"SecurityError");
+    const hd={...sample,width:1920,height:1080};
+    const choices=await Promise.all([read(hd),read(sample)]);
+    const choice=choices.find(x=>x.supported);
+    check(choice?.configuration.video.width===96,"fallback");
+    return choice.configuration.video.contentType;
+}

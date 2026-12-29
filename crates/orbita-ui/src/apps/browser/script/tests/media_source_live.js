@@ -3,7 +3,8 @@
 (() => {
     "use strict";
     const video=document.getElementById("clip"), play=document.getElementById("run");
-    const source=new MediaSource(), url=URL.createObjectURL(source);
+    const direct=video.hasAttribute("data-provider");
+    const source=new MediaSource(), url=direct?null:URL.createObjectURL(source);
     const webm='video/webm; codecs="vp9"', mp4='video/mp4; codecs="avc1.42e01e"';
     const audio='audio/mp4; codecs="mp4a.40.2"';
     function check(ok,stage) {
@@ -13,12 +14,16 @@
         try {action();} catch(e) {return e.name===name;}
         return false;
     }
-    check(url.startsWith("blob:") && source.readyState==="closed" &&
+    check((direct || url.startsWith("blob:")) && source.readyState==="closed" &&
         fails("InvalidStateError",()=>source.setLiveSeekableRange(0,1)) &&
         fails("InvalidStateError",()=>source.clearLiveSeekableRange()),"closed");
     let count=0,started=false,track;
     source.onsourceopen=()=>{
-        URL.revokeObjectURL(url);
+        if(direct) {
+            video.setAttribute("src","/fallback.webm");
+            check(video.srcObject===source && video.currentSrc==="" &&
+                video.getAttribute("src")==="/fallback.webm","precedence");
+        } else URL.revokeObjectURL(url);
         check(source.readyState==="open" && MediaSource.isTypeSupported(webm),"open");
         check(fails("TypeError",()=>source.setLiveSeekableRange(-1,1)) &&
             fails("TypeError",()=>source.setLiveSeekableRange(2,1)) &&
@@ -64,6 +69,8 @@
             video.duration===source.duration && video.buffered.end(0)===source.duration &&
             fails("InvalidStateError",()=>source.clearLiveSeekableRange()),"eos");
         check(!video.error && video.paused && video.videoWidth>0 && video.videoHeight>0,"metadata-end");
+        if(direct) check(video.srcObject===source && video.currentSrc==="" &&
+            video.getAttribute("src")==="/fallback.webm","metadata-provider");
         document.title="sealed";
     };
     play.onclick=()=>video.play().then(()=>{started=true;document.title="started";},
@@ -72,5 +79,14 @@
         check(started && video.paused && video.ended && count===2,"playback");
         document.title="complete";
     };
-    video.src=url;
+    if(direct) {
+        const observer=new MutationObserver(()=>{document.title="unexpected mutation";});
+        observer.observe(video,{attributes:true,attributeFilter:["src"]});
+        video.srcObject=source;
+        check(video.srcObject===source && !video.hasAttribute("src") &&
+            !observer.takeRecords().length && video.currentSrc==="","provider");
+        observer.disconnect();
+        check(fails("TypeError",()=>video.srcObject=Object.create(MediaSource.prototype)) &&
+            video.srcObject===source,"brand");
+    } else video.src=url;
 })();

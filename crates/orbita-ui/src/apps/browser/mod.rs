@@ -867,6 +867,13 @@ impl Tab {
             }
         }
         // An append or src change need not alter the page state or node count.
+        let target = match self.play_target() {
+            None => 0,
+            Some(media::PlayTarget::Movie(_)) => 1,
+            Some(media::PlayTarget::Live(_)) => 2,
+            Some(media::PlayTarget::MediaSource(_)) => 3,
+        };
+        self.resources.trace_decoder(sys, self.epoch, target);
         self.resources.trace_media(sys, self.epoch);
         let state = match self.session.fault {
             Some(script::Fault::Entropy) => "entropy",

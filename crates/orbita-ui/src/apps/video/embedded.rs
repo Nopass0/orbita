@@ -2,6 +2,8 @@
 //! An attached surface may enqueue decode work and a revocable mixer stream.
 //! It never receives a path or requests access to a file or network.
 mod buffer;
+#[cfg(feature = "web-timing")]
+mod probe;
 use super::{Movie, Player};
 use crate::{
     apps::{AppCx, Request},
@@ -23,6 +25,8 @@ pub struct Embedded {
     volume: u8,
     binding: Option<super::pcm::Binding>,
     submitted: Option<Submission>,
+    #[cfg(feature = "web-timing")]
+    probe: probe::Probe,
 }
 
 // Keep track of pictures submitted to the software compositor, not clock
@@ -70,6 +74,8 @@ impl Embedded {
             volume: 100,
             binding: None,
             submitted: None,
+            #[cfg(feature = "web-timing")]
+            probe: probe::Probe::default(),
         }
     }
 
@@ -96,6 +102,10 @@ impl Embedded {
 
     /// Start or resume at the next draw, replaying from zero at the end.
     pub fn play(&mut self) {
+        #[cfg(feature = "web-timing")]
+        if !self.playing() {
+            self.probe.begin();
+        }
         self.poster = false;
         if let Some((_, resume)) = &mut self.buffer.waiting {
             *resume = true;
@@ -117,6 +127,8 @@ impl Embedded {
 
     /// Pause without discarding the decoded picture.
     pub fn pause(&mut self) {
+        #[cfg(feature = "web-timing")]
+        self.probe.split();
         if let Some((_, resume)) = &mut self.buffer.waiting {
             *resume = false;
         }
@@ -245,9 +257,28 @@ impl Embedded {
             .map_or((0, 0), |s| (s.count, s.dropped))
     }
 
+    /// Playback, wait and failure flags, submission count and the best
+    /// continuous presentation run on this surface, including both clocks.
+    #[cfg(feature = "web-timing")]
+    pub(in crate::apps) fn decoder_sample(&self) -> [u32; 8] {
+        let [run, media_ms, wall_ms] = self.probe.sample();
+        [
+            u32::from(self.probe.started),
+            u32::from(self.playing()),
+            u32::from(self.buffering() || self.player.pipeline.waiting),
+            u32::from(self.probe.failed),
+            self.playback_quality().0,
+            run,
+            media_ms,
+            wall_ms,
+        ]
+    }
+
     // Seeking, looping or replacing a decoder changes which ordinal is due
     // next. Keep the source totals, but never bill a seek as missed frames.
     fn break_frame_sequence(&mut self) {
+        #[cfg(feature = "web-timing")]
+        self.probe.split();
         if let Some(frame) = &mut self.submitted {
             frame.index = None;
         }
@@ -283,12 +314,15 @@ impl Embedded {
         } else {
             (1, 0)
         };
+        let at_ms = (ui.now * 1000.) as u64;
+        #[cfg(feature = "web-timing")]
+        self.probe.submitted(self.player.playing, at_ms, pts_us);
         self.submitted = Some(Submission {
             image: picture.identity,
             count,
             index: Some(index),
             dropped,
-            at_ms: (ui.now * 1000.) as u64,
+            at_ms,
             pts_us,
         });
     }
@@ -309,6 +343,10 @@ impl Embedded {
             Ok(true) => cx.ui.anims.mark_active(),
             Ok(false) => {}
             Err(_) => {
+                #[cfg(feature = "web-timing")]
+                {
+                    self.probe.failed = true;
+                }
                 self.pause();
                 return false;
             }
@@ -354,6 +392,10 @@ impl Embedded {
         self.binding = None;
         self.advance(ui.now);
         if self.player.decode().is_err() {
+            #[cfg(feature = "web-timing")]
+            {
+                self.probe.failed = true;
+            }
             self.pause();
             return false;
         }
@@ -507,6 +549,38 @@ mod tests {
         clip.freeze();
         show(&mut clip, after_loop + 60.);
         assert_eq!(clip.playback_quality(), (6, missed));
+    }
+
+    #[cfg(feature = "web-timing")]
+    #[test]
+    fn only_played_video_with_advancing_submissions_produces_motion_evidence() {
+        let mut clip = Embedded::parse(include_bytes!("fixtures/chart-vp8.webm").to_vec()).unwrap();
+        let mut ui = Ui::new();
+        let mut show = |clip: &mut Embedded, time| {
+            ui.begin(&FrameInput {
+                width: 640,
+                height: 480,
+                scale: 1.,
+                time,
+                ..Default::default()
+            });
+            assert!(clip.draw(&mut ui, 13, Rect::new(0., 0., 384., 216.)));
+            ui.end();
+        };
+        show(&mut clip, 1.);
+        show(&mut clip, 1.2);
+        assert_eq!(clip.decoder_sample(), [0, 0, 0, 0, 1, 0, 0, 0]);
+        clip.play();
+        for i in 0..6 {
+            show(&mut clip, 2. + f64::from(i) * 0.15);
+        }
+        let [started, _, _, failed, total, run, media, wall] = clip.decoder_sample();
+        assert!(started == 1 && failed == 0 && total > run && run >= 3);
+        assert!(media >= 100 && wall >= 100);
+        clip.pause();
+        clip.seek(0.);
+        show(&mut clip, 4.);
+        assert_eq!(&clip.decoder_sample()[5..], &[run, media, wall]);
     }
 
     #[test]

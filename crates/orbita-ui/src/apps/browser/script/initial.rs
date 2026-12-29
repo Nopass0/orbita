@@ -138,7 +138,11 @@ fn part(
         let n = &tree.nodes[i];
         // Only the original light tree may enter a fresh realm. In particular
         // a rendered shadow subtree must never become a light DOM descendant.
-        if n.host || n.scope != 0 || n.assigned {
+        if n.host
+            || n.scope != 0
+            || n.assigned
+            || (n.tag == "video" && tree.media_provider(n.key).is_some())
+        {
             return Err(Fault::Message);
         }
         let parent = if i == 0 { 0 } else { tree.nodes[n.parent].key };
@@ -170,4 +174,34 @@ fn part(
         .ok_or(Fault::Capacity)?;
     batch.setup(message);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_setup_also_rejects_an_existing_page_provider() {
+        let rows = serde_json::json!([
+            [1, 0, "html", [], ""],
+            [2, 1, "head", [], ""],
+            [3, 1, "body", [], ""],
+            [
+                4,
+                3,
+                "video",
+                [],
+                "",
+                0,
+                "blob:https://example.test/0123456789abcdef0123456789abcdef"
+            ]
+        ]);
+        let tree = Tree::replace(rows.as_array().unwrap()).unwrap();
+        assert!(tree.snapshot().is_err());
+        let mut batch = Batch::default();
+        assert!(matches!(
+            queue(&mut batch, &tree, "[]"),
+            Err(Fault::Message)
+        ));
+    }
 }

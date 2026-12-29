@@ -249,9 +249,23 @@ impl Change {
             focus,
             errors,
             extra @ ..,
-        ] = list(&json, 11)?
+        ] = list(&json, if cfg!(feature = "web-timing") { 12 } else { 11 })?
         else {
             return Err(Fault::Message);
+        };
+        #[cfg(feature = "web-timing")]
+        let (playback, extra) = if let [_, _, _, sample] = extra {
+            let mut counters = [0u16; 12];
+            let values = list(sample, counters.len())?;
+            if values.len() != counters.len() {
+                return Err(Fault::Message);
+            }
+            for (out, value) in counters.iter_mut().zip(values) {
+                *out = u16::try_from(key(value)?).map_err(|_| Fault::Message)?;
+            }
+            (Some(counters), &extra[..3])
+        } else {
+            (None, extra)
         };
         let mut scripts = Vec::new();
         let extra = if let [_, _, started] = extra {
@@ -484,6 +498,8 @@ impl Change {
             notes,
             #[cfg(feature = "web-timing")]
             cost: Default::default(),
+            #[cfg(feature = "web-timing")]
+            playback,
             canvases: Vec::new(),
             scripts,
             source,
@@ -537,6 +553,29 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_diagnostics_are_numeric_bounded_and_opt_in() {
+        let packet = |sample: &str| {
+            Change::decode(&alloc::format!(
+                "[null,[],[],null,false,null,null,0,null,[],[],{sample}]"
+            ))
+        };
+        let valid = packet("[0,1,2,3,4,5,6,7,8,9,10,65535]");
+        #[cfg(feature = "web-timing")]
+        assert_eq!(valid.unwrap().playback.unwrap()[11], 65535);
+        #[cfg(not(feature = "web-timing"))]
+        assert!(valid.is_err());
+        for bad in [
+            "null",
+            "[0,0,0,0,0,0,0,0,0,0,0]",
+            "[0,0,0,0,0,0,0,0,0,0,0,65536]",
+            "[0,0,0,0,0,0,0,0,0,0,0,0,0]",
+            r#"[0,0,0,0,0,0,0,0,0,0,0,"private"]"#,
+        ] {
+            assert!(packet(bad).is_err());
+        }
+    }
+
     #[test]
     fn preserving_the_viewport_requires_an_explicit_nonzero_target() {
         let read = |s: &str| {

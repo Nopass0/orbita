@@ -1108,6 +1108,91 @@ fn svg_response_uses_preview_without_executing_active_content() {
 }
 
 #[test]
+fn play_shortcut_targets_only_the_visible_native_video() {
+    use crate::input::{Key, KeyEvent, Modifiers};
+    let mut sys = Broker::default();
+    let mut tab = start(
+        "<a href=/never><video src=/test.mov style='width:336px;height:224px;display:block'></video></a>",
+    );
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    frame(&mut tab, &mut sys, &mut ui, 960, None, false);
+    drain(&mut tab, &mut sys);
+    frame(&mut tab, &mut sys, &mut ui, 960, None, false);
+    let key = tab.resources.loaded_movie().unwrap().0;
+    assert!(matches!(tab.play_target(), Some(media::PlayTarget::Movie(id)) if id == key));
+    tab.session.hidden = true;
+    assert!(!tab.play_visible_video());
+    tab.session.hidden = false;
+    tab.resources.visible_video = Some(key.wrapping_add(1));
+    assert!(!tab.play_visible_video());
+    tab.resources.visible_video = Some(key);
+    let mut press = |tab: &mut Tab, focused, alt| {
+        ui.begin(&FrameInput {
+            time: ui.now + 0.1,
+            width: 960,
+            height: 750,
+            scale: 1.,
+            keys: vec![KeyEvent {
+                key: Key::Char('u'),
+                down: true,
+                mods: Modifiers { ctrl: true, shift: true, alt, ..Default::default() },
+            }],
+            ..Default::default()
+        });
+        tab.ui(
+            &mut AppCx {
+                ui: &mut ui,
+                sys: &mut sys,
+                settings: &mut Settings::default(),
+                stats: &Stats::default(),
+                requests: &mut Vec::new(),
+                focused,
+                wid: 12,
+            },
+            Rect::new(0., 0., 960., 750.),
+        );
+        ui.end();
+    };
+    press(&mut tab, false, false);
+    press(&mut tab, true, true);
+    assert!(!tab.resources.loaded_movie().unwrap().2.playing());
+    press(&mut tab, true, false);
+    assert!(!tab.play_visible_video());
+    let clip = tab.resources.loaded_movie().unwrap().2;
+    assert!(clip.playing() && clip.muted());
+    assert!(tab.pending.is_none() && tab.url() == BASE);
+    assert_eq!(sys.requests, ["https://example.test/test.mov"]);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn play_shortcut_uses_the_native_live_button_once() {
+    let mut tab = start("<video controls src=/hls/live.m3u8 style='width:336px;height:224px;display:block'></video>");
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    frame(&mut tab, &mut sys, &mut ui, 960, None, false);
+    drain(&mut tab, &mut sys);
+    frame(&mut tab, &mut sys, &mut ui, 960, None, false);
+    let key = tab.resources.live_key().unwrap();
+    assert!(matches!(tab.play_target(), Some(media::PlayTarget::Live(id)) if id == key));
+    assert!(tab.play_visible_video());
+    assert!(!tab.play_visible_video());
+    assert_eq!(tab.resources.live_poster(key), Some(true));
+    for _ in 0..20 {
+        tab.session.now += 130;
+        tab.poll(&mut sys);
+        if tab.resources.loaded_movie().is_some() {
+            break;
+        }
+    }
+    let clip = tab.resources.loaded_movie().unwrap().2;
+    assert!(clip.playing() && clip.muted() && clip.live());
+    assert_eq!(sys.requests.len(), 3);
+}
+
+#[test]
 fn direct_media_does_not_refetch_or_grant_file_access() {
     let mut sys = Broker::default();
     let mut tab = Tab::blank(8);
@@ -3414,6 +3499,64 @@ fn lit_html_upgrades_template_and_commits_binding_updates_after_native_click() {
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
+fn media_source_pairs_video_with_early_audio_or_audio_after_its_init() {
+    use base64ct::{Base64, Encoding};
+
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let test = include_str!("script/tests/media_source_tracks.js");
+    for webm in [true, false] {
+        let (picture, sound, header) = if webm {
+            let picture = include_bytes!("../video/fixtures/webm/paired-vp9.webm");
+            let sound = include_bytes!("../video/fixtures/webm/paired-opus.webm");
+            let init = picture
+                .windows(4)
+                .position(|s| s == [0x1f, 0x43, 0xb6, 0x75])
+                .unwrap();
+            (picture.to_vec(), sound.to_vec(), init)
+        } else {
+            let init = include_bytes!("../video/fixtures/dash/init-0.m4s");
+            let picture = [
+                init.as_slice(),
+                include_bytes!("../video/fixtures/dash/part-0-1.m4s"),
+                include_bytes!("../video/fixtures/dash/part-0-2.m4s"),
+            ]
+            .concat();
+            let sound = [
+                include_bytes!("../video/fixtures/dash/init-1.m4s").as_slice(),
+                include_bytes!("../video/fixtures/dash/part-1-1.m4s"),
+                include_bytes!("../video/fixtures/dash/part-1-2.m4s"),
+                include_bytes!("../video/fixtures/dash/part-1-3.m4s"),
+            ]
+            .concat();
+            (picture, sound, init.len())
+        };
+        let picture = Base64::encode_string(&picture);
+        let sound = Base64::encode_string(&sound);
+        for audio_first in [true, false] {
+            let html = alloc::format!(
+                r#"<title>Waiting</title><video id="clip" muted></video><script>
+                const webm={webm},audioFirst={audio_first},header={header};
+                const binary=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+                const picture=binary("{picture}"),sound=binary("{sound}");
+                {test}</script>"#
+            );
+            let mut tab = start(&html);
+            let mut sys = Broker::default();
+            drain(&mut tab, &mut sys);
+            assert_eq!(tab.session.fault, None);
+            assert_eq!(tab.document.title, "sealed", "{webm}/{audio_first}");
+            assert_eq!(tab.session.errors, 0);
+            let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+            assert!(clip.has_audio() && clip.muted() && !clip.loading() && !clip.playing());
+            assert!((1.9..2.1).contains(&clip.duration()));
+            assert_eq!(clip.duration(), clip.buffered());
+            assert!(sys.requests.is_empty());
+        }
+    }
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
 fn media_source_append_events_and_byte_view_are_safe_on_invalid_data() {
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut sys = Broker::default();
@@ -3545,14 +3688,26 @@ fn media_source_abort_drops_unsent_tail_and_preserves_a_new_append() {
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_playback_finishes_a_local_vp9_after_empty_buffer_type_change() {
+    play_local_webm(false);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_object_plays_a_local_vp9_without_overwriting_the_fallback_attribute() {
+    play_local_webm(true);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+fn play_local_webm(direct: bool) {
     use base64ct::{Base64, Encoding};
 
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut sys = Broker::default();
     let data = Base64::encode_string(include_bytes!("../video/fixtures/webm/paired-vp9.webm"));
     let program = include_str!("script/tests/media_source_live.js");
+    let provider = if direct { "data-provider" } else { "" };
     let html = alloc::format!(
-        r#"<button id="run">Play</button><video id="clip" muted></video>
+        r#"<button id="run">Play</button><video id="clip" muted {provider}></video>
         <script>const sample=Uint8Array.from(atob("{data}"),c=>c.charCodeAt(0));
         {program}</script>"#
     );
@@ -3588,6 +3743,81 @@ fn media_source_playback_finishes_a_local_vp9_after_empty_buffer_type_change() {
     assert_eq!(tab.session.fault, None);
     assert_eq!(tab.session.errors, 0);
     assert!(sys.requests.is_empty());
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_waits_for_the_first_prefix_after_a_native_click() {
+    use base64ct::{Base64, Encoding};
+
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let data = Base64::encode_string(include_bytes!("../video/fixtures/webm/paired-vp9.webm"));
+    let test = include_str!("script/tests/media_source_start.js");
+    for mode in [
+        "attach", "open", "pause", "replace", "attach-event", "open-event",
+        "shortcut-event", "shortcut-pause",
+    ] {
+        let mut sys = Broker::default();
+        let html = alloc::format!(
+            r#"<button id="run">Play</button><video id="clip" muted
+            style="display:block;width:240px;height:144px"></video>
+            <script>const mode="{mode}",sample=Uint8Array.from(atob("{data}"),c=>c.charCodeAt(0));
+            {test}</script>"#
+        );
+        let mut tab = start(&html);
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.document.title, "ready", "{mode}");
+        assert!(tab.resources.loaded_movie().is_none());
+        let mut ui = Ui::new();
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        let shortcut = mode.starts_with("shortcut-");
+        if shortcut {
+            assert!(matches!(tab.play_target(), Some(media::PlayTarget::MediaSource(_))));
+            assert!(tab.play_visible_video());
+            assert!(!tab.play_visible_video());
+        } else {
+            let point = button(&tab, &ui, "run").center();
+            click(&mut tab, &mut sys, &mut ui, 390, point);
+        }
+        drain(&mut tab, &mut sys);
+        let cancel = matches!(mode, "pause" | "replace");
+        if cancel {
+            assert_eq!(tab.document.title, "pending", "{mode}");
+            assert!(tab.resources.loaded_movie().is_none());
+            frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+            let point = button(&tab, &ui, "run").center();
+            click(&mut tab, &mut sys, &mut ui, 390, point);
+            drain(&mut tab, &mut sys);
+        }
+        assert_eq!(tab.session.fault, None, "{mode}");
+        assert_eq!(tab.session.errors, 0, "{mode}");
+        let expected = match mode {
+            "shortcut-pause" => "paused",
+            _ if cancel => "AbortError",
+            _ => "started",
+        };
+        assert_eq!(tab.document.title, expected, "{mode}");
+        let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+        assert!(!clip.loading() && clip.buffered() > 1.9, "{mode}");
+        assert_eq!(clip.playing(), !cancel && mode != "shortcut-pause", "{mode}");
+        assert_eq!(clip.muted(), cancel || shortcut, "{mode}");
+        #[cfg(feature = "web-timing")]
+        {
+            let sample = tab.resources.playback_sample().unwrap();
+            assert_eq!(sample[6], 1 + u32::from(mode == "replace"), "{mode}");
+            assert_eq!(sample[9], u32::from(!mode.starts_with("attach")), "{mode}");
+            if shortcut {
+                assert_eq!(&sample[11..], &[0; 5]);
+                assert_eq!(sample[7], u32::from(mode == "shortcut-event"));
+            } else {
+                assert_eq!(&sample[11..], &[1, 1, 0, 1, u32::from(!cancel)], "{mode}");
+            }
+        }
+        if !cancel {
+            assert_eq!(clip.volume(), if shortcut { 100 } else { 35 }, "{mode}");
+        }
+        assert!(sys.requests.is_empty());
+    }
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -4381,6 +4611,48 @@ fn range_foreign_uses_only_public_https_cors_and_never_exposes_private_metadata(
         );
         assert_eq!(sys.requests.len(), usize::from(external));
         assert!(sys.posts.is_empty() && sys.assets.is_empty());
+    }
+}
+
+#[test]
+fn media_capabilities_selects_vp9_and_buffers_a_real_clip_without_network() {
+    use base64ct::{Base64, Encoding};
+
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let data = Base64::encode_string(include_bytes!("../video/fixtures/webm/paired-vp9.webm"));
+    let probe = include_str!("script/tests/media_capabilities.js");
+    let html = alloc::format!(
+        r#"<title>waiting</title><video id="clip" muted></video><script>
+        {probe}
+        chooseVideo().then(mime=>{{
+            const source=new MediaSource(),url=URL.createObjectURL(source);
+            source.onsourceopen=()=>{{
+                URL.revokeObjectURL(url);
+                const buffer=source.addSourceBuffer(mime);
+                buffer.onerror=()=>document.title="rejected";
+                buffer.onupdateend=()=>source.endOfStream();
+                buffer.appendBuffer(Uint8Array.from(atob("{data}"),c=>c.charCodeAt(0)));
+            }};
+            source.onsourceended=()=>document.title="buffered";
+            document.getElementById("clip").src=url;
+        }}).catch(e=>document.title=e.message);
+        </script>"#
+    );
+    for origin in [BASE, "http://example.test/lesson"] {
+        let mut tab = Tab::blank(44);
+        tab.history[0] = origin.into();
+        tab.prefs.record = false;
+        tab.accept(html.as_bytes().to_vec(), "text/html").unwrap();
+        let mut sys = Broker::default();
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.document.title, "buffered", "{origin}");
+        assert_eq!(tab.session.errors, 0);
+        assert!(sys.requests.is_empty());
+        let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+        assert!(!clip.loading() && !clip.playing() && !clip.has_audio());
+        assert!((1.9..2.1).contains(&clip.duration()));
+        assert_eq!(clip.buffered(), clip.duration());
     }
 }
 

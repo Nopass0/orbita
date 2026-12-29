@@ -51,15 +51,22 @@ function cameraPlay(video,value) {
     return true;
 }
 Object.defineProperty(HTMLVideoElement.prototype,"srcObject",{
-    get(){return captureState?.video===this?captureState.stream:null;},
+    get() {
+        if(!(this instanceof HTMLVideoElement)) throw TypeError("Illegal invocation");
+        if(captureState?.video===this) return captureState.stream;
+        return sourceProviders.get(this)?.source??null;
+    },
     set(stream) {
+        if(!(this instanceof HTMLVideoElement)) throw TypeError("Illegal invocation");
         const c=captureState;
-        if(stream==null) {
+        if(stream==null || mediaSourceInstances.has(stream)) {
             if(c?.video===this) detachCamera(c);
+            setProvider(this,stream);
             return;
         }
-        if(!c || c.stream!==stream || !stream.active) throw TypeError("Expected a live camera stream");
+        if(!c || c.stream!==stream || !stream.active) throw TypeError("Expected a media source or live camera stream");
         if(c.video===this) return;
+        setProvider(this,null);
         detachCamera(c);
         c.video=this;
         this._source="";

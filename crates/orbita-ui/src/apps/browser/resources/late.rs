@@ -12,6 +12,7 @@ const SCRIPTS: usize = 16;
 pub(super) struct Allowance {
     fetches: usize,
     scripts: usize,
+    pub(super) sheets: usize,
 }
 
 impl Resources {
@@ -67,7 +68,11 @@ impl Resources {
     #[cfg(any(test, feature = "web-timing"))]
     pub(in crate::apps::browser) fn admission_counts(&self) -> (usize, usize) {
         (
-            self.attempts + self.classic_tickets.len() + self.late.fetches + self.late.scripts,
+            self.attempts
+                + self.classic_tickets.len()
+                + self.late.fetches
+                + self.late.scripts
+                + self.late.sheets,
             self.reserved_imports,
         )
     }

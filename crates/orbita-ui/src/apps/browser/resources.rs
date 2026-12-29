@@ -812,7 +812,9 @@ impl Resources {
             let notify = role == Role::Sheet && prefs.scripts && !initial;
             let inline_svg = self.vector_slot(role, value);
             let overflow = !inline_svg && self.attempts >= REQUESTS;
+            let late_sheet = overflow && notify && self.can_extend_sheets();
             if overflow
+                && !late_sheet
                 && !(initial
                     && role == Role::Script
                     && self.can_extend_classics()
@@ -926,9 +928,11 @@ impl Resources {
                 self.async_classics
                     .insert(key, scripts::AsyncClassic::new(node));
             }
-            if overflow {
-                // Charge a validated URL and integrity descriptor exactly
-                // once, including a request that later fails or is revoked.
+            // Charge a validated URL and integrity descriptor exactly once,
+            // including a request that later fails or is revoked.
+            if late_sheet {
+                self.late.sheets += 1;
+            } else if overflow {
                 self.classic_tickets.insert(key);
             } else {
                 self.admit(inline_svg);

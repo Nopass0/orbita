@@ -148,6 +148,9 @@ pub(super) fn responsive(t: &Tree, i: usize) -> bool {
 }
 
 pub(super) fn url(t: &Tree, i: usize, view: Option<Viewport>) -> Option<&str> {
+    if let Some(url) = t.media_provider(t.nodes[i].key) {
+        return Some(url);
+    }
     if let Some(source) = t.nodes[i].attr("src") {
         return (!source.trim().is_empty()).then_some(source);
     }

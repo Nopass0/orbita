@@ -444,13 +444,15 @@ def main():
                    help="require error-free initial JS publication (public origins need --settle-seconds)")
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
+    p.add_argument("--check-playback", choices=("request", "frames"),
+                   help="observe a Play request or try the native Play shortcut once and require motion")
     p.add_argument("--record-navigation", action="store_true",
                    help="save a silent MP4 of one fixed desktop site (requires ffmpeg)")
     p.add_argument("--origin-site", choices=("both", "youtube", "twitch"), default="both",
                    help="open a single public site on a fresh guest, or both in one tab")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--watch-pages", action="store_true",
-                        help="measure a public YouTube watch page and NASA Twitch channel, no playback")
+                        help="measure a fixed YouTube watch page and NASA Twitch channel")
     target.add_argument("--origins", action="store_true",
                         help="measure YouTube and Twitch home page responses, no playback")
     target.add_argument("--url", default=PYPI)
@@ -471,6 +473,11 @@ def main():
         p.error("--observe-after must be between 0 and 150")
     if args.observe_after and not args.settle_seconds:
         p.error("--observe-after requires a positive --settle-seconds")
+    if args.check_playback and not (args.watch_pages and args.scripts and args.observe_after):
+        p.error("--check-playback requires --watch-pages, --scripts and a positive --observe-after")
+    if args.check_playback == "frames" and (
+            args.phone or args.proxy or args.ca or args.observe_after < 10):
+        p.error("frame checks require a direct desktop guest and at least 10 s of observation")
     if args.record_navigation:
         from web_recording import validate
         try:
@@ -481,7 +488,7 @@ def main():
         p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:
         if args.actions or args.context or args.frames or args.domain:
-            p.error("public page probes use only their two built-in hosts and no actions")
+            p.error("public page probes allow only their built-in hosts and bounded checks")
         if args.scripts and not args.settle_seconds:
             p.error("--scripts on public origins requires a positive --settle-seconds")
         args.url = f"https://{HOSTS[0]}/"

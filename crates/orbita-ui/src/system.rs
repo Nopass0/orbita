@@ -320,6 +320,9 @@ pub trait V8Port: Send {
     /// Optional fixed syntax codes after a failed prototype candidate search.
     #[cfg(feature = "web-timing")]
     fn prototype_site(&self) -> bool { false }
+    /// Fixed reasons for a missing computed key after an unresolved site.
+    #[cfg(feature = "web-timing")]
+    fn prototype_read(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
@@ -421,6 +424,13 @@ pub trait SystemPort {
     /// commands and failures, followed by attachment and index availability.
     #[cfg(feature = "web-timing")]
     fn web_media(&self, _document: u64, _counts: [u32; 10]) {}
+    /// Fixed aggregates for media feature checks and scripted playback.
+    #[cfg(feature = "web-timing")]
+    fn web_playback(&self, _document: u64, _counts: [u32; 16]) {}
+    /// Visibility, keyboard control and native decoder state for this document.
+    /// The final three counters describe one uninterrupted run on one surface.
+    #[cfg(feature = "web-timing")]
+    fn web_decoder(&self, _document: u64, _counts: [u32; 13]) {}
     /// A new picture submitted to the compositor, with its timestamp in
     /// media time. This measures submission, not a hardware scan-out fence.
     #[cfg(feature = "web-timing")]
