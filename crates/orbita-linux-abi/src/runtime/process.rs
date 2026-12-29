@@ -632,7 +632,11 @@ impl Machine<'_> {
         let (space, parked) = if flags & VM != 0 {
             (self.family.active.space.clone(), None)
         } else {
-            let vm = self.vm.fork(self.family.slot()?)?;
+            let slot = self.family.slot()?;
+            #[cfg(all(feature = "fork-profile", not(feature = "tools")))]
+            let vm = launch_time!(self, Fork, self.vm.fork(slot))?;
+            #[cfg(not(all(feature = "fork-profile", not(feature = "tools"))))]
+            let vm = self.vm.fork(slot)?;
             #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
             self.launch.forked(&vm);
             let parked = Parked {

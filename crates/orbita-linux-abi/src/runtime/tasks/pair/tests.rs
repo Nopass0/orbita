@@ -461,6 +461,8 @@ fn cpu_intervals_follow_their_threads_in_both_dispatch_orders() {
         if first == 2 {
             m.rotate(&mut r, true).unwrap();
         }
+        #[cfg(feature = "fork-profile")]
+        m.launch.begin(|| 0);
         let ran = m.with_pair(&mut r, |worker, _, leader| {
             // Query RUSAGE_THREAD on each CPU before either frame resumes.
             call(worker, 98, [1, p + 512, 0]);
@@ -477,6 +479,11 @@ fn cpu_intervals_follow_their_threads_in_both_dispatch_orders() {
             }
         }).unwrap();
         assert!(ran);
+        #[cfg(feature = "fork-profile")]
+        assert_eq!(
+            m.launch.finish().unwrap().charged.map(|c| (c.user_ns, c.system_ns)),
+            [(33_000, 0), (123_000, 7_000), (0, 0)]
+        );
         assert_eq!(m.vm.word(p + 512 + 8), Ok(123));
         assert_eq!(m.vm.word(p + 512 + 24), Ok(7));
         assert_eq!(m.vm.word(p + 768 + 8), Ok(33));

@@ -93,6 +93,8 @@ mod private;
 pub(super) use private::private_fault;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use private::prepare_private_output;
+#[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) use private::fork_activity;
 
 // A parked root has only sparse runtime slots. Its fixed overlay targets
 // the live root's low directory, and is detached until EXCHANGE.

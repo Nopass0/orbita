@@ -55,6 +55,8 @@ test-paired-buffer = ["test-kit", "orbita-hw/paired-buffer", "orbita-linux-abi/p
 test-shared-read = ["test-kit"]
 # Copy private writable anonymous pages at first write, test profiles only.
 test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
+# Observe both sides of a cold comparison without changing fork policy.
+test-fork-profile = ["test-kit", "orbita-linux-abi/fork-profile"]
 # Place just the pinned, position-independent source reader in sparse RX.
 test-source-high-page = ["test-source-plan", "orbita-compat/source-high-page"]
 # Initialize non-page-aligned sparse command data in fresh private frames.

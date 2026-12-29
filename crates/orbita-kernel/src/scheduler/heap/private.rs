@@ -47,6 +47,17 @@ fn family(sched: &mut Scheduler, root: u64) -> Option<&mut PrivateHeap> {
     Some(heap)
 }
 
+/// Read only this stopped family's cumulative counters. Keep the scheduler
+/// lock out of formatting and serial output. Failed lookups have no sample.
+#[cfg(feature = "test-fork-profile")]
+pub(crate) fn fork_activity() -> Option<[u64; 5]> {
+    let mut guard = SCHEDULER.try_lock()?;
+    let stats = &family(guard.as_mut()?, read_cr3())?.fork_stats;
+    Some([
+        stats.pages, stats.user_copy, stats.user_promote, stats.kernel_copy, stats.kernel_promote,
+    ])
+}
+
 fn resolve(heap: &mut PrivateHeap, root: u64, address: u64, error: u64) -> Option<bool> {
     let mut aliases = heap.aliases.try_lock()?;
     let mut fresh = None;

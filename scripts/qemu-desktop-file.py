@@ -13,6 +13,7 @@ import subprocess
 import time
 
 import elf_telegram as tg
+from source_desktop_profile import fork_activity
 from gui_fixture import actions, arguments, gui, run
 
 PROGRAM = (279234536, "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2")
@@ -244,7 +245,7 @@ def checkpoints(out):
     (out / "checkpoints.json").write_text(json.dumps(progress, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False):
+def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -304,6 +305,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False)
     result = summarize(final, changed, disk=bool(disk))
     result.update(owner_activity(final, owner))
     result.update(transfer_stats(final, verified))
+    result.update(fork_activity(final, fork))
     if disk:
         total = media_stats(qmp) - disk_before
         counted = result["disk"]["first"]
@@ -326,11 +328,12 @@ def main():
                         help="verify the selected owner profile at the first frame")
     parser.add_argument("--verified-transfer", action="store_true",
                         help="require admission to reuse the authenticated system allocation")
+    parser.add_argument("--fork", choices=("copy", "cow"), help="require a profiled cold fork")
     args = parser.parse_args()
     args.pkg = lambda image: medium(image, args.program, args.system)
     def trial(*values):
         exercise(*values, disk=args.cpu_accelerator if args.disk else None,
-                 owner=args.owner, verified=args.verified_transfer)
+                 owner=args.owner, verified=args.verified_transfer, fork=args.fork)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
     finally:

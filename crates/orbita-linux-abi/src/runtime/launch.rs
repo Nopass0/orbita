@@ -17,6 +17,18 @@ pub use wayland::WaylandStats;
 /// accepted window. The desktop's own work between turns is excluded.
 #[derive(Default)]
 pub struct LaunchProfile {
+    /// Calls to Memory::fork, including failures before publication.
+    #[cfg(feature = "fork-profile")]
+    pub fork_attempts: u64,
+    /// Total microseconds inside Memory::fork, already included in dispatch.
+    #[cfg(feature = "fork-profile")]
+    pub fork_us: u64,
+    /// Charged CPU intervals for the primary leader, workers and descendants.
+    /// Hardware-entry times exclude page resolution and normal dispatch.
+    #[cfg(feature = "fork-profile")]
+    pub charged: [crate::kernel::CpuTime; 3],
+    #[cfg(feature = "fork-profile")]
+    fork_layout: crate::memory::fork_profile::Layout,
     /// Successful private address-space forks before the first frame.
     pub forks: u64,
     /// Private copied anonymous extents by size, in (count, bytes) pairs.
@@ -65,7 +77,17 @@ pub struct LaunchProfile {
     pub other: u64,
 }
 
+#[cfg(feature = "fork-profile")]
+impl LaunchProfile {
+    /// Page counts from the child mappings of completed memory forks.
+    pub fn fork_pages(&self) -> impl core::fmt::Display {
+        self.fork_layout
+    }
+}
+
 pub(super) enum Part {
+    #[cfg(feature = "fork-profile")]
+    Fork,
     Enter,
     Dispatch(u64),
     Service,
@@ -236,6 +258,11 @@ impl Monitor {
         let Some(p) = &mut self.active else { return };
         let elapsed = (p.now)().saturating_sub(started);
         let total = match part {
+            #[cfg(feature = "fork-profile")]
+            Part::Fork => {
+                p.report.fork_attempts = p.report.fork_attempts.saturating_add(1);
+                &mut p.report.fork_us
+            }
             Part::Enter => {
                 p.entries.elapsed = Some(elapsed);
                 &mut p.report.enter
@@ -260,18 +287,29 @@ impl Monitor {
         *total = total.saturating_add(elapsed);
     }
 
+    #[cfg(feature = "fork-profile")]
+    pub(super) fn charge(&mut self, pid: u64, tid: u64, cpu: crate::kernel::CpuTime) {
+        let Some(p) = &mut self.active else { return };
+        let index = if pid != 1 { 2 } else { usize::from(tid != 1) };
+        p.report.charged[index].add(cpu);
+    }
+
     pub(super) fn forked(&mut self, vm: &crate::memory::Memory) {
         let Some(p) = &mut self.active else { return };
         let report = &mut p.report;
         report.forks = report.forks.saturating_add(1);
         const LOWER_KIB: [u64; 9] = [64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
-        vm.private_fork_sizes(|bytes| {
-            let i = LOWER_KIB.partition_point(|&kib| kib * 1024 <= bytes);
-            let (count, total) = &mut report.anonymous_copies[i];
-            *count = count.saturating_add(1);
-            *total = total.saturating_add(bytes);
-            report.max_anonymous_copy = report.max_anonymous_copy.max(bytes);
-        });
+        vm.private_fork_sizes(
+            |bytes| {
+                let i = LOWER_KIB.partition_point(|&kib| kib * 1024 <= bytes);
+                let (count, total) = &mut report.anonymous_copies[i];
+                *count = count.saturating_add(1);
+                *total = total.saturating_add(bytes);
+                report.max_anonymous_copy = report.max_anonymous_copy.max(bytes);
+            },
+            #[cfg(feature = "fork-profile")]
+            &mut report.fork_layout,
+        );
     }
 
     pub(super) fn timer(&mut self, pid: u64, pc: u64) {

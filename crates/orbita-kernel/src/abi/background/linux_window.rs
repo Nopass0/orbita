@@ -583,6 +583,16 @@ impl Session {
                 }
             }
         }
+        #[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+        if matches!(phase, "first" | "stop") {
+            if let Some([pages, uc, up, kc, kp]) = crate::scheduler::fork_activity() {
+                report.line(format_args!(
+                    "linux: {label} cow {phase} pages={pages} user_copy={uc} user_promote={up} kernel_copy={kc} kernel_promote={kp}"
+                ));
+            } else {
+                report.line(format_args!("linux: {label} cow {phase} unavailable"));
+            }
+        }
         #[cfg(feature = "test-owner-profile")]
         if phase == "first" && self.owner.active() {
             report.line(format_args!("linux: {label} owner first {}", self.owner));
@@ -591,7 +601,30 @@ impl Session {
         if phase == "first"
             && let Some(profile) = self.app.as_mut().and_then(|app| app.finish_launch_profile())
         {
-            if cfg!(feature = "test-owner-profile") && !self.telegram() {
+            #[cfg(feature = "test-fork-profile")]
+            {
+                let cow = cfg!(all(feature = "test-private-fork", not(feature = "parallel-quantum")));
+                report.line(format_args!(
+                    "linux: {label} fork memory first cow={} attempts={} completed={} us={} {}",
+                    u8::from(cow), profile.fork_attempts, profile.forks,
+                    profile.fork_us, profile.fork_pages(),
+                ));
+                let [leader, workers, children] = profile.charged;
+                report.line(format_args!(
+                    "linux: {label} entry ns first leader_user={} leader_system={} workers_user={} workers_system={} children_user={} children_system={}",
+                    leader.user_ns, leader.system_ns, workers.user_ns,
+                    workers.system_ns, children.user_ns, children.system_ns,
+                ));
+                // The packaged profile already publishes its timer samples.
+                if !self.telegram() {
+                    report.line(format_args!(
+                        "linux: Wayland timer samples first client={} linker={} libc={} qt={} text={} wayland={} other={}",
+                        profile.client, profile.linker, profile.libc, profile.qt,
+                        profile.text, profile.wayland, profile.other,
+                    ));
+                }
+            }
+            if cfg!(any(feature = "test-owner-profile", feature = "test-fork-profile")) && !self.telegram() {
                 report.line(format_args!(
                     "linux: Wayland runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} forks={} max_anon_bytes={} top={:?}",
                     profile.enter, profile.dispatch, profile.service,
@@ -779,7 +812,7 @@ impl Session {
                     }
                     self.app = Some(Box::new(app));
                     if window.diagnostics() {
-                        #[cfg(feature = "test-owner-profile")]
+                        #[cfg(any(feature = "test-owner-profile", feature = "test-fork-profile"))]
                         if let Some(app) = &mut self.app {
                             app.profile_launch(desktop::now_us);
                         }

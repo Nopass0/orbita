@@ -37,6 +37,8 @@ pub(super) enum ProtectionDenial {
 
 #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
 mod initialized;
+#[cfg(all(feature = "fork-profile", not(feature = "tools")))]
+pub(crate) mod fork_profile;
 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
 pub(super) mod policy;
 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
@@ -221,8 +223,14 @@ impl Memory {
 
     // Child metadata after a successful fork. Never record addresses or data.
     #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
-    pub(crate) fn private_fork_sizes(&self, mut visit: impl FnMut(u64)) {
+    pub(crate) fn private_fork_sizes(
+        &self,
+        mut visit: impl FnMut(u64),
+        #[cfg(feature = "fork-profile")] shape: &mut fork_profile::Layout,
+    ) {
         for a in &self.areas {
+            #[cfg(feature = "fork-profile")]
+            shape.include(a);
             if a.backed
                 && a.lo >= MAP_BASE
                 && a.anonymous

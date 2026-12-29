@@ -998,6 +998,8 @@ impl<'a> Machine<'a> {
                 });
                 #[cfg(not(feature = "tools"))]
                 let reason = reason.map(|(stop, completed, cpu)| {
+                    #[cfg(feature = "fork-profile")]
+                    self.launch.charge(self.family.pid(), self.tid, cpu);
                     self.family.charge_cpu(&mut self.local, cpu);
                     local_replies = completed;
                     #[cfg(feature = "launch-profile")]

@@ -10,6 +10,10 @@ on:
         description: Reuse the verified system allocation for this launch
         type: boolean
         default: false
+      fork_pair:
+        description: Compare copying with copy-on-write on six fresh boots of the same runner
+        type: boolean
+        default: false
       owner:
         description: Measure entry checks or test a single initial decision
         type: choice
@@ -27,6 +31,7 @@ jobs:
       DISK: ${{ inputs.disk }}
       VERIFIED: ${{ inputs.verified_transfer }}
       OWNER: ${{ inputs.owner }}
+      FORK_PAIR: ${{ inputs.fork_pair }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -60,8 +65,14 @@ jobs:
             compact) features+=,test-compact-owner ;;
             *) exit 2 ;;
           esac
+          if [[ "$FORK_PAIR" == true ]]; then features+=,test-fork-profile; fi
           echo "kernel features $features"
-          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+          build_trial() {
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$2"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
+          }
+          build_trial base "$features"
+          if [[ "$FORK_PAIR" == true ]]; then build_trial cow "$features,test-private-fork"; fi
           cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
       - name: Build the system volume without downloading an application
         run: |
@@ -111,10 +122,24 @@ jobs:
           args=(--owner "$OWNER")
           if [[ "$DISK" == true ]]; then args+=(--disk); fi
           if [[ "$VERIFIED" == true ]]; then args+=(--verified-transfer); fi
-          for trial in first second third; do
+          launch() {
+            local name=$1 image=$2
+            shift 2
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-file.py --cpu-accelerator kvm --program target/Telegram \
-              --system target/desktop.tar --out "target/source-proof/$trial" "${args[@]}"
+              --efi "target/desktop-$image.efi" --system target/desktop.tar \
+              --out "target/source-proof/$name" "${args[@]}" "$@"
+          }
+          for trial in first second third; do
+            if [[ "$FORK_PAIR" != true ]]; then
+              launch "$trial" base
+            elif [[ "$trial" == second ]]; then
+              launch "$trial-cow" cow --fork cow
+              launch "$trial-copy" base --fork copy
+            else
+              launch "$trial-copy" base --fork copy
+              launch "$trial-cow" cow --fork cow
+            fi
           done
       - name: Convert the captured frames
         if: always()

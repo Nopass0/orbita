@@ -111,6 +111,30 @@ class DesktopLaunch(unittest.TestCase):
         with self.assertRaises(ValueError):
             API["session_start"](BOOT + FIXTURE + BEGIN)
 
+    def test_fork_profile_proves_page_sharing_and_complete_timer_accounting(self):
+        fork = API["fork_activity"]
+        copy = ("linux: Wayland fork memory first cow=0 attempts=1 completed=1 us=17 "
+                "reserved=5 zero=0 direct=3 cow_request=0 copy_lendable=5 copy_then_alias=2 "
+                "copy_other_rw=1 copy_other=9\n")
+        cow = copy.replace("cow=0", "cow=1").replace("cow_request=0", "cow_request=5").replace(
+            "copy_lendable=5", "copy_lendable=0")
+        shared = "linux: Wayland cow first pages=5 user_copy=1 user_promote=2 kernel_copy=0 kernel_promote=1\n"
+        base = (TRACE + "linux: Wayland entry ns first leader_user=4 leader_system=1 workers_user=3 "
+                "workers_system=4 children_user=2 children_system=0\n"
+                "linux: Wayland timer samples first client=1 linker=0 libc=1 qt=0 text=0 wayland=0 other=0\n")
+        self.assertEqual(fork(TRACE, None), {})
+        self.assertEqual(fork(base + copy, "copy")["fork"]["copy_lendable"], 5)
+        self.assertEqual(fork(base + cow + shared, "cow")["cow"]["pages"], 5)
+        for log, policy in [(base + cow, "cow"), (base + copy, "cow"), (base + copy, None),
+                            (base + copy + shared, "copy"), (base + copy + copy, "copy"),
+                            (base + cow + shared.replace("pages=5", "pages=4"), "cow"),
+                            (base + cow + shared.replace("user_copy=1", "user_copy=6"), "cow"),
+                            (base + cow + shared.replace("user_copy=1", "user_copy=text"), "cow"),
+                            (base.replace("timers=2", "timers=1") + copy, "copy"),
+                            (base + copy.replace("attempts=1", "attempts=2"), "copy")]:
+            with self.assertRaises(ValueError):
+                fork(log, policy)
+
     def test_only_the_matching_authenticated_system_allocation_can_be_reused(self):
         stats = API["transfer_stats"]
         mark = "desktop-volume: verified_transfer=true\n"

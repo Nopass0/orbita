@@ -207,6 +207,13 @@ impl Machine<'_> {
         }
         // Both intervals elapsed before either request can read CPU totals.
         let [current_cpu, next_cpu] = if leader_first { [cpu[1], cpu[0]] } else { cpu };
+        #[cfg(feature = "fork-profile")]
+        {
+            // Charge each hardware entry once, even when the leader ran
+            // on the AP. CPU sums for overlapping intervals exceed wall time.
+            self.launch.charge(1, self.tid, current_cpu);
+            self.launch.charge(1, next_tid, next_cpu);
+        }
         self.family.charge_cpu(&mut self.local, current_cpu);
         self.family.charge_cpu(&mut self.tasks.pending[i].local, next_cpu);
         // These stops are consumed in the original scheduling order. There

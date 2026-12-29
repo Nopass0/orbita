@@ -373,3 +373,85 @@ fn paired_leader_timers_break_runs_without_stealing_worker_time() {
         (3, 5, 11)
     );
 }
+
+#[cfg(feature = "fork-profile")]
+#[test]
+fn cpu_charges_are_partitioned_once_and_do_not_include_the_next_turn() {
+    use crate::kernel::CpuTime;
+    let mut m = Monitor::default();
+    let charge = |m: &mut Monitor, pid, tid, ns| {
+        m.charge(pid, tid, CpuTime { user_ns: ns, system_ns: 1 });
+    };
+    charge(&mut m, 1, 1, 800);
+    m.begin(|| 100);
+    charge(&mut m, 1, 1, 30);
+    charge(&mut m, 1, 9, 50);
+    charge(&mut m, 1, 2, 20);
+    charge(&mut m, 3, 1, 15);
+    charge(&mut m, 2, 2, 5);
+    let p = m.finish().unwrap();
+    assert_eq!(p.charged.map(|t| (t.user_ns, t.system_ns)), [(30, 1), (70, 2), (20, 2)]);
+    charge(&mut m, 1, 1, 900);
+    m.begin(|| 100);
+    assert_eq!(m.finish().unwrap().charged, [CpuTime::default(); 3]);
+}
+
+#[cfg(feature = "fork-profile")]
+#[test]
+fn only_completed_memory_forks_contribute_layout_and_failed_attempts_keep_time() {
+    use crate::runtime::{Machine, Registers};
+    use crate::store::{Bytes, Store};
+    use alloc::rc::Rc;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use orbita_abi::context::{ALIAS, COPY_RANGE, COMMIT};
+
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    static COPIED: AtomicU64 = AtomicU64::new(0);
+    static DIRECT: AtomicU64 = AtomicU64::new(0);
+    static ZERO: AtomicU64 = AtomicU64::new(0);
+
+    let mut fs = Store::new();
+    let mut machine = Machine::new(&mut fs, false);
+    let vm = &mut machine.vm;
+    let p = vm.allocate(PAGE * 7, PAGE, 3).unwrap();
+    vm.anonymous(p, PAGE * 7).unwrap();
+    vm.put(p, 23).unwrap();
+    vm.advise(p + PAGE, PAGE * 2, 10).unwrap(); // DONTFORK
+    vm.advise(p + PAGE * 3, PAGE, 18).unwrap(); // WIPEONFORK
+    vm.protect(p + PAGE * 6, PAGE, 1).unwrap();
+    vm.allocate(PAGE * 8, PAGE, 0).unwrap();
+    vm.allocate(PAGE * 2, PAGE, 3).unwrap();
+    let shared = vm.allocate(PAGE, PAGE, 3).unwrap();
+    vm.share_with(shared, PAGE, 99, 0, true, core::iter::empty()).unwrap();
+    let file: Bytes = Rc::new(alloc::vec![0; 4096].into());
+    let q = vm.allocate(PAGE, PAGE, 1).unwrap();
+    vm.remember_file(q, PAGE, &file, 0);
+
+    let r = Registers::default();
+    machine.launch.begin(|| CLOCK.fetch_add(11, Relaxed));
+    // Invalid flags never reach Memory::fork. Fail an actual copy after
+    // a child slot has been created. No child metadata must be reported.
+    assert_eq!(machine.fork_process(&r, [0x111, 0, 0, 0, 0, 0]), Err(38));
+    machine.vm.page_probe = Some(|op, _, _, _| op != COMMIT);
+    assert_eq!(machine.fork_process(&r, [17, 0, 0, 0, 0, 0]), Err(12));
+    assert_eq!(machine.vm.word(p), Ok(23));
+    machine.vm.page_probe = Some(|op, _, len, _| {
+        let counter = match op {
+            COPY_RANGE => &COPIED,
+            ALIAS => &DIRECT,
+            COMMIT => &ZERO,
+            _ => panic!("unexpected inheritance operation"),
+        };
+        counter.fetch_add(len / PAGE, Relaxed);
+        true
+    });
+    assert!(machine.fork_process(&r, [17, 0, 0, 0, 0, 0]).is_ok());
+    machine.vm.page_probe = None;
+    let profile = machine.launch.finish().unwrap();
+    assert_eq!((profile.fork_attempts, profile.forks, profile.fork_us), (2, 1, 22));
+    assert_eq!([COPIED.load(Relaxed), DIRECT.load(Relaxed), ZERO.load(Relaxed)], [7, 1, 1]);
+    assert_eq!(
+        alloc::format!("{}", profile.fork_pages()),
+        "reserved=8 zero=1 direct=1 cow_request=0 copy_lendable=3 copy_then_alias=1 copy_other_rw=2 copy_other=1",
+    );
+}

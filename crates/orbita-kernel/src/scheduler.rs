@@ -31,6 +31,8 @@ mod heap;
 pub(crate) use heap::fresh_tlb;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::prepare_private_output;
+#[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+pub(crate) use heap::fork_activity;
 pub(crate) use heap::commit_stack;
 #[cfg(feature = "test-source-prefix")]
 pub(crate) use heap::commit_shifted_image;
