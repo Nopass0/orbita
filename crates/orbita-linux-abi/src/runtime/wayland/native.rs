@@ -531,6 +531,14 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Successful self-execs and hardware-fault publications of this
+    /// selected main only. Counts exclude tools, mapped files and copyin.
+    #[cfg(all(feature = "source-reuse-stats", not(any(feature = "tools", target_os = "orbita"))))]
+    pub fn reuse_stats(&self) -> Option<impl core::fmt::Display + '_> {
+        self.machine.fs.pending.selected.as_ref()?;
+        Some(&self.machine.reuse)
+    }
+
     /// Take one aggregate of authenticated system reads for this family.
     /// The optional probe retains no file content, names or page numbers.
     #[cfg(all(feature = "source-index-reads", not(any(feature = "tools", target_os = "orbita"))))]

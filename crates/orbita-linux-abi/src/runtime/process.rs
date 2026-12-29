@@ -1109,6 +1109,12 @@ impl Machine<'_> {
         self.local.keep_pending(previous);
         self.clear_tid = 0;
         self.family.active.execed = true;
+        #[cfg(all(feature = "source-reuse-stats", not(any(feature = "tools", target_os = "orbita"))))]
+        if let (Some(main), Some(selected)) = (source, &self.fs.pending.selected)
+            && core::ptr::eq(main, &selected.main)
+        {
+            self.reuse.executed(self.family.pid());
+        }
         self.family.active.initializing_maps = false;
         self.tasks = Tasks::default();
         self.dispositions.iter_mut().for_each(Action::after_exec);

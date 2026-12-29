@@ -12,6 +12,10 @@ mod command;
 #[derive(Clone)]
 pub(super) struct Mapping {
     file: Rc<Member>,
+    #[cfg(feature = "source-reuse")]
+    selection: Option<alloc::rc::Weak<()>>,
+    #[cfg(feature = "source-reuse-stats")]
+    publication: Option<core::cell::Cell<(u32, u64, bool)>>,
     base: u64,
     end: u64,
 }
@@ -38,6 +42,45 @@ impl Memory {
     #[cfg(any(feature = "source-reexec", feature = "source-crashpad"))]
     pub(crate) fn active_source(&self, source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool {
         self.parked == 0 && self.primary.as_ref().is_some_and(|m| m.file.owns_source(source))
+    }
+
+    // Only a freshly checked admission may label an image. A fork
+    // retains the label and any replacement starts without one.
+    #[cfg(feature = "source-reuse")]
+    pub(crate) fn bind_selection(&mut self, selection: &Rc<()>) -> bool {
+        let Some(mapping) = self.primary.as_mut() else { return false };
+        if self.parked != 0 || mapping.selection.is_some() {
+            return false;
+        }
+        mapping.selection = Some(Rc::downgrade(selection));
+        true
+    }
+
+    #[cfg(feature = "source-reuse")]
+    pub(crate) fn has_selection(&self, selection: &Rc<()>) -> bool {
+        self.primary.as_ref().and_then(|m| m.selection.as_ref())
+            .is_some_and(|id| id.ptr_eq(&Rc::downgrade(selection)))
+    }
+
+    // Attach to a successfully validated main. The marker follows the
+    // mapping over fork and exchange, never a path, fd or numeric PID.
+    #[cfg(feature = "source-reuse-stats")]
+    pub(crate) fn observe_selection(&mut self) {
+        if let Some(mapping) = self.primary.as_mut() {
+            mapping.publication = Some(Default::default());
+        }
+    }
+
+    #[cfg(feature = "source-reuse-stats")]
+    fn published(&self, rights: u32, pages: u64, shared: bool) {
+        if let Some(event) = self.primary.as_ref().and_then(|m| m.publication.as_ref()) {
+            event.set((rights, pages, shared));
+        }
+    }
+
+    #[cfg(feature = "source-reuse-stats")]
+    pub(crate) fn take_publication(&self) -> Option<(u32, u64, bool)> {
+        Some(self.primary.as_ref()?.publication.as_ref()?.take())
     }
 
     pub(crate) fn has_primary(&self) -> bool {
@@ -127,7 +170,13 @@ impl Memory {
             self.areas[index].prot = 1;
             self.areas[index].immutable = true;
         }
-        self.primary = Some(Mapping { file, base, end });
+        self.primary = Some(Mapping {
+            file, base, end,
+            #[cfg(feature = "source-reuse")]
+            selection: None,
+            #[cfg(feature = "source-reuse-stats")]
+            publication: None,
+        });
         self.merge(first, last);
         Ok(())
     }
@@ -377,6 +426,10 @@ impl Memory {
                     fault_ns,
                     publish_ns,
                 });
+            }
+            #[cfg(feature = "source-reuse-stats")]
+            if hardware {
+                self.published(prot, pages, false);
             }
             m.file.installed_primary(crate::store::pending::Installed {
                 #[cfg(feature = "demand-block")]

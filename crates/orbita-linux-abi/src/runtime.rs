@@ -64,6 +64,8 @@ mod metrics;
 #[cfg(all(feature = "tools", any(test, target_os = "orbita")))]
 mod outbound;
 mod process;
+#[cfg(all(feature = "source-reuse-stats", not(any(feature = "tools", target_os = "orbita"))))]
+mod reuse;
 #[cfg(all(test, not(feature = "tools")))]
 mod remap;
 #[cfg(feature = "tools")]
@@ -175,6 +177,8 @@ struct Machine<'a> {
     tail: tail::Tail,
     exit: Option<i32>,
     family: process::Family,
+    #[cfg(all(feature = "source-reuse-stats", not(any(feature = "tools", target_os = "orbita"))))]
+    reuse: reuse::Report,
     tasks: tasks::Tasks,
     #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
     parallel: tasks::Parallel,
@@ -207,12 +211,29 @@ impl<'a> Machine<'a> {
         #[cfg(feature = "launch-touch")]
         { self.vm.arrival = None; }
         #[cfg(feature = "demand-reuse")]
-        let ok = self.vm.fault_primary_from(address, error, self.family.parked_memory());
+        let ok = {
+            // The desktop opt-in must not change the fault path of an
+            // unselected executable or a helper inheriting the same Store.
+            #[cfg(feature = "source-reuse")]
+            let eligible = self.fs.pending.selected.as_ref()
+                .is_some_and(|selected| selected.owns_mapping(&self.vm));
+            #[cfg(not(feature = "source-reuse"))]
+            let eligible = true;
+            if eligible {
+                self.vm.fault_primary_from(address, error, self.family.parked_memory())
+            } else {
+                self.vm.fault_primary(address, error)
+            }
+        };
         #[cfg(not(feature = "demand-reuse"))]
         let ok = self.vm.fault_primary(address, error);
         #[cfg(feature = "launch-touch")]
         if ok && let Some(arrival) = self.vm.arrival.take() && self.family.pid() == 1 {
             self.launch.touch_fault(arrival, error == 20);
+        }
+        #[cfg(feature = "source-reuse-stats")]
+        if ok && let Some((rights, pages, shared)) = self.vm.take_publication() {
+            self.reuse.published(self.family.pid(), rights, pages, shared);
         }
         self.finish_system(started, ok);
         if ok { PrimaryFault::Resolved } else { PrimaryFault::Failed }
@@ -276,6 +297,8 @@ impl<'a> Machine<'a> {
             tail: tail::Tail::default(),
             exit: None,
             family: process::Family::default(),
+            #[cfg(all(feature = "source-reuse-stats", not(any(feature = "tools", target_os = "orbita"))))]
+            reuse: reuse::Report::default(),
             tasks: tasks::Tasks::default(),
             #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
             parallel: tasks::Parallel::default(),

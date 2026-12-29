@@ -8,6 +8,9 @@ use super::Reader;
 
 pub(crate) struct Selected {
     pub(crate) main: SourceMain,
+    // One weak identity per address space. No file data or page cache.
+    #[cfg(feature = "source-reuse")]
+    session: Rc<()>,
     file: Rc<Member>,
     interpreter: Bytes,
     #[cfg(feature = "source-desktop-index")]
@@ -19,9 +22,35 @@ impl Selected {
         name == "/proc/self/exe" || name == self.file.name
     }
 
+    #[cfg(feature = "source-reuse")]
+    pub(crate) fn owns_mapping(&self, vm: &Memory) -> bool {
+        vm.has_selection(&self.session)
+    }
+
+    pub(crate) fn active(&self, fs: &Store, vm: &Memory, key: &str) -> bool {
+        #[cfg(feature = "source-reuse")]
+        if !self.owns_mapping(vm) {
+            return false;
+        }
+        self.matches(fs, vm, key)
+    }
+
+    pub(crate) fn activate(&self, fs: &Store, vm: &mut Memory, key: &str) -> bool {
+        if !self.matches(fs, vm, key) {
+            return false;
+        }
+        #[cfg(feature = "source-reuse")]
+        if !vm.bind_selection(&self.session) {
+            return false;
+        }
+        #[cfg(feature = "source-reuse-stats")]
+        vm.observe_selection();
+        true
+    }
+
     /// Checked on the old image before the atomic exchange and on the
     /// replacement before start_loaded publishes any new proc records.
-    pub(crate) fn active(&self, fs: &Store, vm: &Memory, key: &str) -> bool {
+    fn matches(&self, fs: &Store, vm: &Memory, key: &str) -> bool {
         let Some(source) = self.main.disk_source() else { return false };
         if key != self.file.name || super::super::is_kernel_tree(key)
             || fs.links.get("/proc/self/exe").map(|s| s.as_str()) != Some(key)
@@ -56,15 +85,17 @@ impl Selected {
 impl Store {
     /// Initial activation only. Incomplete or resident plans do not create
     /// an exec capability. The retained plan owns offsets, never a file copy.
-    pub(crate) fn retain_selected_main(&mut self, path: &str, main: SourceMain, vm: &Memory) {
+    pub(crate) fn retain_selected_main(&mut self, path: &str, main: SourceMain, vm: &mut Memory) {
         let Some(file) = self.pending.files.get(path) else { return };
         let Some(interpreter) = self.command_images.get(INTERPRETER) else { return };
         let selected = Selected {
             main, file: file.clone(), interpreter: interpreter.clone(),
+            #[cfg(feature = "source-reuse")]
+            session: Rc::new(()),
             #[cfg(feature = "source-desktop-index")]
             system: self.pending.system.clone(),
         };
-        if self.pending.selected.is_none() && selected.active(self, vm, path) {
+        if self.pending.selected.is_none() && selected.activate(self, vm, path) {
             self.pending.selected = Some(Rc::new(selected));
         }
     }

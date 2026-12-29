@@ -12,10 +12,26 @@ struct Run {
     len: u64,
 }
 
+impl Mapping {
+    fn same_image(&self, other: &Self) -> bool {
+        // Independently installed commands have distinct readers. Only
+        // the same live admission may join them, even for identical files.
+        #[cfg(feature = "source-reuse")]
+        match (&self.selection, &other.selection) {
+            (Some(a), Some(b)) => return a.ptr_eq(b) && a.strong_count() != 0
+                && self.file.len == other.file.len
+                && self.end - self.base == other.end - other.base,
+            (None, None) => {}
+            _ => return false,
+        }
+        Rc::ptr_eq(&self.file, &other.file)
+    }
+}
+
 impl Memory {
     fn clean_run(&self, active: &Mapping, page: u64, rights: u32, peer: &Self) -> Option<Run> {
         let previous = peer.primary.as_ref()?;
-        if peer.parked == 0 || !Rc::ptr_eq(&active.file, &previous.file) {
+        if peer.parked == 0 || !active.same_image(previous) {
             return None;
         }
         let offset = page.checked_sub(active.base)?;
@@ -30,6 +46,12 @@ impl Memory {
             || area.dont_fork
             || area.wipe_on_fork
         {
+            return None;
+        }
+        // A new reader never inherits its peer's authority. The active
+        // reader is also checked immediately before the alias transaction.
+        #[cfg(feature = "source-reuse")]
+        if previous.selection.is_some() && !previous.file.primary_authorized() {
             return None;
         }
         // Bound the same file offsets in both roots. Never cross a VMA
@@ -84,6 +106,8 @@ impl Memory {
             {
                 return false;
             }
+            #[cfg(feature = "source-reuse-stats")]
+            self.published(rights, run.len / PAGE, true);
             file.installed_primary(Installed {
                 #[cfg(feature = "demand-block")]
                 first_page,

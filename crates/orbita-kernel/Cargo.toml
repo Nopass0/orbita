@@ -41,6 +41,12 @@ desktop-usb-crashpad = [
 ]
 # Optional direct re-exec of the already admitted, read-only application.
 desktop-usb-reexec = ["desktop-usb-files", "orbita-linux-abi/source-reexec"]
+# Allow the same admitted image to reuse unchanged RX/RO pages in a stopped peer.
+desktop-usb-reuse = ["desktop-usb-reexec", "orbita-linux-abi/source-reuse"]
+# Optional first-frame counts on both sides of a reexec comparison.
+desktop-usb-reuse-stats = [
+    "desktop-usb-outcome", "desktop-usb-reexec", "orbita-linux-abi/source-reuse-stats",
+]
 # Share only the verified FAT mirror snapshot on first requests for private data.
 desktop-usb-resource-table = ["desktop-usb-resources", "orbita-fs/resource-table"]
 # Only the two authenticated, embedded one-page readers use this extra private root.

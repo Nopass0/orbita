@@ -8,6 +8,11 @@ use crate::{
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering::Relaxed;
 
+#[cfg(feature = "source-reuse")]
+mod reuse;
+#[cfg(feature = "source-reuse-stats")]
+mod stats;
+
 const PROGRAM: &str = "/usr/bin/selected";
 const PROC: &str = "/proc/self/exe";
 

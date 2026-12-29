@@ -49,7 +49,11 @@ def chain(volume, key):
 
 def checked(value, client, *, shared_index=False):
     """Check the physical addressing as well as the cluster numbers."""
-    files = payloads(client, shared_index)
+    return checked_files(value, payloads(client, shared_index))
+
+
+def checked_files(value, files):
+    """Check one contiguous ordered set of shared files and its FAT geometry."""
     fields = {"sectors_per_cluster", "first_data_lba", *files}
     if (type(value) is not dict or set(value) != fields
             or type(value["sectors_per_cluster"]) is not int
@@ -75,6 +79,11 @@ def checked(value, client, *, shared_index=False):
 
 
 def allocation(image, client, *, shared_index=False):
+    return allocation_for(image, payloads(client, shared_index))
+
+
+def allocation_for(image, files):
+    """Read the locations of every named comparison file, including data and helpers."""
     if image.stat().st_size != disk.CAPACITY * 512:
         raise ValueError("different USB capacity")
     with image.open("rb") as stream:
@@ -83,9 +92,9 @@ def allocation(image, client, *, shared_index=False):
         physical = disk.verify_fat32(stream, boot, disk.SECTORS)
         first_data = disk.START + 32 + 2 * struct.unpack_from("<I", boot, 36)[0]
     volume = disk.partition(image)
-    runs = {key: chain(volume, path) for key, (path, _) in payloads(client, shared_index).items()}
-    return checked(dict(sectors_per_cluster=physical["sectors_per_cluster"], first_data_lba=first_data,
-                        **runs), client, shared_index=shared_index)
+    runs = {key: chain(volume, path) for key, (path, _) in files.items()}
+    return checked_files(dict(sectors_per_cluster=physical["sectors_per_cluster"],
+                              first_data_lba=first_data, **runs), files)
 
 
 def read_floor(client, indexed):

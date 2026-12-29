@@ -16,10 +16,11 @@ def check(row, pid, kind, size):
             or any(type(n) is not int or not 0 <= n < 1 << 64 for n in row.values())
             or type(pid) is not int or not 1 <= pid < 1 << 32
             or (row["pid"], row["kind"], row["system_bytes"]) != (pid, kind, size)
-            or not size or kind not in (0, 1)
+            or type(kind) is not int or kind not in (0, 1, 2)
+            or type(size) is not int or not size
             or not row["frame"] or not row["turns"]
             or (kind == 0 and (row["archive_us"] or not row["transfer_us"]))
-            or (kind == 1 and (row["transfer_us"] or not row["archive_us"]))
+            or (kind in (1, 2) and (row["transfer_us"] or not row["archive_us"]))
             or any(not row[k] for k in ("reader_us", "system_us", "open_us", "active_us"))
             or sum(row[k] for k in BREAKDOWN) != row["accepted_us"]
             or row["accepted_us"] + row["handoff_us"] != row["submitted_us"]):

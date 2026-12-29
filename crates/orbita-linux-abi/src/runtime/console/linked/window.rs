@@ -81,7 +81,7 @@ impl Main {
         #[cfg(feature = "source-reexec")]
         if let Some(selected) = &machine.fs.pending.selected
             && core::ptr::eq(&selected.main, self)
-            && !selected.active(&machine.fs, &machine.vm, path)
+            && !selected.activate(&machine.fs, &mut machine.vm, path)
         {
             return Err(INVALID.into());
         }
@@ -161,7 +161,7 @@ impl Main {
         let regs = machine.start_loaded(path, args, env, Some(INTERPRETER), image)?;
         #[cfg(feature = "source-reexec")]
         if self.disk_source().is_some() {
-            machine.fs.retain_selected_main(path, self, &machine.vm);
+            machine.fs.retain_selected_main(path, self, &mut machine.vm);
         }
         Ok(regs)
     }

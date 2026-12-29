@@ -14,6 +14,8 @@ import time
 
 import desktop_browser
 import desktop_release as release
+import desktop_reuse as reuse
+import desktop_reuse_pair as paired
 import desktop_failure
 import desktop_setup
 import desktop_usb
@@ -98,7 +100,7 @@ def status(job, samples):
     return "window_candidate"
 
 
-def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
+def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -114,6 +116,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
     before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True)
     baseline = DISK["media_stats"](qmp, operations=True)
     start, released = USB["press_run"](qmp, target, serial, before)
+    dialog = reuse.Dialog(arm, start, released) if arm else None
     frames, samples = [], []
     deadline = start + 45_000_000_000
     saw_window = None
@@ -139,10 +142,24 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
             if setup is None and browser is None:
                 deadline = min(deadline, start + saw_window + 4_000_000_000)
         frame, sample = record()
-        if saw_window is not None:
+        if saw_window is not None and dialog is None:
             samples.append(round(changed(initial["selected"], frame, (435, 205, 1485, 895)), 5))
         if time.monotonic_ns() >= deadline:
             break
+        if dialog is not None:
+            if dialog.observe(job, frame, sample):
+                break
+            if saw_window is not None:
+                time.sleep(.05)
+            else:
+                # Sample a background frame at most once a second, but request
+                # a fresh one promptly on the first accepted-window marker.
+                until = time.monotonic_ns() + 1_000_000_000
+                while time.monotonic_ns() < until:
+                    time.sleep(.02)
+                    if USB["WINDOW"] in serial.read_text(errors="replace")[len(before):]:
+                        break
+            continue
         if setup is not None:
             action = setup.observe(job, frame, sample)
             if action and len(frames) < 59:
@@ -199,6 +216,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
         report["first_run"] = browser.report
         report["interaction_confirmed"] = len(browser.report["seen"]) == 3
         report["navigation_confirmed"] = False
+    if dialog is not None:
+        dialog.finish(report, before, after, root / "packages.img")
+        result = report["result"]
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
@@ -207,6 +227,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
     confirmed = report["interaction_confirmed"] if setup else result == "window_candidate"
     if browser is not None:
         confirmed = result == "first_run_dismissed"
+    if dialog is not None:
+        confirmed = result == "dialog_confirmed"
     if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
@@ -235,7 +257,7 @@ def verify_inputs(pins, app, program, resources, tools=()):
         raise ValueError("unexpected program or data on USB")
 
 
-def boot(args, program):
+def boot(args, program, *, arm=None):
     pins = {}
     resources = release.resources_for(args.app, program) if args.resources else []
     tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
@@ -244,12 +266,13 @@ def boot(args, program):
         if pins:
             raise ValueError("require one fresh boot")
         report = BUILD["build"](image, args.efi, args.system, args.index, [program],
-                                extra=args.extra, resources=resources, tools=tools)
+                                extra=args.extra, resources=resources, tools=tools,
+                                first=tuple(reuse.COMMON) if arm else ())
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
         verify_inputs(pins, args.app, program, resources, tools)
 
     args.pkg = media
-    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run),
+    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run, arm=arm),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -260,6 +283,8 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
+    parser.add_argument("--paired-efi", type=Path,
+                        help="compare --efi control to this shared-page EFI in six fresh offline boots")
     parser.add_argument("--first-run", action="store_true",
                         help="verify and disable both options in the offline Yandex dialog before continuing")
     roots = parser.add_mutually_exclusive_group()
@@ -270,10 +295,16 @@ if __name__ == "__main__":
         parser.error("only Yandex needs the two complete indexed volumes")
     if args.first_run and not args.crashpad_root:
         parser.error("--first-run requires --crashpad-root")
+    if args.paired_efi and (not args.crashpad_root or args.first_run or args.cpu_accelerator != "kvm"):
+        parser.error("--paired-efi requires --crashpad-root, KVM and no --first-run")
     if args.crashpad_root:
         if args.app != "yandex" or not args.resources:
             parser.error("--crashpad-root requires Yandex and --resources")
-        boot(args, args.crashpad_root / release.private.BROWSER.owner)
+        program = args.crashpad_root / release.private.BROWSER.owner
+        if args.paired_efi:
+            paired.compare(args, program, boot)
+        else:
+            boot(args, program)
     elif args.updater_root:
         if args.app != release.private.PARENT or not args.resources:
             parser.error("--updater-root requires Discord and --resources")

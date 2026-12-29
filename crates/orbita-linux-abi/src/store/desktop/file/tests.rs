@@ -26,6 +26,10 @@ pub(crate) mod disk {
     }
 
     pub(crate) fn checked(file: Arc<dyn FileSource>) -> SourceMain {
+        checked_regions(file, 0x1000)
+    }
+
+    pub(crate) fn checked_regions(file: Arc<dyn FileSource>, text: u32) -> SourceMain {
         let reader: Vec<u8> = READER.lines().flat_map(|line| {
             (0..line.len()).step_by(2).map(move |i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
         }).collect();
@@ -33,13 +37,13 @@ pub(crate) mod disk {
         console.bind_desktop_disk(file).unwrap();
         let mut host = Buffer([0; 4096]);
         for (nr, at, n) in [(0, 0, 16), (0, 0, 48), (0, 0, 12 * 56), (17, 0x4300, 720),
-                            (17, 0x1000, 28), (17, 0x1200, 3293)] {
+                            (17, u64::from(text), 28), (17, u64::from(text) + 0x200, 3293)] {
             assert_eq!(console.desktop_disk_read(&mut host, nr, [0, 0, n, at, 0, 0]), Action::Resume(n));
         }
         let mut response = Vec::from(*b"ORBRNG\x01\x01");
         for word in [
-            0x304u32, 12, 3, 0x104, 0, 0, 0x1000, 0x1000, 5,
-            0x1000, 0x1000, 0x3000, 0x3000, 4,
+            0x304u32, 12, 3, 0x104, 0, 0, text, text, 5,
+            text, text, 0x4000 - text, 0x4000 - text, 4,
             0x5100, 0x4100, 0x1f00, 0x8000, 6,
         ] {
             response.extend_from_slice(&word.to_le_bytes());

@@ -115,6 +115,12 @@ impl Session {
                 self.presented_owner = Some(owner);
             }
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
+            #[cfg(feature = "desktop-usb-reuse-stats")]
+            if let Some(app) = self.app.as_ref()
+                && let Some(report) = app.reuse_stats()
+            {
+                orbita_platform::log_record_fmt(format_args!("usb-reuse: pid={owner} {report}"));
+            }
             #[cfg(feature = "desktop-source-reader-root")]
             if let Some(pid) = t.private_reader {
                 orbita_platform::log_record_fmt(format_args!(

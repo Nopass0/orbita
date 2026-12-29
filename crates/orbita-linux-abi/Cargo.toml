@@ -44,6 +44,10 @@ source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Retain the selected file plan only for direct exec by its active image.
 source-reexec = ["source-desktop-disk"]
+# Share only resident immutable leaves of one selected disk main across exec.
+source-reuse = ["source-reexec", "demand-reuse"]
+# Count committed selected-main fault pages with or without alias reuse.
+source-reuse-stats = ["source-reexec"]
 # Limit only RX hardware reads of an immutable original file to 32 KiB.
 source-rx32 = ["source-desktop-disk"]
 # Exact 32-page data groups only through a paired immutable file.

@@ -53,6 +53,10 @@ impl Memory {
             file,
             base,
             end: base + last,
+            #[cfg(feature = "source-reuse")]
+            selection: None,
+            #[cfg(feature = "source-reuse-stats")]
+            publication: None,
         });
         Ok(())
     }
