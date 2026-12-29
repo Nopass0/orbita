@@ -20,6 +20,8 @@ mod logbook_tests;
 mod members_tests;
 #[cfg(test)]
 mod notesize_tests;
+#[cfg(test)]
+mod palette_tests;
 mod share;
 #[cfg(test)]
 mod tune_tests;

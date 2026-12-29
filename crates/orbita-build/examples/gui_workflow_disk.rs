@@ -479,7 +479,7 @@ fn main() {
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults"
-        | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune"
+        | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -523,6 +523,8 @@ fn main() {
                 ("/home/user/Загрузки/Pocket.apk", include_bytes!("../../orbita-apk/tests/pocket/Pocket.apk"))
             } else if action == "seed-android-selfapk" {
                 ("/home/user/Загрузки/SelfApk.apk", include_bytes!("../../orbita-apk/tests/selfapk/SelfApk.apk"))
+            } else if action == "seed-android-palette" {
+                ("/home/user/Загрузки/Palette.apk", include_bytes!("../../orbita-apk/tests/palette/Palette.apk"))
             } else if action == "seed-android-tune" {
                 ("/home/user/Загрузки/Tune.apk", include_bytes!("../../orbita-apk/tests/tune/Tune.apk"))
             } else if action == "seed-android-notesize" {

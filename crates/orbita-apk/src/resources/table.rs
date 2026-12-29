@@ -1,6 +1,7 @@
 //! Android ResTable (resources.arsc), one 0x7f package with dense
 //! type tables and optional translations. Sizes and offsets are relative to their chunk.
 use super::*;
+mod arrays;
 mod icon;
 pub(in crate::resources) mod preview;
 use locale::{Locale, MAX_VARIANTS};
@@ -162,13 +163,30 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
             }
             let locale = Locale::configuration(configuration)?;
             let translated = locale != Locale::default();
-            if translated && (kind != "string" || variants.is_empty()) || !variants.insert(locale) {
+            if translated && (!matches!(kind.as_str(), "string" | "array") || variants.is_empty())
+                || !variants.insert(locale)
+            {
                 return Err(Bad);
             }
             if variants.len() > locale::MAX_LANGUAGES + 1 {
                 return Err(Error::Limit);
             }
             let body = &raw[start..];
+            if kind == "array" {
+                arrays::read(
+                    &raw[h..start],
+                    body,
+                    id,
+                    locale,
+                    &keys,
+                    &values,
+                    &mut table.res,
+                )?;
+                if !rest.starts_with(&0x201u16.to_le_bytes()) {
+                    break;
+                }
+                continue;
+            }
             let mut offsets = BTreeSet::new();
             for i in 0..count {
                 let off = word(raw, h + 4 * i)?;

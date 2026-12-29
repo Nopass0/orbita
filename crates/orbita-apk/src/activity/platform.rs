@@ -60,6 +60,26 @@ impl Budget {
         Ok(Value::Array(index))
     }
 
+    fn resource_array(&mut self, p: &Program, id: u32) -> Result<Value> {
+        let items = p.resources.string_array(id)?;
+        if self.arrays.len() >= ARRAY_COUNT || items.len() > crate::resources::MAX_ARRAY_ITEMS {
+            return Err(Error::Budget);
+        }
+        let key = self.arrays.len() as u8;
+        self.arrays
+            .push(items.iter().copied().map(Value::Resource).collect());
+        Ok(Value::ResourceArray(key))
+    }
+
+    pub(super) fn resource_item(&self, key: u8, index: Value) -> Result<Value> {
+        let index = usize::try_from(index.int()?).map_err(|_| Bad)?;
+        self.arrays
+            .get(usize::from(key))
+            .and_then(|array| array.get(index))
+            .copied()
+            .ok_or(Bad)
+    }
+
     pub(super) fn store(&mut self, array: Value, index: i32, value: Value) -> Result<()> {
         let key = match array {
             Value::Array(key)
@@ -68,6 +88,7 @@ impl Budget {
                 key
             }
             Value::Projection(key) if value.matches(Field::String) && value != Value::Int(0) => key,
+            Value::ResourceArray(key) if value.matches(Field::String) => key,
             _ => return Err(Bad),
         };
         let n = usize::try_from(index).map_err(|_| Bad)?;
@@ -177,6 +198,9 @@ impl State {
             (GetResources, [This | Value::Application]) => Value::Resources,
             (ResourceString, [Value::Resources, Value::Int(id)]) => {
                 Value::Resource(p.resources.reference(*id as u32)?)
+            }
+            (ResourceStringArray, [Value::Resources, Value::Int(id)]) => {
+                b.resource_array(p, *id as u32)?
             }
             (Resolver, [This | Value::Application]) => Value::Resolver,
             (SecureSetting, [Value::Resolver, key]) => {

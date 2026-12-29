@@ -62,6 +62,7 @@ EXAMPLES = {
     "atomic": ("Tickets", "TicketActivity"),
     "tune": ("Tune", "TuneActivity"),
     "notesize": ("Notesize", "NotesizeActivity"),
+    "palette": ("Palette", "PaletteActivity"),
     "logbook": ("Logbook", "LogbookActivity"),
     "defaults": ("Defaults", "DefaultsActivity"),
     "members": ("Members", "MemberActivity"),
@@ -294,6 +295,8 @@ if __name__ == "__main__":
                          help="build two Activities sharing the Application context across DEX files")
     samples.add_argument("--tune", action="store_const", dest="example", const="tune",
                          help="test nested changes with a SharedPreferences listener")
+    samples.add_argument("--palette", action="store_const", dest="example", const="palette",
+                         help="read and independently edit localized string arrays")
     samples.add_argument("--notesize", action="store_const", dest="example", const="notesize",
                          help="recover a malformed decimal preference in Application.onCreate")
     samples.add_argument("--logbook", action="store_const", dest="example", const="logbook",

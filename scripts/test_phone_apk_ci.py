@@ -49,6 +49,7 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(inputs["tune"]["type"], "boolean")
         self.assertEqual(inputs["tune"]["default"], "false")
         self.assertIn("test_qemu_apk_tune", path.read_text())
+        self.assertIn("test_qemu_apk_palette", path.read_text())
         self.assertEqual(inputs["notesize"]["type"], "boolean")
         self.assertEqual(inputs["notesize"]["default"], "false")
         self.assertIn("test_qemu_apk_notesize", path.read_text())
@@ -137,11 +138,11 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(events, ((2, 2), (17, 21), (38, 46), (13, 13), (15, 15),
                                   (2, 2), (17, 22), (26, 29)))
 
-    def test_twenty_real_command_lines_stop_at_qemu_with_no_nic(self):
+    def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
-        self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner"))
+        self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner", "palette"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -275,7 +276,8 @@ class PhoneCi(unittest.TestCase):
                 ci.png(self.ppm, ci.PNG_BUDGET)
 
     def test_failed_guests_do_not_hide_other_cases_or_export_private_logs(self):
-        with patch.object(ci, "invoke", side_effect=[124, 1, 1, 0, 1, 1]) as run, \
+        exits = [124 if item == "members" else 0 if item == "classpath" else 1 for item in ci.CASES]
+        with patch.object(ci, "invoke", side_effect=exits) as run, \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(ci.run("x86_64", self.base / "errors"), 1)
         self.assertEqual(run.call_count, len(ci.CASES))

@@ -23,9 +23,9 @@ COUNTERS = {
     "pocket": ("--pocket", "Pocket.apk", "780e36fb451aab09aa0eaac88ba39f6a011e81fed7b1ca577a33d6e715cb52b7"),
     "selfapk": ("--self-apk", "SelfApk.apk", "422c00469ffb41b0c3a5e6b35009824c849c5d7dbc9c6145cc3988c8d5c865c8"),
 }
-CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner")
+CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette")
 TARGETS = ("x86_64", "arm64")
-# Leave room for ten small JSON reports and archive headers below 24 MB.
+# Leave room for eleven small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 

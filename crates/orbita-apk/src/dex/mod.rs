@@ -288,6 +288,7 @@ pub(super) enum Call {
     GetPackageName,
     GetResources,
     ResourceString,
+    ResourceStringArray,
     ResourceFormat,
     Resolver,
     SecureSetting,
@@ -846,6 +847,7 @@ impl Target {
             }
             (RESOURCES, "getString", "(I)Ljava/lang/String;")
             | (RESOURCES, "getText", "(I)Ljava/lang/CharSequence;") => (ResourceString, false),
+            (RESOURCES, "getStringArray", "(I)[Ljava/lang/String;") => (ResourceStringArray, false),
             (RESOURCES, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
                 (ResourceFormat, false)
             }
@@ -1072,6 +1074,7 @@ impl Target {
                     | GetPackageName
                     | GetResources
                     | ResourceString
+                    | ResourceStringArray
                     | ResourceFormat
                     | Resolver
                     | SecureSetting

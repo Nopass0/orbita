@@ -431,6 +431,9 @@ enum Value {
     Platform(&'static str),
     Array(u8),
     Projection(u8),
+    // A fresh, mutable String[] with event-local identity, never a File[]
+    // or a handle to the package's immutable resource table.
+    ResourceArray(u8),
     Bytes(u8),
     NewString(u8),
     Utf8,
@@ -1407,7 +1410,7 @@ impl State {
                         Value::PermissionNames | Value::GrantResults(_) => 1,
                         Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::Ints(i) => self.ints(frame, i)?.len(),
-                        Value::Array(i) | Value::Directory(i) => {
+                        Value::Array(i) | Value::Directory(i) | Value::ResourceArray(i) => {
                             budget.arrays.get(usize::from(i)).ok_or(Bad)?.len()
                         }
                         a => p.words(a)?.len(),
@@ -1500,6 +1503,7 @@ impl State {
                             Value::Platform(camera::PERMISSION)
                         }
                         (Value::Directory(slot), index) => budget.directory_at(slot, index)?,
+                        (Value::ResourceArray(slot), index) => budget.resource_item(slot, index)?,
                         (a, i) => p.word(a, i)?,
                     };
                     frame.put(dst, value);
@@ -1985,6 +1989,7 @@ impl State {
                         | Call::GetPackageName
                         | Call::GetResources
                         | Call::ResourceString
+                        | Call::ResourceStringArray
                         | Call::ResourceFormat
                         | Call::Resolver
                         | Call::SecureSetting

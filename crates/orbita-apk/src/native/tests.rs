@@ -1541,6 +1541,42 @@ fn signed_logbook_proves_log_sites_and_both_boolean_branches_on_both_targets() {
 }
 
 #[test]
+fn signed_palette_string_array_sites_match_both_native_targets() {
+    use crate::dex::Call;
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/palette/Palette.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let home = &p.screens[&p.entry];
+    let click = &p.xml_clicks[&home.init];
+    let mut seen = [0; 4];
+    for id in [home.create, click["edit"], click["last"]] {
+        for (pc, op) in p.methods[id].as_ref().unwrap().ops.iter().enumerate() {
+            let slot = match op {
+                Op::Invoke {
+                    target: Call::ResourceStringArray,
+                    ..
+                } => 0,
+                Op::GetObject(..) => 1,
+                Op::PutObject(..) => 2,
+                Op::ArrayLength(..) => 3,
+                _ => continue,
+            };
+            assert!(sites[id][pc]);
+            seen[slot] += 1;
+        }
+    }
+    assert_eq!(seen, [4, 4, 1, 1]);
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (14, 18));
+    assert_eq!(count(click["edit"], &[]), (26, 28));
+    assert_eq!(count(click["last"], &[]), (9, 11));
+}
+
+#[test]
 fn signed_notesize_decimal_recovery_keeps_distinct_paths_on_both_targets() {
     use crate::dex::{Access, Call, Fault, StringOp};
     let pkg = crate::Package::inspect(include_bytes!("../../tests/notesize/Notesize.apk").to_vec())

@@ -15,6 +15,7 @@ use orbita_zip::Archive;
 
 const MAX_LAYOUTS: usize = 8;
 const MAX_ENTRIES: usize = 256;
+pub(crate) const MAX_ARRAY_ITEMS: usize = 16;
 pub(crate) const MAX_NODES: usize = 48;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub(crate) struct Resources {
     text: Vec<String>,
     translations: locale::Translations,
     strings: BTreeMap<u32, u16>,
+    // Original key index and unique localized text slots in array order.
+    arrays: BTreeMap<u32, (u32, Vec<u16>)>,
     colors: BTreeMap<u32, u32>,
     layouts: BTreeMap<u32, Vec<Item>>,
 }
@@ -149,7 +152,8 @@ impl Resources {
         if !label(text) {
             return Err(Bad);
         }
-        // At most one string per resource and a label plus a hint per node.
+        // Plain strings and array items share the original fixed text
+        // budget with the labels and hints of inflated layouts.
         if self.text.len() >= MAX_ENTRIES + 2 * MAX_LAYOUTS * MAX_NODES {
             return Err(Error::Limit);
         }
@@ -160,6 +164,12 @@ impl Resources {
 
     pub(crate) fn reference(&self, id: u32) -> Result<u16> {
         self.strings.get(&id).copied().ok_or(Bad)
+    }
+    pub(crate) fn string_array(&self, id: u32) -> Result<&[u16]> {
+        self.arrays
+            .get(&id)
+            .map(|(_, slots)| slots.as_slice())
+            .ok_or(Bad)
     }
     pub(crate) fn locale_parts(&self) -> (&str, &str, &str) {
         self.translations.selected_parts()
