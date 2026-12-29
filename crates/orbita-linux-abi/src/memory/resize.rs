@@ -17,6 +17,8 @@ impl Memory {
         let old = up(old).ok_or(EINVAL)?;
         let new = up(new).ok_or(EINVAL)?;
         let end = extent(at, old).map_err(|_| EFAULT)?;
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        self.prepare_thread_resize(at, end)?;
         let &source = self.areas.get(self.first(at)).ok_or(EFAULT)?;
         if source.lo > at || source.hi < end {
             // Do not cross a hole or inherit the rights of a different VMA.

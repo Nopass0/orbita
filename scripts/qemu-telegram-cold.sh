@@ -24,10 +24,11 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     private-fork,0,0) pair_args=(--private-fork) ;;
     private-paired,0,0) pair_args=(--private-paired); cpus=2 ;;
     pinned-rx,0,0) pair_args=(--pinned-rx) ;;
-    demand-combined,0,0|demand-combined-direct,0,0|paired-buffer,0,0|demand-stack,0,0|demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0|sparse-invlpg,0,0|sparse-invlpg4,0,0)
+    demand-combined,0,0|demand-combined-direct,0,0|paired-buffer,0,0|demand-stack,0,0|thread-stacks,0,0|page-gdtr,0,0|demand-libraries,0,0|demand-primary,0,0|demand-readonly,0,0|demand-cluster,0,0|demand-reuse,0,0|demand-direct,0,0|sparse-invlpg,0,0|sparse-invlpg4,0,0)
         cold_series=1
         pair_args=("--$ORBITA_TELEGRAM_BATCH")
-        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-stack || "$ORBITA_TELEGRAM_BATCH" == paired-buffer ]]; then
+        if [[ "$ORBITA_TELEGRAM_BATCH" == demand-stack || "$ORBITA_TELEGRAM_BATCH" == paired-buffer ||
+              "$ORBITA_TELEGRAM_BATCH" == thread-stacks || "$ORBITA_TELEGRAM_BATCH" == page-gdtr ]]; then
             # The policy lives in the EFI. Keep the fast full-file
             # reader, complete verification and input cadence in both arms.
             candidate_args=()
@@ -54,7 +55,7 @@ case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM
     shared-read,0,0) pair_args=(--shared-read); cpus=2 ;;
     0,1,0) pair_args=(--serial) ;;
     0,0,1) pair_args=(--vectors) ;;
-    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, paired-buffer, demand-combined, demand-combined-direct, demand-stack, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, sparse-invlpg, sparse-invlpg4, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
+    *) echo "Use BATCH=1, batch-turn, budget, quad, private-fork, private-paired, pinned-rx, paired-buffer, demand-combined, demand-combined-direct, demand-stack, thread-stacks, page-gdtr, demand-libraries, demand-primary, demand-readonly, demand-cluster, demand-reuse, demand-direct, sparse-invlpg, sparse-invlpg4, shared-read or parallel, SERIAL=1 or VECTORS=1, one option at a time" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2
@@ -121,7 +122,8 @@ for cpus in "${cpu_counts[@]}"; do
         run_guest repeat --require-cold "${candidate_args[@]}"
         # The cold-results artifact is selected by the existence of pair.txt.
         pair_output=$(python3 -B scripts/telegram_pair.py "$proof" "${pair_args[@]}")
-        if [[ "${ORBITA_TELEGRAM_BATCH:-}" == demand-combined* ]]; then
+        if [[ "${ORBITA_TELEGRAM_BATCH:-}" == demand-combined* ||
+              "${ORBITA_TELEGRAM_BATCH:-}" == thread-stacks || "${ORBITA_TELEGRAM_BATCH:-}" == page-gdtr ]]; then
             combined_results[cpus]="$pair_output"
         else
             printf '%s\n' "$pair_output" > "$proof/pair.txt"
@@ -132,7 +134,7 @@ for cpus in "${cpu_counts[@]}"; do
     fi
 done
 # The shared archive also matches result.json from a failed second series.
-# Publish its selection marker only after both reader comparisons succeeded.
+# Publish its selection marker only after both CPU comparisons succeeded.
 for cpus in "${!combined_results[@]}"; do
     printf '%s\n' "${combined_results[cpus]}" > "$root/cpu-$cpus/pair.txt"
 done

@@ -44,13 +44,21 @@ def paired_buffers(log, require, guest, medium, body, enabled):
     return {f"guest_buffer_{k}": v for k, v in zip(keys, counts)}
 
 
-def full_boot(log, guest, cpus, enabled, mapped_ms, *, paired=None):
+POLICIES = {"thread-stacks": "linux: Telegram thread stacks", "page-gdtr": "linux: Telegram page gdtr"}
+
+
+def full_boot(log, guest, cpus, enabled, mapped_ms, *, paired=None, policy=None):
     """Only accept the ordinary offline reader and a single ordered launch."""
     if any(marker in log for marker in ("PANIC:", "Exception Type", "linux: Telegram idle ",
                                         "linux: Telegram prepared in dock", "linux: Telegram left standby",
                                         "linux: Telegram demand ",
                                         "linux: Telegram primary ", "linux: Telegram sparse tlb ")):
         raise ValueError("unexpected reader, fault or other policy in full-reader comparison")
+    if policy is not None and (policy not in POLICIES or paired is not None):
+        raise ValueError("invalid initial stack policy")
+    for key, marker in POLICIES.items():
+        if log.count(marker) != int(enabled and key == policy):
+            raise ValueError(f"missing, duplicate or unexpected {key} marker")
     position = 0
 
     def require(prefix, suffix=""):
@@ -79,7 +87,7 @@ def full_boot(log, guest, cpus, enabled, mapped_ms, *, paired=None):
         marker = require("linux: Telegram initial stack ",
                          r"committed=([1-9][0-9]*) pending=(0|[1-9][0-9]*) guards=2")
         pages = tuple(map(int, marker.groups()))
-        if pages != ((16, 2032) if enabled else (2048, 0)):
+        if pages != ((16, 2032) if enabled or policy else (2048, 0)):
             raise ValueError("wrong initial stack mapping for this arm")
         metrics = dict(guest_initial_stack_pages=pages[0], guest_pending_stack_pages=pages[1],
                        guest_initial_stack_bytes=pages[0] * 4096)
@@ -91,5 +99,16 @@ def full_boot(log, guest, cpus, enabled, mapped_ms, *, paired=None):
                 rf"{elapsed} calls={info['calls']} timers={info['timers']} enosys=0 "
                 rf"clients={info['clients']} protocol_errors=0 frames={info['frames']} "
                 rf"releases={info['releases']} notices=[0-9]+ last=none")
+        if phase == "first" and policy == "thread-stacks":
+            pending = 0
+            if enabled:
+                match = require(POLICIES[policy], r" first pending=([1-9][0-9]{0,9})")
+                pending = int(match[1])
+                # The sparse address window spans 32 PML4 entries, 4 KiB pages.
+                if pending >= (32 << 39) // 4096:
+                    raise ValueError("worker stacks exceed the process address window")
+            metrics["guest_worker_pending_pages"] = pending
+        if phase == "first" and policy == "page-gdtr" and enabled:
+            require(POLICIES[policy], " first owner=1")
     require("desktop job telegram exit=", r"0 slices=[1-9][0-9]*(?: .*)?")
     return metrics

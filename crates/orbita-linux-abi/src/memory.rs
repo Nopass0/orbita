@@ -74,7 +74,7 @@ struct Area {
     prot: u32,
     backed: bool,
     #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
-    stack: bool,
+    stack: Option<deferred_stack::Kind>,
     anonymous: bool,
     dont_fork: bool,
     wipe_on_fork: bool,
@@ -87,7 +87,7 @@ struct Area {
 impl Area {
     fn deferred_stack(&self) -> bool {
         #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
-        { self.stack }
+        { self.stack.is_some() }
         #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
         { false }
     }
@@ -162,6 +162,9 @@ pub struct Memory {
     primary: Option<primary::Mapping>,
     #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
     stack: Option<core::ops::Range<u64>>,
+    // One hint, never a permission. An edit can only lose the optimization.
+    #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+    pending_thread_stack: Option<core::ops::Range<u64>>,
     program: Option<program::Program>,
     #[cfg(not(feature = "tools"))]
     last_file: Option<remap::FilePages>,
@@ -236,6 +239,8 @@ impl Memory {
         if self.parked != 0 {
             return Err(95);
         }
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        { self.pending_thread_stack = None; }
         let mut child = Self::empty_slot(slot)?;
         child
             .areas
@@ -660,7 +665,7 @@ impl Memory {
             prot,
             backed: prot != 0,
             #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
-            stack: false,
+            stack: None,
             anonymous,
             dont_fork: false,
             wipe_on_fork: false,
@@ -748,6 +753,9 @@ impl Memory {
 
     /// Release the backed pages and reservations in an address range.
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
+        // Including replacement through MAP_FIXED and mremap.
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        { self.pending_thread_stack = None; }
         let end = extent(at, len)?;
         let (first, last) = self.split_range(at, end)?;
         let mut released = 0;
@@ -958,6 +966,8 @@ impl Memory {
         if prot & 6 == 6 {
             return Err(13);
         }
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        let candidate = self.pending_thread_stack.take();
         let end = extent(at, len)?;
         if let Some(a) = self.areas.get(self.first(at))
             && a.lo <= at
@@ -980,6 +990,12 @@ impl Memory {
             })
         {
             return Err(13);
+        }
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        if prot == 3 && let Some(reservation) = candidate
+            && self.enable_thread_stack(reservation, at, end)?
+        {
+            return Ok(());
         }
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_primary(at, end)?;
@@ -1544,7 +1560,7 @@ mod lending_tests {
             dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
             file:FileSnapshot::None,shared:None,
             #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
-            stack:false,
+            stack:None,
         };
         assert!(a.can_lend());
         for prot in 0..=7 {

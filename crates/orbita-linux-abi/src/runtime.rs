@@ -566,6 +566,15 @@ impl<'a> Machine<'a> {
         {
             self.vm.remember_file(at, size, &data, offset);
         }
+        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        if hint == 0 && rights == 0 && flags == 0x20022 && offset == 0
+            && !cfg!(feature = "parallel-quantum") && self.display.is_some()
+            && matches!(self.fs, Root::Owned(_)) && context::can_defer_stack()
+        {
+            // MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK. No fixed mappings,
+            // files, shared memory, prefault requests or executable stacks.
+            self.vm.note_thread_stack(at, len);
+        }
         Ok(at)
     }
 

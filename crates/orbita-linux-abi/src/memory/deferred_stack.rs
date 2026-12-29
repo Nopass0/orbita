@@ -1,4 +1,4 @@
-//! Guarded startup stacks. Only an explicit, unbacked reservation can
+//! Guarded private stacks. Only an explicit, unbacked reservation can
 //! acquire a fresh zeroed RW page. Never infer ownership from an address.
 use super::{
     COMMIT, EFAULT, EINVAL, ENOMEM, FileSnapshot, MAP_BASE, Memory, PAGE, Result, down, extent, up,
@@ -7,6 +7,26 @@ use crate::kernel::PrimaryFault;
 use core::ops::Range;
 
 const CLUSTER: u64 = 16 * PAGE;
+
+#[cfg(feature = "thread-stacks")]
+mod threads;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Initial,
+    #[cfg(feature = "thread-stacks")]
+    Worker,
+}
+
+impl Kind {
+    fn matches(self, anonymous: bool) -> bool {
+        match self {
+            Self::Initial => !anonymous,
+            #[cfg(feature = "thread-stacks")]
+            Self::Worker => anonymous,
+        }
+    }
+}
 
 impl Memory {
     // The two inaccessible guards and the stack itself were reserved as
@@ -32,7 +52,7 @@ impl Memory {
             || area.wipe_on_fork
             || area.shared.is_some()
             || area.file != FileSnapshot::None
-            || area.stack
+            || area.stack.is_some()
             || self
                 .primary_range()
                 .is_some_and(|r| r.start < limit && r.end > guard)
@@ -48,7 +68,7 @@ impl Memory {
         let last = self.split(start);
         self.split(top);
         if low < start {
-            self.areas[first].stack = true;
+            self.areas[first].stack = Some(Kind::Initial);
             self.areas[first].prot = 3;
             self.stack = Some(low..start);
         }
@@ -73,8 +93,8 @@ impl Memory {
         let areas = &self.areas[self.first(bounds.start)..self.first(bounds.end)];
         self.stack = areas
             .iter()
-            .find(|a| a.stack)
-            .zip(areas.iter().rev().find(|a| a.stack))
+            .find(|a| a.stack.is_some())
+            .zip(areas.iter().rev().find(|a| a.stack.is_some()))
             .map(|(first, last)| first.lo..last.hi);
     }
 
@@ -104,7 +124,7 @@ impl Memory {
                 return Err(EFAULT);
             }
             let next = area.hi.min(limit);
-            if area.stack {
+            if area.stack.is_some() {
                 self.commit_stack(cursor, next)?;
             }
             cursor = next;
@@ -118,12 +138,11 @@ impl Memory {
         if self.parked != 0
             || lo >= hi
             || (lo | hi) & (PAGE - 1) != 0
-            || !area.stack
+            || !area.stack.is_some_and(|kind| kind.matches(area.anonymous))
             || area.backed
             || area.prot != 3
             || area.shared.is_some()
             || area.immutable
-            || area.anonymous
             || area.file != FileSnapshot::None
             || lo < area.lo
             || hi > area.hi
@@ -138,7 +157,7 @@ impl Memory {
         self.change(COMMIT, lo, hi, 3)?;
         let first = self.split(lo);
         let last = self.split(hi);
-        self.areas[first].stack = false;
+        self.areas[first].stack = None;
         self.areas[first].backed = true;
         self.resident.add(hi - lo);
         self.merge(first, last);

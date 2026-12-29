@@ -72,12 +72,16 @@ test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
 test-demand-borrow = ["test-demand-cluster", "orbita-linux-abi/demand-borrow"]
 # Read an unaligned authenticated block in one bounded AHCI operation on the direct profile.
 test-demand-sector = ["test-demand-reuse", "test-demand-window512", "test-demand-borrow", "orbita-hw/paired-buffer"]
+# Bind the BSP APIC number to its private GDT at boot for page-owner checks.
+test-page-gdtr = ["test-demand-stack", "orbita-arch-x86_64/page-gdtr"]
 # Sparse checked v5 commands, independent of the Telegram medium and its test profile.
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
 # Only for directly owned v5 PIE and verified primary desktop experiments.
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
 # Both measurement builds retain the same full-file reader and command services.
 test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profile"]
+# Compare libc worker stacks with the identical, fully checked initial stack.
+test-thread-stacks = ["test-demand-stack", "orbita-linux-abi/thread-stacks"]
 # Compare full and fault-backed stacks for x64 v2 and original Win64 consoles.
 test-v2-stack-profile = ["test-kit"]
 test-v2-stack = ["test-v2-stack-profile", "orbita-arch-x86_64/stack-stop"]

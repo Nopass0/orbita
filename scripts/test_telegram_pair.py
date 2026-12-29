@@ -682,14 +682,14 @@ class TelegramPair(unittest.TestCase):
             cost["borrow"] = dict(faults=8 * shown, pages=71 * shown, joined=2 * shown)
         return sample
 
-    def build_stack_series(self, cpus=2):
+    def build_stack_series(self, cpus=2, policy=None):
         for i, (name, path) in enumerate(self.paths.items()):
             report = self.library_fixture(False, cpus, 21 + i)
             guest = report["guest_timings"]
             guest.update(files=1019, clients=2, releases=0)
             guest["stop"].update(clients=2)
             path.write_text(json.dumps(report))
-            committed, pending = (16, 2032) if name in pair.ENABLED else (2048, 0)
+            committed, pending = (16, 2032) if policy or name in pair.ENABLED else (2048, 0)
             mapped = guest["mount_ms"] + guest["phases_ms"]["open_process"]
             lines = ["Orbita OS: UEFI entry reached",
                      f"Orbita OS: smp AP bring-up started_cpus={cpus} firmware_aps={cpus-1}",
@@ -703,6 +703,11 @@ class TelegramPair(unittest.TestCase):
                 lines.append(f"linux: Telegram {phase} elapsed_ms={elapsed} calls={info['calls']} "
                              f"timers={info['timers']} enosys=0 clients=2 protocol_errors=0 "
                              f"frames={info['frames']} releases={info.get('releases', 0)} notices=0 last=none")
+                if phase == "first" and policy and name in pair.ENABLED:
+                    if policy == "thread-stacks":
+                        lines.append("linux: Telegram thread stacks first pending=32512")
+                    else:
+                        lines.append("linux: Telegram page gdtr first owner=1")
             lines.append(f"desktop job telegram exit=0 slices={i+1} pid=1")
             path.with_name("serial.log").write_text("\r\n".join(lines) + "\r\n")
 
@@ -813,6 +818,58 @@ class TelegramPair(unittest.TestCase):
                     pair.compare(self.root, cpus=cpus, demand_stack=True, **{key: True})
             with self.assertRaises(ValueError):
                 pair.compare(self.root, cpus=cpus, demand_stack=True, paging="sparse-invlpg")
+
+    def test_thread_stacks_and_page_gdtr_keep_identical_initial_stacks_and_visible_windows(self):
+        for policy in ("thread-stacks", "page-gdtr"):
+            for cpus in (1, 2):
+                self.build_stack_series(cpus, policy)
+                result = self.cli("--" + policy, "--cpus", str(cpus))
+                self.assertEqual(result["comparison"], policy.replace("-", "_"))
+                self.assertEqual(result["initial_transfers"]["baseline"], result["initial_transfers"]["enabled"])
+                for name, run in result["runs"].items():
+                    self.assertEqual(run["guest_initial_stack_pages"], 16)
+                    self.assertEqual(run["guest_pending_stack_pages"], 2032)
+                    self.assertGreater(run["host_launch_to_visible_ms"], 0)
+                    if policy == "thread-stacks":
+                        self.assertEqual(run["guest_worker_pending_pages"], 32512 if name in pair.ENABLED else 0)
+                for extra in ("demand_stack", "paired_buffer", "private_fork", "shared_read"):
+                    with self.assertRaisesRegex(ValueError, "select one"):
+                        pair.compare(self.root, cpus=cpus, stack_policy=policy, **{extra: True})
+
+    def test_stack_policies_require_one_real_first_frame_marker_and_matching_cold_arms(self):
+        for policy, token, invalid in (
+                ("thread-stacks", "pending=32512", ("pending=0", "pending=01", "pending=4294967296")),
+                ("page-gdtr", "owner=1", ("owner=0", "owner=01", "owner=2"))):
+            self.build_stack_series(policy=policy)
+            first = self.paths["measure"].with_name("serial.log").read_text()
+            marker = next(line for line in first.splitlines(keepends=True) if token in line)
+            for name, path in self.paths.items():
+                serial = path.with_name("serial.log")
+                original = serial.read_text()
+                bad = [original.replace("committed=16 pending=2032", "committed=2048 pending=0"),
+                       original + marker, original.replace("frames=1 ", "frames=0 ")]
+                if name in pair.ENABLED:
+                    bad += [original.replace(marker, ""), original.replace(marker, "") + marker,
+                            marker + original.replace(marker, "")]
+                    bad += [original.replace(token, failure) for failure in invalid]
+                for log in bad:
+                    serial.write_text(log)
+                    with self.subTest(name=name, policy=policy, bad=log), self.assertRaisesRegex(ValueError, name):
+                        pair.compare(self.root, cpus=2, stack_policy=policy)
+                serial.write_text(original)
+                initial = path.read_text()
+                report = json.loads(initial)
+                report["host_timings_ms"]["launch_to_visible"] = 0
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, name):
+                    pair.compare(self.root, cpus=2, stack_policy=policy)
+                path.write_text(initial)
+            for other in ("thread-stacks", "page-gdtr", "unknown"):
+                if other != policy:
+                    with self.assertRaises(ValueError):
+                        pair.compare(self.root, cpus=2, stack_policy=other)
+            with self.assertRaises(ValueError):
+                pair.compare(self.root, cpus=2, demand_stack=True)
 
     def test_stack_rejects_crossed_arms_malformed_counts_missing_guards_and_mixed_readers(self):
         self.build_stack_series()

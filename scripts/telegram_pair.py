@@ -687,7 +687,11 @@ def check_direct_control(initial):
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
             private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False,
-            paired_buffer=False):
+            paired_buffer=False, stack_policy=None):
+    if stack_policy is not None:
+        if demand_stack or stack_policy not in telegram_stack.POLICIES:
+            raise ValueError("select one stack policy")
+        demand_stack = True
     full_reader = demand_stack or paired_buffer
     direct_control = paging == "combined-direct"
     combined = direct_control or paging == "combined"
@@ -742,7 +746,7 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                 paired = (report["launch_medium"], elf_telegram.profile_geometry()[0]) if paired_buffer else None
                 runs[name].update(telegram_stack.full_boot(
                     log, report["guest_timings"], cpus, name in ENABLED,
-                    runs[name]["guest_to_mapped_ms"], paired=paired))
+                    runs[name]["guest_to_mapped_ms"], paired=paired, policy=stack_policy))
             if direct:
                 tlb[name] = telegram_tlb.snapshots(log, report["guest_timings"], cpus,
                                                    tlb_limit if name in ENABLED else 0)
@@ -808,6 +812,8 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in full reader builds")
         comparison = "paired_buffer" if paired_buffer else "demand_stack"
+        if stack_policy:
+            comparison = stack_policy.replace("-", "_")
     if tlb:
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in sparse TLB builds")
@@ -866,6 +872,9 @@ if __name__ == "__main__":
                       help="compare verified paired DMA ownership on two-CPU full-volume boots")
     mode.add_argument("--demand-stack", action="store_true",
                       help="compare fresh private startup stacks on identical full-volume reader boots")
+    for policy in telegram_stack.POLICIES:
+        mode.add_argument("--" + policy, dest="stack_policy", action="store_const", const=policy,
+                          help=f"compare {policy} with identical deferred initial stacks and full readers")
     mode.add_argument("--sparse-invlpg", dest="paging", action="store_const", const="sparse-invlpg",
                       help="compare fresh sparse INVLPG through 16 pages with CR3 on direct boots")
     mode.add_argument("--sparse-invlpg4", dest="paging", action="store_const", const="sparse-invlpg4",
@@ -903,7 +912,7 @@ if __name__ == "__main__":
                          private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn,
                          private_paired=args.private_paired, demand_libraries=args.demand_libraries,
                          cpus=args.cpus, paging=args.paging, demand_stack=args.demand_stack,
-                         paired_buffer=args.paired_buffer)
+                         paired_buffer=args.paired_buffer, stack_policy=args.stack_policy)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

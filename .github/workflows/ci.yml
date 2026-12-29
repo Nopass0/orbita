@@ -418,6 +418,8 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-demand-combined]') ||
            contains(github.event.head_commit.message, '[telegram-demand-combined-direct]') ||
            contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
+           contains(github.event.head_commit.message, '[telegram-thread-stacks]') ||
+           contains(github.event.head_commit.message, '[telegram-page-gdtr]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||
@@ -441,6 +443,8 @@ jobs:
           TELEGRAM_DEMAND_COMBINED: ${{ contains(github.event.head_commit.message, '[telegram-demand-combined]') }}
           TELEGRAM_DEMAND_COMBINED_DIRECT: ${{ contains(github.event.head_commit.message, '[telegram-demand-combined-direct]') }}
           TELEGRAM_DEMAND_STACK: ${{ contains(github.event.head_commit.message, '[telegram-demand-stack]') }}
+          TELEGRAM_THREAD_STACKS: ${{ contains(github.event.head_commit.message, '[telegram-thread-stacks]') }}
+          TELEGRAM_PAGE_GDTR: ${{ contains(github.event.head_commit.message, '[telegram-page-gdtr]') }}
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
           TELEGRAM_DEMAND_DIRECT: ${{ contains(github.event.head_commit.message, '[telegram-demand-direct]') }}
@@ -527,6 +531,20 @@ jobs:
             fi
             TELEGRAM_BATCH=demand-stack
           fi
+          if [[ "$TELEGRAM_THREAD_STACKS" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=thread-stacks
+          fi
+          if [[ "$TELEGRAM_PAGE_GDTR" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=page-gdtr
+          fi
           if [[ "$TELEGRAM_DEMAND_LIBRARIES" == true ]]; then
             if [[ "$TELEGRAM_BATCH" != false ]]; then
               echo "Select one Telegram comparison per run" >&2
@@ -586,6 +604,12 @@ jobs:
               accel=kvm
               control="$features,test-stack-profile"
               features="$control,test-demand-stack"
+              ;;
+            false,thread-stacks,false,false,false,false|false,page-gdtr,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH="$TELEGRAM_BATCH"
+              accel=kvm
+              control=test-demand-stack
+              features="$control,test-$TELEGRAM_BATCH"
               ;;
             false,paired-buffer,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=paired-buffer
@@ -730,6 +754,8 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
+           contains(github.event.head_commit.message, '[telegram-thread-stacks]') ||
+           contains(github.event.head_commit.message, '[telegram-page-gdtr]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
            contains(github.event.head_commit.message, '[telegram-demand-direct]') ||

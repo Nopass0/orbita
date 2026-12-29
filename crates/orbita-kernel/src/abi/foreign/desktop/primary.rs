@@ -12,7 +12,14 @@ fn page_owner() -> Option<u64> {
     #[cfg(feature = "command-pages")]
     {
         let root = stopped()?;
-        (smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+        // Slice::start and the fault trap still read CPUID directly. A
+        // stopped entry can verify the boot CPU via its immutable GDTR
+        // binding. Refuse an unpublished or foreign table without retry.
+        #[cfg(feature = "test-page-gdtr")]
+        let cpu = orbita_arch_x86_64::gdt::current_bsp_apic()?;
+        #[cfg(not(feature = "test-page-gdtr"))]
+        let cpu = smp_ap::apic_id();
+        (cpu == BSP.load(Ordering::Acquire)
             && !FIXED.load(Ordering::Relaxed)
             && !syscall::switch_pending()
             && (scheduler::direct_context(root)

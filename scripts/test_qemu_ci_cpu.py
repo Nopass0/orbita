@@ -170,6 +170,27 @@ class GuestAccess(unittest.TestCase):
     def test_stack_compares_full_readers_on_eight_unpolled_offline_boots(self):
         self.check_demand_series("demand-stack", "", same_reader=True)
 
+    def test_worker_stack_uses_the_full_reader_on_all_eight_cold_boots(self):
+        self.check_demand_series("thread-stacks", "", same_reader=True)
+
+    def test_page_gdtr_uses_the_full_reader_on_all_eight_cold_boots(self):
+        self.check_demand_series("page-gdtr", "", same_reader=True)
+
+    def test_new_stack_policies_never_publish_an_incomplete_cpu_series(self):
+        (self.root / "control").touch()
+        for mode in ("thread-stacks", "page-gdtr"):
+            result = self.launch(*TELEGRAM, ORBITA_QEMU_ACCEL="tcg", ORBITA_TELEGRAM_BASELINE="control",
+                                 ORBITA_TELEGRAM_BATCH=mode)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(self.events, [])
+            result = self.launch(*TELEGRAM, PAIR_EXIT="late", ORBITA_TELEGRAM_BASELINE="control",
+                                 ORBITA_TELEGRAM_BATCH=mode)
+            self.assertEqual(result.returncode, 2)
+            for cpus in (1, 2):
+                self.assertTrue((self.root / f"proof/cpu-{cpus}").is_dir())
+                self.assertFalse((self.root / f"proof/cpu-{cpus}/pair.txt").exists())
+            shutil.rmtree(self.root / "proof")
+
     def test_paired_buffers_only_run_the_full_reader_on_two_cpus(self):
         self.check_demand_series("paired-buffer", "", same_reader=True, cpu_counts=(2,))
         self.assertFalse((self.root / "proof/cpu-1").exists())
@@ -262,6 +283,8 @@ class GuestAccess(unittest.TestCase):
                 ("paired-buffer", "0", "1", "control"),
                 ("demand-stack", "0", "0", ""), ("demand-stack", "1", "0", "control"),
                 ("demand-stack", "0", "1", "control"),
+                ("thread-stacks", "0", "0", ""), ("thread-stacks", "1", "0", "control"),
+                ("page-gdtr", "0", "0", ""), ("page-gdtr", "0", "1", "control"),
                 ("demand-libraries", "0", "0", ""), ("demand-libraries", "1", "0", "control"),
                 ("demand-libraries", "0", "1", "control"),
                 ("private-paired", "0", "0", ""), ("private-paired", "1", "0", "control"),

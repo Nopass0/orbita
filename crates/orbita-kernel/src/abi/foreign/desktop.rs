@@ -22,6 +22,13 @@ pub(in crate::abi) mod pair;
 #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
 mod primary;
 
+// Sample the actual stopped-owner gate at presentation and independently
+// check its identity with CPUID outside the entry loop.
+#[cfg(feature = "test-page-gdtr")]
+pub(in crate::abi) fn gdtr_matches_bsp_owner() -> bool {
+    primary::stack_owner() && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+}
+
 static OWNER: AtomicU64 = AtomicU64::new(0);
 // Only set after Slice::start has checked ownership and hidden the SDK window.
 // Never used to enable disk access or the Telegram delivery channel.

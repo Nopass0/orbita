@@ -430,6 +430,20 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        #[cfg(feature = "test-thread-stacks")]
+        if phase == "first" && self.telegram() {
+            report.line(format_args!(
+                "linux: Telegram thread stacks first pending={}",
+                app.pending_worker_pages()
+            ));
+        }
+        #[cfg(feature = "test-page-gdtr")]
+        if phase == "first" && self.telegram() {
+            report.line(format_args!(
+                "linux: Telegram page gdtr first owner={}",
+                u8::from(desktop::gdtr_matches_bsp_owner())
+            ));
+        }
         #[cfg(feature = "parallel-quantum")]
         if phase == "first" && self.telegram() {
             report.line(format_args!(

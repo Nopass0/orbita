@@ -33,6 +33,8 @@ demand-borrow = ["demand-cluster"]
 command-pages = ["demand-borrow"]
 # Guarded private stacks with sparse, zeroed pages on stopped BSP roots.
 demand-stack = ["command-pages"]
+# Opt in to guarded anonymous MAP_STACK ranges on the same stopped owner.
+thread-stacks = ["demand-stack"]
 # Count the real initial mappings in both arms of a cold desktop comparison.
 stack-profile = ["launch-profile"]
 desktop-network = ["dep:orbita-net"]
