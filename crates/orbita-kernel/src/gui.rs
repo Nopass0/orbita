@@ -336,8 +336,21 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
+    fn pick_source_folder(&mut self, path: &str) -> Option<orbita_ui::system::source_window::Folder> {
+        // SAFETY: the Files callback has the same exclusive BSP borrow as pick_source_window.
+        let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        let folder = orbita_ui::system::source_window::Folder::capture(unsafe { &mut *self.k.fs }, uid, path);
+        #[cfg(feature = "test-source-window")]
+        if folder.is_some() {
+            orbita_platform::log_record_fmt(format_args!("desktop: files folder offered"));
+        }
+        folder
+    }
+
+    #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     fn start_picked_source(
         &mut self, path: &str, selection: &orbita_ui::system::source_window::Selection,
+        folder: Option<orbita_ui::system::source_window::Folder>,
     ) -> Result<u32, orbita_ui::system::source_window::Failure> {
         use orbita_ui::system::source_window::Failure;
         #[cfg(feature = "test-source-window")]
@@ -348,13 +361,14 @@ impl SystemPort for KernelPort {
             let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
             let fs = unsafe { &mut *self.k.fs };
             let version = selection.resolve(fs, uid, path)?;
+            let grant = folder.map(|folder| folder.grant(fs, uid)).transpose()?;
             #[cfg(not(feature = "desktop-source-window"))]
             let (system, disk, _) = unsafe { &mut *self.k.disk }.as_mut().ok_or(Failure::Unavailable)?;
             crate::abi::linux_window::start_source(
                 path, version, &[], uid, fs,
                 #[cfg(not(feature = "desktop-source-window"))]
                 (&*system, disk),
-                None,
+                grant,
             ).map_err(|_| Failure::Unavailable)
         })();
         #[cfg(feature = "test-source-window")]

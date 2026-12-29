@@ -17,6 +17,9 @@ fn authorize(fs: &mut MemoryVolume, uid: u32, path: &str, bytes: &Arc<Vec<u8>>) 
     source::authorize(fs, uid, path, bytes)
 }
 
+mod folder;
+pub use folder::Folder;
+
 /// The user-visible failure class, independent of kernel diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {

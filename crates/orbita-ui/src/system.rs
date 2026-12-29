@@ -513,10 +513,16 @@ pub trait SystemPort {
     #[cfg(feature = "source-window")]
     fn pick_source_window(&mut self, _path: &str) -> Option<source_window::Selection> { None }
 
-    /// Consume one Files gesture. No command line, network, or folder grant.
+    /// Snapshot a directory row for the Files confirmation menu without granting access.
+    #[cfg(feature = "source-window")]
+    fn pick_source_folder(&mut self, _path: &str) -> Option<source_window::Folder> { None }
+
+    /// Launch the selected local file. Only a confirmed folder may accompany it.
+    /// No command line or network authority enters this call.
     #[cfg(feature = "source-window")]
     fn start_picked_source(
         &mut self, _path: &str, _selection: &source_window::Selection,
+        _folder: Option<source_window::Folder>,
     ) -> Result<u32, source_window::Failure> { Err(source_window::Failure::Unavailable) }
 
     /// Launch the registered Telegram once with outbound public TCP. Only

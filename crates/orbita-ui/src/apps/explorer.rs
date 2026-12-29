@@ -22,6 +22,8 @@ use crate::ui::{ButtonKind, ButtonSize, CursorKind, id2};
 pub(crate) mod actions;
 pub(crate) mod design;
 mod location;
+#[cfg(feature = "source-window")]
+mod folder;
 mod find;
 mod tools;
 mod sidebar;
@@ -61,6 +63,8 @@ pub struct ExplorerApp {
     context: Target,
     #[cfg(feature = "source-window")]
     source: Option<crate::system::source_window::Selection>,
+    #[cfg(feature = "source-window")]
+    folder: Option<folder::Picker>,
     tag: Option<Tag>,
     tags: Tags,
     thumbnails: previews::Previews,
@@ -108,6 +112,8 @@ impl ExplorerApp {
             context: Target::Background,
             #[cfg(feature = "source-window")]
             source: None,
+            #[cfg(feature = "source-window")]
+            folder: None,
             tag: None,
             tags: Tags::default(),
             thumbnails: previews::Previews::default(),
@@ -270,10 +276,12 @@ impl ExplorerApp {
 
     fn open_from_files(&mut self, path: String, cx: &mut AppCx) {
         #[cfg(feature = "source-window")]
+        { self.folder = None; }
+        #[cfg(feature = "source-window")]
         if let Some(selection) = self.source.as_mut()
             .filter(|s| !cx.ui.touch && self.picked.len() == 1 && s.matches(&path))
         {
-            selection.failure = cx.sys.start_picked_source(&path, selection).err();
+            selection.failure = cx.sys.start_picked_source(&path, selection, None).err();
             return;
         }
         open_document(path, cx.requests);
@@ -281,6 +289,10 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        #[cfg(feature = "source-window")]
+        if !cx.focused || cx.ui.touch || cx.ui.input.pressed(Key::Escape) {
+            self.folder = None;
+        }
         let t = cx.ui.theme;
         let d = cx.ui.views.files;
         let compact = d.compact(body.w,cx.ui.touch) || self.below;
@@ -300,7 +312,7 @@ impl ExplorerApp {
         }
         let show_status = d.status || self.location_error().is_some() || self.find.is_some();
         #[cfg(feature = "source-window")]
-        let show_status = show_status || self.source.is_some();
+        let show_status = show_status || self.source.is_some() || self.folder.is_some();
         let (main_area, status) = rest.split_bottom(if show_status { 32. } else { 0. });
         let info_w = if compact {0.} else {d.inspector_width(main_area.w,main_area.h)};
         let (main_area, info) = main_area.split_right(info_w);

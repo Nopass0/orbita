@@ -4,6 +4,7 @@ import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -29,9 +30,9 @@ def trace(mode="close", renderer=False):
     return log
 
 
-def check(log, mode="close", *, renderer=False, batched=True):
+def check(log, mode="close", *, renderer=False, batched=True, files_gesture=False):
     return DRIVER["metrics"](log, mode=mode, cpus=2, renderer=renderer, embedded=True,
-                             reader_profile="both", batched=batched)
+                             reader_profile="both", batched=batched, files_gesture=files_gesture)
 
 
 class SourceFolder(unittest.TestCase):
@@ -96,6 +97,68 @@ class SourceFolder(unittest.TestCase):
 
             DRIVER["verify_final"](verify, mode, b"original")
             self.assertFalse(contents)
+
+    def test_files_requires_two_folder_offers_and_exactly_one_matching_client(self):
+        offer = DRIVER["OFFER"] + "\n"
+        launch = "desktop: files source queued pid=5 request_us=900\n"
+        terminal = "desktop: builtin terminal opened\n"
+        for mode in ("close", "revoke"):
+            via = trace(mode).replace("desktop: load wayland ", offer * 2 + "desktop: load wayland ")
+            via = via.replace("linux: Wayland mapped", launch + "linux: Wayland mapped")
+            if mode == "revoke":
+                via = via.replace("desktop job wayland", terminal + "desktop job wayland")
+            result = check(via.replace("\n", "\r\n"), mode, files_gesture=True)
+            self.assertEqual((result["launch_via"], result["folder_offers"], result["pid"]), ("files", 2, 5))
+            self.assertNotIn("first_command", result)
+            self.assertEqual(check(via.replace(DISK, ""), mode, batched=False, files_gesture=True)["exit"],
+                             0 if mode == "close" else 125)
+            with self.assertRaises(ValueError):
+                check(via, mode)
+            for bad in (
+                trace(mode), via.replace(offer, "", 1), via + offer, terminal + via,
+                via.replace(offer, "") + offer * 2, via.replace(launch, ""), via + launch,
+                via.replace(launch, "") + launch, launch + via.replace(launch, ""),
+                via.replace("queued pid=5", "access pid=0"), via.replace("queued pid=5", "queued pid=4"),
+                via.replace("request_us=900", "request_us=1001"), via.replace("request_us=900", "request_us=0"),
+                via.replace("after pointer input", "after timeout"),
+            ):
+                with self.subTest(mode=mode, bad=bad), self.assertRaises(ValueError):
+                    check(bad, mode, files_gesture=True)
+
+    def test_cancel_cannot_create_an_offer_on_the_next_ordinary_folder_menu(self):
+        gesture = DRIVER["from_files"]
+        boot = WINDOW["BOOT"]
+        first = boot + DRIVER["OFFER"] + "\n"
+        second = first + DRIVER["OFFER"] + "\n"
+        for after in (first, second, first + READER, first + "desktop: files source queued pid=5 request_us=9\n"):
+            serial = Mock()
+            serial.read_text.side_effect = [boot, first, after, first, second]
+            qmp, key, capture = Mock(), Mock(), Mock()
+            stubs = dict(gui={"wait_ready": Mock(), "wait_for_gui_cycles": Mock()}, move_pointer=Mock(),
+                         time=Mock(), WINDOW={"selected_tile": Mock(return_value=(760, 440))})
+            with patch.dict(gesture.__globals__, stubs):
+                if after != first:
+                    with self.assertRaises(ValueError):
+                        gesture(qmp, serial, key, capture)
+                    self.assertNotIn(call("end"), key.call_args_list)
+                    continue
+                self.assertEqual(gesture(qmp, serial, key, capture), second)
+            self.assertEqual(key.call_args_list.count(call("esc")), 2)
+            self.assertEqual(key.call_args_list[-2:], [call("end"), call("ret")])
+            self.assertEqual(qmp.call.call_count, 10)
+            for event in qmp.call.call_args_list:
+                self.assertEqual(event.kwargs["events"][0]["data"]["button"], "right")
+            self.assertIn(call("files-after-cancel"), capture.call_args_list)
+
+    def test_preconfirmation_never_tolerates_a_boot_jump_or_an_early_client(self):
+        no_launch = DRIVER["no_launch"]
+        boot = WINDOW["BOOT"]
+        no_launch(boot, 0)
+        for extra in (boot, READER, "source-window: refused", "linux: Wayland mapped",
+                      "desktop: builtin terminal", "shell-clock:", "desktop: load wayland pid=1",
+                      "desktop: files source queued", "PANIC:", DRIVER["OFFER"]):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                no_launch(boot + extra, 0)
 
     def test_unapproved_source_issues_no_seed(self):
         with tempfile.TemporaryDirectory() as temp:

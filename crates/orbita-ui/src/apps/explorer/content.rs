@@ -393,22 +393,12 @@ impl ExplorerApp {
                 });
             let items = self.context.items_in(&self.tags, lang);
             #[cfg(feature = "source-window")]
-            let items = {
-                let mut items = items;
-                if let Some(source) = &self.source
-                    && self.context.path().is_some_and(|p| source.matches(p))
-                    && self.context.choice(0) == Some(Action::Open)
-                    && let Some(item) = items.first_mut()
-                {
-                    item.label = if source.permitted() {
-                        lang.text("Запустить в окне", "Run in window")
-                    } else {
-                        lang.text("Открыть", "Open")
-                    }.into();
-                }
-                items
-            };
+            let (ctx_id, items) = self.source_menu(cx, ctx_id, items);
             cx.ui.open_keyboard_popup(ctx_id, cx.ui.mouse, 254., items);
+        }
+        #[cfg(feature = "source-window")]
+        if self.source_choice(cx) {
+            return;
         }
         if let Some(choice) = cx.ui.take_popup_path(ctx_id) {
             self.context_action(choice, cx);
@@ -628,6 +618,12 @@ impl ExplorerApp {
         }
         if let Some(err) = self.location_error() {
             cx.ui.p.text_in(area, &text::BODY_SM, err, t.danger, 0.);
+            return;
+        }
+        #[cfg(feature = "source-window")]
+        if let Some(picker) = &self.folder {
+            let label = picker.hint(lang);
+            cx.ui.p.text_in(area, &text::BODY_SM, &label, t.ink, 0.);
             return;
         }
         #[cfg(feature = "source-window")]
