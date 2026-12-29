@@ -32,6 +32,8 @@ desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-pa
 desktop-usb-profile = ["desktop-usb-files"]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
+# Attribute fault cost and sampled primary use on the stopped desktop only.
+desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
 # Optional two-stage READ(10) on the protected USB system archive only.
 desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-pair"]
 # Optional low-memory profile. Verify each requested library page against

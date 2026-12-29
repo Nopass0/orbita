@@ -7,6 +7,8 @@ use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 mod entry;
+#[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+pub(super) mod touch;
 mod leader;
 mod wayland;
 pub use entry::EntryStats;
@@ -17,6 +19,9 @@ pub use wayland::WaylandStats;
 /// accepted window. The desktop's own work between turns is excluded.
 #[derive(Default)]
 pub struct LaunchProfile {
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    /// Final hardware primary use for this activation, when observed by the stopped owner.
+    pub touch: Option<touch::Touch>,
     /// Calls to Memory::fork, including failures before publication.
     #[cfg(feature = "fork-profile")]
     pub fork_attempts: u64,
@@ -207,6 +212,8 @@ impl Code {
 }
 
 struct Active {
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    touch: Option<touch::Trace>,
     now: fn() -> u64,
     totals: Box<[u64; 512]>,
     entries: entry::Tracker,
@@ -324,6 +331,8 @@ impl Monitor {
             // Successful exec replaces the whole active address space.
             p.entries.clear_samples();
             p.code.spans.clear();
+            #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+            if let Some(t) = &mut p.touch { t.clear(); }
             p.code.insert(self.primary.clone(), Kind::Client);
             p.code.insert(self.interpreter.clone(), Kind::Linker);
         }
@@ -340,12 +349,34 @@ impl Monitor {
         code.insert(self.primary.clone(), Kind::Client);
         code.insert(self.interpreter.clone(), Kind::Linker);
         self.active = Some(Box::new(Active {
+            #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+            touch: Some(touch::Trace::default()),
             now,
             totals: Box::new([0; 512]),
             entries: entry::Tracker::default(),
             closed_phases: 0,
             code,
             report: LaunchProfile::default(),
+        }));
+    }
+
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    pub(super) fn touch_fault(&mut self, p: touch::Publication, fetch: bool) {
+        if let Some(t) = self.active.as_mut().and_then(|a| a.touch.as_mut()) {
+            t.fault(p, fetch);
+        }
+    }
+
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    pub(super) fn inspect_primary(&mut self, vm: &crate::memory::Memory, leader: bool,
+        mut read: impl FnMut(u64, u8, u32) -> Option<u16>,
+    ) {
+        let Some(active) = self.active.as_mut() else { return };
+        let Some(t) = active.touch.take() else { return };
+        active.report.touch = Some(t.finish(|first, count, rights| {
+            if !leader { return None; }
+            let (at, width) = vm.observed_span(self.primary.start, first, count, rights)?;
+            Some((read(at, count, rights)?, width))
         }));
     }
 
@@ -451,6 +482,23 @@ impl Monitor {
         p.entries.mapping(pid, n, at, len, prot, value);
         if pid != 1 {
             return;
+        }
+        #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+        if let Some(t) = &mut p.touch {
+            // Never inspect a stale VMA after a successful replacement.
+            // Keep this out of the common unrelated anonymous mmap path.
+            let primary = self.primary.clone();
+            let mut retire = |start: u64, length: u64| {
+                if start < primary.end && start.saturating_add(length) > primary.start {
+                    t.invalidate(primary.start, start, length);
+                }
+            };
+            match n {
+                9 => retire(value, len),
+                10 | 11 => retire(at, len),
+                25 => { retire(at, len); retire(value, prot); }
+                _ => {}
+            }
         }
         match n {
             9 => {

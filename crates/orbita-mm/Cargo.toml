@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+launch-touch = []
 private-fork = []
 compact-fixed = []
 console-image = ["compact-fixed"]

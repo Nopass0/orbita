@@ -7,6 +7,10 @@ mod aliases;
 mod duplicate;
 mod runs;
 mod private;
+#[cfg(any(test, feature = "launch-touch"))]
+mod sampling;
+#[cfg(any(test, feature = "launch-touch"))]
+pub use sampling::observed;
 use runs::Runs;
 pub use aliases::Aliases;
 #[cfg(any(test, feature = "private-fork"))]
@@ -723,6 +727,7 @@ mod tests {
     mod stopped;
     mod readonly;
     mod private_fork;
+    mod sampling;
 
     struct Ram(Vec<[u64; ENTRIES]>);
     impl FrameMemory for Ram {

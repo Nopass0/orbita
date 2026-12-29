@@ -21,6 +21,10 @@ struct Summary {
     forks: u64,
     top: [(u16, u64); 8],
     io: Payload,
+    #[cfg(feature = "desktop-usb-touch")]
+    touch: Option<orbita_linux_abi::runtime::Touch>,
+    #[cfg(feature = "desktop-usb-touch")]
+    probe_us: u64,
 }
 
 impl From<ReadCounts> for Sample {
@@ -47,6 +51,10 @@ impl Summary {
             forks: p.forks,
             top: p.top,
             io: Sample::from(b).since(Sample::from(a))?,
+            #[cfg(feature = "desktop-usb-touch")]
+            touch: p.touch,
+            #[cfg(feature = "desktop-usb-touch")]
+            probe_us: 0,
         })
     }
 }
@@ -64,10 +72,27 @@ impl Window {
     pub(in crate::abi::background::linux_window) fn stop_work(&mut self, app: &mut ParkedDesktop) {
         if let Self::Source { name, profile: Some(t), .. } = self
             && let Some(w) = t.work.as_mut()
-            && let Some(p) = app.finish_launch_profile()
-            && let Some(end) = program_counts(name)
         {
-            w.measured = Summary::measure(w.baseline, end, p);
+            #[cfg(feature = "desktop-usb-touch")]
+            let probe_us = {
+                use crate::abi::{CloneFrames, foreign::desktop::library_root};
+                let started = micros();
+                let expected = library_root();
+                let frames = CloneFrames::new();
+                app.inspect_primary(|at, count, rights| {
+                    let root = expected.filter(|&r| Some(r) == library_root())?;
+                    let bits = orbita_mm::paging::sparse::observed(&frames, root, at, count, rights)?;
+                    (Some(root) == library_root()).then_some(bits)
+                });
+                micros().saturating_sub(started)
+            };
+            if let Some(p) = app.finish_launch_profile()
+                && let Some(end) = program_counts(name)
+            {
+                w.measured = Summary::measure(w.baseline, end, p);
+                #[cfg(feature = "desktop-usb-touch")]
+                if let Some(row) = &mut w.measured { row.probe_us = probe_us; }
+            }
         }
     }
 }
@@ -76,6 +101,12 @@ impl Timing {
     pub(super) fn emit_work(&self, owner: u32) {
         if let Some(row) = self.work.as_ref().and_then(|w| w.measured.as_ref()) {
             orbita_platform::log_record_fmt(format_args!("usb-work: pid={owner} {row}"));
+            #[cfg(feature = "desktop-usb-touch")]
+            if let Some(t) = &row.touch {
+                orbita_platform::log_record_fmt(format_args!(
+                    "usb-touch: pid={owner} probe_us={}{t}", row.probe_us,
+                ));
+            }
         }
     }
 }

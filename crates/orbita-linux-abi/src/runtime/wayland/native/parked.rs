@@ -171,6 +171,14 @@ impl ParkedDesktop {
         self.state().profile_launch(now_us)
     }
 
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    /// Visit only primary groups of the same still-mapped process, once.
+    /// The kernel callback observes immutable PTEs on a stopped root.
+    pub fn inspect_primary(&mut self, read: impl FnMut(u64, u8, u32) -> Option<u16>) {
+        let m = &mut self.state().machine;
+        m.launch.inspect_primary(&m.vm, m.family.pid() == 1, read);
+    }
+
     /// Finish timing without starting another turn.
     #[cfg(feature = "launch-profile")]
     pub fn finish_launch_profile(&mut self) -> Option<crate::runtime::LaunchProfile> {

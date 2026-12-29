@@ -15,6 +15,7 @@ import desktop_usb
 import desktop_usb_profile as profile
 import desktop_usb_reader as reader
 import desktop_usb_work as work
+import desktop_usb_touch as survey
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -44,11 +45,11 @@ def boot_state(text, *, sectors=desktop_usb.SECTORS):
 
 def cold(text, *, sectors=desktop_usb.SECTORS):
     boot_state(text, sectors=sectors)
-    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text:
+    if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text:
         raise ValueError("program ran before activation in Files")
 
 
-def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False):
+def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False, usb_touch=False):
     """Correlate the release admission and window, independent of test logging."""
     cold(before)
     boot_state(after)
@@ -68,11 +69,13 @@ def result(before, after, changed, reads, *, run_button=False, full_system=False
         raise ValueError("USB launch measurements require a full system and Run")
     guest = profile.read(before, after, pid, 1, CLIENT["SYSTEM"][0], expected=usb_profile)
     activity = work.read(before, after, guest, expected=usb_work)
+    probe = survey.read(before, after, guest, activity, expected=usb_touch)
     if usb_reader and usb_work:
         raise ValueError("unexpected overlapping USB profiles")
     proof = reader.read(before, after, guest, expected=usb_reader)
     return dict(program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], pid=pid,
                 **({"guest_work": activity} if activity else {}),
+                **({"guest_touch": probe} if probe else {}),
                 **({"private_reader": proof} if proof else {}),
                 launched_from="files", double_clicks=int(not run_button), run_clicks=int(run_button),
                 welcome_clicks=1, network=False, system_index=not full_system,
@@ -188,7 +191,8 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
 
 RANKS = ("first", "second", "third")
 MEDIA_POLICIES = ("media-gdtr", "gdtr-cow-media")
-MEASURED = ("usb-profile", "usb-work", "usb-reader")
+MEASURED = ("usb-profile", "usb-work", "usb-reader", "usb-touch")
+WORKING = ("usb-work", "usb-touch")
 POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", *MEASURED, *MEDIA_POLICIES)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
@@ -257,6 +261,8 @@ def control_policy(variant):
         raise ValueError("unknown release variant")
     if variant == "usb-reader":
         return "usb-profile"
+    if variant == "usb-touch":
+        return "usb-work"
     return "gdtr-cow" if variant == "gdtr-cow-media" else "base"
 
 
@@ -270,7 +276,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     expected_index = not full_system
     samples = {}
-    guest, activities = [], []
+    guest, activities, probes = [], [], []
+    by_policy = {p: [] for p in hashes}
     starts, proofs = {policy: [] for policy in hashes}, []
     if variant in ("usb-pair", *MEASURED, *MEDIA_POLICIES) and not (full_system and run_button):
         raise ValueError("USB pairing requires a full system and Run")
@@ -290,7 +297,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                     or data["device_writes"] != 0 or data["device_reads_after_selection_bytes"] <= 0
                     or not .04 < data["changed_fraction"] <= 1):
                 raise ValueError("unmatched release sample")
-            if variant in ("usb-pair", "usb-reader"):
+            if variant in ("usb-pair", "usb-reader", "usb-touch"):
                 ops = data.get("device_read_operations_after_selection")
                 count = data["device_reads_after_selection_bytes"]
                 if (type(ops) is not int or type(count) is not int or not 0 < ops <= count // 512
@@ -308,10 +315,16 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 proofs.append(reader.check(data.get("private_reader"), guest[-1]))
             elif "private_reader" in data:
                 raise ValueError("unexpected private reader in ordinary USB sample")
-            if policy == "usb-work":
-                activities.append(work.check(data.get("guest_work"), guest[-1]))
+            if policy in WORKING:
+                activity = work.check(data.get("guest_work"), guest[-1])
+                activities.append(activity)
+                by_policy[policy].append(activity)
             elif "guest_work" in data:
                 raise ValueError("unexpected USB activity outside measured kernel")
+            if policy == "usb-touch":
+                probes.append(survey.check(data.get("guest_touch"), guest[-1], activity))
+            elif "guest_touch" in data:
+                raise ValueError("unexpected page survey outside measured kernel")
             if variant in (*MEDIA_POLICIES, *MEASURED):
                 count = data["device_reads_after_selection_bytes"]
                 if type(count) is not int or count < CLIENT["SYSTEM"][0] or count % 512:
@@ -334,7 +347,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
                   gesture="run" if run_button else "double", system_index=not full_system,
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
-    if variant in ("usb-pair", "usb-reader"):
+    if variant in ("usb-pair", "usb-reader", "usb-touch"):
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = operations
@@ -344,8 +357,13 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         report["guest_work"] = activities
         report["guest_work_median"] = {k: median(row[k] for row in activities)
                                        for k in (*work.TIMES, *work.IO, "forks")}
+    if variant == "usb-touch":
+        report.update(survey.summary(probes), guest_work=by_policy,
+                      work_change=reader.deltas(by_policy, WORKING, (*work.TIMES, *work.IO, "forks")))
     if variant == "usb-reader":
-        report.update(private_readers=proofs, guest_starts=starts,
+        report["private_readers"] = proofs
+    if variant in ("usb-reader", "usb-touch"):
+        report.update(guest_starts=starts,
                       device_pair=reader.deltas(operations, (control, variant), ("bytes", "operations")),
                       guest_us=reader.deltas(starts, (control, variant), profile.DURATIONS))
     elif variant in MEASURED:
@@ -430,7 +448,8 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     policy = sample[0].partition("-")[2] if sample is not None else None
     measured = usb_profile or policy in MEASURED
     report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system,
-                    usb_profile=measured, usb_work=policy == "usb-work", usb_reader=policy == "usb-reader")
+                    usb_profile=measured, usb_work=policy in WORKING,
+                    usb_reader=policy == "usb-reader", usb_touch=policy == "usb-touch")
     if usb_pair:
         operations = final[1] - baseline[1]
         if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
@@ -470,7 +489,8 @@ def boot_trial(args):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
                  run_button=args.run_button, full_system=args.index is None,
-                 usb_pair=args.usb_pair or getattr(args, "reader_pair", False))
+                 usb_pair=args.usb_pair or getattr(args, "reader_pair", False)
+                 or getattr(args, "touch_pair", False))
 
     args.pkg = media
     return trial
@@ -485,6 +505,8 @@ def main():
                         help="require the visible Run action and click it once instead of the tile")
     parser.add_argument("--usb-profile", action="store_true",
                         help="require numeric launch stages after a real native view accepts pixels")
+    parser.add_argument("--touch-pair", action="store_true",
+                        help="record device operations in both kernels of the stopped-page survey")
     parser.add_argument("--reader-pair", action="store_true",
                         help="record device operations in both profiled reader kernels")
     parser.add_argument("--usb-pair", action="store_true",
@@ -501,6 +523,11 @@ def main():
         parser.error("USB pair samples require --usb-pair")
     if args.sample and args.sample.partition("-")[2] in MEDIA_POLICIES and (args.index is not None or not args.run_button):
         parser.error("Media comparison requires --full-system and --run-button")
+    if args.touch_pair and args.sample not in [
+            f"{rank}-{policy}" for rank in RANKS for policy in WORKING]:
+        parser.error("--touch-pair needs one matched USB activity sample")
+    if args.sample and args.sample.endswith("-usb-touch") and not args.touch_pair:
+        parser.error("USB touch samples require --touch-pair")
     if args.reader_pair and args.sample not in [
             f"{rank}-{policy}" for rank in RANKS for policy in ("usb-profile", "usb-reader")]:
         parser.error("--reader-pair needs one matched profiled reader sample")

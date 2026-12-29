@@ -311,6 +311,20 @@ impl Memory {
             self.publish_primary(page, at, prot, &bytes)?
         };
         if let Some(m) = &self.primary {
+            let fault_ns = if hardware { started.elapsed().as_nanos() as u64 } else { 0 };
+            #[cfg(feature = "launch-touch")]
+            if hardware {
+                // Use the committed count and first page after an ENOMEM
+                // fallback, not the wider range that was attempted.
+                self.arrival = Some(crate::runtime::Publication {
+                    first: (_first - m.base) / PAGE,
+                    slot: (page - _first) / PAGE,
+                    count: pages,
+                    rights: prot,
+                    fault_ns,
+                    publish_ns,
+                });
+            }
             m.file.installed_primary(crate::store::pending::Installed {
                 #[cfg(feature = "demand-block")]
                 first_page: (_first - m.base) / PAGE,
@@ -320,14 +334,51 @@ impl Memory {
                 rights: prot,
                 pages,
                 publish_ns,
-                fault_ns: if hardware {
-                    started.elapsed().as_nanos() as u64
-                } else {
-                    0
-                },
+                fault_ns,
             });
         }
         Ok(())
+    }
+
+    /// A measurement can look only at a still resident, unmodified primary span.
+    /// This checks metadata only. Never touch the device or acquire a file handle.
+    #[cfg(feature = "launch-touch")]
+    pub(crate) fn observed_span(
+        &self, expected: u64, page: u64, count: u8, prot: u32,
+    ) -> Option<(u64, u8)> {
+        let m = self.primary.as_ref()?;
+        if self.parked != 0 || m.base != expected || !(1..=16).contains(&count)
+            || !matches!(prot, 1 | 5)
+        {
+            return None;
+        }
+        let relative = page.checked_mul(PAGE)?;
+        let at = m.base.checked_add(relative)?;
+        let a = self.areas.get(self.first(at))?;
+        if at < a.lo || !a.immutable || !a.backed || a.prot != prot || a.shared.is_some() {
+            return None;
+        }
+        let extent = m.file.primary_block(usize::try_from(relative).ok()?)?;
+        if relative < extent.start as u64 {
+            return None;
+        }
+        let limit = m.base.checked_add(extent.end as u64)?.min(m.end).min(a.hi);
+        let room = limit.checked_sub(at)?;
+        if room < u64::from(count) * PAGE {
+            return None;
+        }
+        // Aligned windows no larger than 256 KiB cannot straddle a 2 MiB PT.
+        let mut width = 0;
+        if count == 16 {
+            for n in [4u8, 2, 1] {
+                let bytes = u64::from(n) * 16 * PAGE;
+                if at.is_multiple_of(bytes) && room >= bytes {
+                    width = n;
+                    break;
+                }
+            }
+        }
+        Some((at, width))
     }
 
     // Full mprotect/madvise eligibility is checked by the caller first.

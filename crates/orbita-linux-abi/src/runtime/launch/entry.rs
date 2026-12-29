@@ -54,6 +54,8 @@ struct Sample {
     pid: u64,
     tid: u64,
     page: u64,
+    #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+    offset: u16,
 }
 
 pub(super) struct Tracker {
@@ -214,6 +216,8 @@ impl Active {
                 pid,
                 tid,
                 page: down(pc),
+                #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+                offset: (pc - down(pc)) as u16,
             };
             // A collision evicts an old sample. Never compare across threads.
             let slot = &mut self.entries.samples[tid as usize % SLOTS];
@@ -223,6 +227,10 @@ impl Active {
             {
                 row.compared = row.compared.saturating_add(1);
                 row.same = row.same.saturating_add(u64::from(old.page == current.page));
+                #[cfg(all(feature = "launch-touch", not(target_os = "orbita")))]
+                if let Some(t) = &mut self.touch {
+                    t.compare(old.page == current.page, old.offset == current.offset);
+                }
             }
         }
     }

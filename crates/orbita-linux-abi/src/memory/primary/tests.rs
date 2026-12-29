@@ -100,6 +100,20 @@ fn borrowed_primary_publishes_only_complete_authenticated_fresh_pages() {
     assert_eq!(source.visits.get(), 2);
     assert_eq!(vm.pages.len(), 1);
     assert_eq!(vm.read(page, PAGE as usize).unwrap(), [4; PAGE as usize]);
+    #[cfg(feature = "launch-touch")]
+    {
+        // The observer must record the one committed page after ENOMEM.
+        // Rereading the medium here would be visible in source.visits.
+        let p = vm.arrival.take().unwrap();
+        assert_eq!((p.first, p.count, p.slot, p.rights), (3, 1, 0, 5));
+        assert_eq!(vm.observed_span(at, 3, 1, 5), Some((page, 0)));
+        assert_eq!(vm.observed_span(at, 3, 1, 1), None);
+        assert_eq!(vm.observed_span(at, 3, 2, 5), None);
+        assert_eq!(vm.observed_span(at, 2, 1, 5), None);
+        assert_eq!(vm.observed_span(at + PAGE, 3, 1, 5), None);
+        assert_eq!(vm.observed_span(at, u64::MAX, 1, 5), None);
+        assert_eq!(source.visits.get(), 2);
+    }
     assert!(vm.executable_at(page));
     assert_eq!(vm.write(page, b"w"), Err(EFAULT));
     assert!(!vm.fault_primary(at, 20));

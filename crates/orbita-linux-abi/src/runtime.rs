@@ -31,6 +31,10 @@ macro_rules! launch_time {
 mod launch;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 pub use launch::{EntryStats, LaunchProfile, LeaderTimers, WaylandStats};
+#[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) use launch::touch::Publication;
+#[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
+pub use launch::touch::Touch;
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod capabilities;
@@ -194,10 +198,16 @@ impl<'a> Machine<'a> {
             self.finish_system(started, false);
             return PrimaryFault::Denied;
         }
+        #[cfg(feature = "launch-touch")]
+        { self.vm.arrival = None; }
         #[cfg(feature = "demand-reuse")]
         let ok = self.vm.fault_primary_from(address, error, self.family.parked_memory());
         #[cfg(not(feature = "demand-reuse"))]
         let ok = self.vm.fault_primary(address, error);
+        #[cfg(feature = "launch-touch")]
+        if ok && let Some(arrival) = self.vm.arrival.take() && self.family.pid() == 1 {
+            self.launch.touch_fault(arrival, error == 20);
+        }
         self.finish_system(started, ok);
         if ok { PrimaryFault::Resolved } else { PrimaryFault::Failed }
     }

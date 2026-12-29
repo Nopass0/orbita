@@ -168,6 +168,8 @@ pub struct Memory {
     parked: u32,
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     primary: Option<primary::Mapping>,
+    #[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) arrival: Option<crate::runtime::Publication>,
     #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
     stack: Option<core::ops::Range<u64>>,
     // One hint, never a permission. An edit can only lose the optimization.
