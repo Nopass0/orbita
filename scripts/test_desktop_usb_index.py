@@ -152,6 +152,15 @@ class Summary(unittest.TestCase):
                                button_release_to_login=ft.bounds(500, None, login)))
                 (folder / "results.json").write_text(json.dumps(r))
 
+    def test_fast_archive_pair_only_groups_reads_of_the_full_system_transfer(self):
+        trial, flag = cases.FAST_ARCHIVE_PAIR, "--fast-archive-pair"
+        self.check_full_pair(trial, flag, "desktop-usb-pair")
+        for policy in ("base", "usb-pair"):
+            self.assertFalse(cases.valid_sample(policy, {flag}, run=True, full=True, profile=False))
+        for other in ("--usb-pair", "--fast-port-pair", "--fast-worker-pair", "--fast-index-pair"):
+            self.assertFalse(cases.valid_sample(trial, {other}, run=True, full=True, profile=False))
+            self.assertFalse(cases.valid_sample(FULL, {flag, other}, run=True, full=True, profile=False))
+
     def test_fast_port_requires_one_consistent_switch_and_two_matching_full_images(self):
         self.check_full_pair(cases.FAST_PORT, "--fast-port-pair", "desktop-usb-port")
 
