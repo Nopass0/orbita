@@ -188,6 +188,7 @@ jobs:
       - name: Open the pinned original launcher in Files
         env:
           APP: ${{ inputs.app }}
+          QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh
         run: |
           bash scripts/qemu-ci-cpu.sh kvm
           options=()

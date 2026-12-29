@@ -4,6 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import json
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -122,6 +124,26 @@ class Counters(unittest.TestCase):
             row["media"][reuse.LOADER][1] = "7"*64
         with self.assertRaises(ValueError):
             paired.summarize(runs)
+
+    def test_each_qemu_process_checks_kvm_before_exec_with_clean_stdout(self):
+        source = Path(__file__).with_name("qemu-ci-kvm.sh")
+        self.assertTrue(os.access(source, os.X_OK))
+        with TemporaryDirectory(prefix="hosted runner ") as tmp:
+            base = Path(tmp)
+            script, fake = base / source.name, base / "qemu"
+            script.write_text(source.read_text().replace("/usr/bin/qemu-system-x86_64", f'"{fake}"'))
+            check = base / "qemu-ci-cpu.sh"
+            check.write_text('echo "$1" >> checked\necho kvm\n')
+            fake.write_text('#!/bin/sh\nprintf "%s\\\\n" "$@"\n')
+            fake.chmod(0o700)
+            command = ["bash", str(script), "-qmp", "stdio", "two words"]
+            for i in range(6):
+                run = subprocess.run(command, cwd=base, capture_output=True, text=True, check=True)
+                self.assertEqual(run.stdout.splitlines(), command[2:])
+                self.assertEqual((base/"checked").read_text().splitlines(), ["kvm"]*(i+1))
+            check.write_text("echo denied >&2\nexit 12\n")
+            run = subprocess.run(command, cwd=base, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout), (12, ""))
 
     def test_runner_uses_fresh_outputs_and_the_first_experiment_movie(self):
         with TemporaryDirectory() as tmp:
