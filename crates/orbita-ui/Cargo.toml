@@ -11,6 +11,8 @@ default = ["system", "quickjs"]
 quickjs = ["orbita-js/reactor"]
 # Optional guest timing callback after the terminal consumes a line.
 terminal-result = []
+# Count pending mailbox actions for a single opt-in keyboard receipt.
+source-key-proof = []
 # Guest-only timing probes. No per-frame work in ordinary builds.
 web-timing = []
 # Hardware inspector and test shortcuts for the disposable USB image only.

@@ -1,5 +1,6 @@
 """Offline navigation on the pinned Yandex desktop through its address field."""
 import hashlib
+import re
 import time
 
 import frame_timing
@@ -18,6 +19,38 @@ ADDRESS = (702, 313)
 ADDRESS_SHA256 = "7d1932668c0dca1b9c497832f86ae6075a424f83b3d1fedb6c211958691aa1ac"
 W, H = 1920, 1080
 TEAL, GOLD = bytes((0, 128, 128)), bytes((255, 215, 0))
+
+
+# The inactive selection in the verified browser renders grey on grey.
+# Match only the observed selected *text*, not all grey pixels in a toolbar.
+SELECTED_SHA256 = "2d65cb6aa44168afb120bd3ede567e61bb625d8f19bf2410e9bc8cea5d282f56"
+KEY_TAG = "usb-key:"
+KEY_NAMES = ("pid", "queued", "shown", "receivers", "delivered", "frames", "parked", "protocol")
+KEY_ROW = re.compile(re.escape(KEY_TAG) + "".join(
+    rf" {key}=(0|[1-9][0-9]{{0,19}})" for key in KEY_NAMES))
+
+
+def keyboard(before, after, job):
+    """Read a single authenticated handoff after launch. Missing is inconclusive."""
+    if not after.startswith(before) or KEY_TAG in before:
+        raise ValueError("unexpected earlier keyboard receipt")
+    tail = after[len(before):]
+    if KEY_TAG not in tail:
+        return None
+    records = [row for row in tail.split("\n") if KEY_TAG in row]
+    if len(records) != 1 or not tail.endswith("\n") and KEY_TAG in tail.rsplit("\n", 1)[-1]:
+        raise ValueError("duplicate or incomplete keyboard receipt")
+    match = KEY_ROW.fullmatch(records[0].removesuffix("\r"))
+    if not match:
+        raise ValueError("malformed keyboard receipt")
+    fields = dict(zip(KEY_NAMES, map(int, match.groups()), strict=True))
+    if (type(job.get("pid")) is not int or fields["pid"] != job["pid"]
+            or "mount_ms" not in job or not 0 < fields["pid"] < 1 << 32
+            or not 1 <= fields["queued"] <= 31 or not 1 <= fields["frames"] < 1 << 64
+            or fields["protocol"] >= 1 << 64 or fields["parked"] > 1
+            or not fields["delivered"] <= fields["receivers"] <= fields["shown"] <= 1):
+        raise ValueError("inconsistent keyboard receipt")
+    return fields
 
 
 def _rgb(frame):
@@ -77,6 +110,8 @@ def focused(frame):
     rgb = _rgb(frame)
     if not _chrome(rgb):
         return False
+    if _address_digest(frame) == SELECTED_SHA256:
+        return True
     # Exclude the app icon and the Alice badge. A cursor alone cannot
     # produce multiple long rows of highlighted address text.
     rows = 0
@@ -297,6 +332,7 @@ class Page:
                     self.report["progress_ns"].append(last-self.start)
             typed, sample = capture("typed")
             if (sample.start < last or sample.finish <= sample.start or not _chrome(_rgb(typed))
+                    or _address_digest(typed) in (ADDRESS_SHA256, SELECTED_SHA256)
                     or _ink(typed[2], 618, 298, 539, 31) < 460):
                 raise ValueError("unconfirmed typed address")
             self.report["typed_ns"] = sample.finish-self.start

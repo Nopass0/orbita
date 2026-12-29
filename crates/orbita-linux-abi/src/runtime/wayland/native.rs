@@ -586,6 +586,16 @@ impl<'a> Desktop<'a> {
             .map_or([(0, 0); 8], |m| m.busiest())
     }
 
+    /// Is the displayed surface still live, and has its client requested a
+    /// keyboard? A subsequent authenticated turn determines actual delivery.
+    #[cfg(feature = "source-key-proof")]
+    pub fn keyboard_target(&self) -> (bool, bool) {
+        match (&self.machine.display, &self.shown) {
+            (Some(display), Some(owner)) => display.keyboard_target(owner),
+            _ => (false, false),
+        }
+    }
+
     /// Snapshot of call and protocol totals for the kernel test log.
     pub fn statistics(&self) -> Statistics {
         let mut result = Statistics {

@@ -230,6 +230,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["navigation_confirmed"] = False
     if page is not None:
         result = page.result(job)
+        report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
     if dialog is not None:
         dialog.finish(report, before, after, root / "packages.img")

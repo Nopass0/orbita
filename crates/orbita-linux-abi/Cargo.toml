@@ -88,6 +88,8 @@ fork-profile = ["launch-profile"]
 syscall-tail = []
 # Bounded numerical diagnostics for a stopped source window.
 source-outcome = ["syscall-tail"]
+# Inspect only the currently presented key target for an explicit USB input probe.
+source-key-proof = ["source-outcome"]
 # Time one pointer release and same-surface capture without collecting a syscall tail.
 input-profile = []
 # Two isolated native user frames per turn, only for the kernel test kit.

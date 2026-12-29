@@ -5,6 +5,13 @@ use alloc::collections::VecDeque;
 use orbita_abi::window::CanvasInput;
 
 impl Mailbox {
+    /// Count the current head and pending text, excluding timeouts and the
+    /// terminal close sentinel. Observing never drains an event or a grant.
+    #[cfg(feature = "source-key-proof")]
+    pub fn pending_actions(&self) -> usize {
+        usize::from(self.event.is_some() && !self.closed()) + self.typed.len()
+    }
+
     pub(crate) fn poll_canvas(&mut self, input: Option<f64>, events: &mut VecDeque<WindowEvent>) {
         if self.event.is_some() || !self.typed.is_empty() {
             return;
@@ -46,6 +53,29 @@ mod tests {
 
     fn word(c: char) -> Option<u64> {
         CanvasInput::Text(c).encode()
+    }
+
+    #[cfg(feature = "source-key-proof")]
+    #[test]
+    fn pending_count_matches_the_actual_run_limit_and_excludes_timeouts_and_close() {
+        let mut b = Mailbox::default();
+        b.wait(0, 1);
+        assert!(b.ready(1));
+        assert_eq!(b.pending_actions(), 0);
+        let mut q = (0..32).map(|_| event('z')).collect();
+        b.poll_canvas(None, &mut q);
+        assert_eq!(q.len(), 1);
+        for expected in (1..=31).rev() {
+            assert_eq!(b.pending_actions(), expected);
+            assert_eq!(b.pending_actions(), expected);
+            assert_eq!(b.take(1), word('z'));
+        }
+        assert_eq!(b.pending_actions(), 0);
+        b.poll_canvas(None, &mut q);
+        assert_eq!(b.pending_actions(), 1);
+        b.poll(false, || panic!("closed"));
+        assert_eq!(b.pending_actions(), 0);
+        assert!(b.closed());
     }
 
     #[test]

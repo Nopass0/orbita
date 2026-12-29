@@ -3,6 +3,8 @@
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
 mod file;
+#[cfg(feature = "desktop-usb-key-proof")]
+mod key_proof;
 #[cfg(feature = "desktop-usb-profile")]
 mod profile;
 #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
@@ -335,6 +337,8 @@ pub(super) struct Session {
     frames: u64,
     #[cfg(feature = "desktop-usb-outcome")]
     presented_owner: Option<u32>,
+    #[cfg(feature = "desktop-usb-key-proof")]
+    key_proof: key_proof::Probe,
     #[cfg(feature = "test-kit")]
     last_surface: Option<(u32, u32)>,
     turns: u64,
@@ -384,6 +388,8 @@ impl Session {
             frames: 0,
             #[cfg(feature = "desktop-usb-outcome")]
             presented_owner: None,
+            #[cfg(feature = "desktop-usb-key-proof")]
+            key_proof: key_proof::Probe::default(),
             #[cfg(feature = "test-kit")]
             last_surface: None,
             turns: 0,
@@ -957,10 +963,18 @@ impl Session {
             return Ok(None);
         }
         let now = monotonic_ms();
+        #[cfg(feature = "desktop-usb-key-proof")]
+        let mut queued = None;
         let event = BRIDGE
             .lock()
             .as_mut()
-            .and_then(|b| b.take_event(now))
+            .and_then(|b| {
+                #[cfg(feature = "desktop-usb-key-proof")]
+                {
+                    queued = Some((b.owner, b.inbox.pending_actions()));
+                }
+                b.take_event(now)
+            })
             .and_then(CanvasInput::decode)
             .unwrap_or(CanvasInput::Frame(PointerInput::Idle));
         #[cfg(feature = "test-kit")]
@@ -970,6 +984,11 @@ impl Session {
             ));
         }
         let app = self.app.as_mut().ok_or("missing application state")?;
+        #[cfg(feature = "desktop-usb-key-proof")]
+        let first_key = self.key_proof.prepare(
+            self.presented_owner, queued, self.frames,
+            !matches!(event, CanvasInput::Frame(_)), || app.keyboard_target(),
+        );
         let started = cfg!(feature = "test-kit").then(monotonic_ms);
         #[cfg(feature = "test-owner-profile")]
         let owner_turn = if self.frames == 0 && self.source.diagnostics() {
@@ -1001,6 +1020,11 @@ impl Session {
         if let Some(started) = started {
             self.turns += 1;
             self.active_ms += monotonic_ms().saturating_sub(started);
+        }
+        #[cfg(feature = "desktop-usb-key-proof")]
+        if let Some(first) = first_key {
+            let receipt = first.finish(step.keys, step.parked, app.statistics().protocol_errors);
+            orbita_platform::log_record_fmt(format_args!("{receipt}"));
         }
         self.keys += step.keys as u64;
         // A full wait scan may back off. Charge elapsed work against that

@@ -140,6 +140,18 @@ impl Client {
 }
 
 impl Display {
+    /// Query the same owner and keyboard preconditions as keyboard() without
+    /// changing focus, allocating events or exposing a client or object ID.
+    #[cfg(feature = "source-key-proof")]
+    pub(super) fn keyboard_target(&self, owner: &Rc<(u32, u32)>) -> (bool, bool) {
+        let Some(client) = self.clients.iter().find(|c| c.surface_id(owner).is_some()) else {
+            return (false, false);
+        };
+        let receiver = self.interactive && self.keymap.is_some()
+            && client.objects.values().any(|obj| matches!(obj, Object::Keyboard(_)));
+        (true, receiver)
+    }
+
     pub(super) fn focus_keys(&mut self, owner: &Rc<(u32, u32)>) -> Result<()> {
         if self.interactive && self.keymap.is_some() {
             for client in &mut self.clients {

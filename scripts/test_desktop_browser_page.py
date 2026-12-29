@@ -66,6 +66,37 @@ class OfflinePage(unittest.TestCase):
         signature.start()
         self.addCleanup(signature.stop)
 
+    def test_grey_selection_requires_the_pinned_crop_and_the_correct_window(self):
+        sample = frame()
+        self.assertFalse(page.focused(sample))
+        with patch.object(page, "SELECTED_SHA256", page._address_digest(sample)):
+            self.assertTrue(page.focused(sample))
+            self.assertFalse(page.original(sample))
+            self.assertFalse(page.focused(frame(title=False)))
+            self.assertFalse(page.focused(frame("typed")))
+
+    def test_keyboard_handoff_is_optional_unique_bounded_and_owned(self):
+        job = dict(pid=3, mount_ms=1)
+        row = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\r\n"
+        self.assertIsNone(page.keyboard("boot\n", "boot\nfoo\n", job))
+        for shown, receivers, delivered in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)):
+            changed = row.replace("shown=1 receivers=1 delivered=1",
+                                  f"shown={shown} receivers={receivers} delivered={delivered}")
+            result = page.keyboard("boot\n", "boot\n" + changed + "end", job)
+            self.assertEqual(tuple(result), page.KEY_NAMES)
+            self.assertEqual(result["delivered"], delivered)
+        for bad in (row+row, row.strip(), "x"+row, row.replace("queued=1", "queued=32"),
+                    row.replace("queued=1", "queued=0"), row.replace("shown=1", "shown=0"),
+                    row.replace("receivers=1", "receivers=0"), row.replace("frames=7", "frames=0"),
+                    row.replace("pid=3", "pid=03"), row.replace("pid=3", "pid=4"),
+                    row.replace("parked=0", "parked=2"), row.replace("protocol=0", "protocol=-1"),
+                    row.replace("frames=7", f"frames={1<<64}"), row.replace("pid=", "text=a pid=")):
+            with self.assertRaises(ValueError):
+                page.keyboard("", bad, job)
+        for before, after, owner in ((row, row, job), ("a", row, job), ("", row, {"pid": 3})):
+            with self.assertRaises(ValueError):
+                page.keyboard(before, after, owner)
+
     def test_wrong_address_never_receives_a_click(self):
         probe, qmp = page.Page(0), Mock()
         fake = frame()

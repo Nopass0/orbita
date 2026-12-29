@@ -69,6 +69,32 @@ fn words(bytes: &[u8]) -> Vec<(u16, Vec<u32>)> {
     events
 }
 
+#[cfg(feature = "source-key-proof")]
+#[test]
+fn the_probe_never_focuses_a_surface_or_counts_an_unrelated_keyboard() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner, _) = setup(&mut fs);
+    let _ = receive(&mut m, &stream, 13);
+    let display = m.display.as_mut().unwrap();
+    assert_eq!(display.keyboard_target(&owner), (true, true));
+    assert_eq!(display.keyboard_target(&Rc::new(*owner)), (false, false));
+    display.interactive = false;
+    assert_eq!(display.keyboard_target(&owner), (true, false));
+    display.interactive = true;
+    assert!(output(&mut m, &stream).is_empty());
+    send(&stream, &[], 13, 0);
+    let _ = output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    assert_eq!(display.keyboard_target(&owner), (true, false));
+    assert!(!display.keyboard(&owner, CanvasInput::Text('a')).unwrap());
+    let Some(Object::Surface(surface)) = display.clients[0].objects.get_mut(&7) else {
+        panic!();
+    };
+    surface.owner = None;
+    assert_eq!(display.keyboard_target(&owner), (false, false));
+    assert!(output(&mut m, &stream).is_empty());
+}
+
 #[test]
 fn shared_map_is_sealed_readable_after_close_and_independently_positioned() {
     let mut fs = Store::new();
@@ -220,4 +246,112 @@ fn backpressure_and_short_keymap_writes_do_not_lose_or_duplicate_rights() {
     assert_eq!(Request::read(&buf).unwrap().unwrap().0.id, 14);
     let _ = receive(&mut m, &stream, 17);
     assert_eq!(stream.recv(&mut buf, false), Err(11));
+}
+
+#[test]
+fn shortcuts_wake_the_second_presented_toplevel_without_new_frames_and_stop_on_unmap() {
+    let mut fs = Store::new();
+    use crate::context::Registers;
+
+    let mut m = Machine::new(&mut fs, false);
+    m.start_display(&mut Vec::new()).unwrap();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let name = b"\x01\0/run/user/1000/wayland-0\0";
+    m.vm.write(p, name).unwrap();
+    let fd = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+    m.network(42, [fd, p, name.len() as u64, 0, 0, 0]).unwrap();
+    let socket = m.events.socket(fd as i32).unwrap();
+    let handle = socket.borrow();
+    let stream = handle.pair().unwrap();
+    m.enable_display_keyboard().unwrap();
+    let display = m.display.as_mut().unwrap();
+    display.interactive = true;
+    display.client_frame = true;
+    begin(&mut m, stream);
+    send(stream, &[Word(1)], 8, 4);
+    send(stream, &[Word(4), Text("wl_seat"), Word(4), Word(12)], 2, 0);
+    send(stream, &[Word(13)], 12, 1);
+    let _ = output(&mut m, stream);
+    let _ = receive(&mut m, stream, 13);
+
+    let (pool_fd, _) = shared(&mut m, p);
+    let mut create = Vec::new();
+    event(&mut create, 4, 0, &[Word(10), Word(8192)]).unwrap();
+    stream.enqueue(&create, vec![m.capture(pool_fd as i32).unwrap()], 1).unwrap();
+    send(stream, &[11, 0, 6, 4, 32, 0].map(Word), 10, 0);
+
+    let present = |m: &mut Machine<'_>, surface| {
+        send(stream, &[Word(11), Word(0), Word(0)], surface, 1);
+        send(stream, &[], surface, 6);
+        let _ = output(m, stream);
+        let display = m.display.as_mut().unwrap();
+        let mut owner = None;
+        let _frame = display.frame.take_window(&mut owner).unwrap();
+        let owner = owner.unwrap();
+        assert_eq!(display.clients[0].surface_id(&owner), Some(surface));
+        display.focus_keys(&owner).unwrap();
+        owner
+    };
+    let first = present(&mut m, 7);
+    assert_eq!(words(&output(&mut m, stream)), [(1, vec![7, 0]), (4, vec![0; 4])]);
+
+    send(stream, &[Word(17)], 3, 0);
+    send(stream, &[Word(18), Word(17)], 5, 2);
+    send(stream, &[Word(19)], 18, 1);
+    send(stream, &[], 17, 6);
+    let configure = output(&mut m, stream);
+    let mut rest = configure.as_slice();
+    let mut serial = None;
+    while let Some((mut msg, n)) = Request::read(rest).unwrap() {
+        if (msg.id, msg.opcode) == (18, 0) {
+            serial = Some(msg.word().unwrap());
+        }
+        rest = &rest[n..];
+    }
+    send(stream, &[Word(serial.unwrap())], 18, 4);
+    let second = present(&mut m, 17);
+    assert_eq!(*first, *second);
+    assert!(!Rc::ptr_eq(&first, &second));
+    assert_eq!(words(&output(&mut m, stream)), [
+        (2, vec![7]), (1, vec![17, 0]), (4, vec![0; 4]),
+    ]);
+    drop(handle);
+    for (letter, code) in [('l', 38), ('a', 30)] {
+        // With no frame callback, a parked client must wake for the key
+        // alone. Check the actual Wayland socket and pending poll syscall.
+        m.vm.put(p, fd | (1 << 32)).unwrap();
+        assert_eq!(m.event_syscall(7, [p, 1, u64::MAX, 0, 0, 0]), Ok(0));
+        let mut regs = Registers::default();
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.scheduler_parked);
+        m.poll_runnable(&mut regs).unwrap();
+        assert!(m.scheduler_parked);
+        assert!(m.display.as_ref().unwrap().frame.is_none());
+        let key = CanvasInput::Key { key: CanvasKey::Letter(letter), ctrl: true, shift: false };
+        let event = CanvasInput::decode(key.encode().unwrap()).unwrap();
+        let display = m.display.as_mut().unwrap();
+        assert!(display.keyboard(&second, event).unwrap());
+        m.service_display();
+        m.poll_runnable(&mut regs).unwrap();
+        assert!(!m.scheduler_parked);
+        assert_eq!(regs.rax, 1);
+        assert_eq!(m.vm.word(p).unwrap() >> 48, 1);
+        assert!(m.display.as_ref().unwrap().frame.is_none());
+        let events = words(&output(&mut m, socket.borrow().pair().unwrap()));
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0], (4, vec![4, 0, 0, 0]));
+        for (idx, state) in [(1, 1), (2, 0)] {
+            assert_eq!(events[idx].0, 3);
+            assert_eq!(events[idx].1[1..], [code, state]);
+        }
+        assert_eq!(events[3], (4, vec![0; 4]));
+    }
+    let handle = socket.borrow();
+    let stream = handle.pair().unwrap();
+    send(stream, &[Word(0), Word(0), Word(0)], 17, 1);
+    send(stream, &[], 17, 6);
+    let _ = output(&mut m, stream);
+    let display = m.display.as_mut().unwrap();
+    assert!(!display.keyboard(&second, CanvasInput::Text('a')).unwrap());
+    assert!(output(&mut m, stream).is_empty());
 }

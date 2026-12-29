@@ -59,6 +59,10 @@ desktop-usb-outcome = [
     "desktop-usb-profile", "orbita-linux-abi/source-outcome",
     "orbita-arch-x86_64/private-fault-summary",
 ]
+# One numeric keyboard receipt for the already presented USB desktop owner.
+desktop-usb-key-proof = [
+    "desktop-usb-outcome", "orbita-ui/source-key-proof", "orbita-linux-abi/source-key-proof",
+]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
 # Symmetric pre-frame measurements, independent of local-frame activation.
