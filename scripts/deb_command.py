@@ -16,6 +16,8 @@ import sys
 import tarfile
 import tempfile
 
+import source_layout
+
 
 # Prefer the real executable over a desktop launcher or a symlink.
 ENTRIES = {
@@ -251,7 +253,12 @@ def closure(selection, report):
                 if stream.read(8).startswith((b"\x7fELF", b"ORBIMG", b"ORBEXEC", b"MZ", b"#!")):
                     raise ValueError(f"{key}: executable is not a resource")
         else:
-            pending.update(needed(path, key, role=role))
+            direct = needed(path, key, role=role)
+            pending.update(direct)
+            if role == "program":
+                layout = source_layout.summarize(path)
+                if layout is not None:
+                    report["source_layout"] = dict(layout, dependencies=sorted(direct))
     seen = set()
     available = 512 - sum(role in ("private", "helper") for role in selection.wanted.values())
     while pending:

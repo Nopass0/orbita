@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify offline checks before using the network
-        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command
+        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command test_source_layout
       - name: Build the local Orbita manifest reader
         if: matrix.package == 'telegram-android'
         run: cargo build --locked --release -p orbita-apk --example inspect-apk
