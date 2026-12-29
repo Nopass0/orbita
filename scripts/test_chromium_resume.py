@@ -132,3 +132,48 @@ class Resume(unittest.TestCase):
                           log.replace("ready=2", "ready=1"), log.replace("ready=2", "ready=0"),
                           log.replace("recent M21", "recent C21"), log.replace("timed=0", "timed=0 /private")):
             self.assertNotIn("resume_activity", check(malformed, PROOF))
+
+    def test_pinned_library_slots_belong_only_to_the_last_local_access(self):
+        classify = probe["child_activity"]
+        for slot in ("1", "64", "Unlisted"):
+            for parent in ("Indexed", "Unindexed"):
+                text = f"Metadata/System,Access/ProgramLibrary package_library={slot}/{parent}"
+                result = classify(text)
+                self.assertEqual(result["package_library"], dict(
+                    slot=None if slot == "Unlisted" else int(slot), parent_indexed=parent == "Indexed"))
+                self.assertEqual(result["lookups"][-1], "Access/ProgramLibrary")
+        for prefix in ("none", "Open/Other", "Access/SystemLibrary", "Access/ProgramData",
+                       "Access/ProgramLibrary,Metadata/System"):
+            self.assertIsNone(classify(prefix + " package_library=1/Indexed"))
+        for field in ("0/Indexed", "65/Indexed", "01/Indexed", "Unknown/Indexed", "1/private",
+                      "1/Indexed /private", "1/Indexed package_library=1/Indexed", "libx.so/Indexed"):
+            self.assertIsNone(classify("Access/ProgramLibrary package_library=" + field))
+
+    def test_primary_stop_is_supported_by_the_cpu_record_independently_of_file_lookups(self):
+        trap = "Orbita OS FAULT: #GP general protection rip=0xABCD err=0x1a cs=0x2b rsp=0xDEAD\r\n"
+        killed = "Orbita OS: user-mode fault - killing process, kernel continues\r\n"
+        def record(call, errors, lookup):
+            tail = (f"calls {call} errors{errors} primary_fault=Main lookups={lookup}"
+                    f" group=Primary calls=1 main_calls=1 recent {call} errors{errors}"
+                    " main=Ready deadline=0 ready=1 futex=0 poll=0 epoll=0"
+                    " read=0 write=0 child=0 signal=0 sleep=0 other=0 timed=0")
+            return failure(tail).replace("linux: Wayland stop ", trap + killed + "linux: Wayland stop ")
+        missing = record("M21/2", " M21/2", "Access/ProgramLibrary package_library=3/Indexed")
+        unrelated = record("M202", "", "none")
+        denied = record("M21/13", " M21/13", "AccessExec/ProgramPresent package_library=1/Indexed")
+        for raw in (missing, unrelated, denied):
+            row = check(raw, PROOF)
+            self.assertEqual(row["stop_source"], "primary_cpu_idt3")
+            self.assertFalse(row["passed"])
+            self.assertNotIn("ABCD", str(row))
+            self.assertNotIn("DEAD", str(row))
+        self.assertEqual(check(missing, PROOF)["resume_activity"]["primary_fault"]["package_library"],
+                         dict(slot=3, parent_indexed=True))
+        for bad in (missing.replace(trap, ""), missing.replace(killed, ""), missing.replace(trap, trap * 2),
+                    missing.replace(trap, trap + killed + trap), missing.replace("0x1a", "0x0"),
+                    missing.replace("0x2b", "0x8"), missing.replace("0xABCD", "/private"),
+                    missing.replace("exit=139", "exit=0"), missing.replace("3/Indexed", "99/Indexed"),
+                    missing.replace("0xDEAD", "0xDEAD /private")):
+            result = check(bad, PROOF)
+            self.assertNotIn("stop_source", result)
+            self.assertNotIn("private", str(result))

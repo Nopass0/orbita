@@ -4,6 +4,8 @@
 use crate::store::Store;
 use core::fmt;
 
+mod package;
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::runtime) enum Operation {
     Open,
@@ -195,6 +197,7 @@ pub(in crate::runtime) enum Control {
 pub(in crate::runtime) struct History {
     entries: [Option<(Operation, Target)>; 8],
     next: u8,
+    package: Option<package::Probe>,
     pub(in crate::runtime) pressure: Option<Pressure>,
     unix: [Option<Control>; 2],
     pub(in crate::runtime) capset: Option<crate::runtime::capabilities::Rejected>,
@@ -218,6 +221,10 @@ impl History {
     }
 
     pub(in crate::runtime) fn access(&mut self, path: &str, mask: u64, fs: &Store) {
+        self.access_with_index(path, mask, fs, option_env!("ORBITA_TRACE_PACKAGE"));
+    }
+
+    fn access_with_index(&mut self, path: &str, mask: u64, fs: &Store, index: Option<&str>) {
         let op = match mask as u32 {
             0 => Operation::Access,
             1 => Operation::AccessExec,
@@ -225,10 +232,17 @@ impl History {
             4 => Operation::AccessRead,
             _ => Operation::AccessMixed,
         };
-        self.record(op, Target::access(path, fs));
+        let target = Target::access(path, fs);
+        self.record(op, target);
+        if matches!(target, Target::ProgramLibrary | Target::ProgramCodec | Target::ProgramGraphics
+            | Target::ProgramPresent | Target::ProgramAlternate) {
+            self.package = package::Probe::classify(index, path, fs);
+        }
     }
 
     fn record(&mut self, op: Operation, target: Target) {
+        // Supplement only the newest entry, never a prior unrelated access.
+        self.package = None;
         self.entries[self.next as usize] = Some((op, target));
         self.next = (self.next + 1) % self.entries.len() as u8;
     }
@@ -247,6 +261,9 @@ impl fmt::Display for History {
         }
         if empty {
             f.write_str("none")?;
+        }
+        if let Some(probe) = self.package {
+            write!(f, " package_library={probe}")?;
         }
         if let Some(reason) = self.capset {
             write!(f, " capset_denied={reason:?}")?;

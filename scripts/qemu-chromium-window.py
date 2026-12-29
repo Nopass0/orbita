@@ -345,6 +345,7 @@ def child_activity(raw):
              rf"Access(?:Read|Write|Exec|Mixed)?/(?:{generic}|{access}))")
     control = r"(?:None|Rights|Credentials|Both|Truncated|Closed)"
     fields = (rf"(none|{entry}(?:,{entry}){{0,7}})"
+              r"(?: package_library=(Unlisted|[1-9]|[1-5][0-9]|6[0-4])/(Indexed|Unindexed))?"
               r"(?: capset_denied=(SysAdminOnly|SysChrootOnly|OtherBits|OtherTask))?"
               r"(?: clone_eagain=(ThreadLimit|ProcessLimit|FamilyLimit|PrivatePidLimit))?"
               rf"(?: unix_control=({control}(?:,{control})?))?"
@@ -353,10 +354,16 @@ def child_activity(raw):
     match = re.fullmatch(fields, raw)
     if not match:
         return None
-    lookups, capset, pressure, unix, domain, threads, calls, errors = match.groups()
+    lookups, slot, directory, capset, pressure, unix, domain, threads, calls, errors = match.groups()
     item = {}
     if lookups != "none":
         item["lookups"] = lookups.split(",")
+    if slot:
+        if not re.fullmatch(r"Access(?:Read|Write|Exec|Mixed)?/Program"
+                            r"(?:Library|Graphics|Codec|Alternate|Present)", lookups.split(",")[-1]):
+            return None
+        item["package_library"] = dict(slot=None if slot == "Unlisted" else int(slot),
+                                       parent_indexed=directory == "Indexed")
     if capset:
         item["capset_denied"] = capset
     if pressure:
@@ -522,6 +529,17 @@ def faults(log, mapped, job):
                     if any(key in items[0] for key in ("domain", "clone_eagain", "unix_control")):
                         result["child_activity"] = items
     result["child_faults"] = previous
+    # The desktop wrapper also returns 139 on unrelated errors. Attribute
+    # this one only to an unambiguous stopped CPL3 primary, independently
+    # of any prior errno or file label. Never keep an instruction address.
+    if (result.get("resume_activity", {}).get("primary_fault")
+            and result["user_faults"] == 1 and not previous
+            and not result.get("invalid_child_faults")
+            and result.get("last_fault") == "general_protection_idt3"
+            and body.count("Orbita OS FAULT: ") == 1
+            and re.fullmatch(r"Orbita OS FAULT: #GP general protection rip=0x[0-9a-fA-F]{1,16}"
+                             r" err=0x1a cs=0x2b rsp=0x[0-9a-fA-F]{1,16}", last)):
+        result["stop_source"] = "primary_cpu_idt3"
     return result
 
 

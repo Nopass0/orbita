@@ -21,6 +21,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 import deb_command as deb
+import yandex_inventory
 
 BASE = "https://repo.yandex.ru/yandex-browser/deb/"
 OFFICIAL = {
@@ -136,8 +137,11 @@ YANDEX_DATA = frozenset((
 ))
 
 
-def inventory(path):
+def inventory(path, *, delivery=False):
     """List executable candidates by header. Never resolve links or run launcher scripts."""
+    if delivery and deb.digest(path) != YANDEX_SHA256:
+        raise ValueError("diagnostic inventory requires the reviewed release")
+    supplied = yandex_inventory.Delivery() if delivery else None
     rows = []
     data = []
     other_packs = []
@@ -145,6 +149,8 @@ def inventory(path):
     counts = {"regular": 0, "links": 0, "candidates": 0}
 
     def visit(key, item, stream):
+        if supplied is not None:
+            supplied.observe(key, item)
         if key.as_posix() == "usr/share/discord/" + DISCORD_DATA:
             if (launcher or not item.isreg() or item.issparse() or item.mode & 0o6111
                     or not 0 < item.size <= 64 << 10):
@@ -190,6 +196,10 @@ def inventory(path):
                              privileged=bool(item.mode & 0o6000)))
 
     deb.archive_members(path, visit)
+    if supplied is not None:
+        if deb.digest(path) != YANDEX_SHA256:
+            raise ValueError("package changed during diagnostic inventory")
+        counts["yandex_delivery"] = supplied.report()
     return dict(counts, entries=rows, yandex_data=data, other_packs=other_packs, discord_data=launcher)
 
 
@@ -288,7 +298,7 @@ def discord_selection(catalog):
 def inspect_deb(path, name, cache=None, output=None, builder=None):
     if output and name == "discord":
         discord_release(path)
-    catalog = inventory(path)
+    catalog = inventory(path, delivery=bool(output and name == "yandex-browser-stable"))
     alternative = unique_program(catalog, name)
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
@@ -466,6 +476,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=OFFICIAL)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--probe-index", type=Path,
+                        help="private list of shipped .so names for an offline Yandex diagnostic kernel")
     parser.add_argument("--reader", type=Path, default=Path("target/release/examples/inspect-apk"))
     parser.add_argument("--apksigner", type=Path,
                         help="absolute path to Android SDK apksigner for independent verification")
@@ -473,6 +485,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg or discord.orbimg for a private test disk")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
     args = parser.parse_args(argv)
+    if args.probe_index is not None and (args.app != "yandex" or not args.output):
+        parser.error("--probe-index requires yandex and --output")
     if args.apksigner is not None and (args.app != "telegram-android" or not args.apksigner.is_absolute()):
         parser.error("--apksigner requires telegram-android and an absolute path")
     if args.libraries and args.app not in ("yandex", "discord"):
@@ -491,6 +505,10 @@ def main(argv=None):
                 raise ValueError("Android SDK did not confirm the same v2 signer")
         if args.output and report["inspection"].get("status") != "verified_image":
             raise ValueError("unable to build the verified private image")
+        if args.probe_index is not None:
+            value = yandex_inventory.probe_index(report, YANDEX_SHA256)
+            with args.probe_index.open("x", encoding="ascii") as out:
+                out.write(value)
     except (OSError, ValueError, URLError, EOFError, lzma.LZMAError, BadZipFile, tarfile.TarError,
             subprocess.SubprocessError) as error:
         report["failure"] = type(error).__name__

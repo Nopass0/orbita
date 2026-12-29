@@ -53,7 +53,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg
-          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_command_pair test_chromium_window test_yandex_renderer test_upstream_apps test_deb_command
+          PYTHONPATH=scripts python3 -B -m unittest test_linux_commands test_command_pair test_chromium_window test_chromium_resume test_yandex_inventory test_yandex_renderer test_upstream_apps test_deb_command
       - name: Build the Orbita import tools
         run: |
           cargo build --release --locked -p orbita-build
@@ -75,12 +75,16 @@ jobs:
         run: |
           mkdir target/yandex-proof target/yandex-commands
           python3 -B scripts/upstream_apps.py yandex --libraries "$RUNNER_TEMP/debs" \
+            --probe-index "$RUNNER_TEMP/diagnostic-libraries" \
             --report target/yandex-proof/input.json --output target/yandex-commands/yandex_browser.orbimg
           test -s target/yandex-commands/yandex_browser.orbimg
           target/release/orbita-build pack-all --commands target/yandex-commands
       - name: Build two guest kernels from the same source
         id: kernels
         run: |
+          test -s "$RUNNER_TEMP/diagnostic-libraries"
+          ORBITA_TRACE_PACKAGE="$(< "$RUNNER_TEMP/diagnostic-libraries")"
+          export ORBITA_TRACE_PACKAGE
           features=v8-browser,desktop-screenshots,test-kit,orbita-linux-abi/syscall-tail
           case "$COMPARISON" in
             pages) change=command-pages ;;
