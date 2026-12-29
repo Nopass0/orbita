@@ -35,6 +35,25 @@ class RangeChecks(unittest.TestCase):
         for change in (dict(flags=5), dict(stored=1600), dict(relative=101)):
             self.assertIsNone(table_order([{**span, **change}], data, [16]))
 
+    def test_placement_tracks_split_metadata_without_leaking_addresses(self):
+        from source_layout import placements
+        data = {5: 12288, 6: 160, 7: 1280, 8: 120, 10: 92, 0x6ffffff0: 256,
+                0x6ffffffe: 384, 0x6ffffffb: 0x08000001, 4: 0x123400000000}
+        r = dict(relative=0, stored=1600, flags=4)
+        rw = dict(relative=12288, stored=92, flags=6)
+        result = placements([r, rw], data, [21, 56])
+        self.assertTrue(result["pie"])
+        self.assertFalse(result["other_flags"])
+        self.assertIsNone(result["owners"]["hash"])
+        self.assertEqual(result["owners"]["strings"], 1)
+        self.assertEqual(result["tables"]["0"]["gaps"], [96, 128, 896])
+        self.assertEqual(result["tables"]["1"]["gaps"], [21, 71])
+        self.assertNotIn(str(data[4]), repr(result))
+        self.assertIsNone(placements([r], data, []))
+        self.assertIsNone(placements([r], data, [21])["owners"]["strings"])
+        data[30] = 4
+        self.assertTrue(placements([r], data, [21])["other_flags"])
+
     def test_outside_profiles_do_not_spawn_a_program(self):
         with patch("subprocess.run", side_effect=AssertionError):
             for length in (0, 63, (320 << 20)+1):

@@ -33,6 +33,46 @@ def table_order(spans, fields, offsets):
                 groups=fields[0x6fffffff])
 
 
+def placements(spans, fields, offsets):
+    """Identify every owner by its ordinal; never publish the pointer value.
+
+    Some linkers place a hash table away from the symbol names, so the
+    single-R table_order measurement can be absent for a valid package.
+    """
+    if not offsets or not {5, 6, 7, 10}.issubset(fields):
+        return None
+    labels = {3: "got", 4: "hash", 5: "strings", 6: "symbols", 7: "rela",
+              12: "init", 13: "fini", 23: "plt", 25: "init_array", 26: "fini_array",
+              0x6ffffef5: "gnu_hash", 0x6ffffff0: "versym", 0x6ffffffe: "versions"}
+    widths = {3: 8, 4: 8, 5: fields[10], 6: 24, 7: fields.get(8, 24),
+              23: fields.get(2, 24), 25: fields.get(27, 8), 26: fields.get(28, 8),
+              0x6ffffef5: 16, 0x6ffffff0: 2, 0x6ffffffe: 16}
+    owners = {}
+    for tag, label in labels.items():
+        if tag not in fields:
+            continue
+        width = widths.get(tag, 1)
+        start = fields[tag]
+        owners[label] = next((i for i, span in enumerate(spans)
+                              if width and span["relative"] <= start
+                              and start + width <= span["relative"] + span["stored"]), None)
+    # Distances only within a validated span. Useful when comparing the
+    # two possible orders of VERSYM, VERNEED and the strings table.
+    tables = {}
+    for i, span in enumerate(spans):
+        entries = [(fields[k], name) for k, name in labels.items()
+                   if owners.get(name) == i and k not in (3, 12, 13, 25, 26)]
+        if owners["strings"] == i and max(offsets) < fields[10]:
+            entries.extend(((fields[5] + min(offsets), "first_name"),
+                            (fields[5] + fields[10], "strings_end")))
+        if len(entries) > 1:
+            entries.sort()
+            tables[str(i)] = {"order": [name for _, name in entries],
+                              "gaps": [b[0] - a[0] for a, b in zip(entries, entries[1:])]}
+    return dict(owners=owners, tables=tables, pie=bool(fields.get(0x6ffffffb, 0) & 0x08000000),
+                other_flags=bool(fields.get(30, 0) & ~8 or fields.get(0x6ffffffb, 0) & ~0x08000001))
+
+
 def inspect(stream, length):
     """Summarize a regular input in at most 64 + 64*56 + 32768 bytes."""
     def block(start, size):
@@ -98,6 +138,10 @@ def inspect(stream, length):
         order = table_order(spans, fields, offsets) if kind == 3 and base == 0 else None
         if order:
             report["dynamic"]["tables"] = order
+        elif kind == 3 and base == 0:
+            split = placements(spans, fields, offsets)
+            if split:
+                report["dynamic"]["placement"] = split
     return report
 
 
