@@ -2,6 +2,7 @@
 //! A method ID does not imply execution, reachability, or a valid program.
 //! This parser cannot construct a Program and does not issue permissions.
 mod directory;
+pub(super) use directory::type_letter;
 pub use directory::{DexClass, DexIndex, DexMethod};
 #[cfg(any(unix, windows))]
 mod lifecycle;
@@ -216,6 +217,7 @@ impl<'d, 'b> Symbols<'d, 'b> {
         let mut descriptor = String::from("(");
         let parameters = d.word(at + 8)?;
         let mut count = 0;
+        let mut slots = 0usize;
         if parameters != 0 {
             d.data(parameters, 4)?;
             count = d.word(parameters)?;
@@ -227,6 +229,12 @@ impl<'d, 'b> Symbols<'d, 'b> {
                 if shorty.as_bytes().get(i + 1) != Some(&directory::type_letter(&arg, false)?) {
                     return Err(Bad);
                 }
+                // Shorties count parameters. Invoke operands count words.
+                slots += if matches!(arg.as_str(), "J" | "D") {
+                    2
+                } else {
+                    1
+                };
                 descriptor.push_str(&arg);
                 if descriptor.len() > 4096 {
                     return Err(Error::Limit);
@@ -242,7 +250,7 @@ impl<'d, 'b> Symbols<'d, 'b> {
             name,
             Proto {
                 descriptor,
-                count: count as u8,
+                count: u8::try_from(slots).map_err(|_| Error::Limit)?,
             },
         ))
     }

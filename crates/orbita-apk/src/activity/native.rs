@@ -5,6 +5,10 @@ use crate::native::{Executor, Image, Slots};
 
 const EMPTY: u64 = u64::MAX;
 const OBJECT: u64 = 1 << 32;
+// The upper 32 bits are -2/-3. Neither an opaque object handle nor an
+// uninitialized slot can masquerade as either word of a Java long.
+const LOW: u64 = 0xffff_fffe << 32;
+const HIGH: u64 = 0xffff_fffd << 32;
 
 impl Frame {
     fn slots(&self, count: usize) -> Slots {
@@ -13,6 +17,9 @@ impl Frame {
             slots[i] = match v {
                 None => EMPTY,
                 Some(Value::Int(n)) => u64::from(n as u32),
+                Some(Value::Low(n)) => LOW | u64::from(n),
+                Some(Value::High(n)) => HIGH | u64::from(n),
+                Some(Value::Long(_)) => EMPTY, // Pending results aren't registers.
                 Some(_) => OBJECT + self.regs[..i].iter().position(|&w| w == v).unwrap_or(i) as u64,
             };
         }
@@ -30,10 +37,15 @@ impl Frame {
             }
             next[i] = Some(if word < OBJECT {
                 Value::Int(word as i32)
+            } else if word >> 32 == LOW >> 32 {
+                Value::Low(word as u32)
+            } else if word >> 32 == HIGH >> 32 {
+                Value::High(word as u32)
             } else {
                 let index = usize::try_from(word - OBJECT).map_err(|_| Bad)?;
                 match self.regs[..count].get(index).copied().flatten() {
-                    Some(Value::Int(_)) | None => return Err(Bad),
+                    Some(Value::Int(_) | Value::Low(_) | Value::High(_) | Value::Long(_))
+                    | None => return Err(Bad),
                     Some(v) => v,
                 }
             });
@@ -112,6 +124,30 @@ mod tests {
     }
 
     #[test]
+    fn wide_tags_round_trip_but_never_resolve_as_object_aliases() {
+        let mut f = frame();
+        f.put_long(1, -1).unwrap();
+        let slots = f.slots(4);
+        assert_eq!(slots[1], LOW | u32::MAX as u64);
+        assert_eq!(slots[2], HIGH | u32::MAX as u64);
+        f.restore(&slots, 4).unwrap();
+        assert_eq!(f.long(1), Ok(-1));
+        let original = f.regs;
+        for offset in [1, 2] {
+            let mut bad = slots;
+            bad[3] = OBJECT + offset;
+            assert_eq!(f.restore(&bad, 4), Err(Bad));
+            assert_eq!(f.regs, original);
+        }
+        let mut bad = slots;
+        bad.swap(1, 2);
+        f.restore(&bad, 4).unwrap();
+        assert_eq!(f.long(1), Err(Bad));
+        assert_eq!(f.get(1), Err(Bad));
+        assert_eq!(f.get(2), Err(Bad));
+    }
+
+    #[test]
     fn untrusted_or_out_of_range_tags_cannot_mutate_the_frame() {
         let mut f = frame();
         let old = f.regs;
@@ -138,6 +174,7 @@ mod tests {
             (Unary::IntToShort, 0x1234_8000, -32768),
         ] {
             app.program.methods.push(Some(Method {
+                pairs: 0,
                 guard: None,
                 registers: 2,
                 params: 1,
@@ -165,6 +202,7 @@ mod tests {
             }
         }
         let img = Image::compile(&[Some(Method {
+            pairs: 0,
             guard: None,
             registers: 4,
             params: 0,

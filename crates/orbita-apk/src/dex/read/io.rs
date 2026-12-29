@@ -97,6 +97,8 @@ pub(super) fn private_streams(ops: &[Op]) -> bool {
             | Op::Const(..)
             | Op::Label(..)
             | Op::Result(..)
+            | Op::WideResult(..)
+            | Op::Long(..)
             | Op::NewPrivate(..)
             | Op::Math { .. }
             | Op::Literal { .. }
@@ -208,6 +210,8 @@ impl Pending {
                     Op::Invoke {
                         target: Call::Drop(
                             DropOp::Open
+                                | DropOp::OpenAsset
+                                | DropOp::CloseAsset
                                 | DropOp::Read
                                 | DropOp::ReadBlock
                                 | DropOp::Available

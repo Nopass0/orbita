@@ -409,6 +409,7 @@ mod tests {
         // through a host frame without rewriting any signed APK method.
         let id = app.program.methods.len();
         app.program.methods.push(Some(crate::dex::Method {
+            pairs: 0,
             guard: None,
             registers: 2,
             params: 1,

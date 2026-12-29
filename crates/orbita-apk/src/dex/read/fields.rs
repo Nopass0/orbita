@@ -342,6 +342,8 @@ mod tests {
                 fields: &[Field::View, Field::View],
                 strings: &[],
                 returns: false,
+                wide_return: false,
+                widths: &[Widths::default()],
             }
             .compile(None)?;
             link::Bases {

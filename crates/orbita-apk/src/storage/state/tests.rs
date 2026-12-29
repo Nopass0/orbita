@@ -260,3 +260,41 @@ fn inherited_application_restores_only_completed_launches_for_the_current_instal
     install(&mut fs, &package()).unwrap();
     assert_eq!(launch(&fs).views()[1].text, "0");
 }
+
+#[test]
+fn measure_saves_only_the_selected_size_and_delay_to_the_installed_profile() {
+    let apk = include_bytes!("../../../tests/measure/Measure.apk");
+    let image = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
+    let source = "/home/user/Изображения/Glacier.png";
+    let package = || Package::inspect(apk.to_vec()).unwrap();
+    let mut fs = volume();
+    fs.create_dir_all("/home/user/Изображения").unwrap();
+    fs.create_file_path(source, image).unwrap();
+    let pkg = package();
+    install(&mut fs, &pkg).unwrap();
+    let name = path(&pkg.info().id).unwrap();
+    assert!(pkg.uses_preferences());
+    let initial = preferences(&fs, &pkg).unwrap();
+    let mut app = pkg.with_language("en").launch_with(initial).unwrap();
+    app.click(2).unwrap();
+    app.media_result(None).unwrap();
+    assert!(!app.needs_save());
+    app.click(2).unwrap();
+    let selected = fs.read_file_path(source).unwrap();
+    app.media_result(Some(("image/png", selected))).unwrap();
+    assert!(fs.read_file_path(&name).is_err());
+    assert!(!app.needs_save());
+    app.click(3).unwrap();
+    assert_eq!(app.views()[1].text, "Saved size.txt");
+    save_preferences(&mut fs, &mut app).unwrap();
+    let n = image.len();
+    let report = format!("{n} bytes\n{} ms at 128 kb/s\n", n.div_ceil(16)).into_bytes();
+    let saved = preferences(&fs, &package()).unwrap();
+    assert!(saved.data.is_empty() && saved.cache.is_empty());
+    assert_eq!(saved.files.len(), 1);
+    assert_eq!(saved.files["size.txt"], Node::File(Arc::new(report)));
+    assert_eq!(fs.read_file_path(source).unwrap(), image);
+    remove(&mut fs, &package()).unwrap();
+    assert!(fs.read_file_path(&name).is_err());
+    assert_eq!(fs.read_file_path(source).unwrap(), image);
+}

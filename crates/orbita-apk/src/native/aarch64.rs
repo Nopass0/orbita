@@ -5,7 +5,7 @@
 use super::{LIMIT, MAX_REGISTERS, Method, Site};
 use crate::{
     Error, Result,
-    dex::{Op, Unary},
+    dex::{Long, Op, Unary},
 };
 use Error::Dex as Bad;
 use alloc::vec::Vec;
@@ -118,8 +118,8 @@ impl Assembler<'_> {
             self.put(0xeb09_001f | (register << 5)); // cmp x1/x2, x9
             self.skip_if(9); // ls
         } else {
-            self.put(0xb100_041f | (register << 5)); // cmn x1/x2, #1
-            self.skip_if(1); // ne, exclude the uninitialized slot
+            self.put(0xf100_001f | (register << 5)); // cmp x1/x2, #0
+            self.skip_if(5); // pl, exclude both empty and wide tags
         }
         self.direct(INVALID);
         Ok(())
@@ -169,6 +169,104 @@ impl Assembler<'_> {
         Ok(())
     }
 
+    // Both sources are read before either store, including overlapping
+    // move-wide pairs. Only tags -2 and -3 are accepted, in that order.
+    fn load_long(&mut self, src: u8, register: u32) -> Result<()> {
+        for (slot, reg, tag) in [(src, register, 2), (src + 1, 4, 3)] {
+            self.put(0xf940_0000 | self.slot(slot)? | reg); // ldr xN,[x0,#offset]
+            self.put(0xd360_fc03 | (reg << 5)); // lsr x3,xN,#32
+            self.put(0x3100_007f | (tag << 10)); // cmn w3,#2/#3
+            self.skip_if(0);
+            self.direct(INVALID);
+        }
+        self.put(0xb360_7c80 | register); // bfi xN,x4,#32,#32
+        Ok(())
+    }
+
+    fn store_long(&mut self, dst: u8) -> Result<()> {
+        for (slot, tag) in [(dst, 1), (dst + 1, 2)] {
+            if slot != dst {
+                self.put(0xd360_fc21); // lsr x1,x1,#32
+            }
+            self.put(0x92c0_0003 | (tag << 5)); // movn x3,#1/#2,lsl #32
+            self.put(0xb340_7c23); // bfi x3,x1,#0,#32
+            self.put(0xf900_0003 | self.slot(slot)?); // str x3,[x0,#offset]
+        }
+        Ok(())
+    }
+
+    fn long(&mut self, op: Long) -> Result<()> {
+        let dst = match op {
+            Long::Const(dst, n) => {
+                constant(self.text, 1, n as u32);
+                self.put(0xf2c0_0001 | (((n >> 32) as u32 & 0xffff) << 5));
+                self.put(0xf2e0_0001 | (((n >> 48) as u32 & 0xffff) << 5));
+                dst
+            }
+            Long::FromInt(dst, src) => {
+                self.load(src, 1, true)?;
+                self.put(0x9340_7c21); // sxtw x1,w1
+                dst
+            }
+            Long::ToInt(dst, src) => {
+                self.load_long(src, 1)?;
+                self.put(0x2a01_03e1); // mov w1,w1
+                return self.store(dst);
+            }
+            Long::Move(dst, src) | Long::Neg(dst, src) | Long::Not(dst, src) => {
+                self.load_long(src, 1)?;
+                match op {
+                    Long::Neg(..) => self.put(0xcb01_03e1),
+                    Long::Not(..) => self.put(0xaa21_03e1),
+                    _ => {}
+                }
+                dst
+            }
+            Long::Compare(dst, left, right) => {
+                self.load_long(left, 1)?;
+                self.load_long(right, 2)?;
+                self.put(0xeb02_003f); // cmp x1,x2
+                self.put(0x1a9f_d7e1); // cset w1,gt
+                self.put(0x1a9f_a7e2); // cset w2,lt
+                self.put(0x4b02_0021); // sub w1,w1,w2
+                return self.store(dst);
+            }
+            Long::Math(operation, dst, left, right) => {
+                self.load_long(left, 1)?;
+                if operation < 8 {
+                    self.load_long(right, 2)?;
+                } else {
+                    self.load(right, 2, true)?;
+                }
+                match operation {
+                    0 => self.put(0x8b02_0021),
+                    1 => self.put(0xcb02_0021),
+                    2 => self.put(0x9b02_7c21),
+                    3 | 4 => {
+                        self.put(0xf100_005f); // cmp x2,#0
+                        self.skip_if(1);
+                        self.direct(INVALID);
+                        if operation == 3 {
+                            self.put(0x9ac2_0c21); // sdiv x1,x1,x2
+                        } else {
+                            self.put(0x9ac2_0c23); // sdiv x3,x1,x2
+                            self.put(0x9b02_8461); // msub x1,x3,x2,x1
+                        }
+                    }
+                    5 => self.put(0x8a02_0021),
+                    6 => self.put(0xaa02_0021),
+                    7 => self.put(0xca02_0021),
+                    8 => self.put(0x9ac2_2021),
+                    9 => self.put(0x9ac2_2821),
+                    10 => self.put(0x9ac2_2421),
+                    _ => return Err(Bad),
+                }
+                dst
+            }
+        };
+        self.store_long(dst)
+    }
+
     fn compare_float(&mut self, nan_greater: bool) {
         // W3/W4 hold unsigned binary32 magnitudes. Negate the magnitude
         // for negative operands so -0 equals +0 and signed order applies.
@@ -207,6 +305,7 @@ impl Assembler<'_> {
                 constant(self.text, 1, n as u32);
                 self.store(dst)?;
             }
+            Op::Long(long) => self.long(long.checked(self.registers)?)?,
             Op::Unary(operation, dst, src) => {
                 self.load(src, 1, true)?;
                 match operation {
@@ -321,6 +420,7 @@ mod tests {
         let sites = method(
             &mut code,
             &Method {
+                pairs: 0,
                 registers: 3,
                 params: 0,
                 guard: None,

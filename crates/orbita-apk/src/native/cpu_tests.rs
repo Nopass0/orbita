@@ -579,3 +579,131 @@ fn comparison_cases() -> Vec<Case> {
     });
     tests
 }
+
+#[test]
+fn java_longs_on_x86() {
+    cpu(long_cases());
+}
+
+fn long_cases() -> Vec<Case> {
+    use crate::dex::Long;
+    let mut cases = Vec::new();
+    let mut add = |mut ops: Vec<Op>, expected: Option<i32>| {
+        ops.push(Op::Return(Some(0)));
+        let cost = ops.len() as u32;
+        cases.push(Case {
+            ops,
+            initial: [u64::MAX; 2],
+            result: bits(expected.unwrap_or_default()),
+            request: if expected.is_some() { cost } else { 0 },
+            cost: if expected.is_some() { cost } else { cost - 1 },
+        });
+    };
+    for (x, y) in [
+        (i64::MIN, -1i64),
+        (i64::MAX, 0),
+        (1, i64::MIN),
+        (-0x1234_5678_89ab_cdef, 65),
+        (0x1234_5678_89ab_cdef, -63),
+        (-553, 1i64 << 32),
+        (1, 1),
+    ] {
+        let mut check = |mut ops: Vec<Op>, wanted: i64| {
+            // Compare against a separately encoded constant before narrowing.
+            ops.push(Op::Long(Long::Const(4, wanted)));
+            ops.push(Op::Long(Long::Compare(0, 0, 4)));
+            add(ops, Some(0));
+        };
+        for (op, expected) in [
+            (Long::Move(0, 1), x),
+            (Long::Neg(0, 1), x.wrapping_neg()),
+            (Long::Not(0, 1), !x),
+        ] {
+            check(vec![Op::Long(Long::Const(1, x)), Op::Long(op)], expected);
+        }
+        check(
+            vec![Op::Const(0, x as i32), Op::Long(Long::FromInt(0, 0))],
+            i64::from(x as i32),
+        );
+        for (op, expected) in [
+            (0, x.wrapping_add(y)),
+            (1, x.wrapping_sub(y)),
+            (2, x.wrapping_mul(y)),
+            (3, x.wrapping_div(if y == 0 { 1 } else { y })),
+            (4, x.wrapping_rem(if y == 0 { 1 } else { y })),
+            (5, x & y),
+            (6, x | y),
+            (7, x ^ y),
+            (8, x.wrapping_shl(y as u32)),
+            (9, x.wrapping_shr(y as u32)),
+            (10, (x as u64).wrapping_shr(y as u32) as i64),
+        ] {
+            if matches!(op, 3 | 4) && y == 0 {
+                continue;
+            }
+            let rhs = if op < 8 {
+                Op::Long(Long::Const(2, y))
+            } else {
+                Op::Const(2, y as i32)
+            };
+            check(
+                vec![
+                    Op::Long(Long::Const(0, x)),
+                    rhs,
+                    Op::Long(Long::Math(op, 0, 0, 2)),
+                ],
+                expected,
+            );
+        }
+        add(
+            vec![Op::Long(Long::Const(0, x)), Op::Long(Long::ToInt(0, 0))],
+            Some(x as i32),
+        );
+        add(
+            vec![
+                Op::Long(Long::Const(0, x)),
+                Op::Long(Long::Const(2, y)),
+                Op::Long(Long::Compare(0, 0, 2)),
+            ],
+            Some(x.cmp(&y) as i32),
+        );
+    }
+    for op in [3, 4] {
+        add(
+            vec![
+                Op::Long(Long::Const(0, -17)),
+                Op::Long(Long::Const(2, 0)),
+                Op::Long(Long::Math(op, 0, 0, 2)),
+            ],
+            None,
+        );
+    }
+    for reg in [0, 1] {
+        add(vec![Op::Long(Long::Const(0, 8)), Op::Move(0, reg)], None);
+        add(
+            vec![
+                Op::Long(Long::Const(0, 8)),
+                Op::Const(reg, 1),
+                Op::Long(Long::ToInt(0, 0)),
+            ],
+            None,
+        );
+    }
+    for initial in [
+        [0, 1],
+        [1 << 32, u64::MAX],
+        [u64::MAX, 0],
+        [0xffff_fffd_0000_0042, 0xffff_fffe_0000_1111],
+        [0xffff_fffe_0000_0055, 1 << 32],
+        [0xffff_fffe_0000_0055, u64::MAX],
+    ] {
+        cases.push(Case {
+            ops: vec![Op::Long(Long::ToInt(0, 0)), Op::Return(Some(0))],
+            initial,
+            result: 0,
+            request: 0,
+            cost: 1,
+        });
+    }
+    cases
+}

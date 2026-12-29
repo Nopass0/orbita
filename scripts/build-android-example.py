@@ -21,6 +21,7 @@ def run(*args):
 EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
     "choices": ("Choices", "ChoiceActivity"),
+    "measure": ("Measure", "MeasureActivity"),
     "density": ("Density", "DensityActivity"),
     "beacon": ("Beacon", "BeaconActivity"),
     "inherited": ("Steps", "StepActivity"),
@@ -236,6 +237,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--measure", action="store_const", dest="example", const="measure",
+                         help="measure a selected image and save a private file using Java long")
     samples.add_argument("--choices", action="store_const", dest="example", const="choices",
                          help="compile Choices with dense and sparse integer switches")
     samples.add_argument("--beacon", action="store_const", dest="example", const="beacon",

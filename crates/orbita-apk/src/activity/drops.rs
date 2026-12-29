@@ -20,6 +20,7 @@ pub(super) enum Ref {
     Item,
     Uri,
     Stream(u8),
+    Asset(u8),
 }
 
 pub(super) struct Grant {
@@ -28,6 +29,8 @@ pub(super) struct Grant {
     bytes: Arc<Vec<u8>>,
     positions: [Option<usize>; STREAMS],
     opened: usize,
+    assets: [bool; STREAMS],
+    issued_assets: usize,
 }
 
 impl Grant {
@@ -47,6 +50,8 @@ impl Grant {
             bytes,
             positions: [None; STREAMS],
             opened: 0,
+            assets: [false; STREAMS],
+            issued_assets: 0,
         })
     }
 
@@ -74,6 +79,8 @@ impl Grant {
             bytes: Arc::new(bytes),
             positions: [None; STREAMS],
             opened: 0,
+            assets: [false; STREAMS],
+            issued_assets: 0,
         })
     }
 
@@ -282,6 +289,26 @@ impl State {
                 }
                 self.keep_text(s, &mut b.live)?
             }
+            (OpenAsset, [Value::Resolver, Obj(Ref::Uri), mode]) => {
+                // Only the current grant can create this opaque length handle.
+                // No path, native descriptor, write access or persisted grant.
+                if mode.string_ref(p, self)?.as_ref() != "r" {
+                    return Err(Error::Framework);
+                }
+                let id = grant.issued_assets;
+                *grant.assets.get_mut(id).ok_or(Error::Budget)? = true;
+                grant.issued_assets += 1;
+                Obj(Ref::Asset(id as u8))
+            }
+            (AssetLength, [Obj(Ref::Asset(id))])
+                if grant.assets.get(usize::from(*id)) == Some(&true) =>
+            {
+                Value::Long(grant.bytes.len() as i64)
+            }
+            (CloseAsset, [Obj(Ref::Asset(id))]) if usize::from(*id) < grant.issued_assets => {
+                grant.assets[usize::from(*id)] = false;
+                return Ok(None);
+            }
             (Open, [Value::Resolver, key])
                 if matches!(key, Obj(Ref::Uri))
                     || (*key == Value::ArchiveUri && mime == APK_MIME) =>
@@ -451,6 +478,47 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_read_only_asset_exposes_its_length_during_the_event() {
+        use DropOp::*;
+        use Value::{Platform as S, Resolver, Transfer as Obj};
+        let mut app = reader();
+        let mut b = Budget::new(&app.state).unwrap();
+        let open = [Resolver, Obj(Ref::Uri), S("r")];
+        let mut call =
+            |b: &mut Budget, op, args: &[Value]| app.state.drop_call(&app.program, op, args, b);
+        assert_eq!(call(&mut b, OpenAsset, &open), Err(Bad));
+        b.transfer = Some(Grant::new("text/plain", vec![7]).unwrap());
+        assert_eq!(call(&mut b, OpenAsset, &open), Err(Bad));
+        b.transfer = Some(Grant::selection("image/png", vec![9, 10, 11]).unwrap());
+        assert_eq!(call(&mut b, AssetLength, &[Obj(Ref::Asset(0))]), Err(Bad));
+        for mode in ["w", "rw", "rt", "R", "r "] {
+            assert_eq!(
+                call(&mut b, OpenAsset, &[Resolver, Obj(Ref::Uri), S(mode)]),
+                Err(Error::Framework)
+            );
+        }
+        for key in [Value::ArchiveUri, Obj(Ref::Item), Obj(Ref::Stream(0))] {
+            assert_eq!(call(&mut b, OpenAsset, &[Resolver, key, S("r")]), Err(Bad));
+        }
+        for id in 0..STREAMS {
+            let handle = Obj(Ref::Asset(id as u8));
+            assert_eq!(call(&mut b, OpenAsset, &open), Ok(Some(handle)));
+            assert_eq!(
+                call(&mut b, AssetLength, &[handle]),
+                Ok(Some(Value::Long(3)))
+            );
+            assert_eq!(call(&mut b, Read, &[handle]), Err(Bad));
+            assert_eq!(call(&mut b, CloseAsset, &[handle]), Ok(None));
+            assert_eq!(call(&mut b, CloseAsset, &[handle]), Ok(None));
+            assert_eq!(call(&mut b, AssetLength, &[handle]), Err(Bad));
+        }
+        assert_eq!(call(&mut b, OpenAsset, &open), Err(Error::Budget));
+        b.transfer = None;
+        assert_eq!(call(&mut b, OpenAsset, &open), Err(Bad));
+        assert_eq!(call(&mut b, AssetLength, &[Obj(Ref::Asset(0))]), Err(Bad));
+    }
+
+    #[test]
     fn a_parsed_copy_of_a_picker_uri_cannot_read_the_grant() {
         use crate::dex::{Navigation, UriPart};
         let mut app = reader();
@@ -491,6 +559,15 @@ mod tests {
                 path,
                 Value::Document(documents::Folder::Root),
             ] {
+                assert_eq!(
+                    s.drop_call(
+                        p,
+                        DropOp::OpenAsset,
+                        &[Value::Resolver, value, Value::Platform("r")],
+                        &mut b
+                    ),
+                    Err(Bad)
+                );
                 for op in [DropOp::Open, DropOp::Type] {
                     assert_eq!(
                         s.drop_call(p, op, &[Value::Resolver, value], &mut b),

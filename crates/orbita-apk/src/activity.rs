@@ -50,6 +50,7 @@ mod meter;
 ))]
 mod native;
 pub(crate) mod network;
+mod wide;
 pub use network::Network;
 #[cfg(test)]
 mod picker_tests;
@@ -389,6 +390,11 @@ enum Value {
     Transfer(drops::Ref),
     CurrentIntent,
     Int(i32),
+    // Full values live only in the pending result. Register pairs have
+    // distinct tags, never references or standalone Java ints.
+    Long(i64),
+    Low(u32),
+    High(u32),
     Object(usize),
     String(u16),
     Number(i32),
@@ -676,7 +682,10 @@ impl Frame {
         })
     }
     fn get(&self, r: u8) -> Result<Value> {
-        self.regs[usize::from(r)].ok_or(Bad)
+        match self.regs[usize::from(r)] {
+            None | Some(Value::Low(_) | Value::High(_) | Value::Long(_)) => Err(Bad),
+            Some(value) => Ok(value),
+        }
     }
     fn put(&mut self, r: u8, v: Value) {
         self.regs[usize::from(r)] = Some(v);
@@ -1201,6 +1210,7 @@ impl State {
                 | Op::Move(..)
                 | Op::Const(..)
                 | Op::Unary(..)
+                | Op::Long(..)
                 | Op::CompareFloat { .. }
                 | Op::Goto(..)
                 | Op::If { .. }
@@ -1230,7 +1240,24 @@ impl State {
                     all(target_os = "none", target_arch = "aarch64")
                 )))]
                 Op::Move(a, b) => frame.put(a, frame.get(b)?),
-                Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
+                Op::Result(a) => {
+                    let value = previous.ok_or(Bad)?;
+                    if matches!(value, Value::Long(_) | Value::Low(_) | Value::High(_)) {
+                        return Err(Bad);
+                    }
+                    frame.put(a, value);
+                }
+                Op::WideResult(a) => {
+                    let Some(Value::Long(value)) = previous else {
+                        return Err(Bad);
+                    };
+                    frame.put_long(a, value)?;
+                }
+                #[cfg(not(any(
+                    target_os = "uefi",
+                    all(target_os = "none", target_arch = "aarch64")
+                )))]
+                Op::Long(op) => frame.compute_long(op)?,
                 #[cfg(not(any(
                     target_os = "uefi",
                     all(target_os = "none", target_arch = "aarch64")
@@ -1532,9 +1559,14 @@ impl State {
                 Op::Invoke { target, argc, args } => {
                     let mut values = [Value::Int(0); 5];
                     let params = &mut values[..usize::from(argc)];
-                    for (slot, r) in params.iter_mut().zip(args) {
-                        *slot = frame.get(r)?
-                    }
+                    let pairs = match target {
+                        Call::Local(id) => {
+                            p.methods.get(id).and_then(Option::as_ref).ok_or(Bad)?.pairs
+                        }
+                        Call::LongString => 1,
+                        _ => 0,
+                    };
+                    frame.arguments(params, &args, pairs)?;
                     // Resolve shared InputStream and Uri methods by the actual
                     // receiver before applying the callback restrictions below.
                     // A parsed "content:" string cannot become a picker grant.
@@ -1617,6 +1649,12 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::LongString => {
+                            let text = wide::value(params)?.to_string();
+                            budget.charge(text.len())?;
+                            frame.result = Some(self.keep_text(&text, &mut budget.live)?);
+                            None
+                        }
                         Call::AppInit | Call::AppAttach | Call::AppCreate => {
                             let app = p.application.as_ref().ok_or(Bad)?;
                             let valid = if target == Call::AppAttach {
@@ -1846,8 +1884,12 @@ impl State {
                         stack.push(next);
                     }
                 }
-                Op::Return(r) => {
-                    let value = r.map(|r| frame.get(r)).transpose()?;
+                Op::Return(_) | Op::WideReturn(_) => {
+                    let value = match op {
+                        Op::Return(r) => r.map(|r| frame.get(r)).transpose()?,
+                        Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),
+                        _ => return Err(Bad),
+                    };
                     if let Some(target) = stack.pop().ok_or(Bad)?.broadcasting {
                         self.objects.get_mut(target).ok_or(Bad)?.broadcasting = false;
                     }

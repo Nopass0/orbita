@@ -7,6 +7,7 @@ const CLIP: &str = "Landroid/content/ClipData;";
 const ITEM: &str = "Landroid/content/ClipData$Item;";
 const RESOLVER: &str = "Landroid/content/ContentResolver;";
 const STREAM: &str = "Ljava/io/InputStream;";
+const ASSET: &str = "Landroid/content/res/AssetFileDescriptor;";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DropOp {
@@ -28,6 +29,9 @@ pub(crate) enum DropOp {
     String,
     Type,
     Open,
+    OpenAsset,
+    AssetLength,
+    CloseAsset,
     Available,
     Read,
     ReadBlock,
@@ -66,6 +70,13 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (ITEM, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;") => Coerce,
         (RESOLVER, "getType", "(Landroid/net/Uri;)Ljava/lang/String;") => Type,
         (RESOLVER, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;") => Open,
+        (
+            RESOLVER,
+            "openAssetFileDescriptor",
+            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;",
+        ) => OpenAsset,
+        (ASSET, "getLength" | "getDeclaredLength", "()J") => AssetLength,
+        (ASSET, "close", "()V") => CloseAsset,
         (STREAM, "available", "()I") => Available,
         (STREAM, "read", "()I") => Read,
         (STREAM, "read", "([B)I" | "([BII)I") => ReadBlock,

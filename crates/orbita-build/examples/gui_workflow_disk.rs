@@ -413,7 +413,8 @@ fn main() {
         | "seed-words" | "seed-words-desktop" | "seed-android-drop" | "seed-fetch"
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
-        | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames" => {
+        | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
+        | "seed-android-measure" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -424,6 +425,12 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-android-measure" {
+                let png = &include_bytes!("../../../assets/wallpapers/glacier-arc.png")[..];
+                let file = "/home/user/Изображения/Glacier.png";
+                assert!(fs.write_file(&mut image, file, png));
+                assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
+                ("/home/user/Загрузки/Measure.apk", include_bytes!("../../orbita-apk/tests/measure/Measure.apk"))
             } else if action == "seed-android-tickets" {
                 ("/home/user/Загрузки/Tickets.apk", include_bytes!("../../orbita-apk/tests/atomic/Tickets.apk"))
             } else if action == "seed-android-launchcount" {

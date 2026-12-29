@@ -4,6 +4,7 @@ use alloc::vec;
 
 fn body(ops: Vec<Op>) -> Option<Method> {
     Some(Method {
+        pairs: 0,
         registers: MAX_REGISTERS as u8,
         params: 0,
         guard: None,
@@ -88,6 +89,48 @@ fn unary_operations_are_native_and_check_both_slots_on_both_targets() {
         for (dst, src) in [(0, limit - 1), (limit - 1, 0), (limit, 0), (0, limit)] {
             check_native_operands(Op::Unary(operation, dst, src), dst < limit && src < limit);
         }
+    }
+}
+
+#[test]
+fn long_operations_are_native_and_check_adjacent_pairs_on_both_targets() {
+    use crate::dex::Long::*;
+    let last = MAX_REGISTERS as u8 - 1;
+    let pair = last - 1;
+    for op in [
+        Const(pair, i64::MIN),
+        Neg(pair, 0),
+        Not(0, pair),
+        Move(pair, pair - 1),
+        FromInt(pair, last),
+        ToInt(last, pair),
+        Compare(last, pair, 0),
+        Math(7, pair, pair, 0),
+        Math(8, pair, 0, last),
+        Math(10, 0, pair, last),
+    ] {
+        check_native_operands(Op::Long(op), true);
+    }
+    for op in [
+        Const(last, 0),
+        Move(0, last),
+        Move(last, 0),
+        Neg(255, 0),
+        Not(0, last),
+        FromInt(last, 0),
+        FromInt(0, last + 1),
+        ToInt(last + 1, pair),
+        ToInt(0, last),
+        Compare(0, last, 0),
+        Compare(0, 0, last),
+        Compare(last + 1, 0, 0),
+        Math(0, last, 0, 0),
+        Math(1, 0, last, 0),
+        Math(7, 0, 0, last),
+        Math(8, 0, 0, last + 1),
+        Math(11, 0, 0, 0),
+    ] {
+        check_native_operands(Op::Long(op), false);
     }
 }
 
@@ -383,6 +426,56 @@ fn inherited_services(program: &crate::dex::Program) -> Vec<Vec<bool>> {
         tables.push(services(x86));
     }
     tables
+}
+
+#[test]
+fn signed_measure_compiles_long_math_and_scoped_services_on_both_targets() {
+    use crate::dex::{Call, DropOp, FileOp, Long};
+    let apk = include_bytes!("../../tests/measure/Measure.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let mut calls = Vec::new();
+    let mut arithmetic = Vec::new();
+    let mut compare = 0;
+    let mut results = 0;
+    for (slot, method) in p.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match *op {
+                Op::Long(op) => {
+                    assert!(!services[slot][i]);
+                    match op {
+                        Long::Compare(..) => compare += 1,
+                        Long::Math(kind, ..) => arithmetic.push(kind),
+                        _ => {}
+                    }
+                }
+                Op::WideResult(_) => {
+                    assert!(services[slot][i]);
+                    results += 1;
+                }
+                Op::Invoke { target, .. } => {
+                    assert!(services[slot][i]);
+                    calls.push(target);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(compare, 2);
+    assert_eq!(results, 3);
+    assert_eq!(arithmetic, [2, 3, 0, 3]);
+    for expected in [
+        Call::File(FileOp::Length),
+        Call::Drop(DropOp::OpenAsset),
+        Call::Drop(DropOp::AssetLength),
+        Call::Drop(DropOp::CloseAsset),
+        Call::LongString,
+    ] {
+        assert!(calls.contains(&expected), "{expected:?}");
+    }
 }
 
 fn straight_event_counts(

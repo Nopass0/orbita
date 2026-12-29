@@ -3,7 +3,7 @@
 use super::{EXHAUSTED, INVALID, LIMIT, MAX_REGISTERS, Method, Site};
 use crate::{
     Error, Result,
-    dex::{Op, Unary},
+    dex::{Long, Op, Unary},
 };
 use Error::Dex as Bad;
 use alloc::vec::Vec;
@@ -95,15 +95,8 @@ impl Assembler<'_> {
             // CMP RAX/RCX,R9 / JA invalid
             self.put(&[0x4c, 0x39, if second { 0xc9 } else { 0xc8 }, 0x0f, 0x87]);
         } else {
-            // Uninitialized values cannot be copied or compared.
-            self.put(&[
-                0x48,
-                0x83,
-                if second { 0xf9 } else { 0xf8 },
-                0xff,
-                0x0f,
-                0x84,
-            ]);
+            // CMP slot,0 / JS. Both empty and wide tags are negative.
+            self.put(&[0x48, 0x83, if second { 0xf9 } else { 0xf8 }, 0, 0x0f, 0x88]);
         }
         self.relative(INVALID);
         Ok(())
@@ -146,6 +139,115 @@ impl Assembler<'_> {
         Ok(())
     }
 
+    // Wide halves have distinct negative tags in bits 63..32. Validate
+    // both before reading the low payload words or overwriting an alias.
+    fn load_long(&mut self, src: u8, second: bool) -> Result<()> {
+        for (reg, tag) in [(src, 0xfe), (src + 1, 0xfd)] {
+            self.put(&[0x83, 0xbf]); // cmp dword [rdi+disp32], sign-extended imm8
+            self.put(&(8 * u32::from(reg) + 4).to_le_bytes());
+            self.put(&[tag, 0x0f, 0x85]);
+            self.relative(INVALID);
+        }
+        self.put(&[0x8b, if second { 0x8f } else { 0x87 }]); // mov eax/ecx, low
+        self.slot(src)?;
+        self.put(&[0x8b, 0xb7]); // mov esi, high
+        self.slot(src + 1)?;
+        self.put(&[
+            0x48,
+            0xc1,
+            0xe6,
+            32,
+            0x48,
+            0x09,
+            if second { 0xf1 } else { 0xf0 },
+        ]);
+        Ok(())
+    }
+
+    fn store_long(&mut self, dst: u8) -> Result<()> {
+        for (reg, tag) in [(dst, -2i32), (dst + 1, -3)] {
+            if reg != dst {
+                self.put(&[0x48, 0xc1, 0xe8, 32]); // shr rax,32
+            }
+            self.put(&[0x89, 0x87]); // mov dword [rdi+disp32],eax
+            self.slot(reg)?;
+            self.put(&[0xc7, 0x87]);
+            self.put(&(8 * u32::from(reg) + 4).to_le_bytes());
+            self.put(&tag.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn long(&mut self, op: Long) -> Result<()> {
+        let dst = match op {
+            Long::Const(dst, n) => {
+                self.put(&[0x48, 0xb8]); // movabs rax,imm64
+                self.put(&n.to_le_bytes());
+                dst
+            }
+            Long::FromInt(dst, src) => {
+                self.load(src, false, true)?;
+                self.put(&[0x48, 0x63, 0xc0]); // movsxd rax,eax
+                dst
+            }
+            Long::ToInt(dst, src) => {
+                self.load_long(src, false)?;
+                self.put(&[0x89, 0xc0]); // mov eax,eax
+                return self.store(dst);
+            }
+            Long::Move(dst, src) | Long::Neg(dst, src) | Long::Not(dst, src) => {
+                self.load_long(src, false)?;
+                match op {
+                    Long::Neg(..) => self.put(&[0x48, 0xf7, 0xd8]),
+                    Long::Not(..) => self.put(&[0x48, 0xf7, 0xd0]),
+                    _ => {}
+                }
+                dst
+            }
+            Long::Compare(dst, left, right) => {
+                self.load_long(left, false)?;
+                self.load_long(right, true)?;
+                self.put(&[0x48, 0x39, 0xc8, 0x0f, 0x9f, 0xc0, 0x0f, 0x9c, 0xc1]);
+                self.put(&[0x0f, 0xb6, 0xc0, 0x0f, 0xb6, 0xc9, 0x29, 0xc8]);
+                return self.store(dst);
+            }
+            Long::Math(operation, dst, left, right) => {
+                self.load_long(left, false)?;
+                if operation < 8 {
+                    self.load_long(right, true)?;
+                } else {
+                    self.load(right, true, true)?;
+                }
+                match operation {
+                    0 => self.put(&[0x48, 0x01, 0xc8]),
+                    1 => self.put(&[0x48, 0x29, 0xc8]),
+                    2 => self.put(&[0x48, 0x0f, 0xaf, 0xc1]),
+                    3 | 4 => {
+                        self.put(&[0x48, 0x85, 0xc9, 0x0f, 0x84]); // test rcx,rcx / jz
+                        self.relative(INVALID);
+                        // For a divisor of -1 use (-x)/1. NEG wraps even
+                        // at MIN_VALUE, whereas IDIV by -1 would fault.
+                        self.put(&[0x48, 0x83, 0xf9, 0xff, 0x75, 6]);
+                        self.put(&[0x48, 0xf7, 0xd8, 0x48, 0xf7, 0xd9]); // neg rax / neg rcx
+                        self.put(&[0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
+                        if operation == 4 {
+                            self.put(&[0x48, 0x89, 0xd0]); // mov rax,rdx
+                        }
+                    }
+                    5 => self.put(&[0x48, 0x21, 0xc8]),
+                    6 => self.put(&[0x48, 0x09, 0xc8]),
+                    7 => self.put(&[0x48, 0x31, 0xc8]),
+                    8 => self.put(&[0x48, 0xd3, 0xe0]),
+                    9 => self.put(&[0x48, 0xd3, 0xf8]),
+                    10 => self.put(&[0x48, 0xd3, 0xe8]),
+                    _ => return Err(Bad),
+                }
+                dst
+            }
+        };
+        self.store_long(dst)
+    }
+
     fn compare_float(&mut self, nan_greater: bool) {
         // EDX = max(x << 1, y << 1), unsigned. Doubling a raw binary32
         // word discards the sign. Any value above 2 * infinity is a NaN.
@@ -177,6 +279,7 @@ impl Assembler<'_> {
                 self.put(&n.to_le_bytes());
                 self.store(dst)?;
             }
+            Op::Long(long) => self.long(long.checked(self.registers)?)?,
             Op::Unary(operation, dst, src) => {
                 self.load(src, false, true)?;
                 match operation {

@@ -1,0 +1,71 @@
+"""Check offline Measure inputs, result bytes and evidence checks without a guest."""
+from contextlib import redirect_stdout
+import hashlib
+import io
+from pathlib import Path
+import runpy
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+try:
+    measure = runpy.run_path(str(HERE / "qemu-apk-measure.py"))
+finally:
+    sys.path.pop(0)
+
+
+def serial(arm, records):
+    lines = ([measure["arm_fixture"].READY] if arm else
+             ["UEFI entry reached", "android offloaded to AP worker"])
+    for pid, (calls, steps) in enumerate(records, 17):
+        cost = f"code=512 calls={calls} steps={steps}"
+        lines.append("ARM64 APK EL0 " + cost if arm else
+                     f"native: Android ring3 pid={pid} {cost} elapsed_ms=1")
+    return "\n".join(lines)
+
+
+class MeasureTests(unittest.TestCase):
+    def test_regular_android_example_with_one_seed_and_no_download(self):
+        for arm in (True, False):
+            runner = Mock()
+            argv = ["measure", "--out", "test"]
+            if arm:
+                argv.append("--arm")
+            with patch.dict(measure["release"], check=runner), patch.object(sys, "argv", argv):
+                measure["main"]()
+            args, params = runner.call_args
+            self.assertEqual(args[0].arm, arm)
+            self.assertEqual(args[2], HERE.parent / "crates/orbita-apk/tests/measure/Measure.apk")
+            self.assertEqual(params["seed"], "seed-android-measure")
+            self.assertEqual(params["source"], "/home/user/Загрузки/Measure.apk")
+            self.assertEqual(params["saved"], "/home/user/Android/dev.orbita.measure.apk")
+            self.assertEqual(params["runner"].keywords, {"arm": arm})
+
+    def test_private_record_binds_only_rounded_report_to_exact_apk(self):
+        apk = measure["APK"].read_bytes()
+        for count, ms in [(0, 0), (1, 1), (16, 1), (17, 2), (170438, 10653), (4 << 20, 262144)]:
+            raw = measure["record"](apk, count)
+            value = f"{count} bytes\n{ms} ms at 128 kb/s\n".encode()
+            head = b"ORBPREF\x02\x12dev.orbita.measure" + hashlib.sha256(apk).digest()
+            self.assertEqual(raw, head + b"\x00\x01\x08size.txt\x01" +
+                             len(value).to_bytes(2, "little") + value)
+
+    def test_evidence_rejects_missing_duplicated_or_wrong_event(self):
+        records = measure["EVENTS"]
+        for arm in (True, False):
+            with redirect_stdout(io.StringIO()):
+                events = measure["events"]
+                self.assertEqual(len(events(serial(arm, records), arm)), len(records))
+                for bad in (records[:-1], records + records[:1], records[::-1],
+                            records[:5] + records[3:4] + records[-1:]):
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        events(serial(arm, bad), arm)
+                changing = serial(arm, records).replace("code=512", "code=508", 1)
+                with self.assertRaises((RuntimeError, ValueError)):
+                    events(changing, arm)
+
+
+if __name__ == "__main__":
+    unittest.main()

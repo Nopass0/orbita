@@ -178,6 +178,7 @@ struct Tables<'a> {
     strings: Vec<String>,
     types: Vec<usize>,
     protos: Vec<Proto>,
+    widths: Vec<Widths>,
     methods: Vec<Ref>,
 }
 
@@ -332,45 +333,43 @@ impl<'a> Tables<'a> {
         }
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let mut protos = Vec::new();
+        let mut widths = Vec::new();
         for p in d.section(72, 12, SECTIONS[2].2)? {
-            string(d.word(p)?)?;
+            let shorty = string(d.word(p)?)?.as_bytes();
             let result = class(d.word(p + 4)?)?;
+            if shorty.first() != Some(&api::type_letter(result, true)?) {
+                return Err(Bad);
+            }
             let mut descriptor = String::from("(");
             let mut count = 0;
-            let mut wide = false;
+            let mut width = Widths::new(result);
+            let mut parameters = 0;
             let start = d.word(p + 8)?;
             if start != 0 {
                 let at = d.data(start, 4)?;
-                count = d.word(at)?;
-                if count > 5 {
+                parameters = d.word(at)?;
+                if parameters > 5 {
                     return Err(Error::Version);
                 }
-                for i in 0..count {
+                for i in 0..parameters {
                     let ty = class(d.u16(at + 4 + i * 2)?)?;
-                    wide |= ty == "J";
-                    if matches!(ty, "D" | "V") {
-                        return Err(Error::Version);
+                    if shorty.get(i + 1) != Some(&api::type_letter(ty, false)?) {
+                        return Err(Bad);
                     }
+                    count = width.argument(count, ty)?;
                     descriptor.push_str(ty);
                 }
             }
             descriptor.push(')');
             descriptor.push_str(result);
-            // Only a row ID may occupy two registers in UI callbacks.
-            // The callback is dispatched by the UI. No wide arithmetic.
-            if wide {
-                if !matches!(descriptor.as_str(), LIST_HANDLER | ITEM_HANDLER) {
-                    return Err(Error::Version);
-                }
-                count += 1;
+            if shorty.len() != parameters + 1 {
+                return Err(Bad);
             }
+            widths.push(width);
             if descriptor.len() > 512 {
                 return Err(Error::Limit);
             }
-            protos.push(Proto {
-                descriptor,
-                count: count as u8,
-            });
+            protos.push(Proto { descriptor, count });
         }
         let mut methods = Vec::new();
         for p in d.section(88, 8, SECTIONS[4].2)? {
@@ -390,6 +389,7 @@ impl<'a> Tables<'a> {
             strings,
             types: indices,
             protos,
+            widths,
             methods,
         })
     }
@@ -419,6 +419,7 @@ impl<'a> Tables<'a> {
             strings,
             types: _,
             protos,
+            widths,
             methods,
         } = self;
         let types = self.type_names();
@@ -804,6 +805,8 @@ impl<'a> Tables<'a> {
                 fields: &fields,
                 strings,
                 returns: targets[i].returns,
+                wide_return: widths[methods[i].signature].result,
+                widths,
             }
             .compile(guard)?;
             if let Some(g) = guard
@@ -847,6 +850,7 @@ impl<'a> Tables<'a> {
                 guard,
                 registers: registers as u8,
                 params: params as u8,
+                pairs: widths[methods[i].signature].pairs(targets[i].is_static),
                 ops,
             });
         }

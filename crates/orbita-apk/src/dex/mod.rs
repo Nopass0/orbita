@@ -9,6 +9,9 @@ pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
 mod code;
+mod wide;
+pub(crate) use wide::Long;
+use wide::Widths;
 mod display;
 pub(crate) use display::{Attribute, DisplayOp};
 mod download;
@@ -295,6 +298,7 @@ pub(super) enum Call {
     SetChecked,
     Toggle,
     ToString,
+    LongString,
     SetSize,
     SetPadding,
     LayoutInit,
@@ -303,8 +307,7 @@ pub(super) enum Call {
     SetEnabled,
 }
 
-// Format 12x operations with one 32-bit word on each side. Wide operands
-// require register pairs, which this profile cannot represent.
+// Format 12x operations with one 32-bit word on each side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Unary {
     NegInt,
@@ -335,6 +338,9 @@ pub(super) enum Op {
     DiscardException(u8),
     Move(u8, u8),
     Result(u8),
+    WideResult(u8),
+    WideReturn(u8),
+    Long(Long),
     Return(Option<u8>),
     Const(u8, i32),
     Label(u8, u16),
@@ -482,6 +488,8 @@ pub(super) struct Method {
     pub guard: Option<Guard>,
     pub registers: u8,
     pub params: u8,
+    // Low slots of Java long arguments, counted from the first input.
+    pub pairs: u8,
     pub ops: Vec<Op>,
 }
 
@@ -916,6 +924,8 @@ impl Target {
             ) => (SetCheckedListener, false),
             ("Ljava/lang/Integer;", "toString", "(I)Ljava/lang/String;")
             | (STRING, "valueOf", "(I)Ljava/lang/String;") => (ToString, true),
+            ("Ljava/lang/Long;", "toString", "(J)Ljava/lang/String;")
+            | (STRING, "valueOf", "(J)Ljava/lang/String;") => (LongString, true),
             _ => return Err(Error::Framework),
         };
         Ok(Self {
@@ -925,6 +935,7 @@ impl Target {
             returns: matches!(
                 call,
                 ToString
+                    | LongString
                     | GetClass
                     | ClassName
                     | Integer

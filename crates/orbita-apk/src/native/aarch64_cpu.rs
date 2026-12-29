@@ -11,6 +11,17 @@ fn fixed_vectors_on_aarch64() {
     cases.extend(unary_cases());
     cases.extend(comparison_cases());
     cases.extend(float_comparison_cases());
+    run(cases);
+}
+
+#[test]
+#[ignore = "requires clang, ld.lld, timeout and qemu-system-aarch64"]
+fn long_vectors_on_aarch64() {
+    // A second image keeps ADR distances below one MiB.
+    run(long_cases());
+}
+
+fn run(cases: Vec<Case>) {
     let dir = env::temp_dir().join(format!(
         "orbita-a64-{}-{}",
         std::process::id(),

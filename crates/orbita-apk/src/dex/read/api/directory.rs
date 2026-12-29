@@ -306,7 +306,7 @@ impl Symbols<'_, '_> {
     }
 }
 
-pub(super) fn type_letter(s: &str, allow_void: bool) -> Result<u8> {
+pub(in crate::dex::read) fn type_letter(s: &str, allow_void: bool) -> Result<u8> {
     let element = s.trim_start_matches('[');
     let rank = s.len() - element.len();
     if rank > 255
@@ -597,3 +597,7 @@ fn telegram_x_class_queries_match_the_original_invokes_without_execution() {
         }
     }
 }
+
+#[cfg(all(test, any(unix, windows)))]
+#[path = "long_tests.rs"]
+mod long_tests;

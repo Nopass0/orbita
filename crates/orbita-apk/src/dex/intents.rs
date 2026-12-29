@@ -160,7 +160,7 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dex::{Call, Op, Proto, Ref, Target, WebCall, code::Compiler};
+    use crate::dex::{Call, Op, Proto, Ref, Target, WebCall, Widths, code::Compiler};
 
     #[test]
     fn create_chooser_requires_two_arguments_and_a_static_invoke() {
@@ -216,6 +216,8 @@ mod tests {
                 fields: &[],
                 strings: &[],
                 returns: false,
+                wide_return: false,
+                widths: &[Widths::default()],
             }
             .compile(None)
             .map(|(ops, _)| ops)

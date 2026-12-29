@@ -935,6 +935,7 @@ mod tests {
 
     fn method(ops: Vec<Op>) -> Option<Method> {
         Some(Method {
+            pairs: 0,
             guard: None,
             registers: 1,
             params: 1,

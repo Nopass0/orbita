@@ -264,6 +264,21 @@ impl State {
                 b.charge(text.len())?;
                 self.keep_text(&text, &mut b.live)?
             }
+            Length => {
+                let path = b.files.file(first)?;
+                // A writer may have appended bytes since the last flush.
+                let pending = b.files.0.iter().find_map(|h| match h {
+                    Writer(name, data) if name == path => Some(data.len()),
+                    _ => None,
+                });
+                let size = pending.unwrap_or_else(|| {
+                    match path.entries(&self.preferences).get(&path.name) {
+                        Some(Entry::File(data)) => data.len(),
+                        _ => 0,
+                    }
+                });
+                Value::Long(size as i64)
+            }
             Exists | IsFile | IsDirectory => {
                 let path = b.files.file(first)?;
                 let set = path.entries(&self.preferences);
@@ -530,6 +545,12 @@ mod isolation {
             call(OpenInput, &[This, S("x")]),
             Err(Failure::Checked(Fault::Missing))
         ));
+        let file = call(StreamPath, &[This, S("x")]).unwrap().unwrap();
+        let folder = call(Files, &[This]).unwrap().unwrap();
+        for empty in [file, folder] {
+            assert_eq!(call(Length, &[empty]).unwrap(), Some(Value::Long(0)));
+        }
+        assert!(call(Length, &[S("/home/user/secret")]).is_err());
         for (mode, byte) in [(0, -1), (32768, 9)] {
             let out = call(OpenOutput, &[This, S("x"), Int(mode)])
                 .unwrap()
@@ -537,6 +558,9 @@ mod isolation {
             assert!(call(OpenOutput, &[This, S("x"), Int(0)]).is_err());
             assert!(call(Read, &[out]).is_err());
             call(Write, &[out, Int(byte)]).unwrap();
+            let n = if mode == 0 { 1 } else { 2 };
+            assert!(call(Length, &[out]).is_err());
+            assert_eq!(call(Length, &[file]).unwrap(), Some(Value::Long(n)));
             call(CloseOutput, &[out]).unwrap();
             call(CloseOutput, &[out]).unwrap();
             assert!(matches!(
@@ -555,6 +579,7 @@ mod isolation {
             Err(Failure::Checked(Fault::Io))
         ));
         assert_eq!(call(Remove, &[This, S("x")]).unwrap(), Some(Int(1)));
+        assert_eq!(call(Length, &[file]).unwrap(), Some(Value::Long(0)));
         assert_eq!(call(Remove, &[This, S("x")]).unwrap(), Some(Int(0)));
     }
 }

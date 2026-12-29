@@ -282,7 +282,9 @@ impl State {
         item: usize,
         position: u8,
     ) -> Result<Frame> {
-        let mut frame = Frame::new(
+        // ArrayAdapter.getItemId(position) returns the position as a Java long.
+        let [low, high] = wide::words(i64::from(position));
+        Frame::new(
             p,
             method,
             &[
@@ -290,14 +292,10 @@ impl State {
                 Value::Object(list),
                 Value::Object(item),
                 Value::Int(i32::from(position)),
-                Value::Int(0),
-                Value::Int(0),
+                low,
+                high,
             ],
-        )?;
-        // Java long row IDs cannot be partially read as ints or references.
-        let end = usize::from(p.methods[method].as_ref().ok_or(Bad)?.registers);
-        frame.regs[end - 2..end].fill(None);
-        Ok(frame)
+        )
     }
 }
 

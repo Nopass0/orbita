@@ -26,6 +26,8 @@ pub(super) struct Compiler<'a> {
     pub fields: &'a [Field],
     pub strings: &'a [String],
     pub returns: bool,
+    pub wide_return: bool,
+    pub widths: &'a [Widths],
 }
 impl Compiler<'_> {
     fn reg(&self, n: u16) -> Result<u8> {
@@ -40,7 +42,7 @@ impl Compiler<'_> {
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
         let mut p = 0;
-        let mut has_result = false;
+        let mut has_result = None;
         let mut tables = switch::Tables::default();
         while p < tables.code_end(count) {
             let base = p;
@@ -64,11 +66,15 @@ impl Compiler<'_> {
                 Ok(target as u16)
             };
             let previous = core::mem::take(&mut has_result);
+            let long = |value: Long| value.checked(self.registers).map(Op::Long);
             let op = match code {
                 0x00 if high == 0 => Op::Nop,
                 0x01 | 0x07 => Op::Move(x()?, y()?),
                 0x02 | 0x08 => Op::Move(a()?, self.reg(take()?)?),
                 0x03 | 0x09 if high == 0 => Op::Move(self.reg(take()?)?, self.reg(take()?)?),
+                0x04 => long(Long::Move(x()?, y()?))?,
+                0x05 => long(Long::Move(a()?, self.reg(take()?)?))?,
+                0x06 if high == 0 => long(Long::Move(self.reg(take()?)?, self.reg(take()?)?))?,
                 0x0a if matches!(
                     ops.last(),
                     Some(Op::Invoke {
@@ -79,14 +85,43 @@ impl Compiler<'_> {
                 {
                     return Err(Bad);
                 }
-                0x0a | 0x0c if previous => Op::Result(a()?),
+                0x0a | 0x0c if previous == Some(false) => Op::Result(a()?),
+                0x0b if previous == Some(true) => {
+                    self.reg(high + 1)?;
+                    Op::WideResult(a()?)
+                }
                 0x0d if guard.is_some_and(|g| g.handler == base) => Op::DiscardException(a()?),
                 0x0e if high == 0 && !self.returns => Op::Return(None),
-                0x0f | 0x11 if self.returns => Op::Return(Some(a()?)),
+                0x0f | 0x11 if self.returns && !self.wide_return => Op::Return(Some(a()?)),
+                0x10 if self.returns && self.wide_return => {
+                    self.reg(high + 1)?;
+                    Op::WideReturn(a()?)
+                }
                 0x12 => Op::Const(x()?, i32::from((word as i16) >> 12)),
                 0x13 => Op::Const(a()?, i32::from(take()? as i16)),
                 0x14 => Op::Const(a()?, i32::from(take()?) | (i32::from(take()?) << 16)),
                 0x15 => Op::Const(a()?, i32::from(take()?) << 16),
+                0x16 => long(Long::Const(a()?, i64::from(take()? as i16)))?,
+                0x17 => {
+                    let low = i64::from(take()?);
+                    long(Long::Const(a()?, low | (i64::from(take()? as i16) << 16)))?
+                }
+                0x18 => {
+                    let mut bits = 0i64;
+                    for shift in [0, 16, 32, 48] {
+                        bits |= i64::from(take()?) << shift;
+                    }
+                    long(Long::Const(a()?, bits))?
+                }
+                0x19 => long(Long::Const(a()?, i64::from(take()?) << 48))?,
+                0x31 => {
+                    let pair = take()?;
+                    long(Long::Compare(
+                        a()?,
+                        self.reg(pair & 255)?,
+                        self.reg(pair >> 8)?,
+                    ))?
+                }
                 0x1a => {
                     let name = take()?;
                     let text = self.strings.get(usize::from(name)).ok_or(Bad)?;
@@ -464,6 +499,16 @@ impl Compiler<'_> {
                     if matches!(info.call, Call::Group(op) if !op.accepts_invoke(code)) {
                         return Err(Bad);
                     }
+                    if matches!(
+                        info.call,
+                        Call::File(FileOp::Length)
+                            | Call::Drop(
+                                DropOp::OpenAsset | DropOp::AssetLength | DropOp::CloseAsset
+                            )
+                    ) && !matches!(code, 0x6e | 0x74)
+                    {
+                        return Err(Bad);
+                    }
                     if info.call == Call::Initializer
                         || (matches!(
                             info.call,
@@ -491,13 +536,36 @@ impl Compiler<'_> {
                         };
                         *arg = self.reg(index)?;
                     }
-                    has_result = info.returns;
+                    let width = if array {
+                        Widths::default()
+                    } else {
+                        *self
+                            .widths
+                            .get(self.methods[usize::from(method)].signature)
+                            .ok_or(Bad)?
+                    };
+                    width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                    has_result = info.returns.then_some(width.result);
                     Op::Invoke {
                         target: info.call,
                         argc,
                         args,
                     }
                 }
+                0x7d => long(Long::Neg(x()?, y()?))?,
+                0x7e => long(Long::Not(x()?, y()?))?,
+                0x81 => long(Long::FromInt(x()?, y()?))?,
+                0x84 => long(Long::ToInt(x()?, y()?))?,
+                0x9b..=0xa5 => {
+                    let pair = take()?;
+                    long(Long::Math(
+                        code - 0x9b,
+                        a()?,
+                        self.reg(pair & 255)?,
+                        self.reg(pair >> 8)?,
+                    ))?
+                }
+                0xbb..=0xc5 => long(Long::Math(code - 0xbb, x()?, x()?, y()?))?,
                 0x7b..=0x8f => {
                     let operation = match code {
                         0x7b => Unary::NegInt,
@@ -508,7 +576,7 @@ impl Compiler<'_> {
                         0x8d => Unary::IntToByte,
                         0x8e => Unary::IntToChar,
                         0x8f => Unary::IntToShort,
-                        _ => return Err(Error::Opcode), // long or double
+                        _ => return Err(Error::Opcode), // floating-point wide conversions
                     };
                     Op::Unary(operation, x()?, y()?)
                 }
@@ -553,7 +621,9 @@ impl Compiler<'_> {
             };
             let index = starts[usize::from(word)];
             // move-result always consumes the immediately preceding call.
-            if index == u16::MAX || matches!(ops[usize::from(index)], Op::Result(_)) {
+            if index == u16::MAX
+                || matches!(ops[usize::from(index)], Op::Result(_) | Op::WideResult(_))
+            {
                 return Err(Bad);
             }
             match &mut ops[i] {
@@ -595,6 +665,26 @@ mod tests {
         targets: &[Target],
         owners: &[usize],
     ) -> Result<Vec<Op>> {
+        typed(
+            code,
+            fields,
+            methods,
+            targets,
+            owners,
+            &[Widths::default()],
+            None,
+        )
+    }
+
+    fn typed(
+        code: &[u16],
+        fields: &[Field],
+        methods: &[Ref],
+        targets: &[Target],
+        owners: &[usize],
+        widths: &[Widths],
+        wide_return: Option<bool>,
+    ) -> Result<Vec<Op>> {
         let bytes = code
             .iter()
             .flat_map(|word| word.to_le_bytes())
@@ -619,10 +709,154 @@ mod tests {
             targets,
             fields,
             strings: &[],
-            returns: false,
+            returns: wide_return.is_some(),
+            wide_return: wide_return == Some(true),
+            widths,
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn long_constants_moves_conversions_comparison_and_arithmetic_check_both_words() {
+        use Long::*;
+        for (code, expected) in [
+            (&[0x0216, 0xffff][..], Const(2, -1)),
+            (
+                &[0x0117, 0x4321, 0x8000],
+                Const(1, i64::from(i32::MIN) + 0x4321),
+            ),
+            (
+                &[0x0018, 0x3210, 0x7654, 0xba98, 0xfedc],
+                Const(0, 0xfedc_ba98_7654_3210u64 as i64),
+            ),
+            (&[0x0019, 0x8000], Const(0, i64::MIN)),
+            (&[0x1204], Move(2, 1)),
+            (&[0x0105, 2], Move(1, 2)),
+            (&[0x0006, 0, 2], Move(0, 2)),
+            (&[0x207d], Neg(0, 2)),
+            (&[0x027e], Not(2, 0)),
+            (&[0x3281], FromInt(2, 3)),
+            (&[0x2384], ToInt(3, 2)),
+            (&[0x0331, 0x0200], Compare(3, 0, 2)),
+        ] {
+            assert!(matches!(read(code).unwrap().as_slice(), [Op::Long(op)] if *op == expected));
+            if code.len() > 1 {
+                assert!(read(&code[..code.len() - 1]).is_err());
+            }
+        }
+        for i in 0..=10u16 {
+            let expected = Math(i as u8, 0, 0, 2);
+            for code in [&[0x009b + i, 0x0200][..], &[0x20bb + i]] {
+                assert!(
+                    matches!(read(code).unwrap().as_slice(), [Op::Long(op)] if *op == expected)
+                );
+            }
+            assert_eq!(read(&[0x30bb + i]).is_ok(), i >= 8);
+            assert_eq!(read(&[0x009b + i, 0x0300]).is_ok(), i >= 8);
+        }
+        for bad in [
+            &[0x0316, 0][..],
+            &[0x1304],
+            &[0x3004],
+            &[0x0105, 3],
+            &[0x0006, 3, 0],
+            &[0x037d],
+            &[0x307e],
+            &[0x0381],
+            &[0x3084],
+            &[0x31, 0x0300],
+            &[0x039b, 0],
+            &[0x009b, 3],
+            &[0x030b],
+            &[0x0310],
+            // A branch may never enter the middle of a const-wide literal.
+            &[0x0228, 0x0018, 0, 0, 0, 0, 0x0e],
+        ] {
+            assert!(read(bad).is_err(), "{bad:x?}");
+        }
+    }
+
+    #[test]
+    fn wide_invocation_arguments_results_and_returns_match_the_prototype() {
+        let methods = [Ref {
+            class: 1,
+            name: 0,
+            signature: 0,
+        }];
+        let length = Target::framework(
+            "Ljava/io/File;",
+            false,
+            "length",
+            &Proto {
+                descriptor: "()J".into(),
+                count: 0,
+            },
+        )
+        .unwrap();
+        let compile = |code: &[u16]| {
+            typed(
+                code,
+                &[],
+                &methods,
+                &[length],
+                &[],
+                &[Widths::new("J")],
+                Some(true),
+            )
+        };
+        for opcode in [0x106e, 0x0174] {
+            assert!(matches!(
+                compile(&[opcode, 0, 3, 0x020b, 0x0210]).unwrap().as_slice(),
+                [Op::Invoke { .. }, Op::WideResult(2), Op::WideReturn(2)]
+            ));
+        }
+        for bad in [
+            &[0x1070, 0, 3, 0x000b, 0x0010][..],
+            &[0x106e, 0, 3, 0x000a, 0x0010],
+            &[0x106e, 0, 3, 0x000c, 0x0010],
+            &[0x106e, 0, 3, 0x030b, 0x0010],
+            &[0x106e, 0, 3, 0x000b, 0x000f],
+            &[0x106e, 0, 3, 0x000b, 0x0310],
+            &[0x106e, 0, 3, 0, 0x000b, 0x0010],
+            &[0x0428, 0x106e, 0, 3, 0x000b, 0x0010],
+        ] {
+            assert!(compile(bad).is_err(), "{bad:x?}");
+        }
+        let mut words = Widths::new(STRING);
+        assert_eq!(words.argument(0, "J"), Ok(2));
+        let target = Target::framework(
+            "Ljava/lang/Long;",
+            false,
+            "toString",
+            &Proto {
+                descriptor: "(J)Ljava/lang/String;".into(),
+                count: 2,
+            },
+        )
+        .unwrap();
+        let string = |opcode, args, result| {
+            typed(
+                &[opcode, 0, args, result, 0x0e],
+                &[],
+                &methods,
+                &[target],
+                &[],
+                &[words],
+                None,
+            )
+        };
+        assert!(string(0x2071, 0x21, 0x000c).is_ok());
+        assert!(string(0x0277, 2, 0x000c).is_ok());
+        for (opcode, args, result) in [
+            (0x2071, 0x20, 0x0c),
+            (0x2071, 0x12, 0x0c),
+            (0x0277, 3, 0x0c),
+            (0x2071, 0x21, 0x0b),
+            (0x1071, 0, 0x0c),
+        ] {
+            assert!(string(opcode, args, result).is_err());
+        }
     }
 
     #[test]
@@ -811,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn unary_12x_checks_both_nibbles_and_rejects_all_wide_operations() {
+    fn unary_12x_checks_both_nibbles_and_rejects_unsupported_conversions() {
         for (opcode, expected) in [
             (0x7b, Unary::NegInt),
             (0x7c, Unary::NotInt),
@@ -833,12 +1067,7 @@ mod tests {
                 assert_eq!(read(&[bad | opcode]).unwrap_err(), Bad);
             }
         }
-        // Even when two distinct register pairs fit, a wide operand is unsupported.
-        for opcode in (0x7d..=0x7e)
-            .chain(0x80..=0x81)
-            .chain(0x83..=0x86)
-            .chain(0x88..=0x8c)
-        {
+        for opcode in [0x80, 0x83, 0x85, 0x86, 0x88, 0x89, 0x8a, 0x8b, 0x8c] {
             assert_eq!(read(&[0x2000 | opcode]).unwrap_err(), Error::Opcode);
         }
     }
@@ -865,8 +1094,8 @@ mod tests {
                 assert_eq!(read(bad).unwrap_err(), Bad);
             }
         }
-        // Double and long comparisons require pairs of registers.
-        for opcode in 0x2f..=0x31 {
+        // Double comparisons remain unsupported.
+        for opcode in 0x2f..=0x30 {
             assert_eq!(read(&[opcode, 0x0201]).unwrap_err(), Error::Opcode);
         }
     }
