@@ -841,37 +841,46 @@ impl Machine<'_> {
             for desc in b.fds.values() {
                 desc.release_pid(id);
             }
-            self.family.zombies.insert(id, Zombie {
-                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
-                execed: b.identity.execed,
-                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
-                end: b.identity.request.ended(&b.identity.activity),
-                parent,
-                group: b.identity.group.id(),
-                status,
-                #[cfg(not(feature = "tools"))]
-                usage: b.identity.usage.at_exit(peak),
-            });
-            if let Some(handle) = self.family.pidfds.get(&id) {
-                handle.exited();
-            }
-            for z in self.family.zombies.values_mut() {
-                if z.parent == id {
-                    z.parent = reaper;
-                }
-            }
+            // The parent may be parked behind an unrelated process. Use
+            // its current action, not the child's inherited disposition.
+            let mut keep = true;
             if self.family.parent() == id {
                 self.family.active.parent = reaper;
             }
             if self.family.pid() == parent {
-                self.tasks.child_exit(self.family.scope().local(id), status);
+                keep = self.dispositions[SIGCHLD as usize - 1]
+                    .report_child_exit(&mut self.tasks, self.family.scope().local(id), status);
             }
             for branch in &mut self.family.queue {
                 if branch.identity.parent == id {
                     branch.identity.parent = reaper;
                 }
                 if branch.identity.pid == parent {
-                    branch.tasks.child_exit(branch.identity.scope.local(id), status);
+                    keep = branch.actions[SIGCHLD as usize - 1]
+                        .report_child_exit(&mut branch.tasks, branch.identity.scope.local(id), status);
+                }
+            }
+            if keep {
+                self.family.zombies.insert(id, Zombie {
+                    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                    execed: b.identity.execed,
+                    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                    end: b.identity.request.ended(&b.identity.activity),
+                    parent,
+                    group: b.identity.group.id(),
+                    status,
+                    #[cfg(not(feature = "tools"))]
+                    usage: b.identity.usage.at_exit(peak),
+                });
+                if let Some(handle) = self.family.pidfds.get(&id) {
+                    handle.exited();
+                }
+            } else if let Some(handle) = self.family.pidfds.remove(&id) {
+                handle.reaped();
+            }
+            for z in self.family.zombies.values_mut() {
+                if z.parent == id {
+                    z.parent = reaper;
                 }
             }
         } else {

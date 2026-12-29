@@ -10,6 +10,7 @@ mod queued;
 
 const KILL: u64 = 9;
 const STOP: u64 = 19;
+const SA_NOCLDWAIT: u64 = 2;
 const IMMUTABLE: u64 = (1 << (KILL - 1)) | (1 << (STOP - 1));
 const ONSTACK: u64 = 0x0800_0000;
 const NODEFER: u64 = 0x4000_0000;
@@ -44,6 +45,22 @@ pub(super) struct Action {
 }
 
 impl Action {
+    // A blocked SIGCHLD remains observable under SIG_DFL, including
+    // SA_NOCLDWAIT. Only explicit SIG_IGN suppresses the notification.
+    // Returns whether the parent can collect the status through wait.
+    pub(super) fn report_child_exit(
+        self,
+        tasks: &mut super::tasks::Tasks,
+        pid: u64,
+        status: i32,
+    ) -> bool {
+        if self.handler == 1 {
+            return false;
+        }
+        tasks.child_exit(pid, status);
+        self.flags & SA_NOCLDWAIT == 0
+    }
+
     fn ignored(self, signal: u64) -> bool {
         self.handler == 1 || self.handler == 0 && matches!(signal, 17 | 18 | 23 | 28)
     }

@@ -3,6 +3,7 @@ use super::*;
 
 const SPAWN: u64 = VM | VFORK | SIGCHLD;
 
+mod child_exit;
 mod reporter;
 
 #[test]
