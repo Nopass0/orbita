@@ -17,9 +17,16 @@ function liveSource(element) {
         selectedSource(element)===s._url && nodeDocument(element)===doc?s:null;
 }
 
-function streamFormat(type) {
+// Slots 0..4 are exclusively MediaSource.isTypeSupported refusals.
+// SourceBuffer admission and MediaCapabilities also call streamFormat,
+// but do not count as a second public type probe.
+function deniedFormat(probe,index) {
+    if(probe) deniedTrack(index);
+    return null;
+}
+function streamFormat(type,probe=false) {
     const s=string(type).trim().toLowerCase();
-    if(s.length>256) return null;
+    if(s.length>256) return deniedFormat(probe,1);
     if(env[10] && /^audio\/webm(?:\s*;\s*codecs\s*=\s*(?:"opus"|opus))?$/.test(s))
         return {id:1,webm:true};
     const w=/^video\/webm(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([a-z0-9.]+)))?$/.exec(s);
@@ -27,20 +34,20 @@ function streamFormat(type) {
         const labels=w[1] || w[2];
         // A video buffer may carry its own Opus track. An explicit
         // audio buffer instead requires a video-only WebM stream.
-        if(labels?.trim()==="opus" || !directVideoType("video/webm",labels)) return null;
+        if(labels?.trim()==="opus" || !directVideoType("video/webm",labels)) return deniedFormat(probe,2);
         return {id:0,muxed:!!labels?.split(",").some(c=>c.trim()==="opus"),webm:true};
     }
-    if(!env[10]) return null;
+    if(!env[10]) return deniedFormat(probe,0);
     const m=/^(audio|video)\/mp4(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([a-z0-9.]+)))?$/.exec(s);
-    if(!m) return null;
+    if(!m) return deniedFormat(probe,1);
     const codecs=m[2] || m[3], audio=m[1]==="audio";
     let video=false,sound=false;
     for(const c of codecs?codecs.split(",").map(x=>x.trim()):[]) {
         if(!video && (/^avc[13](?:\.[0-9a-f]{6})?$/.test(c) || packetVideoType(c))) video=true;
         else if(!sound && (c==="opus" || /^mp4a(?:\.40\.2)?$/.test(c))) sound=true;
-        else return null;
+        else return deniedFormat(probe,3);
     }
-    if(audio?video:codecs && !video) return null;
+    if(audio?video:codecs && !video) return deniedFormat(probe,4);
     return {id:audio?1:0,muxed:!audio && sound};
 }
 
@@ -117,24 +124,29 @@ function decodableAudio({channels,samplerate:rate,spatialRendering},mime,codec) 
     return rate>=8000 && rate<=96000;
 }
 
-function decodableTrack({track,mime,codec,format},source) {
+// Slots 5..14 classify a normal unsupported decodingInfo answer only.
+// Use converted fields at their original branch, never read a dictionary again.
+function decodableTrack({track,mime,codec,format},source,audio) {
     const accepted=source?streamFormat(format):filePlayType(format);
-    if(!accepted) return false;
-    if(mime.startsWith("audio/")) return decodableAudio(track,mime,codec);
+    if(!accepted) return deniedTrack(audio?8:10);
+    if(mime.startsWith("audio/")) return decodableAudio(track,mime,codec) || deniedTrack(9);
     const {width:w,height:h,framerate:fps,colorGamut,transferFunction}=track;
-    if(!w || !h || fps<1 || fps>60 || track.hasAlphaChannel || track.spatialScalability ||
-        track.hdrMetadataType || colorGamut && colorGamut!=="srgb" ||
-        transferFunction && transferFunction!=="srgb") return false;
+    if(!w || !h) return deniedTrack(12);
+    if(fps<1 || fps>60) return deniedTrack(11);
+    if(track.hasAlphaChannel || track.spatialScalability || track.hdrMetadataType ||
+        colorGamut && colorGamut!=="srgb" || transferFunction && transferFunction!=="srgb") return deniedTrack(13);
     // Match video/avc.rs and video/webm/{tracks,vpx}.rs. The actual bitstream
     // still has to pass the native decoder's setup and reference-frame checks.
     if(/^avc[13]\.(42|4d|64)[0-9a-f][048c][0-9a-f]{2}$/.test(codec)) {
         const level=parseInt(codec.slice(-2),16);
-        return [10,11,12,13,20,21,22,30,31,32,40,41,42,50,51,52,60,61,62].includes(level) &&
-            w<=1280 && h<=720 && !(w%2 || h%2);
+        if(![10,11,12,13,20,21,22,30,31,32,40,41,42,50,51,52,60,61,62].includes(level))
+            return deniedTrack(14);
+        return w<=1280 && h<=720 && !(w%2 || h%2) || deniedTrack(12);
     }
     if(codec==="vp8" || codec==="vp9" || packetVideoType(codec))
-        return w<=1280 && h<=1280 && w*h<=1280*720 && (mime==="video/webm" || h<=1080);
-    return ["jpeg","mjpg","mjpeg"].includes(codec) && w<=1920 && h<=1080;
+        return w<=1280 && h<=1280 && w*h<=1280*720 && (mime==="video/webm" || h<=1080) || deniedTrack(12);
+    if(!["jpeg","mjpg","mjpeg"].includes(codec)) return deniedTrack(14);
+    return w<=1920 && h<=1080 || deniedTrack(12);
 }
 
 function installMediaCapabilities(navigator,secure) {
@@ -162,13 +174,18 @@ function installMediaCapabilities(navigator,secure) {
                 throw TypeError("Invalid key system configuration");
             config.keySystemConfiguration={keySystem:`${keySystem}`};
             if(!secure) throw new DOMException("Insecure context","SecurityError");
+            info.supported=deniedTrack(5);
             return info;
         }
-        if(type==="webrtc") return info;
+        if(type==="webrtc") {info.supported=deniedTrack(6);return info;}
         const source=type==="media-source";
         // SourceBuffer pairs must share a container family, as in addSourceBuffer.
-        if(video && audio && video.container!==audio.container) return info;
-        info.supported=(!audio || decodableTrack(audio,source)) && (!video || decodableTrack(video,source));
+        if(video && audio && video.container!==audio.container) {
+            info.supported=deniedTrack(7);
+            return info;
+        }
+        info.supported=(!audio || decodableTrack(audio,source,true)) &&
+            (!video || decodableTrack(video,source,false));
         return info;
     }
     exposeInterface(MediaCapabilities,{
@@ -375,7 +392,7 @@ class MediaSource extends EventTarget {
         this._reset();
     }
     static isTypeSupported(type){
-        const supported=!!streamFormat(type);
+        const supported=!!streamFormat(type,codecRefusals!==null);
         countPlayback(supported?2:3);
         return supported;
     }

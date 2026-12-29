@@ -446,6 +446,9 @@ pub trait SystemPort {
     /// Request and listener counts. Only the final nine are native admission data.
     #[cfg(feature = "web-request-profile")]
     fn web_request_profile(&self, _document: u64, _counts: [u32; 29]) {}
+    /// Fixed denial categories from page probes. No arguments or native outcomes.
+    #[cfg(feature = "web-request-profile")]
+    fn web_codec_refusals(&self, _document: u64, _reasons: u16) {}
     /// Visibility, keyboard control and native decoder state for this document.
     /// The final three counters describe one uninterrupted run on one surface.
     #[cfg(feature = "web-timing")]

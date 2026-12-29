@@ -74,21 +74,34 @@ fn sdr<'a>(fields: &mut impl Iterator<Item = &'a str>) -> bool {
     (0..3).all(|_| matches!(fields.next(), Some("01" | "02" | "05" | "06")))
 }
 
+// Suffixes on file formats are meaningful. A family hint such as mp4a
+// cannot turn a declared non-LC object type into AAC-LC.
+fn file_family(label: &str) -> Option<&str> {
+    let Some((name, suffix)) = label.split_once('.') else {
+        return Some(label);
+    };
+    match name {
+        "mp4a" if suffix == "40.2" => Some(name),
+        "avc1" | "avc3" if suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
 fn direct_video(mime: &str, declared: &str) -> bool {
     let webm = mime == "video/webm";
     let mut video = false;
     let mut audio = false;
     for label in declared.split(',').map(str::trim) {
-        let name = label.split('.').next().unwrap_or("");
-        let audio_track = match name {
-            "av01" if av1(label) => false,
-            "vp09" if vp9(label) => false,
-            "vp8" | "vp9" if webm && label == name => false,
-            "opus" if webm && ACCELERATED && label == name => true,
-            "jpeg" | "mjpeg" | "mjpg" if !webm => false,
-            "pcm" if !webm => true,
-            "avc1" if !webm && ACCELERATED => false,
-            "mp4a" if !webm && ACCELERATED && matches!(label, "mp4a" | "mp4a.40.2") => true,
+        let audio_track = match file_family(label) {
+            None if av1(label) || vp9(label) => false,
+            Some("vp8" | "vp9") if webm => false,
+            Some("opus") if webm && ACCELERATED => true,
+            Some("jpeg" | "mjpeg" | "mjpg") if !webm => false,
+            Some("pcm") if !webm => true,
+            Some("avc1") if !webm && ACCELERATED => false,
+            Some("mp4a") if !webm && ACCELERATED => true,
             _ => return false,
         };
         let present = if audio_track { &mut audio } else { &mut video };
@@ -109,9 +122,26 @@ fn supported(raw: &str) -> bool {
     let descriptor = raw.to_ascii_lowercase();
     let mut parts = descriptor.split(';').map(str::trim);
     let mime = parts.next().unwrap_or("");
-    let declared = parts
-        .find_map(|v| v.strip_prefix("codecs="))
-        .map(|v| v.trim_matches(['\'', '"']));
+    // Keep in sync with filePlayType. Spaces around '=' do not make
+    // a declared profile optional. Do not concatenate broken quoted labels.
+    let mut declared = None;
+    for part in parts {
+        let (name, value) = part.split_once('=').unwrap_or((part, ""));
+        if name.trim() != "codecs" {
+            continue;
+        }
+        let value = value.trim();
+        let label = match value.as_bytes().first() {
+            Some(b'"') => value[1..].strip_suffix('"'),
+            Some(b'\'') => value[1..].strip_suffix('\''),
+            _ => Some(value),
+        };
+        let Some(label) = label else { return false };
+        if declared.is_some() || label.trim().is_empty() || label.contains(['\'', '"']) {
+            return false;
+        }
+        declared = Some(label);
+    }
     if matches!(mime, "video/mp4" | "video/webm") {
         return declared.is_none_or(|labels| direct_video(mime, labels));
     }
@@ -135,7 +165,7 @@ fn supported(raw: &str) -> bool {
     };
     declared
         .split(',')
-        .all(|v| codecs.contains(&v.trim().split('.').next().unwrap_or("")))
+        .all(|v| file_family(v.trim()).is_some_and(|name| codecs.contains(&name)))
 }
 
 pub(super) fn responsive(t: &Tree, i: usize) -> bool {
@@ -175,6 +205,49 @@ pub(super) fn url(t: &Tree, i: usize, view: Option<Viewport>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_codec_parameters_cannot_hide_unsupported_profiles() {
+        for hint in [
+            "video/webm; CoDeCs \t= \"vp9\"",
+            "video/mp4; width=96; codecs = av01.0.04M.08",
+            "video/webm; codecs = 'vp8'",
+            "audio/wav; codecs = 1",
+        ] {
+            assert!(supported(hint), "{hint}");
+        }
+        for hint in [
+            "video/mp4; CoDeCs = \"av01.0.04M.10\"",
+            "video/webm; codecs = vp09.02.10.10",
+            "video/webm; codecs = \"vp9",
+            "video/webm; codecs=vp\"9",
+            "video/webm; codecs='vp9\"",
+            "video/webm; codecs",
+            "video/webm; codecs=",
+            "video/webm; codecs=vp9; codecs = vp8",
+            "audio/wav; codecs=\"\"",
+            "audio/wav; codecs=pcm.bad",
+            "audio/mp4; codecs = mp4a.40.5",
+            "video/mp4; codecs=avc1.nothex",
+            "application/dash+xml; codecs = \"avc1.640020,mp4a.40.5\"",
+        ] {
+            assert!(!supported(hint), "{hint}");
+        }
+        assert_eq!(supported("audio/mp4; codecs = mp4a.40.2"), ACCELERATED);
+    }
+
+    #[test]
+    fn first_usable_file_wins_even_with_whitespace_around_equals() {
+        let tree = Tree::parse(
+            r#"<video>
+            <source src="ten.mp4" type='video/mp4; codecs = "av01.0.04M.10"'>
+            <source src="eight.webm" type='video/webm; CoDeCs = "vp9"'>
+        </video>"#,
+        )
+        .unwrap();
+        let node = tree.nodes.iter().position(|n| n.tag == "video").unwrap();
+        assert_eq!(url(&tree, node, None), Some("eight.webm"));
+    }
+
     #[test]
     fn no_unsupported_ticket_or_speculative_wide_screen_download() {
         let t = Tree::parse(

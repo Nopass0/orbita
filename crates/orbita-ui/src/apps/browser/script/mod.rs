@@ -174,6 +174,8 @@ pub(super) struct Change {
     playback: Option<[u16; 12]>,
     #[cfg(feature = "web-request-profile")]
     request_profile: Option<[u16; 20]>,
+    #[cfg(feature = "web-request-profile")]
+    codec_refusals: u16,
     #[cfg(feature = "web-timing")]
     dom_sources: Option<[u16; 7]>,
     pub capture: Option<super::capture::Command>,
@@ -639,6 +641,10 @@ impl Session {
             p.doc.charset.name(),
             #[cfg(feature = "web-timing")]
             true,
+            #[cfg(feature = "web-request-profile")]
+            true,
+            // Older bootstraps ignore this last argument and keep the
+            // 32 counters. No OBV1 header or reply-size limit changes.
             #[cfg(feature = "web-request-profile")]
             true,
         ))
@@ -1155,6 +1161,7 @@ impl Session {
                 #[cfg(feature = "web-request-profile")]
                 if let Some(counts) = change.request_profile {
                     r.note_script_requests(counts);
+                    r.note_codec_refusals(change.codec_refusals);
                 }
                 self.initial = false;
                 self.asynchronous.completing = false;

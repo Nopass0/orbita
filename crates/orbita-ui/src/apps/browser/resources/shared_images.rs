@@ -60,6 +60,7 @@ impl Resources {
         let available = |request: &Request| {
             eligible(request)
                 && !(full_async && asynchronous(request))
+                && !self.movie_waiting(request)
                 && !(self.decode.is_some()
                     && matches!(request.role, Role::Image | Role::Poster | Role::Background))
                 && !self

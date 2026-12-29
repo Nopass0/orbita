@@ -17,6 +17,7 @@ mod media_recording;
 mod overlay;
 #[cfg(feature = "web-timing")]
 mod script_profile;
+mod single_media;
 mod spare;
 mod webview;
 mod v8;

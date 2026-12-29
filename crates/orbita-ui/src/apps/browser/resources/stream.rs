@@ -79,6 +79,11 @@ impl Playlist {
         }
     }
 
+    pub(super) fn direct_index(&self) -> Option<&Request> {
+        let (request, _) = self.pending.as_ref()?;
+        (request.role == Role::Movie).then_some(request)
+    }
+
     pub(super) fn indexing(&self) -> bool {
         self.pending.is_some()
     }

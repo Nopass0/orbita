@@ -9,6 +9,13 @@ let playbackCounters=null,playbackDirty=false;
 // A negotiated extension to the playback sample. Counters are page
 // hints, never evidence of a network transfer or an authorization.
 let requestCounters=null,requestDirty=false;
+// A reason is observed at the same return that denied a public query.
+// No MIME strings, dimensions, arguments or exception text are collected.
+let codecRefusals=null;
+function deniedTrack(index) {
+    if(codecRefusals!==null) codecRefusals|=1<<index;
+    return false;
+}
 function countRequest(slot) {
     if(requestCounters && requestCounters[slot]<65535) {
         requestCounters[slot]++;
@@ -19,11 +26,12 @@ function rejectedRequest(slot,error) {
     countRequest(slot);
     return error;
 }
-function enablePlaybackCounters(enabled,profile=false) {
+function enablePlaybackCounters(enabled,profile=false,refusals=false) {
     playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
     playbackDirty=enabled;
     errorSources=enabled?[0,0,0,0,0,0,0]:null;
     requestDirty=enabled && profile;
+    codecRefusals=requestDirty && refusals?0:null;
     requestCounters=requestDirty?[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]:null;
 }
 function countPlayback(index) {
@@ -36,12 +44,13 @@ function countPlayback(index) {
 // kinds, timing, globals, clues, receiver, misses and prototype site.
 const domReplyBytes=512*1024-(13+29+57+9+9+2+9+6);
 const replySlice=Function.prototype.call.bind(String.prototype.slice);
-function counterArray(values,more=null) {
+function counterArray(values,more=null,mask=0) {
     // These are private dense arrays of small integers. Do not invoke a
     // page-installed Array.prototype.toJSON on the diagnostic counters.
     let result="[";
     for(let i=0;i<values.length;i++) result+=(i?",":"")+values[i];
     if(more) for(let i=0;i<more.length;i++) result+=","+more[i];
+    if(mask) result+=","+mask;
     return result+"]";
 }
 function playbackPacket(message,fields,sites) {
@@ -52,10 +61,16 @@ function playbackPacket(message,fields,sites) {
     const prefix=fields===11?",":fields===10?",[],":fields===9?",[],[],":",null,[],[],";
     const head=replySlice(message,0,-1)+prefix,tail=(sites?","+counterArray(sites):"")+"]";
     let result;
-    if(requestDirty) {
-        const extended=head+counterArray(playbackCounters,requestCounters)+tail;
-        if(fitsReply(extended)) {
-            result=extended;
+    if(requestDirty || codecRefusals) {
+        // Try the agreed extension first. Never displace the old 32 or 12
+        // counts, and never move reasons to a different playback sample.
+        let extended=head+counterArray(playbackCounters,requestCounters,codecRefusals)+tail;
+        if(fitsReply(extended)) result=extended;
+        else if(requestDirty && codecRefusals) {
+            extended=head+counterArray(playbackCounters,requestCounters)+tail;
+            if(fitsReply(extended)) result=extended;
+        }
+        if(result) {
             for(let i=0;i<20;i++) requestCounters[i]=0;
             requestDirty=false;
         }
@@ -67,6 +82,7 @@ function playbackPacket(message,fields,sites) {
         result=head+counterArray(playbackCounters)+tail;
         if(!fitsReply(result)) return message;
     }
+    if(codecRefusals) codecRefusals=0;
     for(let i=0;i<12;++i) playbackCounters[i]=0;
     playbackDirty=false;
     return result;
@@ -103,6 +119,11 @@ function packetVideoType(label) {
            /^vp09\.00\.(?:[1-4][01]|[56][012])\.08(?:\.0[01](?:\.0[1256]){3}\.0[01])?$/.test(label);
 }
 // The same direct-file profiles as the native <source> selector.
+function fileFamily(label) {
+    if(!label.includes(".")) return label;
+    if(label==="mp4a.40.2") return "mp4a";
+    if(/^avc[13]\.[0-9a-f]{6}$/.test(label)) return label.slice(0,4);
+}
 function directVideoType(mime,codecs) {
     if (codecs===undefined) return true;
     const webm=mime==="video/webm";
@@ -116,8 +137,8 @@ function directVideoType(mime,codecs) {
             if(label==="opus" && env[10]) sound=true;
             else if(label!=="vp8" && label!=="vp9") return false;
         } else {
-            const name=label.split(".")[0];
-            if(name==="pcm" || (env[10] && (label==="mp4a" || label==="mp4a.40.2"))) sound=true;
+            const name=fileFamily(label);
+            if(name==="pcm" || (env[10] && name==="mp4a")) sound=true;
             else if(!(env[10] && name==="avc1") && !["jpeg","mjpg","mjpeg"].includes(name)) return false;
         }
         if(sound?audio:video) return false;
@@ -130,7 +151,18 @@ function filePlayType(type) {
     const raw=string(type);
     if(raw.length>256) return "";
     const [mime,...args]=raw.toLowerCase().split(";").map(s=>s.trim());
-    const codecs=args.find(s=>s.startsWith("codecs="))?.slice(7).replace(/["']/g,"");
+    let codecs;
+    for(const entry of args) {
+        const eq=entry.indexOf("=");
+        if((eq<0?entry:entry.slice(0,eq).trim())!=="codecs") continue;
+        if(eq<0 || codecs!==undefined) return "";
+        codecs=entry.slice(eq+1).trim();
+        if(codecs[0]==='"' || codecs[0]==="'") {
+            if(codecs.length<2 || !codecs.endsWith(codecs[0])) return "";
+            codecs=codecs.slice(1,-1);
+        }
+        if(!codecs.trim() || /["']/.test(codecs)) return "";
+    }
     if(mime==="video/webm" || mime==="video/mp4") return directVideoType(mime, codecs)?"maybe":"";
     let formats;
     if(/^video\/(avi|x-msvideo)$/.test(mime)) formats=["jpeg","mjpeg","mjpg","pcm"];
@@ -147,7 +179,7 @@ function filePlayType(type) {
         if(/^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/.test(mime)) formats=["avc1","mp4a"];
         if(mime==="application/dash+xml") formats=["avc1","avc3","mp4a"];
     }
-    if(!formats || codecs && !codecs.split(",").every(c=>formats.includes(c.trim().split(".")[0]))) return "";
+    if(!formats || codecs && !codecs.split(",").every(c=>formats.includes(fileFamily(c.trim())))) return "";
     return "maybe";
 }
 class TimeRanges {

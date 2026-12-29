@@ -22,6 +22,7 @@ mod responses;
 mod scripts;
 use responses::{Body, Reply};
 mod shared_images;
+mod single_media;
 mod sheets;
 pub(super) mod source;
 mod sources;
@@ -1667,6 +1668,12 @@ impl Resources {
                 break;
             };
             if !self.current(doc, &request) || self.reuse_picture(doc, &request) {
+                continue;
+            }
+            if self.movie_taken(doc, &request) {
+                // The decoder cannot install a second owner. Keep its usual
+                // per-element rejection without transferring this body again.
+                self.failed(request);
                 continue;
             }
             let classic = request.classic(doc);

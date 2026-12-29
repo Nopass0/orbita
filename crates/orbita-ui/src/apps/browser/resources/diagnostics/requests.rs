@@ -8,6 +8,8 @@ pub(super) struct Profile {
     observed: bool,
     sent: u8,
     last: Option<[u32; 29]>,
+    codec_refusals: u16,
+    reported_refusals: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -30,6 +32,10 @@ impl Resources {
         }
     }
 
+    pub(in crate::apps::browser) fn note_codec_refusals(&mut self, reasons: u16) {
+        self.diagnostics.requests.codec_refusals |= reasons;
+    }
+
     pub(in crate::apps::browser::resources) fn note_fetch(
         &mut self,
         post: bool,
@@ -48,6 +54,11 @@ impl Resources {
             profile.sent += 1;
             profile.last = Some(profile.counts);
             sys.web_request_profile(document, profile.counts);
+        }
+        // At most 15 cumulative reports per document, one per new bit.
+        if profile.observed && profile.codec_refusals != profile.reported_refusals {
+            sys.web_codec_refusals(document, profile.codec_refusals);
+            profile.reported_refusals = profile.codec_refusals;
         }
     }
 }

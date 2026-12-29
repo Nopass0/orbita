@@ -25,6 +25,22 @@ async function chooseVideo() {
     const aac={contentType:"audio/mp4; codecs=mp4a.40.2",samplerate:44100};
     const read=(video,audio,type=mse)=>api.decodingInfo({type,video,audio});
     const extra=MediaSource.isTypeSupported(avc.contentType);
+    const element=document.createElement("video");
+    const accepts=hint=>!!element.canPlayType(hint);
+    check(accepts('video/webm; CoDeCs \t= "vp9"') &&
+        accepts("video/mp4; width=96; codecs = av01.0.04M.08") &&
+        accepts("video/webm; codecs = 'vp8'") &&
+        accepts("audio/wav; codecs = 1") &&
+        accepts("audio/mp4; codecs = mp4a.40.2")===extra,"file codec parameters");
+    for(const hint of [
+        'video/mp4; CoDeCs = "av01.0.04M.10"', "video/webm; codecs = vp09.02.10.10",
+        'video/webm; codecs = "vp9', 'video/webm; codecs=vp"9', "video/webm; codecs='vp9\"",
+        "video/webm; codecs", "video/webm; codecs=", "video/webm; codecs=vp9; codecs = vp8",
+        'audio/wav; codecs=""', "audio/wav; codecs=pcm.bad", "audio/mp4; codecs = mp4a.40.5",
+        "video/mp4; codecs=avc1.nothex", 'application/dash+xml; codecs = "avc1.640020,mp4a.40.5"'
+    ]) check(!accepts(hint),"unsupported file profile");
+    let converted=0;
+    check(accepts({toString(){converted++;return vp9;}}) && converted===1, "single MIME conversion");
     const config={...sample,ignored:true};
     const promise=read(config);
     config.width=4000;

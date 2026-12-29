@@ -246,6 +246,24 @@ fn counters<const N: usize>(sample: &Value) -> Result<[u16; N], Fault> {
     Ok(result)
 }
 
+// Bits 0..4 denote MSE type refusals. Bits 5..14 are normal negative
+// decodingInfo results. Every event has exactly one reason, but equal
+// reasons coalesce. An absent mask is allowed for older or full replies.
+#[cfg(feature = "web-request-profile")]
+fn refusal_sample(sample: &Value) -> Result<([u16; 32], u16), Fault> {
+    let all = counters::<33>(sample)?;
+    let mask = all[32];
+    if mask == 0 || mask & 0x8000 != 0 {
+        return Err(Fault::Message);
+    }
+    for (bits, count) in [(mask & 31, all[3]), (mask >> 5, all[5])] {
+        if (bits == 0) != (count == 0) || bits.count_ones() > u32::from(count) {
+            return Err(Fault::Message);
+        }
+    }
+    Ok((all[..32].try_into().map_err(|_| Fault::Message)?, mask))
+}
+
 impl Change {
     pub fn decode(source: &str) -> Result<Self, Fault> {
         if source.len() > orbita_js::MESSAGE_BYTES || !shallow(source) {
@@ -281,13 +299,21 @@ impl Change {
         };
         #[cfg(feature = "web-request-profile")]
         let mut request_profile = None;
+        #[cfg(feature = "web-request-profile")]
+        let mut codec_refusals = 0;
         #[cfg(feature = "web-timing")]
         let (playback, extra) = if let [_, _, _, sample] = extra {
             // Preserve the old shape for workers without this profile. In
             // particular, there is no page-supplied native admission count.
             #[cfg(feature = "web-request-profile")]
-            let counts = if sample.as_array().is_some_and(|v| v.len() == 32) {
-                let all = counters::<32>(sample)?;
+            let counts = if let Some(n @ (32 | 33)) = sample.as_array().map(Vec::len) {
+                let all = if n == 33 {
+                    let (sample, mask) = refusal_sample(sample)?;
+                    codec_refusals = mask;
+                    sample
+                } else {
+                    counters::<32>(sample)?
+                };
                 request_profile = Some(all[12..].try_into().map_err(|_| Fault::Message)?);
                 all[..12].try_into().map_err(|_| Fault::Message)?
             } else {
@@ -534,6 +560,8 @@ impl Change {
             playback,
             #[cfg(feature = "web-request-profile")]
             request_profile,
+            #[cfg(feature = "web-request-profile")]
+            codec_refusals,
             #[cfg(feature = "web-timing")]
             dom_sources,
             canvases: Vec::new(),
