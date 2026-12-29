@@ -321,7 +321,9 @@ impl Machine<'_> {
         match r.rax {
             13 if d == 8 => {
                 let sig = bit(a)?;
-                if sig & IMMUTABLE != 0 {
+                // A null act queries the current disposition. These
+                // signals can never be blocked, handled or ignored.
+                if b != 0 && sig & IMMUTABLE != 0 {
                     return Err(22);
                 }
                 let cur = &mut self.dispositions[a as usize - 1];
@@ -728,6 +730,29 @@ mod tests {
             assert_eq!(m.wait4([child, p + 128, 0, 0, 0, 0]), Ok(child));
             assert_eq!(m.vm.word(p + 128), Ok(sig));
             assert_eq!(call(&mut m, &mut r, 62, [child, 0, 0, 0]), Err(3));
+        }
+    }
+
+    #[test]
+    fn immutable_actions_allow_queries_but_never_replacements() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        for sig in [KILL, STOP] {
+            m.vm.write(p, &[0xa5; 32]).unwrap();
+            m.vm.put(p + 64, 1).unwrap();
+            assert_eq!(call(&mut m, &mut r, 13, [sig, p + 64, p, 8]), Err(22));
+            assert_eq!(m.vm.read(p, 32).unwrap(), [0xa5; 32]);
+            assert_eq!(call(&mut m, &mut r, 13, [sig, 0, 0, 8]), Ok(0));
+            assert_eq!(call(&mut m, &mut r, 13, [sig, 0, p, 8]), Ok(0));
+            assert_eq!(m.vm.read(p, 32).unwrap(), [0; 32]);
+            assert_eq!(call(&mut m, &mut r, 13, [sig, 0, 1, 8]), Err(14));
+            assert_eq!(call(&mut m, &mut r, 13, [sig, 0, p, 4]), Err(22));
+            assert_eq!(m.dispositions[sig as usize - 1].handler, 0);
+        }
+        for sig in [0, 65] {
+            assert_eq!(call(&mut m, &mut r, 13, [sig, 0, p, 8]), Err(22));
         }
     }
 

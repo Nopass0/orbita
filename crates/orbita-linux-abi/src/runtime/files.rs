@@ -1104,17 +1104,26 @@ impl Machine<'_> {
             4 | 6 => self.stat(CWD, &self.at_name(CWD, a, 0)?, b, n == 4),
             5 => self.stat(fd, "", b, true),
             8 => {
-                if self.fd(fd)?.console() || self.events.is_pipe(fd) {
+                let file = self.fd(fd)?;
+                // O_PATH must not reach the data or even consult its
+                // length through SEEK_END. This also applies after dup.
+                if file.status() & 0x20_0000 != 0 {
+                    return Err(9);
+                }
+                if file.console() || self.events.is_pipe(fd) {
                     return Err(29);
                 }
-                let origin = match c {
+                let origin = match c as u32 {
                     0 => 0,
-                    1 => self.fd(fd)?.offset.get(),
+                    1 => file.offset.get(),
                     2 => self.descriptor_len(fd)?,
                     _ => return Err(22),
                 };
-                let pos = origin.checked_add_signed(b as isize).ok_or(22)?;
-                self.fd(fd)?.offset.set(pos);
+                // Linux off_t is signed. Advancing past i64::MAX is an
+                // error even when the host index could represent it.
+                let pos = origin.checked_add_signed(b as isize)
+                    .filter(|&n| n <= i64::MAX as usize).ok_or(22)?;
+                file.offset.set(pos);
                 Ok(pos as u64)
             }
             16 if b as u32 == 0x5421 => {
@@ -1699,6 +1708,36 @@ mod tests {
         assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Err(13));
         assert!(!m.fs.times.contains_key("/proc/self/auxv"));
         assert_eq!(m.fs.file("/proc/self/auxv").unwrap().as_slice(), b"aux");
+    }
+
+    #[test]
+    fn seek_rejects_path_descriptions_and_preserves_the_cursor_on_signed_overflow() {
+        let mut fs = Store::new();
+        fs.insert("/data", b"abcdef".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/data\0").unwrap();
+        let path = m.files(2, [p, 0x20_0000, 0, 0, 0, 0]).unwrap();
+        let duplicate = m.files(32, [path, 0, 0, 0, 0, 0]).unwrap();
+        for fd in [path, duplicate] {
+            for origin in [0, 1, 2, 3, 4, 256] {
+                assert_eq!(m.files(8, [fd, 0, origin, 0, 0, 0]), Err(9));
+            }
+            assert_eq!(m.files(0, [fd, p + 128, 1, 0, 0, 0]), Err(9));
+            assert_eq!(m.files(5, [fd, p + 128, 0, 0, 0, 0]), Ok(0));
+            assert_eq!(m.vm.word(p + 128 + 48), Ok(6));
+        }
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        let dup = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(8, [fd, 1, 0, 0, 0, 0]), Ok(1));
+        for origin in [1, 2] {
+            assert_eq!(m.files(8, [fd, i64::MAX as u64, origin, 0, 0, 0]), Err(22));
+            assert_eq!(m.files(8, [dup, 0, 1, 0, 0, 0]), Ok(1));
+        }
+        assert_eq!(m.files(8, [dup, u64::MAX, 2, 0, 0, 0]), Ok(5));
+        assert_eq!(m.files(8, [fd, 0, (1 << 32) | 1, 0, 0, 0]), Ok(5));
+        assert_eq!(m.files(0, [fd, p + 128, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.vm.read(p + 128, 1).unwrap(), b"f");
     }
 
     #[test]
