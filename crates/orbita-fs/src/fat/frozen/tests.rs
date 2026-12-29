@@ -14,7 +14,7 @@ const PATH: &str = "/MYFILE.BIN";
 #[derive(Default)]
 struct Signals {
     body: AtomicUsize,
-    #[cfg(feature = "protected-file-pair")]
+    #[cfg(any(feature = "protected-file-pair", feature = "protected-read-quad"))]
     swap: bool,
     headers: AtomicUsize,
     change: AtomicUsize,
@@ -97,7 +97,7 @@ impl ReadPartition for Partition {
                     let cluster = first + i;
                     if (2..=COUNT as usize + 1).contains(&cluster) {
                         let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
-                        #[cfg(feature = "protected-file-pair")]
+                        #[cfg(any(feature = "protected-file-pair", feature = "protected-read-quad"))]
                         let next = if self.events.swap {
                             // Swap two physical clusters in a valid chain.
                             match cluster { 129 => 131, 131 => 130, 130 => 132, _ => next }
@@ -427,7 +427,11 @@ fn frozen_pairs_preserve_payload_padding_and_only_batch_explicit_archive_reads()
             observed.extend_from_slice(bytes);
         }).map_err(error)
     }).unwrap();
-    assert_eq!(reads, PairedReads { commands: 3, pairs: 2, sectors: 515 });
+    assert_eq!(reads, PairedReads {
+        commands: 3, pairs: 2, sectors: 515,
+        #[cfg(feature = "protected-read-quad")]
+        quads: 0,
+    });
     assert_eq!(spans, [(131072, true), (131072, true), (3 * SECTOR - 17, false)]);
     assert_eq!(observed, body);
     assert_eq!(body.len(), LEN);
@@ -480,3 +484,6 @@ fn aborted_observed_pair_retires_the_mount_including_previous_files() {
 
 #[cfg(feature = "protected-file-pair")]
 mod program;
+
+#[cfg(feature = "protected-read-quad")]
+mod quad;

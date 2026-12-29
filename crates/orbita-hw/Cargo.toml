@@ -14,6 +14,8 @@ archive-batch = []
 protected-usb = []
 # One fixed-medium READ(10) with two bounded bulk-IN transfers.
 protected-read-pair = ["protected-usb"]
+# Extend only explicitly requested protected reads to three or four data phases.
+protected-read-quad = ["protected-read-pair"]
 # Read one completed data buffer while receiving the CSW elsewhere.
 protected-csw = ["protected-usb"]
 test-source-desktop-usb = ["protected-usb"]

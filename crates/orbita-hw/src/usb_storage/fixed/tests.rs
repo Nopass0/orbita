@@ -282,5 +282,8 @@ mod pair {
     }
 }
 
+#[cfg(feature = "protected-read-quad")]
+mod quad;
+
 #[cfg(feature = "protected-csw")]
 mod status;

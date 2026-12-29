@@ -3,10 +3,16 @@
 //! interface retain the 128-sector bound.
 use super::{Arc, FatReadMount, FatVolume, FsError, MediaEpoch, ReadPartition, SECTOR, SectorDevice, View, error};
 
-/// A driver that can receive two consecutive buffers under one status.
+/// A driver that can receive multiple consecutive buffers under one status.
 /// This capability is never inferred from the existence of a mount.
 pub trait PairedReadPartition: ReadPartition {
-    /// Exactly 129–256 sectors under one read-only command. Verify the
+    /// Opt a specific driver into larger observed archive reads. The normal
+    /// read path and explicit program-file pairs retain their existing limits.
+    #[cfg(feature = "protected-read-quad")]
+    const ARCHIVE_QUADS: bool = false;
+
+    /// Exactly 129–256 sectors (up to 512 with ARCHIVE_QUADS enabled)
+    /// under a single read-only command. Verify the
     /// original connection and pass its current epoch to `live` between
     /// stages and before returning.
     /// As for [ReadPartition::read_with_work], work is optional and may
@@ -24,6 +30,9 @@ pub struct PairedReads {
     pub commands: u64,
     /// Commands with two data transfers.
     pub pairs: u64,
+    /// Commands with three or four data transfers, including a partial tail.
+    #[cfg(feature = "protected-read-quad")]
+    pub quads: u64,
     /// Whole payload sectors, including padding in the final sector.
     pub sectors: u64,
 }
@@ -44,13 +53,18 @@ pub(super) fn program<D: PairedReadPartition>(
     }
     let mut pair = Paired { inner: view, reads: PairedReads::default() };
     pair.read_sectors_with_work(lba, dst, &mut || {})
-        && pair.reads == (PairedReads { commands: 1, pairs: 1, sectors: 256 })
+        && pair.reads == (PairedReads {
+            commands: 1, pairs: 1, sectors: 256,
+            #[cfg(feature = "protected-read-quad")]
+            quads: 0,
+        })
 }
 
 impl<D: PairedReadPartition> FatReadMount<D> {
     /// Like [Self::with_volume] but allow an observer to consume up to
-    /// 256 consecutive sectors per command. A failed read retires the
-    /// mount. Always authenticate the returned contents before use.
+    /// 256 consecutive sectors per command, or 512 for a driver explicitly
+    /// supporting ARCHIVE_QUADS. A failed read retires the mount. Always
+    /// authenticate the returned contents before use.
     pub fn with_paired_volume<T>(
         &self, read: impl FnOnce(&mut FatVolume<'_>) -> Result<T, FsError>,
     ) -> Result<(T, PairedReads), FsError> {
@@ -81,6 +95,10 @@ impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
     }
 
     fn preferred_read_sectors(&self) -> usize {
+        #[cfg(feature = "protected-read-quad")]
+        if D::ARCHIVE_QUADS {
+            return 512;
+        }
         256
     }
 
@@ -93,7 +111,7 @@ impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
             }
         } else {
             let epoch = self.inner.epoch;
-            if count > 256 || !out.len().is_multiple_of(SECTOR)
+            if count > self.preferred_read_sectors() || !out.len().is_multiple_of(SECTOR)
                 || lba.checked_add(count as u32).is_none_or(|end| end > epoch.sectors)
                 || !self.inner.current()
             {
@@ -108,7 +126,13 @@ impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
                 out.fill(0);
                 return false;
             }
-            self.reads.pairs += 1;
+            if count <= 256 {
+                self.reads.pairs += 1;
+            }
+            #[cfg(feature = "protected-read-quad")]
+            if count > 256 {
+                self.reads.quads += 1;
+            }
         }
         self.reads.commands += 1;
         self.reads.sectors += count as u64;

@@ -188,10 +188,15 @@ impl FileSource for Libraries {
         {
             let now = crate::abi::foreign::source::micros();
             let cluster = self.entry.first_cluster;
-            #[cfg(feature = "desktop-usb-pair")]
+            #[cfg(all(feature = "desktop-usb-pair", not(feature = "desktop-usb-quad")))]
             log_record_fmt(format_args!(
                 "packages: usb observed commands={} pairs={} sectors={}",
                 _reads.commands, _reads.pairs, _reads.sectors,
+            ));
+            #[cfg(feature = "desktop-usb-quad")]
+            log_record_fmt(format_args!(
+                "packages: usb observed commands={} pairs={} quads={} sectors={}",
+                _reads.commands, _reads.pairs, _reads.quads, _reads.sectors,
             ));
             log_record_fmt(format_args!(
                 "packages: pipeline bytes={VOLUME_BYTES} cluster={cluster} callback_bytes={callback}"

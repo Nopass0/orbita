@@ -204,8 +204,24 @@ fn physical_pair(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> 
     Some(head)
 }
 
+#[cfg(feature = "desktop-usb-quad")]
+fn physical_quad(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
+    let head = physical_pair(first, sectors, lba, 131072)?;
+    let next = lba.checked_add(256)?;
+    let rest = len.checked_sub(131072)?;
+    if rest <= 65536 {
+        physical(first, sectors, next, rest)?;
+    } else {
+        physical_pair(first, sectors, next, rest)?;
+    }
+    Some(head)
+}
+
 #[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
 impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
+    #[cfg(feature = "desktop-usb-quad")]
+    const ARCHIVE_QUADS: bool = true;
+
     fn read_pair_with_work(
         &mut self,
         lba: u32,
@@ -215,11 +231,19 @@ impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
     ) -> bool {
         let bsp = self.bsp;
         let active = || current(bsp) && live(&self.epoch);
-        if let Some(at) = physical_pair(self.boot.first, self.boot.sectors, lba, dst.len())
-            && active()
-            && self.disk.read_pair_with_work(at, dst, work, &active).is_ok()
-            && active()
-        {
+        let mut read = || {
+            let (first, sectors) = (self.boot.first, self.boot.sectors);
+            #[cfg(feature = "desktop-usb-quad")]
+            if dst.len() > 131072 {
+                return physical_quad(first, sectors, lba, dst.len()).is_some_and(|at| {
+                    self.disk.read_quad_with_work(at, dst, work, &active).is_ok()
+                });
+            }
+            physical_pair(first, sectors, lba, dst.len()).is_some_and(|at| {
+                self.disk.read_pair_with_work(at, dst, work, &active).is_ok()
+            })
+        };
+        if active() && read() && active() {
             return true;
         }
         retire();
@@ -243,6 +267,23 @@ mod tests {
         }
         assert_eq!(physical_pair(2048, u32::MAX, u32::MAX - 128, 131072), None);
         assert_eq!(physical_pair(u32::MAX - 128, 256, 0, 131072), None);
+    }
+
+    #[cfg(feature = "desktop-usb-quad")]
+    #[test]
+    fn every_stage_must_fit_one_boot_partition_before_a_quad_command() {
+        use super::physical_quad;
+        for sectors in [257, 384, 385, 480, 511, 512] {
+            let last = 65536 - sectors;
+            let len = sectors as usize * 512;
+            assert_eq!(physical_quad(2048, 65536, last, len), Some(2048 + last));
+            assert_eq!(physical_quad(2048, 65536, last + 1, len), None);
+            assert_eq!(physical_quad(0, u32::MAX, u32::MAX - sectors + 1, len), None);
+            assert_eq!(physical_quad(u32::MAX - sectors + 1, sectors, 0, len), None);
+        }
+        for len in [0, 131072, 131073, 262143, 262145, 513 * 512, usize::MAX] {
+            assert_eq!(physical_quad(2048, 65536, 0, len), None);
+        }
     }
 
     use super::physical;

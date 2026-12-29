@@ -102,5 +102,8 @@ impl<B: Bulk> ReadOnlyDisk<B> {
     }
 }
 
+#[cfg(feature = "protected-read-quad")]
+mod quad;
+
 #[cfg(test)]
 mod tests;

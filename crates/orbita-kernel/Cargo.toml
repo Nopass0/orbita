@@ -88,6 +88,10 @@ desktop-csw-profile = ["desktop-group-profile", "orbita-hw/protected-csw"]
 desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
 # Optional two-stage READ(10) on the protected USB system archive only.
 desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-pair"]
+# Group up to four DMA stages for an observed full archive, never a program read.
+desktop-usb-quad = [
+    "desktop-usb-pair", "orbita-hw/protected-read-quad", "orbita-fs/protected-read-quad",
+]
 # Optional low-memory profile. Verify each requested library page against
 # the authenticated index on the same write-protected partition.
 desktop-usb-index = ["desktop-usb-files", "orbita-linux-abi/source-desktop-index"]

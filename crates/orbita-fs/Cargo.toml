@@ -12,6 +12,8 @@ resource-table = []
 archive-batch = []
 # Explicit observer-only transport for a protected archive.
 protected-read-pair = []
+# Allow an explicit archive-only opt-in for three or four data phases.
+protected-read-quad = ["protected-read-pair"]
 # Allow an explicitly opted-in frozen file to request one exact R128 transfer.
 protected-file-pair = ["protected-read-pair"]
 

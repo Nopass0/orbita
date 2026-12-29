@@ -161,6 +161,14 @@ class Summary(unittest.TestCase):
             self.assertFalse(cases.valid_sample(trial, {other}, run=True, full=True, profile=False))
             self.assertFalse(cases.valid_sample(FULL, {flag, other}, run=True, full=True, profile=False))
 
+    def test_fast_archive_quad_compares_with_standard_reads_and_rejects_the_pair_policy(self):
+        trial, flag = cases.FAST_ARCHIVE_QUAD, "--fast-archive-quad"
+        self.check_full_pair(trial, flag, "desktop-usb-quad")
+        for name in ("base", "usb-pair", cases.FAST_ARCHIVE_PAIR):
+            self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
+        self.assertFalse(cases.valid_sample(trial, {"--fast-archive-pair"},
+                                            run=True, full=True, profile=False))
+
     def test_fast_port_requires_one_consistent_switch_and_two_matching_full_images(self):
         self.check_full_pair(cases.FAST_PORT, "--fast-port-pair", "desktop-usb-port")
 
