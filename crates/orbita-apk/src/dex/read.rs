@@ -8,6 +8,7 @@ pub(crate) use application::Application;
 mod classes;
 pub(super) mod fields;
 mod inheritance;
+mod instances;
 pub(super) mod io;
 mod link;
 mod resource_ids;
@@ -432,6 +433,7 @@ impl<'a> Tables<'a> {
             listeners,
             fields,
             base_fields: _,
+            instances: _,
             resource_ids: _,
             resource_inits,
             mut bodies,
@@ -484,6 +486,23 @@ impl<'a> Tables<'a> {
                 } else {
                     application::context(name, proto)?
                 });
+                continue;
+            }
+            if links.instances.contains_key(owner_name) {
+                let key = (owner_name, name, proto.descriptor.as_str());
+                let &target = links.members.get(&key).ok_or(Error::Framework)?;
+                let Call::Instance(_, slot, _) = target.call else {
+                    return Err(Bad);
+                };
+                let slot = usize::from(slot);
+                if bodies.contains_key(&i) {
+                    if slot != method_base + i {
+                        return Err(Bad);
+                    }
+                } else if (method_base..method_base + methods.len()).contains(&slot) {
+                    return Err(Bad);
+                }
+                targets.push(target);
                 continue;
             }
             let Some(body) = bodies.get(&i) else {
@@ -784,6 +803,7 @@ impl<'a> Tables<'a> {
             let (mut ops, guard) = code::Compiler {
                 owner: methods[i].class,
                 listeners: &handlers,
+                instances: &links.instances,
                 method: method_base + i,
                 client,
                 client_init: chrome.init,
@@ -817,6 +837,26 @@ impl<'a> Tables<'a> {
                 && !io::private_streams(&ops[usize::from(g.first)..usize::from(g.limit)])
             {
                 return Err(Error::Version);
+            }
+            if !links.instances.is_empty() {
+                let current = &methods[i];
+                let constructor = string(current.name)? == "<init>"
+                    && protos[current.signature].descriptor == "()V";
+                let screen = screens.contains_key(&current.class) && body.access & 8 == 0;
+                instances::Check {
+                    target: targets[i],
+                    constructor: screen && constructor,
+                    local_parent: lineage.next.contains_key(&current.class),
+                    screen,
+                    owner: current.class,
+                    field_owners: &field_owners,
+                    fields: &fields,
+                    registers,
+                    params,
+                    code,
+                    guarded: guard.is_some(),
+                }
+                .validate(&ops)?;
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
             app.check_super(self, i, method_base + i, code, &ops)?;

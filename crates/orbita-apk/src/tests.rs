@@ -486,6 +486,45 @@ mod stored {
         );
     }
 
+    #[test]
+    fn signed_intervals_keeps_two_cross_dex_receivers_through_install_and_restart() {
+        let bytes = include_bytes!("../tests/intervals/Intervals.apk");
+        let mut fs = volume();
+        let source = "/home/user/Intervals.apk";
+        fs.replace_file_path(source, bytes).unwrap();
+        let pkg = Package::inspect_snapshot(storage::snapshot(&fs, source).unwrap()).unwrap();
+        assert_eq!(pkg.info().id, "dev.orbita.intervals");
+        assert!(pkg.info().permissions.is_empty());
+        assert_eq!(pkg.info().dex_files, 2);
+        assert!(matches!(pkg.signature(), Signature::V2(_)));
+        assert_eq!(pkg.compatible(), Ok(()));
+        assert_eq!(pkg.installable(), Ok(()));
+        storage::install(&mut fs, &pkg).unwrap();
+        let path = installed_path(&pkg.info().id).unwrap();
+        for _ in 0..2 {
+            let installed =
+                Package::inspect_snapshot(storage::snapshot(&fs, &path).unwrap()).unwrap();
+            let prefs = storage::preferences(&fs, &installed).unwrap();
+            let mut app = installed.launch_with(prefs).unwrap();
+            assert_eq!(app.views()[0].text, "Minutes");
+            assert_eq!(app.views()[1].text, "50");
+            assert_eq!(app.views()[2].text, "Show break");
+            for (value, caption) in [
+                ("15", "Show total"),
+                ("65", "Show lesson"),
+                ("50", "Show break"),
+            ] {
+                app.click(2).unwrap();
+                assert_eq!(app.views()[1].text, value);
+                assert_eq!(app.views()[2].text, caption);
+            }
+            assert!(!app.needs_save());
+        }
+        storage::apply(&mut fs, Operation::Remove, &pkg).unwrap();
+        assert!(storage::catalog(&fs).unwrap().is_empty());
+        assert_eq!(fs.read_file_path(source).unwrap(), bytes);
+    }
+
     const JOT1: &[u8] = include_bytes!("../tests/jot/Jot-v1.apk");
     const JOT2: &[u8] = include_bytes!("../tests/jot/Jot-v2.apk");
     const OTHER_JOT: &[u8] = include_bytes!("../tests/jot/Jot.apk");

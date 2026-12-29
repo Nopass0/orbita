@@ -605,3 +605,7 @@ fn telegram_x_class_queries_match_the_original_invokes_without_execution() {
 #[cfg(all(test, any(unix, windows)))]
 #[path = "long_tests.rs"]
 mod long_tests;
+
+#[cfg(all(test, any(unix, windows)))]
+#[path = "instance_tests.rs"]
+mod instance_tests;

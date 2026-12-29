@@ -193,15 +193,20 @@ impl Image {
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) fn static_scalar_sizes(body: Method) -> (usize, usize) {
     use crate::dex::Op;
-    let mut arm = Vec::new();
-    aarch64::gate(&mut arm, 0);
-    aarch64::gate(&mut arm, u32::MAX);
-    let sites = aarch64::method(&mut arm, &body).unwrap();
     let expected: Vec<_> = body
         .ops
         .iter()
         .map(|op| matches!(op, Op::WideReturn(_) | Op::Return(_)))
         .collect();
+    method_sizes(body, expected)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) fn method_sizes(body: Method, expected: Vec<bool>) -> (usize, usize) {
+    let mut arm = Vec::new();
+    aarch64::gate(&mut arm, 0);
+    aarch64::gate(&mut arm, u32::MAX);
+    let sites = aarch64::method(&mut arm, &body).unwrap();
     let image = Image::compile(&[Some(body)]).unwrap();
     for table in [&sites, &image.methods[0]] {
         assert_eq!(table.len(), expected.len());

@@ -35,6 +35,8 @@ impl Budget {
 pub(super) struct Links<'a> {
     pub screens: BTreeMap<&'a str, usize>,
     pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
+    pub instances: BTreeMap<&'a str, u8>,
+    pub members: BTreeMap<(&'a str, &'a str, &'a str), Target>,
     pub bootstrap: BTreeMap<usize, (&'a str, application::Scope)>,
     pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     base_ids: BTreeSet<usize>,
@@ -104,6 +106,11 @@ impl<'a> Links<'a> {
             }
             self.screens.insert(unit.class(id)?, self.types + id);
         }
+        for (&id, &class) in &symbols.instances {
+            if self.instances.insert(unit.class(id)?, class).is_some() {
+                return Err(Bad);
+            }
+        }
         // Direct calls into another Activity are disallowed even if the
         // referenced method is static. Only a checked Intent may open it.
         for (&index, body) in &symbols.bodies {
@@ -112,7 +119,13 @@ impl<'a> Links<'a> {
             let proto = unit.protos[m.signature].descriptor.as_str();
             let key = (unit.class(m.class)?, method, proto);
             let id = self.methods + index;
-            if symbols.lineage.is_base(m.class) {
+            if let Some(&class) = symbols.instances.get(&m.class) {
+                let target =
+                    instances::target(class, id, method, &unit.protos[m.signature], body.access)?;
+                if self.members.insert(key, target).is_some() {
+                    return Err(Bad);
+                }
+            } else if symbols.lineage.is_base(m.class) {
                 // Only these two non-static methods may be bound by an
                 // immediate child. Lineage checks each use after decoding.
                 if !matches!((method, proto), ("<init>", "()V") | ("onCreate", BUNDLE))

@@ -429,6 +429,54 @@ fn inherited_services(program: &crate::dex::Program) -> Vec<Vec<bool>> {
 }
 
 #[test]
+fn signed_intervals_enters_real_member_bodies_on_both_native_targets() {
+    use crate::dex::{Call, InstanceResult};
+    let apk = include_bytes!("../../tests/intervals/Intervals.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let program = pkg.program.as_ref().unwrap();
+    let tables = inherited_services(program);
+    let mut init = Vec::new();
+    let mut queries = Vec::new();
+    let mut allocations = 0;
+    for (m, method) in program.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match op {
+                Op::NewInstance(_, _) => {
+                    assert!(tables[m][i]);
+                    allocations += 1;
+                }
+                Op::Invoke {
+                    target: Call::Instance(class, id, result),
+                    ..
+                } => {
+                    assert!(tables[m][i]);
+                    let id = usize::from(*id);
+                    if *result == InstanceResult::Init {
+                        init.push((*class, id));
+                    } else {
+                        queries.push((*class, id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(allocations, 2);
+    assert_eq!(init.len(), 2);
+    assert_eq!(init[0], init[1]);
+    assert_eq!(queries.len(), 4);
+    assert!(queries.iter().all(|q| *q == queries[0]));
+    assert_eq!(init[0].0, queries[0].0);
+    assert_ne!(init[0].1, queries[0].1);
+    assert_eq!(tables[init[0].1], [true, true, true, true]);
+    assert_eq!(tables[queries[0].1], [true, true, false, true]);
+    let method = program.methods[queries[0].1].as_ref().unwrap();
+    assert!(matches!(method.ops[2], Op::Math { operation: 1, .. }));
+}
+
+#[test]
 fn signed_measure_compiles_long_math_and_scoped_services_on_both_targets() {
     use crate::dex::{Call, DropOp, FileOp, Long};
     let apk = include_bytes!("../../tests/measure/Measure.apk");

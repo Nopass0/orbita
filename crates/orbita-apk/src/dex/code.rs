@@ -9,6 +9,7 @@ pub(super) struct Compiler<'a> {
     pub owner: usize,
     pub application: Option<&'a str>,
     pub listeners: &'a alloc::collections::BTreeMap<usize, listeners::Definition>,
+    pub instances: &'a alloc::collections::BTreeMap<&'a str, u8>,
     pub method: usize,
     pub client: Option<usize>,
     pub client_init: Option<usize>,
@@ -82,6 +83,23 @@ impl Compiler<'_> {
                         ..
                     })
                 ) =>
+                {
+                    return Err(Bad);
+                }
+                0x0c if matches!(
+                    ops.last(),
+                    Some(Op::Invoke {
+                        target: Call::Instance(..),
+                        ..
+                    })
+                ) =>
+                {
+                    return Err(Bad);
+                }
+                0x11 if self
+                    .types
+                    .get(self.owner)
+                    .is_some_and(|owner| self.instances.contains_key(owner)) =>
                 {
                     return Err(Bad);
                 }
@@ -190,6 +208,8 @@ impl Compiler<'_> {
                             return Err(Error::Framework);
                         }
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
+                    } else if let Some(&class) = self.instances.get(ty) {
+                        Op::NewInstance(a()?, class)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
                     } else if ty == collections::ARRAY {
@@ -394,7 +414,11 @@ impl Compiler<'_> {
                                     | Field::Literal(_)
                                     | Field::Strings(_)
                             )
-                            || matches!(code, 0x54 | 0x5b) == (*ty == Field::Int)
+                            || match ty {
+                                Field::MemberInt(..) => !matches!(code, 0x52 | 0x59),
+                                Field::Int => matches!(code, 0x54 | 0x5b),
+                                _ => !matches!(code, 0x54 | 0x5b),
+                            }
                         {
                             return Err(Bad);
                         }
@@ -495,6 +519,15 @@ impl Compiler<'_> {
                             && self.client != Some(self.owner))
                     {
                         return Err(Error::Framework);
+                    }
+                    if match info.call {
+                        Call::Instance(_, _, InstanceResult::Init) | Call::ObjectInit => {
+                            !matches!(code, 0x70 | 0x76)
+                        }
+                        Call::Instance(..) => !matches!(code, 0x6e | 0x74),
+                        _ => false,
+                    } {
+                        return Err(Bad);
                     }
                     if matches!(info.call, Call::Group(op) if !op.accepts_invoke(code)) {
                         return Err(Bad);
@@ -620,9 +653,19 @@ impl Compiler<'_> {
                 continue;
             };
             let index = starts[usize::from(word)];
-            // move-result always consumes the immediately preceding call.
+            // move-result consumes the preceding call. A local object call
+            // likewise consumes the checked allocation or direct field read.
+            // Never let a second edge bypass either producer.
             if index == u16::MAX
-                || matches!(ops[usize::from(index)], Op::Result(_) | Op::WideResult(_))
+                || matches!(
+                    ops[usize::from(index)],
+                    Op::Result(_)
+                        | Op::WideResult(_)
+                        | Op::Invoke {
+                            target: Call::Instance(..),
+                            ..
+                        }
+                )
             {
                 return Err(Bad);
             }
@@ -692,6 +735,7 @@ mod tests {
         Compiler {
             owner: 0,
             listeners: &Default::default(),
+            instances: &Default::default(),
             method: 0,
             client: None,
             client_init: None,
@@ -715,6 +759,47 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn instance_invokes_require_the_right_opcode_and_no_secondary_edge() {
+        let methods = [Ref {
+            class: 0,
+            name: 0,
+            signature: 0,
+        }];
+        for result in [
+            InstanceResult::Init,
+            InstanceResult::Int,
+            InstanceResult::Boolean,
+        ] {
+            let init = result == InstanceResult::Init;
+            let targets = [Target {
+                call: Call::Instance(0, 2, result),
+                argc: 1,
+                is_static: false,
+                returns: !init,
+            }];
+            let direct = if init { 0x1070 } else { 0x106e };
+            let range = if init { 0x0176 } else { 0x0174 };
+            for opcode in [
+                0x106e, 0x106f, 0x1070, 0x1071, 0x1072, 0x0174, 0x0175, 0x0176, 0x0177, 0x0178,
+            ] {
+                assert_eq!(
+                    decode(&[opcode, 0, 0], &[], &methods, &targets).is_ok(),
+                    opcode == direct || opcode == range
+                );
+            }
+            assert!(decode(&[0x0128, direct, 0, 0], &[], &methods, &targets).is_err());
+            assert!(decode(&[direct, 0, 0, 0x000c], &[], &methods, &targets).is_err());
+        }
+        let fields = [Field::MemberInt(1, 0)];
+        for opcode in [0x52, 0x54, 0x55, 0x59, 0x5b, 0x5c] {
+            assert_eq!(
+                decode_with_owners(&[opcode, 0], &fields, &[], &[], &[0]).is_ok(),
+                matches!(opcode, 0x52 | 0x59)
+            );
+        }
     }
 
     #[test]

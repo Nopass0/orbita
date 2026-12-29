@@ -1,5 +1,6 @@
 //! Resolve all DEX declarations without class loading or a system class path.
-//! Helpers expose static methods and constants. A single bounded WebChromeClient
+//! Helpers expose static methods and constants. Final value classes expose
+//! bounded integer methods. A single bounded WebChromeClient
 //! can retain a reference to its owning Activity and receive alert events.
 use super::*;
 use alloc::collections::BTreeSet;
@@ -11,6 +12,7 @@ pub(super) struct Symbols {
     pub owner: usize,
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, usize>,
+    pub instances: BTreeMap<usize, u8>,
     pub fields: Vec<Option<Field>>,
     pub base_fields: BTreeMap<usize, usize>,
     pub resource_ids: Vec<usize>,
@@ -190,6 +192,7 @@ pub(super) fn read(
         owner: usize::MAX,
         client: None,
         listeners: BTreeMap::new(),
+        instances: BTreeMap::new(),
         fields: Vec::new(),
         base_fields: BTreeMap::new(),
         resource_ids: Vec::new(),
@@ -380,7 +383,27 @@ pub(super) fn read(
             return Err(Error::Framework);
         }
         let resource_only = resource_only || ids;
-        let helper = !screen && !base && !client && !application && !listener && !resource_only;
+        let instance = hierarchy.instances.get(name).copied();
+        let helper = !screen
+            && !base
+            && !client
+            && !application
+            && !listener
+            && !resource_only
+            && instance.is_none();
+        if let Some(id) = instance {
+            if screen
+                || base
+                || client
+                || application
+                || listener
+                || resource_only
+                || !instances::layout(statics, instances, direct, virtuals)
+            {
+                return Err(Error::Framework);
+            }
+            symbols.instances.insert(owner, id);
+        }
         if abstract_holder && (!helper || statics == 0 || direct == 0) {
             return Err(Error::Framework);
         }
@@ -396,6 +419,7 @@ pub(super) fn read(
                 && !client
                 && !listener
                 && !application
+                && instance.is_none()
                 && (instances != 0 || virtuals != 0))
             || (base && (statics != 0 || direct != 1 || virtuals > 1))
             || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 2))
@@ -439,6 +463,16 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 let kind = match (is_static, member.ty) {
+                    (false, "I") if instance.is_some() => {
+                        instances::integer(instance.ok_or(Bad)?, i, access)?
+                    }
+                    _ if instance.is_some() => return Err(Error::Framework),
+                    (false, ty) if screen && hierarchy.instances.contains_key(ty) => {
+                        if !matches!(access, 0x10 | 0x11 | 0x12 | 0x14) {
+                            return Err(Error::Framework);
+                        }
+                        Field::Instance(hierarchy.instances[ty])
+                    }
                     (false, ty) if listener && ty == class(symbols.listeners[&owner])? => {
                         Field::ListenerOwner
                     }
@@ -538,6 +572,14 @@ pub(super) fn read(
                 let access = d.leb(&mut at)?;
                 let code = d.leb(&mut at)?;
                 let method = methods.get(index).ok_or(Bad)?;
+                if instance.is_some() {
+                    instances::declaration(
+                        string(method.name)?,
+                        &unit.protos[method.signature].descriptor,
+                        direct_method,
+                        access,
+                    )?;
+                }
                 if method.class != owner
                     || access & 0x520 != 0
                     || code == 0
@@ -564,6 +606,7 @@ pub(super) fn read(
                         && !application
                         && !client
                         && !listener
+                        && instance.is_none()
                         && access & 8 == 0
                         && string(method.name)? != "<init>")
                 {

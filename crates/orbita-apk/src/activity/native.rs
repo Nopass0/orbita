@@ -100,6 +100,7 @@ mod tests {
             ip: 0,
             result: Some(Value::Int(17)),
             broadcasting: None,
+            member: None,
             caught_exception: false,
         }
     }

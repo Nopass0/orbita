@@ -57,6 +57,7 @@ pub(super) struct Hierarchy<'a> {
     pub launcher: String,
     pub declared: BTreeSet<String>,
     pub bases: BTreeMap<&'a str, BaseAccess>,
+    pub instances: BTreeMap<&'a str, u8>,
     pub application: application::Chain<'a>,
 }
 
@@ -77,6 +78,7 @@ impl<'a> Hierarchy<'a> {
             launcher: descriptor(launcher),
             declared: activities.iter().map(|s| descriptor(s)).collect(),
             bases: BTreeMap::new(),
+            instances: BTreeMap::new(),
             application: application::Chain::default(),
         };
         let mut edges = BTreeMap::new();
@@ -90,6 +92,16 @@ impl<'a> Hierarchy<'a> {
                 }
                 if edges.insert(name, parent).is_some() {
                     return Err(Error::Multidex);
+                }
+                // Reserve identifiers by class descriptor, never by a file's
+                // type_idx. All declarations still pass classes::read below.
+                if name != tree.launcher
+                    && !tree.declared.contains(name)
+                    && namespace(name) == namespace(&tree.launcher)
+                    && instances::candidate(&unit.d, at, name, parent)?
+                {
+                    tree.instances
+                        .insert(name, u8::try_from(tree.instances.len()).map_err(|_| Bad)?);
                 }
             }
         }

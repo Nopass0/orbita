@@ -49,6 +49,84 @@ D8 с параметром `--release` использует один и тот �
 байты строки `readings/last` в SharedPreferences с привязкой к SHA-256 APK.
 [Снимок с ARM64](screenshots.md#dec28-beacon).
 
+## Экземпляры в нескольких DEX
+
+[IntervalsActivity](../crates/orbita-apk/tests/intervals/IntervalsActivity.java)
+создаёт два интервала времени через стандартные инструкции Android.
+В `classes.dex` находится сама Activity, в `classes2.dex` —
+[Interval](../crates/orbita-apk/tests/intervals/Interval.java). Конструктор
+`Interval(int, int)` вызывает `Object()` и записывает начальную и конечную
+минуты в два поля. Метод `minutes()` вычитает начало из конца. В хостовом
+тесте при запуске видны 50 минут занятия, затем на трёх нажатиях 15 минут
+перерыва, 65 минут суммарно и снова 50 минут. После повторного открытия
+значения совпадают, исходный APK остаётся на месте после удаления копии.
+
+```mermaid
+sequenceDiagram
+    participant A as Activity в DEX1
+    participant S as Состояние Activity
+    participant I as Interval в DEX2
+    A->>S: new-instance
+    S-->>A: Непрозрачная ссылка
+    A->>I: invoke-direct с началом и концом
+    I->>S: Object и две записи iput
+    I-->>A: return-void
+    A->>S: iput-object в поле final
+    A->>S: iget-object при нажатии
+    A->>I: invoke-virtual minutes()
+    I->>S: Два чтения iget
+    I-->>A: Разность в минутах
+```
+
+[Загрузчик](../crates/orbita-apk/src/dex/read/instances.rs)
+связывает классы по полному имени, методы по владельцу, имени и прототипу.
+Разрешён конкретный класс `final` из пакета Activity с непосредственным
+родителем `Object`, без интерфейсов и статических полей. Допустимы
+один открытый конструктор с 0–4 аргументами `int`, от одного до четырёх
+полей `int` и до восьми открытых методов без аргументов с результатом
+`int` или `boolean`. Конструктор записывает каждое поле один раз.
+Методы читают поля на `this`, выполняют арифметику и переходы вперёд.
+В каждой точке слияния учитываются только регистры, определённые на
+всех входящих путях. Лимит метода чтения — 256 операций.
+
+Создание допускается в прямолинейном конструкторе Activity после вызова
+родителя. Для каждого поля `final` нужны одна последовательность
+`new-instance`, целочисленные константы аргументов, `invoke-direct`
+и `iput-object`. Обычный вызов забирает получателя через `iget-object`
+непосредственно перед `invoke-virtual`. Переход через границу этой пары
+запрещён. Для конкретного класса `final` адрес метода определяется
+при связывании.
+
+[Состояние](../crates/orbita-apk/src/activity/instances.rs)
+хранит до 12 экземпляров на Activity. До возврата конструктора запрещены
+и чтение, и сохранение ссылки в поле Activity. Поля и вызовы проходят
+через стандартные точки обращения к системе. Вычитание и ветвления
+исполняются машинными инструкциями x86-64 и AArch64. Сохраняются общий
+лимит 4 096 шагов события, глубина 12 кадров, проверка подписи и полномочий.
+В [проверке Telegram X](telegram-android.md#компиляция-конструкторов-и-методов-экземпляров)
+используется тот же декодер и проверка тела отдельного метода.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --intervals
+python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --intervals \
+  --verify-only --out crates/orbita-apk/tests/intervals/Intervals.apk
+cargo test --locked -p orbita-apk --lib --features storage signed_intervals
+```
+
+[Сценарий телефона](../scripts/qemu-apk-intervals.py) сверяет байты
+исходного и установленного APK. До подтверждения открытия требуется
+отсутствие событий исполнения. Ожидаемые пары «вызовы, шаги» для
+конструктора, создания экрана и трёх нажатий равны (16, 20), (45, 52),
+(20, 28), (26, 36), (19, 24). На экране должны меняться число и подпись
+кнопки, при возврате к первому интервалу оба изображения текста должны
+совпасть с начальными. Для ARM64 применяется тот же сценарий с `--arm`.
+
+```sh
+python3 -B scripts/test_qemu_apk_intervals.py
+python3 -B scripts/qemu-apk-intervals.py --efi "$EFI" --pkg "$PKG" \
+  --verifier target/release/examples/gui_workflow_disk --out target/android-intervals
+```
+
 ## Размер выбранного файла и Java long
 
 [Декодер](../crates/orbita-apk/src/dex/wide.rs) выделяет для `J` два

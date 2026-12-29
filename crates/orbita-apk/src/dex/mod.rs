@@ -178,6 +178,9 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    // A final Activity reference, or a private per-instance integer slot.
+    Instance(u8),
+    MemberInt(u8, u8),
     Utf8,
     Package(Member),
     Configuration(Attribute),
@@ -200,8 +203,19 @@ pub(super) enum Field {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstanceResult {
+    Init,
+    Int,
+    Boolean,
+}
+
+pub(crate) const INSTANCE_FIELDS: usize = 4;
+pub(crate) const INSTANCES: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
+    Instance(u8, u16, InstanceResult),
     ListenerInit(usize),
     Web(WebCall),
     Camera(CameraOp),
@@ -353,6 +367,7 @@ pub(super) enum Op {
     NewColorSpan(u8),
     NewClient(u8),
     NewListener(u8, usize),
+    NewInstance(u8, u8),
     NewLayout(u8),
     ReadListener {
         dst: u8,

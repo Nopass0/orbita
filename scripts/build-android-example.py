@@ -22,6 +22,7 @@ EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
     "choices": ("Choices", "ChoiceActivity"),
     "measure": ("Measure", "MeasureActivity"),
+    "intervals": ("Intervals", "IntervalsActivity"),
     "density": ("Density", "DensityActivity"),
     "beacon": ("Beacon", "BeaconActivity"),
     "inherited": ("Steps", "StepActivity"),
@@ -77,6 +78,7 @@ EXAMPLES = {
 
 # Only these examples have a separate class intended for classes2.dex.
 SECONDARY = {
+    "intervals": "intervals/Interval",
     "jot": "jot/PreviewActivity",
     "basket": "basket/Price",
     "inherited": "inherited/BaseActivity",
@@ -104,6 +106,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
+        if example == "intervals":
+            classes.append(source / "Interval.java")
         if example in {"inherited", "stepsapp"}:
             classes.append(source / "BaseActivity.java")
         if example == "stepsbase":
@@ -160,7 +164,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "inherited"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "inherited"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
@@ -171,7 +175,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         elif example == "launchbase":
             groups = [sorted(classes_dir.glob("*.class")),
                       sorted((classes_dir.parent / "bootstrap").glob("*.class"))]
-        elif multidex or example in {"stepsapp", "launchcount", "sessionowner", "typenames"}:
+        elif multidex or example in {"stepsapp", "launchcount", "sessionowner", "typenames", "intervals"}:
             other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
             if other.parent == classes_dir:
                 dex_classes.remove(other)
@@ -237,6 +241,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--intervals", action="store_const", dest="example", const="intervals",
+                         help="keep two Java instances of a class defined in classes2.dex")
     samples.add_argument("--measure", action="store_const", dest="example", const="measure",
                          help="measure a selected image and save a private file using Java long")
     samples.add_argument("--choices", action="store_const", dest="example", const="choices",
@@ -369,12 +375,12 @@ if __name__ == "__main__":
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in SECONDARY:
-        parser.error("--multidex requires --jot, --basket, --inherited, --steps-app, --launch-count, --session-owner or --type-names")
+        parser.error("--multidex requires --jot, --basket, --inherited, --steps-app, --launch-count, --session-owner, --type-names or --intervals")
     if args.non_final_ids and (args.example != "jot" or not args.multidex):
         parser.error("--non-final-ids requires --jot --multidex")
     if args.out is None:
         suffix = ".apk"
-        if args.multidex and args.example not in {"stepsapp", "launchcount", "sessionowner", "typenames"}:
+        if args.multidex and args.example not in {"stepsapp", "launchcount", "sessionowner", "typenames", "intervals"}:
             suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
         if args.non_final_ids:
             suffix = "-ids.apk"

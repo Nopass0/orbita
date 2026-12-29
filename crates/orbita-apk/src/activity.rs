@@ -34,6 +34,7 @@ mod drops;
 pub use drops::MAX_DROP_BYTES;
 pub(crate) mod files;
 mod input;
+mod instances;
 mod intents;
 mod java;
 pub use intents::{BrowserReply, BrowserRoute, ShareText};
@@ -396,6 +397,7 @@ enum Value {
     Low(u32),
     High(u32),
     Object(usize),
+    Instance(u8),
     String(u16),
     Number(i32),
     Integer(i32),
@@ -553,6 +555,7 @@ impl Object {
 #[derive(Clone)]
 struct State {
     groups: collections::Groups,
+    instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
     web: web::WebState,
     camera: camera::CameraState,
@@ -652,6 +655,7 @@ impl Budget {
 }
 
 struct Frame {
+    member: Option<instances::Invocation>,
     // Suppress listener re-entry only for the same CompoundButton, as
     // Android does when a callback calls setChecked on its own button.
     broadcasting: Option<usize>,
@@ -676,6 +680,7 @@ impl Frame {
             method,
             broadcasting: None,
             ip: 0,
+            member: None,
             regs,
             result: None,
             caught_exception: false,
@@ -1332,6 +1337,12 @@ impl State {
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::NewInstance(dst, class) => {
+                    if frame.method != self.screen.init || !self.initialized {
+                        return Err(Bad);
+                    }
+                    frame.put(dst, self.allocate_instance(class)?);
+                }
                 Op::NewListener(dst, init) => frame.put(dst, budget.listener_slot(init, None)?),
                 Op::ReadListener {
                     dst,
@@ -1440,6 +1451,11 @@ impl State {
                     field,
                 } => {
                     let index = usize::from(field);
+                    let kind = *p.fields.get(index).ok_or(Bad)?;
+                    if matches!(kind, Field::MemberInt(..) | Field::Instance(_)) {
+                        self.instance_field(frame, kind, index, (actor, register), store)?;
+                        continue;
+                    }
                     let expected = if p.fields[index] == Field::ClientOwner {
                         Value::WebClient
                     } else {
@@ -1567,6 +1583,11 @@ impl State {
                         _ => 0,
                     };
                     frame.arguments(params, &args, pairs)?;
+                    if !matches!(target, Call::Instance(..) | Call::ObjectInit)
+                        && params.iter().any(|v| matches!(v, Value::Instance(_)))
+                    {
+                        return Err(Bad);
+                    }
                     // Resolve shared InputStream and Uri methods by the actual
                     // receiver before applying the callback restrictions below.
                     // A parsed "content:" string cannot become a picker grant.
@@ -1649,6 +1670,13 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::Instance(class, slot, result) => {
+                            Some(self.instance_frame(p, class, slot, result, params)?)
+                        }
+                        Call::ObjectInit if frame.member.is_some() => {
+                            self.instance_parent(frame, params)?;
+                            None
+                        }
                         Call::LongString => {
                             let text = wide::value(params)?.to_string();
                             budget.charge(text.len())?;
@@ -1890,6 +1918,12 @@ impl State {
                         Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),
                         _ => return Err(Bad),
                     };
+                    if let Some(member) = frame.member {
+                        self.finish_instance(member, value)?;
+                    }
+                    if matches!(value, Some(Value::Instance(_))) {
+                        return Err(Bad);
+                    }
                     if let Some(target) = stack.pop().ok_or(Bad)?.broadcasting {
                         self.objects.get_mut(target).ok_or(Bad)?.broadcasting = false;
                     }

@@ -194,6 +194,7 @@ mod tests {
             Compiler {
                 owner: 0,
                 listeners: &Default::default(),
+                instances: &Default::default(),
                 method: 0,
                 client: None,
                 client_init: None,
