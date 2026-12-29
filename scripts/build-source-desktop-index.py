@@ -12,6 +12,9 @@ import tempfile
 PROFILES = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles"
 VOLUME = PROFILES / "source-desktop.lock"
 INDEX = PROFILES / "source-desktop-index.lock"
+EXTRAS = PROFILES.parents[1] / "orbita-compat/profiles"
+EXTRA_VOLUME = EXTRAS / "source-desktop-extra.lock"
+EXTRA_INDEX = EXTRAS / "source-desktop-extra-index.lock"
 PAGE = 4096
 SECTOR = 512
 MAX_INDEX = 1 << 20
@@ -34,9 +37,9 @@ def digest(data):
 
 class Pages:
     """Read the known volume once. Authenticate each subsequent read again."""
-    def __init__(self, source):
+    def __init__(self, source, *, extra=False):
         self.source = source
-        self.length, self.root = pinned(VOLUME, 64 << 20)
+        self.length, self.root = pinned(EXTRA_VOLUME, 16 << 20) if extra else pinned(VOLUME, 64 << 20)
         self.hashes = []
         full = hashlib.sha256()
         for at in range(0, self.length, PAGE):
@@ -69,8 +72,8 @@ class Pages:
         return data
 
 
-def encode(source):
-    volume = Pages(source)
+def encode(source, *, extra=False):
+    volume = Pages(source, extra=extra)
     encoded = bytearray(struct.pack("<8sII32s", b"ORBSDI01", volume.length, PAGE, volume.root))
     encoded += b"".join(volume.hashes)
     pos = 0
@@ -98,7 +101,8 @@ def encode(source):
         encoded += struct.pack("<H", len(prefix)) + prefix
         pos += (size + SECTOR - 1) // SECTOR * SECTOR
     encoded.extend(bytes(-len(encoded) % SECTOR))
-    if pos != volume.length or (regular, links, modules) != (680, 76, 369):
+    counts = (28, 0, 28) if extra else (680, 76, 369)
+    if pos != volume.length or (regular, links, modules) != counts:
         raise ValueError("unexpected system directory")
     return encoded
 

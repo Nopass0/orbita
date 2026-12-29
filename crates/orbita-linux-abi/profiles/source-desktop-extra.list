@@ -1,0 +1,29 @@
+# reader bit or -   Debian package ID   SONAME   additional DT_NEEDED names
+21 deb-libasound2t64 libasound.so.2 libc.so.6 libm.so.6
+- deb-libavahi-client3 libavahi-client.so.3 libavahi-common.so.3 libc.so.6 libdbus-1.so.3
+- deb-libavahi-common3 libavahi-common.so.3 libc.so.6
+- deb-libcom-err2 libcom_err.so.2 libc.so.6
+25 deb-libcups2t64 libcups.so.2 libavahi-client.so.3 libavahi-common.so.3 libc.so.6 libgnutls.so.30 libgssapi_krb5.so.2 libm.so.6 libz.so.1
+- deb-libdrm2 libdrm.so.2 libc.so.6
+28 deb-libgbm1 libgbm.so.1 libc.so.6 libdrm.so.2 libexpat.so.1 libm.so.6
+29 deb-libgcc-s1 libgcc_s.so.1 libc.so.6
+- deb-libgmp10 libgmp.so.10 libc.so.6
+- deb-libgnutls30t64 libgnutls.so.30 libc.so.6 libgmp.so.10 libhogweed.so.6 libidn2.so.0 libnettle.so.8 libp11-kit.so.0 libtasn1.so.6 libunistring.so.5
+- deb-libgssapi-krb5-2 libgssapi_krb5.so.2 libc.so.6 libcom_err.so.2 libk5crypto.so.3 libkrb5.so.3 libkrb5support.so.0
+- deb-libhogweed6t64 libhogweed.so.6 libc.so.6 libgmp.so.10 libnettle.so.8
+- deb-libidn2-0 libidn2.so.0 libc.so.6 libunistring.so.5
+- deb-libk5crypto3 libk5crypto.so.3 libc.so.6 libkrb5support.so.0
+- deb-libkeyutils1 libkeyutils.so.1 libc.so.6
+- deb-libkrb5-3 libkrb5.so.3 libc.so.6 libcom_err.so.2 libk5crypto.so.3 libkeyutils.so.1 libkrb5support.so.0 libresolv.so.2
+- deb-libkrb5support0 libkrb5support.so.0 libc.so.6
+- deb-libnettle8t64 libnettle.so.8 libc.so.6
+30 deb-libnspr4 libnspr4.so libc.so.6
+31 deb-libnss3 libnss3.so libc.so.6 libnspr4.so libnssutil3.so libplc4.so libplds4.so
+32 deb-libnss3 libnssutil3.so libc.so.6 libnspr4.so libplc4.so libplds4.so
+- deb-libp11-kit0 libp11-kit.so.0 libc.so.6 libffi.so.8
+- deb-libnspr4 libplc4.so libc.so.6 libnspr4.so
+- deb-libnspr4 libplds4.so libc.so.6 libnspr4.so
+33 deb-libnss3 libsmime3.so libc.so.6 libnspr4.so libnss3.so libnssutil3.so libplc4.so libplds4.so
+- deb-libtasn1-6 libtasn1.so.6 libc.so.6
+34 deb-libudev1 libudev.so.1 libc.so.6 libcap.so.2
+- deb-libunistring5 libunistring.so.5 libc.so.6
