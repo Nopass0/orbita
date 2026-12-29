@@ -683,3 +683,41 @@ fn exact_batches_never_retry_after_a_short_transfer_or_revocation() {
         assert_eq!(medium.state.load(Ordering::Relaxed), 1);
     }
 }
+
+#[cfg(feature = "protected-file-pair")]
+#[test]
+fn checked_pair_rejects_short_transfer_revocation_and_length_change() {
+    const SIZE: usize = 128 << 10;
+    struct Fault(usize, AtomicUsize);
+    impl FileSource for Fault {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> { panic!("whole-file fallback") }
+        fn range_len(&self) -> Option<usize> {
+            Some(SIZE - usize::from(self.0 == 1 && self.1.load(Ordering::Relaxed) > 0))
+        }
+        fn range_failed(&self) -> bool {
+            self.0 == 2 && self.1.load(Ordering::Relaxed) > 0
+        }
+        fn try_read_pair_at(&self, _: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            out.fill(9);
+            Ok(Some(SIZE - usize::from(self.0 == 0)))
+        }
+    }
+    for kind in 0..4 {
+        let source = Arc::new(Fault(kind, AtomicUsize::new(0)));
+        let handle = super::CheckedSource { size: SIZE, source: source.clone(), cache: Default::default() };
+        let mut out = alloc::vec![1; SIZE];
+        assert_eq!(handle.try_read_pair_at(0, &mut out[..SIZE / 2]), Ok(None));
+        assert_eq!(handle.try_read_pair_at(1, &mut out), Err(FsError::Corrupted));
+        assert_eq!(source.1.load(Ordering::Relaxed), 0);
+        let result = handle.try_read_pair_at(0, &mut out);
+        if kind == 3 {
+            assert_eq!(result, Ok(Some(SIZE)));
+            assert!(out.iter().all(|&b| b == 9));
+        } else {
+            assert!(result.is_err());
+            assert!(out.iter().all(|&b| b == 0));
+        }
+        assert_eq!(source.1.load(Ordering::Relaxed), 1);
+    }
+}

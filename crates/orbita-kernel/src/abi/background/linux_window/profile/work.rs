@@ -27,6 +27,8 @@ struct Summary {
     forks: u64,
     top: [(u16, u64); 8],
     io: Payload,
+    #[cfg(feature = "desktop-r128-profile")]
+    pairs: u64,
     #[cfg(feature = "desktop-csw-profile")]
     stages: Option<csw::Sample>,
     #[cfg(feature = "desktop-group-profile")]
@@ -61,6 +63,8 @@ impl Summary {
             forks: p.forks,
             top: p.top,
             io: Sample::from(b).since(Sample::from(a))?,
+            #[cfg(feature = "desktop-r128-profile")]
+            pairs: b.pairs.checked_sub(a.pairs)?,
             #[cfg(feature = "desktop-csw-profile")]
             stages: None,
             #[cfg(feature = "desktop-group-profile")]
@@ -142,6 +146,11 @@ impl Timing {
             #[cfg(feature = "desktop-group-profile")]
             if let Some(groups) = &row.groups {
                 orbita_platform::log_record_fmt(format_args!("usb-groups: pid={owner} {groups}"));
+                #[cfg(feature = "desktop-r128-profile")]
+                orbita_platform::log_record_fmt(format_args!(
+                    "usb-r128: pid={owner} mode={} pairs={} groups={}",
+                    u8::from(cfg!(feature = "desktop-r128")), row.pairs, groups.wide_reads(),
+                ));
             }
             #[cfg(feature = "desktop-csw-profile")]
             if let Some(stages) = &row.stages {

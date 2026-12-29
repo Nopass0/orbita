@@ -10,6 +10,8 @@ authors.workspace = true
 archive-batch = []
 # Explicit observer-only transport for a protected archive.
 protected-read-pair = []
+# Allow an explicitly opted-in frozen file to request one exact R128 transfer.
+protected-file-pair = ["protected-read-pair"]
 
 [dependencies]
 spin.workspace = true

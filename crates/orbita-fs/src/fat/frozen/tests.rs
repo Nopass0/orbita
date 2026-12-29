@@ -11,6 +11,8 @@ const PATH: &str = "/MYFILE.BIN";
 #[derive(Default)]
 struct Signals {
     body: AtomicUsize,
+    #[cfg(feature = "protected-file-pair")]
+    swap: bool,
     headers: AtomicUsize,
     change: AtomicUsize,
     offline: AtomicBool,
@@ -92,6 +94,11 @@ impl ReadPartition for Partition {
                     let cluster = first + i;
                     if (2..=COUNT as usize + 1).contains(&cluster) {
                         let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
+                        #[cfg(feature = "protected-file-pair")]
+                        let next = if self.events.swap {
+                            // Swap two physical clusters in a valid chain.
+                            match cluster { 129 => 131, 131 => 130, 130 => 132, _ => next }
+                        } else { next };
                         field.copy_from_slice(&next.to_le_bytes());
                     }
                 }
@@ -467,3 +474,6 @@ fn aborted_observed_pair_retires_the_mount_including_previous_files() {
         assert_eq!(events.body.load(Ordering::SeqCst), done);
     }
 }
+
+#[cfg(feature = "protected-file-pair")]
+mod program;

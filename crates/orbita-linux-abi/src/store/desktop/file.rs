@@ -118,6 +118,43 @@ impl DesktopFile {
         result
     }
 
+    // No output slice escapes before the complete command, status and
+    // stopped owner have all been checked. The scratch allocation can fail
+    // before transport, but no issued command permits a second attempt.
+    #[cfg(feature = "source-r128")]
+    pub(crate) fn visit_ro_pair<T>(
+        &self, span: Range<usize>, install: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        const WIDE: usize = 2 * CHUNK;
+        if span.len() != WIDE || span.end > self.len || !self.authorized() {
+            return Err(IO);
+        }
+        if !span.start.is_multiple_of(512) {
+            return Ok(None);
+        }
+        let mut bytes = self.scratch.take();
+        if bytes.len() < WIDE {
+            if bytes.try_reserve_exact(WIDE - bytes.len()).is_err() {
+                self.scratch.set(bytes);
+                return Ok(None);
+            }
+            bytes.resize(WIDE, 0);
+        }
+        let dst = &mut bytes[..WIDE];
+        let read = self.source.try_read_pair_at(span.start, dst);
+        let result = match (self.authorized(), read) {
+            (true, Ok(None)) => Ok(None),
+            (true, Ok(Some(WIDE))) => install(dst).map(Some),
+            _ => {
+                self.failed.set(true);
+                dst.fill(0);
+                Err(IO)
+            }
+        };
+        self.scratch.set(bytes);
+        result
+    }
+
     // read/pread and logical copyin are capped like the ABI's MAX_IO.
     pub(crate) fn copy(&self, range: Range<usize>) -> Result<Vec<u8>> {
         if range.start > range.end || range.end > self.len || range.len() > MAX_COPY {

@@ -155,12 +155,15 @@ impl Memory {
 
     #[cfg(feature = "demand-cluster")]
     fn cluster_bounds(&self, m: &Mapping, page: u64) -> Option<core::ops::Range<u64>> {
-        const GROUP: u64 = 16 * PAGE;
+        self.cluster_at(m, page, 16 * PAGE)
+    }
+
+    #[cfg(feature = "demand-cluster")]
+    fn cluster_at(&self, m: &Mapping, page: u64, limit: u64) -> Option<core::ops::Range<u64>> {
         let area = self.areas.get(self.first(page))?;
         let block = m.file.primary_block(page.checked_sub(m.base)? as usize)?;
         // initialize() is atomic on a single PT. Never combine leaves
         // across PTs even when the authenticated span straddles a boundary.
-        let limit = GROUP;
         #[cfg(feature = "demand-block")]
         let limit = if m.file.use_full_block() {
             if block.len() > (64 * PAGE) as usize {
@@ -271,6 +274,22 @@ impl Memory {
     fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64, u64)>> {
         // The same approved VMA, PT and block limits apply to borrowed
         // bytes as to a staged read. No disk failure permits a retry.
+        // A wide attempt requires a complete aligned interval inside a
+        // single still-deferred R VMA, source extent and page table. Only
+        // the immutable desktop provider can accept this request.
+        #[cfg(feature = "source-r128")]
+        if prot == 1 {
+            const WIDE: u64 = 32 * PAGE;
+            let m = self.primary.as_ref().ok_or(EFAULT)?;
+            if let Some(group) = self.cluster_at(m, page, WIDE)
+                && group.end - group.start == WIDE
+                && group.start.is_multiple_of(WIDE)
+                && group.start / super::MAP_CHUNK == (group.end - 1) / super::MAP_CHUNK
+                && let Some(done) = self.borrow_group(page, prot, group, true)?
+            {
+                return Ok(Some(done));
+            }
+        }
         let m = self.primary.as_ref().ok_or(EFAULT)?;
         let range = self.cluster_bounds(m, page).unwrap_or(page..page + PAGE);
         // Narrow after the normal file/VMA/PT checks. Never change the
@@ -284,6 +303,15 @@ impl Memory {
         } else {
             range
         };
+        self.borrow_group(page, prot, range, false)
+    }
+
+    #[cfg(feature = "demand-borrow")]
+    #[inline]
+    fn borrow_group(
+        &mut self, page: u64, prot: u32, range: core::ops::Range<u64>, _pair: bool,
+    ) -> Result<Option<(u64, u64, u64)>> {
+        let m = self.primary.as_ref().ok_or(EFAULT)?;
         let start = range.start.checked_sub(m.base).ok_or(EFAULT)? as usize;
         let end = range.end.checked_sub(m.base).ok_or(EFAULT)? as usize;
         if range.end > m.end {
@@ -291,14 +319,18 @@ impl Memory {
         }
         let file = m.file.clone();
         let mut published = None;
-        let pages = file.visit_primary(start..end, &mut |bytes| {
+        let mut install = |bytes: &[u8]| {
             if bytes.len() != end - start || published.is_some() {
                 return Err(5);
             }
             let result = self.publish_primary(page, range.start, prot, bytes)?;
             published = Some(result);
             Ok(result.0)
-        })?;
+        };
+        let visit = Member::visit_primary;
+        #[cfg(feature = "source-r128")]
+        let visit = if _pair { Member::visit_ro_pair } else { visit };
+        let pages = visit(&file, start..end, &mut install)?;
         // A provider may decline before invoking the callback. Never
         // retry after publishing, or acknowledge a page not installed.
         match (pages, published) {

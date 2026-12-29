@@ -13,7 +13,7 @@ ROW = re.compile(re.escape(TAG) + "".join(rf" {key}=({work.N})" for key in FIELD
 PAGE = 4096
 
 
-def check(row, start, activity, *, narrow):
+def check(row, start, activity, *, narrow, wide=False):
     """The A/B probe requires an actual full-width transfer of each class.
 
     This is specific to this pinned workload. It is never used for admission.
@@ -21,6 +21,7 @@ def check(row, start, activity, *, narrow):
     """
     if (type(row) is not dict or set(row) != set(FIELDS)
             or any(type(n) is not int or not 0 <= n < 1 << 64 for n in row.values())
+            or type(wide) is not bool or wide and narrow
             or type(narrow) is not bool or row["rx_limit"] != (32768 if narrow else 65536)
             or type(start) is not dict or type(activity) is not dict
             or row["pid"] != start.get("pid")
@@ -28,7 +29,7 @@ def check(row, start, activity, *, narrow):
                    for k in ("pid", "turns", "active_us"))):
         raise ValueError("invalid group fields, policy or owner")
     work.check(activity, start)
-    for prefix, width in (("rx", row["rx_limit"]), ("r", 65536)):
+    for prefix, width in (("rx", row["rx_limit"]), ("r", 131072 if wide else 65536)):
         count, size, maximum, pages = (row[prefix + "_" + field]
                                        for field in ("reads", "bytes", "max", "pages"))
         if (not count or maximum != width or size % PAGE
@@ -51,9 +52,9 @@ def check(row, start, activity, *, narrow):
     return row
 
 
-def read(before, after, start, activity, *, expected, narrow):
+def read(before, after, start, activity, *, expected, narrow, wide=False):
     if (TAG in before or not after.startswith(before) or after.count(TAG) != int(expected)
-            or narrow and not expected):
+            or (narrow or wide) and not expected):
         raise ValueError("missing, early or repeated USB group sample")
     if not expected:
         return None
@@ -65,7 +66,7 @@ def read(before, after, start, activity, *, expected, narrow):
     if not line.endswith("\n") or not match:
         raise ValueError("unexpected USB group fields")
     return check(dict(zip(FIELDS, map(int, match.groups()), strict=True)), start, activity,
-                 narrow=narrow)
+                 narrow=narrow, wide=wide)
 
 
 def summary(rows, report, policies=POLICIES):

@@ -1,5 +1,5 @@
 //! Explicitly scoped to an observed read of a frozen volume. Metadata,
-//! ordinary file operations, deferred file handles and the usual mount
+//! ordinary file operations, default file handles and the usual mount
 //! interface retain the 128-sector bound.
 use super::{Arc, FatReadMount, FatVolume, FsError, MediaEpoch, ReadPartition, SECTOR, SectorDevice, View, error};
 
@@ -31,6 +31,20 @@ pub struct PairedReads {
 struct Paired<'a, 'b, D> {
     inner: &'a mut View<'b, D>,
     reads: PairedReads,
+}
+
+// Only after a file has proved that all 256 sectors belong to a single
+// validated physical run. Reuse the same epoch and exact command protocol.
+#[cfg(feature = "protected-file-pair")]
+pub(super) fn program<D: PairedReadPartition>(
+    view: &mut View<'_, D>, lba: u32, dst: &mut [u8],
+) -> bool {
+    if dst.len() != 256 * SECTOR {
+        return false;
+    }
+    let mut pair = Paired { inner: view, reads: PairedReads::default() };
+    pair.read_sectors_with_work(lba, dst, &mut || {})
+        && pair.reads == (PairedReads { commands: 1, pairs: 1, sectors: 256 })
 }
 
 impl<D: PairedReadPartition> FatReadMount<D> {

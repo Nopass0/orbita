@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -186,6 +186,13 @@ jobs:
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
           if [[ "$RESPONSE" == true ]]; then abi+=,input-profile; fi
           if [[ "$VERIFIED" == true || "$USB" == true ]]; then abi+=,source-desktop-volume; fi
+          if [[ "$RELEASE_PAIR" == usb-r128 ]]; then
+            abi+=,source-r128-profile
+            for groups in "$abi" "$abi,source-r128"; do
+              cargo test --locked -p orbita-linux-abi --lib --features "$groups" -- \
+                memory::desktop::tests runtime::launch::groups::tests
+            done
+          fi
           if [[ "$RELEASE_PAIR" == usb-csw ]]; then
             abi+=,launch-groups
             cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- \
@@ -276,7 +283,7 @@ jobs:
               fi
               ;;
             usb-profile|gdtr|cow|gdtr-cow) : ;;
-            usb-work|usb-touch|usb-local|usb-rx32|usb-csw)
+            usb-work|usb-touch|usb-local|usb-rx32|usb-csw|usb-r128)
               rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/work/payload.rs \
                 -o target/usb-work-tests
               target/usb-work-tests
@@ -291,6 +298,10 @@ jobs:
                 target/usb-local-tests
               elif [[ "$RELEASE_PAIR" == usb-rx32 ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_groups test_desktop_usb_local
+              elif [[ "$RELEASE_PAIR" == usb-r128 ]]; then
+                PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_r128 test_desktop_usb_groups
+                cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage::
+                cargo test --locked -p orbita-fs --lib --features protected-file-pair -- fat::frozen memory::source
               elif [[ "$RELEASE_PAIR" == usb-csw ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_csw test_desktop_usb_groups
                 cargo test --locked -p orbita-hw --lib --features protected-csw -- usb_storage::

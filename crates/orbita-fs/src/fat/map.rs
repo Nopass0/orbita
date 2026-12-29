@@ -41,7 +41,7 @@ impl FatFileMap {
     /// First sector of an exact, nonempty interval in one verified run.
     /// An unaligned or fragmented interval must use the ordinary reader.
     /// The number is valid only on the same immutable device as this map.
-    #[cfg(feature = "archive-batch")]
+    #[cfg(any(feature = "archive-batch", feature = "protected-file-pair"))]
     pub fn contiguous_lba(&self, offset: usize, bytes: usize) -> Result<Option<u32>, FatError> {
         let end = offset.checked_add(bytes).filter(|&n| n <= self.len).ok_or(Bad)?;
         if bytes == 0 || !offset.is_multiple_of(SECTOR) || !bytes.is_multiple_of(SECTOR) {

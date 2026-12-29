@@ -37,6 +37,7 @@ PAIRS = {
     "usb-local": Pair("desktop-local-frame", "usb-work", "desktop-local-profile", "--local-pair", True),
     "usb-rx32": Pair("desktop-rx32", "usb-work", "desktop-group-profile", "--group-pair", True),
     "usb-csw": Pair("desktop-usb-csw", "usb-work", "desktop-csw-profile", "--csw-pair", True),
+    "usb-r128": Pair("desktop-r128", "usb-work", "desktop-r128-profile", "--r128-pair", True),
     "media-gdtr": Pair(MEDIA),
     "gdtr-cow-media": Pair(MEDIA, "gdtr-cow", BOTH),
     COMBINED: Pair(f"{BOTH},{MEDIA}", switch="--base-media-pair"),

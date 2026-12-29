@@ -2,6 +2,9 @@
 use super::{Arc, FatDirEntry, FatFileMap, FileSource, FsError, Mutex, Owner, ReadPartition, Vec, error};
 use alloc::string::String;
 
+#[cfg(feature = "protected-file-pair")]
+mod program;
+
 /// A cumulative sample for one pinned file, through the last completed call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadCounts {
@@ -11,6 +14,9 @@ pub struct ReadCounts {
     pub metadata_sectors: u64,
     /// Commands attempted for file content.
     pub commands: u64,
+    /// Completed 256-sector commands. Also included once in commands.
+    #[cfg(feature = "protected-file-pair")]
+    pub pairs: u64,
     /// Successfully read payload sectors.
     pub sectors: u64,
     /// Successfully returned nonempty logical ranges.
@@ -30,6 +36,8 @@ pub struct ReadCounts {
 impl Default for ReadCounts {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "protected-file-pair")]
+            pairs: 0,
             metadata_commands: 0, metadata_sectors: 0, commands: 0, sectors: 0,
             reads: 0, bytes: 0, extents: 0, errors: 0, wait_ns: 0, clock_ok: true,
         }
@@ -72,11 +80,17 @@ pub struct FatReadFile<D> {
     path: String,
     entry: FatDirEntry,
     state: Mutex<State>,
+    #[cfg(feature = "protected-file-pair")]
+    pair: Option<program::Transfer<D>>,
 }
 
 impl<D: ReadPartition> FatReadFile<D> {
     pub(super) fn new(inner: Arc<Owner<D>>, path: &str, entry: &FatDirEntry) -> Self {
-        Self { inner, path: path.into(), entry: entry.clone(), state: Mutex::new(State::default()) }
+        Self {
+            inner, path: path.into(), entry: entry.clone(), state: Mutex::new(State::default()),
+            #[cfg(feature = "protected-file-pair")]
+            pair: None,
+        }
     }
 
     /// No I/O. Never report a partial sample while a transfer is in flight.
@@ -109,6 +123,12 @@ impl<D: ReadPartition> FatReadFile<D> {
             view.metadata = false;
             map.as_ref().ok_or(FsError::Corrupted)?.read_at(view, at, out).map_err(error)
         });
+        self.finish(map, counts, result)
+    }
+
+    fn finish(
+        &self, map: Option<FatFileMap>, mut counts: ReadCounts, result: Result<usize, FsError>,
+    ) -> Result<usize, FsError> {
         let mut failure = None;
         match result {
             Ok(n) if n != 0 => {
@@ -143,6 +163,15 @@ impl<D: ReadPartition> FileSource for FatReadFile<D> {
     fn range_usage(&self) -> Option<(u64, u64)> {
         let c = self.counts()?;
         c.clock_ok.then_some((c.wait_ns, c.metadata_sectors.saturating_add(c.sectors)))
+    }
+
+    #[cfg(feature = "protected-file-pair")]
+    fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        let result = self.program_pair(offset, out);
+        if result.is_err() {
+            out.fill(0);
+        }
+        result
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

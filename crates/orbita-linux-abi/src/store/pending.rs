@@ -55,6 +55,13 @@ pub(crate) trait Reader {
         Ok(None)
     }
 
+    #[cfg(all(feature = "source-r128", not(any(feature = "tools", target_os = "orbita"))))]
+    fn visit_ro_pair(
+        &self, _range: Range<usize>, _install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    ) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     // Cached content must belong to the same stopped owner as fresh reads.
     fn authorized(&self) -> bool {
         !self.failed()
@@ -162,6 +169,19 @@ impl Member {
             return Ok(None);
         }
         self.reader.visit_primary(&self.name, range, install)
+    }
+
+    #[cfg(all(feature = "source-r128", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn visit_ro_pair(
+        &self, range: Range<usize>, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    ) -> Result<Option<u64>> {
+        if range.len() != 128 << 10 || range.end > self.len || !self.reader.authorized() {
+            return Err(5);
+        }
+        if self.ready.get().is_some() {
+            return Ok(None);
+        }
+        self.reader.visit_ro_pair(range, install)
     }
 
     pub(crate) fn pages(&self, start: u64, len: u64, rights: u32) -> Result<Option<Bytes>> {

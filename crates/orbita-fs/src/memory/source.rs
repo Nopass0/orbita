@@ -59,6 +59,13 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// Request exactly one paired 128 KiB command on the original version.
+    /// None is only legal before any I/O. Never retry errors or short reads.
+    #[cfg(feature = "protected-file-pair")]
+    fn try_read_pair_at(&self, _offset: usize, _out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        Ok(None)
+    }
+
     /// Read a range of the same immutable version as [Self::load].
     ///
     /// Sources must opt in only when they can guarantee both the version
@@ -94,27 +101,17 @@ impl FileSource for CheckedSource {
 
     #[cfg(feature = "archive-batch")]
     fn try_read_batch_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        if offset.checked_add(out.len()).is_none_or(|end| end > self.size) {
-            return Err(FsError::Corrupted);
-        }
-        // No lock, weak-buffer promotion or whole-file fallback over DMA.
-        let mut read = || {
-            self.ensure_live()?;
-            if out.is_empty() || self.range_len().is_none() {
+        self.checked_transfer(offset, out, |source, at, dst| source.try_read_batch_at(at, dst))
+    }
+
+    #[cfg(feature = "protected-file-pair")]
+    fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        self.checked_transfer(offset, out, |source, at, dst| {
+            if dst.len() != 128 << 10 || !at.is_multiple_of(512) {
                 return Ok(None);
             }
-            let result = self.source.try_read_batch_at(offset, out)?;
-            self.ensure_live()?;
-            if self.range_len() != Some(self.size) || result.is_some_and(|n| n != out.len()) {
-                return Err(FsError::Corrupted);
-            }
-            Ok(result)
-        };
-        let result = read();
-        if result.is_err() {
-            out.fill(0);
-        }
-        result
+            source.try_read_pair_at(at, dst)
+        })
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {
@@ -154,6 +151,33 @@ impl FileSource for CheckedSource {
 }
 
 impl CheckedSource {
+    #[cfg(any(feature = "archive-batch", feature = "protected-file-pair"))]
+    fn checked_transfer(
+        &self, offset: usize, out: &mut [u8],
+        transfer: impl FnOnce(&dyn FileSource, usize, &mut [u8]) -> Result<Option<usize>, FsError>,
+    ) -> Result<Option<usize>, FsError> {
+        if offset.checked_add(out.len()).is_none_or(|end| end > self.size) {
+            return Err(FsError::Corrupted);
+        }
+        // No lock, weak-buffer promotion or whole-file fallback over DMA.
+        let read = || {
+            self.ensure_live()?;
+            if out.is_empty() || self.range_len().is_none() {
+                return Ok(None);
+            }
+            let result = transfer(self.source.as_ref(), offset, out)?;
+            self.ensure_live()?;
+            if self.range_len() != Some(self.size) || result.is_some_and(|n| n != out.len()) {
+                return Err(FsError::Corrupted);
+            }
+            Ok(result)
+        };
+        let result = read();
+        if result.is_err() {
+            out.fill(0);
+        }
+        result
+    }
     // Ask the source outside the weak-cache lock. A revoked mount can
     // stay allocated while a snapshot or descriptor still owns its bytes.
     fn ensure_live(&self) -> Result<(), FsError> {

@@ -41,6 +41,16 @@ desktop-local-profile = ["desktop-usb-work"]
 # The measurement is identical across both variants of the group comparison.
 desktop-group-profile = ["desktop-usb-work", "orbita-linux-abi/launch-groups"]
 desktop-rx32 = ["desktop-usb-files", "orbita-linux-abi/source-rx32"]
+# One 256-sector command on a verified contiguous data extent. The system
+# archive, resources, text faults and ordinary descriptor reads are unchanged.
+desktop-r128 = [
+    "desktop-usb-files", "orbita-hw/protected-read-pair",
+    "orbita-fs/protected-file-pair", "orbita-linux-abi/source-r128",
+]
+desktop-r128-profile = [
+    "desktop-group-profile", "orbita-fs/protected-file-pair",
+    "orbita-linux-abi/source-r128-profile",
+]
 # Separate the copy policy from the common instrumentation in both runs.
 desktop-usb-csw = ["desktop-usb-files", "orbita-hw/protected-csw"]
 desktop-csw-profile = ["desktop-group-profile", "orbita-hw/protected-csw"]

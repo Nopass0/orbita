@@ -4,6 +4,8 @@ use core::sync::atomic::Ordering;
 
 #[cfg(any(feature = "source-rx32", feature = "launch-groups"))]
 mod groups;
+#[cfg(feature = "source-r128")]
+mod pair;
 
 #[test]
 fn split_disk_reads_only_edges_and_private_data_and_rolls_back_the_last_read() {

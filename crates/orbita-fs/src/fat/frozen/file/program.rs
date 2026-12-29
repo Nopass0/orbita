@@ -1,0 +1,61 @@
+//! A wider data command is opt-in per file, never inherited from its mount.
+use super::{FatReadFile, FsError, ReadPartition, error};
+use super::super::{BlockDeviceError, PairedReadPartition, SECTOR, View, pair};
+
+pub(super) type Transfer<D> = fn(&mut View<'_, D>, u32, &mut [u8]) -> bool;
+
+impl<D: PairedReadPartition> FatReadFile<D> {
+    /// Allow explicit paired requests on this handle. Does not fetch data,
+    /// build a map, change normal reads or affect any other file.
+    pub fn with_program_pairs(mut self) -> Self {
+        self.pair = Some(pair::program::<D>);
+        self
+    }
+}
+
+impl<D: ReadPartition> FatReadFile<D> {
+    pub(super) fn program_pair(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+        if at.checked_add(out.len()).is_none_or(|end| end > self.entry.size as usize) {
+            return Err(FsError::Corrupted);
+        }
+        if !self.inner.live() {
+            return Err(FsError::InvalidHandle);
+        }
+        let Some(read) = self.pair else { return Ok(None) };
+        let (map, mut counts, lba) = {
+            let mut state = self.state.try_lock().ok_or(FsError::Busy)?;
+            if let Some(error) = state.failure {
+                return Err(error);
+            }
+            if state.busy {
+                return Err(FsError::Busy);
+            }
+            // No speculative FAT reads. If the initial header read has not
+            // already validated this entire file, use the ordinary path.
+            let Some(map) = state.map.as_ref() else { return Ok(None) };
+            if out.len() != 256 * SECTOR {
+                return Ok(None);
+            }
+            let Some(lba) = map.contiguous_lba(at, out.len()).map_err(error)? else {
+                return Ok(None);
+            };
+            state.busy = true;
+            (state.map.take(), state.counts, lba)
+        };
+        // As in transfer(), the device is removed from its slot while in
+        // use. No lock is held across either data buffer or the status.
+        let result = self.inner.access(None, |view| {
+            view.metadata = false;
+            let start = view.device.now_ns();
+            let ok = read(view, lba, out);
+            counts.command(false, 256, ok, start, view.device.now_ns());
+            if !ok {
+                view.epoch.retire();
+                return Err(FsError::Device(BlockDeviceError::IoError));
+            }
+            counts.pairs = counts.pairs.saturating_add(1);
+            Ok(out.len())
+        });
+        self.finish(map, counts, result).map(Some)
+    }
+}

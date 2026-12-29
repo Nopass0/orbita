@@ -197,14 +197,14 @@ impl ReadPartition for Partition {
     }
 }
 
-#[cfg(feature = "desktop-usb-pair")]
+#[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
 fn physical_pair(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
     let head = physical(first, sectors, lba, 65536)?;
     physical(first, sectors, lba.checked_add(128)?, len.checked_sub(65536)?)?;
     Some(head)
 }
 
-#[cfg(feature = "desktop-usb-pair")]
+#[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
 impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
     fn read_pair_with_work(
         &mut self,
@@ -230,7 +230,7 @@ impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "desktop-usb-pair")]
+    #[cfg(any(feature = "desktop-usb-pair", feature = "desktop-r128"))]
     #[test]
     fn both_legs_must_fit_the_same_boot_partition() {
         use super::physical_pair;

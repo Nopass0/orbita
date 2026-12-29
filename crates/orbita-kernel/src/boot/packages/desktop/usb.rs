@@ -424,7 +424,10 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             extra = Some(supplement::register(fs, mount, &tar, &index)?);
         }
         for (path, item) in programs {
-            let file = Arc::new(mount.deferred(&path, &item)?);
+            let file = mount.deferred(&path, &item)?;
+            #[cfg(feature = "desktop-r128")]
+            let file = file.with_program_pairs();
+            let file = Arc::new(file);
             let checked = install(fs, &path, item.size as usize, 0o555, file.clone())?;
             entries.push(Program {
                 path,

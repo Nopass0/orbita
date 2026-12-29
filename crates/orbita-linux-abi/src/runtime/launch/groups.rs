@@ -17,8 +17,16 @@ struct Class {
 pub struct GroupReport {
     rx: Class,
     ro: Class,
+    #[cfg(feature = "source-r128-profile")]
+    wide: u64,
     fault_ns: u64,
     publish_ns: u64,
+}
+
+#[cfg(feature = "source-r128-profile")]
+impl GroupReport {
+    /// Logical 128 KiB R reads, including an ENOMEM single-page publication.
+    pub fn wide_reads(&self) -> u64 { self.wide }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -38,9 +46,10 @@ impl GroupProbe {
     pub(crate) fn read(&self, rights: Option<u32>, len: usize, pages: u64) {
         let Some(mut a) = self.0.take() else { return };
         let n = len as u64;
+        let wide = cfg!(feature = "source-r128") && rights == Some(1) && n == 32 * PAGE;
         if a.pending != 0
             || !n.is_multiple_of(PAGE)
-            || !(PAGE..=16 * PAGE).contains(&n)
+            || (!wide && !(PAGE..=16 * PAGE).contains(&n))
             || (pages != 1 && pages != n / PAGE)
         {
             return;
@@ -63,6 +72,11 @@ impl GroupProbe {
             max: row.max.max(n),
             pages: published,
         };
+        #[cfg(feature = "source-r128-profile")]
+        if wide {
+            let Some(total) = a.report.wide.checked_add(1) else { return };
+            a.report.wide = total;
+        }
         a.pending = pages;
         self.0.set(Some(a));
     }
@@ -137,6 +151,23 @@ mod tests {
         );
         assert_eq!((v.fault_ns, v.publish_ns), (140, 23));
         assert!(p.finish().is_none());
+    }
+
+    #[cfg(feature = "source-r128-profile")]
+    #[test]
+    fn only_enabled_exact_ro_pairs_count_and_they_count_even_on_one_leaf_retry() {
+        for (rights, length, pages) in [(5, 32, 32), (1, 17, 17), (1, 32, 16), (1, 32, 1), (1, 32, 32)] {
+            let p = GroupProbe::default();
+            p.begin();
+            p.read(Some(rights), length * PAGE as usize, pages);
+            p.committed(pages, 7, 3);
+            if cfg!(feature = "source-r128") && rights == 1 && length == 32 && pages != 16 {
+                let r = p.finish().unwrap();
+                assert_eq!((r.ro.bytes, r.ro.pages, r.wide_reads()), (131072, pages, 1));
+            } else {
+                assert!(p.finish().is_none());
+            }
+        }
     }
 
     #[test]

@@ -103,6 +103,25 @@ impl Reader for Snapshot {
         }
     }
 
+    #[cfg(feature = "source-r128")]
+    fn visit_ro_pair(
+        &self, range: Range<usize>, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    ) -> Result<Option<u64>> {
+        let Version::File(file) = &self.source else { return Ok(None) };
+        // The current VMA and the immutable source must both be R, even
+        // after mprotect. Do not widen text temporarily made non-executable.
+        if self.extent(range.start).is_none_or(|e| e.rights != 1) {
+            return Ok(None);
+        }
+        let span = self.interval(range)?;
+        let pages = file.visit_ro_pair(span, install)?;
+        #[cfg(feature = "launch-groups")]
+        if let Some(count) = pages {
+            self.groups.read(Some(1), 128 << 10, count);
+        }
+        Ok(pages)
+    }
+
     // publish_primary() clips the cluster to one PT and the present VMA.
     // ENOMEM on a group retries one leaf using the same bytes.
     fn visit_primary(
