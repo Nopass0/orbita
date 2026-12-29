@@ -13,6 +13,37 @@ import subprocess
 FRAME = runpy.run_path(str(Path(__file__).with_name("frame_timing.py")))
 
 
+# Number the permitted greens 102..205 as 1..104. A pixel is blue
+# exactly when its green lies between the bounds imposed by red and
+# blue. Invalid red/green map to 127, invalid blue to 0, so neither
+# missing bound nor an invalid green can match.
+_BLUE_LO = bytes(max(102, r + 33) - 101 if 4 <= r <= 120 else 127 for r in range(256))
+_BLUE_G = bytes(g - 101 if 102 <= g <= 205 else 127 for g in range(256))
+_BLUE_HI = bytes(min(205, b - 23) - 101 if b >= 170 else 0 for b in range(256))
+# A button must span at least 74 pixels on a grid spaced three apart.
+# Take maximal runs, including oversized ones, so no suffix can qualify.
+_MIN_BLUE_RUN = b"\x80" * 25
+
+
+def _blue_pixel(rgb, i):
+    r, g, b = rgb[i:i+3]
+    return 4 <= r <= 120 and 102 <= g <= 205 and 170 <= b <= 255 and b > g + 22 and g > r + 32
+
+
+def _blue_flags(rgb, start, count, step):
+    """Return 0x80 or 0 for each RGB triple at this byte stride."""
+    end = start + (count - 1) * step + 3
+    if type(rgb) not in (bytes, bytearray):
+        return bytes(128 if _blue_pixel(rgb, i) else 0 for i in range(start, end, step))
+    lo = int.from_bytes(rgb[start:end:step].translate(_BLUE_LO), "little")
+    g = int.from_bytes(rgb[start+1:end:step].translate(_BLUE_G), "little")
+    hi = int.from_bytes(rgb[start+2:end:step].translate(_BLUE_HI), "little")
+    high = int.from_bytes(b"\x80" * count, "little")
+    # 128 + a - b is always in 1..255 for 7-bit a and b. Byte lanes
+    # cannot borrow or carry, and bit 7 records a >= b independently.
+    return ((high + g - lo) & (high + hi - g) & high).to_bytes(count, "little")
+
+
 def welcome_button(frame):
     """Detect the button, its surrounding panel and the wide blue header."""
     width, height, rgb = frame
@@ -23,9 +54,7 @@ def welcome_button(frame):
     def blue(x, y):
         if not (0 <= x < width and 0 <= y < height):
             return False
-        i = (y * width + x) * 3
-        r, g, b = rgb[i:i+3]
-        return 4 <= r <= 120 and 102 <= g <= 205 and 170 <= b <= 255 and b > g + 22 and g > r + 32
+        return _blue_pixel(rgb, (y * width + x) * 3)
 
     def white(x, y):
         if not (0 <= x < width and 0 <= y < height):
@@ -33,26 +62,30 @@ def welcome_button(frame):
         i = (y * width + x) * 3
         return min(rgb[i:i+3]) > 219
 
+    samples = (width + 2) // 3
     for row in range(0, height, 4):
-        start = None
-        for col in range(0, width + 3, 3):
-            if blue(col, row):
-                if start is None:
-                    start = col
-                continue
-            if start is None:
-                continue
-            left, start = start, None
+        flags = _blue_flags(rgb, row * width * 3, samples, 9)
+        search = 0
+        while (at := flags.find(_MIN_BLUE_RUN, search)) >= 0:
+            limit = flags.find(b"\0", at + len(_MIN_BLUE_RUN))
+            if limit < 0:
+                limit = samples
+            search = limit + 1
+            left, col = 3 * at, 3 * limit
             size = col - left
             if not 74 <= size <= 520:
                 continue
             # Sample the left part of the button away from the text.
             side = left + size // 5
-            top = bottom = row
-            while row - top <= size // 4 and blue(side, top - 1):
-                top -= 1
-            while bottom - row <= size // 4 and blue(side, bottom + 1):
-                bottom += 1
+            # Walk up to size // 4 + 1 neighbours on each side. The
+            # centre itself can fall between horizontal samples.
+            reach = size // 4 + 1
+            first = max(0, row - reach)
+            end = min(height, row + reach + 1)
+            column = _blue_flags(rgb, (first * width + side) * 3, end - first, width * 3)
+            top = first + column.rfind(b"\0", 0, row - first) + 1
+            stop = column.find(b"\0", row - first + 1)
+            bottom = (end if stop < 0 else first + stop) - 1
             if not 5.2 <= size / (bottom - top + 1) <= 8.8:
                 continue
             x, y = (left + col) // 2, (top + bottom) // 2
