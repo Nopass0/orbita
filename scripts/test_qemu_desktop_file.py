@@ -218,6 +218,14 @@ class DesktopLaunch(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse(invalid, policy)
         log = trial(1)
+        rejected = log.replace("leader=3", "leader=0") + "unrelated diagnostic text\n"
+        with self.assertRaisesRegex(ValueError, r"\(repeat\).*handed=4 leader=0") as failed:
+            parse(rejected)
+        self.assertIn("forks=1", str(failed.exception))
+        self.assertNotIn("unrelated", str(failed.exception))
+        self.assertNotIn("top=", str(failed.exception))
+        with self.assertRaisesRegex(ValueError, "out-of-range scheduler counters"):
+            parse(log.replace("issued=8", f"issued={2**64}"))
         with self.assertRaises(ValueError):
             parse(log.replace(response, ""), response=False)
         for old, new in (("eligible=8", "eligible=0"), ("issued=8", "issued=7"),

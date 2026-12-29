@@ -166,5 +166,12 @@ def scheduler_activity(log, policy, calls, elapsed):
             or not 0 < data["configure_main_us"] + data["configure_workers_us"] <= totals["enter"]
             or not 0 < totals["enter"] <= elapsed or totals["forks"] != 1
             or any(n >= 2**64 for n in totals.values())):
-        raise ValueError("inconsistent scheduler handoff, timer or CPU counters")
+        # A rejected run has no results.json. Keep enough aggregate integers
+        # to diagnose a missed handoff without exposing the guest serial log.
+        values = dict(data, **leader, local_calls=local_calls, calls=calls,
+                      elapsed_us=elapsed, enter_us=totals["enter"], forks=totals["forks"])
+        if not all(type(n) is int and 0 <= n < 2**64 for n in values.values()):
+            raise ValueError("out-of-range scheduler counters")
+        summary = " ".join(f"{k}={n}" for k, n in values.items())
+        raise ValueError(f"inconsistent scheduler handoff, timer or CPU counters ({policy}) {summary}")
     return dict(scheduler=dict(data, **leader, local_calls=local_calls), runtime_us=totals)
