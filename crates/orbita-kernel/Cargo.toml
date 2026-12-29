@@ -32,6 +32,8 @@ desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-pa
 desktop-usb-profile = ["desktop-usb-files"]
 # Break down a profiled launch without activating the test shell or extra applications.
 desktop-usb-work = ["desktop-usb-profile", "orbita-linux-abi/launch-profile"]
+# Symmetric pre-frame measurements, independent of local-frame activation.
+desktop-local-profile = ["desktop-usb-work"]
 # Attribute fault cost and sampled primary use on the stopped desktop only.
 desktop-usb-touch = ["desktop-usb-work", "orbita-linux-abi/launch-touch", "orbita-mm/launch-touch"]
 # Optional two-stage READ(10) on the protected USB system archive only.
@@ -159,6 +161,8 @@ desktop-owner-gdtr = ["orbita-arch-x86_64/owner-gdtr"]
 # Source-file and protected USB owner checks only. Page entry, firmware
 # discovery and the initial APIC binding stay independent of this switch.
 desktop-media-gdtr = ["orbita-arch-x86_64/owner-gdtr"]
+# Keep the captured BSP-local frame for nonblocking replies in the same process.
+desktop-local-frame = ["orbita-arch-x86_64/local-frame"]
 # Paired, aggregate stopped-owner costs in the same sparse window profile.
 test-owner-profile = ["test-kit", "command-pages"]
 # Compare CPUID and the published BSP GDT without changing stack handling.

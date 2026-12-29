@@ -969,12 +969,18 @@ impl Session {
         };
         #[cfg(feature = "desktop-usb-profile")]
         let usb_turn = if self.frames == 0 { self.source.profile_begin() } else { None };
+        #[cfg(feature = "desktop-local-profile")]
+        let replies = usb_turn.and_then(|_| desktop::local_profile::Turn::begin());
         #[cfg(feature = "test-kit")]
         let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
         #[cfg(not(feature = "test-kit"))]
         let step = app.advance_canvas(volume, core::slice::from_ref(&event), 12);
         #[cfg(feature = "desktop-usb-profile")]
         self.source.profile_turn(usb_turn);
+        #[cfg(feature = "desktop-local-profile")]
+        if usb_turn.is_some() {
+            self.source.profile_local(replies.and_then(|turn| turn.finish()));
+        }
         #[cfg(feature = "test-owner-profile")]
         drop(owner_turn);
         let step = match step {

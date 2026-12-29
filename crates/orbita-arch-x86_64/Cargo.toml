@@ -21,6 +21,8 @@ stack-stop = ["primary-stop"]
 page-gdtr = ["stack-stop"]
 # Verify the same descriptor table without changing the accepted fault classes.
 owner-gdtr = []
+# BSP-only reply to this exact synchronous user capture.
+local-frame = []
 
 [dependencies]
 spin.workspace = true

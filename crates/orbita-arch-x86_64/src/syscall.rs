@@ -24,6 +24,11 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use crate::{cpu, msr};
 
+#[cfg(feature = "local-frame")]
+mod local;
+#[cfg(feature = "local-frame")]
+pub use local::{LocalCall, LocalReturn, reply_on_capture};
+
 /// MSR addresses for the syscall gate.
 const MSR_STAR: u32 = 0xC000_0081;
 const MSR_LSTAR: u32 = 0xC000_0082;
@@ -185,6 +190,10 @@ orbita_capture_r10:
     .global orbita_syscall_frame
 orbita_syscall_frame:
     .zero {frame_bytes}
+    .if {local_frame}
+    .global orbita_ring3_context_slots
+    .global orbita_ring3_context
+    .endif
 orbita_ring3_context_slots:
     .zero 4 * {slot_bytes}
 orbita_ring3_context_slots_end:
@@ -451,6 +460,7 @@ orbita_ring3_context_halt:
     hlt
     jmp orbita_ring3_context_halt
     "#,
+    local_frame = const cfg!(feature = "local-frame") as usize,
     stack_bytes = const KERNEL_STACK_BYTES,
     frame_bytes = const size_of::<ResumeFrame>(),
     slot_bytes = const size_of::<Ring3Context>(),
@@ -482,7 +492,7 @@ unsafe extern "C" {
     /// Zero if idle, otherwise an aligned frame address. Bit 0 allows a
     /// synchronous context return to reuse an identical installed root.
     static mut orbita_switch_target: u64;
-    /// Storage behind `orbita_switch_target`.
+    /// Storage for an ordinary saved process or context switch.
     static mut orbita_switch_frame: ResumeFrame;
 }
 
@@ -572,7 +582,16 @@ pub unsafe fn take_pending_switch() -> Option<ResumeFrame> {
     if !switch_pending() { return None; }
     // SAFETY: the caller owns the inactive assembly trampoline.
     unsafe {
+        #[cfg(feature = "local-frame")]
+        let target = orbita_switch_target;
         orbita_switch_target = 0;
+        #[cfg(feature = "local-frame")]
+        if target & !1 != core::ptr::addr_of!(orbita_switch_frame) as u64 {
+            // An in-place reply is consumed by IRET with IRQs masked.
+            // If a trampoline was unwound, recover only the exact saved
+            // level. Never substitute a different process's switch frame.
+            return local::take_unwound(target);
+        }
         Some(orbita_switch_frame)
     }
 }
@@ -770,6 +789,8 @@ mod frame_tests {
         assert_eq!(saved.ymm_hi, frame.ymm_hi);
         assert!(!switch_pending());
         assert!(unsafe { take_pending_switch() }.is_none());
+        #[cfg(feature = "local-frame")]
+        local::tests::exercise_token();
         // Exercise both publication paths in one test. They share the BSP
         // slot, and no assembly dispatcher runs in this host test.
         unsafe {

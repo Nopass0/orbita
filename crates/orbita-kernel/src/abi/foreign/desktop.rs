@@ -47,7 +47,12 @@ static FIXED: AtomicBool = AtomicBool::new(false);
 static REASON: AtomicU64 = AtomicU64::new(0);
 // Only set while one verified user entry is in flight on the BSP.
 // The mutex is never held across a transition into user mode.
+#[cfg(not(feature = "desktop-local-profile"))]
 static LOCAL: spin::Mutex<Option<(LocalCalls, u64)>> = spin::Mutex::new(None);
+#[cfg(feature = "desktop-local-profile")]
+pub(in crate::abi) mod local_profile;
+#[cfg(feature = "desktop-local-profile")]
+static LOCAL: spin::Mutex<local_profile::Slot> = spin::Mutex::new(local_profile::Slot::new());
 // Written only by the BSP for one in-flight frame. The AP reports its
 // own interval. A kill without a resumable frame ends at the trampoline.
 static STOP_TICK: AtomicU64 = AtomicU64::new(0);
@@ -458,41 +463,64 @@ pub(super) fn syscall(number: u64) -> bool {
 
 fn local_reply(number: u64, trap: u64) -> Option<()> {
     let mut slot = LOCAL.lock();
+    #[cfg(not(feature = "desktop-local-profile"))]
     let (calls, ticks) = slot.as_mut()?;
-    let mut frame = syscall::captured_frame();
-    let root = frame.cr3;
-    let mem = CloneFrames::new();
-    if frame.rax != number
-        || root == 0
-        || root != OWNER.load(Ordering::Relaxed)
-        || root != cpu::read_cr3()
-        || syscall::switch_pending()
-        || !(sparse::BASE..=sparse::END).contains(&frame.rsp)
-        || !sparse::executable(&mem, root, frame.rip)
-    {
-        return None;
-    }
-    frame.rax = calls.reply(
-        number,
-        [frame.rdi, frame.rsi, frame.rdx],
-        monotonic_ns,
-        |at, bytes| {
+    #[cfg(feature = "desktop-local-profile")]
+    let (calls, ticks) = slot.batch.as_mut()?;
+    // One authorization and one bounded reply for either return path.
+    // No user or trap-image reference escapes across the callback.
+    let mut answer = |rax: u64, root: u64, rip: u64, rsp: u64, args: [u64; 3]| {
+        let mem = CloneFrames::new();
+        if rax != number
+            || root == 0
+            || root != OWNER.load(Ordering::Relaxed)
+            || root != cpu::read_cr3()
+            || syscall::switch_pending()
+            || !(sparse::BASE..=sparse::END).contains(&rsp)
+            || !sparse::executable(&mem, root, rip)
+        {
+            return None;
+        }
+        calls.reply(number, args, monotonic_ns, |at, bytes| {
             if !sparse::writable(&mem, root, at, bytes.len() as u64) {
                 return false;
             }
-            // SAFETY: all bytes are in writable process pages. Page tables
-            // cannot change during this trap and input is kernel-owned.
+            // SAFETY: the complete range belongs to this stopped thread
+            // and is writable. A private COW page must take the slow path.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
             true
-        },
-    )?;
-    frame.rflags = (frame.rflags & 0xcd5) | 0x202;
-    let mxcsr = u32::from_le_bytes(frame.fpu[24..28].try_into().unwrap()) & 0xffbf;
-    frame.fpu[24..28].copy_from_slice(&mxcsr.to_le_bytes());
-    // SAFETY: same thread, trusted root, checked executable return PC and
-    // canonical stack. Neither TLS nor the mapping changed. IF stays set.
-    unsafe { syscall::request_context_switch(&frame) };
-    *ticks = ticks.saturating_add(timestamp().saturating_sub(trap));
+        })
+    };
+    #[cfg(feature = "desktop-local-frame")]
+    // SAFETY: BSP SYSCALL alone calls this handler, with IF masked. AP
+    // requests do not occupy the active capture. The callback only checks
+    // mappings, reads clocks, and writes checked bytes. It cannot schedule,
+    // install a switch or enter a child on this stack.
+    let in_place = match unsafe {
+        syscall::reply_on_capture(|r| answer(r.rax, r.cr3, r.rip, r.rsp, r.args))
+    } {
+        syscall::LocalReturn::Published => true,
+        syscall::LocalReturn::Unavailable => false,
+        syscall::LocalReturn::Declined => return None,
+    };
+    #[cfg(not(feature = "desktop-local-frame"))]
+    let in_place = false;
+    if !in_place {
+        let mut frame = syscall::captured_frame();
+        frame.rax = answer(
+            frame.rax, frame.cr3, frame.rip, frame.rsp, [frame.rdi, frame.rsi, frame.rdx],
+        )?;
+        frame.rflags = (frame.rflags & 0xcd5) | 0x202;
+        let mxcsr = u32::from_le_bytes(frame.fpu[24..28].try_into().unwrap()) & 0xffbf;
+        frame.fpu[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        // SAFETY: same thread, trusted root, checked executable return PC
+        // and stack. Neither TLS nor mappings changed. IF stays set.
+        unsafe { syscall::request_context_switch(&frame) };
+    }
+    let end = timestamp();
+    *ticks = ticks.saturating_add(end.saturating_sub(trap));
+    #[cfg(feature = "desktop-local-profile")]
+    slot.reply(OWNER.load(Ordering::Relaxed), number, in_place, trap, end);
     Some(())
 }
 
@@ -558,7 +586,11 @@ fn run_frame(
     labels: Option<abi::linux::Linux>,
 ) -> Option<(u64, kernel::LocalReplies, kernel::CpuTime)> {
     let frame = context::frame_for(root, regs);
-    *LOCAL.lock() = labels.map(|labels| (LocalCalls::new(labels), 0));
+    let batch = labels.map(|labels| (LocalCalls::new(labels), 0));
+    #[cfg(not(feature = "desktop-local-profile"))]
+    { *LOCAL.lock() = batch; }
+    #[cfg(feature = "desktop-local-profile")]
+    { LOCAL.lock().batch = batch; }
     STOP_TICK.store(0, Ordering::Relaxed);
     REASON.store(0, Ordering::Relaxed);
     RUNNING.store(true, Ordering::Relaxed);
@@ -580,11 +612,15 @@ fn run_frame(
         msr::write(FS_BASE, 0);
         fs
     };
+    #[cfg(not(feature = "desktop-local-profile"))]
     let (completed, local) = LOCAL.lock().take()
         .map_or((kernel::LocalReplies::default(), 0), |(batch, ticks)| (batch.snapshot(), ticks));
+    let stop = STOP_TICK.load(Ordering::Relaxed);
+    #[cfg(feature = "desktop-local-profile")]
+    let (completed, local) = LOCAL.lock().stopped(root, start, stop, end);
     let time = kernel::CpuTime::from_ticks(
         start,
-        STOP_TICK.load(Ordering::Relaxed),
+        stop,
         end,
         local,
         crate::gui::tsc_ns,

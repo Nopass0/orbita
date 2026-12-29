@@ -13,6 +13,8 @@ use orbita_linux_abi::runtime::LaunchProfile;
 pub(super) struct Work {
     baseline: ReadCounts,
     measured: Option<Summary>,
+    #[cfg(feature = "desktop-local-profile")]
+    local: Option<crate::abi::foreign::desktop::local_profile::Totals>,
 }
 
 struct Summary {
@@ -64,7 +66,11 @@ impl Window {
         if let Self::Source { name, profile: Some(t), .. } = self
             && let Some(baseline) = program_counts(name)
         {
-            t.work = Some(Work { baseline, measured: None });
+            t.work = Some(Work {
+                baseline, measured: None,
+                #[cfg(feature = "desktop-local-profile")]
+                local: Some(Default::default()),
+            });
             app.profile_launch(micros);
         }
     }
@@ -97,10 +103,26 @@ impl Window {
     }
 }
 
+#[cfg(feature = "desktop-local-profile")]
+impl super::Source {
+    pub(in crate::abi::background::linux_window) fn profile_local(
+        &mut self,
+        part: Option<crate::abi::foreign::desktop::local_profile::Totals>,
+    ) {
+        if let Some(w) = self.timeline().and_then(|t| t.work.as_mut()) {
+            w.local = w.local.take().zip(part).and_then(|(old, new)| old.plus(new));
+        }
+    }
+}
+
 impl Timing {
     pub(super) fn emit_work(&self, owner: u32) {
         if let Some(row) = self.work.as_ref().and_then(|w| w.measured.as_ref()) {
             orbita_platform::log_record_fmt(format_args!("usb-work: pid={owner} {row}"));
+            #[cfg(feature = "desktop-local-profile")]
+            if let Some(replies) = self.work.as_ref().and_then(|w| w.local.as_ref()) {
+                orbita_platform::log_record_fmt(format_args!("usb-local: pid={owner} {replies}"));
+            }
             #[cfg(feature = "desktop-usb-touch")]
             if let Some(t) = &row.touch {
                 orbita_platform::log_record_fmt(format_args!(
