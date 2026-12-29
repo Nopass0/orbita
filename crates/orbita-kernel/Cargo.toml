@@ -26,7 +26,7 @@ test-source-catalog = ["test-source-dynamic", "orbita-linux-abi/source-catalog",
 test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "orbita-shell/source-window", "orbita-compat/source-window", "orbita-ui/source-window"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
-# Only the pinned source reader may use a private supervisor-only APP chain.
+# The pinned source reader may use a private supervisor-only APP chain.
 test-source-direct-root = ["test-source-plan"]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
 default = ["v8-browser", "desktop-screenshots", "package-pipeline"]
@@ -94,6 +94,8 @@ test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profi
 test-thread-stacks = ["test-demand-stack", "orbita-linux-abi/thread-stacks"]
 # Compare full and fault-backed stacks for x64 v2 and original Win64 consoles.
 test-v2-stack-profile = ["test-kit"]
+# Opt-in foreground Linux console root. Independent of the reader and stack modes.
+test-v2-root = ["test-v2-stack-profile"]
 test-v2-stack = ["test-v2-stack-profile", "orbita-arch-x86_64/stack-stop"]
 # Update the existing per-source digest while the next FAT batch is in flight.
 package-pipeline = []

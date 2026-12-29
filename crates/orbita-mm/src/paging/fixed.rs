@@ -195,6 +195,16 @@ impl Overlay {
     ) -> Option<Self> {
         Self::build(mem, root, frames, &lease.0)
     }
+    // Stopped-root tests supply page-aligned host backing for low pages.
+    #[cfg(test)]
+    pub(super) fn test_build(
+        mem: &mut dyn FrameMemory,
+        root: u64,
+        frames: &[u64],
+        gaps: &[u64],
+    ) -> Option<Self> {
+        Self::build(mem, root, frames, gaps)
+    }
     fn build(mem: &mut dyn FrameMemory, root: u64, frames: &[u64], gaps: &[u64]) -> Option<Self> {
         if frames.len() != TABLES + gaps.len()
             || frames

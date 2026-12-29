@@ -213,6 +213,12 @@ pub(crate) fn park_desktop_slice() -> Option<user_timer::Registration> {
 #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
 pub(crate) use heap::{pin_primary, seal_primary};
 
+/// Do not replace a parked, nested or already scheduled foreground family.
+#[cfg(feature = "test-v2-root")]
+pub(crate) fn foreground_free() -> bool {
+    !suspended() && !DESKTOP_SLICE.load(Ordering::Relaxed) && SCHEDULER.lock().is_none()
+}
+
 /// A guest stop writes the caller's register buffer without a COW fault.
 pub(crate) fn owns_context(root: u64) -> bool {
     !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
@@ -531,8 +537,8 @@ pub(crate) fn begin_direct_root(root: &DirectRoot, entry: u64, user_rsp: u64, st
     begin_private_root(root, entry, user_rsp, startup);
 }
 
-/// Both the desktop and one-shot reader supply a previously validated
-/// direct root. Reader diagnostics wait until after the client runs.
+/// The desktop, pinned reader and eligible experimental foreground commands
+/// supply a previously validated direct root. Console diagnostics wait until return.
 pub(crate) fn begin_private_root(root: &DirectRoot, entry: u64, user_rsp: u64, startup: Startup) {
     // A future caller must not disable COW for a partial reservation.
     assert_eq!(root.layout(), sdk_layout());

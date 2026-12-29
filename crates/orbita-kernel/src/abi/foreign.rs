@@ -8,6 +8,8 @@ pub(super) mod desktop;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use desktop::private_fault_owner;
 mod dialog;
+#[cfg(feature = "test-v2-root")]
+mod v2_root;
 #[cfg(feature = "test-v2-stack")]
 mod v2_stack;
 #[cfg(feature = "v8-runtime")]
@@ -89,7 +91,7 @@ impl Memory {
                     return true;
                 }
             };
-            if scheduler::user_pages(SyscallReq {
+            if console_pages(root, SyscallReq {
                 nr: nr::USER_PAGES,
                 a1: op,
                 a2: addr,
@@ -509,7 +511,7 @@ struct Root {
     efer: u64,
     fs: u64,
     gs: u64,
-    #[cfg(feature = "test-source-direct-root")]
+    #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
     direct: Option<orbita_mm::paging::DirectRoot>,
 }
 
@@ -523,7 +525,7 @@ impl Root {
                 efer: msr::read(EFER),
                 fs: msr::read(FS_BASE),
                 gs: msr::read(GS_BASE),
-                #[cfg(feature = "test-source-direct-root")]
+                #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
                 direct: None,
             };
             msr::write(EFER, saved.efer | NXE);
@@ -546,20 +548,25 @@ impl Root {
         Ok(guard)
     }
 
-    /// Use the SDK root for all clients. Only the isolated, pinned
-    /// one-shot reader may request the short-lived direct root.
-    fn console(source: u64, entry: u64, stack: u64, startup: Startup, reader: bool)
-        -> Result<(Self, u64), &'static str>
-    {
+    /// Decide once, before switching. A failed private activation must not
+    /// re-enter an SDK root or attempt to execute the program a second time.
+    fn console(
+        source: u64, entry: u64, stack: u64, startup: Startup, reader: bool,
+        #[cfg(feature = "test-v2-root")] client: Option<v2_root::Layout>,
+    ) -> Result<(Self, u64), &'static str> {
+        #[cfg(feature = "test-v2-root")]
+        if client.is_some() {
+            return Self::private(source, entry, stack, startup);
+        }
         match reader {
             #[cfg(feature = "test-source-direct-root")]
-            true => Self::reader(source, entry, stack, startup),
+            true => Self::private(source, entry, stack, startup),
             _ => Ok((Self::open(source, entry, stack, startup)?, source)),
         }
     }
 
-    #[cfg(feature = "test-source-direct-root")]
-    fn reader(source: u64, entry: u64, stack: u64, startup: Startup)
+    #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
+    fn private(source: u64, entry: u64, stack: u64, startup: Startup)
         -> Result<(Self, u64), &'static str>
     {
         use orbita_mm::paging::{DirectRoot, UserSpaceLayout};
@@ -567,7 +574,7 @@ impl Root {
             || !paging_setup::kernel_root_active()
             || cpu::read_cr3() == source
         {
-            return Err("run: inactive reader source required");
+            return Err("run: inactive direct source required");
         }
         let layout = UserSpaceLayout {
             base: paging_setup::APP_REGION_BASE,
@@ -575,11 +582,11 @@ impl Root {
         };
         let memory = CloneFrames::new();
         let direct = DirectRoot::new(&memory, source, layout)
-            .ok_or("run: cannot allocate reader root")?;
+            .ok_or("run: cannot allocate direct root")?;
         let root = direct.address();
         if direct.layout() != layout || !direct.validate(&memory) {
             direct.release();
-            return Err("run: invalid reader root");
+            return Err("run: invalid direct root");
         }
         // Install the owner before switching. Every subsequent failure,
         // including stack/image allocation and user faults, uses Root::drop.
@@ -589,12 +596,12 @@ impl Root {
         // the kernel identity map and denies the entire SDK window to CPL3.
         unsafe { paging_setup::switch_cr3(root) };
         if cpu::read_cr3() != root {
-            return Err("run: cannot enter reader root");
+            return Err("run: cannot enter direct root");
         }
         RING3_EXEC.store(true, Ordering::Relaxed);
         scheduler::begin_private_root(guard.direct.as_ref().unwrap(), entry, stack, startup);
         if !scheduler::owns_context(root) || !scheduler::direct_context(root) {
-            return Err("run: cannot reserve reader process");
+            return Err("run: cannot reserve direct process");
         }
         Ok((guard, root))
     }
@@ -607,12 +614,12 @@ impl Drop for Root {
         PROCESS.lock().take();
         RING3_EXEC.store(false, Ordering::Relaxed);
         paging_setup::restore_kernel_address_space();
-        #[cfg(feature = "test-source-direct-root")]
+        #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
         if let Some(direct) = &self.direct {
             assert!(paging_setup::kernel_root_active() && cpu::read_cr3() != direct.address());
         }
         scheduler::end_root();
-        #[cfg(feature = "test-source-direct-root")]
+        #[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
         if let Some(direct) = self.direct.take() {
             // The stopped heap detached sparse pages and any fixed
             // overlay before ownership of these three tables ends.
@@ -626,6 +633,21 @@ impl Drop for Root {
             msr::write(EFER, self.efer);
         }
     }
+}
+
+// The direct root has NXE set. Keep even the writable initialization
+// stage non-executable before publishing final RX permissions.
+#[inline]
+fn console_pages(_root: u64, req: SyscallReq) -> Option<()> {
+    #[cfg(feature = "test-v2-root")]
+    if scheduler::direct_context(_root) {
+        if cpu::read_cr3() != _root {
+            return None;
+        }
+        let fixed_image = (native::LOW..native::END).contains(&req.a2);
+        return scheduler::isolated_pages(req, fixed_image);
+    }
+    scheduler::user_pages(req)
 }
 
 fn map(
@@ -670,7 +692,7 @@ fn map(
         let mut done = 0;
         while done < len {
             let count = (len - done).min(context::MAP_CHUNK);
-            scheduler::user_pages(SyscallReq {
+            console_pages(root, SyscallReq {
                 nr: nr::USER_PAGES,
                 a1: op,
                 a2: address + done,
@@ -1151,6 +1173,18 @@ fn execute(
             random,
         )
         .map_err(|_| "run: invalid process arguments")?;
+    #[cfg(feature = "test-v2-root")]
+    let direct_client = if v2_console
+        && matches!(origin, Origin::Command { .. })
+        && !cfg!(feature = "parallel-quantum")
+        && desktop::stack_bsp()
+        && paging_setup::kernel_root_active()
+        && scheduler::foreground_free()
+    {
+        v2_root::select(program, &startup)
+    } else {
+        None
+    };
     let pid = startup.pid;
     let mut files = match &mut origin {
         Origin::Command { files, .. } if !program.ia32() => files.take(),
@@ -1225,13 +1259,28 @@ fn execute(
         None
     };
     let _startup = StartupGuard;
-    let (guard, root) = Root::console(root, program.entry(), stack.pointer(), startup, reader)?;
+    let (guard, root) = Root::console(
+        root, program.entry(), stack.pointer(), startup, reader,
+        #[cfg(feature = "test-v2-root")]
+        direct_client,
+    )?;
     let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
     #[cfg(feature = "test-v2-stack")]
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
     #[cfg(feature = "test-v2-stack-profile")]
     let install_us = mark_stack();
     let initial = install(root, program, &stack, stack_bytes)?;
+    #[cfg(feature = "test-v2-root")]
+    if direct_client.is_some()
+        && (cpu::read_cr3() != root
+            || !scheduler::direct_context(root)
+            || !scheduler::owns_context(root)
+            || !guard.direct.as_ref().is_some_and(|owner| {
+                owner.address() == root && owner.validate(&CloneFrames::new())
+            }))
+    {
+        return Err("run: private console root lost".into());
+    }
     #[cfg(feature = "test-v2-stack-profile")]
     let installed_us = mark_stack();
     let start = super::monotonic_ms();
@@ -1348,6 +1397,15 @@ fn execute(
             "v2-stack: pid={pid} initial_bytes={stack_bytes} committed_bytes={committed} faults={faults} install_us={} setup_us={}",
             installed_us.saturating_sub(install_us), ready_us.saturating_sub(setup_us)
         ));
+        #[cfg(feature = "test-v2-root")]
+        if let Some(layout) = direct_client {
+            console_line(records.as_deref(), format_args!(
+                "v2-root: pid={pid} tables={} supervisor_2m={} fixed={}",
+                orbita_mm::paging::DirectRoot::TABLE_COUNT,
+                paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
+                u8::from(layout.fixed()),
+            ));
+        }
     }
     if cfg!(feature = "test-kit") && program.ia32() {
         orbita_platform::log_line_fmt(format_args!(

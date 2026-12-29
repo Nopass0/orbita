@@ -78,7 +78,7 @@ pub(in crate::abi) fn measure_replies<T>(run: impl FnOnce() -> T) -> (T, u64) {
     (value, REPLY_US.swap(u64::MAX, Ordering::Relaxed))
 }
 
-#[cfg(feature = "test-v2-stack")]
+#[cfg(any(feature = "test-v2-stack", feature = "test-v2-root"))]
 pub(super) fn stack_bsp() -> bool {
     let bsp = BSP.load(Ordering::Acquire);
     bsp != u32::MAX && smp_ap::apic_id() == bsp && !RUNNING.load(Ordering::Relaxed)

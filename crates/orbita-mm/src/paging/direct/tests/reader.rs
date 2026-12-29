@@ -2,6 +2,8 @@
 //! including failure at each allocation before and after publishing code.
 use super::*;
 
+mod v2;
+
 const PAGE: u64 = PAGE_SIZE as u64;
 const CODE: u64 = sparse::BASE;
 const TOP: u64 = CODE + (18 << 20);

@@ -1,0 +1,156 @@
+//! Exercise the foreground kernel gate on the host. Compile the real
+//! standalone Startup module here so this test needs no extra dependencies.
+#![cfg(feature = "runtime")]
+extern crate alloc;
+extern crate self as orbita_process;
+
+#[path = "../../orbita-kernel/src/hosts/console_startup.rs"]
+mod console_startup;
+#[path = "../../orbita-process/src/startup.rs"]
+pub mod startup;
+#[path = "../../orbita-kernel/src/abi/foreign/v2_root.rs"]
+mod v2_root;
+
+use alloc::{string::String, vec::Vec};
+use orbita_compat::native;
+use orbita_shell::{RedirectKind, ShellEnvironment, ShellParser, ShellSystemInfo};
+use startup::Startup;
+use v2_root::{Layout, select};
+
+fn ordinary_shell() -> ShellEnvironment {
+    let mut env = ShellEnvironment::new(ShellSystemInfo::new("orbita", "gpu", "mem", "screen", 1));
+    env.set_cwd("/home/user");
+    env
+}
+
+fn prepare(env: &ShellEnvironment) -> Startup {
+    let script = ShellParser::new()
+        .parse_script("./old orbita > answer")
+        .unwrap();
+    let cmd = &script.pipelines[0].commands[0];
+    assert_eq!(cmd.name.as_ref().unwrap().word, "./old");
+    assert_eq!(cmd.redirects.len(), 1);
+    assert_eq!(cmd.redirects[0].kind, RedirectKind::Output);
+    assert_eq!(cmd.redirects[0].target.word, "answer");
+    let args: Vec<String> = cmd.args.iter().map(|arg| arg.word.clone()).collect();
+    console_startup::prepare(env, "/home/user/old", &args).unwrap()
+}
+
+fn image(profile: u32, base: u32, len: u32) -> Vec<u8> {
+    let mut bytes = Vec::from(native::image::MAGIC);
+    // PIE also needs its complete 56-byte startup table in a loaded extent.
+    let count = u32::from(profile == 2);
+    for word in [
+        profile,
+        base + 56,
+        1,
+        0,
+        base * count,
+        count,
+        base,
+        57,
+        len,
+        5,
+    ] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0; 56]);
+    bytes.push(0xc3);
+    bytes
+}
+
+#[test]
+fn shell_command_has_the_same_identity_as_exec_selected() {
+    let fixed =
+        native::image::read(include_bytes!("../../../assets/test-kit/hello.orbimg")).unwrap();
+    let mut env = ordinary_shell();
+    for id in [1000, 1371] {
+        if id != 1000 {
+            env.enter_account("owner", id, true, "owner");
+            assert!(env.elevate_account(true));
+        }
+        env.set_var("UID", "0");
+        env.set_var("GID", "0");
+        env.set_var("PWD", "/wrong");
+        let start = prepare(&env);
+        assert_eq!(start.uid, id);
+        assert_eq!(start.gid, id);
+        assert_eq!(start.bounding_capabilities, 0);
+        assert_eq!(start.cwd, b"/home/user");
+        assert_eq!(start.arguments, b"/home/user/old\0orbita\0");
+        assert!(select(&fixed, &start).unwrap().fixed());
+    }
+    assert!(console_startup::prepare(&env, "/home/user/old", &["bad\0arg".into()]).is_err());
+}
+
+#[test]
+fn every_credential_mismatch_stays_out_of_the_direct_root() {
+    let blob = image(1, 0x400000, 4096);
+    let fixed = native::image::read(&blob).unwrap();
+    let start = prepare(&ordinary_shell());
+    macro_rules! refused {
+        ($($field:ident = $value:expr),+ $(,)?) => {$({
+            let mut candidate = start.clone();
+            candidate.$field = $value;
+            assert!(select(&fixed, &candidate).is_none(), stringify!($field));
+            assert_eq!(candidate.$field, $value);
+        })+};
+    }
+    refused!(
+        pid = 0,
+        uid = 0,
+        gid = 0,
+        real_uid = 1,
+        real_gid = 1,
+        saved_uid = 2,
+        saved_gid = 2,
+        capabilities = 1,
+        effective_capabilities = 2,
+        inheritable_capabilities = 4,
+        bounding_capabilities = u64::MAX,
+        ambient_capabilities = 8,
+    );
+    for id in [0, u32::MAX] {
+        assert!(select(&fixed, &start.clone().with_identity(id, id)).is_none());
+    }
+    let default = Startup::new("old", ["orbita"], [])
+        .unwrap()
+        .with_identity(1000, 1000);
+    assert_eq!(default.bounding_capabilities, u64::MAX);
+    assert!(select(&fixed, &default).is_none());
+}
+
+#[test]
+fn sparse_pie_and_fixed_have_the_same_zero_fill_budget() {
+    let start = prepare(&ordinary_shell());
+    for (kind, addr, layout) in [(1, 0x400000, Layout::Fixed), (2, 0, Layout::Sparse)] {
+        let cap = orbita_compat::MAX_IMAGE as u32;
+        let at = image(kind, addr, cap);
+        let over = image(kind, addr, cap + 4096);
+        assert_eq!(
+            select(&native::image::read(&at).unwrap(), &start),
+            Some(layout)
+        );
+        assert_eq!(select(&native::image::read(&over).unwrap(), &start), None);
+    }
+}
+
+#[test]
+fn original_command_and_control_use_the_same_fixed_mapping_policy() {
+    // Host-only cross-check using the two inputs from qemu-source-plan.py.
+    let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+    let control = include_bytes!("../../../assets/test-kit/hello.orbimg");
+    let start = prepare(&ordinary_shell());
+    let program = native::Program::parse(raw).unwrap();
+    let reference = native::image::read(control).unwrap();
+    assert_eq!(select(&program, &start), Some(Layout::Fixed));
+    assert_eq!(select(&reference, &start), Some(Layout::Fixed));
+    let spans = |p: &native::Program<'_>| {
+        p.regions()
+            .iter()
+            .map(|r| (r.address(), r.length(), r.rights()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(spans(&program), spans(&reference));
+    assert_eq!(program.entry(), reference.entry());
+}

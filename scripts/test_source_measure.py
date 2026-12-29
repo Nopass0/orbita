@@ -20,6 +20,26 @@ def boot(source=True):
 
 
 class Measure(unittest.TestCase):
+    def test_direct_root_requires_fixed_command_and_matching_stack(self):
+        for source, pid in ((True, 2), (False, 1)):
+            stack = f"v2-stack: pid={pid} initial_bytes=32768 committed_bytes=32768 faults=0 install_us=6 setup_us=10\n"
+            root = f"v2-root: pid={pid} tables=3 supervisor_2m=8 fixed=1\n"
+            end = "shell-clock: direct begin_us=30 returned_us=110\n"
+            valid = stack + root + end
+            trial = {}
+            m.command_root(valid, True, source, trial)
+            self.assertEqual(trial, dict(command_root_tables=3, supervisor_large_pages=8, fixed_image=True))
+            for wrong in (stack + end, root + stack + end, end + stack + root, valid + root,
+                          valid.replace("tables=3", "tables=4"), valid.replace("_2m=8", "_2m=0"),
+                          valid.replace("fixed=1", "fixed=0"), valid.replace(root, " " + root),
+                          valid.replace("pid=" + str(pid), "pid=8", 1)):
+                with self.subTest(log=wrong), self.assertRaises(ValueError):
+                    m.command_root(wrong, True, source, {})
+            with self.assertRaises(ValueError):
+                m.command_root(valid, False, source, {})
+            with self.assertRaises(ValueError):
+                m.command_root(valid, True, not source, {})
+
     def test_terminal_result_must_match_the_only_measured_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / str(i) for i in range(4)]

@@ -46,6 +46,24 @@ def command_stack(log, profile, source, trial):
                  stack_faults=faults, install_us=install, setup_us=setup)
 
 
+def command_root(log, requested, source, trial):
+    """Accept only the target's root after stack accounting and before shell return."""
+    if not requested:
+        if "v2-root:" in log:
+            raise ValueError("unexpected command root")
+        return
+    pid = 2 if source else 1
+    expected = f"v2-root: pid={pid} tables=3 supervisor_2m=8 fixed=1"
+    lines = log.splitlines()
+    if log.count("v2-root:") != 1 or lines.count(expected) != 1:
+        raise ValueError("missing or wrong command root")
+    pos = lines.index(expected)
+    if (pos < 1 or not lines[pos - 1].startswith(f"v2-stack: pid={pid} ")
+            or not any(line.startswith("shell-clock:") for line in lines[pos + 1:])):
+        raise ValueError("misplaced command root")
+    trial.update(command_root_tables=3, supervisor_large_pages=8, fixed_image=True)
+
+
 def measure(log, result):
     """Start after path resolution, before reading the selected file version."""
     if log.count("UEFI entry reached") != 1 or "PANIC:" in log or "Exception Type" in log:
@@ -128,12 +146,15 @@ def terminal_timing(log, requested, trial):
     trial.update(dispatch_to_terminal_us=ready - begin, return_to_terminal_us=ready - returned)
 
 
-def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False):
+def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False,
+            direct_root=False):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
     if reader_profile not in ("baseline", "root", "high", "both"):
         raise ValueError("unknown reader profile")
+    if direct_root and stack_profile is None:
+        raise ValueError("command root comparison requires a stack profile")
     if (stack_profile is not None or terminal_return) and not first_command:
         raise ValueError("stack and terminal comparisons require a true first command")
     trials = []
@@ -149,6 +170,7 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         log = (p / "serial.log").read_text(errors="replace")
         trial = measure(log, result)
         command_stack(log, stack_profile, kind == "source", trial)
+        command_root(log, direct_root, kind == "source", trial)
         terminal_timing(log, terminal_return, trial)
         trials.append(trial)
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
@@ -160,6 +182,8 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
     }
     if stack_profile is not None:
         table["command_stack"] = stack_profile
+    if direct_root:
+        table["command_root"] = "direct"
     if terminal_return:
         table["median_dispatch_to_terminal_us"] = {
             kind: statistics.median(t["dispatch_to_terminal_us"] for t in trials if t["kind"] == kind)
@@ -178,10 +202,12 @@ if __name__ == "__main__":
     parser.add_argument("--reader-profile", choices=("baseline", "root", "high", "both"), default="baseline")
     parser.add_argument("--first-command", action="store_true")
     parser.add_argument("--command-stack", choices=("eager", "demand"))
+    parser.add_argument("--command-root", action="store_true")
     parser.add_argument("--terminal-return", action="store_true")
     args = parser.parse_args()
     table = compare(args.boots, args.reader_profile, first_command=args.first_command,
-                    stack_profile=args.command_stack, terminal_return=args.terminal_return)
+                    stack_profile=args.command_stack, terminal_return=args.terminal_return,
+                    direct_root=args.command_root)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)

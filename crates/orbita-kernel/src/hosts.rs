@@ -43,6 +43,7 @@ impl ProcessHost for ShellProcessHost<'_> {
     }
 }
 
+mod console_startup;
 #[cfg(feature = "test-source-return")]
 mod terminal;
 #[cfg(feature = "test-source-return")]
@@ -455,14 +456,8 @@ impl KernelShellHost<'_> {
             if self.background == Some(true) {
                 return Err("run: foreground execution required".into());
             }
-            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
-            let mut startup = orbita_process::startup::Startup::new(
-                path, args.iter().map(String::as_str),
-                env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            )?.with_identity(uid, uid);
-            startup.bounding_capabilities = 0;
-            // A shell assignment to PWD is not authority over the cwd.
-            startup.cwd = env.cwd().as_bytes().to_vec();
+            let startup = console_startup::prepare(env, path, args)?;
+            let uid = startup.uid;
             let home = env.vars().get("HOME").map(String::as_str)
                 .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
             let files = match orbita_fs::DesktopFiles::bind(fs, uid) {

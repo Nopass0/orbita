@@ -431,7 +431,7 @@ pub(crate) fn current_user_pml4() -> Option<u64> {
 }
 
 /// Check the boot kernel root before switching to or recycling private tables.
-#[cfg(feature = "test-source-direct-root")]
+#[cfg(any(feature = "test-source-direct-root", feature = "test-v2-root"))]
 pub(crate) fn kernel_root_active() -> bool {
     let root = KERNEL_PML4.load(core::sync::atomic::Ordering::Relaxed);
     root != 0 && orbita_arch_x86_64::cpu::read_cr3() == root
