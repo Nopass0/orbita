@@ -135,6 +135,9 @@ def diagnostic(log, data, details=None):
         ("resource_pack", rb"resource_bundle\.cc|resources\.pak|chrome_\d+_percent\.pak"),
         ("crashpad", rb"chrome_crashpad_handler|crashpad_client_linux\.cc"),
         ("wayland_connection", rb"failed to connect to wayland|failed to initialize wayland"),
+        ("orbita_module", rb"\binvalid ORBIMG library\b"),
+        ("image_header", rb"\b(?:invalid ELF header|ELF file too short|wrong ELF class)\b"),
+        ("dart_snapshot", rb"\b(?:Dart_LoadELF|Dart_LoadELF_Memory|failed to load AOT snapshot)\b"),
         ("library_load", rb"error while loading shared libraries|cannot open shared object file"),
         ("profile_directory", rb"cannot create.*profile|failed to create.*user data directory"),
         ("memory_allocation", rb"out of memory|cannot allocate memory"),
@@ -233,6 +236,35 @@ def call_tokens(text, *, errors, primary=False):
     return tokens
 
 
+def primary_stream(raw):
+    """Only kernel enums and a bounded slot of the pinned inventory."""
+    fields = re.fullmatch(r"([^ ]{1,255}) sigtrap=(Default|Ignored|Handler)/(Blocked|Unblocked)", raw)
+    if not fields:
+        return None
+    ops, action, mask = fields.groups()
+    outcomes = {"Open": {"Done"}, "Map": {"Done"}, "Seek": {"Start", "Later"},
+                "Write": {"Empty", "Short", "Full"},
+                "Read": {"Empty", "Short", "Full", "Eof"},
+                "Pread": {"Empty", "Short", "Full", "Eof"}}
+    rows = []
+    for item in ([] if ops == "none" else ops.split(",")):
+        match = re.fullmatch(
+            r"(Open|Map|Seek|Write|Read|Pread)/(Library|Image|Resource|Error|Output|Terminal|Pipe|Event|Other)"
+            r"/(Done|Start|Later|Empty|Full|Short|Eof)"
+            r"(?:@(Unlisted|[1-9]|[1-5][0-9]|6[0-4])/(Indexed|Unindexed))?", item)
+        if not match or len(rows) >= 6:
+            return None
+        op, target, state, slot, directory = match.groups()
+        if state not in outcomes[op] or slot and target != "Library":
+            return None
+        entry = dict(op=op, target=target, outcome=state)
+        if slot:
+            entry["package_library"] = dict(slot=None if slot == "Unlisted" else int(slot),
+                                            parent_indexed=directory == "Indexed")
+        rows.append(entry)
+    return dict(main_io=rows, sigtrap=dict(disposition=action, blocked=mask == "Blocked"))
+
+
 def resume_activity(body):
     """Process-family tail recorded by syscall-tail, not a thread attribution."""
     prefix = "linux: Wayland stopped: cannot resume calls"
@@ -249,6 +281,7 @@ def resume_activity(body):
     family, separator, scope = match[1].partition(" primary_fault=")
     if separator:
         killed = "Orbita OS: user-mode fault - killing process, kernel continues"
+        scope, has_stream, stream = scope.partition(" main_io=")
         primary = re.fullmatch(r"(Main|Worker) lookups=(.{1,384}) group=(.{1,512})", scope)
         if not primary or killed not in body[:stop[0].start()]:
             return None
@@ -259,6 +292,11 @@ def resume_activity(body):
                 or role == "Main" and group["main"] != "Ready"
                 or role == "Worker" and group["main"] == "Ready" and group["ready"] < 2):
             return None
+        if has_stream:
+            extra = primary_stream(stream)
+            if role != "Main" or extra is None or len(extra["main_io"]) > group["main_calls"]:
+                return None
+            classes.update(extra)
         sample["primary_fault"] = dict(role=role, group=group, **classes)
     entries = family.split(" errors")
     if len(entries) != 2:

@@ -298,6 +298,20 @@ fn bit(sig: u64) -> Result<u64> {
 }
 
 impl Machine<'_> {
+    // Observe the selected thread only. A disposition is not evidence
+    // of actual signal delivery. Never include a user handler address.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn trap_status(&self) -> (&'static str, &'static str) {
+        const SIGTRAP: usize = 5;
+        let action = match self.dispositions[SIGTRAP - 1].handler {
+            0 => "Default",
+            1 => "Ignored",
+            _ => "Handler",
+        };
+        let blocked = self.local.mask & (1 << (SIGTRAP - 1)) != 0;
+        (action, if blocked { "Blocked" } else { "Unblocked" })
+    }
+
     pub(super) fn signal_call(
         &mut self,
         r: &mut Registers,

@@ -87,6 +87,7 @@ impl<const N: usize> Recent<N> {
 pub(super) struct Tail {
     calls: Recent<32>,
     errors: Recent<16>,
+    stream: files::Stream,
     pub(super) child: Option<History>,
     snapshots: [Option<activity::Snapshot>; 2],
     pub(super) protection: Option<ProtectionDenial>,

@@ -24,6 +24,9 @@ impl Machine<'_> {
         let _ = write!(text, " primary_fault={role} lookups={}", active.diagnostics);
         active.activity.progress(&mut text, self.family.scope(), true, leader == 1);
         self.tasks.append_waits(&mut text, leader, Some(self.tid));
+        if self.tid == leader && text.try_reserve(288).is_ok() {
+            self.append_primary_io(&mut text);
+        }
         text
     }
 

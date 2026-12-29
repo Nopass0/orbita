@@ -53,6 +53,10 @@ class Resume(unittest.TestCase):
             ("base.cc:12] pthread_create failed", "thread_start"),
             ("base.cc:12] Fatal error in v8::Value", "v8_fatal"),
             ("out_of_scope_wayland_window.cc", "unclassified"),
+            ("invalid ORBIMG library", "orbita_module"),
+            ("invalid ELF header", "image_header"),
+            ("Dart_LoadELF_Memory", "dart_snapshot"),
+            ("Dart_LoadELF_private", "unclassified"),
             ("bus.cc", "unclassified"),
         ):
             details = {}
@@ -148,6 +152,50 @@ class Resume(unittest.TestCase):
         for field in ("0/Indexed", "65/Indexed", "01/Indexed", "Unknown/Indexed", "1/private",
                       "1/Indexed /private", "1/Indexed package_library=1/Indexed", "libx.so/Indexed"):
             self.assertIsNone(classify("Access/ProgramLibrary package_library=" + field))
+
+    def test_primary_completed_io_identifies_only_vetted_module_slots_and_fixed_signal_states(self):
+        trap = "Orbita OS FAULT: #GP general protection rip=0xABCD err=0x1a cs=0x2b rsp=0xDEAD\r\n"
+        killed = "Orbita OS: user-mode fault - killing process, kernel continues\r\n"
+        tail = ("calls M257 M8 M0 M3 M1 errors primary_fault=Main lookups=Open/Other"
+                " group=Primary calls=5 main_calls=5 recent M0 M3 M1 errors"
+                " main=Ready deadline=0 ready=1 futex=0 poll=0 epoll=0"
+                " read=0 write=0 child=0 signal=0 sleep=0 other=0 timed=0")
+        main = (" main_io=Open/Library/Done@6/Indexed,Seek/Library/Start@6/Indexed,"
+                "Read/Library/Full@6/Indexed,Write/Error/Full sigtrap=Handler/Unblocked")
+        def record(text):
+            return failure(text).replace("linux: Wayland stop ", trap + killed + "linux: Wayland stop ")
+        legacy = check(record(tail), PROOF)
+        self.assertNotIn("main_io", legacy["resume_activity"]["primary_fault"])
+        sample = check(record(tail + main), PROOF)
+        self.assertEqual(sample["stop_source"], "primary_cpu_idt3")
+        self.assertFalse(sample["passed"])
+        observation = sample["resume_activity"]["primary_fault"]
+        self.assertEqual(observation["sigtrap"], dict(disposition="Handler", blocked=False))
+        self.assertEqual(observation["main_io"][2], dict(
+            op="Read", target="Library", outcome="Full", package_library=dict(slot=6, parent_indexed=True)))
+        self.assertEqual(observation["main_io"][-1], dict(op="Write", target="Error", outcome="Full"))
+        no_io = check(record(tail + " main_io=none sigtrap=Default/Blocked"), PROOF)
+        self.assertEqual(no_io["resume_activity"]["primary_fault"]["main_io"], [])
+        self.assertEqual(no_io["resume_activity"]["primary_fault"]["sigtrap"],
+                         dict(disposition="Default", blocked=True))
+        for bad in (tail + main + main, tail + main.replace("Full", "private"),
+                    tail + main.replace("Library", "/home/private"), tail + main.replace("@6/", "@65/"),
+                    tail + main.replace("@6/", "@06/"), tail + main.replace("Library", "Other"),
+                    tail + main.replace("Error/Full", "Error/Eof"), tail + main.replace("Start", "Eof"),
+                    tail + main.replace("Read", "Map"), tail + main.replace("Handler", "Handler=0xDEAD"),
+                    tail + main.replace("Done", "Short"), tail + main.replace("sigtrap=", "sigtrap=private"),
+                    tail.replace("main_calls=5", "main_calls=3") + main,
+                    tail.replace("=Main", "=Worker").replace("ready=1", "ready=2") + main,
+                    tail + main.replace("Unblocked", "Unknown"), tail + main.split(" sigtrap")[0]):
+            row = check(record(bad), PROOF)
+            for key in ("resume_activity", "stop_source"):
+                self.assertNotIn(key, row)
+            self.assertNotIn("private", str(row))
+        parse = probe["primary_stream"]
+        valid = ["Read/Library/Eof@Unlisted/Unindexed", "Pread/Image/Short", "Write/Terminal/Empty",
+                 "Map/Resource/Done", "Seek/Other/Later", "Write/Event/Full"]
+        self.assertEqual(len(parse(",".join(valid) + " sigtrap=Ignored/Blocked")["main_io"]), 6)
+        self.assertIsNone(parse(",".join(valid * 2) + " sigtrap=Ignored/Blocked"))
 
     def test_primary_stop_is_supported_by_the_cpu_record_independently_of_file_lookups(self):
         trap = "Orbita OS FAULT: #GP general protection rip=0xABCD err=0x1a cs=0x2b rsp=0xDEAD\r\n"

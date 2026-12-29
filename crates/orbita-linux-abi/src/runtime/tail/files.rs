@@ -5,6 +5,8 @@ use crate::store::Store;
 use core::fmt;
 
 mod package;
+mod stream;
+pub(super) use stream::Stream;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::runtime) enum Operation {
