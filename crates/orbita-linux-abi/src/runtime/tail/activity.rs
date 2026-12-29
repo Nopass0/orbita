@@ -13,6 +13,81 @@ pub(in crate::runtime) struct Activity {
     leader: u32,
 }
 
+#[cfg(feature = "source-outcome")]
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct Ended {
+    calls: Recent<4>,
+    errors: Recent<2>,
+    target: u8,
+}
+
+#[cfg(feature = "source-outcome")]
+#[derive(Clone, Copy)]
+pub(super) struct Consumed {
+    api: u8,
+    copied: bool,
+    exec: bool,
+    status: i32,
+    end: Ended,
+}
+
+#[cfg(feature = "source-outcome")]
+impl core::fmt::Display for Consumed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, " waited={}/{}/{}/{}/{} calls=", self.api, u8::from(self.copied),
+            u8::from(self.exec), self.status, self.end.target)?;
+        self.end.calls.numbers(f, 4)?;
+        f.write_str(" failed=")?;
+        self.end.errors.numbers(f, 2)
+    }
+}
+
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+#[derive(Default)]
+pub(in crate::runtime) struct Request {
+    target: u8,
+    pub(super) consumed: Option<Consumed>,
+}
+
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+impl Request {
+    // Classify only the request. Do not resolve it a second time, probe
+    // availability, retain a path or assume the request actually succeeded.
+    pub(in crate::runtime) fn record_exec(&mut self, path: &str, image: Option<&str>) {
+        self.target = match path {
+            "/proc/self/exe" => 1,
+            p if Some(p) == image => 2,
+            "/bin/sh" | "/bin/bash" | "/usr/bin/sh" => 3,
+            p => match p.rsplit('/').next() {
+                Some("chrome_crashpad_handler" | "crashpad_handler") => 4,
+                Some("chrome-sandbox" | "chrome_sandbox" | "yandex_browser-sandbox") => 5,
+                _ if p.starts_with('/') => 6,
+                _ => 7,
+            },
+        };
+    }
+
+    // Deliberately drop any descendant's own wait record here. Space is
+    // bounded independently of how many processes the program creates.
+    pub(in crate::runtime) fn ended(&self, activity: &Activity) -> Ended {
+        fn last<const N: usize, const M: usize>(ring: &Recent<N>) -> Recent<M> {
+            let mut out = Recent::default();
+            let (left, right) = ring.records.split_at(ring.next);
+            for &item in right.iter().chain(left).skip(N.saturating_sub(M)) {
+                if item.repeats != 0 {
+                    out.push(item);
+                }
+            }
+            out
+        }
+        Ended { calls: last(&activity.calls), errors: last(&activity.errors), target: self.target }
+    }
+
+    pub(in crate::runtime) fn consumed(&mut self, api: u8, copied: bool, exec: bool, status: i32, end: Ended) {
+        self.consumed = Some(Consumed { api, copied, exec, status, end });
+    }
+}
+
 impl Activity {
     pub(in crate::runtime) fn progress(&self, text: &mut String, scope: Scope, primary: bool, init: bool) {
         if primary {

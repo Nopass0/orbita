@@ -47,6 +47,27 @@ class LaunchStop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe("", log)
 
+    def test_nested_wait_preserves_a_failed_exec_and_an_independent_exit(self):
+        observe = TRIAL["observe"]
+        base = LOAD + ROW + DETAILS + "\n"
+        line = ("usb-child: pid=2 recent=3/247/0/1 proc=1/4,2/0 waited=2/1/0/32512/1 "
+                "calls=3/59/13/1,3/231/0/1 failed=3/59/13/1")
+        fault = observe("", base + line + "\n" + FAULT)["failure"]["child_fault"]
+        self.assertEqual(fault["waited"]["child_exit"], 127)
+        self.assertEqual(fault["waited"]["last_request"], "self_link")
+        self.assertEqual(fault["waited"]["errors"], [[3, 59, 13, 1]])
+        self.assertEqual(fault["recent"], [[3, 247, 0, 1]])
+        other = observe("", base + line.replace("32512/1", "11/7") + "\n" + FAULT)
+        self.assertEqual(other["failure"]["child_fault"]["waited"]["child_signal"], 11)
+        for bad in ("32512/9", "65/1", "65536/1", "0/1/extra", "256/1/secret"):
+            with self.assertRaises(ValueError):
+                observe("", base + line.replace("32512/1", bad) + "\n")
+        for bad in (line.replace("calls=3", "calls=1"), line.replace("waited=2", "waited=0"),
+                    line + " path=secret", line.split(" failed")[0], line.replace("failed=", "data="),
+                    line.replace("failed=", "failed=" + "3/59/13/1," * 4)):
+            with self.assertRaises(ValueError):
+                observe("", base + bad + "\n")
+
     def test_stopped_child_companion_is_bounded_and_belongs_to_the_same_snapshot(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"

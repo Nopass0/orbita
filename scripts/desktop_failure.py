@@ -115,15 +115,40 @@ def child_rows(tokens, child):
 PROC = (None, "root", "task_list", "task", "descriptors", "status", "namespace", "user_map", "other")
 
 
+EXEC_TARGETS = (None, "self_link", "active_image", "shell", "crash_reporter", "sandbox_helper",
+                "other_absolute", "other_relative")
+
+
+def waited(fields):
+    """One consumed wait of the stopped child. Pointers, paths and ids are unavailable."""
+    if len(fields) != 3 or not all(x.startswith(k) for x, k in zip(fields, ("waited=", "calls=", "failed="))):
+        raise ValueError("bad nested process record")
+    api, copied, executed, status, target = [
+        number(v, limit) for v, limit in zip(fields[0][7:].split("/"), (2, 1, 1, 255 << 8, 7), strict=True)
+    ]
+    recent = rows(fields[1][6:], "recent")
+    errors = rows(fields[2][7:], "errors")
+    if (not api or status & 255 and status > 64 or len(recent) > 4 or len(errors) > 2
+            or any(item[0] not in (3, 4) for item in recent + errors)):
+        raise ValueError("inconsistent nested process activity")
+    data = dict(api=api, copied=copied, exec=executed, status=status, last_request=EXEC_TARGETS[target],
+                recent=recent, errors=errors)
+    if status & 255:
+        data["child_signal"] = status
+    else:
+        data["child_exit"] = status >> 8
+    return data
+
+
 def add_child(line, job):
     """Join a bounded companion record only to its first stopped child and current job."""
     failure = job.get("failure")
     child = failure and failure.get("child_fault")
     if (not child or "proc" in child or "files" not in child or "exit" in job
-            or len(line) > 230 or not line.startswith("usb-child: ")):
+            or len(line) > 480 or not line.startswith("usb-child: ")):
         raise ValueError("unexpected child history")
     fields = line.removeprefix("usb-child: ").split(" ")
-    if len(fields) != 3 or fields[0] != f"pid={job.get('pid')}" or not fields[1].startswith("recent=") \
+    if len(fields) not in (3, 6) or fields[0] != f"pid={job.get('pid')}" or not fields[1].startswith("recent=") \
             or not fields[2].startswith("proc="):
         raise ValueError("unknown child history field")
     recent = rows(fields[1][7:], "recent")
@@ -140,6 +165,8 @@ def add_child(line, job):
     if [[op, kind is not None] for op, kind in proc[-2:]] != [
             [op, area == 1] for op, area, _ in child["files"]]:
         raise ValueError("child file records disagree")
+    if len(fields) == 6:
+        child["waited"] = waited(fields[3:])
     child.update(recent=recent, proc=proc)
 
 

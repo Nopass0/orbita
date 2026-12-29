@@ -7,6 +7,7 @@ struct Outcome<'a>(&'a Tail, &'a History);
 
 #[derive(Default)]
 pub(super) struct Launch {
+    waited: Option<super::activity::Consumed>,
     missing: Option<[u16; 3]>,
     child: Option<[u8; 10]>,
     main: Option<[u8; 10]>,
@@ -58,7 +59,7 @@ impl Tail {
 }
 
 impl<const N: usize> Recent<N> {
-    fn numbers(&self, f: &mut fmt::Formatter<'_>, limit: usize) -> fmt::Result {
+    pub(super) fn numbers(&self, f: &mut fmt::Formatter<'_>, limit: usize) -> fmt::Result {
         let mut separator = "";
         let (a, b) = self.records.split_at(self.next);
         for c in b.iter().chain(a).skip(N.saturating_sub(limit)).filter(|c| c.repeats != 0) {
@@ -75,22 +76,33 @@ impl<const N: usize> Recent<N> {
 
 /// A separate, bounded record avoids truncating the original crash line.
 /// Freeze both histories at the first fault, before any parent wait or I/O.
-struct Child<'a>(&'a Recent<10>, &'a History);
+struct Child<'a>(&'a super::activity::Snapshot, Option<&'a super::activity::Consumed>);
 
 impl Tail {
+    #[cfg(not(feature = "tools"))]
+    pub(in crate::runtime) fn freeze_wait(&mut self, request: &super::Request) {
+        if self.snapshots[0].is_none() {
+            self.launch.waited = request.consumed;
+        }
+    }
+
     pub(in crate::runtime) fn child_outcome(&self) -> Option<impl fmt::Display + '_> {
         self.launch.child?;
         let snapshot = self.snapshots[0].as_ref()?;
-        Some(Child(snapshot.child_calls(), snapshot.failure().1))
+        Some(Child(snapshot, self.launch.waited.as_ref()))
     }
 }
 
 impl fmt::Display for Child<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("recent=")?;
-        self.0.numbers(f, 10)?;
+        self.0.child_calls().numbers(f, 10)?;
         f.write_str(" proc=")?;
-        self.1.proc_kinds(f)
+        self.0.failure().1.proc_kinds(f)?;
+        if let Some(waited) = self.1 {
+            write!(f, "{waited}")?;
+        }
+        Ok(())
     }
 }
 
@@ -166,6 +178,41 @@ mod tests {
         other.first_fault(true, false, 1, [0; 4], [0; 4]);
         let text = other.outcome(&files).to_string();
         assert!(text.ends_with(" missing=1/512/1 child_fault=- main_fault=2/1/8/0/0/0/0/0/0/0 ce=- cf=-"));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn nested_exec_probes_do_not_disclose_text_or_cross_the_first_fault_snapshot() {
+        use crate::runtime::{process::pids::Scope, tail::Activity};
+        use crate::runtime::tail::Request;
+        assert!(core::mem::size_of::<Request>() <= 80);
+        for (path, tag) in [
+            ("/proc/self/exe", 1), ("/opt/private/app", 2), ("/bin/sh", 3),
+            ("/opt/private/chrome_crashpad_handler", 4), ("chrome-sandbox", 5),
+            ("/opt/private/secret", 6), ("secret", 7),
+        ] {
+            let mut tail = Tail::default();
+            let mut child = Activity::default();
+            let mut process = Activity::default();
+            let mut request = Request::default();
+            let mut nested = Request::default();
+            request.record_exec(path, Some("/opt/private/app"));
+            process.push(tail.push(59, true, false, Some(13)));
+            process.push(tail.push(231, true, false, None));
+            nested.consumed(2, true, false, 127 << 8, request.ended(&process));
+            child.push(tail.push(247, true, false, None));
+            tail.first_fault(false, true, 1, [2, 0, 0, 5], [1, 19, 1, 1]);
+            tail.freeze_wait(&nested);
+            tail.record_fault(History::default(), &child, Scope::ROOT, false, false);
+            nested.consumed(1, true, true, 0, request.ended(&Activity::default()));
+            tail.freeze_wait(&nested);
+            let data = tail.child_outcome().unwrap().to_string();
+            assert_eq!(data, alloc::format!(
+                "recent=3/247/0/1 proc=- waited=2/1/0/32512/{tag} calls=3/59/13/1,3/231/0/1 failed=3/59/13/1"
+            ));
+            assert!(!data.contains(path));
+            assert!(data.len() < 384);
+        }
     }
 
     #[cfg(not(feature = "tools"))]

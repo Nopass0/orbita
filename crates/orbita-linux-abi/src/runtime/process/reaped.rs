@@ -22,14 +22,15 @@ impl Family {
     }
 
     pub(super) fn record_wait(&mut self, call: Report, child: Zombie) {
-        if self.pid() != 1 {
-            return;
-        }
         let (api, copied) = match call {
             Report::Status(address) => (1, address != 0),
             Report::Info { address, keep: false } => (2, address != 0),
             _ => return,
         };
+        if self.pid() != 1 {
+            self.active.request.consumed(api, copied, child.execed, child.status, child.end);
+            return;
+        }
         let r = &mut self.receipt;
         r.reaped = r.reaped.saturating_add(1);
         r.api = api;

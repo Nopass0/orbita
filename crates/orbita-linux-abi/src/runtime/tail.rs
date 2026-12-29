@@ -8,6 +8,8 @@ use core::fmt::Write;
 mod outcome;
 mod activity;
 pub(super) use activity::Activity;
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+pub(super) use activity::{Ended, Request};
 mod files;
 mod policy;
 pub(super) use files::{History, Operation, Pressure};

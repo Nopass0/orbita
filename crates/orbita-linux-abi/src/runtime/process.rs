@@ -134,6 +134,8 @@ struct Identity {
     diagnostics: super::tail::History,
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     activity: super::tail::Activity,
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    request: super::tail::Request,
     userns: Namespace,
 }
 
@@ -159,6 +161,8 @@ struct Branch {
 
 #[derive(Clone, Copy)]
 struct Zombie {
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    end: super::tail::Ended,
     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
     execed: bool,
     parent: u64,
@@ -204,6 +208,8 @@ impl Default for Family {
                 diagnostics: super::tail::History::default(),
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 activity: super::tail::Activity::default(),
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                request: super::tail::Request::default(),
                 userns: Namespace::default(),
             },
             queue: VecDeque::new(),
@@ -726,6 +732,8 @@ impl Machine<'_> {
                 diagnostics: super::tail::History::default(),
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 activity: super::tail::Activity::default(),
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                request: super::tail::Request::default(),
                 userns: new_user.map_or_else(|| self.family.userns().clone(), |p| p.child(pid)),
             },
             parked,
@@ -834,6 +842,8 @@ impl Machine<'_> {
             self.family.zombies.insert(id, Zombie {
                 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
                 execed: b.identity.execed,
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                end: b.identity.request.ended(&b.identity.activity),
                 parent,
                 group: b.identity.group.id(),
                 status,
@@ -906,6 +916,10 @@ impl Machine<'_> {
             return Err(13);
         }
         let requested = self.vm.string(path)?;
+        #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+        self.family.active.request.record_exec(
+            &requested, self.fs.links.get("/proc/self/exe").map(|name| name.as_str()),
+        );
         if self.trace {
             // Keep the trace useful for optional helper discovery. Avoid
             // printing the parent directory, argv or the environment.
