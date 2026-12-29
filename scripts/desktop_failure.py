@@ -205,10 +205,28 @@ def parse(line, job):
     """Match the current job before its first window or exit. Never return log text."""
     if any(key in job for key in ("mount_ms", "exit", "failure")):
         raise ValueError("stale failure receipt")
-    if len(line) > 896 or not line.startswith(PREFIX):
+    return _decode(line, job.get("pid"), PREFIX)
+
+
+def after_window(line, job):
+    """Only a matching abnormal stop after presentation can carry this record."""
+    wait = job.get("wait")
+    if ("mount_ms" not in job or "exit" in job or "window_stop" in job
+            or "failure" in job or not wait or wait["error"] != 1):
+        raise ValueError("unexpected window failure")
+    result = _decode(line, job.get("pid"), "usb-window-stop: ")
+    if (result["error"] != 1 or "main_fault" not in result
+            or not result["clients"] or not result["commits"]
+            or any(result[k] != wait[k] for k in ("protocol", "children"))):
+        raise ValueError("inconsistent window failure")
+    job["window_stop"] = result
+
+
+def _decode(line, owner, prefix):
+    if len(line) > 896 or not line.startswith(prefix):
         raise ValueError("unknown failure receipt")
     receipt = {}
-    tokens = line[len(PREFIX):].split(" ")
+    tokens = line[len(prefix):].split(" ")
     fields = (*COUNTERS, "recent", "errors", "files")
     # Recognize only complete revisions. Legacy records end after files
     # or after main_fault. Extended faults have one extra numeric topic.
@@ -221,7 +239,7 @@ def parse(line, job):
         if name != key:
             raise ValueError("unknown failure key")
         receipt[key] = number(value) if key in COUNTERS else rows(value, key)
-    if receipt.pop("pid") != job.get("pid"):
+    if receipt.pop("pid") != owner:
         raise ValueError("unrelated owner")
     if (receipt["error"] > 1 or receipt["terminal"] not in (0, 2, 3, 4)
             or receipt["terminal"] and not receipt["error"]

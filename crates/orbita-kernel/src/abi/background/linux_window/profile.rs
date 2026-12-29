@@ -68,6 +68,12 @@ impl Session {
             "usb-wait: pid={pid} error={} children={} protocol={} {}",
             u8::from(error), s.child_faults, s.protocol_errors, app.wait_outcome(),
         ));
+        // Only the diagnostic build observes a failure after presentation.
+        // Keep it separate from a rejected launch and from normal user close.
+        #[cfg(feature = "desktop-usb-child-proof")]
+        if error {
+            self.profile_stop(pid, true, "usb-window-stop:");
+        }
     }
 
     #[cfg(feature = "desktop-usb-outcome")]
@@ -75,22 +81,26 @@ impl Session {
         let Source::Window(Window::Source { profile: Some(t), .. }, ..) = &self.source else {
             return;
         };
-        let (Some(pid), Some(app)) = (t.failed_owner(), self.app.as_ref()) else {
-            return;
-        };
+        let Some(pid) = t.failed_owner() else { return };
         if self.frames != 0 {
             return;
         }
+        self.profile_stop(pid, error, "usb-failure:");
+    }
+
+    #[cfg(feature = "desktop-usb-outcome")]
+    fn profile_stop(&self, pid: u32, error: bool, tag: &'static str) {
+        let Some(app) = self.app.as_ref() else { return };
         let s = app.statistics();
         let [opened, used, opens, read, mapped] = app.resource_counts();
         // A closed numeric schema. Do not send diagnostic(), the error
         // string, registers or any client-provided paths to the serial port.
         orbita_platform::log_record_fmt(format_args!(
-            "usb-failure: pid={pid} error={} calls={} unsupported={} children={} clients={} protocol={} commits={} opened={opened} used={used} opens={opens} read={read} mapped={mapped} {}",
+            "{tag} pid={pid} error={} calls={} unsupported={} children={} clients={} protocol={} commits={} opened={opened} used={used} opens={opens} read={read} mapped={mapped} {}",
             u8::from(error), s.syscalls, s.unsupported, s.child_faults, s.clients,
             s.protocol_errors, s.commits, app.launch_outcome(),
         ));
-        if let Some(history) = app.child_outcome() {
+        if self.frames == 0 && let Some(history) = app.child_outcome() {
             orbita_platform::log_record_fmt(format_args!("usb-child: pid={pid} {history}"));
         }
     }

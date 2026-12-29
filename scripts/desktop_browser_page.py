@@ -53,6 +53,37 @@ def keyboard(before, after, job):
     return fields
 
 
+COUNTS = (2, 4, 8, 16, 32, 64, 124, 125, 126, 128)
+PROGRESS_TAG = "usb-strokes:"
+PROGRESS_ROW = re.compile(r"usb-strokes: pid=([1-9][0-9]{0,9}) events=([1-9][0-9]{0,2}) delivered=(0|[1-9][0-9]{0,2})")
+
+
+def progress(before, after, job):
+    """Verify counts for this owner. They cannot prove text or navigation."""
+    first = keyboard(before, after, job)
+    if PROGRESS_TAG in before:
+        raise ValueError("unexpected earlier keyboard counts")
+    rows = []
+    seen = sent = 0
+    started = False
+    for line in after[len(before):].splitlines(keepends=True):
+        if line.startswith(KEY_TAG):
+            started = True
+            seen, sent = 1, first["delivered"]
+        if PROGRESS_TAG not in line:
+            continue
+        match = PROGRESS_ROW.fullmatch(line.removesuffix("\n").removesuffix("\r"))
+        if not started or not match or not line.endswith("\n") or len(rows) >= len(COUNTS):
+            raise ValueError("invalid keyboard count row")
+        pid, total, delivered = map(int, match.groups())
+        if (pid != job["pid"] or total != COUNTS[len(rows)]
+                or not 0 <= delivered - sent <= total - seen):
+            raise ValueError("inconsistent keyboard counts")
+        rows.append(dict(events=total, delivered=delivered))
+        seen, sent = total, delivered
+    return rows
+
+
 def _rgb(frame):
     w, h, rgb = frame
     if (w, h) != (W, H) or len(rgb) != 3*W*H:

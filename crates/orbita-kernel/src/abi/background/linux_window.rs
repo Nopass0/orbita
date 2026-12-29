@@ -1038,6 +1038,12 @@ impl Session {
             let receipt = first.finish(step.keys, step.parked, app.statistics().protocol_errors);
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
         }
+        #[cfg(feature = "desktop-usb-key-proof")]
+        if let Some(progress) = self.key_proof.progress(
+            self.presented_owner, queued, !matches!(event, CanvasInput::Frame(_)), step.keys,
+        ) {
+            orbita_platform::log_record_fmt(format_args!("{progress}"));
+        }
         #[cfg(feature = "desktop-usb-child-proof")]
         if self.frames != 0 && self.presented_owner.is_some() {
             self.child_proof.record(

@@ -49,6 +49,9 @@ def observe(before, after):
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
             continue
+        if line.startswith("usb-window-stop:"):
+            desktop_failure.after_window(line.rstrip("\r\n"), result)
+            continue
         if line.startswith("usb-wait:"):
             desktop_failure.consume_wait(line.rstrip("\r\n"), result)
             continue
@@ -72,6 +75,8 @@ def observe(before, after):
                 code = int(match[1])
                 if "failure" in result and (not code or result["failure"]["error"] and code != 139):
                     raise ValueError("exit disagrees with failure")
+                if "window_stop" in result and code != 139:
+                    raise ValueError("exit disagrees with abnormal window stop")
                 result.update(exit=code, slices=int(match[2]))
             else:
                 raise ValueError("desktop job identity or order changed")
@@ -234,6 +239,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     if page is not None:
         result = page.result(job)
         report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
+        report["keyboard_progress"] = desktop_browser_page.progress(before, after, job)
         report["child_history"] = desktop_child_report.read(before, after, job)
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")

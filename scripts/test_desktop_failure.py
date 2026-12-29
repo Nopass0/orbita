@@ -19,6 +19,30 @@ def parse(text):
 
 
 class LaunchStop(unittest.TestCase):
+    def test_presented_window_failure_follows_matching_abnormal_wait(self):
+        observe = TRIAL["observe"]
+        wait = ("usb-wait: pid=2 error=1 children=1 protocol=0 exit_call=0 reaped=1 "
+                "api=1 copied=1 exec=0 status=32512\n")
+        stop = (ROW.replace("usb-failure:", "usb-window-stop:").replace("clients=0", "clients=2")
+                .replace("commits=0", "commits=3") + DETAILS.replace("main_fault=1/1", "main_fault=1/4") + "\n")
+        ready = LOAD + WINDOW
+        job = observe("", ready + wait + stop + FAULT)
+        self.assertEqual(job["window_stop"]["main_fault"]["phase"], "committed")
+        self.assertEqual(job["window_stop"]["main_fault"]["kind"], "general_protection_idt3")
+        self.assertEqual(job["wait"]["child_exit"], 127)
+        self.assertNotIn("failure", job)
+        for bad in (LOAD + stop, ready + stop, ready + wait + stop + stop,
+                    ready + wait + stop + EXIT, ready + wait + FAULT + stop,
+                    ready + wait.replace("error=1", "error=0") + stop):
+            with self.assertRaises(ValueError):
+                observe("", bad)
+        for key, wrong in (("pid=2", "pid=3"), ("clients=2", "clients=0"), ("commits=3", "commits=0"),
+                           ("children=1", "children=0"), ("protocol=0", "protocol=1"),
+                           ("error=1", "error=0"), ("calls=1930", "path=private")):
+            with self.assertRaises(ValueError):
+                observe("", ready + wait + stop.replace(key, wrong))
+
+
     def test_completed_window_separates_child_status_and_parent_exit(self):
         observe = TRIAL["observe"]
         row = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "

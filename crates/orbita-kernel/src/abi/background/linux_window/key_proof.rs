@@ -1,10 +1,13 @@
-//! Numeric-only, one-shot input observation for a presented USB source.
+//! Numeric-only, bounded input observation for a presented USB source.
 //! No key, text, window object, timestamp or clipboard state is retained.
 use core::fmt;
 
 #[derive(Default)]
 pub(super) struct Probe {
     claimed: bool,
+    owner: Option<u32>,
+    events: u16,
+    delivered: u16,
 }
 
 pub(super) struct Pending {
@@ -16,6 +19,28 @@ pub(super) struct Pending {
 }
 
 impl Probe {
+    /// Compare individual deliveries to a bounded number of observed
+    /// actions. Collect no keys or timings, even if delivery fails.
+    pub(super) fn progress(
+        &mut self,
+        presented: Option<u32>,
+        source: Option<(u32, usize)>,
+        keyboard: bool,
+        keys: usize,
+    ) -> Option<impl fmt::Display> {
+        let (pid, pending) = source?;
+        if !keyboard || Some(pid) != presented || self.owner != Some(pid)
+            || !(1..=31).contains(&pending) || self.events >= 128
+        {
+            return None;
+        }
+        self.events += 1;
+        self.delivered += u16::from(keys == 1);
+        let events = self.events;
+        (events >= 2 && (events.is_power_of_two() || (124..=126).contains(&events)))
+            .then_some(Progress(pid, events, self.delivered))
+    }
+
     pub(super) fn prepare(
         &mut self,
         presented: Option<u32>,
@@ -31,8 +56,17 @@ impl Probe {
             return None;
         }
         self.claimed = true;
+        self.owner = Some(pid);
         let (shown, receivers) = target();
         Some(Pending { pid, queued, frames, shown, receivers })
+    }
+}
+
+struct Progress(u32, u16, u16);
+
+impl fmt::Display for Progress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "usb-strokes: pid={} events={} delivered={}", self.0, self.1, self.2)
     }
 }
 
@@ -65,6 +99,29 @@ impl fmt::Display for Receipt {
 mod tests {
     use super::*;
     use alloc::format;
+
+    #[test]
+    fn only_a_finite_number_of_counts_for_the_first_observed_owner() {
+        let mut probe = Probe::default();
+        assert!(probe.progress(Some(7), Some((7, 1)), true, 1).is_none());
+        probe.prepare(Some(7), Some((7, 1)), 2, true, || (true, true)).unwrap();
+        let mut logs = 0;
+        for n in 1..=257 {
+            for (owner, source, key) in [(7, 8, true), (8, 8, true), (7, 7, false)] {
+                assert!(probe.progress(Some(owner), Some((source, 1)), key, 1).is_none());
+            }
+            let row = probe.progress(Some(7), Some((7, 2)), true, usize::from(n != 3));
+            if [2, 4, 8, 16, 32, 64, 124, 125, 126, 128].contains(&n) {
+                assert_eq!(format!("{}", row.unwrap()), format!(
+                    "usb-strokes: pid=7 events={n} delivered={}", n - i32::from(n >= 3),
+                ));
+                logs += 1;
+            } else {
+                assert!(row.is_none());
+            }
+        }
+        assert_eq!(logs, 10);
+    }
 
     #[test]
     fn require_a_live_matching_presented_owner_and_a_real_queued_key() {

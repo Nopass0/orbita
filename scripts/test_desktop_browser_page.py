@@ -61,6 +61,24 @@ def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
 
 
 class OfflinePage(unittest.TestCase):
+    def test_delivery_counts_are_monotone_and_only_follow_the_first_key(self):
+        first = "usb-key: pid=3 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=0 protocol=0\r\n"
+        row = "usb-strokes: pid=3 events={} delivered={}\r\n"
+        log = first
+        for count in page.COUNTS:
+            log += row.format(count, count - 1)
+        self.assertEqual(page.progress("", "", JOB), [])
+        self.assertEqual(page.progress("", first, JOB), [])
+        self.assertEqual(page.progress("", log, JOB)[-1], dict(events=128, delivered=127))
+        two = row.format(2, 1)
+        for bad in (two, first + two + two, first + two.rstrip(), first + row.format(4, 3),
+                    first + row.format(2, 0), first + row.format(2, 3), first + two + row.format(4, 4),
+                    first + two.replace("pid=3", "pid=2"), log + two, first + "text " + two):
+            with self.assertRaises(ValueError):
+                page.progress("", bad, JOB)
+        with self.assertRaises(ValueError):
+            page.progress(two, two + first, JOB)
+
     def allow_fixture(self):
         signature = patch.object(page, "ADDRESS_SHA256", page._address_digest(frame()))
         signature.start()
