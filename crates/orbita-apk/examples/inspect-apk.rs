@@ -144,14 +144,31 @@ fn ranged_signature(file: &mut (impl Read + Seek), size: usize) -> Result<String
     Ok(text)
 }
 
+fn constructors_at(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
+    let mut reads = Reads::default();
+    let links = orbita_apk::ActivityLinks::read_at(size, |at, out| {
+        read_part(file, at, out)?;
+        reads.requests += 1;
+        reads.transferred += out.len();
+        reads.largest = reads.largest.max(out.len());
+        Some(out.len())
+    })
+    .map_err(|e| e.describe(false))?;
+    Ok(format!(
+        "{links}Read {} of {} bytes in {} requests, largest {} bytes\n",
+        reads.transferred, size, reads.requests, reads.largest
+    ))
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--manifest-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
     let signature = first == "--signature-at";
-    let ranged = first == "--manifest-at" || signature;
+    let constructors = first == "--constructors-at";
+    let ranged = first == "--manifest-at" || signature || constructors;
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
@@ -173,6 +190,8 @@ fn main() -> Result<(), String> {
     let stat = file.metadata().map_err(|e| e.to_string())?;
     let limit = if manifest {
         256 * 1024
+    } else if constructors {
+        orbita_zip::MAX_INDEX
     } else if ranged {
         MAX_MANIFEST_REPORT
     } else if review {
@@ -183,7 +202,7 @@ fn main() -> Result<(), String> {
     if !stat.is_file() || stat.len() > limit as u64 {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
-        } else if ranged && cfg!(any(unix, windows)) {
+        } else if ranged && !constructors && cfg!(any(unix, windows)) {
             "select a local APK of at most 512 MiB for range inspection"
         } else if review {
             "select a local APK of at most 8 MiB"
@@ -195,7 +214,9 @@ fn main() -> Result<(), String> {
     if ranged {
         let mut file = file;
         let size = stat.len() as usize;
-        let text = if signature {
+        let text = if constructors {
+            constructors_at(&mut file, size)?
+        } else if signature {
             #[cfg(not(any(unix, windows)))]
             return Err("APK v2 range verification requires a Unix or Windows host".into());
             #[cfg(any(unix, windows))]
@@ -380,6 +401,20 @@ fn show(info: Info, size: usize, headers: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructor_report_names_each_dex_without_claiming_package_validation() {
+        let bytes = include_bytes!("../tests/stepsbase/StepsBase.apk");
+        let mut file = std::io::Cursor::new(bytes);
+        let text = constructors_at(&mut file, bytes.len()).unwrap();
+        assert!(text.starts_with("DEX structure only, signature unverified"));
+        assert!(text.contains("no code executed or permissions granted"));
+        assert!(text.contains("dev.orbita.stepsbase · 2 DEX"));
+        assert!(text.contains("DEX1 Ldev/orbita/stepsbase/PageActivity; <init>()V"));
+        assert!(text.contains("DEX2 Ldev/orbita/reading/TitleActivity;"));
+        assert!(!text.contains("APK v2 verified"));
+        assert!(constructors_at(&mut file, bytes.len() + 1).is_err());
+    }
 
     #[test]
     fn ranged_report_matches_a_separate_manifest_read_and_fails_on_short_files() {

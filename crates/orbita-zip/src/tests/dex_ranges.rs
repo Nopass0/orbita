@@ -1,0 +1,157 @@
+use super::*;
+use alloc::vec;
+const XML: &str = "AndroidManifest.xml";
+
+fn fixture(names: &[&str]) -> Vec<u8> {
+    let mut f = Fixture::default();
+    f.push(XML, &stored(b"manifest"));
+    for name in names {
+        f.push(name, &stored(name.as_bytes()));
+    }
+    f.finish()
+}
+
+fn reader(bytes: &[u8]) -> impl FnMut(usize, &mut [u8]) -> Option<usize> + '_ {
+    |at, out| {
+        assert!(out.len() <= 65536);
+        out.copy_from_slice(&bytes[at..at + out.len()]);
+        Some(out.len())
+    }
+}
+
+#[test]
+fn mixed_dex_chunks_and_crc_skip_unrelated_payloads() {
+    let mut f = Fixture::default();
+    let skip = "assets/unused";
+    let start = 30 + skip.len();
+    f.push(skip, &stored(&vec![17; 1 << 20]));
+    let end = f.body.len();
+    let mut data = vec![0u8; 153719];
+    let mut state = 41u32;
+    for x in &mut data {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        *x = (state >> 24) as u8;
+    }
+    let packed = miniz_oxide::deflate::compress_to_vec(&data, 3);
+    assert!(packed.len() > 2 * 65536);
+    f.push(
+        "classes2.dex",
+        &Entry {
+            packed: &packed,
+            deflated: true,
+            ..stored(&data)
+        },
+    );
+    f.push(XML, &stored(b"manifest"));
+    f.push("classes.dex", &stored(b"primary"));
+    let bytes = f.finish();
+    let (raw, mut zip) = AndroidDex::open(bytes.len(), |at, out| {
+        assert!(at + out.len() <= start || at >= end);
+        reader(&bytes)(at, out)
+    })
+    .unwrap();
+    assert_eq!(raw, b"manifest");
+    assert_eq!(zip.files(), 2);
+    assert_eq!(zip.take(0), Err(Bad));
+    assert_eq!(zip.take(3), Err(Bad));
+    assert_eq!(zip.take(2).unwrap(), data);
+    assert_eq!(zip.take(2), Err(Bad));
+    assert_eq!(zip.take(1).unwrap(), b"primary");
+}
+
+#[test]
+fn dex_names_must_be_canonical_and_contiguous() {
+    for names in [
+        &[][..],
+        &["classes2.dex"],
+        &["classes.dex", "classes3.dex"],
+        &["classes.dex", "classes1.dex"],
+        &["classes.dex", "classes02.dex"],
+        &["classes.dex", "classes.dex"],
+        &["classes.dex", "classes5.dex"],
+    ] {
+        let b = fixture(names);
+        assert!(AndroidDex::open(b.len(), reader(&b)).is_err());
+    }
+    let b = fixture(&[
+        "classes3.dex",
+        "classes.dex",
+        "classes4.dex",
+        "classes2.dex",
+    ]);
+    let (_, mut zip) = AndroidDex::open(b.len(), reader(&b)).unwrap();
+    assert_eq!(zip.files(), 4);
+    assert_eq!(zip.take(4).unwrap(), b"classes4.dex");
+}
+
+#[test]
+fn wrong_size_short_reads_extra_deflate_and_bad_crc_do_not_return_a_member() {
+    for suffix in [0, 1, 2, 3, 4] {
+        let data = b"a compressed member";
+        let mut packed = miniz_oxide::deflate::compress_to_vec(data, 4);
+        if suffix == 0 {
+            packed.push(0);
+        }
+        if suffix == 1 {
+            packed.pop();
+        }
+        let mut item = Entry {
+            packed: &packed,
+            deflated: true,
+            ..stored(data)
+        };
+        match suffix {
+            2 => item.size += 1,
+            3 => item.size -= 1,
+            4 => item.crc ^= 1,
+            _ => {}
+        }
+        let mut f = Fixture::default();
+        f.push(XML, &stored(b"manifest"));
+        f.push("classes.dex", &item);
+        let b = f.finish();
+        let (_, mut zip) = AndroidDex::open(b.len(), reader(&b)).unwrap();
+        assert_eq!(zip.take(1), Err(Error::Integrity));
+        assert_eq!(zip.take(1), Err(Bad));
+    }
+    let b = fixture(&["classes.dex"]);
+    let (_, mut zip) = AndroidDex::open(b.len(), |at, out| {
+        if out.len() == "classes.dex".len() {
+            return Some(out.len() - 1);
+        }
+        reader(&b)(at, out)
+    })
+    .unwrap();
+    assert_eq!(zip.take(1), Err(Bad));
+}
+
+#[test]
+fn size_budgets_precede_large_allocations_and_payload_io() {
+    assert!(matches!(
+        AndroidDex::open(MAX_INDEX + 1, |_, _| unreachable!()),
+        Err(Error::Limit)
+    ));
+    for sizes in [[(16 << 20) + 1, 0], [16 << 20, (8 << 20) + 1]] {
+        let mut f = Fixture::default();
+        f.push(XML, &stored(b"manifest"));
+        for (name, size) in ["classes.dex", "classes2.dex"].into_iter().zip(sizes) {
+            f.push(
+                name,
+                &Entry {
+                    packed: b"s",
+                    size,
+                    deflated: true,
+                    crc: 0,
+                },
+            );
+        }
+        let b = f.finish();
+        assert!(matches!(
+            AndroidDex::open(b.len(), |at, out| {
+                assert!(out.len() > 10);
+                reader(&b)(at, out)
+            }),
+            Err(Error::Limit)
+        ));
+    }
+}

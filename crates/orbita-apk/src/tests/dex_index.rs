@@ -162,3 +162,143 @@ fn checked_signatures_and_ranges_apply_to_the_requested_owner_only() {
         assert!(matches!(index.class(OWNER), Err(Error::Dex)));
     }
 }
+
+fn link(data: &[u8]) -> Result<ActivityLinks> {
+    ActivityLinks::read_at(data.len(), |at, out| {
+        out.copy_from_slice(data.get(at..at + out.len())?);
+        Some(out.len())
+    })
+}
+
+#[test]
+fn constructor_links_match_the_installed_signed_multidex_chain() {
+    use alloc::string::ToString;
+    let package = Package::inspect(STEPS.to_vec()).unwrap();
+    let index = package.class_index().unwrap();
+    let links = link(STEPS).unwrap();
+    assert_eq!(links.package, package.info().id);
+    assert_eq!(links.classes, index.classes());
+    assert_eq!(links.dex_bytes, index.dex_bytes());
+    assert_eq!(links.dex_files, 2);
+    assert_eq!(links.initial_field, None);
+    let chain = index.lineage(PAGE).unwrap();
+    assert_eq!(links.constructors.len(), chain.len() - 1);
+    for (i, c) in links.constructors.iter().enumerate() {
+        assert_eq!(c.owner, chain[i]);
+        assert_eq!(c.parent, chain[i + 1]);
+        let owner = index.class(&c.owner).unwrap().unwrap();
+        assert_eq!(c.file, owner.file);
+        assert_eq!(
+            Some(c.code_offset),
+            owner.method("<init>", "()V").unwrap().code_offset
+        );
+        assert_eq!(
+            c.parent_file,
+            index.class(&c.parent).unwrap().map(|p| p.file)
+        );
+    }
+    assert!(
+        links
+            .constructors
+            .iter()
+            .any(|c| c.parent_file == Some(2) && c.file == 1)
+    );
+    let text = links.to_string();
+    assert!(text.contains("signature unverified"));
+    assert!(text.contains("no code executed or permissions granted"));
+    let mut malicious = links;
+    malicious.package = "bad\nforged".into();
+    assert!(malicious.to_string().contains("bad\\nforged"));
+}
+
+#[test]
+fn constructor_links_reject_wrong_opcode_receiver_and_method_id() {
+    let code = link(COUNTER).unwrap().constructors[0].code_offset;
+    for (offset, value) in [
+        (0, 0x106e_u16),
+        (0, 0x2070),
+        (2, 0xffff),
+        (4, 0x0001),
+        (4, 0x0100),
+    ] {
+        // A standalone synthetic copy of our own D8 example, used solely as
+        // parser input. The signed fixture and installer remain untouched.
+        let bad = altered_counter(|bytes, _| {
+            let p = code + 16 + offset;
+            bytes[p..p + 2].copy_from_slice(&value.to_le_bytes());
+        });
+        assert!(link(&bad).is_err());
+    }
+    for short in [None, Some(0), Some(1024)] {
+        assert_eq!(
+            ActivityLinks::read_at(COUNTER.len(), |_, _| short),
+            Err(Error::Storage)
+        );
+    }
+    assert_eq!(
+        ActivityLinks::read_at(orbita_zip::MAX_INDEX + 1, |_, _| unreachable!()),
+        Err(Error::Limit)
+    );
+}
+
+#[cfg(feature = "storage")]
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_activity_links_on_cold_orbitafs_never_load_the_whole_package() {
+    extern crate std;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use orbita_fs::{BlockSize, FileSource, FsCapabilities, FsError, MemoryVolume, VolumeId};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Mutex;
+
+    struct Cold {
+        file: Mutex<std::fs::File>,
+        bytes: AtomicUsize,
+    }
+    impl FileSource for Cold {
+        fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+            panic!("no whole-file fallback for a cold APK")
+        }
+        fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+            assert!(out.len() <= 65536);
+            self.bytes.fetch_add(out.len(), Ordering::Relaxed);
+            let mut file = self.file.lock().unwrap();
+            assert_eq!(file.seek(SeekFrom::Start(at as u64)).unwrap(), at as u64);
+            file.read_exact(out).unwrap();
+            Ok(out.len())
+        }
+    }
+
+    for (source, expected, files, classes) in [
+        ("ORBITA_TELEGRAM_X_APK", 6699962, 3, 14539),
+        ("ORBITA_TELEGRAM_X_1752_APK", 7698972, 4, 22755),
+    ] {
+        let file = std::fs::File::open(std::env::var_os(source).unwrap()).unwrap();
+        let size = file.metadata().unwrap().len() as usize;
+        let cold = Arc::new(Cold {
+            file: Mutex::new(file),
+            bytes: Default::default(),
+        });
+        let block = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block,
+            32768,
+            FsCapabilities {
+                block_size: block,
+                features: &[],
+            },
+        );
+        fs.create_dir_all("/home/user").unwrap();
+        let path = "/home/user/local.apk";
+        fs.install_source(path, size, cold.clone()).unwrap();
+        let before = fs.revision();
+        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+        let links = storage::activity_links(&fs, path).unwrap();
+        assert_eq!((links.dex_files, links.classes), (files, classes));
+        assert_eq!(cold.bytes.load(Ordering::Relaxed), expected);
+        assert_eq!(fs.revision(), before);
+        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+        std::println!("{source} OrbitaFS read {expected} of {size} bytes\n{links}");
+    }
+}

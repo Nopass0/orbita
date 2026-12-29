@@ -3,6 +3,10 @@
 use super::*;
 use alloc::borrow::Cow;
 
+#[path = "constructors.rs"]
+mod constructors;
+pub use constructors::{ActivityLinks, ConstructorLink, InitialField};
+
 const NAME_BYTES: usize = 4 * 1024 * 1024;
 const CLASSES: usize = 65_536;
 const DEPTH: usize = 64;

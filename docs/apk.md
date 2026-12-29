@@ -168,6 +168,7 @@ flowchart TD
 В примере исходный файл находится в текущей директории под `/home/user`.
 
 ```sh
+android constructors Counter.apk
 android inspect Counter.apk
 android inspect Words.apk de-DE
 android install Counter.apk
@@ -175,6 +176,11 @@ android list
 android open dev.orbita.counter
 android remove dev.orbita.counter
 ```
+
+Команда [`android constructors`](telegram-android.md#связи-конструкторов-из-диапазонов-apk)
+запрашивает у OrbitaFS диапазоны манифеста и DEX, показывает ссылки
+на конструкторы Activity без исполнения. Подпись при этом не проверяется,
+решение об установке и правах приложения остаётся за штатной карточкой.
 
 `android` без аргументов открывает каталог. Команды `install`, `open` и
 `remove` передают запрос в графическую оболочку. Код выхода 0 означает

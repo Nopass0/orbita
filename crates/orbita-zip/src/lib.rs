@@ -6,6 +6,7 @@
 extern crate alloc;
 mod ranges;
 pub use ranges::android_manifest_at;
+pub use ranges::dex::AndroidDex;
 #[cfg(any(unix, windows))]
 pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_layout_at, android_manifest_report_at};
 pub mod volume;
@@ -507,6 +508,7 @@ impl<'a> Entry<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod dex_ranges;
     mod manifest_ranges;
     use super::*;
 

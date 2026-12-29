@@ -33,6 +33,24 @@ pub(super) fn valid_base(name: &str) -> bool {
     })
 }
 
+// Use the same opcode and incoming-register checks for a checked DEX
+// directory and for the executable linker. This never resolves a target.
+pub(super) fn super_arguments(op: u8, registers: usize, params: usize, args: &[u8]) -> bool {
+    let Some(receiver) = registers.checked_sub(params) else {
+        return false;
+    };
+    args.len() == params
+        && match args {
+            [this] => matches!(op, 0x70 | 0x76) && usize::from(*this) == receiver,
+            [this, bundle] => {
+                matches!(op, 0x6f | 0x75)
+                    && usize::from(*this) == receiver
+                    && usize::from(*bundle) == receiver + 1
+            }
+            _ => false,
+        }
+}
+
 /// Names are the only shared identity between DEX files. No local type_id
 /// is compared with a number in another file.
 pub(super) struct Hierarchy<'a> {
@@ -179,16 +197,16 @@ impl Lineage {
                 let key = (descriptor, name, proto);
                 Call::Local(*links.base_methods.get(&key).ok_or(Error::Framework)?)
             };
-            let receiver = registers.checked_sub(params).ok_or(Bad)?;
             if callee.class != owner
                 || current.name != callee.name
                 || current.signature != callee.signature
                 || *target != expected
-                || usize::from(*argc) != params
-                || usize::from(args[0]) != receiver
-                || (params == 1 && !matches!(op, 0x70 | 0x76))
-                || (params == 2
-                    && (!matches!(op, 0x6f | 0x75) || usize::from(args[1]) != receiver + 1))
+                || !super_arguments(
+                    op,
+                    registers,
+                    params,
+                    args.get(..usize::from(*argc)).ok_or(Bad)?,
+                )
             {
                 return Err(Error::Framework);
             }

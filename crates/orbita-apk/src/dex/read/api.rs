@@ -3,7 +3,7 @@
 //! This parser cannot construct a Program and does not issue permissions.
 mod directory;
 pub(super) use directory::type_letter;
-pub use directory::{DexClass, DexIndex, DexMethod};
+pub use directory::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
 #[cfg(any(unix, windows))]
 mod lifecycle;
 use super::*;

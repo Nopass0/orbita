@@ -1,6 +1,7 @@
 //! Bounded, unauthenticated manifest reads. Borrowed ZIP parsers use the
 //! same directory walk with direct slices. A range source never becomes
 //! an Archive or exposes an installation or execution handle.
+pub(super) mod dex;
 use super::{
     Bad, Directory, Entry, Error, INDEX_EXPANDED, MAX_INDEX, MAX_INDEX_ENTRIES, METADATA, Result,
     long, short,

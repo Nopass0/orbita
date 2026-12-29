@@ -297,11 +297,16 @@ mod stored {
         fs.create_hard_link_path(path, "/home/user/Other.apk")
             .unwrap();
         assert_eq!(storage::manifest(&fs, path), Err(Error::Storage));
+        assert_eq!(storage::activity_links(&fs, path), Err(Error::Storage));
         fs.remove_path("/home/user/Other.apk").unwrap();
         fs.create_symlink_path("/home/user/Alias.apk", path)
             .unwrap();
         assert_eq!(
             storage::manifest(&fs, "/home/user/Alias.apk"),
+            Err(Error::Storage)
+        );
+        assert_eq!(
+            storage::activity_links(&fs, "/home/user/Alias.apk"),
             Err(Error::Storage)
         );
         assert_eq!(shared.0.load(Ordering::Relaxed), 0);
@@ -313,8 +318,13 @@ mod stored {
         assert!(result.preview_png.is_none());
         assert_eq!(result.dex_files, 0);
         assert!(result.diagnostics.is_empty());
+        let links = storage::activity_links(&fs, path).unwrap();
+        assert_eq!(links.package, result.id);
+        assert_eq!(links.constructors.len(), 1);
+        assert_eq!(fs.revision(), revision);
         fs.replace_file_path(path, COUNTER).unwrap();
         assert_eq!(storage::manifest(&fs, path).unwrap(), result);
+        assert_eq!(storage::activity_links(&fs, path).unwrap(), links);
     }
 
     #[test]
@@ -325,6 +335,7 @@ mod stored {
         fs.install_source(path, COUNTER.len(), source.clone())
             .unwrap();
         assert_eq!(storage::manifest(&fs, path), Err(Error::Storage));
+        assert_eq!(storage::activity_links(&fs, path), Err(Error::Storage));
         assert_eq!(source.reads(), 0);
         assert_eq!(
             Info::manifest_at(COUNTER.len(), |_, _| None),

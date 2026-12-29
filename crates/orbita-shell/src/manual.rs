@@ -120,7 +120,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
     ]),
     (("Платформы", "Application formats"), &[
         ("android list / open ID / remove ID", "Список, запуск и удаление APK", "List, open or remove APKs"),
-        ("android manifest FILE.apk", "Прочитать манифест APK", "Read the APK manifest"),
+        ("android manifest / constructors FILE.apk", "Манифест или связи DEX без запуска", "Manifest or DEX links without execution"),
         ("android inspect FILE.apk [LANG]", "Разобрать APK", "Inspect APK"),
         ("android install FILE.apk", "Установка APK", "Install APK"),
         ("compat inspect / open FILE", "Проверить или открыть", "Check or open"),

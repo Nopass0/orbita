@@ -94,6 +94,25 @@ pub fn manifest(fs: &MemoryVolume, path: &str) -> Result<Info> {
     }
 }
 
+/// Resolve the manifest entry's constructor references in one unaliased
+/// local file. Deferred sources must support ranges. This is a read-only,
+/// unauthenticated structure query, never an installation or launch check.
+pub fn activity_links(fs: &MemoryVolume, path: &str) -> Result<ActivityLinks> {
+    let size = literal_size(fs, path, orbita_zip::MAX_INDEX)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    match fs.file_source(path) {
+        Ok(source) => ActivityLinks::read_at(size as usize, |at, out| source.read_at(at, out).ok()),
+        Err(FsError::Unsupported) => {
+            let bytes = version(fs, path, size)?;
+            ActivityLinks::read_at(bytes.len(), |at, out| {
+                out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+                Some(out.len())
+            })
+        }
+        Err(_) => Err(Error::Storage),
+    }
+}
+
 /// Inspect a local manifest without copying the full file or executing DEX.
 pub fn inspect(fs: &MemoryVolume, path: &str) -> Result<Info> {
     Info::inspect(literal(fs, path, MAX_APK)?.as_slice())
