@@ -71,9 +71,9 @@ def fixture(root, program, system, mode, *, dd=False):
     return original, loader, libc
 
 
-def metrics(serial, *, embedded, reader_profile, mode, dd=False):
+def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
     """Validate the actual single-use reader, command and clock domains."""
-    if mode not in MODES or reader_profile not in DRIVER["PROFILES"]:
+    if mode not in MODES or reader_profile not in DRIVER["PROFILES"] or batched and mode != "normal":
         raise ValueError("unexpected linked test profile")
     if any(s in serial for s in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
         raise ValueError("unexpected launch or failure")
@@ -107,6 +107,12 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False):
         opened, verified, mapped = take(
             f"source-linked: pid={pid} system_bytes={LOADER[0] + LIBC[0]} "
             + r"opened_us=([1-9]\d*) verified_us=([1-9]\d*) mapped_us=([1-9]\d*)")
+        if batched:
+            # These fixtures have consecutive chains with 504 payload bytes
+            # per sector. One loader batch and eight libc batches. The first
+            # seven full libc payloads are hashed in subsequent callbacks.
+            take(f"source-disk: pid={pid} requests=9 sectors=4407 callback_bytes=1806336")
+            result.update(system_requests=9, system_sectors=4407, callback_bytes=1806336)
         if pid == reader or prepare_ms != prepare // 1000 or not opened < verified <= mapped <= finished:
             raise ValueError("invalid command, system read or elapsed time")
         result.update(command_calls=calls, command_prepare_us=prepare, command_run_ms=run_ms,
@@ -148,7 +154,7 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False):
     return result
 
 
-def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False):
+def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False, batched=False):
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False)
     # dd itself opens the source and destination, with no shell redirection.
@@ -178,7 +184,8 @@ def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode,
     serial_text = serial.read_text(errors="replace")
     if not serial_text.startswith(before) or serial_text.count("UEFI entry reached") != 1:
         raise ValueError("linked operation spans two boots")
-    result = metrics(serial_text[len(before):], embedded=embedded, reader_profile=reader_profile, mode=mode, dd=dd)
+    result = metrics(serial_text[len(before):], embedded=embedded, reader_profile=reader_profile,
+                     mode=mode, dd=dd, batched=batched)
     if dd and mode == "normal":
         result.update(copied_bytes=len(DATA), copy_sha256=sha256(DATA).hexdigest())
     result.update(shell_status=int(status), system_sha256=[sha256(v).hexdigest() for v in files[1:]])
@@ -194,12 +201,15 @@ if __name__ == "__main__":
     parser.add_argument("--system", type=Path, required=True, help="pinned native cat.orbimg supplying only ld and libc")
     parser.add_argument("--mode", choices=MODES, default="normal")
     parser.add_argument("--embedded", action="store_true", help="require built-in user reader and mode-only fixture")
+    parser.add_argument("--batched", action="store_true", help="require the test-source-disk AHCI counters")
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
+    if args.batched and args.mode != "normal":
+        parser.error("--batched requires a complete system read")
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
         files = fixture(directory, args.program, args.system, args.mode, dd=args.dd)
         run(args, lambda *a: exercise(*a, files=files, mode=args.mode, embedded=args.embedded,
-                                      reader_profile=args.reader_profile, dd=args.dd),
+                                      reader_profile=args.reader_profile, dd=args.dd, batched=args.batched),
             cpus=1, seed=("seed-source-linked-dd=" if args.dd else "seed-source-linked=") + str(directory))

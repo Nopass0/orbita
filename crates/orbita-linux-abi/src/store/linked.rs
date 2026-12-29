@@ -42,31 +42,69 @@ const C_LIBRARY: Pin = Pin {
 
 pub(crate) const SYSTEM_BYTES: usize = LOADER.len + C_LIBRARY.len;
 
-impl Pin {
+#[derive(Default)]
+struct Checks {
+    #[cfg(feature = "source-disk")]
+    counts: orbita_fs::diskfs::ScanCounts,
+}
+
+impl Checks {
     fn read<D: SectorDevice>(
-        &self, fs: &OrbitaDiskFs, device: &mut D,
+        &mut self, pin: &Pin, fs: &OrbitaDiskFs, device: &mut D,
     ) -> Result<Arc<Vec<u8>>, &'static str> {
-        let data = fs.read_file_checked(device, self.path, self.len).map_err(|_| UNAVAILABLE)?;
-        if data.len() != self.len || Sha256::digest(&data)[..] != self.digest {
+        #[cfg(feature = "source-disk")]
+        let (data, digest) = {
+            let mut hash = Sha256::new();
+            let (data, counts) = fs.read_file_observed(device, pin.path, pin.len, &mut |chunk| {
+                hash.update(chunk);
+            }).map_err(|_| UNAVAILABLE)?;
+            self.counts.requests += counts.requests;
+            self.counts.sectors += counts.sectors;
+            self.counts.callback_bytes += counts.callback_bytes;
+            (data, hash.finalize())
+        };
+        #[cfg(not(feature = "source-disk"))]
+        let (data, digest) = {
+            let data = fs.read_file_checked(device, pin.path, pin.len).map_err(|_| UNAVAILABLE)?;
+            let digest = Sha256::digest(&data);
+            (data, digest)
+        };
+        if data.len() != pin.len || digest[..] != pin.digest {
             return Err(UNAVAILABLE);
         }
         Ok(Arc::new(data))
     }
 }
 
+#[cfg(test)]
+impl Pin {
+    fn read<D: SectorDevice>(
+        &self, fs: &OrbitaDiskFs, device: &mut D,
+    ) -> Result<Arc<Vec<u8>>, &'static str> {
+        Checks::default().read(self, fs, device)
+    }
+}
+
 pub(crate) struct System {
     linker: Arc<Code>,
     libc: Arc<Vec<u8>>,
+    #[cfg(feature = "source-disk")]
+    pub(crate) counts: orbita_fs::diskfs::ScanCounts,
 }
 
 impl System {
     pub(crate) fn open<D: SectorDevice>(
         fs: &OrbitaDiskFs, device: &mut D,
     ) -> Result<Self, &'static str> {
-        let linker = Arc::new(Code::system_linker(LOADER.read(fs, device)?)?);
-        let libc = C_LIBRARY.read(fs, device)?;
+        let mut checks = Checks::default();
+        let linker = Arc::new(Code::system_linker(checks.read(&LOADER, fs, device)?)?);
+        let libc = checks.read(&C_LIBRARY, fs, device)?;
         validate_library(&libc)?;
-        Ok(Self { linker, libc })
+        Ok(Self {
+            linker, libc,
+            #[cfg(feature = "source-disk")]
+            counts: checks.counts,
+        })
     }
 
     pub(crate) fn mount(self, path: &str, main: Arc<Vec<u8>>) -> Store {
@@ -164,7 +202,11 @@ mod tests {
         assert_eq!(code.name(), crate::image::command::LINKER);
         let path = "/usr/bin/inspect";
         let source = Arc::new(vec![0x48; 8192]);
-        let system = System { linker: Arc::new(code), libc: Arc::new(vec![0; C_LIBRARY.len]) };
+        let system = System {
+            linker: Arc::new(code), libc: Arc::new(vec![0; C_LIBRARY.len]),
+            #[cfg(feature = "source-disk")]
+            counts: Default::default(),
+        };
         let mut fs = system.mount(path, source.clone());
         assert_eq!(fs.files[path].as_ptr(), source.as_ptr());
         assert_eq!(fs.code_file(path, false), Err(13));

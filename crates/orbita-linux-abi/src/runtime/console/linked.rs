@@ -39,6 +39,12 @@ impl<'a> Linked<'a> {
         Ok(Self { opened, budget_ms, main, path, system })
     }
 
+    /// Aggregate logical reads for the exact set of verified system components.
+    #[cfg(feature = "source-disk")]
+    pub fn disk_counts(&self) -> orbita_fs::diskfs::ScanCounts {
+        self.system.counts
+    }
+
     /// Consume the checked plan in an already isolated high-address root.
     /// The callback marks the original linker mapping before the first entry.
     pub fn run(

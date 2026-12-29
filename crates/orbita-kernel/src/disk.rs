@@ -26,6 +26,42 @@ pub(crate) enum SystemDisk {
     OrbitaVm,
 }
 
+/// Read-only adapter used only while authenticating linked system files.
+/// Installed volumes retain their ordinary checked partition translation.
+/// No DMA window is exposed to the filesystem, command or reader.
+#[cfg(feature = "test-source-disk")]
+pub(crate) struct LinkedReader<'a>(pub(crate) &'a mut SystemDisk);
+
+#[cfg(feature = "test-source-disk")]
+impl orbita_fs::diskfs::SectorDevice for LinkedReader<'_> {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+        self.0.read_sector(lba, out)
+    }
+
+    fn write_sector(&mut self, _: u32, _: &[u8; 512]) -> bool {
+        false
+    }
+
+    fn preferred_read_sectors(&self) -> usize {
+        match self.0 {
+            #[cfg(not(feature = "live-usb"))]
+            SystemDisk::Ahci(_) => AhciDisk::BATCH_SECTORS,
+            _ => 64,
+        }
+    }
+
+    fn read_sectors_with_work(
+        &mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut(),
+    ) -> bool {
+        if !orbita_fs::diskfs::transfer_fits(lba, out.len()) { return false; }
+        #[cfg(not(feature = "live-usb"))]
+        if let SystemDisk::Ahci(disk) = self.0 {
+            return disk.read_batch_with_work(lba, out, work);
+        }
+        self.0.read_sectors_with_work(lba, out, work)
+    }
+}
+
 /// Creates the standard system tree on a fresh volume.
 pub(crate) fn seed_system_layout<D: orbita_fs::diskfs::SectorDevice>(
     fs: &mut OrbitaDiskFs,

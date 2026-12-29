@@ -18,6 +18,7 @@ pub mod manual_packages;
 mod edit;
 mod names;
 mod read;
+pub use read::ScanCounts;
 pub mod mirror;
 
 use alloc::string::String;

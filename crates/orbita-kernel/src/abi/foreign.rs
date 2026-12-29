@@ -938,6 +938,8 @@ pub(crate) fn linked(
     let size = main.version().len();
     let began = super::monotonic_ms();
     let opened = source::micros();
+    #[cfg(feature = "test-source-disk")]
+    let device = &mut crate::disk::LinkedReader(device);
     let command = Linked::open(main, path, fs, device, FOREGROUND_MS).map_err(|error| {
         orbita_platform::log_line_fmt(format_args!(
             "source-linked: rejected pid={pid} stage=admission opened_us={opened} refused_us={}",
@@ -946,6 +948,8 @@ pub(crate) fn linked(
         error
     })?;
     let verified = source::micros();
+    #[cfg(feature = "test-source-disk")]
+    let counts = command.disk_counts();
     let mut mapped = None;
     let result = bundle_foreground(root, startup, false, began, size, "linked", || {
         command.run(args, stdin, home, || mapped = Some(source::micros()))
@@ -953,6 +957,11 @@ pub(crate) fn linked(
     if let Some(mapped) = mapped {
         orbita_platform::log_line_fmt(format_args!(
             "source-linked: pid={pid} system_bytes={SYSTEM_BYTES} opened_us={opened} verified_us={verified} mapped_us={mapped}"
+        ));
+        #[cfg(feature = "test-source-disk")]
+        orbita_platform::log_line_fmt(format_args!(
+            "source-disk: pid={pid} requests={} sectors={} callback_bytes={}",
+            counts.requests, counts.sectors, counts.callback_bytes,
         ));
     }
     result

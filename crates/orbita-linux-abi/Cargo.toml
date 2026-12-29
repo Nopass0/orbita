@@ -14,6 +14,8 @@ default = []
 desktop-profile = ["dep:sha2"]
 # Accept a single-use, checked source plan with native system dependencies.
 source-dynamic = ["dep:sha2", "dep:orbita-compat"]
+# Read linked system components in batches with an incremental digest.
+source-disk = ["source-dynamic"]
 # Verify completed owned pairs without a second full block copy.
 paired-buffer = ["desktop-profile"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.

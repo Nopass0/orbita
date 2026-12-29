@@ -95,6 +95,19 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(copy.replace(src, bad))
 
+    def test_batched_reads_need_both_complete_objects_and_verified_callbacks(self):
+        marker = "source-disk: pid=3 requests=9 sectors=4407 callback_bytes=1806336\n"
+        sample = TRACE.replace(SUMMARY, marker + SUMMARY)
+        verify = lambda log: API["metrics"](log, embedded=True, reader_profile="both", mode="normal", batched=True)
+        self.assertEqual(verify(sample)["system_requests"], 9)
+        with self.assertRaises(ValueError):
+            result(sample)
+        for bad in ("", marker + marker, marker.replace("pid=3", "pid=2"),
+                    marker.replace("=9", "=69"), marker.replace("4407", "4406"),
+                    marker.replace("1806336", "0")):
+            with self.assertRaises(ValueError):
+                verify(sample.replace(marker, bad))
+
     def test_dependency_pins_agree_with_the_native_consumer(self):
         store = HERE.parent / "crates/orbita-linux-abi/src/store/linked.rs"
         for name, pin in (("LOADER", API["LOADER"]), ("C_LIBRARY", API["LIBC"])):

@@ -10,6 +10,8 @@ authors.workspace = true
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # Foreground PIE commands using pinned OrbitaFS linker and libc components.
 test-source-dynamic = ["test-source-plan", "orbita-linux-abi/source-dynamic", "orbita-compat/source-dynamic"]
+# Observe only the verified system components of a linked source admission.
+test-source-disk = ["test-source-dynamic", "orbita-linux-abi/source-disk"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
 # Only the pinned source reader may use a private supervisor-only APP chain.
