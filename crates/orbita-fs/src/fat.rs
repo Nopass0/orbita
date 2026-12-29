@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use crate::diskfs::SectorDevice;
 
 mod extent;
+pub mod frozen;
 mod map;
 mod reader;
 
@@ -160,6 +161,7 @@ struct Media {
     fat_start_lba: u64,
     // Zero if metadata-only maps cannot verify all FAT copies.
     map_stride: u32,
+    volume_sectors: u32,
     root_dir_lba: u64,
     /// FAT12/16: entry count; FAT32: unused (root is a cluster chain).
     root_entries: usize,
@@ -265,6 +267,7 @@ impl<'d> FatVolume<'d> {
             media: Media {
                 kind,
                 fat_start_lba,
+                volume_sectors: total_sectors as u32,
                 map_stride: match kind {
                     FatKind::Fat16 => fat_sectors_16 as u32,
                     // A volume with mirroring disabled can have stale

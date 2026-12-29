@@ -1,0 +1,248 @@
+use super::*;
+use alloc::vec;
+
+const SECTORS: u32 = 10_000;
+const ROOT: u32 = 41;
+const DATA: u32 = ROOT + 1;
+const COUNT: u32 = 515;
+const LEN: usize = COUNT as usize * SECTOR - 17;
+const PATH: &str = "/MYFILE.BIN";
+
+#[derive(Default)]
+struct Signals {
+    body: AtomicUsize,
+    headers: AtomicUsize,
+    change: AtomicUsize,
+    offline: AtomicBool,
+    replaced: AtomicBool,
+    fail: AtomicUsize,
+}
+
+struct Partition {
+    generation: Arc<MediaEpoch>,
+    next: Arc<MediaEpoch>,
+    events: Arc<Signals>,
+    observe: Option<alloc::boxed::Box<dyn FnMut() + Send>>,
+}
+
+impl Partition {
+    fn new(generation: &Arc<MediaEpoch>) -> Self {
+        Self {
+            generation: generation.clone(), next: MediaEpoch::new(SECTORS),
+            events: Arc::default(), observe: None,
+        }
+    }
+
+    fn entry() -> FatDirEntry {
+        FatDirEntry { name: "MYFILE.BIN".into(), is_dir: false, first_cluster: 2, size: LEN as u32 }
+    }
+}
+
+impl ReadPartition for Partition {
+    fn current(&self) -> Option<&Arc<MediaEpoch>> {
+        if self.events.offline.load(Ordering::SeqCst) {
+            None
+        } else if self.events.replaced.load(Ordering::SeqCst) {
+            Some(&self.next)
+        } else {
+            Some(&self.generation)
+        }
+    }
+
+    fn read(&mut self, lba: u32, dst: &mut [u8]) -> bool {
+        assert!((1..=128).contains(&(dst.len() / SECTOR)));
+        assert!(lba + (dst.len() / SECTOR) as u32 <= SECTORS);
+        if let Some(callback) = &mut self.observe { callback(); }
+        if lba >= DATA {
+            let n = self.events.body.fetch_add(1, Ordering::SeqCst) + 1;
+            let offset = (lba - DATA) as usize * SECTOR;
+            for (i, byte) in dst.iter_mut().enumerate() {
+                *byte = ((i + offset) % 251) as u8;
+            }
+            if self.events.change.load(Ordering::SeqCst) == n {
+                self.events.replaced.store(true, Ordering::SeqCst);
+            }
+            return self.events.fail.load(Ordering::SeqCst) != n;
+        }
+        self.events.headers.fetch_add(1, Ordering::SeqCst);
+        dst.fill(0);
+        match lba {
+            0 => {
+                dst[11..13].copy_from_slice(&512u16.to_le_bytes());
+                dst[13] = 1;
+                dst[14] = 1;
+                dst[16] = 1;
+                dst[17] = 16;
+                dst[22] = 40;
+                dst[32..36].copy_from_slice(&SECTORS.to_le_bytes());
+                dst[510..512].copy_from_slice(&[0x55, 0xaa]);
+            }
+            ROOT => {
+                dst[..11].copy_from_slice(b"MYFILE  BIN");
+                dst[11] = 32;
+                dst[26] = 2;
+                dst[28..32].copy_from_slice(&(LEN as u32).to_le_bytes());
+            }
+            1 => {
+                for cluster in 2..=COUNT as usize + 1 {
+                    let next = if cluster == COUNT as usize + 1 { 0xffff } else { cluster as u16 + 1 };
+                    dst[cluster * 2..cluster * 2 + 2].copy_from_slice(&next.to_le_bytes());
+                }
+            }
+            _ => panic!("unanticipated metadata location"),
+        }
+        true
+    }
+}
+
+#[test]
+fn writers_preclude_freezing_and_the_last_duplicate_controls_release() {
+    let epoch = MediaEpoch::new(SECTORS);
+    let writer = epoch.reserve_writer().unwrap();
+    let other = epoch.reserve_writer().unwrap();
+    let disk = Partition::new(&epoch);
+    let events = disk.events.clone();
+    assert!(matches!(FatReadMount::new(disk), Err(FsError::Busy)));
+    assert_eq!(events.headers.load(Ordering::SeqCst), 0);
+    drop(writer);
+    assert!(matches!(FatReadMount::new(Partition::new(&epoch)), Err(FsError::Busy)));
+    drop(other);
+    let mount = FatReadMount::new(Partition::new(&epoch)).unwrap();
+    assert!(matches!(epoch.reserve_writer(), Err(FsError::Busy)));
+    let source: Arc<dyn FileSource> = Arc::new(mount.open(PATH, &Partition::entry()).unwrap());
+    let duplicate = source.clone();
+    drop(mount);
+    drop(source);
+    assert!(matches!(epoch.reserve_writer(), Err(FsError::Busy)));
+    assert_eq!(duplicate.range_len(), Some(LEN));
+    assert_eq!(duplicate.read_at(0, &mut [0; 16]), Ok(16));
+    drop(duplicate);
+    assert!(epoch.reserve_writer().is_ok());
+    epoch.retire();
+    assert!(epoch.reserve_writer().is_err());
+    assert!(FatReadMount::new(Partition::new(&epoch)).is_err());
+}
+
+#[test]
+fn no_payload_on_open_and_no_lock_or_name_lookup_during_io() {
+    let epoch = MediaEpoch::new(SECTORS);
+    let disk = Partition::new(&epoch);
+    let events = disk.events.clone();
+    let mount = FatReadMount::new(disk).unwrap();
+    let weak = Arc::downgrade(&mount.inner);
+    mount.inner.slot.lock().as_mut().unwrap().observe = Some(alloc::boxed::Box::new(move || {
+        let owner = weak.upgrade().unwrap();
+        assert!(owner.slot.try_lock().expect("DMA under lock").is_none());
+        assert!(matches!(owner.access(|_| Ok(())), Err(FsError::Busy)));
+        assert!(matches!(owner.epoch.reserve_writer(), Err(FsError::Busy)));
+    }));
+    let file = mount.open(PATH, &Partition::entry()).unwrap();
+    let meta = events.headers.load(Ordering::SeqCst);
+    assert!(meta > 0);
+    assert!(matches!(file.load(), Err(FsError::Unsupported)));
+    assert_eq!(file.read_at(LEN, &mut []), Ok(0));
+    assert!(file.read_at(LEN - 1, &mut [0; 2]).is_err());
+    assert!(file.read_at(usize::MAX, &mut [0; 2]).is_err());
+    assert_eq!(events.body.load(Ordering::SeqCst), 0);
+    for (offset, size) in [(LEN - 11, 11), (511, 65_537), (0, 20), (65_536, 128 * 1024)] {
+        let mut out = vec![0; size];
+        assert_eq!(file.read_at(offset, &mut out), Ok(size));
+        assert!(out.iter().enumerate().all(|(i, &b)| b == ((i + offset) % 251) as u8));
+    }
+    assert_eq!(events.headers.load(Ordering::SeqCst), meta);
+    mount.retire();
+    assert!(file.range_failed());
+    assert!(file.read_at(0, &mut [7; 7]).is_err());
+}
+
+#[test]
+fn replaced_or_failed_device_never_returns_a_mixed_prefix() {
+    for case in 0..4 {
+        let epoch = MediaEpoch::new(SECTORS);
+        let disk = Partition::new(&epoch);
+        let events = disk.events.clone();
+        let mount = FatReadMount::new(disk).unwrap();
+        let file = mount.open(PATH, &Partition::entry()).unwrap();
+        let peer = mount.open(PATH, &Partition::entry()).unwrap();
+        match case {
+            0 => events.offline.store(true, Ordering::SeqCst),
+            1 => events.replaced.store(true, Ordering::SeqCst),
+            2 => events.change.store(2, Ordering::SeqCst),
+            _ => events.fail.store(2, Ordering::SeqCst),
+        }
+        if case == 1 {
+            assert!(file.range_failed() && peer.range_failed());
+        }
+        let mut out = vec![0x67; 3 * 65_536];
+        assert!(file.read_at(0, &mut out).is_err());
+        assert!(out.iter().all(|&b| b == 0));
+        assert!(file.range_failed() && peer.range_failed());
+        events.offline.store(false, Ordering::SeqCst);
+        events.replaced.store(false, Ordering::SeqCst);
+        assert!(peer.read_at(0, &mut [0; 1]).is_err());
+        assert!(mount.open(PATH, &Partition::entry()).is_err());
+        assert_eq!(events.body.load(Ordering::SeqCst), if case < 2 { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn reject_wrong_capacity_ambiguous_paths_and_unavailable_generation() {
+    let disk = Partition::new(&MediaEpoch::new(SECTORS));
+    disk.events.offline.store(true, Ordering::SeqCst);
+    assert!(matches!(FatReadMount::new(disk), Err(FsError::Unsupported)));
+    let mount = FatReadMount::new(Partition::new(&MediaEpoch::new(SECTORS - 1))).unwrap();
+    assert!(matches!(mount.open(PATH, &Partition::entry()), Err(FsError::Unsupported)));
+    let disk = Partition::new(&MediaEpoch::new(SECTORS));
+    let events = disk.events.clone();
+    let mount = FatReadMount::new(disk).unwrap();
+    for path in ["//MYFILE.BIN", "/./MYFILE.BIN", "/../MYFILE.BIN", "/myfile.bin", "MYFILE.BIN"] {
+        assert!(matches!(mount.open(path, &Partition::entry()), Err(FsError::InvalidPath)));
+    }
+    assert_eq!(events.headers.load(Ordering::SeqCst), 0);
+    let mut entry = Partition::entry();
+    entry.first_cluster += 1;
+    assert!(mount.open(PATH, &entry).is_err());
+    assert_eq!(events.body.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn replacement_during_metadata_and_device_unavailability_revoke_all_files() {
+    let epoch = MediaEpoch::new(SECTORS);
+    let mut disk = Partition::new(&epoch);
+    let events = disk.events.clone();
+    let inside = events.clone();
+    disk.observe = Some(alloc::boxed::Box::new(move || {
+        inside.replaced.store(true, Ordering::SeqCst);
+    }));
+    let mount = FatReadMount::new(disk).unwrap();
+    assert!(mount.open(PATH, &Partition::entry()).is_err());
+    assert_eq!(events.headers.load(Ordering::SeqCst), 1);
+    assert_eq!(events.body.load(Ordering::SeqCst), 0);
+    events.replaced.store(false, Ordering::SeqCst);
+    assert!(mount.open(PATH, &Partition::entry()).is_err());
+    assert_eq!(events.headers.load(Ordering::SeqCst), 1);
+    drop(mount);
+    assert!(epoch.reserve_writer().is_err());
+}
+
+#[test]
+fn the_writer_and_the_mount_cannot_win_the_same_race() {
+    extern crate std;
+    use std::sync::Barrier;
+    let epoch = MediaEpoch::new(SECTORS);
+    let latch = Barrier::new(2);
+    for _ in 0..32 {
+        std::thread::scope(|threads| {
+            let writer = threads.spawn(|| {
+                latch.wait();
+                let guard = epoch.reserve_writer();
+                latch.wait();
+                guard.is_ok()
+            });
+            latch.wait();
+            let reader = FatReadMount::new(Partition::new(&epoch));
+            latch.wait();
+            assert_ne!(reader.is_ok(), writer.join().unwrap());
+        });
+    }
+}
