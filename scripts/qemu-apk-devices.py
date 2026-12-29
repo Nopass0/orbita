@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Test Android device snapshots, configuration and Intent values in an Orbita phone.
 
-A private HTTP server hosts one D8 fixture. A private VM serial channel
+--offline tests private storage with no network on either boot. Other
+scenarios fetch one D8 fixture over local HTTP. A private serial channel
 supplies power telemetry. No host profile or physical modem is accessed.
 """
 from contextlib import ExitStack, closing
+from functools import partial
+from types import SimpleNamespace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import hashlib
 import json
 import runpy
 import socket
+import subprocess
 import tempfile
 import threading
 
 import arm_fixture
+import check_android_native
 import gui_fixture
 import orbita_devices
 
@@ -261,7 +266,7 @@ def modem(station, stream):
             pass
 
 
-def restore_counter(phone, site, read, expect):
+def restore_counter(phone, site, read, expect, *, downloaded=True):
     prior = gui_fixture.gui["read_ppm"](phone.out / "counter-1.ppm")[2]
     row = pin["buttons"](prior)[0]
     frame = phone.frame("restored", lambda f: pin["buttons"](f) == [row]
@@ -269,7 +274,7 @@ def restore_counter(phone, site, read, expect):
     path, record = counter(site)
     require(read(path) == record(site, 1), "lost private state")
     counter_save(phone, site, frame, expect, 2)
-    require(site.requests == [site.endpoint], "unexpected second download")
+    require(site.requests == ([site.endpoint] if downloaded else []), "unexpected second download")
 
 
 def arm_events(text, *, offline, review_only=False):
@@ -285,8 +290,12 @@ def arm_events(text, *, offline, review_only=False):
         return None
     rows = [tuple(map(int, match.groups())) for line in text.splitlines()
             if (match := arm_fixture.EVENT.fullmatch(line))]
+    return counter_events(rows)
+
+
+def counter_events(rows):
     # Constructor, onCreate and the single explicit tap each receive their
-    # own Budget, hence three distinct EL0 entries on each boot.
+    # own Budget, hence three protected entries on each boot.
     require(len(rows) == 3 and len({row[0] for row in rows}) == 1,
             "expected a constructor, onCreate and one save")
     require(rows[0][1:] == (2, 2) and all(calls > 2 for _, calls, _ in rows[1:]),
@@ -339,11 +348,80 @@ def arm_counter(args, site):
         print(f"ARM64_APK_{marker}_REBOOT_PASS", flush=True)
 
 
+def offline_counter(args, fixture, installed):
+    """Exercise the signed APK and the exact same disk across two boots without a NIC."""
+    name = args.example
+    source = "/home/user/Загрузки/" + fixture.name
+    seed = "seed-android-" + name
+    site = SimpleNamespace(body=fixture.read_bytes(), endpoint=f"/{name}.apk", requests=[])
+    path, record = counter(site)
+    results = []
+
+    def session(phone, read, expect, restored):
+        def audit(review):
+            text = phone.log.read_text(errors="replace")
+            if args.arm:
+                return arm_events(text, offline=True, review_only=review)
+            check_android_native.check(text, review_only=review)
+            if not review:
+                rows = [tuple(map(int, m.groups()[1:4])) for m in check_android_native.ENTRY.finditer(text)]
+                return counter_events(rows)
+
+        require(read(source) == site.body, "source APK changed")
+        require(read(installed) == (site.body if restored else None), "unexpected installation")
+        require(read(path) == (record(site, 1) if restored else None), "unexpected storage on boot")
+        review = android["review"](phone, restored)
+        if not restored:
+            require(read(installed) is None, "review installed the fixture")
+            audit(True)
+            tap(phone, 340, 944, 2)
+            expect(installed, site.body)
+            phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > .022)
+        audit(True)
+        tap(phone, 340, 944, 3)
+        if restored:
+            restore_counter(phone, site, read, expect, downloaded=False)
+        else:
+            initial = phone.frame("initial", lambda f: len(pin["buttons"](f)) == 1
+                                  and not primary(f, pin["content"]["action"]))
+            require(read(path) is None, "private state before Save")
+            counter_save(phone, site, initial, expect, 1)
+        require(read(path) == record(site, 2 if restored else 1), "wrong private record")
+        require(read(source) == read(installed) == site.body, "APK changed after Save")
+        results.append(audit(False))
+
+    if args.arm:
+        with tempfile.TemporaryDirectory(prefix="orbita-counter-") as tmp:
+            root = Path(tmp)
+            subprocess.run([args.verifier, seed, root / "phone.img"], check=True, timeout=15)
+            for restored, suffix in ((False, "install"), (True, "reopen")):
+                if restored:
+                    (root / "serial.log").write_bytes(b"")
+                with web["arm"]["boot"](args, root, name + "-" + suffix) as base:
+                    guest = arm_fixture.Guest(args, root, base)
+                    guest.phone.settle()
+                    session(guest.phone, guest.read,
+                            lambda k, v: guest.expect(k, lambda got: got == v), restored)
+    else:
+        def boot(qmp, out, root, verifier, *, restored=False):
+            phone = android["Phone"](qmp, out, root)
+            disk = android["Disk"](root, verifier, source=source, example=fixture, saved=installed)
+            _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
+            session(phone, disk.read, lambda k, v: check(k.removeprefix("/home/user/"), v), restored)
+
+        gui_fixture.run(args, boot, seed=seed, network=False, portrait=True, cpus=2,
+                        reboot=partial(boot, restored=True))
+    require(len(results) == 2 and results[0][0][0] == results[1][0][0], "native image size changed")
+    print("OFFLINE_COUNTER_PASS", name, flush=True)
+
+
 def run(args):
     name = args.example
     filename = "SelfApk.apk" if name == "selfapk" else f"{name.title()}.apk"
     fixture = pin["FIXTURES"] / name / filename
     installed = f"/home/user/Android/dev.orbita.{name}.apk"
+    if args.offline:
+        return offline_counter(args, fixture, installed)
     with ExitStack() as stack:
         site = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]))
         site.body, site.endpoint, site.installed = fixture.read_bytes(), f"/{name}.apk", installed
@@ -437,6 +515,8 @@ def run(args):
 
 def arguments():
     parser = web["release"]["phone_arguments"](__doc__)
+    parser.add_argument("--offline", action="store_true",
+                        help="seed Pocket or SelfApk on a fresh disk and disable both guest NICs")
     mode = parser.add_mutually_exclusive_group()
     parser.set_defaults(example="viewport")
     mode.add_argument("--bytes", action="store_const", dest="example", const="bytes",
@@ -456,6 +536,8 @@ def arguments():
     mode.add_argument("--tint", action="store_const", dest="example", const="tint",
                       help="test a signed DEX foreground-colored Toast")
     args = web["release"]["parse"](parser)
+    if args.offline and args.example not in ("pocket", "selfapk"):
+        parser.error("--offline requires --pocket or --self-apk")
     if args.arm and args.example not in ("pocket", "selfapk"):
         parser.error("ARM64 requires --pocket or --self-apk")
     return args

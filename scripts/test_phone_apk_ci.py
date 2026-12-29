@@ -1,0 +1,209 @@
+"""Offline contract tests for the Phone workflow and the public evidence boundary."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+import yaml
+
+import phone_apk_ci as ci
+
+ROOT = Path(__file__).resolve().parents[1]
+VERIFY = os.getenv("PHONE_TEST_VERIFIER")
+COUNT = ((2, 2), (12, 16), (18, 27))
+
+
+def boot(arm, events):
+    lines = ["Orbita Phone ARM64 EL1", ci.trace.arm_fixture.READY] if arm else [
+        "UEFI entry reached", "android offloaded to AP worker"]
+    for pid, (calls, steps) in enumerate(events, 1):
+        row = f"code=1600 calls={calls} steps={steps}"
+        lines.append("ARM64 APK EL0 " + row if arm else
+                     f"native: Android ring3 pid={pid} {row} elapsed_ms=2")
+    return "\n".join(lines + ["::warning::private", ""])
+
+
+class PhoneCi(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.ppm = self.base / "screen.ppm"
+        with self.ppm.open("xb") as f:
+            f.write(b"P6\n480 1040\n255\n")
+            f.truncate(f.tell() + 480 * 1040 * 3)
+
+    def test_dispatch_only_two_architectures_one_verifier_bounded_artifacts(self):
+        path = ROOT / ".github/workflows/phone-apk.yml"
+        data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(data["on"]), {"workflow_dispatch"})
+        self.assertEqual(data["permissions"], {"contents": "read"})
+        job = data["jobs"]["phone"]
+        self.assertEqual(tuple(job["strategy"]["matrix"]["arch"]), ci.TARGETS)
+        self.assertEqual(job["strategy"]["fail-fast"], "false")
+        steps = job["steps"]
+        self.assertEqual(steps[0]["with"]["persist-credentials"], "false")
+        for step in steps:
+            if "uses" in step:
+                self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+            if "run" in step:
+                subprocess.run(["bash", "-n"], input=step["run"], check=True, text=True)
+        self.assertEqual(path.read_text().count("--example gui_workflow_disk"), 1)
+        upload = steps[-1]["with"]
+        self.assertEqual(upload["retention-days"], "1")
+        self.assertEqual(upload["if-no-files-found"], "error")
+        self.assertIn("${{ matrix.arch }}", upload["name"])
+        self.assertEqual(upload["path"].splitlines(), [
+            "target/phone-proof-${{ matrix.arch }}/*/report.json",
+            "target/phone-proof-${{ matrix.arch }}/*/*.png"])
+        self.assertLess(ci.PNG_BUDGET + 100_000, 24_000_000)
+
+    def test_twelve_real_command_lines_stop_at_qemu_with_no_nic(self):
+        class StopBeforeBoot(Exception):
+            pass
+
+        self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner"))
+        for arch in ci.TARGETS:
+            for name in ci.CASES:
+                with self.subTest(arch=arch, name=name):
+                    argv = ci.command(arch, ci.scenario(name)[0], self.base / (arch + name))
+                    self.assertNotIn("--download", argv)
+                    self.assertEqual(argv[argv.index("--verifier") + 1], "target/release/examples/gui_workflow_disk")
+                    if name in ci.COUNTERS:
+                        self.assertIn("--offline", argv)
+                    # Exercising the actual scripts catches a silent fallback to
+                    # the network installer, default QEMU NIC or x86 TCG.
+                    argv += ["--qemu", sys.executable]
+                    for flag in ("--verifier", "--efi", "--pkg", "--code", "--vars", "--image"):
+                        argv.extend([flag, self.ppm])
+                    with patch.object(sys, "argv", list(map(str, argv[2:]))), \
+                            patch("http.server.ThreadingHTTPServer", side_effect=AssertionError), \
+                            patch.object(subprocess, "run") as seed, \
+                            patch.object(subprocess, "Popen", side_effect=StopBeforeBoot) as start, \
+                            self.assertRaises(StopBeforeBoot):
+                        runpy.run_path(str(argv[2]), run_name="__main__")
+                    seed.assert_called_once()
+                    self.assertEqual(seed.call_args.args[0][1], "seed-android-" + name)
+                    cmd = start.call_args.args[0]
+                    self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
+                    self.assertNotIn("-netdev", cmd)
+                    if arch == "arm64":
+                        self.assertEqual(cmd[cmd.index("-m") + 1], "768")
+                        self.assertTrue(cmd[cmd.index("-machine") + 1].startswith("virt,"))
+                        self.assertIn("-kernel", cmd)
+                    else:
+                        self.assertEqual(cmd[cmd.index("-accel") + 1], "kvm")
+                        self.assertIn("q35", cmd)
+        with patch.object(sys, "argv", ["devices", "--out", "temp", "--offline", "--route"]), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ci.DEVICES["arguments"]()
+
+    def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
+        for arch in ci.TARGETS:
+            todo = iter(ci.CASES)
+            out = self.base / arch
+
+            def fixture(argv):
+                name = next(todo)
+                _, frames, sequence = ci.scenario(name)
+                folder = argv[-1]
+                folder.mkdir()
+                arm = arch == "arm64"
+                logs = (["serial", "reboot"] if name in ci.COUNTERS else ["serial"])
+                if arm:
+                    logs = ([name + "-install", name + "-reopen"] if name in ci.COUNTERS
+                            else ["android_" + name])
+                for log in logs:
+                    (folder / (log + ".log")).write_text(boot(arm, sequence or COUNT))
+                (folder / "result.json").write_text("private")
+                (folder / "other.png").write_bytes(b"private")
+                for frame in frames:
+                    (folder / (frame + ".ppm")).hardlink_to(self.ppm)
+                return 0
+
+            with patch.object(ci, "invoke", fixture), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(ci.run(arch, out), 0)
+            self.assertNotIn("private", output.getvalue())
+            self.assertEqual({p.name for p in out.iterdir()}, set(ci.CASES))
+            for name in ci.CASES:
+                _, frames, sequence = ci.scenario(name)
+                case = out / name
+                expected = {"report.json", *(frame + ".png" for frame in frames)}
+                self.assertEqual({p.name for p in case.iterdir()}, expected)
+                report = json.loads((case / "report.json").read_text())
+                self.assertTrue(all(type(n) is int for n in report.values()))
+                self.assertEqual((report["ok"], report["frames"]), (1, len(frames)))
+                self.assertEqual(report["events"], len(sequence or COUNT * 2))
+                with Image.open(case / (frames[0] + ".png")) as img:
+                    self.assertEqual((img.format, img.size, img.mode), ("PNG", (480, 1040), "RGB"))
+                    img.verify()
+            self.assertLess(sum(p.stat().st_size for p in out.glob("*/*")), 24_000_000)
+            with self.assertRaises(FileExistsError):
+                ci.run(arch, out)
+
+    def test_no_mixed_or_missing_boot_and_no_network(self):
+        for arch in ci.TARGETS:
+            arm = arch == "arm64"
+            first, second = (("pocket-install.log", "pocket-reopen.log") if arm else ("serial.log", "reboot.log"))
+            (self.base / first).write_text(boot(arm, COUNT))
+            with self.assertRaises(ValueError):
+                ci.inspect(self.base, arch, "pocket", None)
+            text = boot(arm, COUNT)
+            for wrong in (text + "DHCP bound", text + boot(not arm, COUNT), text.replace("1600", "1720"),
+                          boot(arm, COUNT[1:]), boot(not arm, COUNT)):
+                (self.base / second).write_text(wrong)
+                with self.assertRaises((ValueError, RuntimeError)), redirect_stdout(io.StringIO()):
+                    ci.inspect(self.base, arch, "pocket", None)
+
+    def test_reject_oversize_malformed_or_redirected_frames(self):
+        alias = self.base / "alias.ppm"
+        alias.symlink_to(self.ppm)
+        with self.assertRaises(ValueError):
+            ci.png(alias, ci.PNG_BUDGET)
+        with self.assertRaises(ValueError):
+            ci.png(self.ppm, 1)
+        for data in (b"P6\n1 1\n255\nabc", b"P6\n480 1040\n255\n", bytes(1_500_001)):
+            self.ppm.write_bytes(data)
+            with self.assertRaises(ValueError):
+                ci.png(self.ppm, ci.PNG_BUDGET)
+
+    def test_failed_guests_do_not_hide_other_cases_or_export_private_logs(self):
+        with patch.object(ci, "invoke", side_effect=[124, 1, 1, 0, 1, 1]) as run, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(ci.run("x86_64", self.base / "errors"), 1)
+        self.assertEqual(run.call_count, len(ci.CASES))
+        for name in ci.CASES:
+            case = self.base / "errors" / name
+            self.assertEqual(list(case.iterdir()), [case / "report.json"])
+            report = json.loads((case / "report.json").read_text())
+            self.assertEqual(report["ok"], 0)
+            self.assertEqual(report["phase"], 3 if name == "classpath" else 2)
+
+    @unittest.skipUnless(VERIFY, "set PHONE_TEST_VERIFIER to the built gui_workflow_disk")
+    def test_each_seed_populates_only_the_source_on_a_new_volume(self):
+        for name in ci.CASES:
+            if name in ci.COUNTERS:
+                apk = ROOT / "crates/orbita-apk/tests" / name / ci.COUNTERS[name][1]
+                saved = "/home/user/Android/dev.orbita." + name + ".apk"
+            else:
+                app = runpy.run_path(str(ci.HERE / f"qemu-apk-{name}.py"))
+                apk, saved = app["APK"], app["SAVED"]
+            with tempfile.TemporaryDirectory(dir=self.base) as tmp:
+                disk = Path(tmp) / "disk.img"
+                seed = [VERIFY, "seed-android-" + name, disk]
+                subprocess.run(seed, check=True, timeout=15)
+                source = "/home/user/Загрузки/" + apk.name
+                self.assertEqual(subprocess.check_output([VERIFY, "read", disk, source]), apk.read_bytes())
+                self.assertEqual(subprocess.run([VERIFY, "read", disk, saved]).returncode, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
