@@ -30,6 +30,10 @@ pub use desktop_pin::DESKTOP_READER_DIGEST;
 mod access;
 #[cfg(all(feature = "source-desktop", feature = "storage"))]
 pub use access::{authorize_desktop, desktop_file, mounted_program};
+#[cfg(feature = "source-desktop-disk")]
+pub use desktop::DiskImage;
+#[cfg(feature = "source-desktop-disk")]
+pub use access::desktop_source;
 
 #[derive(Default, PartialEq, Eq)]
 enum Step {
@@ -155,11 +159,22 @@ impl Gate {
         [fd, _, len, offset, ..]: [u64; 6],
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> bool {
+        let Some((bytes, used)) = input else {
+            self.step = Step::Failed;
+            return false;
+        };
+        self.extra_request(*used, bytes.len(), fd, len, offset, |range| copy(&bytes[range]))
+    }
+
+    // Validate all bounds and advance only after the restricted copy succeeds.
+    fn extra_request(
+        &mut self, used: usize, size: usize, fd: u64, len: u64, offset: u64,
+        fetch: impl FnOnce(core::ops::Range<usize>) -> bool,
+    ) -> bool {
         let prior = core::mem::replace(&mut self.step, Step::Failed);
-        let Some((bytes, used)) = input else { return false };
         if prior != Step::Reply || fd != 0
-            || *used != self.input || offset < self.input as u64
-            || offset.checked_add(len).is_none_or(|end| end > bytes.len() as u64)
+            || used != self.input || offset < self.input as u64
+            || offset.checked_add(len).is_none_or(|end| end > size as u64)
         {
             return false;
         }
@@ -174,7 +189,7 @@ impl Gate {
             }
             self.extra = Some(range.clone());
         }
-        if !copy(&bytes[range]) {
+        if !fetch(range) {
             return false;
         }
         self.step = Step::Reply;

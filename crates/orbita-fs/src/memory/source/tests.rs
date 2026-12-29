@@ -447,6 +447,8 @@ fn checked_ranges_are_exact_versioned_and_never_trigger_a_full_load() {
     let source = fs.file_source("/s").unwrap();
     let mut out = [0; 2];
     assert_eq!(source.range_len(), Some(6));
+    assert_eq!(source.range_usage(), None);
+    assert!(!source.range_failed());
     assert_eq!(source.read_at(6, &mut []), Ok(0));
     for at in [5, 6, usize::MAX] {
         assert_eq!(source.read_at(at, &mut out), Err(FsError::Corrupted));
@@ -479,6 +481,33 @@ fn ranges_of_a_load_only_source_share_an_existing_pin_or_fail_without_io() {
     drop(pin);
     assert_eq!(source.read_at(1, &mut out), Err(FsError::Unsupported));
     assert_eq!(raw.calls(), 1);
+}
+
+#[test]
+fn range_accounting_is_pinned_to_the_checked_version_without_io() {
+    struct Fixed(usize);
+    impl FileSource for Fixed {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+            panic!("accounting must not load the file")
+        }
+        fn range_len(&self) -> Option<usize> { Some(512) }
+        fn range_usage(&self) -> Option<(u64, u64)> { Some((77, self.0 as u64)) }
+        fn range_failed(&self) -> bool { self.0 == 2 }
+    }
+    let mut fs = volume();
+    fs.install_source("/s", 512, Arc::new(Fixed(1))).unwrap();
+    let old = fs.file_source("/s").unwrap();
+    fs.install_source("/s", 512, Arc::new(Fixed(2))).unwrap();
+    let next = fs.file_source("/s").unwrap();
+    assert_eq!(old.range_usage(), Some((77, 1)));
+    assert!(!old.range_failed());
+    assert_eq!(next.range_usage(), Some((77, 2)));
+    assert!(next.range_failed());
+    fs.install_source("/s", 511, Arc::new(Fixed(1))).unwrap();
+    let mismatch = fs.file_source("/s").unwrap();
+    assert!(mismatch.range_failed());
+    assert_eq!(mismatch.range_usage(), None);
+    assert_eq!(old.range_usage(), Some((77, 1)));
 }
 
 mod incremental;

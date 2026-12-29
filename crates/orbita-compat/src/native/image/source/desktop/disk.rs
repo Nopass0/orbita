@@ -1,0 +1,90 @@
+//! An immutable extent source is an alternative backing for the same
+//! checked desktop reply. No mapping bytes can be supplied by the reader.
+use super::{Arc, Error, Gate, PIE_LOAD, Plan, Range, Result, Step, check_payload};
+use orbita_fs::FileSource;
+
+/// A sealed desktop layout. Offsets refer only to this exact source.
+pub struct DiskImage {
+    source: Arc<dyn FileSource>,
+    plan: Plan,
+}
+
+impl DiskImage {
+    /// Immutable handle used in every metadata read.
+    pub fn source(&self) -> &Arc<dyn FileSource> {
+        &self.source
+    }
+
+    /// Provisional bias of the accepted desktop PIE.
+    pub fn origin(&self) -> u64 {
+        PIE_LOAD
+    }
+
+    /// Code address within the executable mapping, after the table.
+    pub fn entry(&self) -> u64 {
+        self.plan.entry
+    }
+
+    /// Program table address and number of records.
+    pub fn auxiliary(&self) -> (u64, u64) {
+        self.plan.auxiliary
+    }
+
+    /// Checked direct import mask, in the resident profile's order.
+    pub fn imports(&self) -> u16 {
+        self.plan.imports
+    }
+
+    /// Relative offset, mapped length, permissions, zero prefix and exact
+    /// initialized file range of each section in ascending address order.
+    pub fn spans(&self) -> impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)> + '_ {
+        self.plan.spans.iter().map(|s| {
+            (s.address - PIE_LOAD, s.length, s.rights, s.skip, s.data.clone())
+        })
+    }
+}
+
+impl Gate {
+    pub(in crate::native) fn deny_disk(&mut self) {
+        self.step = Step::Failed;
+    }
+
+    pub(in crate::native) fn disk_read(
+        &mut self, used: &mut usize, size: usize, nr: u64, args: [u64; 6],
+        fetch: impl FnOnce(Range<usize>) -> bool,
+    ) -> bool {
+        let [fd, _, n, offset, ..] = args;
+        if nr == 17 {
+            return self.extra_request(*used, size, fd, n, offset, fetch);
+        }
+        if nr == 0 && self.accept(nr, args)
+            && let Some(end) = used.checked_add(n as usize).filter(|&v| v <= size)
+            && fetch(*used..end)
+        {
+            *used = end;
+            return true;
+        }
+        self.step = Step::Failed;
+        false
+    }
+
+    pub(in crate::native) fn finish_disk(
+        self, source: Arc<dyn FileSource>, size: usize, used: usize, reply: &[u8],
+    ) -> Result<DiskImage> {
+        if source.range_len() != Some(size) {
+            return Err(Error::Layout);
+        }
+        let plan = self.plan(size, used, reply)?;
+        // check_payload only looks for a four-byte signature. Do not fetch
+        // the body of any span at admission or cross into the next one.
+        for span in &plan.spans {
+            let mut head = [0; 4];
+            let n = span.data.len().min(head.len());
+            if source.read_at(span.data.start, &mut head[..n]) != Ok(n) {
+                return Err(Error::Service);
+            }
+            check_payload(&head[..n])?;
+        }
+        Ok(DiskImage { source, plan })
+    }
+}

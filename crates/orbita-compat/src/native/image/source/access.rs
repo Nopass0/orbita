@@ -12,6 +12,40 @@ pub fn mounted_program(path: &str) -> bool {
     })
 }
 
+/// Resolve the exact, executable boot inode without reading any of its data.
+/// A mutable replacement, different login or revoked permission fails.
+#[cfg(feature = "source-desktop-disk")]
+pub fn desktop_source(
+    fs: &mut MemoryVolume, uid: u32, path: &str,
+) -> Result<Arc<dyn orbita_fs::FileSource>, FsError> {
+    if !mounted_program(path) {
+        return Err(FsError::PermissionDenied);
+    }
+    DesktopFiles::bind(fs, uid)?;
+    let source = mounted(fs, uid, path)?;
+    if source.range_failed() {
+        return Err(FsError::Corrupted);
+    }
+    let length = source.range_len().ok_or(FsError::Unsupported)?;
+    if !(1 << 20..=MAX_DESKTOP_FILE).contains(&length)
+        || length as u64 != fs.metadata_literal_file(path)?.size_bytes
+    {
+        return Err(FsError::Corrupted);
+    }
+    Ok(source)
+}
+
+fn mounted(
+    fs: &MemoryVolume, uid: u32, path: &str,
+) -> Result<Arc<dyn orbita_fs::FileSource>, FsError> {
+    let meta = fs.metadata_literal_file(path)?;
+    if meta.uid != 0 || meta.gid != 0 || meta.permissions.0 != 0o555 {
+        return Err(FsError::PermissionDenied);
+    }
+    fs.check_access_path(path, uid, uid, AccessRequest { execute: true, ..AccessRequest::READ })?;
+    fs.file_source(path)
+}
+
 /// Open precisely one executable. The user must be the current desktop
 /// owner, including for a file on the optional read-only boot volume.
 pub fn desktop_file(
@@ -27,11 +61,7 @@ pub fn desktop_file(
     let version = if mounted_program(path) {
         // Boot devices publish only deferred, root-owned inodes. A file
         // copied over the entry in the mutable volume loses this property.
-        if meta.uid != 0 || meta.gid != 0 || meta.permissions.0 != 0o555 {
-            return Err(deny);
-        }
-        fs.check_access_path(path, uid, uid, access)?;
-        fs.file_source(path)?.load()?
+        mounted(fs, uid, path)?.load()?
     } else {
         let name = path.strip_prefix("/home/user/").and_then(|s| s.rsplit('/').next());
         if !name.is_some_and(orbita_abi::image::command::delivery_name)

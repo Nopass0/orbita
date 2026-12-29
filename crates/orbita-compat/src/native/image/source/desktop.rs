@@ -95,6 +95,31 @@ impl Gate {
         reply: &[u8],
         run: impl FnOnce(DesktopImage<'_>, usize) -> T,
     ) -> Result<T> {
+        let plan = self.plan(version.len(), used, reply)?;
+        let mut regions = Vec::with_capacity(SPANS);
+        for s in plan.spans {
+            let bytes = version.get(s.data).ok_or(Error::Layout)?;
+            check_payload(bytes)?;
+            regions.push(Region {
+                address: s.address,
+                length: s.length,
+                prefix: s.skip,
+                rights: s.rights,
+                data: Cow::Borrowed(bytes),
+            });
+        }
+        let program = Program {
+            entry: plan.entry,
+            platform: Platform::Linux,
+            regions,
+            imports: Vec::new(),
+            phdr: Some(plan.auxiliary),
+            tls_directory: None,
+        };
+        Ok(run(DesktopImage(ConsoleImage { version, program }, plan.imports), used))
+    }
+
+    fn plan(self, size: usize, used: usize, reply: &[u8]) -> Result<Plan> {
         if self.step != Step::Done || self.input != used || self.output != reply.len() {
             return Err(Error::Format);
         }
@@ -102,21 +127,37 @@ impl Gate {
         let [Some(interpreter), Some(names)] = self.desktop.ok_or(Error::Format)?.0 else {
             return Err(Error::Format);
         };
-        let (program, imports) = validate(version, used, reply, table, [interpreter, names])?;
-        Ok(run(DesktopImage(ConsoleImage { version, program }, imports), used))
+        validate(size, used, reply, table, [interpreter, names])
     }
+}
+
+struct Span {
+    address: u64,
+    length: u64,
+    skip: u64,
+    rights: u32,
+    data: Range<usize>,
+}
+
+// The resident and immutable range paths share all interval, import,
+// entry, read history and protection checks before fetching any payload.
+struct Plan {
+    entry: u64,
+    auxiliary: (u64, u64),
+    imports: u16,
+    spans: Vec<Span>,
 }
 
 // Exact profile shape. Keep the console reader's thresholds, permission
 // rules and catalog entirely independent of these larger desktop bounds.
-fn validate<'a>(
-    source: &'a [u8],
+fn validate(
+    size: usize,
     used: usize,
     reply: &[u8],
     table: Range<usize>,
     names: [Range<usize>; 2],
-) -> Result<(Program<'a>, u16)> {
-    if !SIZE.contains(&source.len()) || reply.len() != REPLY {
+) -> Result<Plan> {
+    if !SIZE.contains(&size) || reply.len() != REPLY {
         return Err(Error::Limit);
     }
     let (head, body) = reply.split_at(HEADER);
@@ -134,7 +175,7 @@ fn validate<'a>(
         return Err(Error::Format);
     }
     let entry = PIE_LOAD + u64::from(word(head, 8));
-    let mut regions = Vec::with_capacity(SPANS);
+    let mut spans = Vec::with_capacity(SPANS);
     let mut lower = PIE_LOAD;
     let mut file_end = 0;
     let mut total = 0;
@@ -146,7 +187,9 @@ fn validate<'a>(
         let memory = u64::from(word(row, 12));
         let flags = word(row, 16);
         let end = offset.checked_add(data).ok_or(Error::Layout)?;
-        let bytes = source.get(offset..end).ok_or(Error::Layout)?;
+        if end > size {
+            return Err(Error::Layout);
+        }
         // Wire fields are u32. Include leading and trailing padding in the
         // mapped budget, reject any sharing of file bytes or virtual pages.
         let padding = address % PAGE;
@@ -178,28 +221,28 @@ fn validate<'a>(
             (2, 6) if contains(&table) => (3, 0),
             _ => return Err(Error::Layout),
         };
-        let initialized = bytes.get(prefix..).ok_or(Error::Layout)?;
-        check_payload(initialized)?;
-        regions.push(Region {
+        spans.push(Span {
             address: page,
             length,
-            prefix: padding + prefix as u64,
+            skip: padding + prefix as u64,
             rights,
-            data: Cow::Borrowed(initialized),
+            data: offset.checked_add(prefix).filter(|&v| v <= end).ok_or(Error::Layout)?..end,
         });
         lower = page + length;
         file_end = end;
     }
-    let program = Program {
+    Ok(Plan {
         entry,
-        platform: Platform::Linux,
-        regions,
-        imports: Vec::new(),
-        phdr: Some((PIE_LOAD + REQUEST as u64, count as u64)),
-        tls_directory: None,
-    };
-    Ok((program, imports as u16))
+        auxiliary: (PIE_LOAD + REQUEST as u64, count as u64),
+        imports: imports as u16,
+        spans,
+    })
 }
+
+#[cfg(feature = "source-desktop-disk")]
+mod disk;
+#[cfg(feature = "source-desktop-disk")]
+pub use disk::DiskImage;
 
 #[cfg(test)]
 mod tests;

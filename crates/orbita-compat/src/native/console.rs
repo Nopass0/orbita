@@ -5,6 +5,9 @@ use super::{Platform, Program, STACK_SIZE, WinCall};
 use super::{GATES, STACK_BASE, STRIDE};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
+#[cfg(feature = "source-desktop-disk")]
+mod disk;
+
 const OUTPUT_LIMIT: usize = 1 << 20;
 const STDOUT: u64 = 0x104;
 const STDERR: u64 = 0x108;
@@ -292,6 +295,8 @@ pub struct Console {
     gid: u32,
     #[cfg(feature = "source-plan")]
     reader: Option<super::image::source::Gate>,
+    #[cfg(feature = "source-desktop-disk")]
+    disk: Option<disk::Input>,
     input: Option<(Arc<Vec<u8>>, usize)>,
     output: Vec<u8>,
     errors: Vec<u8>,
@@ -312,6 +317,8 @@ impl Console {
             gid,
             #[cfg(feature = "source-plan")]
             reader: None,
+            #[cfg(feature = "source-desktop-disk")]
+            disk: None,
             input: None,
             output: Vec::new(),
             errors: Vec::new(),
@@ -325,6 +332,10 @@ impl Console {
     /// crosses the launch boundary. For Windows call this before binding
     /// process parameters. Reviewed tasks already have a separate input.
     pub fn bind_stdin(&mut self, input: Arc<Vec<u8>>) -> crate::Result<()> {
+        #[cfg(feature = "source-desktop-disk")]
+        if self.disk.is_some() {
+            return Err(crate::Error::Service);
+        }
         if self.services.is_some() || self.input.is_some() {
             return Err(crate::Error::Service);
         }
@@ -413,6 +424,10 @@ impl Console {
     /// Bind an input pipe to the reviewed Linux ABI. This does not install
     /// the writable scratch filesystem used by ordinary direct commands.
     pub fn bind_linux(&mut self, task: &crate::Task) -> crate::Result<()> {
+        #[cfg(feature = "source-desktop-disk")]
+        if self.disk.is_some() {
+            return Err(crate::Error::Service);
+        }
         if self.platform != Platform::Linux || self.services.is_some() || self.input.is_some() {
             return Err(crate::Error::Service);
         }
@@ -616,6 +631,14 @@ impl Console {
     /// ENOSYS and can never fall through to an Orbita SDK operation.
     pub fn linux(&mut self, host: &mut impl Host, nr: u64, args: [u64; 6]) -> Action {
         if self.platform != Platform::Linux {
+            return Action::Exit(126);
+        }
+        #[cfg(feature = "source-desktop-disk")]
+        if self.desktop_disk_request(nr) {
+            // A missed unwind must never fall back to ordinary stdin.
+            if let Some(reader) = self.reader.as_mut() {
+                reader.deny_disk();
+            }
             return Action::Exit(126);
         }
         #[cfg(feature = "source-plan")]

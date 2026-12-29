@@ -1,0 +1,66 @@
+//! Restricted immutable disk input. Actual I/O is exclusively a stopped
+//! owner's operation. The ordinary synchronous dispatch path cannot use it.
+use super::{Action, Arc, Console, Host, Platform, Vec};
+use crate::{Error, Result, native::image::source::{DiskImage, Gate}};
+use orbita_fs::FileSource;
+
+pub(super) struct Input {
+    source: Arc<dyn FileSource>,
+    size: usize,
+    used: usize,
+}
+
+impl Console {
+    /// Bind one range-capable source exclusively to a pinned desktop reader.
+    pub fn bind_desktop_disk(&mut self, source: Arc<dyn FileSource>) -> Result<()> {
+        if self.platform != Platform::Linux || self.input.is_some() || self.services.is_some()
+            || self.reader.is_some() || self.disk.is_some()
+        {
+            return Err(Error::Service);
+        }
+        let size = source.range_len().ok_or(Error::Service)?;
+        self.reader = Some(Gate::desktop(size)?);
+        self.disk = Some(Input { source, size, used: 0 });
+        Ok(())
+    }
+
+    /// A read from this process must unwind to its original kernel stack.
+    pub fn desktop_disk_request(&self, nr: u64) -> bool {
+        self.disk.is_some() && matches!(nr, 0 | 17)
+    }
+
+    /// Complete a single bounded source read after leaving the syscall
+    /// stack and releasing the process lock. No operation follows a failure.
+    pub fn desktop_disk_read(&mut self, host: &mut impl Host, nr: u64, args: [u64; 6]) -> Action {
+        let (Some(input), Some(reader)) = (&mut self.disk, &mut self.reader) else {
+            return Action::Exit(126);
+        };
+        let ok = reader.disk_read(&mut input.used, input.size, nr, args, |range| {
+            // The exact pinned reader can request up to 64 program records.
+            // Recheck before allocating even for kernel-originated callers.
+            if range.is_empty() || range.len() > 3584 || input.source.range_len() != Some(input.size) {
+                return false;
+            }
+            let mut buf = Vec::new();
+            if buf.try_reserve_exact(range.len()).is_err() {
+                return false;
+            }
+            buf.resize(range.len(), 0);
+            input.source.read_at(range.start, &mut buf) == Ok(buf.len())
+                && host.write(args[1], &buf)
+        });
+        if ok { Action::Resume(args[2]) } else { Action::Exit(126) }
+    }
+
+    /// Retire the reader and return a layout tied to this exact version.
+    /// The caller must reauthorize it before constructing the application.
+    pub fn desktop_disk_launch(self, status: i32) -> Result<(DiskImage, usize)> {
+        if status != 0 || !self.errors.is_empty() || self.services.is_some() || self.input.is_some() {
+            return Err(Error::Format);
+        }
+        let gate = self.reader.ok_or(Error::Format)?;
+        let input = self.disk.ok_or(Error::Format)?;
+        let plan = gate.finish_disk(input.source, input.size, input.used, &self.output)?;
+        Ok((plan, input.used))
+    }
+}

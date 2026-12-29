@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "source-desktop-disk")]
+mod disk;
 use crate::native::{Action, Console, Host, image};
 use alloc::vec;
 

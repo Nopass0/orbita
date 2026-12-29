@@ -8,6 +8,7 @@ authors.workspace = true
 
 [features]
 source-plan = []
+source-desktop-disk = ["source-desktop", "storage"]
 source-desktop = ["source-plan", "dep:orbita-abi"]
 source-dynamic = ["source-plan"]
 source-catalog = ["source-dynamic"]

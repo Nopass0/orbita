@@ -36,6 +36,19 @@ pub trait FileSource: Send + Sync {
         None
     }
 
+    /// Cumulative device wait in nanoseconds and successfully transferred
+    /// 512-byte sectors for this version. No I/O. Return None for an unknown
+    /// or in-flight sample, never an invented zero for an unknown counter.
+    fn range_usage(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    /// Permanent range-source failure, shared by file and mapping views.
+    /// A failed version must never rebind to another file. No device I/O.
+    fn range_failed(&self) -> bool {
+        false
+    }
+
     /// Read a range of the same immutable version as [Self::load].
     ///
     /// Sources must opt in only when they can guarantee both the version
@@ -58,6 +71,15 @@ pub(super) struct CheckedSource {
 impl FileSource for CheckedSource {
     fn range_len(&self) -> Option<usize> {
         self.source.range_len().filter(|&len| len == self.size)
+    }
+
+    fn range_usage(&self) -> Option<(u64, u64)> {
+        self.range_len()?;
+        self.source.range_usage()
+    }
+
+    fn range_failed(&self) -> bool {
+        self.source.range_failed() || self.source.range_len().is_some_and(|len| len != self.size)
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

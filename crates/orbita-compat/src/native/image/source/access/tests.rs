@@ -24,6 +24,46 @@ fn fixture() -> MemoryVolume {
     fs
 }
 
+#[cfg(feature = "source-desktop-disk")]
+#[test]
+fn range_authority_is_the_exact_readable_inode_and_active_login() {
+    struct Failed;
+    impl FileSource for Failed {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> { panic!() }
+        fn range_len(&self) -> Option<usize> { Some(SIZE) }
+        fn range_failed(&self) -> bool { true }
+    }
+    struct Fixed;
+    impl FileSource for Fixed {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> { panic!() }
+        fn range_len(&self) -> Option<usize> { Some(SIZE) }
+    }
+    let mut fs = fixture();
+    let install = |fs: &mut MemoryVolume, source: Arc<dyn FileSource>| {
+        fs.install_source(BIN, SIZE, source).unwrap();
+        fs.set_owner_path(BIN, 0, 0).unwrap();
+        fs.set_permissions_path(BIN, InodePermissions(0o555)).unwrap();
+    };
+    install(&mut fs, Arc::new(Disk(AtomicUsize::new(0))));
+    assert!(desktop_source(&mut fs, 1000, BIN).is_err());
+    install(&mut fs, Arc::new(Failed));
+    assert!(matches!(desktop_source(&mut fs, 1000, BIN), Err(FsError::Corrupted)));
+    install(&mut fs, Arc::new(Fixed));
+    let first = desktop_source(&mut fs, 1000, BIN).unwrap();
+    assert!(Arc::ptr_eq(&first, &desktop_source(&mut fs, 1000, BIN).unwrap()));
+    for uid in [0, 1001, u32::MAX] {
+        assert!(desktop_source(&mut fs, uid, BIN).is_err());
+    }
+    fs.create_symlink_path("/programs/other", BIN).unwrap();
+    for path in [OWN, "/programs/other", "/programs/../programs/Tg"] {
+        assert!(desktop_source(&mut fs, 1000, path).is_err());
+    }
+    fs.set_permissions_path(BIN, InodePermissions(0o444)).unwrap();
+    assert!(desktop_source(&mut fs, 1000, BIN).is_err());
+    install(&mut fs, Arc::new(Fixed));
+    assert!(!Arc::ptr_eq(&first, &desktop_source(&mut fs, 1000, BIN).unwrap()));
+}
+
 #[test]
 fn mere_directory_lookup_never_reads_a_mounted_program() {
     let mut fs = fixture();
