@@ -11,6 +11,7 @@ const LIST: &str = "Ljava/util/List;";
 pub(crate) enum Member {
     Id,
     AppId,
+    DataDir,
     Version,
     Code,
     Application,
@@ -42,6 +43,7 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
     Some(Field::Package(match (owner, name, ty) {
         (INFO, "packageName", STRING) => Id,
         (APP, "packageName", STRING) => AppId,
+        (APP, "dataDir", STRING) => DataDir,
         (INFO, "versionName", STRING) => Version,
         (INFO, "versionCode", "I") => Code,
         (INFO, "applicationInfo", APP) => Application,

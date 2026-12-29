@@ -40,7 +40,11 @@ public final class PocketActivity extends Activity implements View.OnClickListen
     }
 
     private boolean save() {
-        File dir = new File(getFilesDir(), "settings");
+        String owner = getApplicationInfo().dataDir;
+        if (!owner.equals(getDataDir().getAbsolutePath())
+                || !owner.equals(getFilesDir().getParent())
+                || !owner.equals(getCacheDir().getParentFile().getPath())) return false;
+        File dir = new File(owner, "files/settings");
         if (!dir.isDirectory() && !dir.mkdirs()) return false;
         File file = new File(dir, "counter.bin");
         try {
@@ -54,7 +58,7 @@ public final class PocketActivity extends Activity implements View.OnClickListen
     }
 
     private boolean read() {
-        File file = new File(getFilesDir(), "settings/counter.bin");
+        File file = new File(getDataDir(), "files/settings/counter.bin");
         if (!file.isFile()) return false;
         try {
             FileInputStream in = new FileInputStream(file);

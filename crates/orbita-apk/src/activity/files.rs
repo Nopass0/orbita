@@ -6,6 +6,56 @@ use alloc::format;
 pub(crate) mod tree;
 use tree::{Node as Entry, Tree};
 
+// A package directory has no backing Tree of its own. Keeping it separate
+// makes it impossible to open, rename or mutate it as a stored path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Location {
+    Data,
+    Stored(Path),
+}
+
+const PREFIX: &str = "/data/user/0/";
+
+pub(super) fn data_dir(package: &str) -> Result<String> {
+    if !crate::valid_id(package) {
+        return Err(Bad);
+    }
+    Ok(format!("{PREFIX}{package}"))
+}
+
+impl Location {
+    fn parse(package: &str, path: &str) -> Result<Self> {
+        let tail = path
+            .strip_prefix(PREFIX)
+            .and_then(|s| s.strip_prefix(package))
+            .filter(|_| crate::valid_id(package))
+            .ok_or(Error::Framework)?;
+        if tail.is_empty() {
+            return Ok(Self::Data);
+        }
+        Self::Data.child(tail.strip_prefix('/').ok_or(Error::Framework)?)
+    }
+
+    fn child(&self, name: &str) -> Result<Self> {
+        if let Self::Stored(path) = self {
+            return Ok(Self::Stored(path.child(name)?));
+        }
+        let (kind, rest) = name
+            .split_once('/')
+            .map_or((name, None), |(k, v)| (k, Some(v)));
+        let root = Path::root(match kind {
+            "files" => false,
+            "cache" => true,
+            _ => return Err(Error::Framework),
+        });
+        Ok(Self::Stored(if let Some(child) = rest {
+            root.child(child)?
+        } else {
+            root
+        }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Path {
     cache: bool,
@@ -39,31 +89,18 @@ impl Path {
         if self.cache { "cache" } else { "files" }
     }
     fn display(&self, package: &str) -> String {
-        let mut text = format!("/data/user/0/{package}/{}", self.root_name());
+        let mut text = format!("{PREFIX}{package}/{}", self.root_name());
         if !self.name.is_empty() {
             text.push('/');
             text.push_str(&self.name);
         }
         text
     }
-    fn parse(package: &str, path: &str) -> Result<Self> {
-        let tail = path
-            .strip_prefix("/data/user/0/")
-            .and_then(|s| s.strip_prefix(package))
-            .and_then(|s| s.strip_prefix('/'))
-            .ok_or(Error::Framework)?;
-        let (kind, name) = tail
-            .split_once('/')
-            .map_or((tail, None), |(k, v)| (k, Some(v)));
-        let root = Self::root(match kind {
-            "files" => false,
-            "cache" => true,
-            _ => return Err(Error::Framework),
-        });
-        if let Some(child) = name {
-            root.child(child)
+    fn leaf(&self) -> Result<&str> {
+        if self.name.is_empty() {
+            Ok(self.root_name())
         } else {
-            Ok(root)
+            self.name.rsplit('/').next().ok_or(Bad)
         }
     }
     fn entries<'a>(&self, prefs: &'a Preferences) -> &'a Tree {
@@ -103,7 +140,7 @@ impl Path {
 
 enum Handle {
     Empty(Flavor),
-    File(Path),
+    File(Location),
     Listing(Vec<Path>),
     Reader(Arc<Vec<u8>>, usize),
     Writer(Path, Arc<Vec<u8>>),
@@ -138,10 +175,13 @@ impl Handles {
         *h = item;
         Ok(())
     }
+    fn is_data(&self, v: Value) -> bool {
+        matches!(v, Value::Private(i) if matches!(self.0.get(usize::from(i)), Some(Handle::File(Location::Data))))
+    }
     fn file(&self, v: Value) -> Result<&Path> {
         match v {
             Value::Private(id) => match self.0.get(usize::from(id)) {
-                Some(Handle::File(path)) => Ok(path),
+                Some(Handle::File(Location::Stored(path))) => Ok(path),
                 _ => Err(Bad),
             },
             Value::ListedFile(list, item) => match self.0.get(usize::from(list)) {
@@ -249,13 +289,16 @@ impl Budget {
 }
 
 impl State {
-    fn private_path(&self, p: &Program, arg: Value, b: &mut Budget) -> Result<Path> {
+    fn private_path(&self, p: &Program, arg: Value, b: &mut Budget) -> Result<Location> {
+        if b.files.is_data(arg) {
+            return Ok(Location::Data);
+        }
         if let Value::Private(_) | Value::ListedFile(..) = arg {
-            return b.files.file(arg).cloned();
+            return Ok(Location::Stored(b.files.file(arg)?.clone()));
         }
         let s = arg.string_ref(p, self)?;
         b.charge(s.len())?;
-        Path::parse(&p.package_name, &s)
+        Location::parse(&p.package_name, &s)
     }
 
     pub(super) fn file_call(
@@ -271,11 +314,27 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
         let answer = match op {
-            Files | Cache if matches!(first, This | Value::Application) => {
-                b.files.push(File(Path::root(op == Cache)))?
+            DataDir
+                if matches!(first, This | Value::Application)
+                    && crate::valid_id(&p.package_name) =>
+            {
+                b.files.push(File(Location::Data))?
             }
+            Files | Cache if matches!(first, This | Value::Application) => b
+                .files
+                .push(File(Location::Stored(Path::root(op == Cache))))?,
             ContextList if matches!(first, This | Value::Application) => {
                 self.directory_list(&Path::root(false), false, b)?
+            }
+            List | ListFiles if b.files.is_data(first) => {
+                // Only these two roots have storage. Never enumerate the
+                // profile, other packages, preferences or granted documents.
+                b.charge("cache".len() + "files".len())?;
+                self.list_paths(
+                    vec![Path::root(true), Path::root(false)],
+                    op == ListFiles,
+                    b,
+                )?
             }
             List | ListFiles => {
                 let path = b.files.file(first)?.clone();
@@ -287,7 +346,7 @@ impl State {
                 let name = self.name(p, arg(1)?, b)?;
                 let path = Path::root(false).child(&name)?;
                 match op {
-                    StreamPath => b.files.push(File(path))?,
+                    StreamPath => b.files.push(File(Location::Stored(path)))?,
                     Remove => {
                         let changed = !b.files.writing(&path)
                             && matches!(self.preferences.files.get(&name), Some(Entry::File(_)))
@@ -322,32 +381,43 @@ impl State {
                 return Ok(None);
             }
             SameFile => {
-                b.files.file(first)?;
+                if !b.files.is_data(first) {
+                    b.files.file(first)?;
+                }
                 first
+            }
+            Parent | ParentName if b.files.is_data(first) => Int(0),
+            Name | Absolute if b.files.is_data(first) => {
+                let text = if op == Name {
+                    p.package_name.clone()
+                } else {
+                    data_dir(&p.package_name)?
+                };
+                b.charge(text.len())?;
+                self.keep_text(&text, &mut b.live)?
             }
             Parent | ParentName | Name | Absolute => {
                 let mut path = b.files.file(first)?.clone();
-                if matches!(op, Parent | ParentName) {
-                    if path.name.is_empty() {
-                        return Ok(Some(Int(0)));
-                    }
-                    path.name.truncate(tree::parent(&path.name).len());
+                let text = if matches!(op, Parent | ParentName) && path.name.is_empty() {
                     if op == Parent {
-                        return Ok(Some(b.files.push(File(path))?));
+                        return Ok(Some(b.files.push(File(Location::Data))?));
                     }
-                }
-                let text = if op == Name {
-                    if path.name.is_empty() {
-                        String::from(path.root_name())
-                    } else {
-                        String::from(path.name.rsplit('/').next().ok_or(Bad)?)
-                    }
+                    data_dir(&p.package_name)?
+                } else if op == Name {
+                    String::from(path.leaf()?)
                 } else {
+                    if matches!(op, Parent | ParentName) {
+                        path.name.truncate(tree::parent(&path.name).len());
+                        if op == Parent {
+                            return Ok(Some(b.files.push(File(Location::Stored(path)))?));
+                        }
+                    }
                     path.display(&p.package_name)
                 };
                 b.charge(text.len())?;
                 self.keep_text(&text, &mut b.live)?
             }
+            Length if b.files.is_data(first) => Value::Long(0),
             Length => {
                 let path = b.files.file(first)?;
                 // A writer may have appended bytes since the last flush.
@@ -363,10 +433,24 @@ impl State {
                 });
                 Value::Long(size as i64)
             }
+            Rename if b.files.is_data(first) || b.files.is_data(arg(1)?) => {
+                for item in [first, arg(1)?] {
+                    if !b.files.is_data(item) {
+                        b.files.file(item)?;
+                    }
+                }
+                Int(0)
+            }
             Rename => {
                 let from = b.files.file(first)?;
                 let to = b.files.file(arg(1)?)?;
                 Int(i32::from(b.files.rename(&mut self.preferences, from, to)))
+            }
+            Exists | CanRead | CanWrite | IsHidden | IsFile | IsDirectory | MakeDir | MakeDirs
+            | Delete
+                if b.files.is_data(first) =>
+            {
+                Int(i32::from(matches!(op, Exists | CanRead | IsDirectory)))
             }
             Exists | CanRead | CanWrite | IsHidden | IsFile | IsDirectory => {
                 let path = b.files.file(first)?;
@@ -399,7 +483,9 @@ impl State {
                 Int(i32::from(changed))
             }
             StartInput | StartOutput => {
-                let path = self.private_path(p, arg(1)?, b)?;
+                let Location::Stored(path) = self.private_path(p, arg(1)?, b)? else {
+                    return Err(Failure::Checked(Fault::Missing));
+                };
                 let (kind, stream) = if op == StartInput {
                     (Flavor::Input, self.private_reader(path)?)
                 } else {
@@ -497,9 +583,6 @@ impl State {
         if !tree::directory(tree, &path.name) {
             return Ok(Value::Int(0));
         }
-        if b.arrays.len() >= platform::ARRAY_COUNT {
-            return Err(Error::Budget);
-        }
         let mut paths = Vec::new();
         for name in tree.keys().filter(|name| tree::parent(name) == path.name) {
             if paths.len() >= tree::MAX_NODES {
@@ -510,6 +593,13 @@ impl State {
                 cache: path.cache,
                 name: name.clone(),
             });
+        }
+        self.list_paths(paths, files, b)
+    }
+
+    fn list_paths(&mut self, paths: Vec<Path>, files: bool, b: &mut Budget) -> Result<Value> {
+        if b.arrays.len() >= platform::ARRAY_COUNT {
+            return Err(Error::Budget);
         }
         let count = paths.len();
         let values = if files && count != 0 {
@@ -523,7 +613,7 @@ impl State {
         } else {
             let mut names = Vec::with_capacity(count);
             for child in paths {
-                let leaf = child.name.rsplit('/').next().ok_or(Bad)?;
+                let leaf = child.leaf()?;
                 names.push(self.keep_text(leaf, &mut b.live)?);
             }
             names
@@ -590,6 +680,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod data;
+
+#[cfg(test)]
 mod moves;
 
 #[cfg(test)]
@@ -622,11 +715,14 @@ mod isolation {
             "/data/user/0/dev.orbita.pocket2/files/n",
             "/data/user/0/dev.orbita.pocket/secrets/n",
         ] {
-            assert!(Path::parse(id, path).is_err());
+            assert!(Location::parse(id, path).is_err());
         }
         for root in [Path::root(false), Path::root(true)] {
             let name = root.child("фото/пример.bin").unwrap();
-            assert_eq!(Path::parse(id, &name.display(id)), Ok(name));
+            assert_eq!(
+                Location::parse(id, &name.display(id)),
+                Ok(Location::Stored(name))
+            );
         }
     }
 

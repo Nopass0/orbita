@@ -1,5 +1,6 @@
 //! Package visibility is an explicit one-launch disclosure. DEX has no
-//! access to archives, signatures, paths, filesystem APIs or other profiles.
+//! access to native paths, signatures or another profile. Only the current
+//! app can recover its own Android-private directory name.
 use super::*;
 use crate::dex::{CatalogOp, Member};
 use crate::{Info, MAX_INSTALLED, Package, valid_id};
@@ -188,14 +189,24 @@ impl State {
         b: &mut Budget,
     ) -> Result<Value> {
         let index = match (actor, member) {
-            (Value::ApplicationInfo(i), Member::AppId) => i,
-            (Value::PackageInfo(i), m) if m != Member::AppId => i,
+            (Value::ApplicationInfo(i), Member::AppId | Member::DataDir) => i,
+            (
+                Value::PackageInfo(i),
+                Member::Id | Member::Version | Member::Code | Member::Application,
+            ) => i,
             _ => return Err(Bad),
         };
         let archive = b.archive.clone();
         let row = row(p, archive.as_deref(), index)?;
         match member {
             Member::Id | Member::AppId => self.public_text(b, &row.id),
+            // A selected archive may have the same id as this installation.
+            // Visibility never grants a path, even to that archive.
+            Member::DataDir if index != 0 => Ok(Value::Int(0)),
+            Member::DataDir if row.id == p.package_name => {
+                self.public_text(b, &files::data_dir(&row.id)?)
+            }
+            Member::DataDir => Err(Bad),
             Member::Application => Ok(Value::ApplicationInfo(index)),
             Member::Version if row.version.is_empty() => Ok(Value::Int(0)),
             Member::Version => self.public_text(b, &row.version),

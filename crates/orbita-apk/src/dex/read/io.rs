@@ -176,9 +176,20 @@ impl Pending {
             (Some(Op::Const(reg, 0)), Some(Op::Return(Some(value)))) if reg == value => 3,
             _ => return Err(Error::Version),
         };
-        for op in ops {
+        // D8 can share a final return between ordinary early exits and
+        // an I/O handler. Only that one instruction is shared. The early
+        // edge cannot be inside the protected region, enter the exception
+        // prologue or skip a constant written by it. On the exceptional
+        // edge DiscardException still consumes a real pending fault and
+        // verifies that the live register contains integer zero.
+        let shared_return = matches!(self.kind, Fault::Io | Fault::Missing)
+            && width == 2
+            && id + width == ops.len()
+            && matches!(ops.get(id + 1), Some(Op::Return(Some(reg))) if reg != dst);
+        for (from, op) in ops.iter().enumerate() {
             if let Some(to) = op.branch_target()
                 && (id..id + width).contains(&usize::from(to))
+                && !(shared_return && from < usize::from(first) && usize::from(to) == id + 1)
             {
                 return Err(Bad);
             }
@@ -370,6 +381,53 @@ mod tests {
             bad[word] = u16::MAX;
             assert!(pending.resolve(&bad, &valid).is_err());
         }
+    }
+
+    #[test]
+    fn d8_can_share_only_the_terminal_return_with_a_pre_try_branch() {
+        let starts = [0, 1, 2, 3, 4, 5];
+        let pending = Pending { first: 1, limit: 2, handler: 3, kind: Fault::Io };
+        let ops = [
+            Op::Goto(4),
+            invoke(),
+            Op::Return(Some(1)),
+            Op::DiscardException(1),
+            Op::Return(Some(0)),
+        ];
+        for kind in [Fault::Io, Fault::Missing] {
+            let guard = Pending { kind, ..pending }.resolve(&starts, &ops).unwrap();
+            assert!(!guard.catches(0, kind));
+            assert!(guard.catches(1, kind));
+            assert!(!guard.catches(4, kind));
+        }
+        let mut switch = ops;
+        switch[0] = Op::Case { register: 0, key: 7, target: 4 };
+        assert!(pending.resolve(&starts, &switch).is_ok());
+        for (index, op) in [
+            (0, Op::Goto(3)),
+            (2, Op::Goto(4)),
+            (4, Op::Return(Some(1))),
+            (4, Op::Return(None)),
+        ] {
+            let mut changed = ops;
+            changed[index] = op;
+            assert!(pending.resolve(&starts, &changed).is_err());
+        }
+        let mut appended = ops.to_vec();
+        appended.push(Op::Nop);
+        assert!(pending.resolve(&starts, &appended).is_err());
+        let mut explicit = ops.to_vec();
+        explicit.insert(4, Op::Const(0, 0));
+        for target in [3, 4, 5] {
+            explicit[0] = Op::Goto(target);
+            assert!(pending.resolve(&starts, &explicit).is_err());
+        }
+        // A branch inside the protected range is never an early exit.
+        let mut inside = ops.to_vec();
+        inside.insert(1, Op::Goto(5));
+        inside[0] = Op::Goto(5);
+        let extended = Pending { limit: 3, handler: 4, ..pending };
+        assert!(extended.resolve(&starts, &inside).is_err());
     }
 
     #[test]

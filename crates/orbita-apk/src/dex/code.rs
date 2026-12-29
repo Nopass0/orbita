@@ -737,6 +737,7 @@ impl Compiler<'_> {
                         info.call,
                         Call::File(
                             FileOp::Length
+                                | FileOp::DataDir
                                 | FileOp::CanRead
                                 | FileOp::CanWrite
                                 | FileOp::IsHidden

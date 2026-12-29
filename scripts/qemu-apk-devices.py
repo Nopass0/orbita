@@ -8,10 +8,13 @@ from contextlib import ExitStack, closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import hashlib
+import json
 import runpy
 import socket
+import tempfile
 import threading
 
+import arm_fixture
 import gui_fixture
 import orbita_devices
 
@@ -171,7 +174,7 @@ def journal(phone, site, initial, read, expect, count):
     require(read(JOURNAL) == record, "Back ran Application twice")
 
 
-def exercise(phone, site, read, expect, key, line, station):
+def exercise(phone, site, read, expect, key, line, station, *, arm=False):
     if station:
         marker(phone, "battery Some(Battery { percent: 87")
     saved = web["download"](phone, site, read, expect, key, line, False)
@@ -182,6 +185,8 @@ def exercise(phone, site, read, expect, key, line, station):
     tap(phone, 340, 944, 2)
     expect(site.installed, site.body)
     phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > .022)
+    if arm:
+        arm_events(phone.log.read_text(errors="replace"), offline=False, review_only=True)
     tap(phone, 340, 944, 3)
     initial = phone.frame("initial", lambda f: len(pin["buttons"](f)) == 1 and not primary(f, action))
     if station:
@@ -210,8 +215,9 @@ def exercise(phone, site, read, expect, key, line, station):
         change_theme(phone, initial)
     require(read(site.installed) == read(web["source"]) == site.body, "fixture changed")
     require(site.requests == [site.endpoint], "unexpected network activity")
-    android["check_log"](phone)
-    print("X86_64_APK_DEVICES_PASS " + site.endpoint, flush=True)
+    if not arm:
+        android["check_log"](phone)
+        print("X86_64_APK_DEVICES_PASS " + site.endpoint, flush=True)
 
 
 def route_text(frame, online):
@@ -232,6 +238,81 @@ def modem(station, stream):
             station.serve(reader, writer)
         except OSError:
             pass
+
+
+def restore_counter(phone, site, read, expect):
+    prior = gui_fixture.gui["read_ppm"](phone.out / "counter-1.ppm")[2]
+    row = pin["buttons"](prior)[0]
+    frame = phone.frame("restored", lambda f: pin["buttons"](f) == [row]
+                        and fraction(f, prior, (39, row - 98, 244, row - 28), 25) < .0008)
+    require(read(POCKET) == pocket_record(site, 1), "lost private file")
+    pocket_save(phone, site, frame, expect, 2)
+    require(site.requests == [site.endpoint], "unexpected second download")
+
+
+def arm_events(text, *, offline, review_only=False):
+    require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected phone restart")
+    for marker in ("ARM64 panic", "ARM64 fault", "flushed=false", "disk error"):
+        require(marker not in text, "phone fault or failed persistence")
+    if offline:
+        require("virtio-net" not in text and "DHCP bound" not in text, "unexpected NIC")
+    else:
+        require("ARM64 DHCP bound" in text, "missing network at download")
+    arm_fixture.check_native(text, review_only=review_only)
+    if review_only:
+        return None
+    rows = [tuple(map(int, match.groups())) for line in text.splitlines()
+            if (match := arm_fixture.EVENT.fullmatch(line))]
+    # Constructor, onCreate and the single explicit tap each receive their
+    # own Budget, hence three distinct EL0 entries on each boot.
+    require(len(rows) == 3 and len({row[0] for row in rows}) == 1,
+            "expected a constructor, onCreate and one save")
+    require(rows[0][1:] == (2, 2) and all(calls > 2 for _, calls, _ in rows[1:]),
+            "unexpected constructor or empty action")
+    return rows
+
+
+def arm_pocket(args, site):
+    """Install from the browser once, then re-read the same OrbitaFS without a NIC."""
+    with tempfile.TemporaryDirectory(prefix="orbita-pocket-") as tmp:
+        root = Path(tmp)
+        web["create"](root / "phone.img", 32)
+        results = {}
+        for name, online in (("install", site), ("reopen", None)):
+            offline = online is None
+            if offline:
+                (root / "serial.log").write_bytes(b"")
+            with web["arm"]["boot"](args, root, "pocket-" + name, online) as base:
+                guest = arm_fixture.Guest(args, root, base)
+                phone = guest.phone
+                if not offline:
+                    base.wait_for("ARM64 DHCP bound")
+                phone.settle()
+
+                def expect(path, data):
+                    guest.expect(path, lambda got: got == data)
+
+                if offline:
+                    require(guest.read(POCKET) == pocket_record(site, 1), "wrong file after reboot")
+                    require(guest.read(site.installed) == guest.read(web["source"]) == site.body,
+                            "APK missing or altered on reboot")
+                    android["review"](phone, True)
+                    arm_events(phone.log.read_text(errors="replace"), offline=True, review_only=True)
+                    tap(phone, 340, 944, 3)
+                    restore_counter(phone, site, guest.read, expect)
+                else:
+                    exercise(phone, site, guest.read, expect, guest.key, guest.line, None, arm=True)
+                require(guest.read(POCKET) == pocket_record(site, 2 if offline else 1),
+                        "wrong private record after save")
+                require(guest.read(site.installed) == guest.read(web["source"]) == site.body,
+                        "APK changed after save")
+                results[name] = arm_events(phone.log.read_text(errors="replace"), offline=offline)
+        require(site.requests == [site.endpoint], "expected one APK request across two boots")
+        require(results["install"][0][0] == results["reopen"][0][0], "native image size changed")
+        results["apk_sha256"] = hashlib.sha256(site.body).hexdigest()
+        results["record_bytes"] = len(pocket_record(site, 2))
+        (args.out / "result.json").write_text(json.dumps(results, indent=2) + "\n")
+        print("ARM64_APK_PRIVATE_FILES_REBOOT_PASS", flush=True)
 
 
 def run(args):
@@ -292,15 +373,9 @@ def run(args):
                 return
             if name == "pocket":
                 _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
-                prior = gui_fixture.gui["read_ppm"](out / "counter-1.ppm")[2]
-                row = pin["buttons"](prior)[0]
-                frame = phone.frame("restored", lambda f: pin["buttons"](f) == [row]
-                                    and fraction(f, prior, (39, row - 98, 244, row - 28), 25) < .0008)
-                require(disk.read(POCKET) == pocket_record(site, 1), "lost private file")
-                pocket_save(phone, site, frame,
-                            lambda path, data: check(path.removeprefix("/home/user/"), data), 2)
+                restore_counter(phone, site, disk.read,
+                                lambda path, data: check(path.removeprefix("/home/user/"), data))
                 disk.expect(True)
-                require(site.requests == [site.endpoint], "unexpected second download")
                 android["check_log"](phone)
                 print("APK_PRIVATE_FILES_REBOOT_PASS", flush=True)
                 return
@@ -319,6 +394,9 @@ def run(args):
         host = threading.Thread(target=site.serve_forever, daemon=True)
         host.start()
         try:
+            if args.arm:
+                arm_pocket(args, site)
+                return
             gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
                             devices=devices, pass_fds=fds,
                             reboot=offline if name in ("route", "pocket", "bytes", "application") else None,
@@ -331,8 +409,8 @@ def run(args):
                 worker.join(timeout=3)
 
 
-if __name__ == "__main__":
-    parser = gui_fixture.arguments(__doc__)
+def arguments():
+    parser = web["release"]["phone_arguments"](__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.set_defaults(example="viewport")
     mode.add_argument("--bytes", action="store_const", dest="example", const="bytes",
@@ -349,4 +427,11 @@ if __name__ == "__main__":
                       help="test Bundle snapshots across two activities")
     mode.add_argument("--tint", action="store_const", dest="example", const="tint",
                       help="test a signed DEX foreground-colored Toast")
-    run(parser.parse_args())
+    args = web["release"]["parse"](parser)
+    if args.arm and args.example != "pocket":
+        parser.error("ARM64 requires --pocket")
+    return args
+
+
+if __name__ == "__main__":
+    run(arguments())

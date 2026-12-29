@@ -37,8 +37,15 @@
 | `getPackageArchiveInfo(path, 0)` | Данные [выбранного APK](apk-archive.md) только в обработчике результата выбора |
 | `getInstalledPackages(0)` | Чтение списка через `List.size` и `List.get` |
 | `PackageInfo` | `packageName`, `versionName`, `versionCode` и `applicationInfo` |
-| `ApplicationInfo` | `packageName`, `loadLabel` и `PackageManager.getApplicationLabel` |
+| `ApplicationInfo` | `packageName`, `loadLabel`, `PackageManager.getApplicationLabel` и `dataDir` своего пакета |
 | `canRequestPackageInstalls()` | Возвращает `false`. Создание установочной сессии из APK недоступно. |
+
+Поле `ApplicationInfo.dataDir` содержит имя
+[личного каталога](apk-native.md#каталог-данных-текущего-приложения)
+при вызове `Context.getApplicationInfo()` и при запросе собственного
+пакета через менеджер. Для других видимых записей и выбранного
+внешнего архива поле равно `null`, даже если ID в архиве совпадает с ID
+запущенной программы. Передача списка не даёт прав чтения и записи.
 
 Этот API нужен в том числе [App Updater](apk-updater-gallery.md).
 Для его запуска ещё требуются другие возможности DEX, Android UI,

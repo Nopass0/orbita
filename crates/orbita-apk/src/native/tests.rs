@@ -1295,3 +1295,44 @@ fn signed_reports_emit_directory_snapshot_and_replacement_sites_for_both_targets
         }
     }
 }
+
+#[test]
+fn signed_pocket_uses_the_owner_field_and_data_directory_in_both_native_images() {
+    use crate::dex::{Call, CatalogOp, FileOp, Member};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/pocket/Pocket.apk").to_vec()).unwrap();
+    package.installable().unwrap();
+    assert!(!package.requests_installed_packages());
+    let program = package.program.as_ref().unwrap();
+    let services = inherited_services(program);
+    let mut counts = [0; 4];
+    for (slot, method) in program.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (ip, op) in body.ops.iter().enumerate() {
+            let index = match op {
+                Op::Invoke {
+                    target: Call::Catalog(CatalogOp::Owner),
+                    ..
+                } => 0,
+                Op::PackageRead {
+                    member: Member::DataDir,
+                    ..
+                } => 1,
+                Op::Invoke {
+                    target: Call::File(FileOp::DataDir),
+                    argc: 1,
+                    ..
+                } => 2,
+                Op::Invoke {
+                    target: Call::File(FileOp::Child),
+                    argc: 3,
+                    ..
+                } => 3,
+                _ => continue,
+            };
+            assert!(services[slot][ip]);
+            counts[index] += 1;
+        }
+    }
+    assert_eq!(counts, [1, 1, 2, 3]);
+}

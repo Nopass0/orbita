@@ -15,6 +15,7 @@ pub(crate) enum Flavor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileOp {
+    DataDir,
     Files,
     Cache,
     StreamPath,
@@ -89,6 +90,7 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
     use FileOp::*;
     let context = context_owner(owner, own);
     let op = match (owner, name, p.descriptor.as_str()) {
+        (_, "getDataDir", "()Ljava/io/File;") if context => DataDir,
         (_, "getFilesDir", "()Ljava/io/File;") if context => Files,
         (_, "getCacheDir", "()Ljava/io/File;") if context => Cache,
         (_, "fileList", "()[Ljava/lang/String;") if context => ContextList,
@@ -190,6 +192,27 @@ fn file_dispatch_requires_exact_owner_and_descriptor_and_never_ignores_a_filter(
             1,
             FileOp::ContextList,
         ),
+        (
+            CONTEXT,
+            "getDataDir",
+            "()Ljava/io/File;",
+            1,
+            FileOp::DataDir,
+        ),
+        (
+            ACTIVITY,
+            "getDataDir",
+            "()Ljava/io/File;",
+            1,
+            FileOp::DataDir,
+        ),
+        (
+            APPLICATION,
+            "getDataDir",
+            "()Ljava/io/File;",
+            1,
+            FileOp::DataDir,
+        ),
         (FILE, "list", "()[Ljava/lang/String;", 1, FileOp::List),
         (FILE, "listFiles", "()[Ljava/io/File;", 1, FileOp::ListFiles),
         (FILE, "renameTo", "(Ljava/io/File;)Z", 2, FileOp::Rename),
@@ -226,6 +249,9 @@ fn file_dispatch_requires_exact_owner_and_descriptor_and_never_ignores_a_filter(
         (INPUT, "canRead", "()Z", 0),
         (FILE, "fileList", "()[Ljava/lang/String;", 0),
         (CONTEXT, "listFiles", "()[Ljava/io/File;", 0),
+        (FILE, "getDataDir", "()Ljava/io/File;", 0),
+        (CONTEXT, "getDataDir", "(I)Ljava/io/File;", 1),
+        (CONTEXT, "getDataDir", "()Ljava/lang/String;", 0),
     ] {
         assert!(link(owner, name, sig, count).is_err());
     }
