@@ -10,6 +10,11 @@ on:
         options:
           - pages
           - pipeline
+      desktop_breakpoint:
+        description: Use the BSP SIGTRAP gate in both kernels and validate per-window counters
+        type: boolean
+        required: false
+        default: false
       renderer_test:
         description: Check a fixed offline document and a JavaScript click in another fresh KVM guest
         type: boolean
@@ -34,6 +39,7 @@ jobs:
     timeout-minutes: ${{ inputs.renderer_test && 90 || 65 }}
     env:
       COMPARISON: ${{ inputs.comparison }}
+      BREAKPOINT: ${{ inputs.desktop_breakpoint }}
     steps:
       - name: Check the selected renderer mode
         if: "!inputs.renderer_test && inputs.first_run != 'unchanged'"
@@ -86,6 +92,11 @@ jobs:
           ORBITA_TRACE_PACKAGE="$(< "$RUNNER_TEMP/diagnostic-libraries")"
           export ORBITA_TRACE_PACKAGE
           features=v8-browser,desktop-screenshots,test-kit,orbita-linux-abi/syscall-tail
+          case "$BREAKPOINT" in
+            true) features+=,desktop-breakpoint ;;
+            false) ;;
+            *) exit 2 ;;
+          esac
           case "$COMPARISON" in
             pages) change=command-pages ;;
             pipeline) features+=,command-pages; change=package-pipeline ;;
@@ -107,7 +118,9 @@ jobs:
         if: "!cancelled() && steps.kernels.outcome == 'success'"
         run: |
           accel=$(bash scripts/qemu-ci-cpu.sh)
-          python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --record-window --cpu-accelerator "$accel" \
+          extra=()
+          if [[ "$BREAKPOINT" == true ]]; then extra+=(--breakpoint-diagnostics); fi
+          python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --record-window "${extra[@]}" --cpu-accelerator "$accel" \
             --pkg target/orbita-commands-pkg.img --out target/yandex-proof/guest
       - name: Check the offline document in a separate fresh KVM guest
         if: "!cancelled() && inputs.renderer_test && steps.kernels.outcome == 'success'"
@@ -125,6 +138,7 @@ jobs:
             no-first-run-jitless) extra=(--yandex-no-first-run --jitless) ;;
             *) exit 2 ;;
           esac
+          if [[ "$BREAKPOINT" == true ]]; then extra+=(--breakpoint-diagnostics); fi
           accel=$(bash scripts/qemu-ci-cpu.sh kvm)
           python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --renderer-test \
             "${extra[@]}" --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \

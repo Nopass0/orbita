@@ -436,7 +436,12 @@ fn the_second_polled_slot_includes_retries_that_have_not_consumed_their_bytes() 
 
 #[test]
 fn a_fault_on_either_cpu_forbids_dispatch_and_replay_of_both_frames() {
-    for (current, peer) in [(Stop::UserFault, Stop::Syscall), (Stop::Timer, Stop::UserFault)] {
+    for (current, peer) in [
+        (Stop::UserFault, Stop::Syscall),
+        (Stop::Timer, Stop::UserFault),
+        (Stop::Breakpoint, Stop::Syscall),
+        (Stop::Timer, Stop::Breakpoint),
+    ] {
         let mut fs = Store::new();
         let (mut m, mut r, _) = desktop(&mut fs);
         let outcome = m.with_pair(&mut r, |worker, _, leader| {

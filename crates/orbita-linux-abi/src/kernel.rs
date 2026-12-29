@@ -16,6 +16,9 @@ pub enum Stop {
     Syscall,
     /// The process exhausted its current quantum.
     Timer,
+    /// A verified BSP #BP stop. The frame holds the post-instruction
+    /// hardware RIP. Synchronous SIGTRAP must precede any user resumption.
+    Breakpoint,
     /// The CPU killed this user context. Registers are stale and must never
     /// be dispatched, enqueued or resumed, even when the parent survives.
     UserFault,

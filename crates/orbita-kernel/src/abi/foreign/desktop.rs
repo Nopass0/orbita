@@ -31,6 +31,9 @@ pub(in crate::abi) fn gdtr_matches_bsp_owner() -> bool {
     primary::stack_owner() && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
 }
 
+#[cfg(feature = "desktop-breakpoint")]
+const BREAKPOINT_STOP: u64 = 3;
+
 static OWNER: AtomicU64 = AtomicU64::new(0);
 // Only set after Slice::start has checked ownership and hidden the SDK window.
 // Never used to enable disk access or the Telegram delivery channel.
@@ -95,6 +98,27 @@ extern "win64" fn page_stop(address: u64, error: u64) -> bool {
     stack_bsp() && super::v2_stack::capture(address, error)
 }
 
+// Called by the CPL3 interrupt gate with IF masked. No locks, memory
+// service, user pointers, device access or scheduling on the TSS stack.
+#[cfg(feature = "desktop-breakpoint")]
+extern "win64" fn breakpoint_stop() -> bool {
+    #[cfg(feature = "parallel-quantum")]
+    if pair::active() {
+        return false;
+    }
+    let root = OWNER.load(Ordering::Relaxed);
+    if root == 0 || !RUNNING.load(Ordering::Relaxed)
+        || root != cpu::read_cr3() || smp_ap::apic_id() != BSP.load(Ordering::Acquire)
+        || !syscall::ring3_active() || syscall::switch_pending()
+        || REASON.load(Ordering::Relaxed) != 0
+    {
+        return false;
+    }
+    STOP_TICK.store(timestamp(), Ordering::Relaxed);
+    REASON.store(BREAKPOINT_STOP, Ordering::Relaxed);
+    true
+}
+
 pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize) -> bool {
     if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
         return false;
@@ -109,6 +133,10 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     unsafe { cpu::install_page_stop(primary::capture) };
     #[cfg(feature = "test-v2-stack")]
     unsafe { cpu::install_page_stop(page_stop) };
+    // SAFETY: one BSP registration before user entry. The callback
+    // checks the running owner and records a stop only for that root.
+    #[cfg(feature = "desktop-breakpoint")]
+    unsafe { orbita_arch_x86_64::breakpoint::install(breakpoint_stop) };
     kernel::install(Services {
         enter,
         #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
@@ -511,6 +539,8 @@ fn stopped_reason(reason: u64) -> Option<Stop> {
     match reason {
         abi::SYSCALL => Some(Stop::Syscall),
         abi::TIMER => Some(Stop::Timer),
+        #[cfg(feature = "desktop-breakpoint")]
+        BREAKPOINT_STOP => Some(Stop::Breakpoint),
         syscall::FAULT_KILL_SENTINEL => Some(Stop::UserFault),
         _ => None,
     }
@@ -567,6 +597,12 @@ fn run_frame(
     }
     let captured = syscall::captured_frame();
     if captured.cr3 != root || captured.rip >= 1 << 47 || captured.rsp >= 1 << 47 {
+        return None;
+    }
+    #[cfg(feature = "desktop-breakpoint")]
+    if REASON.load(Ordering::Relaxed) == BREAKPOINT_STOP
+        && (code != 0 || captured.code32 != 0 || stopped() != Some(root) || syscall::switch_pending())
+    {
         return None;
     }
     *regs = context::registers(captured, fs);

@@ -498,6 +498,25 @@ def pointer_activity(body):
                 first_commit=first, accepted_commit=accepted)
 
 
+def breakpoint_activity(log, body):
+    """Accept one final family total. Never attribute it to an individual thread."""
+    prefix = "linux: Wayland breakpoint"
+    if prefix not in log:
+        return {}
+    count = r"(0|[1-9][0-9]{0,18})"
+    hit = re.search(r"^linux: Wayland breakpoints stop frames=" + count
+                    + " restored=" + count + " terminated=" + count + " invalid=" + count
+                    + r"\r?$", body, re.M)
+    stops = [sample for sample in STATS.finditer(body) if sample[1] == "stop"]
+    if not hit or log.count(prefix) != 1 or len(stops) != 1 or hit.start() < stops[0].end():
+        return {"invalid_breakpoint_activity": True}
+    frames, restored, terminated, invalid = map(int, hit.groups())
+    if restored > frames:
+        return {"invalid_breakpoint_activity": True}
+    return {"breakpoint_activity": dict(frames=frames, restored=restored,
+                                         terminated=terminated, invalid=invalid)}
+
+
 def faults(log, mapped, job):
     """Attribute only counters and fixed CPU categories to this mapped window."""
     begin, end = mapped.end(), job.start() if job else len(log)
@@ -505,6 +524,7 @@ def faults(log, mapped, job):
     # Boot includes an intentional ring-3 fault. Do not count that self-test.
     killed = "Orbita OS: user-mode fault - killing process, kernel continues"
     result = {"user_faults": body.count(killed)}
+    result.update(breakpoint_activity(log, body))
     if (job and job[2] == "139" and log.count("linux: Wayland stopped:") == 1
             and (activity := resume_activity(body))):
         result["resume_activity"] = activity
@@ -772,6 +792,11 @@ def check(log, proof):
         return fail("child_fault")
     if row["user_faults"]:
         return fail("user_fault")
+    events = row.get("breakpoint_activity")
+    if row.get("invalid_breakpoint_activity") or proof.get("breakpoint_diagnostics") and events is None:
+        return fail("invalid_breakpoint_activity")
+    if events and (events["terminated"] or events["invalid"] or events["restored"] != events["frames"]):
+        return fail("breakpoint_not_restored")
     if not verified:
         return fail("version_not_verified")
     if proof.get("recording_truncated"):
@@ -1001,6 +1026,8 @@ def main(opts):
     if out.exists():
         raise FileExistsError("use a new output directory")
     proof = dict(browser=getattr(opts, "browser", "chromium"), url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
+    if getattr(opts, "breakpoint_diagnostics", False):
+        proof["breakpoint_diagnostics"] = True
     if getattr(opts, "window_first", False):
         proof["window_first"] = True
     if getattr(opts, "renderer_test", False):
@@ -1047,6 +1074,8 @@ def main(opts):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--browser", choices=BROWSERS, default="chromium")
+    parser.add_argument("--breakpoint-diagnostics", action="store_true",
+                        help="require the BSP breakpoint counters in the final window report")
     parser.add_argument("--window-first", action="store_true",
                         help="open the unprimed browser before running its version control (requires mtools)")
     parser.add_argument("--renderer-test", action="store_true",

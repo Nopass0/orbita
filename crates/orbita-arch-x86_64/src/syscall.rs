@@ -271,10 +271,11 @@ orbita_x86_64_ring3_kill_restore:
     mov [r10 + 144], rax
     .endm
 
-    .if {primary_stop}
-    .global orbita_page_stop
-orbita_page_stop:
-    # The interrupted instruction must retry, with all GPRs and vectors.
+    .if {capture_stop}
+    .global orbita_interrupt_stop
+orbita_interrupt_stop:
+    # Capture the hardware return RIP verbatim. #PF retries the instruction,
+    # #BP already points to the architectural continuation.
     # No timer callback, timer acknowledgement, or syscall dispatch here.
     capture_interrupted_frame
     xor eax, eax
@@ -455,7 +456,7 @@ orbita_ring3_context_halt:
     slot_bytes = const size_of::<Ring3Context>(),
     user_fx = const RESUME_FRAME_FPU_OFFSET,
     kernel_fx = const offset_of!(Ring3Context, kernel_vectors),
-    primary_stop = const cfg!(feature = "primary-stop") as usize,
+    capture_stop = const cfg!(any(feature = "primary-stop", feature = "desktop-breakpoint")) as usize,
     fault_kill = const FAULT_KILL_SENTINEL,
     tick = sym crate::user_timer::TICK,
 );

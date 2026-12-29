@@ -57,7 +57,7 @@ impl Stats {
                 match peer {
                     Stop::Syscall => self.peer_syscalls += 1,
                     Stop::Timer => self.peer_timers += 1,
-                    Stop::UserFault => self.failures += 1,
+                    Stop::UserFault | Stop::Breakpoint => self.failures += 1,
                 }
             }
         }
@@ -204,7 +204,7 @@ fn attempt(current: &mut abi::Registers, peer: &mut abi::Registers) -> PairResul
     };
     let completion = returned.completion;
     let saved = completion.frame;
-    if reason == Stop::UserFault
+    if matches!(reason, Stop::UserFault | Stop::Breakpoint)
         || stopped() != Some(root)
         || saved.cr3 != root
         || completion.interval.cpu == bsp

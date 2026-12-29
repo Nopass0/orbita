@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Optional interrupt gate for 64-bit user breakpoints on the BSP.
+desktop-breakpoint = []
 # A private BSP entry may replace raw user-fault registers with fixed categories.
 private-fault-summary = []
 # Optional paired boot variant. Normal boots use REP OUTSB with a proven FIFO.

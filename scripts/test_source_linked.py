@@ -2,6 +2,9 @@
 from pathlib import Path
 import re
 import runpy
+import platform
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -80,6 +83,34 @@ class Evidence(unittest.TestCase):
                     result(bad, mode)
         with self.assertRaises(ValueError):
             result(rejection)
+
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
+                         and shutil.which("gcc") and shutil.which("prlimit"), "needs Linux x86-64 gcc and prlimit")
+    def test_breakpoint_fixture_requires_the_actual_program_size_and_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory, "probe")
+            probe = API["breakpoint_case"](program)
+            result = subprocess.run(["prlimit", "--core=0", "--", program],
+                                    capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, probe.output, b""))
+            self.assertEqual(API["input_file"](program, probe.executable), program.read_bytes())
+            with self.assertRaises(FileExistsError):
+                API["breakpoint_case"](program)
+        marker = (TRACE.replace("35544", str(probe.executable[0]))
+                  .replace("bytes=646", f"bytes={probe.extra}")
+                  .replace("header_bytes=848", f"header_bytes={probe.headers}")
+                  .replace("stdout=14", f"stdout={len(probe.output)}"))
+
+        def verify(log):
+            return API["metrics"](log, embedded=True, reader_profile="both", mode="normal", probe=probe)
+        self.assertEqual(verify(marker)["command"], "breakpoint")
+        for bad in (TRACE, marker.replace("sdk=0", "sdk=1"), marker.replace("exit=0", "exit=133"),
+                    marker.replace("exit=0", "exit=139"), marker.replace("stderr=0", "stderr=1"),
+                    marker.replace("enosys=0", "enosys=1")):
+            with self.assertRaises(ValueError):
+                verify(bad)
+        with self.assertRaises(ValueError):
+            API["select"]("normal", True, False, probe)
 
     def test_copy_is_not_a_stdout_probe_and_uses_the_original_program(self):
         copy = TRACE.replace("35544", "76272").replace("stdout=14", "stdout=0").replace("bytes=646", "bytes=710")

@@ -1018,7 +1018,7 @@ impl<'a> Machine<'a> {
                     self.family.charge_cpu(&mut self.local, cpu);
                     local_replies = completed;
                     #[cfg(feature = "launch-profile")]
-                    if stop != Stop::UserFault {
+                    if matches!(stop, Stop::Timer | Stop::Syscall) {
                         self.launch.entry(
                             self.family.pid(), self.tid, stop, completed, (start_pc, regs.rip), &self.tasks,
                         );
@@ -1043,6 +1043,18 @@ impl<'a> Machine<'a> {
                         if let Some(stats) = &mut self.metrics {
                             stats.trap(regs.rax);
                         }
+                    }
+                    #[cfg(not(feature = "tools"))]
+                    Some(Stop::Breakpoint) => {
+                        self.breakpoint(regs);
+                        if let Some(code) = self.exit {
+                            self.flush(true);
+                            if self.family.pid() == 1 {
+                                return Ok(Some(code));
+                            }
+                            launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
+                        }
+                        continue;
                     }
                     #[cfg(not(feature = "tools"))]
                     Some(Stop::UserFault) if self.retire_faulted_child(regs)? => continue,

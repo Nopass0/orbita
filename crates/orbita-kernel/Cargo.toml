@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Return a captured user breakpoint to the direct Linux signal owner.
+desktop-breakpoint = ["orbita-hw/desktop-breakpoint"]
 # Local developer/Live build with an embedded ring-3 reader and a private,
 # reviewed system volume. No test kit, application payload or autostart.
 desktop-source-window = [

@@ -10,6 +10,8 @@ pub(super) struct Counters {
     pub(super) local: u64,
     #[cfg(not(feature = "tools"))]
     pub(super) child_faults: u64,
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) breakpoints: Breakpoints,
     // Created only when explicitly requested by a test-kit window.
     #[cfg(not(feature = "tools"))]
     scheduled: Option<alloc::boxed::Box<[u64; 512]>>,
@@ -27,6 +29,24 @@ pub(super) struct Counters {
     pub(super) presented: u64,
     #[cfg(feature = "tools")]
     pub(super) rgb: u64,
+}
+
+/// Family totals, without registers, thread identities or user bytes.
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+#[derive(Default)]
+pub(super) struct Breakpoints {
+    pub(super) frames: u64,
+    pub(super) restored: u64,
+    pub(super) terminated: u64,
+    pub(super) invalid: u64,
+}
+
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+impl core::fmt::Display for Breakpoints {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "frames={} restored={} terminated={} invalid={}",
+               self.frames, self.restored, self.terminated, self.invalid)
+    }
 }
 
 impl Counters {

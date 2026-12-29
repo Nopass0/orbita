@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise unchanged GNU Hello, dd or bc with independent system components on a disposable OrbitaFS volume."""
+"""Exercise unchanged GNU Hello, dd, bc or the local SIGTRAP fixture with independent system components on a disposable OrbitaFS volume."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -47,7 +47,40 @@ class Case(NamedTuple):
     modules: tuple
 
 
-def select(mode, dd, bc):
+def breakpoint_case(path):
+    """Build only our local PIE. Record its bytes before the home-volume copy."""
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(path)
+    subprocess.run(["gcc", "-std=gnu17", "-O2", "-fPIE", "-pie", "-Wl,-z,noexecstack",
+                    "-Wall", "-Wextra", "-Werror", "-o", path,
+                    HERE / "fixtures/source-command/breakpoint.c"], check=True, timeout=45)
+    data = path.read_bytes()
+    # The pinned reader checks the program headers and actual dependencies.
+    # Count its single-libc preads independently for this compiler's output.
+    count, = struct.unpack_from("<H", data, 56)
+    headers = 64 + 56 * count
+    rows = list(struct.iter_unpack("<II6Q", data[64:headers]))
+    dynamic, = [row for row in rows if row[0] == 2]
+    size = dynamic[5]
+    table = list(struct.iter_unpack("<QQ", data[dynamic[2]:dynamic[2] + size]))
+    versions, = [value for tag, value in table if tag == 0x6ffffffe]
+    length, = [row[5] for row in rows if row[0] == 1 and row[1] == 4 and row[2] == row[3] == 0]
+    if (sum(tag == 1 for tag, _ in table) != 1 or versions + 16 > length
+            or [row[1] for row in rows if row[0] == 1] != [4, 5, 4, 6]):
+        raise ValueError("expected four segments and a single libc dependency")
+    aux, = struct.unpack_from("<H", data, versions + 2)
+    if not 1 <= aux <= 64 or versions + 16 + 16 * aux > length:
+        raise ValueError("invalid version table")
+    extra = size + 28 + 10 + 16 + 16 * aux
+    output = b"SIGTRAP SI_KERNEL on altstack, registers restored, three child signals verified\n"
+    return Case("breakpoint", (len(data), sha256(data).hexdigest()), headers, extra, 9, output, MODULES[:2])
+
+
+def select(mode, dd, bc, probe=None):
+    if probe is not None:
+        if dd or bc or mode != "normal" or probe.name != "breakpoint":
+            raise ValueError("breakpoint requires its own normal launch")
+        return probe
     if (dd and bc) or mode not in (CATALOG_MODES if bc else MODES):
         raise ValueError("invalid command or refusal profile")
     if bc:
@@ -70,9 +103,9 @@ def input_file(path, pin):
         return checked(stream.read(pin[0] + 1), pin)
 
 
-def fixture(root, program, system, mode, *, dd=False, bc=False):
+def fixture(root, program, system, mode, *, dd=False, bc=False, probe=None):
     """Only copy the original command. A separate package supplies system files."""
-    case = select(mode, dd, bc)
+    case = select(mode, dd, bc, probe)
     original = input_file(program, case.executable)
     donor = GAWK if bc else SYSTEM
     raw = input_file(system, donor)
@@ -108,9 +141,9 @@ def fixture(root, program, system, mode, *, dd=False, bc=False):
     return tuple(files.values())
 
 
-def metrics(serial, *, embedded, reader_profile, mode, dd=False, bc=False, batched=False):
+def metrics(serial, *, embedded, reader_profile, mode, dd=False, bc=False, batched=False, probe=None):
     """Validate the actual single-use reader, command and clock domains."""
-    case = select(mode, dd, bc)
+    case = select(mode, dd, bc, probe)
     if reader_profile not in DRIVER["PROFILES"] or batched and mode != "normal":
         raise ValueError("unexpected linked test profile")
     if any(s in serial for s in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
@@ -196,8 +229,9 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, bc=False, batch
     return result
 
 
-def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False, bc=False, batched=False):
-    case = select(mode, dd, bc)
+def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False, bc=False,
+             batched=False, probe=None):
+    case = select(mode, dd, bc, probe)
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False)
     # dd itself opens the source and destination, with no shell redirection.
@@ -233,7 +267,7 @@ def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode,
     if not serial_text.startswith(before) or serial_text.count("UEFI entry reached") != 1:
         raise ValueError("linked operation spans two boots")
     result = metrics(serial_text[len(before):], embedded=embedded, reader_profile=reader_profile,
-                     mode=mode, dd=dd, bc=bc, batched=batched)
+                     mode=mode, dd=dd, bc=bc, batched=batched, probe=probe)
     if dd and mode == "normal":
         result.update(copied_bytes=len(DATA), copy_sha256=sha256(DATA).hexdigest())
     if bc:
@@ -246,16 +280,22 @@ def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode,
 if __name__ == "__main__":
     from gui_fixture import arguments, run
     parser = arguments(__doc__)
-    parser.add_argument("--program", type=Path, required=True, help="pinned raw x86-64 GNU Hello, dd or bc")
+    parser.add_argument("--program", type=Path, help="pinned raw x86-64 GNU Hello, dd or bc")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dd", action="store_true", help="use dd to create and write a new guest file")
     group.add_argument("--bc", action="store_true", help="require a script and an indirect catalog dependency")
+    group.add_argument("--breakpoint", action="store_true",
+                       help="build the local PIE for a desktop-breakpoint kernel, omit --program")
     parser.add_argument("--system", type=Path, required=True, help="native gawk.orbimg for bc, otherwise cat.orbimg")
     parser.add_argument("--mode", choices=CATALOG_MODES, default="normal")
     parser.add_argument("--embedded", action="store_true", help="require built-in user reader and mode-only fixture")
     parser.add_argument("--batched", action="store_true", help="require the test-source-disk AHCI counters")
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
+    if args.breakpoint != (args.program is None):
+        parser.error("provide either --program or --breakpoint")
+    if args.breakpoint and args.mode != "normal":
+        parser.error("--breakpoint requires the normal system components")
     if args.batched and args.mode != "normal":
         parser.error("--batched requires a complete system read")
     if args.mode not in MODES and not args.bc:
@@ -263,9 +303,11 @@ if __name__ == "__main__":
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
-        files = fixture(directory, args.program, args.system, args.mode, dd=args.dd, bc=args.bc)
+        program = directory / "probe" if args.breakpoint else args.program
+        probe = breakpoint_case(program) if args.breakpoint else None
+        files = fixture(directory, program, args.system, args.mode, dd=args.dd, bc=args.bc, probe=probe)
         seed = "seed-source-linked" + ("-bc" if args.bc else "-dd" if args.dd else "")
         run(args, lambda *a: exercise(*a, files=files, mode=args.mode, embedded=args.embedded,
                                       reader_profile=args.reader_profile, dd=args.dd, bc=args.bc,
-                                      batched=args.batched),
+                                      batched=args.batched, probe=probe),
             cpus=1, seed=seed + "=" + str(directory))

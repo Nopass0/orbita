@@ -463,6 +463,15 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Family-wide breakpoint deliveries, successful returns and refusals.
+    /// No handler addresses or application-supplied text are exported.
+    pub fn breakpoint_activity(&self) -> Option<impl core::fmt::Display + '_> {
+        #[cfg(feature = "syscall-tail")]
+        return Some(&self.machine.metrics.as_deref()?.breakpoints);
+        #[cfg(not(feature = "syscall-tail"))]
+        None::<&str>
+    }
+
     /// Confirmed permission transitions, denials and unsupported Landlock
     /// operations. No user text, pointers, object names or process IDs.
     pub fn policy_activity(&self) -> Option<impl core::fmt::Display + '_> {

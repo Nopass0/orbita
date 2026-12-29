@@ -254,6 +254,34 @@ class ChromiumChecks(unittest.TestCase):
         self.assertTrue(row["window_shown"])
         self.assertFalse(row["passed"])
 
+    def test_breakpoint_proof_requires_one_final_private_counter_and_real_returns(self):
+        stats = "linux: Wayland breakpoints stop frames=2 restored=2 terminated=0 invalid=0\r\n"
+        flags = dict(PROOF, breakpoint_diagnostics=True)
+        log = LOG.replace("desktop job", stats + "desktop job")
+        row = check(log, flags)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["breakpoint_activity"], dict(frames=2, restored=2, terminated=0, invalid=0))
+        self.assertNotIn("stop_source", row)
+        self.assertTrue(check(log.replace(
+            "frames=2 restored=2", "frames=0 restored=0"), flags)["passed"])
+        for bad in (LOG, stats + LOG, LOG + stats, log.replace(stats, stats * 2),
+                    LOG.replace("linux: Wayland stop", stats + "linux: Wayland stop"),
+                    log.replace("restored=2", "restored=3"), log.replace("invalid=0", "invalid=00"),
+                    log.replace("terminated=0", "terminated=private/path"),
+                    log.replace("restored=2", "restored=" + "9" * 20)):
+            result = check(bad, flags)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["reason"], "invalid_breakpoint_activity")
+            self.assertNotIn("private/path", json.dumps(result))
+        for wrong in (log.replace("restored=2", "restored=1"), log.replace("invalid=0", "invalid=1"),
+                      log.replace("terminated=0", "terminated=1")):
+            self.assertEqual(check(wrong, flags)["reason"], "breakpoint_not_restored")
+        crashed = log.replace("wayland exit=0", "wayland exit=133").replace("restored=2", "restored=0")
+        report = check(crashed, dict(flags, close_sent=False))
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["reason"], "window_disappeared")
+        self.assertEqual(report["breakpoint_activity"]["restored"], 0)
+
     def test_faulted_child_cannot_be_hidden_by_a_normal_parent_exit(self):
         first = "linux: Wayland child faults first groups=1\r\n"
         stop = "linux: Wayland child faults stop groups=2\r\n"

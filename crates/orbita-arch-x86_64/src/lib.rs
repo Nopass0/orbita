@@ -22,6 +22,8 @@ macro_rules! vector_asm {
 
 #[cfg(feature = "private-fault-summary")]
 pub mod private_fault;
+#[cfg(feature = "desktop-breakpoint")]
+pub mod breakpoint;
 pub mod smp_ap;
 pub mod ap_user;
 pub mod gdt;
@@ -228,7 +230,7 @@ pub mod cpu {
         jb 7f
         je 44f
         add rsp, 8          # leave exactly the CPL3 interrupt frame
-        jmp orbita_page_stop
+        jmp orbita_interrupt_stop
     44:
         .else
         jz 7f
@@ -342,6 +344,7 @@ pub mod cpu {
     /// Name for a CPU-fault vector handled by the bootstrap IDT.
     const fn fault_name(vector: u64) -> &'static str {
         match vector {
+            3 => "#BP breakpoint",
             6 => "#UD invalid opcode",
             8 => "#DF double fault",
             13 => "#GP general protection",

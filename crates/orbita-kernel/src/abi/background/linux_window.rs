@@ -534,6 +534,10 @@ impl Session {
         {
             report.record(format_args!("linux: {label} tasks {phase} {tasks}"));
         }
+        #[cfg(all(feature = "test-kit", feature = "desktop-breakpoint"))]
+        if phase == "stop" && !self.telegram() && let Some(activity) = app.breakpoint_activity() {
+            report.line(format_args!("linux: {label} breakpoints stop {activity}"));
+        }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));
             if phase == "stop" && let Some(lookups) = app.child_lookups() {

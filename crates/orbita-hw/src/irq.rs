@@ -80,6 +80,16 @@ impl IdtEntry {
     }
 }
 
+// The bootstrap IDT belongs to the BSP. APs have private tables.
+#[cfg(feature = "desktop-breakpoint")]
+fn install_breakpoint(idt: &mut [IdtEntry; 256]) {
+    let gate = &mut idt[3];
+    gate.set_handler(orbita_arch_x86_64::breakpoint::stub_addr());
+    // Interrupt gate, present and callable from CPL3. The interrupt
+    // mask stays set until the captured frame returns to the kernel.
+    gate.attributes = 0xee;
+}
+
 static mut IDT: [IdtEntry; 256] = [IdtEntry::missing(); 256];
 static mut HANDLERS: [Option<IrqHandler>; 256] = [None; 256];
 
@@ -112,6 +122,9 @@ pub fn install_bootstrap_idt() -> IdtInstallReport {
             .set_handler(cpu::general_protection_stub_addr());
         (*idt_ptr.add(PAGE_FAULT_VECTOR as usize)).set_handler(cpu::page_fault_stub_addr());
 
+        #[cfg(feature = "desktop-breakpoint")]
+        install_breakpoint(&mut *core::ptr::addr_of_mut!(IDT));
+
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
             base: core::ptr::addr_of!(IDT) as u64,
@@ -141,5 +154,29 @@ pub fn dispatch(vector: u8) -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(all(test, feature = "desktop-breakpoint"))]
+#[test]
+fn only_vector_three_is_callable_from_user_mode() {
+    let mut table = [IdtEntry::missing(); 256];
+    for gate in &mut table {
+        gate.set_handler(0xffff_8000_0000_1234);
+    }
+    install_breakpoint(&mut table);
+    for (index, gate) in table.iter().copied().enumerate() {
+        let pc = u64::from(gate.offset_low)
+            | u64::from(gate.offset_mid) << 16
+            | u64::from(gate.offset_high) << 32;
+        let selector = gate.selector;
+        assert_eq!((selector, gate.ist), (8, 0));
+        if index == 3 {
+            assert_eq!(gate.attributes, 0xee);
+            assert_eq!(pc, orbita_arch_x86_64::breakpoint::stub_addr());
+        } else {
+            assert_eq!(gate.attributes, 0x8e);
+            assert_eq!(pc, 0xffff_8000_0000_1234);
+        }
     }
 }

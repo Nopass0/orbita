@@ -107,6 +107,11 @@ pub(super) struct Local {
     alt: Alt,
     // Only a frame emitted by this runtime may be popped.
     frames: Vec<(u64, Alt)>,
+    // Bit i identifies the ith of at most 32 live user frames. Forked
+    // frames can be restored by the child but only the original thread
+    // may count that return. child() resets these bits on fork and exec.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    breakpoint_frames: u32,
 }
 impl Local {
     pub(super) fn cpu_id(&self) -> u32 {
@@ -499,6 +504,27 @@ impl Machine<'_> {
         Ok(0)
     }
 
+    /// Deliver one captured BSP breakpoint to this thread. Never read
+    /// instruction bytes, adjust RIP, requeue this event or dispatch RAX.
+    #[cfg(not(feature = "tools"))]
+    #[cold]
+    pub(super) fn breakpoint(&mut self, r: &mut Registers) {
+        if self.deliver_pending(r, true).is_err() {
+            self.terminate_signal(11);
+        }
+        #[cfg(feature = "syscall-tail")]
+        if let Some(stats) = &mut self.metrics {
+            match self.exit {
+                Some(133) => stats.breakpoints.terminated += 1,
+                Some(_) => stats.breakpoints.invalid += 1,
+                None => {
+                    self.local.breakpoint_frames |= 1 << (self.local.frames.len() - 1);
+                    stats.breakpoints.frames += 1;
+                }
+            }
+        }
+    }
+
     /// Dispatch a queued user signal between stops. CPU faults stay under
     /// the kernel's process termination policy.
     pub(super) fn deliver(&mut self, r: &mut Registers) -> Result<()> {
@@ -506,7 +532,7 @@ impl Machine<'_> {
         // the fault in the offending process, including after a fork.
         #[cfg(not(feature = "tools"))]
         if self.local.seccomp_trap.is_some() {
-            if self.deliver_pending(r).is_err() {
+            if self.deliver_pending(r, false).is_err() {
                 self.terminate_signal(11);
             }
             return Ok(());
@@ -518,13 +544,24 @@ impl Machine<'_> {
                 return Ok(());
             }
         }
-        self.deliver_pending(r)
+        self.deliver_pending(r, false)
     }
 
     #[cold]
-    fn deliver_pending(&mut self, r: &mut Registers) -> Result<()> {
+    fn deliver_pending(&mut self, r: &mut Registers, breakpoint: bool) -> Result<()> {
         loop {
-            let Some((i, info, trapped)) = self.local.next_delivery(&self.family) else {
+            let next = if breakpoint {
+                // x86-64 user INT3 reports SI_KERNEL with a null si_addr.
+                // A queued SIGTRAP and its sender remain independent.
+                const SIGTRAP: usize = 5;
+                let mut info = [0; 128];
+                info[..4].copy_from_slice(&(SIGTRAP as i32).to_le_bytes());
+                info[8..12].copy_from_slice(&128i32.to_le_bytes());
+                Some((SIGTRAP - 1, info, None))
+            } else {
+                self.local.next_delivery(&self.family)
+            };
+            let Some((i, info, trapped)) = next else {
                 // A disposition may have become ignored between wakeup
                 // and delivery. In that case there is no sigreturn frame.
                 self.local.finish_poll();
@@ -535,11 +572,13 @@ impl Machine<'_> {
             };
             let sig = i as u64 + 1;
             let act = self.dispositions[i];
+            if (breakpoint || trapped.is_some())
+                && (act.handler <= 1 || !self.local.unmasked(1 << i))
+            {
+                self.terminate_signal(sig);
+                return Ok(());
+            }
             if let Some(nr) = trapped {
-                if act.handler <= 1 || !self.local.unmasked(1 << i) {
-                    self.terminate_signal(sig);
-                    return Ok(());
-                }
                 r.rax = nr;
             }
             if act.ignored(sig) {
@@ -609,7 +648,7 @@ impl Machine<'_> {
                 r.rflags,
                 0x2b,
                 0,
-                0,
+                if breakpoint { 3 } else { 0 }, // REG_TRAPNO
                 saved_mask,
                 0,
                 fp,
@@ -681,6 +720,16 @@ impl Machine<'_> {
             return Err(14);
         }
         self.local.frames.pop();
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        {
+            let bit = 1 << self.local.frames.len();
+            if self.local.breakpoint_frames & bit != 0 {
+                self.local.breakpoint_frames &= !bit;
+                if let Some(stats) = &mut self.metrics {
+                    stats.breakpoints.restored += 1;
+                }
+            }
+        }
         self.local.mask = mask & !IMMUTABLE;
         self.local.alt = alt;
         *r = saved;
@@ -688,6 +737,8 @@ impl Machine<'_> {
     }
 }
 
+#[cfg(all(test, not(feature = "tools")))]
+mod breakpoint;
 #[cfg(test)]
 mod no_new_privs;
 

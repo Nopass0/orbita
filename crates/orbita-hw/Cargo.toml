@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Only IDT[3] becomes callable from ring 3.
+desktop-breakpoint = ["orbita-arch-x86_64/desktop-breakpoint"]
 # Require a single DMA for an already requested contiguous archive span.
 archive-batch = []
 # Strictly read-only, fixed-medium BOT admission for a selected boot device.
