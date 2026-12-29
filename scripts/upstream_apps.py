@@ -37,6 +37,7 @@ OFFICIAL = {
                          ("telegram.org", "t.me", "telegram-cdn.org", "cdn4.telesco.pe"), None),
 }
 YANDEX_SHA256 = "049a39a5e23f7203ffc3065bad5cad2d5565ad9431ad3b589da1c279d9c0c545"
+YANDEX_FILES = {"yandex_browser": 307_981_736, "chrome_crashpad_handler": 1_724_304}
 # Reviewed amd64 bootstrap release. A subsequent client download is not
 # part of this package. Never run its maintainer scripts on the host.
 DISCORD_VERSION = "1.0.177"
@@ -206,10 +207,11 @@ def inventory(path, *, delivery=False):
         identity = {}
         with stream.extractfile(item) as file:
             header = file.read(20)
-            # Only the two bounded, reviewed members. The digest binds all
-            # bytes, including the prefix already consumed by the classifier.
-            if (key.parent.as_posix() == "usr/share/discord" and len(rows) < 96
-                    and DISCORD_FILES.get(key.name) == item.size
+            # Only the two reviewed executable pairs. Include the prefix
+            # already consumed by the classifier in the first page.
+            sizes = {"usr/share/discord": DISCORD_FILES,
+                     "opt/yandex/browser": YANDEX_FILES}.get(key.parent.as_posix(), {})
+            if (len(rows) < 96 and sizes.get(key.name) == item.size
                     and not item.mode & 0o6000 and not item.issparse()):
                 identity = program_pages(file, header, item.size)
         if header.startswith(b"#!"):
@@ -355,6 +357,11 @@ def inspect_deb(path, name, cache=None, output=None, builder=None):
         resources = sorted(row["name"] for row in catalog["yandex_data"])
         helpers = browser_helpers(catalog)
         private = browser_libraries(catalog)
+    elif (name == "yandex-browser-stable" and alternative == "/opt/yandex/browser/yandex_browser"
+          and deb.digest(path) == YANDEX_SHA256):
+        # Inspect only. Do not authorize a new executable based on this report.
+        helpers = browser_helpers(catalog)
+        report["scope"] = "browser_and_crash_handler"
     launcher = output is not None and name == "discord"
     inputs = libraries(cache, DISCORD_PACKAGES if launcher else None) if cache else []
     args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=helpers,

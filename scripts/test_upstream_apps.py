@@ -191,6 +191,39 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private library"):
                 select(entries)
 
+    def test_browser_page_identities_bind_each_exact_member_including_short_last_page(self):
+        from test_deb_command import CODE, deb, record
+        main, helper = CODE + b"m" * 4121, CODE + b"h" * 135
+        root = "opt/yandex/browser/"
+        names = {"yandex_browser": len(main), "chrome_crashpad_handler": len(helper)}
+        deb(self.file, record(root + "yandex_browser", main, 0o755),
+            record(root + "chrome_crashpad_handler", helper, 0o755),
+            record("opt/other/chrome_crashpad_handler", helper, 0o755),
+            record("opt/other/yandex_browser", main, 0o4755), name="yandex-browser-stable")
+        with patch.object(apps, "YANDEX_FILES", names):
+            entries = apps.inventory(self.file)["entries"]
+        for row, data in zip(entries[:2], [main, helper], strict=True):
+            pages = [hashlib.sha256(data[i:i+4096]).digest() for i in range(0, len(data), 4096)]
+            self.assertEqual(row["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(row["page_table_sha256"], hashlib.sha256(b"".join(pages)).hexdigest())
+            self.assertEqual(row["pages"], len(pages))
+        for row in entries[2:] + apps.inventory(self.file)["entries"]:
+            self.assertNotIn("page_table_sha256", row)
+
+    def test_inspection_selects_crash_handler_only_for_the_verified_archive(self):
+        self.file.write_bytes(b"local input")
+        entries = [dict(path="/opt/yandex/browser/" + name, bytes=size, format="x86-64", privileged=False)
+                   for name, size in apps.YANDEX_FILES.items()]
+        catalog = dict(candidates=2, entries=entries)
+        with patch.object(apps, "inventory", return_value=catalog), patch.object(apps.deb, "run") as run:
+            apps.inspect_deb(self.file, "yandex-browser-stable")
+            self.assertEqual(run.call_args.args[0].helper, [])
+            with patch.object(apps, "YANDEX_SHA256", apps.deb.digest(self.file)):
+                result = apps.inspect_deb(self.file, "yandex-browser-stable")
+            self.assertEqual(result["scope"], "browser_and_crash_handler")
+            self.assertEqual(run.call_args.args[0].helper, ["chrome_crashpad_handler"])
+            self.assertIsNone(run.call_args.args[0].output)
+
     def test_yandex_handler_is_bound_to_the_reviewed_regular_executable(self):
         helper = dict(path="/opt/yandex/browser/chrome_crashpad_handler", bytes=1724304,
                       format="x86-64", privileged=False)

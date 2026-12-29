@@ -260,6 +260,9 @@ def closure(selection, report):
                 layout = source_layout.summarize(path)
                 if layout is not None:
                     helper["source_layout"] = layout
+                    if os.environ.get("ORBITA_QA_SOURCE_READER") == "1":
+                        from source_reader_probe import probe
+                        helper["host_reader"] = probe(path, layout)
                 report.setdefault("helper_programs", {})[key.name] = helper
             if role == "program":
                 layout = source_layout.summarize(path)
