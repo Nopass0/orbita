@@ -453,6 +453,13 @@ impl<'a> Desktop<'a> {
         m.tail.outcome(m.family.current_lookups())
     }
 
+    /// Primary exit syscall and last child status actually consumed by wait.
+    /// Excludes peeks, failed copies, task ids, guest pointers and file names.
+    #[cfg(feature = "source-outcome")]
+    pub fn wait_outcome(&self) -> impl core::fmt::Display + '_ {
+        self.machine.family.wait_outcome()
+    }
+
     /// Numeric history of the same first stopped group as launch_outcome().
     #[cfg(feature = "source-outcome")]
     pub fn child_outcome(&self) -> Option<impl core::fmt::Display + '_> {

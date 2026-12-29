@@ -59,6 +59,18 @@ impl Source {
 
 impl Session {
     #[cfg(feature = "desktop-usb-outcome")]
+    pub(super) fn profile_completed(&self, error: bool) {
+        let (Some(pid), Some(app)) = (self.presented_owner, self.app.as_ref()) else {
+            return;
+        };
+        let s = app.statistics();
+        orbita_platform::log_record_fmt(format_args!(
+            "usb-wait: pid={pid} error={} children={} protocol={} {}",
+            u8::from(error), s.child_faults, s.protocol_errors, app.wait_outcome(),
+        ));
+    }
+
+    #[cfg(feature = "desktop-usb-outcome")]
     pub(super) fn profile_failed(&self, error: bool) {
         let Source::Window(Window::Source { profile: Some(t), .. }, ..) = &self.source else {
             return;
@@ -98,6 +110,10 @@ impl Session {
         if let Some(mut t) = profile.take()
             && let Some(receipt) = t.presented(owner, self.frames, micros())
         {
+            #[cfg(feature = "desktop-usb-outcome")]
+            {
+                self.presented_owner = Some(owner);
+            }
             orbita_platform::log_record_fmt(format_args!("{receipt}"));
             #[cfg(feature = "desktop-source-reader-root")]
             if let Some(pid) = t.private_reader {

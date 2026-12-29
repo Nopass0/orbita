@@ -43,6 +43,9 @@ def observe(before, after):
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
             continue
+        if line.startswith("usb-wait:"):
+            desktop_failure.consume_wait(line.rstrip("\r\n"), result)
+            continue
         if line.startswith("usb-child:"):
             desktop_failure.add_child(line.rstrip("\r\n"), result)
             continue
@@ -168,6 +171,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
     if setup is not None:
         report["setup"] = setup.report
+        report["interaction_confirmed"] = setup.report["returned"]
+        report["installation_completed"] = False
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)

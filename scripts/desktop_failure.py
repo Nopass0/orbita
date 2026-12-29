@@ -143,6 +143,37 @@ def add_child(line, job):
     child.update(recent=recent, proc=proc)
 
 
+WAIT_FIELDS = ("pid", "error", "children", "protocol", "exit_call", "reaped", "api", "copied", "exec", "status")
+
+
+def consume_wait(line, job):
+    """Preserve the raw exit status. A return to Files says nothing about installation."""
+    if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
+            or not line.startswith("usb-wait: ") or len(line) > 220):
+        raise ValueError("unexpected post-window report")
+    row = {}
+    for field, value in zip(WAIT_FIELDS, line[10:].split(" "), strict=True):
+        key, raw = value.split("=")
+        if key != field:
+            raise ValueError("unknown post-window field")
+        row[key] = number(raw)
+    if (row.pop("pid") != job["pid"] or row["exit_call"] not in (0, 60, 231)
+            or row["api"] not in (0, 1, 2) or row["reaped"] >= 1 << 32
+            or any(row[k] > 1 for k in ("error", "copied", "exec"))
+            or bool(row["api"]) != bool(row["reaped"])):
+        raise ValueError("invalid wait report")
+    raw = row["status"]
+    if (not row["reaped"] and (raw or row["exec"] or row["copied"])
+            or raw > 255 << 8 or raw & 255 and raw > 64):
+        raise ValueError("bad wait status")
+    if row["reaped"]:
+        if raw & 255:
+            row["child_signal"] = raw
+        else:
+            row["child_exit"] = raw >> 8
+    job["wait"] = row
+
+
 def parse(line, job):
     """Match the current job before its first window or exit. Never return log text."""
     if any(key in job for key in ("mount_ms", "exit", "failure")):

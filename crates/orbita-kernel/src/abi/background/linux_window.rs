@@ -333,6 +333,8 @@ pub(super) struct Session {
     seconds: u64,
     started: u64,
     frames: u64,
+    #[cfg(feature = "desktop-usb-outcome")]
+    presented_owner: Option<u32>,
     #[cfg(feature = "test-kit")]
     last_surface: Option<(u32, u32)>,
     turns: u64,
@@ -380,6 +382,8 @@ impl Session {
             seconds: 0,
             started: monotonic_ms(),
             frames: 0,
+            #[cfg(feature = "desktop-usb-outcome")]
+            presented_owner: None,
             #[cfg(feature = "test-kit")]
             last_surface: None,
             turns: 0,
@@ -719,6 +723,8 @@ impl Session {
                 if !matches!(result, Ok(Some(0))) {
                     self.profile_failed(result.is_err());
                 }
+                #[cfg(feature = "desktop-usb-outcome")]
+                self.profile_completed(result.is_err());
                 self.report("stop");
                 #[cfg(feature = "parallel-quantum")]
                 if self.telegram() {

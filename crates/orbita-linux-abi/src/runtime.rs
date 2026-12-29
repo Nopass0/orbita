@@ -738,6 +738,10 @@ impl<'a> Machine<'a> {
             334 => self.rseq(a, b as u32 as u64, c as u32 as u64, d as u32),
             60 => {
                 self.exit_thread((a & 255) as i32);
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                if self.exit.is_some() {
+                    self.family.primary_exit(60);
+                }
                 Ok(0)
             }
             202 => self.futex(args),
@@ -753,6 +757,8 @@ impl<'a> Machine<'a> {
             39 => Ok(self.family.local_pid()),
             231 => {
                 self.exit = Some((a & 255) as i32);
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                self.family.primary_exit(231);
                 Ok(0)
             }
             63 => self.utsname(a),

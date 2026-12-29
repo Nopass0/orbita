@@ -25,6 +25,8 @@ pub(super) mod pidfd;
 pub(super) mod pids;
 use pids::{Actor, NEWPID, Scope};
 mod priority;
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+mod reaped;
 #[cfg(not(feature = "tools"))]
 pub(super) mod usage;
 pub(super) mod scripts;
@@ -157,6 +159,8 @@ struct Branch {
 
 #[derive(Clone, Copy)]
 struct Zombie {
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    execed: bool,
     parent: u64,
     group: u64,
     status: i32,
@@ -165,6 +169,8 @@ struct Zombie {
 }
 
 pub(super) struct Family {
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    receipt: reaped::Receipt,
     active: Identity,
     queue: VecDeque<Branch>,
     zombies: BTreeMap<u64, Zombie>,
@@ -201,6 +207,8 @@ impl Default for Family {
                 userns: Namespace::default(),
             },
             queue: VecDeque::new(),
+            #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+            receipt: reaped::Receipt::default(),
             zombies: BTreeMap::new(),
             pidfds: BTreeMap::new(),
             next: 1,
@@ -472,6 +480,8 @@ impl Family {
             if !matches!(req.report, Report::Info { keep: true, .. }) {
                 #[cfg(not(feature = "tools"))]
                 self.active.usage.children.include(child.usage);
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                self.record_wait(req.report, child);
                 self.zombies.remove(&id);
                 if let Some(handle) = self.pidfds.remove(&id) {
                     handle.reaped();
@@ -822,6 +832,8 @@ impl Machine<'_> {
                 desc.release_pid(id);
             }
             self.family.zombies.insert(id, Zombie {
+                #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+                execed: b.identity.execed,
                 parent,
                 group: b.identity.group.id(),
                 status,

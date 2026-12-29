@@ -19,6 +19,34 @@ def parse(text):
 
 
 class LaunchStop(unittest.TestCase):
+    def test_completed_window_separates_child_status_and_parent_exit(self):
+        observe = TRIAL["observe"]
+        row = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+               "api=1 copied=1 exec=1 status=512\n")
+        before = LOAD + WINDOW
+        job = observe("", before + row + EXIT)
+        self.assertEqual(job["exit"], 1)
+        self.assertEqual(job["wait"]["child_exit"], 2)
+        self.assertNotIn("child_signal", job["wait"])
+        fault = observe("", before + row.replace("status=512", "status=11") + EXIT)
+        self.assertEqual(fault["wait"]["child_signal"], 11)
+        self.assertNotIn("child_exit", fault["wait"])
+        empty = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=0 reaped=0 "
+                 "api=0 copied=0 exec=0 status=0\n")
+        self.assertNotIn("child_exit", observe("", before + empty + EXIT)["wait"])
+        for log in (LOAD + row, before + row + row, before + EXIT + row,
+                    before + empty.replace("copied=0", "copied=1"),
+                    before + row.replace("status=512", "status=513"),
+                    before + row.replace("exit_call=231", "exit_call=59"),
+                    before + row.replace("pid=2", "pid=3"),
+                    before + row.replace("reaped=1", "reaped=0"),
+                    before + row.replace("api=1", "api=3"),
+                    before + row.replace("status=512", "status=65536"),
+                    before + row.replace("exec=1", "exec=2"),
+                    before + row.rstrip() + " extra=123\n"):
+            with self.assertRaises(ValueError):
+                observe("", log)
+
     def test_stopped_child_companion_is_bounded_and_belongs_to_the_same_snapshot(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"
