@@ -1,5 +1,6 @@
 """Offline checks of the Discord launcher profile. No vendor binaries are used."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -99,6 +100,34 @@ class Launcher(unittest.TestCase):
                 apps.inventory(sample)
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_final_partial_program_page_uses_only_source_bytes(self):
+        for size in (20, 4095, 4096, 4097, 8192, 8283):
+            raw = CODE + bytes(size-len(CODE))
+            out = io.BytesIO()
+            table = b"".join(hashlib.sha256(raw[i:i+4096]).digest() for i in range(0, size, 4096))
+            row = apps.program_pages(io.BytesIO(raw[20:]), raw[:20], len(raw), out)
+            self.assertEqual(out.getvalue(), table)
+            self.assertEqual(row, dict(pages=len(table)//32, sha256=hashlib.sha256(raw).hexdigest(),
+                                       page_table_sha256=hashlib.sha256(table).hexdigest()))
+        for size in (0, 18, len(raw)-1, len(raw)+1):
+            with self.assertRaises(ValueError):
+                apps.program_pages(io.BytesIO(raw[20:]), raw[:20], size)
+
+    def test_inventory_hashes_only_reviewed_names_and_complete_exact_sizes(self):
+        root = "./usr/share/discord/"
+        launcher, helper = CODE + b"x", CODE + bytes((1 << 20) + 1) + b"y"
+        deb(self.package, record(root+"discord", launcher, 0o755),
+            record(root+"updater_bootstrap", helper, 0o755),
+            record("./usr/lib/updater_bootstrap", helper, 0o755),
+            record(root+"other", launcher, 0o755))
+        with patch.object(apps, "DISCORD_FILES", {"discord": len(launcher), "updater_bootstrap": len(helper)}):
+            rows = apps.inventory(self.package)["entries"]
+        hashed = {row["path"]: row["sha256"] for row in rows if "sha256" in row}
+        self.assertEqual(hashed, {
+            "/usr/share/discord/discord": hashlib.sha256(launcher).hexdigest(),
+            "/usr/share/discord/updater_bootstrap": hashlib.sha256(helper).hexdigest()})
+        self.assertFalse(any("sha256" in row for row in apps.inventory(self.package)["entries"]))
+
     def test_pinned_deb_chooses_only_the_reviewed_inputs(self):
         root = "./usr/share/discord/"
         deb(self.package, record(root + "discord", CODE, 0o755),
@@ -144,6 +173,7 @@ class Launcher(unittest.TestCase):
                 row = json.loads(report.read_text())
                 self.assertIs(row["launched"], False)
                 self.assertEqual(row["inspection"]["scope"], "launcher")
+                self.assertEqual(row["inspection"]["helper_programs"]["updater_bootstrap"]["dependencies"], [])
                 self.assertEqual(row["inspection"]["requested_helpers"], ["updater_bootstrap"])
                 self.assertEqual(row["inspection"]["requested_resources"], ["launcher.conf"])
                 self.assertEqual(row["inspection"]["requested_dlopen"], ["libwayland-client.so.0", "libxkbcommon.so.0"])

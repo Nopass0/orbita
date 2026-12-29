@@ -137,6 +137,30 @@ YANDEX_DATA = frozenset((
 ))
 
 
+def program_pages(file, header, length, output=None):
+    """Measure complete bytes and a sequence of 4-KiB page digests without padding."""
+    whole = hashlib.sha256()
+    table = hashlib.sha256()
+    remaining = length
+    if not 0 < len(header) <= min(4096, length):
+        raise ValueError("invalid program prefix")
+    while remaining:
+        count = min(remaining, 4096)
+        chunk = header + file.read(count - len(header))
+        if len(chunk) != count:
+            raise ValueError("short program in package")
+        value = hashlib.sha256(chunk).digest()
+        whole.update(chunk)
+        table.update(value)
+        if output is not None and output.write(value) != len(value):
+            raise ValueError("incomplete program page table")
+        remaining -= count
+        header = b""
+    if file.read(1):
+        raise ValueError("unexpected program length")
+    return dict(sha256=whole.hexdigest(), pages=(length + 4095) // 4096, page_table_sha256=table.hexdigest())
+
+
 def inventory(path, *, delivery=False):
     """List executable candidates by header. Never resolve links or run launcher scripts."""
     if delivery and deb.digest(path) != YANDEX_SHA256:
@@ -179,8 +203,15 @@ def inventory(path, *, delivery=False):
         if not item.mode & 0o111 or ".so" in key.name or item.size < 2:
             return
         # A pipe is walked once, and never seeks based on package paths.
+        identity = {}
         with stream.extractfile(item) as file:
             header = file.read(20)
+            # Only the two bounded, reviewed members. The digest binds all
+            # bytes, including the prefix already consumed by the classifier.
+            if (key.parent.as_posix() == "usr/share/discord" and len(rows) < 96
+                    and DISCORD_FILES.get(key.name) == item.size
+                    and not item.mode & 0o6000 and not item.issparse()):
+                identity = program_pages(file, header, item.size)
         if header.startswith(b"#!"):
             kind = "script"
         elif (len(header) == 20 and header.startswith(b"\x7fELF\x02\x01\x01")
@@ -193,7 +224,7 @@ def inventory(path, *, delivery=False):
         counts["candidates"] += 1
         if len(rows) < 96:
             rows.append(dict(path="/" + str(key), bytes=item.size, format=kind,
-                             privileged=bool(item.mode & 0o6000)))
+                             privileged=bool(item.mode & 0o6000), **identity))
 
     deb.archive_members(path, visit)
     if supplied is not None:
@@ -306,14 +337,16 @@ def discord_selection(catalog):
 
 
 def inspect_deb(path, name, cache=None, output=None, builder=None):
-    if output and name == "discord":
+    verified_launcher = (name == "discord" and (output is not None
+                         or (path.stat().st_size == DISCORD_SIZE and deb.digest(path) == DISCORD_SHA256)))
+    if verified_launcher:
         discord_release(path)
     catalog = inventory(path, delivery=bool(output and name == "yandex-browser-stable"))
     alternative = unique_program(catalog, name)
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
     resources, helpers, private = [], [], []
-    if output and name == "discord":
+    if verified_launcher:
         resources, helpers = discord_selection(catalog)
         report["scope"] = "launcher"
     elif output:

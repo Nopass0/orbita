@@ -255,6 +255,12 @@ def closure(selection, report):
         else:
             direct = needed(path, key, role=role)
             pending.update(direct)
+            if role == "helper":
+                helper = dict(dependencies=sorted(direct))
+                layout = source_layout.summarize(path)
+                if layout is not None:
+                    helper["source_layout"] = layout
+                report.setdefault("helper_programs", {})[key.name] = helper
             if role == "program":
                 layout = source_layout.summarize(path)
                 if layout is not None:
