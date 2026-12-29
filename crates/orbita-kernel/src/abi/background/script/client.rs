@@ -46,7 +46,8 @@ pub(in crate::abi) fn request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
         if r.a1 | r.a2 | r.a3 != 0 || !RUNTIME.lock().as_ref().is_some_and(|r| r.protocols.client) {
             return FAILED;
         }
-        let channel = Arc::new(Mutex::new(Exchange::new(now)));
+        // The private SDK peer never belongs to a tab or wakes one.
+        let channel = make_channel(Exchange::new(now), 0);
         return client.open(Peer(channel)).unwrap_or(FAILED);
     }
     if !client.owns(r.a1) {

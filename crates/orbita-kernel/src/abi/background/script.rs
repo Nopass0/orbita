@@ -17,6 +17,13 @@ pub(crate) use callback::PULSE;
 type Channel = Arc<Mutex<callback::Channel>>;
 #[cfg(not(feature = "web-v8-wait"))]
 type Channel = Arc<Mutex<Exchange>>;
+
+fn make_channel(exchange: Exchange, _group: u64) -> Channel {
+    #[cfg(feature = "web-v8-wait")]
+    let exchange = callback::Channel::new(exchange, _group);
+    Arc::new(Mutex::new(exchange))
+}
+
 struct Runtime {
     protocols: ScriptProtocols,
     memory: ScriptMemory,
@@ -285,9 +292,7 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
     } else {
         Exchange::new(monotonic_ms())
     };
-    #[cfg(feature = "web-v8-wait")]
-    let channel = callback::Channel::new(channel, _group);
-    let channel = Arc::new(Mutex::new(channel));
+    let channel = make_channel(channel, _group);
     // A native worker owns a complete private root. Desktop job and
     // memory accounting therefore apply independently to every tab.
     let worker = Worker {
