@@ -8,6 +8,9 @@ use orbita_hw::{
     usb_storage::{BootDevice, Bulk},
 };
 
+#[cfg(feature = "desktop-usb-port")]
+mod port;
+
 /// Connected root-port disk IDs never repeat. Check the sticky connection
 /// change bit even between periodic scans and immediately on controller loss.
 pub(super) fn observe(bus: &Bus) {
@@ -57,6 +60,24 @@ impl Endpoints {
         &mut self,
         transfer: impl FnOnce(&mut Device, &mut Host, u8) -> Result<T>,
     ) -> Result<T> {
+        self.selected(|device, host, interface| {
+            if !device.attached(host) {
+                return Err("USB storage changed before transfer");
+            }
+            let result = transfer(device, host, interface)?;
+            if !device.attached(host) {
+                return Err("USB storage changed during transfer");
+            }
+            Ok(result)
+        })
+    }
+
+    // Authenticate the route anew for every stage under one exclusive
+    // lease. Nothing can replace either the controller or the device.
+    fn selected<T>(
+        &mut self,
+        run: impl FnOnce(&mut Device, &mut Host, u8) -> Result<T>,
+    ) -> Result<T> {
         let mut lease = Lease::acquire()?;
         for bus in &mut lease.0 {
             let Some(device) = bus.devices.iter_mut().find(|d| d.disk == Some(0)) else {
@@ -72,14 +93,7 @@ impl Endpoints {
             {
                 return Err("USB boot path mismatch");
             }
-            if !device.attached(host) {
-                return Err("USB storage changed before transfer");
-            }
-            let result = transfer(device, host, interface)?;
-            if !device.attached(host) {
-                return Err("USB storage changed during transfer");
-            }
-            return Ok(result);
+            return run(device, host, interface);
         }
         Err("USB boot storage unavailable")
     }
@@ -103,16 +117,29 @@ impl Bulk for Endpoints {
         if !read_command(bytes) {
             return Err("unverified USB command");
         }
+        #[cfg(feature = "desktop-usb-port")]
+        if port::ACTIVE_PATH {
+            return self.selected(|d, h, _| port::issue(d, h, port::Stage::Command(bytes), None));
+        }
         self.transfer(|device, host, _| device.bulk(host, Some(bytes), None, None))
     }
 
     fn recv(&mut self, bytes: &mut [u8]) -> Result<usize> {
+        #[cfg(feature = "desktop-usb-port")]
+        if port::ACTIVE_PATH && (1..=65536).contains(&bytes.len()) {
+            return self.selected(|d, h, _| port::issue(d, h, port::Stage::Input(bytes), None));
+        }
         self.transfer(|device, host, _| device.bulk(host, None, Some(bytes), None))
     }
 
     fn recv_with_work(&mut self, bytes: &mut [u8], work: &mut dyn FnMut()) -> Result<usize> {
         // Only the READ(10) data phase carries a callback. Use the ordinary
         // device lease, route check, completion event and disconnect checks.
+        #[cfg(feature = "desktop-usb-port")]
+        if port::ACTIVE_PATH && (1..=65536).contains(&bytes.len()) {
+            return self
+                .selected(|d, h, _| port::issue(d, h, port::Stage::Input(bytes), Some(work)));
+        }
         self.transfer(|device, host, _| device.bulk(host, None, Some(bytes), Some(work)))
     }
 

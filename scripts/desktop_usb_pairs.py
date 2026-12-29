@@ -25,6 +25,8 @@ WITH_AP = COMBINED + "-smp"
 FAST_FULL = "fast-full"
 FAST_INDEX = "fast-index"
 INDEX_POLICIES = (FAST_FULL, FAST_INDEX)
+FAST_PORT = "fast-port"
+FULL_TRIALS = (FAST_PORT,)
 
 # All names are internal constants. The caller can only select one row.
 # Compact media have their own disk, command and acceptance criteria.
@@ -46,11 +48,12 @@ PAIRS = {
     "gdtr-cow-media": Pair(MEDIA, "gdtr-cow", BOTH),
     COMBINED: Pair(FAST, switch="--base-media-pair"),
     FAST_INDEX: Pair("desktop-usb-index", FAST_FULL, FAST, "--fast-index-pair"),
+    FAST_PORT: Pair("desktop-usb-port", FAST_FULL, FAST, "--fast-port-pair"),
 }
 
 MEASURED = tuple(name for name, pair in PAIRS.items() if pair.profile)
 MEDIA_POLICIES = tuple(name for name, pair in PAIRS.items()
-                       if pair.extra == FAST or MEDIA in pair.extra.split(","))
+                       if name in FULL_TRIALS or pair.extra == FAST or MEDIA in pair.extra.split(","))
 
 
 def lookup(name):
@@ -72,6 +75,11 @@ def fields(name):
 
 def valid_sample(name, switches, *, profile, full, run):
     """Both sides of a matched probe need its exact command-line option."""
+    for trial in FULL_TRIALS:
+        option = PAIRS[trial].switch
+        if name == trial or option in switches:
+            return (name in (FAST_FULL, trial) and run and full is True and not profile
+                    and switches == {option})
     index_switch = PAIRS[FAST_INDEX].switch
     if name in INDEX_POLICIES or index_switch in switches:
         return (name in INDEX_POLICIES and run and not profile and switches == {index_switch}

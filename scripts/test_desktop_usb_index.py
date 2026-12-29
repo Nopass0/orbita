@@ -146,6 +146,41 @@ class Summary(unittest.TestCase):
                                button_release_to_login=ft.bounds(500, None, login)))
                 (folder / "results.json").write_text(json.dumps(r))
 
+    def test_fast_port_requires_one_consistent_switch_and_two_matching_full_images(self):
+        trial = cases.FAST_PORT
+        flag = "--fast-port-pair"
+        self.assertEqual(cases.fields(trial),
+                         (trial, FULL, cases.FAST, "desktop-usb-port", flag, "-", "1"))
+        for policy in [trial, FULL]:
+            self.assertTrue(cases.valid_sample(policy, {flag}, run=True, full=True, profile=False))
+            for options, run, full, profile in [
+                (set(), True, True, False), ({flag, "--usb-pair"}, True, True, False),
+                ({flag}, False, True, False), ({flag}, True, False, False), ({flag}, True, True, True),
+            ]:
+                self.assertFalse(cases.valid_sample(policy, options, run=run, full=full, profile=profile))
+        self.assertFalse(cases.valid_sample(INDEX, {flag}, run=True, full=True, profile=False))
+        self.assertFalse(cases.valid_sample(trial, {"--fast-index-pair"}, run=True, full=True, profile=False))
+
+        efi = self.root / trial
+        efi.write_bytes(trial.encode())
+        for rank in API["RANKS"]:
+            target = self.root / f"{rank}-{trial}"
+            target.mkdir()
+            data = json.loads((self.root / f"{rank}-{FULL}/results.json").read_text())
+            data.update(sample=target.name, efi_sha256=sha256(efi.read_bytes()).hexdigest(),
+                        device_read_operations_after_selection=999)
+            sample = target / "results.json"
+            sample.write_text(json.dumps(data))
+        args = self.root, trial, self.root / FULL, efi
+        options = dict(run_button=True, full_system=True)
+        report = self.compare(*args, **options)
+        self.assertEqual(report["system_index_by_policy"], {FULL: False, trial: False})
+        self.assertEqual(report["device_pair"]["paired_median"], dict(bytes=0, operations=-1))
+        data["common_fat"]["program"][0] += 1
+        sample.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            self.compare(*args, **options)
+
     def test_keeps_slowdowns_and_reduced_device_traffic_separate(self):
         report = self.compare(*self.args, **self.options)
         self.assertEqual(report["control"], FULL)

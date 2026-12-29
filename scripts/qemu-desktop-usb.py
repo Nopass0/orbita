@@ -310,6 +310,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         raise ValueError("comparison requires different release kernels")
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     mixed = variant == cases.FAST_INDEX
+    fixed = mixed or variant in cases.FULL_TRIALS
     if (mixed and (not run_button or full_system is not None)) or (not mixed and type(full_system) is not bool):
         raise ValueError("only fast-index compares different system modes and requires Run")
     allocation = None
@@ -333,7 +334,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
             sample = f"{rank}-{policy}"
             folder = out / (sample + ("-smp" if cpus == 2 else ""))
             data = json.loads((folder / "results.json").read_text())
-            if mixed:
+            if fixed:
                 located = index_check.checked(data.get("common_fat"), CLIENT)
                 if (allocation is not None and located != allocation
                         or data.get("system_files") != index_check.metadata(CLIENT, expected_index)):
@@ -341,7 +342,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 allocation = located
             elif "common_fat" in data or "system_files" in data:
                 raise ValueError("unexpected comparison medium evidence")
-            if variant == cases.COMBINED or mixed:
+            if variant == cases.COMBINED or fixed:
                 cases.check_evidence(data.get("topology"), cpus)
                 if any(type(data.get(key)) is not int for key in
                        ("double_clicks", "run_clicks", "welcome_clicks", "device_writes")):
@@ -423,7 +424,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                                row["run_release_to_welcome"] + row["run_hold"] != row["press_to_welcome"]):
                 raise ValueError("mismatched Run press and release times")
             frames[folder.name] = frame_bounds(data, run_button)
-            if mixed and frames[folder.name] is None:
+            if fixed and frames[folder.name] is None:
                 raise ValueError("the archive comparison requires QMP capture boundaries")
             rows.append(row)
         samples[policy] = rows
@@ -434,7 +435,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                   gesture="run" if run_button else "double",
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields},
                   **frame_timing.comparison(frames))
-    if mixed:
+    if fixed:
         report.update(control=control, system_index_by_policy=indices, common_fat=allocation,
                       system_files={p: index_check.metadata(CLIENT, flag) for p, flag in indices.items()})
     else:
@@ -445,7 +446,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         report["device_after_selection"] = operations
     if variant in (*MEDIA_POLICIES, *MEASURED):
         report.update(control=control, device_reads_after_selection_bytes=io)
-    if variant == cases.COMBINED or mixed:
+    if variant == cases.COMBINED or fixed:
         device = reader.deltas(operations, (control, variant), ("bytes", "operations"))
         report.update(topology=topology, device_pair=device,
                       paired_spread=dict(host_ns=replies.spread(changes),
@@ -601,7 +602,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:
         BUILD["require_archive_only"](volume)
-    if policy in cases.INDEX_POLICIES:
+    if policy in cases.INDEX_POLICIES or policy in cases.FULL_TRIALS:
         report.update(common_fat=index_check.allocation(root / "packages.img", CLIENT),
                       system_files=index_check.metadata(CLIENT, not full_system))
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -612,15 +613,16 @@ def boot_trial(args):
     # Bind the sample to the program and EFI verified on FAT readback.
     # No guest-supplied label or filename reaches the report.
     loaded = {}
-    mixed = getattr(args, "fast_index_pair", False)
+    fixed = getattr(args, "fast_index_pair", False) or any(
+        cases.PAIRS[trial].switch in switches(args) for trial in cases.FULL_TRIALS)
 
     def media(path):
         if loaded:
             raise ValueError("one USB boot per sample")
-        order = dict(first=index_check.inputs(CLIENT)) if mixed else {}
+        order = dict(first=index_check.inputs(CLIENT)) if fixed else {}
         data = BUILD["build"](path, args.efi, args.system, args.index, [args.program], **order)
         files = data["files"]
-        if mixed:
+        if fixed:
             index_check.check_files(CLIENT, files, BUILD["LOADER"], args.index is not None)
         if files[CLIENT["MAIN"]] != dict(zip(("bytes", "sha256"), CLIENT["PROGRAM"], strict=True)):
             raise ValueError("different program on launch medium")
@@ -631,7 +633,7 @@ def boot_trial(args):
     def trial(qmp, out, root, verifier):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         paired = {key: True for key in ("local_pair", "group_pair", "csw_pair", "r128_pair") if getattr(args, key, False)}
-        if mixed:
+        if fixed:
             paired["check_cpus"] = 1
         elif getattr(args, "base_media_pair", False):
             paired["check_cpus"] = 2 if args.check_ap else 1
@@ -671,6 +673,9 @@ def main():
                         help="record device operations in both profiled reader kernels")
     parser.add_argument("--check-ap", action="store_true",
                         help="run a separate second-CPU series and require kernel worker receipts")
+    for trial in cases.FULL_TRIALS:
+        parser.add_argument(cases.PAIRS[trial].switch, action="store_true",
+                            help=f"compare {trial} with the fast full archive on a matched layout")
     parser.add_argument("--fast-index-pair", action="store_true",
                         help="compare the pinned archive and per-page index at the same physical file offsets")
     parser.add_argument("--base-media-pair", action="store_true",
