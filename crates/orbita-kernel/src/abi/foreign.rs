@@ -834,6 +834,10 @@ fn install_stack(
         }
         map(root, base, STACK_SIZE, stack.pointer() - base, stack.data(), 3)?;
     }
+    Ok(initial_frame(root, program, stack))
+}
+
+fn initial_frame(root: u64, program: &Program<'_>, stack: &native::Stack) -> ResumeFrame {
     let mut frame = ResumeFrame::zeroed();
     frame.cr3 = root;
     frame.rip = program.entry();
@@ -841,7 +845,7 @@ fn install_stack(
     frame.rsp = stack.pointer();
     frame.rflags = 0x202;
     frame.fpu = context::Registers::default().fpu;
-    Ok(frame)
+    frame
 }
 
 /// The caller selects privileges explicitly. A missing file or task must
@@ -1279,6 +1283,13 @@ fn execute(
     #[cfg(not(any(feature = "test-source-plan", feature = "desktop-source-window")))]
     let compact: Option<(AddressSpace, u64)> = None;
     let reader = compact.is_some();
+    // The private high-page reader has already passed reader_address_space.
+    // Do not change the desktop, linked client, script or worker paths.
+    #[cfg(feature = "test-source-leaves-profile")]
+    let source_reader = reader
+        && matches!(&origin, Origin::Reader(source::Input::Command(_), _))
+        && !cfg!(feature = "parallel-quantum")
+        && desktop::stack_bsp() && scheduler::foreground_free();
     #[cfg(feature = "test-v2-stack")]
     let stack_pages = if v2_console
         && !reader
@@ -1337,6 +1348,8 @@ fn execute(
         None
     };
     let _startup = StartupGuard;
+    #[cfg(feature = "test-source-leaves-profile")]
+    let reader_root_us = source_reader.then(source::micros);
     let (guard, root) = Root::console(
         root, program.entry(), stack.pointer(), startup, reader,
         #[cfg(feature = "test-v2-root")]
@@ -1347,6 +1360,8 @@ fn execute(
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);
     #[cfg(feature = "test-v2-stack-profile")]
     let install_us = mark_stack();
+    #[cfg(feature = "test-source-leaves-profile")]
+    let reader_install_us = source_reader.then(source::micros);
     #[cfg(feature = "test-v2-buffers-profile")]
     if let Some(owner) = guard.direct.as_ref() {
         scheduler::begin_console_buffers(owner).ok_or("run: cannot observe private installation")?;
@@ -1359,6 +1374,10 @@ fn execute(
     } else {
         None
     };
+    #[cfg(feature = "test-source-leaves")]
+    let mut joined = false;
+    #[cfg(all(feature = "test-source-leaves-profile", not(feature = "test-source-leaves")))]
+    let joined = false;
     #[cfg(feature = "test-v2-image")]
     let (initial, image_pages) = if fixed_shadows.is_some() {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
@@ -1366,7 +1385,19 @@ fn execute(
             .ok_or("run: private console image unavailable")?;
         (install_stack(root, program, &stack, stack_bytes)?, Some(pages))
     } else {
-        (install(root, program, &stack, stack_bytes)?, None)
+        #[cfg(feature = "test-source-leaves")]
+        let frame = if source_reader {
+            let owner = guard.direct.as_ref().ok_or("run: private reader root required")?;
+            scheduler::install_source_reader(owner, program, &stack, stack_bytes)
+                .ok_or("run: private reader installation unavailable")?;
+            joined = true;
+            initial_frame(root, program, &stack)
+        } else {
+            install(root, program, &stack, stack_bytes)?
+        };
+        #[cfg(not(feature = "test-source-leaves"))]
+        let frame = install(root, program, &stack, stack_bytes)?;
+        (frame, None)
     };
     #[cfg(not(feature = "test-v2-image"))]
     let initial = install(root, program, &stack, stack_bytes)?;
@@ -1389,6 +1420,8 @@ fn execute(
     };
     #[cfg(feature = "test-v2-stack-profile")]
     let installed_us = mark_stack();
+    #[cfg(feature = "test-source-leaves-profile")]
+    let reader_installed_us = source_reader.then(source::micros);
     let start = super::monotonic_ms();
     let (state, frame) = if let Some(answer) = answer {
         dialog::restore(root, answer)?
@@ -1607,6 +1640,15 @@ fn execute(
     if let Some(buffers) = buffers {
         launch_record(records.as_deref_mut(), format_args!(
             "v2-buffers: pid={pid} {buffers}"
+        ));
+    }
+    #[cfg(feature = "test-source-leaves-profile")]
+    if let (Some(begin), Some(install), Some(end)) =
+        (reader_root_us, reader_install_us, reader_installed_us)
+    {
+        launch_record(records.as_deref_mut(), format_args!(
+            "source-leaves: pid={pid} joined={} root_us={} install_us={}",
+            u8::from(joined), install.saturating_sub(begin), end.saturating_sub(install),
         ));
     }
     #[cfg(feature = "test-source-prefix")]

@@ -2,6 +2,8 @@
 //! including failure at each allocation before and after publishing code.
 use super::*;
 
+#[cfg(feature = "source-leaves")]
+mod leaves;
 mod v2;
 
 const PAGE: u64 = PAGE_SIZE as u64;

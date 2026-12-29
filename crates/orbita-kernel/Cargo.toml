@@ -181,6 +181,9 @@ test-v2-image = ["test-v2-fixed", "orbita-mm/console-image"]
 # Compare scratch storage for the stopped direct reader and console only.
 test-v2-buffers-profile = ["test-v2-image", "test-source-direct-root", "test-source-high-page"]
 test-v2-buffers = ["test-v2-buffers-profile"]
+# Compare two installations of the same authenticated ring-3 reader.
+test-source-leaves-profile = ["test-v2-buffers"]
+test-source-leaves = ["test-source-leaves-profile", "orbita-mm/source-leaves"]
 # Separate the Linux leader and private file namespace from mapping time.
 test-v2-files-profile = ["test-v2-stack-profile", "orbita-process/console-profile"]
 test-v2-files = ["test-v2-files-profile", "orbita-process/demand-private"]

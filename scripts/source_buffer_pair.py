@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare heap and inline on one KVM host. The --efi argument selects the heap kernel."""
+"""Compare two cold console profiles on one KVM host. --efi selects the control."""
 from copy import copy
 from functools import partial
 import hashlib
@@ -17,15 +17,20 @@ HERE = Path(__file__).resolve().parent
 SBASE = runpy.run_path(str(HERE / "qemu-source-sbase.py"))
 TOOLS = ("cat", "wc", "cksum")
 POLICIES = ("heap", "inline")
+LEAVES = ("split", "joined")
 ORDERS = (POLICIES, POLICIES[::-1], POLICIES)
 INTERVALS = ("enter_to_dispatch_us", "enter_to_entry_us", "enter_to_return_us",
              "enter_to_terminal_us", "enter_to_present_us", "reader_prepare_us",
              "install_us", "setup_us")
 
 
-def schedule():
+def intervals(policies):
+    return INTERVALS + (("reader_root_us", "reader_install_us") if policies == LEAVES else ())
+
+
+def schedule(policies=POLICIES):
     """Keep each pair adjacent. Rotate the first tool between rounds."""
-    for index, order in enumerate(ORDERS):
+    for index, order in enumerate((policies, policies[::-1], policies)):
         for tool in TOOLS[index:] + TOOLS[:index]:
             for policy in order:
                 yield index + 1, tool, policy
@@ -40,7 +45,8 @@ def verify(out, case, profile, policy):
     # Review the complete boot log after shutdown as well as the live
     # observation. A second boot or late panic invalidates the whole pair.
     log = (out / "serial.log").read_text(errors="replace")
-    result = SBASE["first_metrics"](log, case, True, profile, policy)
+    leaves = policy if policy in LEAVES else None
+    result = SBASE["first_metrics"](log, case, True, profile, "inline" if leaves else policy, leaves)
     raw = (out / "results.json").read_bytes()
     if raw != (json.dumps(result, indent=2) + "\n").encode():
         raise ValueError(f"{out.name}: live and final observations disagree")
@@ -48,32 +54,38 @@ def verify(out, case, profile, policy):
     # first_metrics already checked both sets of policy-dependent counters.
     fixed = {k: v for k, v in result.items()
              if not k.endswith("_us") and k not in ("install_buffers", "buffer_profile")}
+    if leaves:
+        fixed.pop("reader_leaves")
+        fixed["command_buffers"] = result["install_buffers"]["command"]
     result["enter_to_return_us"] = result["enter_to_dispatch_us"] + result["dispatch_to_return_us"]
     return fixed, dict(results_sha256=hashlib.sha256(raw).hexdigest(),
-                       **{k: result[k] for k in INTERVALS})
+                       **{k: result[k] for k in intervals(LEAVES if leaves else POLICIES)})
 
 
-def summarize(pairs):
-    """Signed differences are within pairs, even when inline ran first."""
-    if len(pairs) != len(ORDERS) or tuple(map(tuple, pairs)) != ORDERS:
+def summarize(pairs, policies=POLICIES):
+    """Subtract the control within each pair, including the reversed round."""
+    if policies not in (POLICIES, LEAVES) or tuple(map(tuple, pairs)) != (policies, policies[::-1], policies):
         raise ValueError("incomplete or reordered trials")
-    deltas = [{k: pair["inline"][k] - pair["heap"][k] for k in INTERVALS}
-              for pair in pairs]
-    medians = {policy: {k: median(pair[policy][k] for pair in pairs) for k in INTERVALS}
-               for policy in POLICIES}
-    return dict(pairs=[dict(**pair, inline_minus_heap=delta) for pair, delta in zip(pairs, deltas)],
-                medians=medians, median_inline_minus_heap={k: median(d[k] for d in deltas) for k in INTERVALS})
+    before, after = policies
+    keys = intervals(policies)
+    change = f"{after}_minus_{before}"
+    deltas = [{k: pair[after][k] - pair[before][k] for k in keys} for pair in pairs]
+    medians = {p: {k: median(pair[p][k] for pair in pairs) for k in keys} for p in policies}
+    return {"pairs": [{**pair, change: delta} for pair, delta in zip(pairs, deltas, strict=True)],
+            "medians": medians, f"median_{change}": {k: median(d[k] for d in deltas) for k in keys}}
 
 
 def compare(args):
     if args.cpu_accelerator != "kvm":
         raise ValueError("paired timings require KVM")
-    kernels = {"heap": args.efi, "inline": args.inline_efi}
+    joined = getattr(args, "joined_efi", None)
+    policies = LEAVES if joined else POLICIES
+    kernels = {policies[0]: args.efi, policies[1]: joined or args.inline_efi}
     digests = {key: fingerprint(path) for key, path in kernels.items()}
-    if digests["heap"] == digests["inline"]:
+    if len(set(digests.values())) != 2:
         raise ValueError("expected two distinct kernels")
     SBASE["DRIVER"]["inspect"](args.pkg, embedded=True)
-    report = args.out / "buffer-pairs.json"
+    report = args.out / ("reader-pairs.json" if joined else "buffer-pairs.json")
     if report.exists() or any(args.out.glob("first-*")):
         raise FileExistsError("refusing to mix first-use trials with previous results")
     pairs = {tool: [{} for _ in ORDERS] for tool in TOOLS}
@@ -84,14 +96,15 @@ def compare(args):
             root = Path(temp).resolve() / tool
             root.mkdir()
             cases[tool] = SBASE["fixture"](args.archives, tool, root, first_command=True)
-        for boot, (number, tool, policy) in enumerate(schedule(), 1):
+        for boot, (number, tool, policy) in enumerate(schedule(policies), 1):
             guest = copy(args)
             guest.efi = kernels[policy]
             guest.out = args.out / f"first-{tool}-{number}-{policy}"
             print(f"Boot {boot}: {guest.out.name}", flush=True)
             subprocess.run(["bash", HERE / "qemu-ci-cpu.sh", "kvm"], check=True)
             exercise = partial(SBASE["first"], case=cases[tool], command_image=True,
-                               command_files=args.command_files, command_buffers=policy)
+                               command_files=args.command_files, command_buffers="inline" if joined else policy,
+                               reader_leaves=policy if joined else None)
             # Only the immutable host files are shared. run creates a new
             # UEFI variable store, ESP, OrbitaFS volume and QEMU process.
             gui_fixture.run(guest, exercise, cpus=1,
@@ -102,7 +115,9 @@ def compare(args):
             pairs[tool][number - 1][policy] = dict(
                 boot=boot, path=guest.out.name + "/results.json", **sample)
     results = dict(accelerator="kvm", cpus=1, command_files=args.command_files, kernel_sha256=digests,
-                   commands={tool: summarize(pairs[tool]) for tool in TOOLS})
+                   commands={tool: summarize(pairs[tool], policies) for tool in TOOLS})
+    if joined:
+        results["command_buffers"] = "inline"
     with report.open("x") as stream:
         json.dump(results, stream, indent=2)
         stream.write("\n")
@@ -111,6 +126,8 @@ def compare(args):
 if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
     parser.add_argument("--archives", type=Path, required=True)
-    parser.add_argument("--inline-efi", type=Path, required=True)
+    variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--inline-efi", type=Path, help="compare heap with inline buffers")
+    variant.add_argument("--joined-efi", type=Path, help="compare two inline reader installations")
     parser.add_argument("--command-files", choices=("eager", "demand"), required=True)
     compare(parser.parse_args())

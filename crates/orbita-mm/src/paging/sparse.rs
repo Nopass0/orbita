@@ -23,7 +23,7 @@ pub const END: u64 = (SLOTS.end as u64) << 39;
 pub const LIMIT: u64 = 2 << 20;
 const PRIVATE: u64 = 1 << 9;
 const COPY_FLAGS: u64 = PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC;
-const TABLE: u64 = PRIVATE | PRESENT | USER | WRITABLE;
+pub(super) const TABLE: u64 = PRIVATE | PRESENT | USER | WRITABLE;
 const PAGE: u64 = PAGE_SIZE as u64;
 const LEVELS: [u32; 3] = [39, 30, 21];
 

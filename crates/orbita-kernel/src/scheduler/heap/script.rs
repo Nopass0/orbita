@@ -82,7 +82,7 @@ impl Mapping {
         })
     }
 
-    #[cfg(feature = "test-source-prefix")]
+    #[cfg(any(feature = "test-source-prefix", feature = "test-source-leaves"))]
     pub(super) fn private(&self) -> bool {
         matches!(self.0, State::Private)
     }

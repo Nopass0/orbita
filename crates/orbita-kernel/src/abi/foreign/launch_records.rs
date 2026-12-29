@@ -17,8 +17,10 @@ pub(crate) struct LaunchRecords {
     #[cfg(not(feature = "test-v2-buffers-profile"))]
     early: orbita_platform::DeferredRecords<384>,
     // A single bounded reader record must not force synchronous serial I/O.
-    #[cfg(feature = "test-v2-buffers-profile")]
+    #[cfg(all(feature = "test-v2-buffers-profile", not(feature = "test-source-leaves-profile")))]
     early: orbita_platform::DeferredRecords<512>,
+    #[cfg(feature = "test-source-leaves-profile")]
+    early: orbita_platform::DeferredRecords<640>,
     #[cfg(feature = "test-source-return")]
     destination: Destination,
 }

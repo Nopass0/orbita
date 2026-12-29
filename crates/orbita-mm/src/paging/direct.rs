@@ -7,6 +7,8 @@ use crate::{PERSISTENT_FRAMES, PageFrame, PersistentFrameAllocator, PhysAddr};
 use core::mem::MaybeUninit;
 use spin::Mutex;
 
+#[cfg(feature = "source-leaves")]
+mod leaves;
 #[cfg(test)]
 mod tests;
 

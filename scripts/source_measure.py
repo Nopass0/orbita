@@ -92,9 +92,13 @@ def command_install(log, requested, source, trial):
     trial.update(image_regions=3, image_pages=3, image_flushes=1)
 
 
-def command_buffers(log, profile, source, trial, reader):
+def command_buffers(log, profile, source, trial, reader, *, reader_leaves=None):
     """Verify the observed scratch allocations against the actual mapped extents."""
     count = log.count("v2-buffers:")
+    if (log.count("source-leaves:") != int(reader_leaves is not None)
+            or reader_leaves is not None and (not source or profile != "inline"
+                                              or reader_leaves not in ("split", "joined"))):
+        raise ValueError("unexpected or missing reader installation measurement")
     if profile is None:
         if count:
             raise ValueError("unexpected scratch profile")
@@ -119,6 +123,19 @@ def command_buffers(log, profile, source, trial, reader):
                 raise ValueError("unexpected reader mappings")
             # The first page needs three ancestors. The stack shares two.
             batches = (3 + reader["reader_sparse_rx_bytes"] // 4096, 1 + reader["reader_stack_bytes"] // 4096)
+            if reader_leaves:
+                if i + 2 >= entries[1][0]:
+                    raise ValueError("misplaced reader installation")
+                row = re.fullmatch(r"source-leaves: pid=1 joined=([01]) root_us=(0|[1-9][0-9]{0,18}) "
+                                   r"install_us=(0|[1-9][0-9]{0,18})", lines[i + 2])
+                if not row:
+                    raise ValueError("malformed reader installation")
+                joined, root_us, install_us = map(int, row.groups())
+                if joined != int(reader_leaves == "joined") or root_us + install_us > int(hit[3]):
+                    raise ValueError("inconsistent reader installation")
+                if joined:
+                    batches = (sum(batches),)
+                trial.update(reader_leaves=reader_leaves, reader_root_us=root_us, reader_install_us=install_us)
             spans = 0
         else:
             # Only one of the first batch is a table. Firmware holes also

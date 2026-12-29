@@ -22,6 +22,10 @@ mod fresh;
 mod console_commit;
 #[cfg(feature = "test-v2-buffers-profile")]
 mod console_buffers;
+#[cfg(feature = "test-source-leaves")]
+mod source_leaves;
+#[cfg(feature = "test-source-leaves")]
+pub(crate) use source_leaves::install_source_reader;
 #[cfg(feature = "test-v2-commit-profile")]
 pub(crate) use console_commit::Seal as ConsoleSeal;
 

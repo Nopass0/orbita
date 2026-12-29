@@ -12,6 +12,11 @@ on:
         type: choice
         default: standard
         options: [standard, heap, inline, pair]
+      reader_leaves:
+        description: Compare two private reader installations with inline buffers on one KVM runner
+        type: choice
+        default: standard
+        options: [standard, pair]
       first_command:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
@@ -50,10 +55,11 @@ permissions:
 jobs:
   console:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.command_buffers == 'pair' && 80 || 55 }}
+    timeout-minutes: ${{ (inputs.command_buffers == 'pair' || inputs.reader_leaves == 'pair') && 80 || 55 }}
     env:
       COLD_PROFILE: ${{ inputs.cold_profile }}
       COMMAND_BUFFERS: ${{ inputs.command_buffers }}
+      READER_LEAVES: ${{ inputs.reader_leaves }}
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
@@ -79,6 +85,15 @@ jobs:
           PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan test_source_buffer_pair
       - name: Select matching first-use measurements
         run: |
+          case "$READER_LEAVES" in
+            standard) ;;
+            pair)
+              if [[ "$COMMAND_BUFFERS" != inline ]]; then
+                echo "The reader pair requires command_buffers=inline" >&2
+                exit 2
+              fi ;;
+            *) exit 2 ;;
+          esac
           case "$COMMAND_BUFFERS" in
             standard) ;;
             heap|inline|pair)
@@ -124,6 +139,10 @@ jobs:
           esac
           policies=("$COMMAND_BUFFERS")
           if [[ "$COMMAND_BUFFERS" = pair ]]; then policies=(heap inline); fi
+          if [[ "$READER_LEAVES" = pair ]]; then
+            cargo test --locked -p orbita-mm --lib --features source-leaves,console-image -- paging::direct::tests::reader
+            policies=(split joined)
+          fi
           kernels=()
           for policy in "${policies[@]}"; do
             selected=$features
@@ -131,12 +150,14 @@ jobs:
               standard) ;;
               heap) selected+=,test-v2-buffers-profile ;;
               inline) selected+=,test-v2-buffers ;;
+              split) selected+=,test-v2-buffers,test-source-leaves-profile ;;
+              joined) selected+=,test-v2-buffers,test-source-leaves-profile,test-source-leaves ;;
               *) exit 2 ;;
             esac
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
               --features "$selected"
             efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
-            if [[ "$COMMAND_BUFFERS" = pair ]]; then
+            if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair ]]; then
               cp "$efi" "target/buffers-$policy.efi"
               efi="target/buffers-$policy.efi"
             fi
@@ -146,7 +167,7 @@ jobs:
           python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
           sha256sum target/reader.img "${kernels[@]}" >target/source-proof/inputs.txt
       - name: Compare the same command on four new home volumes
-        if: inputs.command_buffers != 'pair'
+        if: inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair'
         run: |
           dest=target/source-proof
           cold=()
@@ -189,10 +210,14 @@ jobs:
           curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
           python3 -B scripts/test_source_sbase.py --archives "$dir"
-          if [[ "$COMMAND_BUFFERS" = pair ]]; then
+          if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair ]]; then
+            pair=(--efi target/buffers-heap.efi --inline-efi target/buffers-inline.efi)
+            if [[ "$READER_LEAVES" = pair ]]; then
+              pair=(--efi target/buffers-split.efi --joined-efi target/buffers-joined.efi)
+            fi
             sha256sum -c target/source-proof/inputs.txt
             python3 -B scripts/source_buffer_pair.py --archives "$dir" --command-files "$COLD_PROFILE" \
-              --efi target/buffers-heap.efi --inline-efi target/buffers-inline.efi --cpu-accelerator kvm \
+              "${pair[@]}" --cpu-accelerator kvm \
               --pkg target/reader.img --out target/source-proof
             sha256sum -c target/source-proof/inputs.txt
             exit 0
@@ -217,6 +242,17 @@ jobs:
       - name: Convert screenshots
         if: always()
         run: |
+          if [[ "$READER_LEAVES" = pair ]]; then
+            # Six bounded terminal captures. Keep timings and digests separate.
+            for tool in cat cksum wc; do
+              for policy in split joined; do
+                f=target/source-proof/first-$tool-1-$policy/source-sbase-$tool.ppm
+                ffmpeg -nostdin -loglevel error -threads 1 -i "$f" -frames:v 1 -threads 1 -n \
+                  -vf 'scale=1280:900:force_original_aspect_ratio=decrease:flags=lanczos' "${f%.ppm}.png"
+              done
+            done
+            exit 0
+          fi
           shopt -s nullglob
           for f in target/source-proof/*/*.ppm; do
             ffmpeg -nostdin -loglevel error -threads 1 -i "$f" -frames:v 1 -threads 1 -n "${f%.ppm}.png"
@@ -232,9 +268,10 @@ jobs:
             target/source-proof/inputs.txt
             target/source-proof/comparison.json
             target/source-proof/buffer-pairs.json
+            target/source-proof/reader-pairs.json
             target/source-proof/*/results.json
       - name: Keep comparison frames
-        if: always() && inputs.command_buffers != 'pair'
+        if: always() && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: source-command-comparison

@@ -59,6 +59,91 @@ class Pair(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         pair.verify(out, case, profile, policy)
 
+    def test_reader_publication_requires_real_scratch_counts_and_matching_pid(self):
+        case = fixtures.SbaseFirst.case()
+        out = self.args.out
+        out.mkdir()
+        reference = None
+        for policy in pair.LEAVES:
+            joined = int(policy == "joined")
+            marker = f"source-leaves: pid=1 joined={joined} root_us=1200 install_us=1500"
+            reader = f"frames=7 tables=4 spans=0 inline={2-joined} heap=0"
+            text = trace("inline").replace("frames=7 tables=4 spans=0 inline=2 heap=0",
+                                             reader + "\n" + marker)
+            parse = pair.SBASE["first_metrics"]
+            result = parse(text, case, True, "demand", "inline", policy)
+            self.assertEqual(result["reader_leaves"], policy)
+            self.assertEqual(result["install_buffers"]["reader"]["inline"], 2-joined)
+            self.assertEqual(result["install_buffers"]["command"]["inline"], 3)
+            self.assertEqual((result["reader_root_us"], result["reader_install_us"]), (1200, 1500))
+            serial = out / "serial.log"
+            serial.write_text(text)
+            (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+            fixed, row = pair.verify(out, case, "demand", policy)
+            self.assertEqual(set(row), {"results_sha256", *pair.intervals(pair.LEAVES)})
+            self.assertEqual(row["enter_to_present_us"], 18000)
+            if reference is None:
+                reference = fixed
+            else:
+                self.assertEqual(reference, fixed)
+            with self.assertRaises(ValueError):
+                parse(text, case, True, "demand", "inline")
+            with self.assertRaises(ValueError):
+                parse(text, case, True, "demand", "heap", policy)
+            wrong = reader.replace(f"inline={2-joined}", f"inline={1+joined}")
+            for invalid in (text + marker + "\n", text.replace(marker, ""),
+                            text.replace(marker, marker.replace("pid=1", "pid=2")),
+                            text.replace(marker, marker.replace(f"joined={joined}", f"joined={1-joined}")),
+                            text.replace("root_us=1200", "root_us=7200"),
+                            text.replace("install_us=1500", "install_us=-2"),
+                            text.replace(marker, "other\n" + marker), text.replace(reader, wrong),
+                            text.replace("tables=4", "tables=3"), text.replace("inline=3", "inline=2")):
+                with self.subTest(policy=policy, invalid=invalid), self.assertRaises(ValueError):
+                    parse(invalid, case, True, "demand", "inline", policy)
+            serial.write_text(text.replace("install_us=1500", "install_us=1499"))
+            with self.assertRaises(ValueError):
+                pair.verify(out, case, "demand", policy)
+
+    def test_reader_pair_changes_no_command_profile_and_keeps_all_eighteen_boots(self):
+        args = self.args
+        args.efi = args.efi.with_name("split")
+        args.efi.write_bytes(b"split")
+        args.joined_efi = args.efi.with_name("joined")
+        args.joined_efi.write_bytes(b"joined")
+        args.inline_efi = None
+        launches = []
+
+        def boot(guest, exercise, *, seed, cpus):
+            guest.out.mkdir(parents=True)
+            kw = exercise.keywords
+            self.assertEqual((cpus, guest.cpu_accelerator, kw["command_image"], kw["command_files"],
+                              kw["command_buffers"]), (1, "kvm", True, "demand", "inline"))
+            self.assertEqual(guest.efi.name, kw["reader_leaves"])
+            self.assertTrue(seed.startswith("seed-source-sbase-cold="))
+            launches.append((kw["case"], kw["reader_leaves"]))
+
+        def check(out, case, profile, policy):
+            self.assertEqual((case, policy), launches[-1])
+            return {"command": case}, dict.fromkeys(pair.intervals(pair.LEAVES), 10 if policy == "split" else 8)
+
+        with patch.dict(pair.SBASE["DRIVER"], inspect=lambda pkg, embedded: self.assertTrue(embedded)), \
+                patch.dict(pair.SBASE, fixture=lambda archives, tool, root, **kwargs: tool), \
+                patch.object(pair.gui_fixture, "run", boot), patch.object(pair, "verify", check), \
+                patch("subprocess.run") as cpu, patch("builtins.print"):
+            pair.compare(args)
+            self.assertEqual(cpu.call_count, 18)
+            with self.assertRaises(FileExistsError):
+                pair.compare(args)
+        self.assertEqual(launches, [(tool, p) for _, tool, p in pair.schedule(pair.LEAVES)])
+        results = json.loads((args.out / "reader-pairs.json").read_text())
+        self.assertEqual(results["command_buffers"], "inline")
+        self.assertEqual(set(results["kernel_sha256"]), set(pair.LEAVES))
+        for tool in pair.TOOLS:
+            self.assertEqual([p for t, p in launches if t == tool], ["split", "joined", "joined",
+                                                                    "split", "split", "joined"])
+            changes = results["commands"][tool]["median_joined_minus_split"]
+            self.assertEqual(changes, dict.fromkeys(pair.intervals(pair.LEAVES), -2))
+
     def test_order_sign_and_medians(self):
         def row(value):
             return dict.fromkeys(pair.INTERVALS, value)

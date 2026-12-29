@@ -9,6 +9,7 @@ authors.workspace = true
 private-fork = []
 compact-fixed = []
 console-image = ["compact-fixed"]
+source-leaves = []
 
 [dependencies]
 spin.workspace = true
