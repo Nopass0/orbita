@@ -13,6 +13,7 @@ import runpy
 import time
 
 import desktop_usb
+import desktop_usb_fat as fat
 import desktop_usb_profile as profile
 from gui_fixture import actions, arguments, changed, run
 
@@ -86,10 +87,10 @@ def stationary_motion(capture):
     raise ValueError("no animation inside the stationary Weston client")
 
 
-def lifecycle(before, running, after):
+def lifecycle(before, running, after, *, sectors=desktop_usb.SECTORS):
     """Require one release job between the Files gesture and a single Escape."""
-    USB["cold"](before)
-    USB["boot_state"](running)
+    USB["cold"](before, sectors=sectors)
+    USB["boot_state"](running, sectors=sectors)
     if not running.startswith(before) or not after.startswith(running):
         raise ValueError("release session changed")
     rows = [row for row in after.splitlines() if row.startswith((USB["LOAD"], USB["WINDOW"], EXIT))]
@@ -105,7 +106,7 @@ def lifecycle(before, running, after):
             or after.count("desktop-volume: programs=") != 1
             or any(tag in after for tag in ("desktop: load elf ", "[app] elf:", "unowned frame"))):
         raise ValueError("job failed or changed identity")
-    USB["boot_state"](after.replace(rows[2], "", 1))
+    USB["boot_state"](after.replace(rows[2], "", 1), sectors=sectors)
     return pid
 
 
@@ -117,12 +118,14 @@ def verify_reads(baseline, observed):
     return size, count
 
 
-def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
+def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=None):
+    sectors = desktop_usb.SECTORS if sample is None else fat.sectors(sample, pins)
+    checked = {} if sample is None else {"sectors": sectors}
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "small")
-    before, target = USB["select"](qmp, serial, key, capture, name=path.name, run_button=True)
+    before, target = USB["select"](qmp, serial, key, capture, name=path.name, run_button=True, **checked)
     baseline = DISK["media_stats"](qmp, operations=True)
-    start, released = USB["press_run"](qmp, target, serial, before)
+    start, released = USB["press_run"](qmp, target, serial, before, **checked)
     print("pressed Files Run", path, flush=True)
 
     def wait(marker, timeout, interval=.025):
@@ -132,7 +135,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
             complete = text[:text.rfind("\n") + 1]
             if marker in complete:
                 return
-            USB["boot_state"](complete)
+            USB["boot_state"](complete, sectors=sectors)
             time.sleep(interval)
         raise TimeoutError(f"missing {marker}")
 
@@ -153,7 +156,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
     first_bytes, first_operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
     center, ratio = stationary_motion(capture)
     running = serial.read_text(errors="replace")
-    USB["boot_state"](running)
+    USB["boot_state"](running, sectors=sectors)
     pressed = time.monotonic_ns()
     # The convenience key helper sleeps after sending. Observe the first
     # complete exit line immediately, including exits before key release.
@@ -171,7 +174,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
     if not start < released < opened < visible < pressed < exited <= gone:
         raise ValueError("window remained open or host observations reordered")
     final = serial.read_text(errors="replace")
-    pid = lifecycle(before, running, final)
+    pid = lifecycle(before, running, final, sectors=sectors)
     modules = sum(pin[0] for _, _, _, pin, _ in USB["FILES"]["COMPONENTS"])
     guest = profile.read(before, running, pid, 0, modules, expected=usb_profile, final=final)
     reads, operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
@@ -196,11 +199,20 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
                                         escape_to_exit_log=exited-pressed, escape_to_closed=gone-pressed))
     if guest:
         report["guest_start"] = guest
+    if sample is not None:
+        report.update(sample=sample, fat32=fat.layout(medium, sample, pins))
+        fat.measurements(report, sample, pins)
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_SMALL_FILES_PASS", json.dumps(report), flush=True)
 
 
 def boot_trial(args):
+    sample = getattr(args, "fat_sample", None)
+    if sample is not None and (sample not in fat.SAMPLES or args.out.name != sample
+                               or args.cpu_accelerator != "kvm"
+                               or args.system is not None or args.program.name != NAME
+                               or getattr(args, "usb_profile", False)):
+        raise ValueError("FAT comparison needs one pinned original on an ordinary compact boot")
     if args.program.name not in NAMES:
         raise ValueError(f"use {NAME} or the short name shm")
     DISK["validate"](args.program, PROGRAM)
@@ -217,13 +229,20 @@ def boot_trial(args):
             expected = {BUILD["LOADER"]: (len(loader), sha256(loader).hexdigest()), str(path): PROGRAM}
         if args.system is not None:
             expected[BUILD["VOLUME"]] = DISK["SYSTEM"]
-        files = BUILD["build"](image, args.efi, args.system, None, [args.program])["files"]
+        options = {"compact_fat": True} if sample and sample.endswith("-compact") else {}
+        result = BUILD["build"](image, args.efi, args.system, None, [args.program], **options)
+        files = result["files"]
+        if sample is not None:
+            layout = fat.layout(image, sample, expected)
+            if options and result["fat32"] != layout:
+                raise ValueError("compact FAT geometry changed after publication")
         if files != {name: dict(bytes=size, sha256=digest) for name, (size, digest) in expected.items()}:
             raise ValueError("unexpected boot medium or wrong client")
         pins.update(expected)
 
     args.pkg = media
-    return lambda *a: exercise(*a, path=path, pins=pins, usb_profile=getattr(args, "usb_profile", False))
+    return lambda *a: exercise(*a, path=path, pins=pins, sample=sample,
+                               usb_profile=getattr(args, "usb_profile", False))
 
 
 if __name__ == "__main__":
@@ -232,6 +251,8 @@ if __name__ == "__main__":
     parser.add_argument("--system", type=Path, help="optionally include the pinned desktop.tar")
     parser.add_argument("--usb-profile", action="store_true",
                         help="verify launch stages for a client using only embedded libraries")
+    parser.add_argument("--fat-sample", choices=fat.SAMPLES,
+                        help="check an ordinary or compact mirrored volume in a fresh release pair")
     args = parser.parse_args()
     if args.usb_profile and args.system is not None:
         parser.error("--usb-profile requires a client-only USB medium")

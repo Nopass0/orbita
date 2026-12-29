@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, compact-fat]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|compact-fat)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -220,7 +220,11 @@ jobs:
               -o target/usb-startup-tests
             target/usb-startup-tests --test-threads=1
           fi
-          if [[ "$RELEASE_PAIR" == compact-names || "$RELEASE_PAIR" == compact-profile ]]; then
+          if [[ "$RELEASE_PAIR" == compact-names || "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == compact-fat ]]; then
+            if [[ "$RELEASE_PAIR" == compact-fat ]]; then
+              PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_fat
+              cargo test --locked -p orbita-fs --lib -- fat::
+            fi
             if [[ "$RELEASE_PAIR" == compact-profile ]]; then features+=,desktop-usb-profile; fi
             cargo test --locked -p orbita-compat --lib --features source-window,source-desktop-disk
             cargo test --locked -p orbita-shell --lib --features source-desktop-disk
@@ -270,8 +274,8 @@ jobs:
           if images[0] == images[1]:
               raise ValueError("identical release kernels")
           PYTHON
-      - name: Open the same Debian Weston client under two names on fresh USB boots
-        if: inputs.release_pair == 'compact-names' || inputs.release_pair == 'compact-profile'
+      - name: Open the unchanged Debian Weston client on fresh USB boots
+        if: inputs.release_pair == 'compact-names' || inputs.release_pair == 'compact-profile' || inputs.release_pair == 'compact-fat'
         run: |
           measure=()
           if [[ "$RELEASE_PAIR" == compact-profile ]]; then measure+=(--usb-profile); fi
@@ -281,15 +285,36 @@ jobs:
           dpkg-deb -x "target/$package" target/weston
           original=target/weston/usr/bin/weston-simple-shm
           echo "381e550976bd0060e6d795bf82f35ca9625a15a3779401beb49ad218ed85b43c  $original" | sha256sum -c -
-          cp "$original" target/shm
           mkdir target/source-proof
+          if [[ "$RELEASE_PAIR" == compact-fat ]]; then
+            for sample in first-standard first-compact second-compact second-standard third-standard third-compact; do
+              bash scripts/qemu-ci-cpu.sh kvm
+              python3 -B scripts/qemu-desktop-small.py --cpu-accelerator kvm \
+                --efi target/desktop-compact.efi --program "$original" --fat-sample "$sample" \
+                --out "target/source-proof/$sample"
+            done
+            PYTHONPATH=scripts python3 -B - "$original" <<'PYTHON'
+          from pathlib import Path
+          import desktop_usb_fat as fat
+          import json, runpy, sys
+          trial = runpy.run_path("scripts/qemu-desktop-small.py")
+          root = Path("target/source-proof")
+          result = fat.summarize(root, Path("target/desktop-compact.efi"), Path(sys.argv[1]),
+                                 trial["NAME"], trial["PROGRAM"])
+          print("FAT32 paired changes", result["paired_median"])
+          (root / "summary").mkdir()
+          (root / "summary/results.json").write_text(json.dumps(result, indent=2) + "\n")
+          PYTHON
+            exit 0
+          fi
+          cp "$original" target/shm
           for program in "$original" target/shm; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-small.py --cpu-accelerator kvm \
               --efi target/desktop-compact.efi --program "$program" --out "target/source-proof/${program##*/}" "${measure[@]}"
           done
       - name: Verify and copy the unmodified release executable
-        if: inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile'
+        if: inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat'
         run: |
           python3 -B - <<'PY'
           from pathlib import Path
@@ -310,7 +335,7 @@ jobs:
                   raise ValueError("missing Telegram executable")
           PY
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat'
         run: |
           mkdir target/source-proof
           control=base
@@ -472,7 +497,7 @@ jobs:
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Save only public window captures and numeric measurements
-        if: always()
+        if: always() && inputs.release_pair != 'compact-fat'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: first-desktop-window
@@ -496,3 +521,72 @@ jobs:
             target/source-proof/first-*/desktop-selected.png
             target/source-proof/first-*/desktop-welcome.png
             target/source-proof/first-*/desktop-after-click.png
+      - name: Keep completed numeric results if a FAT comparison stops early
+        if: failure() && inputs.release_pair == 'compact-fat'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-partial
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/*/results.json
+      - name: Check full-resolution captures and per-boot size
+        id: fat_frames
+        if: always() && inputs.release_pair == 'compact-fat'
+        env:
+          COMPLETE: ${{ job.status == 'success' }}
+        run: |
+          PYTHONPATH=scripts python3 -B - <<'PYTHON'
+          from pathlib import Path
+          import desktop_usb_fat as fat
+          import os
+          for sample in fat.SAMPLES:
+              fat.check_frames(Path("target/source-proof", sample), complete=os.environ["COMPLETE"] == "true")
+          PYTHON
+      - name: Save original first-standard window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-first-standard
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/first-standard/small-*.png
+      - name: Save original first-compact window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-first-compact
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/first-compact/small-*.png
+      - name: Save original second-standard window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-second-standard
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/second-standard/small-*.png
+      - name: Save original second-compact window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-second-compact
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/second-compact/small-*.png
+      - name: Save original third-standard window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-third-standard
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/third-standard/small-*.png
+      - name: Save original third-compact window captures
+        if: always() && steps.fat_frames.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-fat-third-compact
+          retention-days: 7
+          if-no-files-found: warn
+          path: target/source-proof/third-compact/small-*.png

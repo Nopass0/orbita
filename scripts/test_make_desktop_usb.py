@@ -243,6 +243,80 @@ class DesktopUsbTests(unittest.TestCase):
             self.assertEqual(actual, (program.stat().st_size, hashlib.sha256(program.read_bytes()).hexdigest()))
             self.assertEqual(result["files"][name]["sha256"], actual[1])
 
+    def test_compact_partition_respects_allocations_and_falls_back_to_full_size(self):
+        for size, mib in [(1, 66), (65, 66), (66, 132), (131, 132), (132, 264),
+                          (262, 264), (264, 448), (320, 448)]:
+            sizes = {API["LOADER"]: 4096, "/programs/a": size * MIB}
+            self.assertEqual(desktop_usb.compact_sectors(sizes), mib * 2048)
+        # Per-file rounding and long names can exhaust space even if the
+        # sum of all byte lengths appears to fit on the small volume.
+        sizes = {API["LOADER"]: 64 * MIB}
+        sizes.update({"/programs/" + str(i) + "a" * 240: 4097 for i in range(300)})
+        self.assertLess(sum(sizes.values()), 66 * MIB)
+        self.assertEqual(desktop_usb.compact_sectors(sizes), 132 * 2048)
+
+    def test_small_device_log_must_match_the_exact_selected_capacity_and_protection(self):
+        for sectors in desktop_usb.LAYOUTS:
+            log = (f"usb: protected BOT capacity={desktop_usb.START + sectors + 2048} "
+                   f"partition={desktop_usb.START} sectors={sectors} lun=0 fixed=true wp=true\n"
+                   "desktop-volume: programs=1 deferred=true\n")
+            desktop_usb.require_protected(log, sectors=sectors)
+            for source, change in [("fixed=true", "fixed=false"), ("wp=true", "wp=false"),
+                                   ("capacity=", "capacity=1"), ("partition=", "partition=1"),
+                                   ("sectors=", "sectors=1")]:
+                with self.assertRaises(ValueError):
+                    desktop_usb.require_protected(log.replace(source, change), sectors=sectors)
+            if sectors != desktop_usb.SECTORS:
+                with self.assertRaises(ValueError):
+                    desktop_usb.require_protected(log)
+        for unsupported in (True, 4096, 66.0 * 2048, desktop_usb.SECTORS + 1):
+            with self.assertRaises(ValueError):
+                desktop_usb.cluster_sectors(unsupported)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_every_actual_mirrored_volume_is_fat32_and_keeps_the_same_program(self):
+        import struct
+        self.program.write_bytes(bytes(31328))
+        name = "/programs/" + self.program.name
+        for sectors, spc in desktop_usb.LAYOUTS.items():
+            image = self.root / str(sectors)
+            layout = desktop_usb.create(image, self.efi, [(self.program, name)], sectors=sectors)
+            self.assertEqual(image.stat().st_size, layout["capacity"] * 512)
+            self.assertEqual(layout["sectors"], sectors)
+            self.assertEqual(layout["sectors_per_cluster"], spc)
+            self.assertGreaterEqual(layout["clusters"], 65525)
+            self.assertEqual(API["readback"](image, name), API["identify"](self.program, 31328))
+            with image.open("r+b") as stream:
+                stream.seek(desktop_usb.START * 512)
+                boot = stream.read(512)
+                for at in (11, 13, 14, 16, 17, 19, 22, 28, 32, 39, 40, 47, 510):
+                    bad = bytearray(boot)
+                    bad[at] ^= 1
+                    with self.assertRaises(ValueError):
+                        desktop_usb.fat32_layout(bad, sectors)
+                stride = struct.unpack_from("<I", boot, 36)[0]
+                stream.seek((desktop_usb.START + 32 + stride) * 512 + layout["mirror_bytes"] // 2 - 1)
+                value = stream.read(1)[0]
+                stream.seek(-1, 1)
+                stream.write(bytes([value ^ 1]))
+                with self.assertRaisesRegex(ValueError, "mirrors"):
+                    desktop_usb.verify_fat32(stream, boot, sectors)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mdir", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_optional_small_build_publishes_only_a_complete_verified_image(self):
+        self.program.write_bytes(bytes(31328))
+        with patch.object(desktop_usb, "verify_fat32", side_effect=ValueError("bad FAT")):
+            with self.assertRaisesRegex(ValueError, "bad FAT"):
+                BUILD(self.out, self.efi, None, None, [self.program], compact_fat=True)
+        self.assertFalse(self.out.exists())
+        result = BUILD(self.out, self.efi, None, None, [self.program], compact_fat=True)
+        self.assertEqual(result["fat32"]["sectors"], 66 * 2048)
+        self.assertEqual(result["bytes"], 68 * MIB)
+        self.assertEqual(result["fat32"]["capacity"] * 512, result["bytes"])
+        self.assertEqual(set(result["files"]), {API["LOADER"], "/programs/MyProgram"})
+
 
 if __name__ == "__main__":
     unittest.main()

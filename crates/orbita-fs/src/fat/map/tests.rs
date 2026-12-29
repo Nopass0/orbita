@@ -242,3 +242,58 @@ fn one_transfer_cannot_cover_a_gap_a_partial_sector_or_a_wrapped_run() {
     assert!(file.contiguous_lba(batch, 2 * SECTOR).is_err());
     assert!(file.contiguous_lba(batch + SECTOR, SECTOR).is_err());
 }
+
+#[test]
+fn ownership_walk_binds_the_literal_path_without_reopening_any_directory() {
+    let mut disk = Disk::new(&CHAIN, LEN);
+    // SYSTEM is visited before PROGRAMS. Its same-named, unrelated leaf
+    // must remain a valid file without satisfying the selected path.
+    entry(&mut disk.metadata[DATA + SPC], b"DESKTOP    ", 40000, 318, false);
+    disk.open().unwrap();
+    let mut sectors = vec![0; disk.metadata.len()];
+    for &(first, len) in &disk.reads {
+        for n in &mut sectors[first as usize..first as usize + len / SECTOR] {
+            *n += 1;
+        }
+    }
+    // BPB, both complete tables, root, and both children, exactly once.
+    assert!(sectors[..=DATA].iter().all(|&n| n == 1));
+    assert_eq!(sectors[DATA + SPC], 1);
+    assert_eq!(sectors.iter().sum::<usize>(), DATA + 2);
+    for path in ["/system/Desktop", "/missing/Desktop", "/Desktop", "/programs/Desktop/", ""] {
+        let mut volume = FatVolume::mount(&mut disk).unwrap();
+        assert!(volume.map_file(path, &expected(&CHAIN, LEN)).is_err());
+    }
+}
+
+#[test]
+fn checked_reopen_and_run_map_reject_the_same_ambiguous_and_stale_paths() {
+    for case in 0..8 {
+        let mut disk = Disk::new(&CHAIN, LEN);
+        let target = expected(&CHAIN, LEN);
+        match case {
+            0 => entry(&mut disk.metadata[ROOT][64..], b"programs   ", 0, 0, false),
+            1 => entry(&mut disk.metadata[DATA][32..], b"desktop    ", 0, 0, false),
+            2 => disk.metadata[ROOT][..32].copy_from_slice(&[0; 32]),
+            3 => disk.metadata[DATA][12] = 0x08,
+            4 => disk.metadata[ROOT][..64].rotate_left(32),
+            5 => disk.metadata[ROOT][32..40].copy_from_slice(b"programs"),
+            6 => entry(&mut disk.metadata[DATA][32..], b"desktop    ", 3, 0, true),
+            _ => (),
+        }
+        let mut volume = FatVolume::mount(&mut disk).unwrap();
+        let lookup = volume.find_file(NAME, Some(&target)).is_ok();
+        assert_eq!(lookup, matches!(case, 4 | 7));
+        assert_eq!(volume.map_file(NAME, &target).is_ok(), lookup, "case {case}");
+    }
+}
+
+#[test]
+fn a_stale_path_does_not_mask_unreachable_allocated_links() {
+    for path in ["/programs/desktop/", "/missing/program", "/programs/WRONG"] {
+        let mut disk = Disk::new(&CHAIN, LEN);
+        disk.link(5000, 121);
+        let mut volume = FatVolume::mount(&mut disk).unwrap();
+        assert!(matches!(volume.map_file(path, &expected(&CHAIN, LEN)), Err(Bad)));
+    }
+}

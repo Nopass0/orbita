@@ -145,8 +145,7 @@ impl FatVolume<'_> {
         if self.kind() == FatKind::Fat32 {
             table.chain(self.media.root_cluster, None, None)?;
         }
-        table.check_tree(self, expected)?;
-        self.find_file(path, Some(expected))?;
+        table.check_tree(self, path, expected)?;
         Ok(map)
     }
 }
@@ -163,7 +162,7 @@ struct Table {
 
 impl Table {
     fn read(volume: &mut FatVolume<'_>) -> Result<Self, FatError> {
-        let media = &volume.media;
+        let media = &mut volume.media;
         let first = u32::try_from(media.fat_start_lba).map_err(|_| Bad)?;
         let stride = media.map_stride;
         let copies = (media.root_dir_lba - media.fat_start_lba) / u64::from(stride);
@@ -197,6 +196,14 @@ impl Table {
                 }
             }
         }
+        // Reuse the original bytes of the first directory's link sector,
+        // including any trailing padding, only after comparing every copy.
+        // Table::chain will clear claimed links in the temporary table.
+        let cluster = if media.kind == FatKind::Fat32 { media.root_cluster } else { 0 };
+        let sector = cluster as usize * width / SECTOR;
+        let at = sector * SECTOR;
+        media.cache.copy_from_slice(links.get(at..at + SECTOR).ok_or(Bad)?);
+        media.cache_lba = media.fat_start_lba + sector as u64;
         links.truncate(bytes);
         Ok(Self { links, width, reserved, data: media.data_start_lba, sectors: media.sectors_per_cluster as u32 })
     }
@@ -255,16 +262,42 @@ impl Table {
         }
     }
 
-    fn check_tree(&mut self, volume: &mut FatVolume<'_>, selected: &FatDirEntry) -> Result<(), FatError> {
+    fn check_tree(
+        &mut self, volume: &mut FatVolume<'_>, path: &str, selected: &FatDirEntry,
+    ) -> Result<(), FatError> {
+        // Bind the literal path while visiting every directory for chain
+        // ownership. A claimed directory cluster is unique, so siblings
+        // visited before the next path component cannot advance the lookup.
+        let mut names = path.split('/').filter(|name| !name.is_empty()).peekable();
+        let mut target_parent = None;
+        let mut bound = false;
+        let mut invalid = path.ends_with('/');
         let mut pending = Vec::<u32>::new();
         let mut found = false;
         let mut parent = None;
         loop {
             let mut status = Ok(());
+            let component = if !bound && target_parent == parent { names.next() } else { None };
+            let want_dir = names.peek().is_some();
+            let mut matched = false;
             volume.visit_directory(parent, |e| {
                 if status.is_err() {
                     return;
                 }
+                // Match the strict find_file policy, including duplicates
+                // after a valid match and collisions of different kinds.
+                if component.is_some_and(|name| e.name.eq_ignore_ascii_case(name)) {
+                    if matched || e.is_dir != want_dir || (!want_dir && e != selected) {
+                        invalid = true;
+                    } else if want_dir {
+                        target_parent = Some(e.first_cluster);
+                    } else {
+                        bound = true;
+                    }
+                    matched = true;
+                }
+                // Even a failed lookup must not change which chains are
+                // checked or hide a corrupt entry in an unrelated directory.
                 if e == selected && !found {
                     found = true;
                     return;
@@ -292,6 +325,9 @@ impl Table {
             if next != 0 && next != self.reserved + 7 {
                 return Err(Bad);
             }
+        }
+        if !bound || invalid {
+            return Err(FatError::NotFound);
         }
         Ok(())
     }

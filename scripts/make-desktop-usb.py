@@ -123,7 +123,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs):
+def build(output, loader, system, index, programs, *, compact_fat=False):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -134,7 +134,14 @@ def build(output, loader, system, index, programs):
     files, expected = plan(loader, system, index, programs)
     with tempfile.TemporaryDirectory(dir=parent, prefix=".orbita-") as temp:
         image = Path(temp) / "desktop.img"
-        desktop_usb.create(image, loader, files)
+        report = {}
+        capacity = desktop_usb.CAPACITY
+        if compact_fat:
+            sectors = desktop_usb.compact_sectors({name: size for name, (size, _) in expected.items()})
+            report["fat32"] = desktop_usb.create(image, loader, files, sectors=sectors)
+            capacity = report["fat32"]["capacity"]
+        else:
+            desktop_usb.create(image, loader, files)
         for name, pin in expected.items():
             if readback(image, name) != pin:
                 raise ValueError(f"FAT readback mismatch for {name}")
@@ -142,12 +149,12 @@ def build(output, loader, system, index, programs):
             require_archive_only(desktop_usb.partition(image), embedded=system is None)
         with image.open("rb") as stream:
             length, digest = fingerprint(stream)
-        if length != desktop_usb.CAPACITY * 512:
+        if length != capacity * 512:
             raise ValueError("unexpected image size")
         # A concurrent creator wins. No existing output, including a symlink,
         # can be overwritten between our initial check and final publication.
         os.link(image, output)
-    return dict(image=str(output), bytes=length, sha256=digest, write_protection_required=True,
+    return dict(image=str(output), bytes=length, sha256=digest, write_protection_required=True, **report,
                 files={name: dict(bytes=size, sha256=sha) for name, (size, sha) in expected.items()})
 
 
@@ -168,6 +175,8 @@ def main():
     system_mode(parser, embedded=True)
     parser.add_argument("--program", required=True, action="append", type=Path,
                         help="original Linux executable (4096 bytes to 320 MiB), repeat to add another")
+    parser.add_argument("--compact-fat", action="store_true",
+                        help="select a smaller mirrored FAT32 partition if the ordinary files fit")
     parser.add_argument("--out", required=True, type=Path, help="path to a new image file")
     args = parser.parse_args()
     if args.embedded_system and args.system is not None:
@@ -175,7 +184,8 @@ def main():
     if not args.embedded_system and args.system is None:
         parser.error("--full-system and --index require --system")
     try:
-        result = build(args.out, args.efi, args.system, args.index, args.program)
+        result = build(args.out, args.efi, args.system, args.index, args.program,
+                       compact_fat=args.compact_fat)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

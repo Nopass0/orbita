@@ -136,3 +136,11 @@ fn unsupported_layouts_fail_before_allocating_or_reading_the_tables() {
         assert_eq!(disk.requests, 1);
     }
 }
+
+#[test]
+fn high_root_link_uses_the_verified_table_sector_even_after_its_chain_is_claimed() {
+    let mut disk = Disk::new();
+    disk.open().unwrap();
+    // Mount, both complete FAT copies, one sector in each directory.
+    assert_eq!(disk.requests, 1 + 2 * FAT as usize + 2);
+}

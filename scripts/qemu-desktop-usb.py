@@ -34,14 +34,14 @@ STOP = CLIENT["STOP"] + (
 )
 
 
-def boot_state(text):
-    desktop_usb.require_protected(text)
+def boot_state(text, *, sectors=desktop_usb.SECTORS):
+    desktop_usb.require_protected(text, sectors=sectors)
     if text.count("UEFI entry reached") != 1 or any(mark in text for mark in STOP):
         raise ValueError("not a clean desktop USB release boot")
 
 
-def cold(text):
-    boot_state(text)
+def cold(text, *, sectors=desktop_usb.SECTORS):
+    boot_state(text, sectors=sectors)
     if LOAD in text or WINDOW in text or profile.TAG in text:
         raise ValueError("program ran before activation in Files")
 
@@ -150,7 +150,7 @@ def wait_folder(capture, name):
             raise TimeoutError(f"Files did not display {name} before activation")
 
 
-def select(qmp, serial, key, capture, *, run_button=False, name="Telegram"):
+def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sectors=desktop_usb.SECTORS):
     gui["wait_ready"](serial, "software", 180)
     move_pointer(qmp, 1770, 120)
     key("ctrl", "shift", "n")
@@ -174,7 +174,7 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram"):
     frame = capture("selected")
     target = run_target(frame) if run_button else FILES["selected_tile"](frame)
     before = serial.read_text(errors="replace")
-    cold(before)
+    cold(before, sectors=sectors)
     return before, target
 
 
@@ -185,17 +185,17 @@ FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
 
-def hover(qmp, target, serial, before):
+def hover(qmp, target, serial, before, *, sectors=desktop_usb.SECTORS):
     move_pointer(qmp, *target)
     latest = serial.read_text(errors="replace")
-    cold(latest)
+    cold(latest, sectors=sectors)
     if not latest.startswith(before):
         raise ValueError("release session changed during selection")
 
 
-def press_run(qmp, target, serial, before):
+def press_run(qmp, target, serial, before, *, sectors=desktop_usb.SECTORS):
     """Measure from button down. Include and report the deliberate hold."""
-    hover(qmp, target, serial, before)
+    hover(qmp, target, serial, before, sectors=sectors)
     start = time.monotonic_ns()
     qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=True))])
     time.sleep(.18)
