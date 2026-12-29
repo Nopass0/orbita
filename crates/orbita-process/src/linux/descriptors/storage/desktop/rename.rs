@@ -4,7 +4,7 @@ use super::*;
 
 impl Storage {
     pub(in crate::linux::descriptors::storage) fn desktop_rename(
-        &self,
+        &mut self,
         view: &mut DesktopFiles<'_>,
         files: &mut Files,
         cwd: &[u8],
@@ -21,7 +21,7 @@ impl Storage {
         } else {
             (a, b, c, d)
         };
-        let endpoint = |fd, ptr| -> Result<String> {
+        let mut endpoint = |fd, ptr| -> Result<String> {
             let raw = string(mem, ptr)?;
             if raw.is_empty() {
                 return Err(NO_ENTRY);

@@ -48,6 +48,8 @@ mod console_startup;
 mod terminal;
 #[cfg(feature = "test-source-return")]
 pub(crate) use terminal::TerminalTiming;
+#[cfg(feature = "test-source-input")]
+pub(crate) use terminal::InputProbe;
 
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
@@ -177,6 +179,29 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             self.exec_selected(env, fs, path, image, args, stdin, Some(records))
                 .ok_or("run: direct foreground service unavailable")?
         })
+    }
+
+    fn exec_folder_console(
+        &mut self, files: orbita_fs::DesktopFiles<'_>, name: &str,
+        image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
+    ) -> Result<orbita_shell::ConsoleOutput, String> {
+        if self.preferences.is_none()
+            || self.background != Some(false)
+            || image.program().platform() != orbita_compat::Platform::Windows
+            || image.program().ia32()
+            || !image.version().starts_with(b"MZ")
+        {
+            return Err("run: expected a foreground Windows x64 console program".into());
+        }
+        // The only visible filesystem root is the borrowed folder. Do not
+        // inherit HOME, PWD, other shell variables or temporary elevation.
+        let uid = files.login_uid();
+        let mut startup = orbita_process::startup::Startup::new(
+            name, args.iter().map(String::as_str), [],
+        )?.with_identity(uid, uid);
+        startup.bounding_capabilities = 0;
+        startup.cwd = b"/home/user".to_vec();
+        crate::abi::foreign::launch(image, startup, "/home/user", None, Some(files), None)
     }
 
     fn exec_console(
@@ -493,6 +518,10 @@ impl KernelShellHost<'_> {
                 let result = crate::abi::foreign::launch(image, startup, home, stdin, files, Some(queue));
                 if result.is_ok() && queue.is_deferred() {
                     line.completed(begin);
+                    #[cfg(feature = "test-source-input")]
+                    if let Ok(streams) = &result {
+                        line.sample(streams.status, &streams.stdout, &streams.stderr);
+                    }
                 }
                 return result;
             }

@@ -2,6 +2,11 @@ name: Direct file launch on Orbita
 on:
   workflow_dispatch:
     inputs:
+      cold_profile:
+        description: Also time cat, cksum and wc from Enter to presentation (sets both, demand stack, image, terminal)
+        type: choice
+        default: standard
+        options: [standard, eager, demand]
       first_command:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
@@ -42,6 +47,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
+      COLD_PROFILE: ${{ inputs.cold_profile }}
       READER: ${{ inputs.reader }}
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
@@ -65,10 +71,25 @@ jobs:
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan
+      - name: Select matching first-use measurements
+        run: |
+          case "$COLD_PROFILE" in
+            standard) exit 0 ;;
+            eager|demand) ;;
+            *) exit 2 ;;
+          esac
+          printf '%s\n' READER=both FIRST_COMMAND=true TERMINAL_RETURN=true \
+            COMMAND_STACK=demand COMMAND_ROOT=true COMMAND_FIXED=true COMMAND_IMAGE=true >> "$GITHUB_ENV"
       - name: Build the tested kernel and the home disk tool
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           features=v8-browser,test-kit,test-source-embedded
+          case "$COLD_PROFILE" in
+            standard) ;;
+            eager) features+=,test-source-input,test-v2-files-profile,test-v2-commit-profile,test-v2-brk-profile ;;
+            demand) features+=,test-source-input,test-v2-files,test-v2-commit,test-v2-brk ;;
+            *) exit 2 ;;
+          esac
           if [[ "$COMMAND_FIXED" = true ]]; then features+=,test-v2-fixed
           elif [[ "$COMMAND_ROOT" = true ]]; then features+=,test-v2-root; fi
           if [[ "$COMMAND_IMAGE" = true ]]; then features+=,test-v2-image; fi
@@ -107,6 +128,7 @@ jobs:
           fi
           if [[ "$COMMAND_IMAGE" = true ]]; then cold+=(--command-image); fi
           if [[ "$TERMINAL_RETURN" = true ]]; then stack+=(--terminal-return); fi
+          if [[ "$COLD_PROFILE" != standard ]]; then stack+=(--command-files "$COLD_PROFILE"); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")
             case "$test" in
@@ -131,12 +153,21 @@ jobs:
           pkg=libklibc-dev_2.0.14-1_amd64.deb
           curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
+          python3 -B scripts/test_source_sbase.py --archives "$dir"
           failed=0
           for tool in cat cksum wc; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" --reader-profile "$READER" --cpu-accelerator kvm \
               --embedded --pkg target/reader.img --out "target/source-proof/$tool" || failed=1
+            if [[ "$COLD_PROFILE" != standard ]]; then
+              bash scripts/qemu-ci-cpu.sh kvm
+              python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" \
+                --first-command --command-image --command-files "$COLD_PROFILE" \
+                --reader-profile "$READER" --cpu-accelerator kvm --embedded --pkg target/reader.img \
+                --out "target/source-proof/first-$tool" || failed=1
+            fi
           done
+          sha256sum -c target/source-proof/inputs.txt
           exit "$failed"
       - name: Convert screenshots
         if: always()
@@ -178,3 +209,4 @@ jobs:
             target/source-proof/cat/*.png
             target/source-proof/cksum/*.png
             target/source-proof/wc/*.png
+            target/source-proof/first-*/*.png

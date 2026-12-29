@@ -4,6 +4,7 @@ mod vpn;
 pub use vpn::VpnCommand;
 mod android;
 mod compat;
+mod folder;
 mod transport;
 pub use transport::{WindowRead, WindowSource, WindowTurn};
 mod javascript;
@@ -290,6 +291,15 @@ pub trait ShellHost {
         Err("run: source reader unavailable".into())
     }
 
+    /// Execute one raw Win64 console image with only a selected directory.
+    /// No shell volume, environment, input or other desktop roots are passed.
+    fn exec_folder_console(
+        &mut self, _files: orbita_fs::DesktopFiles<'_>, _name: &str,
+        _image: orbita_compat::native::image::ConsoleImage<'_>, _args: &[String],
+    ) -> Result<ConsoleOutput, String> {
+        Err("run: scoped Windows console unavailable".into())
+    }
+
     /// Execute a checked foreground ORBIMG or Win64 executable. The
     /// version and mapping refer to the same immutable source file.
     /// The live volume is borrowed only for foreground execution.
@@ -491,7 +501,11 @@ impl ShellRuntime {
         }
         match self.parser.parse_script(input) {
             Ok(script) => {
-                let launch = compat::line_launch(env, &script);
+                let launch = if folder::literal(env, &script) {
+                    Launch::DesktopFolder
+                } else {
+                    compat::line_launch(env, &script)
+                };
                 self.execute_substituted(env, fs, output, host, &script, 0, launch);
             }
             Err(error) => {
@@ -1747,6 +1761,7 @@ enum Launch {
     Background,
     // One literal, interactive command. Never inherited by a script.
     DesktopFile,
+    DesktopFolder,
 }
 
 fn command_run(
@@ -1761,6 +1776,12 @@ fn command_run(
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
     };
+    if name == "--folder" {
+        if mode != Launch::DesktopFolder || stdin.is_some() {
+            return CommandResult::err(folder::USAGE, None);
+        }
+        return folder::run(env, fs, host, &args[1..]);
+    }
     // A graphical launch never falls back to the manual package of the
     // same name or passes arguments to the registered Telegram profile.
     if name == "--window" || name == "--window-home" {

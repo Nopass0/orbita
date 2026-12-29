@@ -48,7 +48,7 @@ pub(super) fn check_dir(view: &DesktopFiles<'_>, h: &Handle) -> Result<()> {
 }
 
 impl Storage {
-    pub(super) fn canonical(&self, view: &DesktopFiles<'_>, name: String) -> Result<String> {
+    pub(super) fn canonical(&mut self, view: &DesktopFiles<'_>, name: String) -> Result<String> {
         if !name.starts_with('/') {
             return Err(INVALID);
         }
@@ -74,7 +74,7 @@ impl Storage {
             let dir = if contains(&path) {
                 view.lookup(&path, AccessRequest::EXECUTE)
             } else {
-                self.volume.stat_path(&path)
+                self.private.volume()?.stat_path(&path)
             }
             .map_err(errno)?;
             if !dir.is_directory() {

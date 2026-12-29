@@ -64,10 +64,20 @@ const FOREGROUND_MS: u64 = 15_000;
 struct Memory {
     #[cfg(feature = "test-v2-stack")]
     stack_pages: Option<v2_stack::Pages>,
+    #[cfg(feature = "test-v2-commit-profile")]
+    data_commits: Option<DataCommits>,
     fixed: AddressSpace,
     heap: Heap,
     windows: native::WinHeap,
     root: u64,
+}
+
+#[cfg(feature = "test-v2-commit-profile")]
+#[derive(Default)]
+struct DataCommits {
+    batches: u64,
+    pages: u64,
+    combined: u64,
 }
 
 impl Memory {
@@ -84,6 +94,15 @@ impl Memory {
         let root = self.root;
         let mut valid = true;
         let mut apply = |change, addr, len, prot| {
+            // A failed multi-chunk commit may attempt to release earlier
+            // chunks. If ownership has changed, only root teardown is safe.
+            #[cfg(feature = "test-v2-commit-profile")]
+            if !valid && self.data_commits.is_some()
+                && (cpu::read_cr3() != root || !scheduler::direct_context(root)
+                    || !scheduler::owns_context(root))
+            {
+                return false;
+            }
             let op = match change {
                 Change::Commit => context::COMMIT,
                 Change::Protect => context::PROTECT,
@@ -95,16 +114,40 @@ impl Memory {
                     return true;
                 }
             };
-            if console_pages(root, SyscallReq {
+            let request = SyscallReq {
                 nr: nr::USER_PAGES,
                 a1: op,
                 a2: addr,
                 a3: len,
                 a4: prot,
                 ret: 0,
-            })
-            .is_none()
+            };
+            #[cfg(feature = "test-v2-commit-profile")]
+            let applied = if let Some(stats) = &mut self.data_commits
+                && change == Change::Commit && (1..=3).contains(&prot)
             {
+                match scheduler::commit_console_data(root, request) {
+                    None => return false,
+                    Some(scheduler::ConsoleSeal::Stop) => {
+                        valid = false;
+                        return false;
+                    }
+                    Some(seal) => {
+                        stats.batches += 1;
+                        stats.pages += len / native::PAGE;
+                        if seal == scheduler::ConsoleSeal::Complete {
+                            stats.combined += 1;
+                            return true;
+                        }
+                        Some(())
+                    }
+                }
+            } else {
+                console_pages(root, request)
+            };
+            #[cfg(not(feature = "test-v2-commit-profile"))]
+            let applied = console_pages(root, request);
+            if applied.is_none() {
                 return false;
             }
             if prot != 0 {
@@ -1261,19 +1304,33 @@ fn execute(
             .bind_linux(task)
             .map_err(|_| "run: invalid reviewed input")?;
     }
+    #[cfg(feature = "test-v2-files-profile")]
+    let mut file_profile = None;
     let linux = if !reader && program.platform() == Platform::Linux && reviewed.is_none() {
         let name = startup
             .arguments
             .split(|b| *b == 0)
             .next()
             .unwrap_or_default();
+        #[cfg(feature = "test-v2-files-profile")]
+        let leader_start = mark_stack();
         let mut linux = Linux::new(pid, name, &startup.cwd);
+        #[cfg(feature = "test-v2-files-profile")]
+        let mount_start = mark_stack();
         if let Origin::Command { image, home, .. } = origin {
             if files.is_some() {
                 linux.mount_desktop(image, startup.uid, startup.gid)?;
             } else {
                 linux.mount(image, home, startup.uid, startup.gid)?;
             }
+        }
+        #[cfg(feature = "test-v2-files-profile")]
+        if let (Some(begin), Some(mount), Some(end)) = (leader_start, mount_start, mark_stack()) {
+            file_profile = Some((
+                mount.saturating_sub(begin),
+                end.saturating_sub(mount),
+                linux.private_pending(),
+            ));
         }
         Some(linux)
     } else {
@@ -1337,6 +1394,8 @@ fn execute(
                 memory: Memory {
                     #[cfg(feature = "test-v2-stack")]
                     stack_pages,
+                    #[cfg(feature = "test-v2-commit-profile")]
+                    data_commits: direct_client.map(|_| DataCommits::default()),
                     fixed: compact.map_or_else(|| program.address_space(), |(space, _)| space),
                     heap: Heap::default(),
                     windows: native::WinHeap::for_program(program),
@@ -1432,6 +1491,14 @@ fn execute(
     {
         queue.after_exit();
     }
+    #[cfg(feature = "test-v2-brk-profile")]
+    if v2_console && process.linux.is_some() {
+        let (pages, bytes, reserved) = process.memory.heap.ledger_usage();
+        console_line(records.as_deref(), format_args!(
+            "v2-brk: pid={pid} pages={pages} bytes={bytes} capacity={reserved} split={}",
+            u8::from(cfg!(feature = "test-v2-brk")),
+        ));
+    }
     #[cfg(feature = "test-v2-stack-profile")]
     if let (Some(setup_us), Some(install_us), Some(installed_us), Some(ready_us)) =
         (setup_us, install_us, installed_us, ready_us)
@@ -1469,9 +1536,25 @@ fn execute(
             }
         }
     }
+    #[cfg(feature = "test-v2-files-profile")]
+    if let (Some((leader_us, mount_us, deferred)), Some(linux)) = (file_profile, &process.linux) {
+        // Existing launch records include the terminal handoff. Never
+        // print paths, identities, file data or messages from the program.
+        console_line(records.as_deref(), format_args!(
+            "v2-files: pid={pid} leader_us={leader_us} mount_us={mount_us} deferred={} pending={}",
+            u8::from(deferred), u8::from(linux.private_pending()),
+        ));
+    }
     if cfg!(feature = "test-kit") && program.ia32() {
         orbita_platform::log_line_fmt(format_args!(
             "native: PE32 ring3 pid={pid} imports={} calls={}", program.imports().len(), process.calls
+        ));
+    }
+    #[cfg(feature = "test-v2-commit-profile")]
+    if let Some(stats) = &process.memory.data_commits {
+        console_line(records.as_deref(), format_args!(
+            "v2-commit: pid={pid} batches={} pages={} combined={}",
+            stats.batches, stats.pages, stats.combined,
         ));
     }
     if process.question.is_some() && result != syscall::FAULT_KILL_SENTINEL {

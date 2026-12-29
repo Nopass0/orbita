@@ -101,6 +101,8 @@ impl Resident {
             memory: Memory {
                 #[cfg(feature = "test-v2-stack")]
                 stack_pages: None,
+                #[cfg(feature = "test-v2-commit-profile")]
+                data_commits: None,
                 fixed: p.address_space(),
                 heap: Heap::default(),
                 windows: native::WinHeap::default(),

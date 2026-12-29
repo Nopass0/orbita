@@ -181,6 +181,13 @@ impl<T: Copy> Linux<T> {
         Ok(())
     }
 
+    /// Whether the private namespace is still represented only by a pinned
+    /// executable. Inspect this at launch and teardown without constructing it.
+    #[cfg(feature = "console-profile")]
+    pub fn private_pending(&self) -> bool {
+        self.storage.as_ref().is_some_and(|s| s.pending())
+    }
+
     /// Whether this syscall must unwind to the owner of the foreground volume.
     pub fn desktop_call(&self, nr: u64, fd: u64) -> bool {
         self.storage

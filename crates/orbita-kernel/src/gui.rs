@@ -97,6 +97,8 @@ pub(crate) struct KernelRefs {
 struct KernelPort {
     #[cfg(feature = "test-source-return")]
     terminal: crate::hosts::TerminalTiming,
+    #[cfg(feature = "test-source-input")]
+    input_probe: Rc<crate::hosts::InputProbe>,
     vpn_name: Option<String>,
     devices: devices::PlatformDevices,
     debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
@@ -483,6 +485,8 @@ impl SystemPort for KernelPort {
     fn terminal_result(&mut self, status: u32) {
         if let Some(record) = self.terminal.take(status, crate::abi::foreign::source::micros) {
             orbita_platform::terminal_record_fmt(format_args!("{record}"));
+            #[cfg(feature = "test-source-input")]
+            self.input_probe.completed(&record);
         }
     }
 
@@ -1857,7 +1861,11 @@ pub(crate) fn run(
         renderer: String::from(if direct {"CPU · Vulkan scanout"} else {"программный (CPU)"}),
         hostname: String::from("orbita"),
     };
+    #[cfg(feature = "test-source-input")]
+    let input_probe = Rc::new(crate::hosts::InputProbe::default());
     let port = KernelPort {
+        #[cfg(feature = "test-source-input")]
+        input_probe: input_probe.clone(),
         #[cfg(feature = "test-source-return")]
         terminal: Default::default(),
         k, vpn_name: None, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery),
@@ -2091,6 +2099,10 @@ pub(crate) fn run(
                     timings.presented(stamp, submitted);
                     #[cfg(feature = "test-kit")]
                     between::presented(stamp, submitted);
+                    #[cfg(feature = "test-source-input")]
+                    if let Some(record) = input_probe.presented(stamp.started(), submitted) {
+                        orbita_platform::terminal_record_fmt(format_args!("{record}"));
+                    }
                 }
                 if !logged_first {
                     println!("Orbita OS: gui first frame (software) async AP");
@@ -2374,6 +2386,12 @@ pub(crate) fn run(
             }
             _ => {}
         }
+        #[cfg(feature = "test-source-input")]
+        let enter_poll = {
+            use orbita_ui::input::Key;
+            let presses = input.keys.iter().filter(|e| e.down && e.key == Key::Enter).count();
+            (presses == 1).then(|| (input.time, now()))
+        };
         #[cfg(feature = "test-kit")]
         charge(Part::Keyboard);
         input.mods = keys.mods.logical();
@@ -2615,6 +2633,8 @@ pub(crate) fn run(
         let protected = desktop.sign_in_active();
         #[cfg(feature = "test-kit")]
         between::input(frame_input);
+        #[cfg(feature = "test-source-input")]
+        input_probe.record(enter_poll, stamp.started());
         desktop.frame(&input);
         #[cfg(feature = "test-kit")]
         between::input(None);
@@ -2794,6 +2814,10 @@ pub(crate) fn run(
             timings.presented(stamp, t2);
             #[cfg(feature = "test-kit")]
             between::presented(stamp, t2);
+            #[cfg(feature = "test-source-input")]
+            if let Some(record) = input_probe.presented(stamp.started(), t2) {
+                orbita_platform::terminal_record_fmt(format_args!("{record}"));
+            }
         }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to

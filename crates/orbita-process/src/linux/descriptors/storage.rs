@@ -2,6 +2,7 @@
 //! A foreground mount can also address the active desktop through a borrowed
 //! view. Only typed handles, never the volume, survive in the process table.
 mod desktop;
+mod private;
 mod proc_fd;
 use super::{AGAIN, BAD_FD, CLOEXEC, FAULT, Files, INVALID, Kind, Memory, NO_ENTRY, NONBLOCK};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
@@ -64,8 +65,7 @@ impl Handle {
 }
 
 pub(in crate::linux) struct Storage {
-    volume: MemoryVolume,
-    executable: InodeId,
+    private: private::Private,
     uid: u32,
     gid: u32,
     umask: u16,
@@ -208,45 +208,28 @@ impl Storage {
         uid: u32,
         gid: u32,
     ) -> Result<Self> {
-        let block_size = BlockSize(4096);
-        let blocks = (image.len() as u64).div_ceil(4096) + 8192 + 16;
-        let mut volume = MemoryVolume::new(
-            VolumeId(1),
-            block_size,
-            blocks,
-            FsCapabilities {
-                block_size,
-                features: &[],
-            },
-        );
-        let work = (home.is_some() || !desktop::contains(cwd)).then_some(cwd);
-        for dir in ["/tmp", "/proc/self", parent(executable)]
-            .into_iter()
-            .chain(work)
-            .chain(home)
-        {
-            if !dir.starts_with('/') || dir.len() >= MAX_NAME {
-                return Err(INVALID);
-            }
-            volume.create_dir_all(dir).map_err(errno)?;
-        }
-        volume.install_version(executable, image).map_err(errno)?;
-        volume
-            .set_permissions_path(executable, InodePermissions(0o555))
-            .map_err(errno)?;
-        let inode = volume.resolve_regular_file(executable).map_err(errno)?;
-        volume
-            .create_symlink_path("/proc/self/exe", executable)
-            .map_err(errno)?;
         Ok(Self {
-            volume,
-            executable: inode,
+            private: private::Private::new(
+                executable,
+                image,
+                cwd,
+                home,
+                #[cfg(feature = "demand-private")]
+                uid,
+                #[cfg(feature = "demand-private")]
+                gid,
+            )?,
             uid,
             gid,
             umask: 0o022,
             created: 0,
             desktop: home.is_none(),
         })
+    }
+
+    #[cfg(feature = "console-profile")]
+    pub(in crate::linux) fn pending(&self) -> bool {
+        self.private.pending()
     }
 
     fn attributes(&self, mem: &mut impl Memory, out: u64, meta: InodeMetadata) -> Result<u64> {
@@ -298,8 +281,8 @@ impl Storage {
         }
     }
 
-    fn mutable(&self, meta: InodeMetadata) -> Result<InodeId> {
-        if meta.inode == self.executable {
+    fn mutable(&mut self, meta: InodeMetadata) -> Result<InodeId> {
+        if meta.inode == self.private.executable()? {
             return Err(BUSY);
         }
         Ok(meta.inode)
@@ -307,7 +290,8 @@ impl Storage {
 
     fn set_mode(&mut self, meta: InodeMetadata, bits: u64) -> Result<u64> {
         let inode = self.mutable(meta)?;
-        self.volume
+        self.private
+            .volume()?
             .set_permissions_inode(inode, InodePermissions(bits as u16 & 0o777))
             .map_err(errno)?;
         Ok(0)
@@ -328,7 +312,7 @@ impl Storage {
         Self::check_open(files, flags)?;
         let create = flags & CREATE != 0 && flags & PATH == 0;
         let mut fresh = false;
-        match self.volume.stat_path_nofollow(&name) {
+        match self.private.volume()?.stat_path_nofollow(&name) {
             Ok(m) => {
                 if create && flags & EXCLUSIVE != 0 {
                     return Err(EXISTS);
@@ -339,11 +323,13 @@ impl Storage {
             }
             Err(FsError::NotFound) if create => {
                 self.reserve()?;
-                self.volume
+                self.private
+                    .volume()?
                     .create_file_owned_exclusive(&name, Vec::new())
                     .map_err(errno)?;
                 self.created += 1;
-                self.volume
+                self.private
+                    .volume()?
                     .set_permissions_path(
                         &name,
                         InodePermissions(bits as u16 & 0o777 & !self.umask),
@@ -353,7 +339,7 @@ impl Storage {
             }
             Err(e) => return Err(errno(e)),
         }
-        let meta = self.volume.stat_path(&name).map_err(errno)?;
+        let meta = self.private.volume()?.stat_path(&name).map_err(errno)?;
         if flags & DIRECTORY != 0 && !meta.is_directory() {
             return Err(NOT_DIR);
         }
@@ -372,7 +358,10 @@ impl Storage {
                 }
             }
             if flags & TRUNCATE != 0 {
-                self.volume.resize_file_at(meta.inode, 0).map_err(errno)?;
+                self.private
+                    .volume()?
+                    .resize_file_at(meta.inode, 0)
+                    .map_err(errno)?;
             }
         }
         Self::install(files, name, flags, meta, None)
@@ -438,9 +427,15 @@ impl Storage {
                     .map_err(errno)?
             } else {
                 if append {
-                    at = self.volume.stat_inode(h.inode).map_err(errno)?.size_bytes;
+                    at = self
+                        .private
+                        .volume()?
+                        .stat_inode(h.inode)
+                        .map_err(errno)?
+                        .size_bytes;
                 }
-                self.volume
+                self.private
+                    .volume()?
                     .write_file_at(h.inode, at, data)
                     .map_err(errno)?;
                 at + data.len() as u64
@@ -450,7 +445,7 @@ impl Storage {
             let data = if let Some(handle) = &h.desktop {
                 handle.read(home.ok_or(DENIED)?, at, n)
             } else {
-                self.volume.regular_file_range(h.inode, at, n)
+                self.private.volume()?.regular_file_range(h.inode, at, n)
             }
             .map_err(errno)?;
             if !data.is_empty() {
@@ -464,15 +459,33 @@ impl Storage {
         Ok(bytes as u64)
     }
 
-    fn directory(&self, h: &mut Handle, mem: &mut impl Memory, out: u64, len: u64) -> Result<u64> {
+    fn directory(
+        &mut self,
+        h: &mut Handle,
+        mem: &mut impl Memory,
+        out: u64,
+        len: u64,
+    ) -> Result<u64> {
         if !h.directory {
             return Err(NOT_DIR);
         }
-        if self.volume.stat_path(&h.name).map_err(errno)?.inode != h.inode {
+        if self
+            .private
+            .volume()?
+            .stat_path(&h.name)
+            .map_err(errno)?
+            .inode
+            != h.inode
+        {
             return Err(NO_ENTRY);
         }
-        let listing = self.volume.list_path(&h.name).map_err(errno)?;
-        let parent = self.volume.stat_path(parent(&h.name)).map_err(errno)?.inode;
+        let listing = self.private.volume()?.list_path(&h.name).map_err(errno)?;
+        let parent = self
+            .private
+            .volume()?
+            .stat_path(parent(&h.name))
+            .map_err(errno)?
+            .inode;
         Self::dirents(h, mem, out, len, &listing.entries, parent)
     }
 
@@ -582,7 +595,8 @@ impl Storage {
                         );
                     }
                     let meta = self
-                        .volume
+                        .private
+                        .volume()?
                         .stat_inode(files.handle(a)?.inode)
                         .map_err(errno)?;
                     return self.attributes(mem, b, meta);
@@ -596,7 +610,7 @@ impl Storage {
                             if let Some(file) = &h.desktop {
                                 file.stat(home.as_deref().ok_or(DENIED)?)
                             } else {
-                                self.volume.stat_inode(h.inode)
+                                self.private.volume()?.stat_inode(h.inode)
                             }
                             .map_err(errno)?
                             .size_bytes
@@ -625,7 +639,8 @@ impl Storage {
                             .map_err(errno)?;
                         return Ok(0);
                     }
-                    self.volume
+                    self.private
+                        .volume()?
                         .resize_file_at(files.handle(a)?.inode, b)
                         .map_err(errno)?;
                     return Ok(0);
@@ -658,7 +673,8 @@ impl Storage {
                         return Err(DENIED);
                     }
                     let meta = self
-                        .volume
+                        .private
+                        .volume()?
                         .stat_inode(files.handle(a)?.inode)
                         .map_err(errno)?;
                     return self.set_mode(meta, b);
@@ -710,10 +726,11 @@ impl Storage {
                     }
                 }
                 let meta = if a as i32 == -100 {
-                    self.volume
+                    self.private
+                        .volume()?
                         .stat_path(core::str::from_utf8(cwd).map_err(|_| INVALID)?)
                 } else {
-                    self.volume.stat_inode(files.handle(a)?.inode)
+                    self.private.volume()?.stat_inode(files.handle(a)?.inode)
                 }
                 .map_err(errno)?;
                 return self.attributes(mem, c, meta);
@@ -754,9 +771,9 @@ impl Storage {
                         return Err(INVALID);
                     }
                     let meta = if nr == 6 || (nr == 262 && d & 0x100 != 0) {
-                        self.volume.stat_path_nofollow(&name)
+                        self.private.volume()?.stat_path_nofollow(&name)
                     } else {
-                        self.volume.stat_path(&name)
+                        self.private.volume()?.stat_path(&name)
                     }
                     .map_err(errno)?;
                     self.attributes(mem, if nr == 262 { c } else { b }, meta)
@@ -767,9 +784,9 @@ impl Storage {
                         return Err(INVALID);
                     }
                     let meta = if nr == 439 && d & 0x100 != 0 {
-                        self.volume.stat_path_nofollow(&name)
+                        self.private.volume()?.stat_path_nofollow(&name)
                     } else {
-                        self.volume.stat_path(&name)
+                        self.private.volume()?.stat_path(&name)
                     }
                     .map_err(errno)?;
                     if u64::from(meta.permissions.0 >> 6) & rights != rights {
@@ -778,16 +795,19 @@ impl Storage {
                     Ok(0)
                 }
                 76 => {
-                    let meta = self.volume.stat_path(&name).map_err(errno)?;
+                    let meta = self.private.volume()?.stat_path(&name).map_err(errno)?;
                     let inode = self.mutable(meta)?;
                     if meta.permissions.0 & 0o200 == 0 {
                         return Err(DENIED);
                     }
-                    self.volume.resize_file_at(inode, b).map_err(errno)?;
+                    self.private
+                        .volume()?
+                        .resize_file_at(inode, b)
+                        .map_err(errno)?;
                     Ok(0)
                 }
                 80 => {
-                    let meta = self.volume.stat_path(&name).map_err(errno)?;
+                    let meta = self.private.volume()?.stat_path(&name).map_err(errno)?;
                     if !meta.is_directory() {
                         return Err(NOT_DIR);
                     }
@@ -795,11 +815,12 @@ impl Storage {
                     Ok(0)
                 }
                 83 | 258 => {
-                    if self.volume.stat_path_nofollow(&name).is_ok() {
+                    if self.private.volume()?.stat_path_nofollow(&name).is_ok() {
                         return Err(EXISTS);
                     }
                     if !self
-                        .volume
+                        .private
+                        .volume()?
                         .stat_path(parent(&name))
                         .map_err(errno)?
                         .is_directory()
@@ -807,10 +828,14 @@ impl Storage {
                         return Err(NOT_DIR);
                     }
                     self.reserve()?;
-                    self.volume.create_dir_all(&name).map_err(errno)?;
+                    self.private
+                        .volume()?
+                        .create_dir_all(&name)
+                        .map_err(errno)?;
                     self.created += 1;
                     let bits = if nr == 83 { b } else { c };
-                    self.volume
+                    self.private
+                        .volume()?
                         .set_permissions_path(
                             &name,
                             InodePermissions(bits as u16 & 0o777 & !self.umask),
@@ -822,7 +847,11 @@ impl Storage {
                     if nr == 263 && c & !0x200 != 0 {
                         return Err(INVALID);
                     }
-                    let meta = self.volume.stat_path_nofollow(&name).map_err(errno)?;
+                    let meta = self
+                        .private
+                        .volume()?
+                        .stat_path_nofollow(&name)
+                        .map_err(errno)?;
                     let dir = nr == 84 || nr == 263 && c & 0x200 != 0;
                     if dir != meta.is_directory() {
                         return Err(if dir { NOT_DIR } else { IS_DIR });
@@ -837,7 +866,7 @@ impl Storage {
                     {
                         return Err(-16i64 as u64);
                     }
-                    self.volume.remove_path(&name).map_err(errno)?;
+                    self.private.volume()?.remove_path(&name).map_err(errno)?;
                     self.created = self.created.saturating_sub(1);
                     Ok(0)
                 }
@@ -853,7 +882,8 @@ impl Storage {
                         return Err(NO_ENTRY);
                     }
                     self.reserve()?;
-                    self.volume
+                    self.private
+                        .volume()?
                         .create_symlink_path(&name, &target)
                         .map_err(errno)?;
                     self.created += 1;
@@ -864,13 +894,17 @@ impl Storage {
                     if count == 0 {
                         return Err(INVALID);
                     }
-                    let link = self.volume.read_link_path(&name).map_err(errno)?;
+                    let link = self
+                        .private
+                        .volume()?
+                        .read_link_path(&name)
+                        .map_err(errno)?;
                     let n = (count as usize).min(link.len());
                     put(mem, at, &link.as_bytes()[..n])?;
                     Ok(n as u64)
                 }
                 90 | 268 => {
-                    let meta = self.volume.stat_path(&name).map_err(errno)?;
+                    let meta = self.private.volume()?.stat_path(&name).map_err(errno)?;
                     self.set_mode(meta, if nr == 90 { b } else { c })
                 }
                 _ => Err(INVALID),

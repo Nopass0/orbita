@@ -3,6 +3,11 @@
 
 use core::{cell::Cell, fmt, mem};
 
+#[cfg(feature = "test-source-input")]
+mod input;
+#[cfg(feature = "test-source-input")]
+pub(crate) use input::InputProbe;
+
 #[derive(Default)]
 pub(crate) struct TerminalTiming {
     armed: Cell<Option<u64>>,
@@ -10,6 +15,8 @@ pub(crate) struct TerminalTiming {
     first: Option<u64>,
     returned: u64,
     commands: u64,
+    #[cfg(feature = "test-source-input")]
+    sample: Option<input::Output>,
 }
 
 impl TerminalTiming {
@@ -24,6 +31,13 @@ impl TerminalTiming {
     pub(crate) fn discard(&mut self) {
         self.armed.set(None);
         self.completed = None;
+        #[cfg(feature = "test-source-input")]
+        { self.sample = None; }
+    }
+
+    #[cfg(feature = "test-source-input")]
+    pub(crate) fn sample(&mut self, status: i32, stdout: &[u8], stderr: &[u8]) {
+        self.sample = input::Output::new(status, stdout, stderr);
     }
 
     pub(crate) fn completed(&mut self, begin: u64) {
@@ -46,9 +60,12 @@ impl TerminalTiming {
     /// Report its final shell status only after Terminal consumed the output.
     pub(crate) fn take(&mut self, status: u32, clock: impl FnOnce() -> u64) -> Option<ResultRecord> {
         let line = mem::take(self);
+        let begin = line.first?;
+        let ready = clock();
         Some(ResultRecord {
-            begin: line.first?,
-            ready: clock(),
+            begin, ready,
+            #[cfg(feature = "test-source-input")]
+            sample: line.sample.and_then(input::Output::receipt),
             status,
             commands: line.commands,
             returned: line.returned,
@@ -62,6 +79,8 @@ pub(crate) struct ResultRecord {
     status: u32,
     commands: u64,
     returned: u64,
+    #[cfg(feature = "test-source-input")]
+    sample: Option<u8>,
 }
 
 impl fmt::Display for ResultRecord {

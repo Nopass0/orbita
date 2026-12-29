@@ -16,6 +16,8 @@ desktop-source-window = [
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # Complete direct Linux console launches before transmitting ordinary diagnostics.
 test-source-return = ["test-source-plan", "orbita-platform/terminal-records", "orbita-ui/terminal-result"]
+# Disposable keyboard-to-terminal trial with three fixed stdout receipts.
+test-source-input = ["test-source-return", "dep:sha2"]
 # Foreground PIE commands using pinned OrbitaFS linker and libc components.
 test-source-dynamic = ["test-source-plan", "orbita-linux-abi/source-dynamic", "orbita-compat/source-dynamic"]
 # Observe only the verified system components of a linked source admission.
@@ -133,16 +135,25 @@ test-compact-owner = ["test-owner-profile"]
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
 # Both measurement builds retain the same full-file reader and command services.
 test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profile"]
+# Measure the first brk without creating metadata for the unused mmap gap.
+test-v2-brk-profile = ["test-v2-stack-profile", "orbita-process/brk-profile"]
+test-v2-brk = ["test-v2-brk-profile", "orbita-process/split-brk"]
 # Compare libc worker stacks with the identical, fully checked initial stack.
 test-thread-stacks = ["test-demand-stack", "orbita-linux-abi/thread-stacks"]
 # Compare full and fault-backed stacks for x64 v2 and original Win64 consoles.
 test-v2-stack-profile = ["test-kit"]
+# Compare separate and combined NX validation/flush on private console data.
+test-v2-commit-profile = ["test-v2-root"]
+test-v2-commit = ["test-v2-commit-profile"]
 # Opt-in foreground Linux console root. Independent of the reader and stack modes.
 test-v2-root = ["test-v2-stack-profile"]
 # Split a single low 2 MiB mapping only for eligible private console images.
 test-v2-fixed = ["test-v2-root", "orbita-mm/compact-fixed"]
 # Populate a checked single-table image with final rights in one operation.
 test-v2-image = ["test-v2-fixed", "orbita-mm/console-image"]
+# Separate the Linux leader and private file namespace from mapping time.
+test-v2-files-profile = ["test-v2-stack-profile", "orbita-process/console-profile"]
+test-v2-files = ["test-v2-files-profile", "orbita-process/demand-private"]
 test-v2-stack = ["test-v2-stack-profile", "orbita-arch-x86_64/stack-stop"]
 # Update the existing per-source digest while the next FAT batch is in flight.
 package-pipeline = []

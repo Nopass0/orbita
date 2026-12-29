@@ -17,11 +17,11 @@ STACK = re.compile(r"v2-stack: pid=([1-9]\d{0,9}) initial_bytes=([1-9]\d{0,6}) "
                    r"install_us=(0|[1-9]\d{0,18}) setup_us=(0|[1-9]\d{0,18})")
 
 
-def command_stack(log, profile, source, trial):
+def command_stack(log, profile, source, trial, *, demand_growth=(0, 0)):
     """Validate the actual target stack separately from the two-page reader.
 
-    The four-syscall test command has no deep stack accesses. A missing
-    marker or extra growth would make this comparison ambiguous.
+    The four-syscall control never grows its stack. Real commands may
+    supply an exact (additional bytes, faults) pair for the demand profile.
     """
     if profile is None:
         if "v2-stack:" in log:
@@ -39,7 +39,8 @@ def command_stack(log, profile, source, trial):
         raise ValueError("malformed command stack measurement")
     pid, initial, committed, faults, install, setup = map(int, record.groups())
     size = 32 << 10 if profile == "demand" else 2 << 20
-    if (pid != (2 if source else 1) or (initial, committed, faults) != (size, size, 0)
+    growth, count = demand_growth if profile == "demand" else (0, 0)
+    if (pid != (2 if source else 1) or (initial, committed, faults) != (size, size + growth, count)
             or not install <= setup <= trial["dispatch_to_entry_us"]):
         raise ValueError("unexpected target stack, PID or cost")
     trial.update(stack_initial_bytes=initial, stack_committed_bytes=committed,
@@ -89,6 +90,38 @@ def command_install(log, requested, source, trial):
     if not pos or not lines[pos - 1].startswith(f"v2-fixed: pid={pid} "):
         raise ValueError("image outside the private mapping")
     trial.update(image_regions=3, image_pages=3, image_flushes=1)
+
+
+def command_files(log, profile, source, trial):
+    """Validate both the launch decision and the state left by stdout-only code."""
+    if profile is None:
+        if "v2-files:" in log:
+            raise ValueError("unexpected private file timing")
+        return
+    if profile not in ("eager", "demand") or "install_us" not in trial:
+        raise ValueError("private file timing requires the command stack profile")
+    lines = log.splitlines()
+    marks = [i for i, line in enumerate(lines) if line.startswith("v2-files:")]
+    clocks = [i for i, line in enumerate(lines) if CLOCK.fullmatch(line)]
+    if (log.count("v2-files:") != 1 or len(marks) != 1 or len(clocks) != 1
+            or not 0 < marks[0] < clocks[0]):
+        raise ValueError("missing or misplaced private file timing")
+    pid = 2 if source else 1
+    expected = ("image" if "image_pages" in trial else "fixed" if "fixed_tables" in trial
+                else "root" if "command_root_tables" in trial else "stack")
+    if not lines[marks[0] - 1].startswith(f"v2-{expected}: pid={pid} "):
+        raise ValueError("file timing does not follow the command mapping")
+    hit = re.fullmatch(
+        rf"v2-files: pid={pid} leader_us=(0|[1-9][0-9]{{0,9}}) mount_us=(0|[1-9][0-9]{{0,9}}) "
+        r"deferred=([01]) pending=([01])", lines[marks[0]])
+    if not hit:
+        raise ValueError("malformed private file timing")
+    leader, mount, deferred, pending = map(int, hit.groups())
+    target = int(profile == "demand")
+    if (deferred, pending) != (target, target) or leader + mount + trial["install_us"] > trial["setup_us"]:
+        raise ValueError("private file profile or cost mismatch")
+    trial.update(linux_leader_us=leader, private_mount_us=mount,
+                 private_deferred=bool(deferred), private_pending=bool(pending))
 
 
 def measure(log, result):
@@ -174,7 +207,7 @@ def terminal_timing(log, requested, trial):
 
 
 def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False,
-            direct_root=False, compact=False, image=False):
+            direct_root=False, compact=False, image=False, files=None):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
@@ -199,6 +232,7 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         command_stack(log, stack_profile, kind == "source", trial)
         command_root(log, direct_root, kind == "source", trial, compact=compact)
         command_install(log, image, kind == "source", trial)
+        command_files(log, files, kind == "source", trial)
         terminal_timing(log, terminal_return, trial)
         trials.append(trial)
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
@@ -216,6 +250,12 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         table["command_fixed"] = "single"
     if image:
         table["command_image"] = "batch"
+    if files is not None:
+        table["command_files"] = files
+        table["median_private_mount_us"] = {
+            kind: statistics.median(t["private_mount_us"] for t in trials if t["kind"] == kind)
+            for kind in medians
+        }
     if terminal_return:
         table["median_dispatch_to_terminal_us"] = {
             kind: statistics.median(t["dispatch_to_terminal_us"] for t in trials if t["kind"] == kind)
@@ -237,12 +277,14 @@ if __name__ == "__main__":
     parser.add_argument("--command-root", action="store_true")
     parser.add_argument("--command-fixed", action="store_true")
     parser.add_argument("--command-image", action="store_true")
+    parser.add_argument("--command-files", choices=("eager", "demand"))
     parser.add_argument("--terminal-return", action="store_true")
     args = parser.parse_args()
     table = compare(args.boots, args.reader_profile, first_command=args.first_command,
                     stack_profile=args.command_stack, terminal_return=args.terminal_return,
                     direct_root=args.command_root or args.command_fixed or args.command_image,
-                    compact=args.command_fixed or args.command_image, image=args.command_image)
+                    compact=args.command_fixed or args.command_image, image=args.command_image,
+                    files=args.command_files)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)

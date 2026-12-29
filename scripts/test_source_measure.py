@@ -146,6 +146,53 @@ class Measure(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     m.compare(paths, first_command=True, stack_profile=profile)
 
+    def test_private_file_timing_requires_real_deferral_and_same_client(self):
+        for source, pid in ((True, 2), (False, 1)):
+            stack = f"v2-stack: pid={pid} initial_bytes=32768 committed_bytes=32768 faults=0 install_us=6 setup_us=10\n"
+            image = f"v2-image: pid={pid} regions=3 pages=3 image_flushes=1\n"
+            marker = f"v2-files: pid={pid} leader_us=1 mount_us=3 deferred=1 pending=1\n"
+            clock = "shell-clock: direct begin_us=30 returned_us=110\n"
+            valid = stack + image + marker + clock
+            trial = dict(image_pages=3, install_us=6, setup_us=10)
+            observed = dict(trial)
+            m.command_files(valid, "demand", source, observed)
+            self.assertEqual(observed, dict(trial, linux_leader_us=1, private_mount_us=3,
+                                            private_deferred=True, private_pending=True))
+            for bad in (valid + marker, valid.replace(marker, ""), valid.replace(image, ""),
+                        valid.replace("leader_us=1", "leader_us=2"), valid.replace("mount_us=3", "mount_us=03"),
+                        valid.replace("deferred=1", "deferred=0"), valid.replace("pending=1", "pending=0"),
+                        valid.replace(marker, " " + marker), stack + marker + image + clock,
+                        stack + clock + image + marker):
+                with self.subTest(log=bad), self.assertRaises(ValueError):
+                    m.command_files(bad, "demand", source, dict(trial))
+            for profile, selected in ((None, source), ("eager", source), ("demand", not source)):
+                with self.assertRaises(ValueError):
+                    m.command_files(valid, profile, selected, dict(trial))
+
+    def test_comparing_the_same_stdout_fixture_with_and_without_a_private_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / str(i) for i in range(4)]
+            for profile, bit in (("eager", 0), ("demand", 1)):
+                for path, source in zip(paths, (False, True, True, False)):
+                    log, result = boot(source)
+                    pid = 2 if source else 1
+                    marker = (f"v2-stack: pid={pid} initial_bytes=32768 committed_bytes=32768 faults=0 "
+                              "install_us=6 setup_us=10\n"
+                              f"v2-files: pid={pid} leader_us=1 mount_us={1 + source} "
+                              f"deferred={bit} pending={bit}\n")
+                    log = log.replace("shell-clock: direct begin_us=1 returned_us=3\n", marker)
+                    log = log.replace("pid=4", "pid=1").replace("pid=5", f"pid={pid}")
+                    path.mkdir(exist_ok=True)
+                    (path / "serial.log").write_text(log)
+                    (path / "results.json").write_text(json.dumps(dict(result, first_command=True)))
+                table = m.compare(paths, first_command=True, stack_profile="demand", files=profile)
+                self.assertEqual(table["command_files"], profile)
+                self.assertEqual(table["median_private_mount_us"], {"ORBIMG": 1, "source": 2})
+                for trial in table["trials"]:
+                    self.assertEqual(trial["private_pending"], bool(bit))
+                with self.assertRaises(ValueError):
+                    m.compare(paths, first_command=True, stack_profile="demand")
+
     def test_same_scope_before_reading_a_version(self):
         for source in (False, True):
             record = m.measure(*boot(source))

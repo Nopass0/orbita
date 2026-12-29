@@ -33,6 +33,8 @@ pub(crate) use heap::fresh_tlb;
 pub(crate) use heap::prepare_private_output;
 #[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::fork_activity;
+#[cfg(feature = "test-v2-commit-profile")]
+pub(crate) use heap::{ConsoleSeal, commit_console_data};
 pub(crate) use heap::commit_stack;
 #[cfg(feature = "test-v2-fixed")]
 pub(crate) use heap::prepare_console_table;

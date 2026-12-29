@@ -18,6 +18,11 @@ pub(crate) use script::ScriptSource;
 #[cfg(feature = "test-sparse-tlb")]
 mod fresh;
 
+#[cfg(feature = "test-v2-commit-profile")]
+mod console_commit;
+#[cfg(feature = "test-v2-commit-profile")]
+pub(crate) use console_commit::Seal as ConsoleSeal;
+
 #[derive(Default)]
 pub(super) struct PrivateHeap {
     root: u64,
@@ -385,7 +390,12 @@ fn flush_fresh(
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
-    page_operation(req, false)
+    page_operation(
+        req,
+        false,
+        #[cfg(feature = "test-v2-commit-profile")]
+        None,
+    )
 }
 
 /// Only the BSP while running a desktop application with EFER.NXE enabled.
@@ -401,7 +411,25 @@ pub(crate) fn isolated_pages(req: orbita_abi::SyscallReq, fixed_image: bool) -> 
     {
         return None;
     }
-    page_operation(req, true)
+    page_operation(
+        req,
+        true,
+        #[cfg(feature = "test-v2-commit-profile")]
+        None,
+    )
+}
+
+/// Called only from a Linux console's Heap::syscall for an anonymous
+/// commit. Keep the separate path for PROT_NONE, fixed images, all
+/// protection transitions, releases, the reader and every other client.
+#[cfg(feature = "test-v2-commit-profile")]
+pub(crate) fn commit_console_data(root: u64, req: orbita_abi::SyscallReq) -> Option<ConsoleSeal> {
+    if root == 0 || root != read_cr3() || !direct_context(root) {
+        return Some(ConsoleSeal::Stop);
+    }
+    console_commit::submit(req, |request, outcome| {
+        page_operation(request, true, Some((root, outcome)))
+    })
 }
 
 /// Populate fresh pages of an isolated, stopped process. Only the internal
@@ -649,7 +677,11 @@ pub(crate) fn read_parked(root: u64, slot: u32, at: u64, out: &mut [u8]) -> Opti
     )
 }
 
-fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
+fn page_operation(
+    req: orbita_abi::SyscallReq,
+    isolated: bool,
+    #[cfg(feature = "test-v2-commit-profile")] mut console: Option<(u64, &mut ConsoleSeal)>,
+) -> Option<()> {
     use orbita_abi::context::{
         ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,
     };
@@ -664,12 +696,24 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     }
     let mut guard = SCHEDULER.lock();
     let sched = guard.as_mut()?;
+    #[cfg(feature = "test-v2-commit-profile")]
+    if let Some((expected, _)) = console.as_ref()
+        && (!isolated || *expected != root || sched.root != root || sched.cow.is_some()
+            || sched.current != sched.leader || sched.states.len() != 1 || sched.pending_copies() != 0)
+    {
+        return None;
+    }
     let state = sched.states.first_mut()?;
     let heap = &mut state.heap;
     if heap.root != 0 && heap.root != root {
         return None;
     }
     let mut mem = CloneFrames::new();
+    #[cfg(feature = "test-v2-commit-profile")]
+    if let Some((_, outcome)) = console.as_mut() {
+        // From here until publication only, failure is recoverable.
+        **outcome = ConsoleSeal::Separate;
+    }
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
     #[cfg(feature = "test-v2-fixed")]
     if heap.fixed.as_ref().is_some_and(fixed::Overlay::single)
@@ -872,6 +916,33 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
             with_fresh_frames(count, |frames| plan.commit(frames))?;
             heap.sparse_frames += count;
             heap.root = root;
+            #[cfg(feature = "test-v2-commit-profile")]
+            if let Some((_, outcome)) = console
+                && cfg!(feature = "test-v2-commit")
+                && !cfg!(any(feature = "test-sparse-tlb", feature = "parallel-quantum"))
+            {
+                #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+                let pinned = heap.pinned.is_some();
+                #[cfg(not(all(feature = "test-pinned-rx", not(feature = "parallel-quantum"))))]
+                let pinned = false;
+                // Parked roots share this ledger. No borrowed mapping,
+                // pinned image or active alias can enter the combined path.
+                if console_commit::exclusive(
+                    heap.shared().is_some(), pinned,
+                    Arc::strong_count(&heap.aliases), heap.aliases.lock().extra(),
+                ) {
+                    *outcome = console_commit::finish(&mut mem, root, addr, len, |active| {
+                        if read_cr3() != active {
+                            return false;
+                        }
+                        // SAFETY: the stopped BSP is still using this exact
+                        // direct root. Invalidate even after a failed check.
+                        unsafe { crate::paging_setup::switch_cr3(active) };
+                        true
+                    });
+                    return Some(());
+                }
+            }
             #[cfg(feature = "test-sparse-tlb")]
             if isolated {
                 // Only the newly initialized sparse range changed. SDK

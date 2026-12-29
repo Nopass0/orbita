@@ -1,8 +1,10 @@
 //! Anonymous private memory owned by one Linux ABI process. This state never
 //! stores physical addresses. The actual mappings are Orbita scheduler pages.
-use alloc::vec::Vec;
 use core::ops::Range;
 
+#[cfg(test)]
+mod brk_tests;
+mod ledger;
 mod reserve;
 
 const PAGE: u64 = 4096;
@@ -35,7 +37,7 @@ pub enum Change {
 /// One byte per page records independent presence and user protection.
 #[derive(Default)]
 pub struct Heap {
-    pages: Vec<u8>,
+    pages: ledger::Ledger,
     brk: u64,
     gap: usize,
     sparse: reserve::Sparse,
@@ -63,6 +65,13 @@ fn address(index: usize) -> u64 {
 type Apply<'a> = dyn FnMut(Change, u64, u64, u64) -> bool + 'a;
 
 impl Heap {
+    /// brk high-water pages, initialized and reserved bytes of metadata.
+    /// The test counter contains no process addresses or user data.
+    #[cfg(feature = "brk-profile")]
+    pub fn ledger_usage(&self) -> (usize, usize, usize) {
+        self.pages.usage()
+    }
+
     /// Check every page touched, including unaligned start and end bytes.
     pub fn allows(&self, start: u64, len: usize, write: bool) -> bool {
         let Some(end) = start.checked_add(len as u64) else {
@@ -76,7 +85,7 @@ impl Heap {
         }
         let first = ((start - BASE) / PAGE) as usize;
         let last = (end - BASE).div_ceil(PAGE) as usize;
-        self.pages.get(first..last).is_some_and(|pages| {
+        self.pages.all(first..last, |pages| {
             pages
                 .iter()
                 .all(|p| p & PRESENT != 0 && p & (if write { 2 } else { 3 }) != 0)
@@ -84,20 +93,17 @@ impl Heap {
     }
 
     fn free(&self, r: &Range<usize>) -> bool {
-        r.start >= self.pages.len()
-            || self.pages[r.start..r.end.min(self.pages.len())]
-                .iter()
-                .all(|p| *p == 0)
+        self.pages.vacant(r)
     }
 
     fn vacant(&self, count: usize) -> Option<Range<usize>> {
         let mut start = self.gap;
         while start + count <= MAX_ANON {
             let end = start + count;
-            if start >= self.pages.len() {
+            if start >= self.pages.low.len() {
                 return Some(start..end);
             }
-            let Some(used) = self.pages[start..end.min(self.pages.len())]
+            let Some(used) = self.pages.low[start..end.min(self.pages.low.len())]
                 .iter()
                 .rposition(|p| *p != 0)
             else {
@@ -112,11 +118,13 @@ impl Heap {
         if !self.free(&r) {
             return false;
         }
-        if self.pages.len() < r.end {
-            if self.pages.try_reserve(r.end - self.pages.len()).is_err() {
+        let (pages, base) = self.pages.section_mut(&r);
+        let required = r.end - base;
+        if pages.len() < required {
+            if pages.try_reserve(required - pages.len()).is_err() {
                 return false;
             }
-            self.pages.resize(r.end, 0);
+            pages.resize(required, 0);
         }
         let mut cursor = r.start;
         while cursor < r.end {
@@ -132,12 +140,12 @@ impl Heap {
                         (end - page) as u64 * PAGE,
                         0,
                     ) {
-                        self.pages[page..end].fill(0);
+                        pages[page - base..end - base].fill(0);
                     }
                 }
                 return false;
             }
-            self.pages[cursor..cursor + n].fill(PRESENT | rights as u8);
+            pages[cursor - base..cursor - base + n].fill(PRESENT | rights as u8);
             cursor += n;
         }
         if r.start == self.gap && r.end <= MAX_ANON {
@@ -148,20 +156,21 @@ impl Heap {
 
     fn release(&mut self, r: Range<usize>, apply: &mut Apply<'_>) -> bool {
         let mut at = r.start;
-        let limit = r.end.min(self.pages.len());
+        let (pages, base) = self.pages.section_mut(&r);
+        let limit = r.end.min(base + pages.len());
         while at < limit {
-            if self.pages[at] == 0 {
+            if pages[at - base] == 0 {
                 at += 1;
                 continue;
             }
             let mut end = at + 1;
-            while end < limit && end - at < CHUNK_PAGES && self.pages[end] != 0 {
+            while end < limit && end - at < CHUNK_PAGES && pages[end - base] != 0 {
                 end += 1;
             }
             if !apply(Change::Release, address(at), (end - at) as u64 * PAGE, 0) {
                 return false;
             }
-            self.pages[at..end].fill(0);
+            pages[at - base..end - base].fill(0);
             self.gap = self.gap.min(at);
             at = end;
         }
@@ -172,10 +181,7 @@ impl Heap {
         if rights > 3 {
             return DENIED;
         }
-        let Some(pages) = self.pages.get(r.clone()) else {
-            return NO_MEMORY;
-        };
-        if pages.contains(&0) {
+        if !self.pages.all(r.clone(), |pages| !pages.contains(&0)) {
             return NO_MEMORY;
         }
         for at in r.clone().step_by(CHUNK_PAGES) {
@@ -188,7 +194,7 @@ impl Heap {
             ) {
                 return NO_MEMORY;
             }
-            self.pages[at..end].fill(PRESENT | rights as u8);
+            self.pages.protect(at..end, PRESENT | rights as u8);
         }
         0
     }
@@ -285,7 +291,7 @@ impl Heap {
                 let Some(r) = extent(a, b) else {
                     return INVALID;
                 };
-                if self.pages.get(r.clone()).is_none_or(|p| p.contains(&0)) {
+                if !self.pages.all(r.clone(), |p| !p.contains(&0)) {
                     return NO_MEMORY;
                 }
                 match c {
@@ -313,6 +319,7 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
     fn ok(_: Change, _: u64, len: u64, prot: u64) -> bool {
         assert!(len > 0 && len % PAGE == 0 && len <= 2 << 20);
         assert!(prot < 4);

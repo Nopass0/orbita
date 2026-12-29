@@ -272,9 +272,10 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        _ if action.starts_with("seed-source-copy=") => {
-            // A disposable home disk, with NO import step or execute bit.
-            // The guest must refuse 'old' before the explicit permission grant.
+        _ if action.starts_with("seed-source-copy=") || action.starts_with("seed-source-sbase-cold=") => {
+            // Only the explicit first-command fixture carries a persisted
+            // owner execute bit. The copy/denial fixture remains inert.
+            let cold = action.starts_with("seed-source-sbase-cold=");
             let dir = std::path::Path::new(action.split_once('=').unwrap().1);
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test directory");
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
@@ -287,9 +288,15 @@ fn main() {
                 let mut bytes = Vec::new();
                 File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
                 assert!(bytes.len() <= 1_048_576 && bytes.starts_with(prefix));
+                if cold && name == "sample" {
+                    assert_eq!(bytes, b"Orbita copy\n");
+                }
                 let target = format!("/home/user/{name}");
                 assert!(fs.write_file(&mut image, &target, &bytes));
                 assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
+            }
+            if cold {
+                save_launch_mode(&mut fs, &mut image, &["/home/user/old"]);
             }
             image.0.sync_all().unwrap();
         }
@@ -298,6 +305,7 @@ fn main() {
             || action.starts_with("import-gunzip=")
             || action.starts_with("import-xxd=")
             || action.starts_with("import-nroff=")
+            || action.starts_with("seed-pe-folder=")
             || action.starts_with("seed-nroff=")
             || action.starts_with("seed-clock=")
             || action.starts_with("seed-clock32=")
@@ -347,6 +355,13 @@ fn main() {
                 &[("pkg-config.exe", b"MZ"), ("app.pc", b"Name: "), ("lib.pc", b"Name: ")]
             } else if kind == "seed-config" {
                 &[("pkg-config.exe", b"MZ")]
+            } else if kind == "seed-pe-folder" {
+                &[
+                    ("nroff.exe", b"MZ"),
+                    ("grant/page.1", b".TH DEMO 1\n"),
+                    ("next.1", b".TH DEMO 1\n"),
+                    ("private.1", b".TH DEMO 1\n"),
+                ]
             } else if kind == "seed-nroff" {
                 &[("nroff.exe", b"MZ"), ("plain.1", b".TH DEMO 1\n")]
             } else if kind == "seed-filt" {

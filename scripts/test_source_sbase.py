@@ -103,6 +103,122 @@ class Sbase(unittest.TestCase):
                     self.assertEqual(program.read_bytes(), spec.program)
 
 
+class SbaseFirst(unittest.TestCase):
+    @staticmethod
+    def case():
+        data = bytearray(23176)
+        for i, rights in enumerate((4, 5, 4, 6)):
+            struct.pack_into("<II6Q", data, 64 + 56 * i, 1, rights, 0, 0x400000 + i * 4096,
+                             0, 1, 4096 if i != 3 else 8193, 4096)
+        return DRIVER["FileCommand"]("sbase-cksum", bytes(data), TOOLS["FIRST_DATA"],
+                                     TOOLS["FIRST_OUTPUT"]["cksum"][0], 11, 5, 4)
+
+    @staticmethod
+    def log(image=False):
+        start = ("UEFI entry reached\n"
+                 "v2-stack: pid=2 initial_bytes=32768 committed_bytes=65536 faults=1 install_us=4900 setup_us=5000\n"
+                 "v2-root: pid=2 tables=3 supervisor_2m=8 fixed=1\n"
+                 "v2-fixed: pid=2 tables=1 shadows=3\n")
+        if image:
+            start += "v2-image: pid=2 regions=4 pages=6 image_flushes=1\n"
+        run = TRACE.replace("pid=2", "pid=1").replace("pid=3", "pid=2").replace("stdout=23", "stdout=21")
+        return start + run + (
+            "source-reader: pid=1 embedded_bytes=3371\n"
+            "source-root: pid=1 tables=3 supervisor_2m=8\n"
+            "source-code: pid=1 sparse_rx_bytes=4096\n"
+            "shell-clock: direct begin_us=800 returned_us=18200\n"
+            "terminal-result: begin_us=800 ready_us=18400 status=0 commands=1 returned_us=18200\n"
+            "terminal-input: poll_us=300 enter_us=500 frame_us=600 begin_us=800 ready_us=18400 submitted_us=18500 sample=2\n")
+
+    def test_home_read_keeps_the_selected_private_mount_profile(self):
+        for image in (True, False):
+            for profile, bit in (("eager", 0), ("demand", 1)):
+                with self.subTest(image=image, profile=profile):
+                    marker = (f"v2-files: pid=2 leader_us=11 mount_us=4 "
+                              f"deferred={bit} pending={bit}\n")
+                    begin = f"v2-brk: pid=2 pages=0 bytes=16 capacity=16 split={bit}\n"
+                    end = f"v2-commit: pid=2 batches=1 pages=16 combined={bit}\n"
+                    log = self.log(image).replace("v2-stack:", begin + "v2-stack:")
+                    log = log.replace("native: Linux ring3 pid=1", marker + end + "native: Linux ring3 pid=1")
+                    result = TOOLS["first_metrics"](log, self.case(), image, profile)
+                    self.assertEqual(result["private_mount_us"], 4)
+                    self.assertEqual(result["combined_commits"], bit)
+                    self.assertEqual(result["ledger_bytes"], 16)
+                    self.assertEqual(result["split_brk"], bool(bit))
+                    self.assertEqual(result["private_pending"], bool(bit))
+                    with self.assertRaises(ValueError):
+                        TOOLS["first_metrics"](log, self.case(), image)
+                    for wrong in (log.replace(marker, ""), log.replace(marker, marker * 2),
+                                  log.replace(begin, ""), log.replace(end, ""), log.replace(end, end * 2),
+                                  log.replace("capacity=16", "capacity=8"), log.replace(begin, begin * 2),
+                                  log.replace("batches=1", "batches=2"), log.replace("pages=16", "pages=1"),
+                                  log.replace(f"split={bit}", f"split={1 - bit}"),
+                                  log.replace(f"combined={bit}", f"combined={1 - bit}"),
+                                  log.replace(f"pending={bit}", f"pending={1 - bit}"),
+                                  log.replace("mount_us=4", "mount_us=200")):
+                        with self.assertRaises(ValueError):
+                            TOOLS["first_metrics"](wrong, self.case(), image, profile)
+
+    def test_verified_frame_belongs_to_first_dispatch(self):
+        for image in (False, True):
+            got = TOOLS["first_metrics"](self.log(image), self.case(), image)
+            self.assertEqual(got["enter_to_entry_us"], 17500)
+            self.assertEqual(got["dispatch_to_entry_us"], 17200)
+            self.assertEqual(got["dispatch_to_terminal_us"], 17600)
+            self.assertEqual(got["enter_to_terminal_us"], 17900)
+            self.assertEqual(got["enter_to_present_us"], 18000)
+            self.assertEqual(got["poll_to_present_us"], 18200)
+            self.assertTrue(got["verified_stdout"])
+            self.assertEqual("image_pages" in got, image)
+            with self.assertRaises(ValueError):
+                TOOLS["first_metrics"](self.log(image), self.case(), not image)
+
+    def test_reject_other_processes_invented_sample_and_misordered_stamps(self):
+        for before, after in [
+            ("UEFI entry reached", "UEFI entry reached\nUEFI entry reached"),
+            ("pid=1", "pid=3"), ("pid=2", "pid=3"), ("reader=true", "reader=false"),
+            ("sample=2", "sample=1"), ("calls=11", "calls=10"), ("status=0", "status=1"),
+            ("faults=1", "faults=2"), ("faults=1", "faults=0"),
+            ("committed_bytes=65536", "committed_bytes=32768"),
+            ("commands=1", "commands=2"), ("shadows=3", "shadows=513"),
+            ("poll_us=300", "poll_us=501"), ("frame_us=600", "frame_us=801"),
+            ("submitted_us=18500", "submitted_us=18399"), ("returned_us=18200", "returned_us=17700"),
+            ("frame_us=600 begin_us=800", "frame_us=600 begin_us=900"),
+            ("ready_us=18400 status=0", "ready_us=18401 status=0"),
+            ("source-code:", "wrong:"), ("terminal-input:", "missing:"),
+            ("v2-image: pid=2", "v2-image: pid=1"), ("pages=6", "pages=7"),
+            ("image_flushes=1", "image_flushes=2"), ("stderr=0", "stderr=1"),
+        ]:
+            log = self.log(True)
+            self.assertIn(before, log)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                TOOLS["first_metrics"](log.replace(before, after), self.case(), True)
+        for line in self.log(True).splitlines():
+            with self.subTest(marker=line.split()[0]), self.assertRaises(ValueError):
+                TOOLS["first_metrics"](self.log(True) + line + "\n", self.case(), True)
+
+    def test_non_fixture_stdout_and_geometry_rejected(self):
+        case = self.case()
+        for bad in [case._replace(output=b"not from the utility\n"), case._replace(data=TOOLS["DATA"]),
+                    case._replace(program=bytes(len(case.program)))]:
+            with self.assertRaises(ValueError):
+                TOOLS["first_metrics"](self.log(), bad, False)
+
+    def test_first_utility_output_against_upstream_klibc_programs(self):
+        if ARCHIVES is None or platform.system() != "Linux" or platform.machine() != "x86_64":
+            self.skipTest("provide --archives on Linux x86-64")
+        for tool in TOOLS["FIRST_OUTPUT"]:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                spec = TOOLS["fixture"](ARCHIVES, tool, root, first_command=True)
+                self.assertGreaterEqual(TOOLS["image_pages"](spec.program), 4)
+                (root / "old").chmod(0o700)
+                run = subprocess.run(["./old", "sample"], cwd=root, capture_output=True, timeout=5)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, spec.output, b""))
+                self.assertEqual((root / "sample").read_bytes(), TOOLS["FIRST_DATA"])
+                self.assertEqual((root / "old").read_bytes(), spec.program)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--archives", type=Path)
