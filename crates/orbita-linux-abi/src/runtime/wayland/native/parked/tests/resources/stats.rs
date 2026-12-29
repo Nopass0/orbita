@@ -56,15 +56,16 @@ fn completed_inputs_count_once_across_borrows_fork_and_reopening() {
         assert_eq!(m.family.pid(), 1);
     }).unwrap();
     assert_eq!(short.reads.load(Ordering::Relaxed), 4);
-    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + 4099);
-    assert_eq!(stats(&w), concat!(
+    let repeat_io = if cfg!(feature = "source-resource-reuse") { 0 } else { 4099 };
+    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io);
+    assert_eq!(stats(&w), format!(concat!(
         "opened=2 used=2 opens=3 read=2 mapped=16397 first=2 first_bytes=8199 ",
-        "repeat=1 repeat_bytes=8195 partial=1 partial_bytes=3 first_io=4099 repeat_io=4099"
-    ));
+        "repeat=1 repeat_bytes=8195 partial=1 partial_bytes=3 first_io=4099 repeat_io={}"
+    ), repeat_io));
     let before = stats(&w);
     assert_eq!(stats(&admitted(&mut fs, false)), EMPTY);
     assert_eq!(stats(&w), before);
-    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + 4099);
+    assert_eq!(pages.reads.load(Ordering::Relaxed), 8198 + repeat_io);
 }
 
 #[test]

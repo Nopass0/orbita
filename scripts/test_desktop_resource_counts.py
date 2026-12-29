@@ -8,6 +8,14 @@ ROW = ("usb-resource: pid=3 opened=2 used=1 opens=2 read=0 mapped=16393 first=1 
 
 
 class ResourceCounts(unittest.TestCase):
+    def test_no_second_body_read_only_on_a_retaining_loader(self):
+        retained = ROW.replace("repeat_io=4099", "repeat_io=0")
+        self.assertEqual(resources.parse("", retained, JOB, retained=True)["repeat"], 1)
+        with self.assertRaises(ValueError):
+            resources.parse("", retained, JOB)
+        with self.assertRaises(ValueError):
+            resources.parse("", ROW, JOB, retained=True)
+
     def test_numeric_summary_is_distinct_from_no_observation(self):
         probe = resources.parse
         self.assertIsNone(probe("boot", "boot\n", JOB))

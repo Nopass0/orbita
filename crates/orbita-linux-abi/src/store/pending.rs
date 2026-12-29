@@ -107,6 +107,11 @@ impl Member {
         self.reader.group_probe()
     }
 
+    #[cfg(all(feature = "source-resource-reuse", not(target_os = "orbita")))]
+    pub(crate) fn bound_to(&self, name: &str, reader: &Rc<dyn Reader>) -> bool {
+        self.name == name && self.ready.get().is_none() && Rc::ptr_eq(&self.reader, reader)
+    }
+
     pub(crate) fn new(name: String, len: usize, reader: Rc<dyn Reader>) -> Self {
         Self {
             name,

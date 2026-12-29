@@ -93,11 +93,14 @@ class Dialog:
             self.confirmed = sample
         return self.confirmed is not None
 
-    def finish(self, report, before, after, image):
+    def finish(self, report, before, after, image, *, resource_pair=False):
         if self.confirmed is None:
             raise ValueError("missing two visible browser dialog samples")
         pid = report["job"]["pid"]
-        startup, reuse = read(before, after, pid, self.arm)
+        # Both resource trials keep executable page sharing enabled.
+        startup, reuse = read(before, after, pid, "shared" if resource_pair else self.arm)
+        if resource_pair:
+            report["experiment"] = "resources"
         bounds = frame_timing.bounds(self.start, self.previous, self.first)
         report.update(arm=self.arm, guest_start=startup, reuse=reuse,
                       common_fat=placement.allocation_for(image, COMMON),

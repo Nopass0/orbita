@@ -7,7 +7,7 @@ KEYS = ("pid", "opened", "used", "opens", "read", "mapped", "first", "first_byte
 ROW = re.compile(re.escape(TAG) + "".join(rf" {key}=(0|[1-9][0-9]{{0,19}})" for key in KEYS))
 
 
-def parse(before, after, job):
+def parse(before, after, job, *, retained=False):
     """Accept one complete row. File names and serial output never leave the guest test."""
     if not after.startswith(before) or TAG in before:
         raise ValueError("stale resource counts")
@@ -20,7 +20,13 @@ def parse(before, after, job):
     if not match:
         raise ValueError("unexpected resource fields")
     r = dict(zip(KEYS, map(int, match.groups()), strict=True))
-    if (max(r.values()) >= 1 << 64 or type(job.get("pid")) is not int
+    return validate(r, job, retained=retained)
+
+
+def validate(r, job, *, retained=False):
+    if (type(r) is not dict or set(r) != set(KEYS)
+            or any(type(n) is not int or not 0 <= n < 1 << 64 for n in r.values())
+            or type(job.get("pid")) is not int
             or not 0 < r["pid"] < 1 << 32 or r["pid"] != job["pid"] or "mount_ms" not in job
             or not r["first"] <= r["used"] <= r["opened"] <= 32 or r["opened"] > r["opens"]
             or bool(r["opens"]) != bool(r["opened"])
@@ -35,6 +41,9 @@ def parse(before, after, job):
             raise ValueError("invalid range count")
         # The first page of each file is retained on open. Neither the
         # header nor the padding up to a physical sector counts as body I/O.
-        if kind != "partial" and not max(size-count*4096, 0) <= r[kind+"_io"] <= size:
+        if retained and kind == "repeat":
+            if r["repeat_io"] != 0:
+                raise ValueError("repeated whole mapping read the source again")
+        elif kind != "partial" and not max(size-count*4096, 0) <= r[kind+"_io"] <= size:
             raise ValueError("invalid mapped body size")
     return r

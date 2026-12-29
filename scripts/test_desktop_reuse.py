@@ -24,7 +24,7 @@ STATS = ("usb-reuse: pid=2 root_exec=0 child_exec=1 root_rx=89 root_ro=55 child_
          " root_rx_shared=0 root_ro_shared=0 child_rx_shared=0 child_ro_shared=0\n")
 
 
-def fixture(arm):
+def fixture(arm, *, resources=False):
     report = dict(app="yandex", network=False, disk_writes=0, private_executable=True, entry_only=False,
                   vendor_sha256=reuse.release.PROGRAMS["yandex"][0], hold_ns=10, window_log_ns=55,
                   screenshots_ns=[41, 75, 91], device_bytes=8192, operations=3,
@@ -40,12 +40,17 @@ def fixture(arm):
         layout[name] = [start, end]
         start = end+1
     dialog = reuse.Dialog(arm, 100, 110)
-    receipt = STATS if arm == "control" else STATS.replace("child_rx_shared=0", "child_rx_shared=8")
+    if resources:
+        report["resource_counts"] = dict(pid=2, opened=1, used=1, opens=3, read=0, mapped=24576,
+                                         first=1, first_bytes=8192, repeat=2, repeat_bytes=16384,
+                                         partial=0, partial_bytes=0, first_io=4096,
+                                         repeat_io=8192 if arm == "control" else 0)
+    receipt = STATS if arm == "control" and not resources else STATS.replace("child_rx_shared=0", "child_rx_shared=8")
     with patch.object(reuse.desktop_browser, "choices", side_effect=[None, (True, True), (True, True)]):
         for begin, finish in ((124, 141), (160, 175), (180, 191)):
             dialog.observe(report["job"], None, Sample(begin, finish))
     with patch.object(reuse.placement, "allocation_for", return_value=layout):
-        dialog.finish(report, BEFORE, PREFIX+receipt, None)
+        dialog.finish(report, BEFORE, PREFIX+receipt, None, resource_pair=resources)
     return report
 
 
@@ -144,6 +149,28 @@ class Counters(unittest.TestCase):
             check.write_text("echo denied >&2\nexit 12\n")
             run = subprocess.run(command, cwd=base, capture_output=True, text=True)
             self.assertEqual((run.returncode, run.stdout), (12, ""))
+
+    def test_resource_comparison_requires_two_shared_executables_and_no_repeat_source_io(self):
+        runs = [fixture(name, resources=True) for name in reuse.ORDER]
+        data = paired.summarize(runs, resource_pair=True)
+        self.assertTrue(data["same_requests"])
+        self.assertEqual(data["experiment"], "resources")
+        self.assertEqual([pair["repeat_io"] for pair in data["shared_minus_control"]], [-8192]*3)
+        self.assertEqual([row["shared_pages"] for row in data["samples"]], [8]*6)
+        with self.assertRaises(ValueError):
+            paired.summarize(runs)
+        for idx, key, field, value in [
+                (0, "reuse", "child_rx_shared", 0), (1, "reuse", "child_rx_shared", 0),
+                (0, "resource_counts", "repeat_io", 0), (1, "resource_counts", "repeat_io", 1),
+                (0, "resource_counts", "pid", 9), (1, "resource_counts", "first_io", 0),
+                (0, "resource_counts", "repeat", True), (1, "resource_counts", "first_bytes", 8191),
+                (1, "resource_counts", "unknown", 0)]:
+            changed = deepcopy(runs)
+            changed[idx][key][field] = value
+            with self.assertRaises(ValueError):
+                paired.summarize(changed, resource_pair=True)
+        runs[3]["resource_counts"]["read"] = 1
+        self.assertFalse(paired.summarize(runs, resource_pair=True)["same_requests"])
 
     def test_runner_uses_fresh_outputs_and_the_first_experiment_movie(self):
         with TemporaryDirectory() as tmp:

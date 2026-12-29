@@ -31,6 +31,10 @@ on:
         type: boolean
         description: Six clean browser boots comparing immutable pages across exec (requires crashpad, reexec and resource_table)
         default: false
+      resource_pair:
+        type: boolean
+        description: Six clean browser boots comparing whole data mappings with executable page sharing on both sides
+        default: false
       reexec:
         type: boolean
         description: Allow the active process to exec the exact selected USB file again
@@ -58,7 +62,8 @@ jobs:
           components: rust-src
       - name: Install test tools and check KVM
         run: |
-          if [[ "${{ inputs.reuse_pair }}" == true ]]; then
+          if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
+            [[ "${{ inputs.reuse_pair }}" != "${{ inputs.resource_pair }}" ]]
             [[ "${{ inputs.crashpad }}" == true && "${{ inputs.reexec }}" == true ]]
             [[ "${{ inputs.resource_table }}" == true && "${{ inputs.first_run }}" == false ]]
           fi
@@ -183,12 +188,16 @@ jobs:
             *) exit 2 ;;
           esac
           export RUSTFLAGS="-D warnings"
-          if [[ "${{ inputs.reuse_pair }}" == true ]]; then
+          if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             features+=,desktop-usb-reuse-stats
             efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
             cargo kernel --locked --no-default-features --features "$features"
             cp "$efi" "$RUNNER_TEMP/control.efi"
-            features+=,desktop-usb-reuse
+            if [[ "${{ inputs.resource_pair }}" == true ]]; then
+              features+=,desktop-usb-resource-reuse
+            else
+              features+=,desktop-usb-reuse
+            fi
           fi
           cargo kernel --locked --no-default-features --features "$features"
       - name: Open the pinned original launcher in Files
@@ -203,7 +212,8 @@ jobs:
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
           if [[ "${{ inputs.offline_page }}" == true ]]; then options+=(--offline-page); fi
-          if [[ "${{ inputs.reuse_pair }}" == true ]]; then
+          if [[ "${{ inputs.resource_pair }}" == true ]]; then options+=(--resource-pair); fi
+          if [[ "${{ inputs.reuse_pair }}" == true || "${{ inputs.resource_pair }}" == true ]]; then
             options+=(--efi "$RUNNER_TEMP/control.efi" --paired-efi target/x86_64-orbita-uefi/release/orbita-kernel.efi)
           fi
           if [[ "$APP" == yandex ]]; then

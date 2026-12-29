@@ -66,6 +66,13 @@ impl Machine<'_> {
             {
                 return Err(13);
             }
+            #[cfg(feature = "source-resource-reuse")]
+            if offset == 0 && end >= bytes && bytes > crate::memory::PAGE {
+                let data = self.fs.resources.as_ref().ok_or(13)?;
+                return data.full_mapping(
+                    &self.fs, self.resource_access.as_ref(), path.as_ref(), file,
+                ).map(Some);
+            }
             // Clip the last page to EOF. The ordinary mmap path zero-fills
             // its tail and permanently seals this mapping against execution.
             return file.pages(offset, end.min(bytes) - offset, 1)?.map(Some).ok_or(13);

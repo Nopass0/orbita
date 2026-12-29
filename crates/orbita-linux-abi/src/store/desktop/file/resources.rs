@@ -7,6 +7,8 @@ use alloc::{format, rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::{Cell, OnceCell}, ops::Range};
 use orbita_fs::{AccessRequest, FileSource, InodeId, MemoryVolume};
 
+#[cfg(feature = "source-resource-reuse")]
+mod reuse;
 #[cfg(feature = "source-resource-stats")]
 mod stats;
 #[cfg(feature = "source-tools")]
@@ -187,6 +189,8 @@ impl Plan {
                     failed: Cell::new(false), scratch: Cell::default(),
                 },
                 header: OnceCell::new(),
+                #[cfg(feature = "source-resource-reuse")]
+                mapped: OnceCell::new(),
                 #[cfg(feature = "source-outcome")]
                 counts: Cell::new([0; 3]),
                 #[cfg(feature = "source-resource-stats")]
@@ -209,11 +213,13 @@ impl Plan {
 }
 
 // No deferred file can be promoted to a mutable file, a command, an
-// interpreter or a library. Retain at most one leading page per opened
-// data source, so opening a short configuration and reading it costs one I/O.
+// interpreter or a library. Opening a source retains only the leading page.
+// The optional second reference requires an actual complete read-only mmap.
 struct Data {
     file: DesktopFile,
     header: OnceCell<Vec<u8>>,
+    #[cfg(feature = "source-resource-reuse")]
+    mapped: OnceCell<crate::store::Bytes>,
     // Completed open calls and positive logical bytes supplied to read
     // and map requests. The admission probe above is not a client read.
     #[cfg(feature = "source-outcome")]

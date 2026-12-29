@@ -6,6 +6,7 @@ import re
 from statistics import median
 import tempfile
 
+import desktop_resource_counts as resources
 import desktop_reuse as reuse
 import frame_timing
 
@@ -23,7 +24,9 @@ def media_pins(report):
     return {key: media[key] for key in reuse.COMMON}, media[reuse.LOADER]
 
 
-def sample(report, expected):
+def sample(report, expected, *, resource_pair=False):
+    if report.get("experiment", "pages") != ("resources" if resource_pair else "pages"):
+        raise ValueError("incorrect browser comparison")
     job = report["job"]
     if (report["app"] != "yandex" or report["result"] != "dialog_confirmed"
             or report["arm"] != expected or report["network"] is not False
@@ -50,8 +53,16 @@ def sample(report, expected):
             or report["hold_ns"] > event["accepted_start_ns"]):
         raise ValueError("browser samples do not match the timeline")
     startup = reuse.profile.check(report["guest_start"], job["pid"], 2, reuse.SYSTEM)
-    pages = reuse.check(report["reuse"], job["pid"], expected)
-    return dict(accepted_us=startup["accepted_us"], submitted_us=startup["submitted_us"],
+    pages = reuse.check(report["reuse"], job["pid"], "shared" if resource_pair else expected)
+    extra = {}
+    if resource_pair:
+        r = resources.validate(report.get("resource_counts"), job, retained=expected == "shared")
+        if (not any(pages[k] for k in reuse.FIELDS if k.endswith("_shared")) or not r["first_io"]
+                or r["repeat_bytes"] <= 4096 * r["repeat"]):
+            raise ValueError("no evidence of page sharing and repeatable whole-file reads")
+        extra = {k: r[k] for k in ("first", "first_bytes", "first_io", "repeat", "repeat_bytes",
+                                    "repeat_io", "partial_bytes", "mapped", "read")}
+    return dict(**extra, accepted_us=startup["accepted_us"], submitted_us=startup["submitted_us"],
                 active_us=startup["active_us"], gap_us=startup["gap_us"], open_us=startup["open_us"],
                 dialog_press_ns=event["upper_ns"], dialog_release_ns=event["upper_ns"]-report["hold_ns"],
                 lower_press_ns=event["lower_ns"], confirmed_ns=report["confirmed_ns"],
@@ -61,14 +72,14 @@ def sample(report, expected):
                 self_exec=pages["child_exec"]+pages["root_exec"])
 
 
-def summarize(runs):
+def summarize(runs, *, resource_pair=False):
     """Report each pair, including regressions and runs without any shared pages."""
     if len(runs) != len(reuse.ORDER):
         raise ValueError("incomplete browser comparison")
     baseline = loaders = None
     rows = []
     for report, arm in zip(runs, reuse.ORDER, strict=True):
-        metrics = sample(report, arm)
+        metrics = sample(report, arm, resource_pair=resource_pair)
         media, loader = media_pins(report)
         common = media, reuse.placement.checked_files(report["common_fat"], reuse.COMMON)
         if baseline is None:
@@ -84,13 +95,19 @@ def summarize(runs):
         pairs.append({key: b[key]-a[key] for key in a})
     medians = {arm: {key: median(row[key] for row, name in zip(rows, reuse.ORDER, strict=True)
                                   if name == arm) for key in rows[0]} for arm in reuse.ARMS}
-    return dict(order=list(reuse.ORDER), samples=rows, shared_minus_control=pairs, medians=medians)
+    result = dict(order=list(reuse.ORDER), samples=rows, shared_minus_control=pairs, medians=medians)
+    if resource_pair:
+        result.update(experiment="resources", same_requests=all(
+            change[k] == 0 for change in pairs
+            for k in ("first", "first_bytes", "repeat", "repeat_bytes", "partial_bytes", "read")))
+    return result
 
 
 def compare(args, program, boot):
     if args.out.exists() or args.efi.samefile(args.paired_efi):
         raise ValueError("require fresh output and two different loaders")
     runs = []
+    resource_pair = getattr(args, "resource_pair", False)
     for i, arm in enumerate(reuse.ORDER):
         trial = copy(args)
         trial.efi = args.efi if arm == "control" else args.paired_efi
@@ -99,8 +116,8 @@ def compare(args, program, boot):
             trial.out = args.out if i == 1 else Path(tmp) / "capture"
             boot(trial, program, arm=arm)
             report = json.loads((trial.out / "results.json").read_text())
-            print("clean launch", i+1, arm, sample(report, arm), flush=True)
+            print("clean launch", i+1, arm, sample(report, arm, resource_pair=resource_pair), flush=True)
             runs.append(report)
-    result = summarize(runs)
+    result = summarize(runs, resource_pair=resource_pair)
     (args.out / "comparison.json").write_text(json.dumps(dict(result=result, runs=runs), indent=2)+"\n")
     print("browser medians", result["medians"], flush=True)
