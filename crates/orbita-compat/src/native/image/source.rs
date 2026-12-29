@@ -133,10 +133,10 @@ impl Gate {
         self.step != Step::Failed
     }
 
-    fn record_names(&mut self, range: core::ops::Range<usize>, table: usize) -> bool {
+    fn record_names(&mut self, range: core::ops::Range<usize>, table: core::ops::Range<usize>) -> bool {
         #[cfg(feature = "source-desktop")]
         if let Some(metadata) = &mut self.desktop {
-            return metadata.record(range, table);
+            return metadata.record(range, table.start);
         }
         #[cfg(feature = "source-dynamic")]
         {
@@ -150,7 +150,8 @@ impl Gate {
     }
 
     /// Allow one table read and, for a linked profile, at most four
-    /// fields from a disjoint read-only mapping before the reply. The
+    /// disjoint fields before the reply. Only the first 28-byte field
+    /// may follow the table, subject to checked trailing data. The
     /// source is the same pinned stdin. No handle lookup or seek is involved.
     /// A denied range or failed user copy permanently closes the gate.
     pub(in crate::native) fn read_extra(
@@ -180,7 +181,7 @@ impl Gate {
         }
         let range = offset as usize..(offset + len) as usize;
         if let Some(table) = &self.extra {
-            if !self.record_names(range.clone(), table.start) {
+            if !self.record_names(range.clone(), table.clone()) {
                 return false;
             }
         } else {
@@ -223,11 +224,11 @@ impl Gate {
         let imports = self.names.complete(word(reply.get(..HEADER).ok_or(Error::Format)?, 20))?;
         #[cfg(not(feature = "source-dynamic"))]
         let imports = 0;
-        let program = validate_plan(version, used, reply, self.extra, imports)?;
+        let program = validate_plan(version, used, reply, self.extra.clone(), imports)?;
         let image = ConsoleImage { version, program };
         #[cfg(feature = "source-dynamic")]
         if imports != 0 {
-            let plan = LinkedImage::new(image, self.names, imports)?;
+            let plan = LinkedImage::new(image, self.names, imports, reply, self.extra.ok_or(Error::Layout)?)?;
             return Ok(run(Launch::Linked(plan), used));
         }
         Ok(run(Launch::Static(image), used))

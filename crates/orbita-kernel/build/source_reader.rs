@@ -14,9 +14,9 @@ const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/deskt
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
-const SOURCE_SHA256: &str = "379034910383348633b71204a9467e1c379a7f75c7fe3415fa82e8e79706efbc";
+const SOURCE_SHA256: &str = "ce5a06c659d052a0123504ece8f9fbb3ae4b9c98ece21f2aa0d7baf5cf2cafbf";
 
-fn verified(source: &str, hex: &str) -> Option<[u8; 3934]> {
+fn verified(source: &str, hex: &str) -> Option<[u8; 4080]> {
     check(source, hex, pin::READER_DIGEST)
 }
 
@@ -57,7 +57,7 @@ pub(super) fn stage(out: &Path) {
     {
         println!("cargo:rerun-if-changed=../orbita-compat/src/native/image/source/desktop_pin.rs");
         println!("cargo:rerun-if-changed=../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
-        let desktop = check::<4043>(SOURCE, LARGE, desktop_pin::DESKTOP_READER_DIGEST)
+        let desktop = check::<4074>(SOURCE, LARGE, desktop_pin::DESKTOP_READER_DIGEST)
             .expect("desktop reader or assembly source changed");
         std::fs::write(out.join("desktop-reader.orbimg"), desktop).expect("stage pinned desktop reader");
     }
@@ -73,10 +73,10 @@ mod tests {
     #[test]
     fn desktop_reader_cannot_be_swapped_for_a_command_reader() {
         let id = desktop_pin::DESKTOP_READER_DIGEST;
-        let image = check::<4043>(SOURCE, LARGE, id).unwrap();
+        let image = check::<4074>(SOURCE, LARGE, id).unwrap();
         assert_eq!(&image[..8], b"ORBIMG\x02\x01");
-        assert!(check::<4043>(SOURCE, LARGE, pin::READER_DIGEST).is_none());
-        assert!(check::<3934>(SOURCE, HEX, id).is_none());
+        assert!(check::<4074>(SOURCE, LARGE, pin::READER_DIGEST).is_none());
+        assert!(check::<4080>(SOURCE, HEX, id).is_none());
         assert!(verified(SOURCE, LARGE).is_none());
     }
 

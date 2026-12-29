@@ -10,7 +10,7 @@ use orbita_linux_abi::{DesktopSystem, runtime::console::linked::SourceWindow};
 use orbita_platform::log_record_fmt;
 
 const READER: &str = "/sys/desktop-reader.orbimg";
-static CODE: &[u8; 4043] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
+static CODE: &[u8; 4074] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
 const DENIED: &str = "bg: desktop program or libraries unavailable";
 
 #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]

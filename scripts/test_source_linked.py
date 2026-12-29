@@ -26,7 +26,7 @@ native: source reader_pid=2 bytes=35544 header_bytes=848 regions=4 begin_us=1000
 source-extra: pid=2 bytes=646
 source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000
 source-code: pid=2 sparse_rx_bytes=4096
-source-reader: pid=2 embedded_bytes=3934
+source-reader: pid=2 embedded_bytes=4080
 """
 TRACE = READER + BODY + SUMMARY
 
@@ -64,7 +64,7 @@ class Evidence(unittest.TestCase):
                          ("opened_us=2800", "opened_us=2699"), ("end_us=15400", "end_us=8299"),
                          ("ready_us=2700", "ready_us=2699"), ("local_calls=16", "local_calls=32"),
                          ("prepare_ms=5", "prepare_ms=3"), ("reader=true", "reader=false"),
-                         ("embedded_bytes=3934", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
+                         ("embedded_bytes=4080", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
             with self.subTest(src=src), self.assertRaises(ValueError):
                 result(TRACE.replace(src, dst))
         for extra in ("PANIC:", "native: old command", "source-linked: pid=4", "desktop: load elf"):

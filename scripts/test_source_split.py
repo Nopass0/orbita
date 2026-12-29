@@ -80,6 +80,45 @@ class SplitSymbols(unittest.TestCase):
         self.assertEqual(reply["result"], "ranges")
         self.assertEqual(self.read(sample(LIBS[::-1]))["result"], "ranges")
 
+    def test_packed_lists_reject_overlapping_or_unclaimed_records(self):
+        from test_source_desktop_split import pack_versions
+        data = pack_versions(sample(), VERSIONS, (3, 1, 12))
+        self.assertEqual(self.read(data)["result"], "ranges")
+        for at, value in [(8, 32), (12, 240), (16+8, 48), (32+12, 16),
+                          (48+12, 0), (48+2*16+12, 16), (48+15*16+8, SIZE)]:
+            with self.subTest(at=at, value=value):
+                bad = data.copy()
+                struct.pack_into("<I", bad, VERSIONS + at, value)
+                self.assertEqual(self.read(bad)["result"], "declined")
+
+    def test_interpreter_after_all_symbols_uses_the_same_initialized_tail(self):
+        from test_source_desktop_split import pack_versions
+        original = pack_versions(sample(), VERSIONS, (3, 1, 12))
+        row = 64 + 56
+        struct.pack_into("<Q", original, TABLE + 16*2 + 8, 0xb000)
+
+        def moved(offset=2640, address=None):
+            data = original.copy()
+            at = 0x8000 + offset
+            va = 0xb000 + offset if address is None else address
+            struct.pack_into("<QQQ", data, row + 8, at, va, va)
+            data[at:at+28] = data[0x320:0x33c]
+            data[0x320:0x33c] = bytes(28)
+            return data
+
+        for offset in (2640, 2676):
+            self.assertEqual(self.read(moved(offset))["result"], "ranges")
+        for data in (moved(2639), moved(2677), moved(2640, 0xb000),
+                     moved(2640, 0x8000+2640), moved(2640, 0xb000+2640+(1 << 32))):
+            self.assertEqual(self.read(data)["result"], "declined")
+        for at, value in [(0x8000+2640, 0), (0x8000+2667, 1), (64+6*56+4, 4)]:
+            data = moved()
+            data[at] = value
+            self.assertEqual(self.read(data)["result"], "declined")
+        data = moved()
+        struct.pack_into("<Q", data, TABLE+16*2+8, 0x1300)
+        self.assertEqual(self.read(data)["result"], "declined")
+
     def test_names_versions_and_backing_cannot_be_forged(self):
         for at, fmt, value in [
             (TABLE+16*14+8, "Q", SIZE), (TABLE+16*15+8, "Q", SIZE+1),

@@ -221,7 +221,7 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, bc=False, batch
     if reader_profile in ("high", "both"):
         take(f"source-code: pid={reader} sparse_rx_bytes=4096")
     if embedded:
-        take(f"source-reader: pid={reader} embedded_bytes=3934")
+        take(f"source-reader: pid={reader} embedded_bytes=4080")
     if (records or ready > opened or initial % 16 or initial + free != 8192 or free < 5120
             or begin + access + opening + reading + checking != ready
             or not begin + access + opening <= reader_enter - reader_prepare <= reader_enter <= ready - checking):

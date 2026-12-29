@@ -8,8 +8,10 @@ use core::ops::Range;
 pub(super) struct Metadata([Option<Range<usize>>; 4]);
 
 impl Metadata {
-    pub(super) fn record(&mut self, range: Range<usize>, table: usize) -> bool {
-        if range.end > table
+    pub(super) fn record(&mut self, range: Range<usize>, table: Range<usize>) -> bool {
+        let trailing = cfg!(feature = "source-window") && self.0[0].is_none()
+            && range.len() == 28 && range.start >= table.end;
+        if (!trailing && range.end > table.start)
             || self.0.iter().flatten().any(|other| {
                 range.start < other.end && other.start < range.end
             })
@@ -61,17 +63,47 @@ impl Metadata {
     }
 }
 
+// Called only after validate_plan has checked ordering, file bounds, the
+// selected version and all address/permission pairs. The trailing literal
+// is data. It cannot select the linker or grant rights to another mapping.
+fn trailing_literal(reply: &[u8], table_end: usize, literal: &Range<usize>) -> bool {
+    use super::{HEADER, RECORD, word};
+    if !cfg!(feature = "source-window") || literal.len() != 28
+        || reply.len() != HEADER + 5 * RECORD
+    {
+        return false;
+    }
+    let rows = &reply[HEADER..];
+    let mut rights = rows.chunks_exact(RECORD).map(|row| word(row, 16));
+    if !rights.by_ref().eq([4, 5, 6, 6, 6]) {
+        return false;
+    }
+    let last = &rows[4 * RECORD..];
+    let offset = word(last, 4) as usize;
+    let stored = word(last, 8);
+    table_end <= offset && stored == word(last, 12) && offset <= literal.start
+        && literal.end <= offset + stored as usize
+}
+
 /// A validated linked main. Only the owning version and borrowed, checked
 /// spans are exposed. There is no conversion to a standalone console image.
 pub struct LinkedImage<'a>(pub(super) ConsoleImage<'a>, u16);
 
 impl<'a> LinkedImage<'a> {
-    pub(super) fn new(image: ConsoleImage<'a>, names: Metadata, imports: u16) -> Result<Self> {
+    pub(super) fn new(
+        image: ConsoleImage<'a>, names: Metadata, imports: u16, reply: &[u8], table: Range<usize>,
+    ) -> Result<Self> {
         let first = image.program().regions().first().ok_or(Error::Layout)?;
         let (skip, data) = first.initial();
         if first.address() != PIE_LOAD || first.rights() != 1
-            || names.0.iter().flatten().any(|item| {
-                item.start < skip as usize || item.end > skip as usize + data.len()
+            || names.0.iter().enumerate().any(|(slot, field)| {
+                field.as_ref().is_some_and(|item| {
+                    if item.start >= table.end {
+                        slot != 0 || imports <= 1 || !trailing_literal(reply, table.end, item)
+                    } else {
+                        item.start < skip as usize || item.end > skip as usize + data.len()
+                    }
+                })
             })
         {
             return Err(Error::Layout);

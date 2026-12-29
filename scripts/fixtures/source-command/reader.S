@@ -102,7 +102,7 @@ _start:
     xor %r15d, %r15d                /* Optional static TLS template. */
     xor %ebp, %ebp                  /* Optional PIE dynamic table. */
 .ifndef ORBITA_DESKTOP
-    movb $0, 5072(%rsp)             /* Last LOAD owns a control table. */
+    movb $0, 5096(%rsp)             /* Last LOAD owns a control table. */
 .endif
     movq $0, 5080(%rsp)             /* Interpreter offset. */
     movq $0, 5088(%rsp)             /* PHDR row. */
@@ -166,8 +166,13 @@ _start:
     cmpq $1, 48(%rsi)
     jne .Lbad
     mov 8(%rsi), %rax
+.ifdef ORBITA_DESKTOP
     cmp 16(%rsi), %rax
     jne .Lbad
+.else
+    mov 16(%rsi), %rdx
+    mov %rdx, 5104(%rsp)            /* Check the owner once LOADs are known. */
+.endif
     imul $56, 12(%r13), %edx
     add $64, %edx
     cmp %rdx, %rax
@@ -362,7 +367,7 @@ _start:
     lea 20(%rsi), %rax
     cmp %rdi, %rax
     jne 1f
-    movb $1, 5072(%rsp)             /* DYNAMIC or TLS in final LOAD. */
+    movb $1, 5096(%rsp)             /* DYNAMIC or TLS in final LOAD. */
 1:
 .endif
     test %rbp, %rbp
@@ -385,8 +390,29 @@ _start:
     add $28, %rax
     cmp %rax, %r15                  /* Full interpreter in this load. */
 .else
+    mov 5104(%rsp), %rdx
+    cmp %rax, %rdx
+    je .Lin_first
+    /* The relocated literal must fit the same initialized bytes in
+     * both coordinates. The moved-symbol rule verifies its data LOAD. */
+    cmp $5, %r14d
+    jne .Lbad
+    mov -20(%rdi), %ecx
+    sub %rcx, %rdx
+    jb .Lbad
+    mov -16(%rdi), %ecx
+    sub %rcx, %rax
+    jb .Lbad
+    cmp %rdx, %rax
+    jne .Lbad
+    add $28, %rax
+    mov -12(%rdi), %ecx
+    cmp %rax, %rcx
+    jmp .Lpath_bound
+.Lin_first:
     add $28, %eax
     cmp %eax, 32(%r13)              /* Full interpreter in first R span. */
+.Lpath_bound:
 .endif
     jb .Lbad
     mov 5088(%rsp), %rsi
@@ -633,7 +659,7 @@ _start:
     lea 20(%rsi), %rax
     cmp %r12, %rax
     jne .Lnext_rule
-    movb $1, 5072(%rsp)             /* GOT or array in final LOAD. */
+    movb $1, 5096(%rsp)             /* GOT or array in final LOAD. */
     jmp .Lnext_rule
 .endif
 .Lnext_span:
@@ -686,9 +712,21 @@ _start:
     mov 5080(%rsp), %r10
     test %r10, %r10
     jz .Lstandalone
+.ifndef ORBITA_DESKTOP
+    mov 5104(%rsp), %rax
+    cmp %r10, %rax
+    je .Lpath_ready
+    /* A relocated literal must follow a separately checked SYMTAB.
+     * Cap the symbol extent at its first byte before matching nchain. */
+    sub 6*8(%r14), %rax
+    jbe .Lbad
+    cmp 61*8(%r14), %rax
+    jae .Lbad
+    mov %rax, 61*8(%r14)
+.Lpath_ready:
+.endif
     /* DT_NEEDED, STRTAB, SYMTAB, VERSYM, VERNEED, VERNEEDNUM.
-     * All pointers used for these positional reads must be relative
-     * offsets into the file-backed first read-only load. */
+     * Strings and version records remain in the read-only load. */
     movabs $0xe0000000062, %rax
     and %r8, %rax
     movabs $0xe0000000062, %rcx
@@ -921,7 +959,7 @@ _start:
     lea (%rsp,%rax), %rbp           /* First hash bounds the version lists. */
     cmpq $0, 61*8(%r14)
     je .Lstrings
-    cmpb $0, 5072(%rsp)             /* Dedicated to data, no other tables. */
+    cmpb $0, 5096(%rsp)             /* Dedicated to data, no other tables. */
     jne .Lbad
     /* The moved table must contain all nchain complete Elf64_Sym
      * records. The hash header and both arrays must precede dynstr.
@@ -1011,13 +1049,35 @@ _start:
     sub %r15, %rsi
     add %rsp, %rsi
     mov 43*8(%r14), %r9d
+    xor %r10d, %r10d                /* Zero for adjacent lists. */
 .Lgroup:
     lea 16(%rsi), %rdi
     cmp %rbp, %rdi
     ja .Lbad
     cmpw $1, (%rsi)
     jne .Lbad
+    /* In the split order, LLD may pack all group headers first.
+     * Derive every cursor from validated counts, never from offsets
+     * supplied by the client. Only the first header selects the order. */
+    cmp 43*8(%r14), %r9d
+    jne .Lcursor
     cmpl $16, 8(%rsi)
+    je .Lcursor
+.ifdef ORBITA_DESKTOP
+    cmpl $4, 16(%r13)
+    jne .Lbad
+.else
+    test %rbx, %rbx
+    jns .Lbad
+.endif
+    imul $16, %r9d, %r10d
+    add %rsi, %r10                  /* First packed auxiliary row. */
+.Lcursor:
+    test %r10, %r10
+    cmovnz %r10, %rdi
+    mov %rdi, %rax
+    sub %rsi, %rax
+    cmp 8(%rsi), %eax
     jne .Lbad
     mov 4(%rsi), %eax
     xor %ecx, %ecx
@@ -1028,6 +1088,13 @@ _start:
     cmp count_slot*8(%r14), %ecx
     jb .Lowner_name
     jmp .Lbad
+    /* Keep the shared refusal target near the densest short branches. */
+.Lbad:
+    mov $126, %edi
+.Lexit:
+    mov $60, %eax
+    syscall
+    ud2
 .Lconsume_name:
     movq $-1, needed_slot*8(%r14,%rcx,8)
     movzwl 2(%rsi), %edx
@@ -1039,14 +1106,21 @@ _start:
     cmp %rbp, %rdi
     ja .Lbad
     lea 16(%rdx), %eax
+    test %r10, %r10
+    jz .Lstep
+    mov %rdi, %r10                  /* Auxiliaries of the following group. */
+    mov $16, %eax
+.Lstep:
+    lea (%rsi,%rax), %r11           /* Following header if one remains. */
     dec %r9d
     jnz .Ldistance
     xor %eax, %eax
 .Ldistance:
     cmp 12(%rsi), %eax
     jne .Lbad
+    mov %rdi, %rsi
+    sub %rdx, %rsi                  /* Validated start of this list. */
 .Lauxiliary:
-    add $16, %rsi
     mov 8(%rsi), %eax
     test %eax, %eax
     jz .Lbad
@@ -1056,12 +1130,14 @@ _start:
     jz .Lfinal_aux
     cmpl $16, 12(%rsi)
     jne .Lbad
+    add $16, %rsi
     jmp .Lauxiliary
 .Lfinal_aux:
     cmpl $0, 12(%rsi)
     jne .Lbad
     mov %rdi, %rsi
     test %r9d, %r9d
+    cmovnz %r11, %rsi
     jnz .Lgroup
     cmp %rbp, %rsi
     je .Lversions_done
@@ -1254,11 +1330,5 @@ _start:
     jne .Lbad
     xor %edi, %edi
     jmp .Lexit
-.Lbad:
-    mov $126, %edi
-.Lexit:
-    mov $60, %eax
-    syscall
-    ud2
 .size _start,.-_start
 .section .note.GNU-stack,"",@progbits

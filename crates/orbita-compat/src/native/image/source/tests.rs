@@ -470,6 +470,64 @@ fn packed_metadata_requires_the_catalog_and_excludes_extra_reads() {
     }
 }
 
+#[cfg(feature = "source-dynamic")]
+#[test]
+fn moved_literal_is_only_the_first_28_bytes_and_never_overlaps_the_table() {
+    let input = (Arc::new(vec![0; 0x6000]), USED);
+    for (at, n) in [(8192, 28), (8223, 28), (8224, 27), (8224, 29), (8224, 28)] {
+        let mut g = Gate::default();
+        assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+        assert!(g.accept(0, [0, 64, 224, 0, 0, 0]));
+        assert!(g.read_extra(Some(&input), [0, 0, 32, 8192, 0, 0], |_| true));
+        let valid = cfg!(feature = "source-window") && n == 28 && at == 8224;
+        assert_eq!(g.read_extra(Some(&input), [0, 0, n, at, 0, 0], |_| valid), valid);
+        assert!(!g.read_extra(Some(&input), [0, 0, 32, 0x4000, 0, 0], |_| panic!()));
+        assert!(!g.accept(1, [1, 0, 124, 0, 0, 0]));
+    }
+}
+
+#[cfg(feature = "source-window")]
+#[test]
+fn moved_literal_requires_the_fifth_fully_initialized_data_span() {
+    let version = Arc::new(vec![0x27; 0x6000]);
+    let exchange = |at: u64, table: u64, flags: u32, memory: u32| {
+        let mut c = console(&version);
+        let mut data = Buffer([0; 5120]);
+        assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+        assert_eq!(c.linux(&mut data, 0, [0, 64, 280, 0, 0, 0]), Action::Resume(280));
+        for (n, off) in [(32, table), (28, at), (320, 400)] {
+            assert_eq!(c.linux(&mut data, 17, [0, 0, n, off, 0, 0]), Action::Resume(n));
+        }
+        let mut reply = Vec::from(*b"ORBRNG\x01\x01");
+        for field in [
+            0x1000, 5, 5, 3 | (0xc001 << 8),
+            0, 0, 1024, 1024, 4,
+            0x1000, 4096, 64, 64, 5,
+            0x2000, 8192, 128, 160, 6,
+            0x4000, 12288, 64, 64, 6,
+            0x6000, 16384, 2704, memory, flags,
+        ] {
+            reply.extend_from_slice(&field.to_le_bytes());
+        }
+        data.0[4096..][..reply.len()].copy_from_slice(&reply);
+        let len = reply.len() as u64;
+        assert_eq!(c.linux(&mut data, 1, [1, 4096, len, 0, 0, 0]), Action::Resume(len));
+        assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+        c.source_launch(0, |launch, _| {
+            let Launch::Linked(main) = launch else { panic!() };
+            assert_eq!(main.imports(), 0xc001);
+        })
+    };
+    assert!(exchange(16384 + 2640, 8192, 6, 2704).is_ok());
+    assert!(exchange(16384 + 2676, 8192, 6, 2704).is_ok());
+    for at in [8224, 12288, 16383, 16384 + 2677] {
+        assert!(exchange(at, 8192, 6, 2704).is_err());
+    }
+    assert!(exchange(16384 + 2640, 16384, 6, 2704).is_err());
+    assert!(exchange(16384 + 2640, 8192, 4, 2704).is_err());
+    assert!(exchange(16384 + 2640, 8192, 6, 2705).is_err());
+}
+
 #[cfg(feature = "source-catalog")]
 #[test]
 fn packed_reply_requires_a_known_mask_and_the_original_read_only_interval() {

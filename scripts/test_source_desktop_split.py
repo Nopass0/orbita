@@ -81,6 +81,31 @@ def split(names=DIRECT, *, tags=None):
     return data
 
 
+PACKED_COUNTS = (1, 5, 14, 1, 4, 1, 1, 2, 1, 1, 4, 18, 2)
+
+
+def pack_versions(data, start, counts):
+    """Regroup inert rows using the observed sizes and all headers first."""
+    headers = []
+    at = start
+    for _ in counts:
+        n = unpack_from("<H", data, at + 2)[0]
+        headers.append((data[at:at+16], data[at+16:at+32]))
+        at += 16 * (1 + n)
+    cursor = start + 16 * len(counts)
+    assert at == cursor + 16 * sum(counts)
+    for i, ((header, record), count) in enumerate(zip(headers, counts, strict=True)):
+        at = start + i * 16
+        data[at:at+16] = header
+        pack_into("<H", data, at + 2, count)
+        pack_into("<II", data, at + 8, cursor - at, 16 if i+1 < len(counts) else 0)
+        for j in range(count):
+            data[cursor:cursor+16] = record
+            pack_into("<I", data, cursor + 12, 16 if j+1 < count else 0)
+            cursor += 16
+    return data
+
+
 @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
                      and all(shutil.which(tool) for tool in ("as", "ld", "readelf")),
                      "requires Linux x64 GNU binutils")
@@ -117,7 +142,29 @@ class DesktopSplit(unittest.TestCase):
         for names in (DIRECT, DIRECT[::-1], NAMES, LIBRARIES):
             mask = sum(1 << LIBRARIES.index(name) for name in names)
             with self.subTest(mask=mask):
-                self.check(split(names), prefix + records + pack("<Q", mask))
+                expected = prefix + records + pack("<Q", mask)
+                self.check(split(names), expected)
+                self.check(pack_versions(split(names), VERSIONS, PACKED_COUNTS), expected)
+
+    def test_packed_rows_must_match_both_independently_derived_cursors(self):
+        aux = VERSIONS + 13*16
+        for at, value in [
+            (VERSIONS + 8, 0), (VERSIONS + 8, 0xffffffff), (VERSIONS + 8, 192),
+            (VERSIONS + 12, 32), (VERSIONS + 12, 0), (VERSIONS + 16 + 8, 16),
+            (VERSIONS + 16 + 8, 288), (VERSIONS + 12*16 + 12, 16),
+            (VERSIONS + 16 + 4, PREFIX), (VERSIONS + 4, LENGTH),
+            (aux + 8, LENGTH), (aux + 12, 16), (aux + 16 + 12, 0), (aux + 5*16 + 12, 16),
+            (GNU - 8, 16), (GNU - 4, 1),
+        ]:
+            with self.subTest(at=at, value=value):
+                data = pack_versions(split(), VERSIONS, PACKED_COUNTS)
+                pack_into("<I", data, at, value)
+                self.check(data)
+        for count in (0, 6, 8, 65, 65535):
+            with self.subTest(count=count):
+                data = pack_versions(split(), VERSIONS, PACKED_COUNTS)
+                pack_into("<H", data, VERSIONS + 2, count)
+                self.check(data)
 
     def test_negative_layout_and_dependency_cases(self):
         for names in (DIRECT[1:], DIRECT + ("libmadeup.so.3",), DIRECT + ("libc.so.6",),

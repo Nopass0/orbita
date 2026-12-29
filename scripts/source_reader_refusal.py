@@ -14,10 +14,10 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "fixtures/source-command/reader.S"
 EDGE = re.compile(r"^(\s*j[a-z]+\s+)\.Lbad(?=\s|$)")
 # Reviewed assembly and statically linked host-only .text for each profile.
-SOURCE_HASH = "379034910383348633b71204a9467e1c379a7f75c7fe3415fa82e8e79706efbc"
+SOURCE_HASH = "ce5a06c659d052a0123504ece8f9fbb3ae4b9c98ece21f2aa0d7baf5cf2cafbf"
 TEXT_HASH = {
-    "compact": "ece716c2cf416a81e42763ce714635dbcd5b03d70e01ec349c295ccd7b9e6806",
-    "desktop": "a948958bfca868f42dffa9362f5bc84b2924780e9b350b28c68705160a7b7c0e",
+    "compact": "a12e38bf51510865f81c6d27388e3b89086556e5bd9911412d9ad184e56c7cb5",
+    "desktop": "3ea59cecafcb229f2eb172bdc26b60f19814cebdaeae0c3c6cfb65e4213e2fd8",
 }
 
 
