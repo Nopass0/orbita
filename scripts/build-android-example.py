@@ -24,6 +24,7 @@ EXAMPLES = {
     "measure": ("Measure", "MeasureActivity"),
     "intervals": ("Intervals", "IntervalsActivity"),
     "blocks": ("Blocks", "BlocksActivity"),
+    "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
     "beacon": ("Beacon", "BeaconActivity"),
@@ -63,6 +64,7 @@ EXAMPLES = {
     "tune": ("Tune", "TuneActivity"),
     "notesize": ("Notesize", "NotesizeActivity"),
     "palette": ("Palette", "PaletteActivity"),
+    "shade": ("Shade", "ShadeActivity"),
     "logbook": ("Logbook", "LogbookActivity"),
     "defaults": ("Defaults", "DefaultsActivity"),
     "members": ("Members", "MemberActivity"),
@@ -269,6 +271,8 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
+    samples.add_argument("--frame", action="store_const", dest="example", const="frame",
+                         help="exercise overlapping FrameLayout controls and visibility")
     samples.add_argument("--blocks", action="store_const", dest="example", const="blocks",
                          help="count file blocks using delegated constructors in classes2.dex")
     samples.add_argument("--intervals", action="store_const", dest="example", const="intervals",
@@ -297,6 +301,8 @@ if __name__ == "__main__":
                          help="test nested changes with a SharedPreferences listener")
     samples.add_argument("--palette", action="store_const", dest="example", const="palette",
                          help="read and independently edit localized string arrays")
+    samples.add_argument("--shade", action="store_const", dest="example", const="shade",
+                         help="apply an Activity theme and read sizes at the current density")
     samples.add_argument("--notesize", action="store_const", dest="example", const="notesize",
                          help="recover a malformed decimal preference in Application.onCreate")
     samples.add_argument("--logbook", action="store_const", dest="example", const="logbook",

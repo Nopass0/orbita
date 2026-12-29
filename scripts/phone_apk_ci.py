@@ -23,9 +23,10 @@ COUNTERS = {
     "pocket": ("--pocket", "Pocket.apk", "780e36fb451aab09aa0eaac88ba39f6a011e81fed7b1ca577a33d6e715cb52b7"),
     "selfapk": ("--self-apk", "SelfApk.apk", "422c00469ffb41b0c3a5e6b35009824c849c5d7dbc9c6145cc3988c8d5c865c8"),
 }
-CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette")
+WINDOWS = runpy.run_path(str(HERE / "qemu-apk-window.py"))
+CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade")
 TARGETS = ("x86_64", "arm64")
-# Leave room for eleven small JSON reports and archive headers below 24 MB.
+# Leave room for thirteen small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 
@@ -37,11 +38,16 @@ def scenario(name):
         frames = ("initial", "counter-1", "restored", "counter-2")
         sequence = None
     else:
-        args = [f"qemu-apk-{name}.py"]
-        case = runpy.run_path(str(HERE / args[0]))
-        apk, digest = case["APK"], case["SHA256"]
-        frames = tuple(row[0] for row in case["STEPS"])
-        sequence = tuple(event for row in case["STEPS"] for event in row[-1])
+        if name in WINDOWS["DIGESTS"]:
+            args = ["qemu-apk-window.py", "--app", name]
+            apk, _, _ = WINDOWS["inputs"](name)
+            digest, steps = WINDOWS["DIGESTS"][name], WINDOWS["STEPS"][name]
+        else:
+            args = [f"qemu-apk-{name}.py"]
+            case = runpy.run_path(str(HERE / args[0]))
+            apk, digest, steps = case["APK"], case["SHA256"], case["STEPS"]
+        frames = tuple(row[0] for row in steps)
+        sequence = tuple(event for row in steps for event in row[-1])
     if hashlib.sha256(apk.read_bytes()).hexdigest() != digest:
         raise ValueError("unexpected repository APK")
     return args, frames, sequence

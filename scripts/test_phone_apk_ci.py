@@ -50,6 +50,7 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(inputs["tune"]["default"], "false")
         self.assertIn("test_qemu_apk_tune", path.read_text())
         self.assertIn("test_qemu_apk_palette", path.read_text())
+        self.assertIn("test_qemu_apk_window", path.read_text())
         self.assertEqual(inputs["notesize"]["type"], "boolean")
         self.assertEqual(inputs["notesize"]["default"], "false")
         self.assertIn("test_qemu_apk_notesize", path.read_text())
@@ -138,11 +139,27 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(events, ((2, 2), (17, 21), (38, 46), (13, 13), (15, 15),
                                   (2, 2), (17, 22), (26, 29)))
 
+    def test_stacked_buttons_and_persisted_themes_have_independent_native_traces(self):
+        frame = ci.scenario("frame")
+        shade = ci.scenario("shade")
+        self.assertEqual(frame, (["qemu-apk-window.py", "--app", "frame"],
+                                ("opened", "hidden", "shown", "hidden-again", "shown-again"),
+                                ((2, 2), (11, 14), (6, 7), (9, 12), (6, 7), (9, 12))))
+        self.assertEqual(shade, (["qemu-apk-window.py", "--app", "shade"],
+                                ("opened", "save-day", "reopened", "save-night", "restored"),
+                                ((2, 2), (43, 52), (13, 15), (2, 2), (43, 54),
+                                 (13, 14), (2, 2), (43, 52))))
+        for name, target in [("frame", "shade"), ("shade", "frame")]:
+            with patch.dict(ci.WINDOWS["DIGESTS"], {name: ci.WINDOWS["DIGESTS"][target]}):
+                with self.assertRaises(ValueError):
+                    ci.scenario(name)
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
-        self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner", "palette"))
+        self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
+                                    "sessionowner", "palette", "frame", "shade"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -294,6 +311,10 @@ class PhoneCi(unittest.TestCase):
             if name in ci.COUNTERS:
                 apk = ROOT / "crates/orbita-apk/tests" / name / ci.COUNTERS[name][1]
                 saved = "/home/user/Android/dev.orbita." + name + ".apk"
+            elif name in ci.WINDOWS["DIGESTS"]:
+                apk, source, saved = ci.WINDOWS["inputs"](name)
+                self.assertEqual(source, f"/home/user/Загрузки/{name.capitalize()}.apk")
+                self.assertEqual(saved, f"/home/user/Android/dev.orbita.{name}.apk")
             else:
                 app = runpy.run_path(str(ci.HERE / f"qemu-apk-{name}.py"))
                 apk, saved = app["APK"], app["SAVED"]

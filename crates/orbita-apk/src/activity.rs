@@ -33,6 +33,8 @@ pub use download::Download;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod factory;
+mod frame;
+pub use frame::FrameLayout;
 pub(crate) mod files;
 mod input;
 mod instances;
@@ -157,6 +159,7 @@ pub struct View {
     /// Share of spare vertical space for a weighted LinearLayout child.
     pub weight: f32,
     object: usize,
+    frame: Option<frame::Layer>,
     columns: u8,
     meter: Option<(u16, u16)>,
     ems: u8,
@@ -220,7 +223,8 @@ impl Activity {
         })
     }
 
-    /// Visible widgets in layout order.
+    /// Layout order, including invisible FrameLayout cells that reserve
+    /// space. Use View::is_visible before displaying application content.
     pub fn views(&self) -> &[View] {
         &self.views
     }
@@ -245,6 +249,11 @@ impl Activity {
             .and_then(|i| self.state.objects.get(i))
             .filter(|o| o.kind.container())
             .map_or([0; 4], |o| o.padding)
+    }
+
+    /// Native application colors. None keeps the system-selected palette.
+    pub fn window_theme(&self) -> Option<crate::WindowTheme> {
+        self.state.theme
     }
 
     /// Optional title set by Activity.setTitle.
@@ -515,6 +524,7 @@ impl Value {
 #[derive(Clone)]
 struct Object {
     kind: Node,
+    frame: Option<(usize, crate::resources::FrameParams)>,
     id: i32,
     ready: bool,
     text: Value,
@@ -551,6 +561,7 @@ impl Object {
     fn new(kind: Node) -> Self {
         Self {
             kind,
+            frame: None,
             id: -1,
             ready: false,
             text: Value::Int(0),
@@ -616,6 +627,7 @@ struct State {
     content: Option<usize>,
     title: Option<Value>,
     no_title: bool,
+    theme: Option<crate::WindowTheme>,
     initialized: bool,
     // Application.attachBaseContext finishes before Activity construction.
     application_bound: bool,
@@ -800,13 +812,15 @@ impl State {
             if depth > 8 || core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
                 return Err(Bad);
             }
-            if matches!(object.kind, Node::Auto | Node::Spinner) {
-                order.push(index);
+            if object.kind == Node::Frame && depth == 0 {
+                self.frame_order(root, &mut order)?;
+            } else if matches!(object.kind, Node::Auto | Node::Spinner) {
+                order.push((index, None));
                 if object.expanded && object.enabled {
                     for &child in &object.children {
                         let row = self.object(child)?;
                         if !row.filtered {
-                            order.push(child);
+                            order.push((child, None));
                         }
                     }
                 }
@@ -827,14 +841,14 @@ impl State {
                         .map(|child| (*child, depth + 1)),
                 );
             } else {
-                order.push(index);
+                order.push((index, None));
             }
         }
         if order.is_empty() {
             return Err(Bad);
         }
         let mut views = Vec::with_capacity(order.len());
-        for index in order {
+        for (index, frame) in order {
             let row = self.object(index)?;
             let children = if row.kind == Node::Row {
                 row.children.as_slice()
@@ -895,8 +909,12 @@ impl State {
                     kind,
                     text,
                     input,
-                    interactive: o.enabled && active,
-                    long_press: o.enabled && o.long_listener && self.screen.long_click.is_some(),
+                    frame,
+                    interactive: frame.is_none_or(|layer| layer.visible) && o.enabled && active,
+                    long_press: frame.is_none_or(|layer| layer.visible)
+                        && o.enabled
+                        && o.long_listener
+                        && self.screen.long_click.is_some(),
                     checked: if o.kind == Node::Spinner {
                         o.expanded
                     } else {
@@ -943,6 +961,7 @@ impl State {
         }
         for item in layout {
             let mut o = Object::new(item.kind);
+            o.frame = item.frame.map(|frame| (start, frame));
             o.id = item.id;
             if let Some(name) = item.click.as_deref() {
                 o.listener = Some(listeners::Click::Activity(
@@ -1068,6 +1087,23 @@ impl State {
             {
                 self.created = true;
             }
+            SetVisibility | GetVisibility => return self.frame_visibility(call, args),
+            SetTheme => {
+                let [Value::This, Value::Int(id)] = args else {
+                    return Err(Bad);
+                };
+                // No post-inflation restyling or inheritance from an already
+                // applied style. Only replace a complete supported palette.
+                if !self.initialized
+                    || !self.attached
+                    || self.content.is_some()
+                    || self.pending.is_some()
+                    || !self.objects.is_empty()
+                {
+                    return Err(Error::Framework);
+                }
+                self.theme = Some(p.resources.theme(*id as u32)?);
+            }
             RequestWindowFeature => {
                 let [Value::This, Value::Int(feature)] = args else {
                     return Err(Bad);
@@ -1103,7 +1139,13 @@ impl State {
             }
             SetContent if this == Value::This => {
                 let object = arg(1)?.object()?;
-                self.object(object)?;
+                if self
+                    .object(object)?
+                    .frame
+                    .is_some_and(|(root, _)| root != object)
+                {
+                    return Err(Error::Framework);
+                }
                 self.content = Some(object);
             }
             SetTitle if this == Value::This => {
@@ -1136,6 +1178,8 @@ impl State {
                 if call == AddView {
                     let child = arg(1)?.object()?;
                     if kind != Node::Column
+                        || self.objects[receiver].frame.is_some()
+                        || self.object(child)?.frame.is_some()
                         || self.object(child)?.kind.container()
                         || self.objects.iter().any(|o| o.children.contains(&child))
                     {
@@ -1215,7 +1259,10 @@ impl State {
                         o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                     }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
-                    SetDragListener if matches!(kind, Node::Text | Node::Button | Node::Edit) => {
+                    SetDragListener
+                        if o.frame.is_none()
+                            && matches!(kind, Node::Text | Node::Button | Node::Edit) =>
+                    {
                         o.drag_listener = match arg(1)? {
                             Value::This if self.screen.drag.is_some() => true,
                             Value::Int(0) => false,
@@ -1253,7 +1300,9 @@ impl State {
                         return Ok(Some(Value::Int(i32::from(o.checked))));
                     }
                     SetEnabled if !kind.container() => o.enabled = arg(1)?.int()? != 0,
-                    SetPadding => {
+                    SetPadding
+                        if o.frame.is_none() || !matches!(kind, Node::Frame | Node::Scroll) =>
+                    {
                         for (i, side) in o.padding.iter_mut().enumerate() {
                             *side = arg(i + 1)?.int()?.clamp(0, 40) as u16
                         }
@@ -1790,6 +1839,8 @@ impl State {
                                 | Call::Inflate
                                 | Call::SetContent
                                 | Call::RequestWindowFeature
+                                | Call::SetTheme
+                                | Call::SetVisibility
                                 | Call::AddView
                                 | Call::CopyText
                                 | Call::GetClip
@@ -1834,6 +1885,8 @@ impl State {
                                 | Call::Inflate
                                 | Call::SetContent
                                 | Call::RequestWindowFeature
+                                | Call::SetTheme
+                                | Call::SetVisibility
                                 | Call::AddView
                         )
                     {

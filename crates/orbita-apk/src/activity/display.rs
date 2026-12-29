@@ -169,6 +169,18 @@ fn round(number: f32) -> i32 {
     }
 }
 
+// TypedValue dimension size rounds to the nearest pixel, preserving the
+// sign of a non-zero length below half a pixel. Offset truncates instead.
+fn pixel_size(px: f32) -> i32 {
+    if px > 0. {
+        ((px + 0.5) as i32).max(1)
+    } else if px < 0. {
+        ((px - 0.5) as i32).min(-1)
+    } else {
+        0
+    }
+}
+
 impl State {
     pub(super) fn display_call(
         &mut self,
@@ -182,6 +194,16 @@ impl State {
             (Metrics, [Value::Resources]) if p.viewport.is_some() => Ok(Value::Metrics),
             (Config, [Value::Resources]) if p.viewport.is_some() => Ok(Value::Configuration),
             (Round, [Value::Int(bits)]) => Ok(Value::Int(round(f32::from_bits(*bits as u32)))),
+            (Dimension | PixelOffset | PixelSize, [Value::Resources, Value::Int(id)]) => {
+                let viewport = p.viewport.ok_or(Bad)?;
+                let px = p.resources.dimension(*id as u32)?.pixels(viewport.density);
+                Ok(Value::Int(match op {
+                    Dimension => px.to_bits() as i32,
+                    PixelOffset => px as i32,
+                    PixelSize => pixel_size(px),
+                    _ => return Err(Bad),
+                }))
+            }
             (DefaultLocale, []) => Ok(Value::Locale),
             (Language | Country | Script | Tag, [Value::Locale]) => {
                 let (language, script, country) = p.resources.locale_parts();
@@ -212,6 +234,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimension_size_preserves_small_nonzero_lengths() {
+        for (px, expected) in [
+            (0., 0),
+            (0.2, 1),
+            (-0.2, -1),
+            (1.49, 1),
+            (-1.49, -1),
+            (1.5, 2),
+            (-1.5, -2),
+            (72., 72),
+        ] {
+            assert_eq!(pixel_size(px), expected);
+        }
+    }
 
     #[test]
     fn android_metrics_follow_the_content_viewport_on_the_next_callback() {

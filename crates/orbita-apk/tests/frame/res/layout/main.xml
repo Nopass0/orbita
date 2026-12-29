@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <Button android:id="@+id/bottom" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:onClick="show" android:text="Bottom" />
+    <Button android:id="@+id/top" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:onClick="hide" android:text="Hide top" />
+    <ScrollView android:id="@+id/scroll" android:visibility="gone"
+        android:layout_width="match_parent" android:layout_height="match_parent">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="8dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:visibility="invisible" android:text="Reserved" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Details" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

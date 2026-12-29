@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/day" android:title="@string/day" android:showAsAction="ifRoom" />
+    <item android:id="@+id/night" android:title="@string/night" android:showAsAction="never" />
+</menu>

@@ -37,6 +37,7 @@ fn entry<'a>(
     configuration: &[u8],
     values: &'a [String],
     kind: &str,
+    keys: usize,
 ) -> Option<(u16, &'a str)> {
     if configuration
         .iter()
@@ -57,6 +58,7 @@ fn entry<'a>(
     let item = raw.get(start..)?.get(offset..)?.get(..16)?;
     if short(item, 0).ok()? != 8
         || short(item, 2).ok()? & !6 != 0
+        || word(item, 4).ok()? as usize >= keys
         || short(item, 8).ok()? != 8
         || item[10] != 0
         || item[11] != 3
@@ -88,6 +90,7 @@ pub(super) struct Variant<'a> {
     pub kind: &'a str,
     pub base: u32,
     pub count: usize,
+    pub keys: usize,
 }
 
 impl Candidates {
@@ -102,13 +105,21 @@ impl Candidates {
             kind,
             base,
             count,
+            keys,
         } = variant;
         let configuration = &raw[24..header];
         for i in 0..count {
             let id = base | i as u32;
-            let Some((distance, name)) =
-                entry(raw, header, start, i as u16, configuration, values, kind)
-            else {
+            let Some((distance, name)) = entry(
+                raw,
+                header,
+                start,
+                i as u16,
+                configuration,
+                values,
+                kind,
+                keys,
+            ) else {
                 continue;
             };
             if distance == u16::MAX {
@@ -123,6 +134,10 @@ impl Candidates {
                 self.rasters.insert(id, (distance, name.into()));
             }
         }
+    }
+
+    pub(in crate::resources) fn raster(&self, id: u32) -> Option<&str> {
+        self.rasters.get(&id).map(|(_, name)| name.as_str())
     }
 
     pub(in crate::resources) fn select(
@@ -222,8 +237,9 @@ mod tests {
         let mut config = [0u8; 24];
         config[10..12].copy_from_slice(&320u16.to_le_bytes());
         let names = [String::from("res/mipmap-xhdpi-v4/ic_launcher.png")];
-        let read =
-            |bytes: &[u8], slot, config: &[u8]| entry(bytes, 0, 8, slot, config, &names, "mipmap");
+        let read = |bytes: &[u8], slot, config: &[u8]| {
+            entry(bytes, 0, 8, slot, config, &names, "mipmap", 1)
+        };
         assert_eq!(read(&data, 1, &config), Some((0, names[0].as_str())));
         assert!(read(&data, 2, &config).is_none());
         assert!(read(&data[..23], 0, &config).is_none());

@@ -55,6 +55,11 @@ impl<'a> Metrics<'a> {
         captions: Option<&'a paragraphs::Cache>,
     ) -> (Self, f32) {
         let mut full = Self::from_style(s, 0., captions);
+        if app.has_frame_layout() {
+            // Overlapping layers are measured independently. Summing them
+            // here could compress a fixed button above a long scroll view.
+            return (full, available);
+        }
         let h = full.total(app);
         if h <= available {
             // Only share spare vertical space. Minimum touch sizes and

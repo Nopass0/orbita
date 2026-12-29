@@ -35,7 +35,9 @@ impl Cache {
             if view.kind != Widget::Text || view.ems() > 0 || view.text.len() > MAX_BYTES {
                 continue;
             }
-            let available = (width - f32::from(view.padding[0] + view.padding[2]) - 10.).max(1.);
+            let [left, _, right, _] = view.frame_insets();
+            let available =
+                (width - f32::from(view.padding[0] + view.padding[2] + left + right) - 10.).max(1.);
             self.measure(fonts, view, available);
         }
         // Don't pin stale application text after a layout change.

@@ -71,7 +71,8 @@ fn fragment(
         let id = || d.u16(start + pos + 2).unwrap();
         pos += match opcode {
             0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
-            0x13 | 0x38 | 0x39 | 0x4d => 4,
+            0x13 | 0x15 | 0x38 | 0x39 | 0x4d => 4,
+            0x14 => 6,
             0x1a => {
                 let text = symbols.symbol(id()).unwrap();
                 assert_eq!(Some(&text.as_str()), labels.next());
@@ -94,6 +95,11 @@ fn fragment(
                 let receiver = symbols.ty(ty).unwrap();
                 let (member, proto) = symbols.signature(row).unwrap();
                 let target = Target::framework(&receiver, false, &member, &proto).unwrap();
+                if target.call == Call::BaseCreate {
+                    assert_eq!(receiver, ACTIVITY);
+                    assert_eq!(opcode, 0x6f);
+                    types[ty] = ACTIVITY;
+                }
                 assert_eq!(target.is_static, opcode == 0x71);
                 assert!(!proto.descriptor.contains(")J"));
                 methods[id()].class = ty;
@@ -350,6 +356,53 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         "7eeb379c491a6ef8a3745fa7303e3256d1e11fc37a95294fe41581e1cef1a676",
     );
     let index = DexIndex::inspect(&apk).unwrap();
+    // Android passes GONE as 8 to View.setVisibility. These are the
+    // original constant and invoke, after the unresolved SDK check.
+    fragment(
+        &index,
+        (
+            "La/f;",
+            "onCreateView",
+            "(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;",
+            0x1718,
+        ),
+        30..35,
+        &[],
+        &[Call::SetVisibility],
+    );
+    // Real dimension requests in the fragment bodies. The receiver and
+    // input registers are preserved. Compiling the calls does not grant
+    // a platform TypedValue or instantiate either fragment.
+    let margins = ("La/f;", "d", "()V", 0x22b8);
+    for range in [113..120, 124..131, 135..141] {
+        fragment(
+            &index,
+            margins,
+            range,
+            &[],
+            &[Call::Display(crate::dex::DisplayOp::PixelOffset)],
+        );
+    }
+    for (method, range) in [
+        (margins, 103..107),
+        (
+            (
+                "La/b;",
+                "onViewCreated",
+                "(Landroid/view/View;Landroid/os/Bundle;)V",
+                0x155c,
+            ),
+            32..36,
+        ),
+    ] {
+        fragment(
+            &index,
+            method,
+            range,
+            &[],
+            &[Call::Display(crate::dex::DisplayOp::PixelSize)],
+        );
+    }
     use Call::Preferences as Store;
     let origin = (
         "Lcom/github/nclok1405/textviewer/MyApplication;",
@@ -504,12 +557,40 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         (name.as_str(), proto.descriptor.as_str()),
         ("setTheme", "(I)V")
     );
+    assert_eq!(
+        Target::framework(CONTEXT, false, &name, &proto)
+            .unwrap()
+            .call,
+        Call::SetTheme
+    );
+    let activity = (screen, "onCreate", "(Landroid/os/Bundle;)V", 0x2638);
+    fragment(&index, activity, 28..34, &[], &[Call::SetTheme]);
+    fragment(&index, activity, 35..41, &["black"], &[Call::ContentEquals]);
+    fragment(
+        &index,
+        activity,
+        50..58,
+        &[],
+        &[Call::BaseCreate, Call::Inflate],
+    );
+    assert_eq!(
+        (word(53), word(54), word(58), word(59)),
+        (0x0015, 0x7f06, 0x0439, 83)
+    );
+    assert_eq!((word(60), word(62)), (0x106e, 3));
+    let slot = symbols.methods.at(word(61)).unwrap();
+    assert_eq!(symbols.ty(d.u16(slot).unwrap()).unwrap(), ACTIVITY);
+    let (name, proto) = symbols.signature(slot).unwrap();
+    assert_eq!(
+        (name.as_str(), proto.descriptor.as_str()),
+        ("getFragmentManager", "()Landroid/app/FragmentManager;")
+    );
     assert!(matches!(
-        Target::framework(CONTEXT, false, &name, &proto),
+        Target::framework(ACTIVITY, false, &name, &proto),
         Err(Error::Framework)
     ));
     std::println!(
-        "TextViewer MainActivity.onCreate: overlay result unused, unsupported Context.setTheme(I)V at pc=31"
+        "TextViewer main layout is a FrameLayout. Activity.getFragmentManager remains unsupported at pc=60"
     );
     let callback = (
         screen,

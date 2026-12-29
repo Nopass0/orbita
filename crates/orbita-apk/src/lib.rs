@@ -29,9 +29,9 @@ mod xml;
 
 pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
-    CameraThumbnail, Download, ExternalIntent, Foreground, KeyCode, KeyEvent, MAX_DROP_BYTES,
-    MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText, TextInput, Toast,
-    View, Viewport, VisiblePackage, WebRequest, Widget,
+    CameraThumbnail, Download, ExternalIntent, Foreground, FrameLayout, KeyCode, KeyEvent,
+    MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, ShareText,
+    TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
@@ -41,6 +41,7 @@ pub use dex::{
     StartupClass,
 };
 pub use headers::Diagnostic;
+pub use resources::{MenuItem, OptionsMenu, WindowTheme};
 pub use signature::{Preview, Signature};
 pub use signature::{SignatureError, SignedReads, VerifiedSignature};
 
@@ -805,6 +806,17 @@ impl Package {
             return Err(Error::Framework);
         }
         self.signer().map(|_| ())
+    }
+
+    /// Inflate this signed APK's localized menu. The returned model owns
+    /// only its visibility flags. This does not call any DEX callbacks.
+    pub fn options_menu(&self, resource: u32) -> Result<OptionsMenu<'_>> {
+        self.installable()?;
+        self.program
+            .as_ref()
+            .map_err(|e| *e)?
+            .resources
+            .options_menu(resource)
     }
 
     /// Bind a proposed upgrade to a specific, signed installed snapshot.

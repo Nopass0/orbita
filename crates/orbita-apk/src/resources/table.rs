@@ -4,6 +4,7 @@ use super::*;
 mod arrays;
 mod icon;
 pub(in crate::resources) mod preview;
+mod styles;
 use locale::{Locale, MAX_VARIANTS};
 use xml::{pool, short, word};
 
@@ -12,6 +13,7 @@ pub(super) struct Table {
     pub res: Resources,
     pub ids: BTreeSet<u32>,
     pub paths: BTreeMap<u32, String>,
+    pub menus: BTreeMap<u32, String>,
     pub icons: icon::Candidates,
 }
 
@@ -79,6 +81,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
     if keys.len() > MAX_ENTRIES {
         return Err(Error::Limit);
     }
+    let has_menu = types.iter().any(|kind| kind == "menu");
     let mut table = Table::default();
     let mut seen = BTreeSet::new();
     let mut total = 0;
@@ -121,10 +124,9 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                 return Err(Bad);
             }
             let configuration = &raw[24..h];
-            // AAPT bundles multiple density-specific launcher icons, theme
-            // bags and auxiliary XML. None may be interpreted as a view,
-            // label or code. Validate the outer chunk and skip it. Only
-            // default Android layouts apply on this non-Android profile.
+            // Unknown SDK-specific layouts and styles never provide fallback
+            // UI. Only unqualified layouts and supported default themes are
+            // bound. Icons and auxiliary XML are never interpreted as code.
             let unused = matches!(kind.as_str(), "mipmap" | "drawable" | "style" | "xml");
             let later_sdk = kind == "layout"
                 && configuration.len() >= 22
@@ -140,11 +142,13 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                 if ignored.len() > MAX_VARIANTS {
                     return Err(Error::Limit);
                 }
-                if let Some(wanted) = icon_id
-                    && matches!(kind.as_str(), "mipmap" | "drawable")
+                if kind == "style" && configuration.iter().all(|&byte| byte == 0) {
+                    styles::read(&raw[h..start], &raw[start..], id, &keys, &mut table.res)?;
+                }
+                if (icon_id.is_some() || has_menu) && matches!(kind.as_str(), "mipmap" | "drawable")
                 {
                     table.icons.consider(
-                        wanted,
+                        icon_id.unwrap_or_default(),
                         icon::Variant {
                             raw,
                             header: h,
@@ -152,6 +156,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                             kind,
                             base: 0x7f00_0000 | (u32::from(id) << 16),
                             count,
+                            keys: keys.len(),
                         },
                         &values,
                     );
@@ -212,6 +217,9 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                 let value = word(entry, 12)?;
                 let text = || values.get(value as usize).ok_or(Bad);
                 match (kind.as_str(), entry[11]) {
+                    ("dimen", 5) => {
+                        table.res.dimensions.insert(rid, Dimension::new(value)?);
+                    }
                     ("color", 0x1c..=0x1f) => {
                         table.res.colors.insert(rid, value);
                     }
@@ -230,15 +238,25 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                         base.insert(rid, (key_id, index));
                         table.res.strings.insert(rid, index);
                     }
-                    ("layout", 3) => {
+                    ("layout" | "menu", 3) => {
                         let path = text()?;
-                        if table.paths.len() >= MAX_LAYOUTS {
-                            return Err(Error::Limit);
-                        }
-                        if !crate::segment(key) || key.len() > 96 || !layout_path(path, key) {
+                        if !crate::segment(key)
+                            || key.len() > 96
+                            || !xml_path(path, key, kind)
+                            || table.menus.values().any(|p| p == path)
+                            || kind == "menu" && table.paths.values().any(|p| p == path)
+                        {
                             return Err(Bad);
                         }
-                        table.paths.insert(rid, path.clone());
+                        let (files, limit) = if kind == "menu" {
+                            (&mut table.menus, menu::MAX_MENUS)
+                        } else {
+                            (&mut table.paths, MAX_LAYOUTS)
+                        };
+                        if files.len() >= limit {
+                            return Err(Error::Limit);
+                        }
+                        files.insert(rid, path.clone());
                     }
                     _ => return Err(Bad),
                 }
@@ -254,17 +272,17 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
     Ok(table)
 }
 
-/// Resolve only the canonical layout entry or AAPT's shortened res/NAME.xml.
+/// Resolve only the canonical layout or menu entry or AAPT's shortened res/NAME.xml.
 /// This path is never interpreted as a filesystem location.
-fn layout_path(path: &str, key: &str) -> bool {
+pub(super) fn xml_path(path: &str, key: &str, kind: &str) -> bool {
     let Some(stem) = path
         .strip_prefix("res/")
         .and_then(|p| p.strip_suffix(".xml"))
     else {
         return false;
     };
-    if let Some(name) = stem.strip_prefix("layout/") {
-        return name == key;
+    if let Some((folder, name)) = stem.split_once('/') {
+        return folder == kind && name == key;
     }
     (1..=64).contains(&stem.len())
         && stem

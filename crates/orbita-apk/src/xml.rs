@@ -127,7 +127,7 @@ impl<'a> Attrs<'a> {
             _ => false,
         }
     }
-    fn read(data: &[u8], strings: &'a [String]) -> Result<Self> {
+    fn read<V: Visitor>(data: &[u8], strings: &'a [String], ids: &[u8]) -> Result<Self> {
         let get = |n: u32| strings.get(n as usize).map(String::as_str).ok_or(Bad);
         let p = short(data, 8)?;
         let n = short(data, 12)?;
@@ -137,7 +137,8 @@ impl<'a> Attrs<'a> {
         let mut map = BTreeMap::new();
         for a in data[p..].as_chunks::<20>().0 {
             let ns = word(a, 0)?;
-            let name = get(word(a, 4)?)?;
+            let index = word(a, 4)?;
+            let name = get(index)?;
             if !visible(name, 128) || short(a, 12)? != 8 || a[14] != 0 {
                 return Err(Bad);
             }
@@ -155,6 +156,14 @@ impl<'a> Attrs<'a> {
                 _ => Value::Unknown,
             };
             let android = ns != NONE && get(ns)? == ANDROID;
+            if let Some(required) = V::ANDROID_ATTRIBUTES {
+                // Numeric resource IDs and names must agree. Do not silently
+                // discard custom attributes or permit unqualified handlers.
+                let id = word(ids, (index as usize).checked_mul(4).ok_or(Bad)?)?;
+                if !android || !required.contains(&(name, id)) {
+                    return Err(Bad);
+                }
+            }
             if (android && name != "package" || ns == NONE && name == "package")
                 && map.insert(name, value).is_some()
             {
@@ -168,11 +177,12 @@ impl<'a> Attrs<'a> {
 /// Receives only decoded and validated Android XML nodes. Layouts cannot
 /// authorize Android permissions, and manifests cannot construct widgets.
 pub(super) trait Visitor {
+    const ANDROID_ATTRIBUTES: Option<&'static [(&'static str, u32)]> = None;
     fn enter(&mut self, parent: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()>;
     fn leave(&mut self, _tag: &str, _depth: usize) {}
 }
 
-pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
+pub(super) fn walk<V: Visitor>(data: &[u8], context: &mut V) -> Result<()> {
     if short(data, 0)? != 3 || short(data, 2)? != 8 || word(data, 4)? as usize != data.len() {
         return Err(Bad);
     }
@@ -181,6 +191,7 @@ pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
     let mut stack: Vec<u32> = Vec::new();
     let mut ns = Vec::new();
     let mut started = false;
+    let mut ids = None;
     let mut chunks = 0;
     while !remaining.is_empty() {
         chunks += 1;
@@ -199,7 +210,13 @@ pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
         let get = |n: u32| strings.get(n as usize).map(String::as_str).ok_or(Bad);
         match tag {
             1 if chunks == 1 => strings = pool(chunk, header)?,
-            0x0180 if header == 8 && !started => {}
+            0x0180 if header == 8 && !started => {
+                if V::ANDROID_ATTRIBUTES.is_some() && (ids.is_some() || d.len() / 4 > strings.len())
+                {
+                    return Err(Bad);
+                }
+                ids = Some(d);
+            }
             0x100 | 0x101 if header == 16 && d.len() == 8 => {
                 let pair = (word(d, 0)?, word(d, 4)?);
                 if pair.0 != NONE {
@@ -218,7 +235,12 @@ pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
                     return Err(Bad);
                 }
                 let parent = stack.last().map(|&n| get(n)).transpose()?.unwrap_or("");
-                context.enter(parent, get(key)?, Attrs::read(d, &strings)?, stack.len())?;
+                context.enter(
+                    parent,
+                    get(key)?,
+                    Attrs::read::<V>(d, &strings, ids.unwrap_or_default())?,
+                    stack.len(),
+                )?;
                 stack.push(key);
             }
             0x103 if header == 16 && d.len() == 8 && word(d, 0)? == NONE => {
@@ -235,4 +257,39 @@ pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
         return Err(Bad);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod strict_tests {
+    use super::*;
+
+    struct Strict;
+    impl Visitor for Strict {
+        const ANDROID_ATTRIBUTES: Option<&'static [(&'static str, u32)]> =
+            Some(&[("title", 0x0101_01e1)]);
+        fn enter(&mut self, _: &str, _: &str, _: Attrs<'_>, _: usize) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn menu_xml_rejects_custom_namespaces_and_conflicting_resource_maps() {
+        let strings = ["title".into(), ANDROID.into(), "other".into()];
+        let mut data = [0; 40];
+        data[8] = 20;
+        data[10] = 20;
+        data[12] = 1;
+        data[20] = 1;
+        data[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        data[32] = 8;
+        data[35] = 1;
+        let title = 0x0101_01e1u32.to_le_bytes();
+        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_ok());
+        assert!(Attrs::read::<Strict>(&data, &strings, &[]).is_err());
+        assert!(Attrs::read::<Strict>(&data, &strings, &0x0101_00d0u32.to_le_bytes()).is_err());
+        data[20] = 2;
+        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_err());
+        data[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Attrs::read::<Strict>(&data, &strings, &title).is_err());
+    }
 }

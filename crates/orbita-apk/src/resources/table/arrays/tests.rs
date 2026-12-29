@@ -161,9 +161,116 @@ fn string_array_textviewer_reads_both_original_bags_without_granting_launch() {
         assert_eq!(texts(FIRST + 1), ["12", "14", "18", "20", "22"]);
         assert_eq!(texts(FIRST + 3), ["dark", "black", "light"]);
     }
-    assert!(Resources::read(&zip, "com.github.nclok1405.textviewer").is_err());
-    assert_eq!(
-        crate::Package::inspect(apk.to_vec()).unwrap().installable(),
-        Err(Error::Framework)
-    );
+    // Read the full table and the original menu. All visible labels
+    // come from this APK. The Fragment lifecycle is checked separately.
+    let mut table = super::super::read(&raw, "com.github.nclok1405.textviewer", None).unwrap();
+    assert_eq!(table.menus.len(), 1);
+    assert_eq!(table.ids.len(), 14);
+    // The unqualified bags are Holo, Holo with an opaque black background,
+    // and Holo.Light.DarkActionBar. No SDK override is advertised.
+    for (index, expected) in [WindowTheme::Dark, WindowTheme::Black, WindowTheme::Light]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(table.res.theme(0x7f0a_0000 + index as u32), Ok(expected));
+    }
+    assert_eq!(table.res.theme(0x7f0a_0003), Err(Bad));
+    for (index, expected) in [16., 16., 72.].into_iter().enumerate() {
+        let value = table.res.dimension(0x7f03_0000 + index as u32).unwrap();
+        assert_eq!(value.pixels(1.5), expected * 1.5);
+    }
+    let used = crate::resources::menu::read(&zip, &mut table).unwrap();
+    assert!((1..=256 * 1024).contains(&used));
+    const MENU: u32 = 0x7f07_0000;
+    const FIRST_ID: u32 = 0x7f05_0000;
+    assert!(table.res.options_menu(FIRST_ID).is_err());
+    for (language, labels) in [
+        (
+            "en",
+            [
+                "Open",
+                "Settings",
+                "Share",
+                "View in Other App",
+                "Edit in Other App",
+                "Scroll to Top",
+                "Scroll to Bottom",
+                "Close",
+            ],
+        ),
+        (
+            "ja-JP",
+            [
+                "開く",
+                "設定",
+                "共有",
+                "別アプリで表示",
+                "別アプリで編集",
+                "最上部にスクロール",
+                "最下部にスクロール",
+                "閉じる",
+            ],
+        ),
+    ] {
+        table.res.select_language(language);
+        let mut menu = table.res.options_menu(MENU).unwrap();
+        let mut items = menu.visible_items();
+        for (i, (offset, title)) in [8, 11, 12, 13, 7, 10, 9, 6]
+            .into_iter()
+            .zip(labels)
+            .enumerate()
+        {
+            let item = items.next().unwrap();
+            assert_eq!(item.id(), FIRST_ID + offset);
+            assert_eq!(item.title(), title);
+            assert_eq!(item.icon_id(), (i < 2).then_some(0x7f04_0000 + i as u32));
+            assert_eq!(item.show_if_room(), i < 2);
+        }
+        assert!(items.next().is_none());
+        drop(items);
+        assert!(menu.find_item(0x0102_0001).is_none());
+        for offset in [12, 13, 7, 10, 9, 6] {
+            let item = menu.find_item(FIRST_ID + offset).unwrap();
+            assert_eq!(item.set_visible(false).id(), FIRST_ID + offset);
+        }
+        assert_eq!(
+            menu.visible_items()
+                .map(|item| item.title())
+                .collect::<Vec<_>>(),
+            labels[..2]
+        );
+        assert_eq!(
+            table
+                .res
+                .options_menu(MENU)
+                .unwrap()
+                .visible_items()
+                .count(),
+            8
+        );
+        menu.find_item(FIRST_ID + 6).unwrap().set_visible(true);
+        assert_eq!(menu.visible_items().last().unwrap().title(), labels[7]);
+    }
+    let package = crate::Package::inspect(apk.to_vec()).unwrap();
+    assert!(matches!(package.options_menu(MENU), Err(Error::Framework)));
+    let complete = Resources::read(&zip, "com.github.nclok1405.textviewer").unwrap();
+    let host = complete.layout(0x7f06_0000).unwrap();
+    assert_eq!(host.len(), 1);
+    assert!(host[0].kind == Node::Frame && host[0].id == 0x7f05_0001 && host[0].parent.is_none());
+    let panel = complete.layout(0x7f06_0001).unwrap();
+    assert_eq!(panel.len(), 6);
+    for (item, (kind, parent)) in panel.iter().zip([
+        (Node::Frame, None),
+        (Node::Column, Some(0)),
+        (Node::Button, Some(1)),
+        (Node::Scroll, Some(0)),
+        (Node::Column, Some(3)),
+        (Node::Text, Some(4)),
+    ]) {
+        assert!(item.kind == kind && item.parent == parent && item.frame.is_some());
+    }
+    assert!(panel[1].frame.unwrap().center && panel[2].frame.unwrap().wrap_width);
+    assert_eq!(complete.text(panel[2].text.unwrap()), Ok("Open"));
+    assert_eq!(panel[4].padding, [16, 72, 16, 16]);
+    assert_eq!(package.installable(), Err(Error::Framework));
 }

@@ -36,7 +36,7 @@ pub(super) fn read(bytes: &[u8], res: &mut Resources, ids: &BTreeSet<u32>) -> Re
     if tree.items.is_empty()
         || tree.items.iter().enumerate().any(|(index, item)| {
             item.kind.container()
-                && !matches!(item.kind, Node::List | Node::Grid)
+                && !matches!(item.kind, Node::List | Node::Grid | Node::Frame)
                 && !tree.items.iter().any(|child| child.parent == Some(index))
         })
     {
@@ -75,11 +75,38 @@ struct Tree<'a> {
 }
 
 impl Visitor for Tree<'_> {
-    fn enter(&mut self, _: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()> {
+    fn enter(&mut self, _: &str, tag: &str, mut attrs: Attrs<'_>, depth: usize) -> Result<()> {
         if self.items.len() >= MAX_NODES || depth > 8 {
             return Err(Error::Limit);
         }
+        // Resolve only dimension-bearing attributes. Later validation still
+        // enforces each control's allowed attributes, units and bounds.
+        for (&name, value) in &mut attrs.0 {
+            if matches!(
+                name,
+                "padding"
+                    | "paddingLeft"
+                    | "paddingRight"
+                    | "paddingTop"
+                    | "paddingBottom"
+                    | "layout_width"
+                    | "layout_height"
+                    | "layout_marginRight"
+                    | "textSize"
+                    | "columnWidth"
+                    | "verticalSpacing"
+                    | "horizontalSpacing"
+            ) && let Value::Reference(id) = *value
+            {
+                *value = Value::Dimension(self.res.dimension(id)?.raw());
+            }
+        }
+        let framed = self
+            .items
+            .first()
+            .is_some_and(|item| item.kind == Node::Frame);
         let kind = match tag {
+            "FrameLayout" | "android.widget.FrameLayout" if depth == 0 => Node::Frame,
             "WebView" | "android.webkit.WebView" => Node::Web,
             "ImageView" | "android.widget.ImageView" => Node::Image,
             "GridView" | "android.widget.GridView" => Node::Grid,
@@ -95,7 +122,9 @@ impl Visitor for Tree<'_> {
             "Spinner" | "android.widget.Spinner" => Node::Spinner,
             "AutoCompleteTextView" | "android.widget.AutoCompleteTextView" => Node::Auto,
             "ListView" | "android.widget.ListView" => Node::List,
-            "ScrollView" | "android.widget.ScrollView" if depth == 0 => Node::Scroll,
+            "ScrollView" | "android.widget.ScrollView" if depth == 0 || framed && depth == 1 => {
+                Node::Scroll
+            }
             "TextView" | "android.widget.TextView" => Node::Text,
             "CheckBox" | "android.widget.CheckBox" => Node::CheckBox,
             "Switch" | "android.widget.Switch" => Node::Switch,
@@ -113,12 +142,21 @@ impl Visitor for Tree<'_> {
         let parent = self.stack.last().copied();
         let row = match parent.map(|index| self.items[index].kind) {
             None => false,
+            Some(Node::Frame)
+                if matches!(
+                    kind,
+                    Node::Column | Node::Scroll | Node::Button | Node::Text
+                ) =>
+            {
+                false
+            }
             Some(Node::Scroll)
                 if kind == Node::Column && !self.items.iter().any(|item| item.parent == parent) =>
             {
                 false
             }
-            Some(Node::Column) if kind != Node::Scroll => false,
+            Some(Node::Column) if framed && matches!(kind, Node::Text | Node::Button) => false,
+            Some(Node::Column) if !framed && kind != Node::Scroll => false,
             Some(Node::Row) if kind == Node::Web => false,
             Some(Node::RadioGroup) if kind == Node::Radio => false,
             Some(Node::Row) if !kind.container() && !kind.editable() && kind != Node::Spinner => {
@@ -142,6 +180,10 @@ impl Visitor for Tree<'_> {
                     | "layout_height"
                     | "layout_weight"
                     | "padding"
+                    | "paddingLeft"
+                    | "paddingRight"
+                    | "paddingTop"
+                    | "paddingBottom"
                     | "enabled"
                     | "gravity"
                     | "orientation"
@@ -154,6 +196,7 @@ impl Visitor for Tree<'_> {
                 ))
                 && !(*name == "onClick"
                     && (matches!(kind, Node::Button | Node::Text) || kind.checkable()))
+                && !(framed && *name == "visibility")
                 && !(row && *name == "layout_marginRight")
                 && !(kind.meter() && matches!(*name, "max" | "progress" | "indeterminate"))
                 && !(kind == Node::Image && *name == "contentDescription")
@@ -327,12 +370,18 @@ impl Visitor for Tree<'_> {
         let size = dimension(&attrs, "textSize", units)?
             .map(|v| v.clamp(10., 42.))
             .or(fallback);
-        let padding = dimension(&attrs, "padding", 1)?
-            .unwrap_or(0.)
-            .clamp(0., 40.) as u16;
-        if (kind.container() && (text.is_some() || size.is_some() || (depth > 0 && padding > 0)))
-            || (!matches!(kind, Node::Column | Node::Row | Node::RadioGroup)
-                && attrs.0.contains_key("orientation"))
+        let padding = insets(&attrs)?;
+        let frame = if framed || kind == Node::Frame {
+            Some(frame_params(&attrs, kind, padding, &self.items, parent)?)
+        } else {
+            None
+        };
+        if (kind.container()
+            && (text.is_some() || size.is_some() || (depth > 0 && !framed && padding != [0; 4])))
+            || (!matches!(
+                kind,
+                Node::Frame | Node::Column | Node::Row | Node::RadioGroup
+            ) && attrs.0.contains_key("orientation"))
         {
             return Err(Bad);
         }
@@ -340,6 +389,7 @@ impl Visitor for Tree<'_> {
         let centered = gravity.map_or(kind == Node::Button, |g| g == 1);
         self.stack.push(self.items.len());
         self.items.push(Item {
+            frame,
             kind,
             parent,
             id,
@@ -364,15 +414,7 @@ impl Visitor for Tree<'_> {
             ems,
             radio_id,
             toggle,
-            padding: [
-                padding,
-                padding,
-                padding
-                    + dimension(&attrs, "layout_marginRight", 1)?
-                        .unwrap_or(0.)
-                        .clamp(0., 40.) as u16,
-                padding,
-            ],
+            padding,
         });
         Ok(())
     }
@@ -383,19 +425,104 @@ impl Visitor for Tree<'_> {
 
 // Android TypedValue complex dimensions, positive dp/sp. Pixel density
 // is modeled by the shell's own logical scale.
+// The profile supports overlapping, untransformed text/button layers
+// and vertical columns with at most one independently scrolling viewport.
+// Never flatten an unsupported child into a different kind of layout.
+fn frame_params(
+    attrs: &Attrs<'_>,
+    kind: Node,
+    padding: [u16; 4],
+    items: &[Item],
+    parent: Option<usize>,
+) -> Result<FrameParams> {
+    let full_width = matches!(attrs.0.get("layout_width"), Some(Value::Integer(u32::MAX)));
+    let wrap_width = matches!(
+        attrs.0.get("layout_width"),
+        Some(Value::Integer(0xffff_fffe))
+    );
+    let full_height = matches!(attrs.0.get("layout_height"), Some(Value::Integer(u32::MAX)));
+    let wrap_height = matches!(
+        attrs.0.get("layout_height"),
+        Some(Value::Integer(0xffff_fffe))
+    );
+    if !(full_width || wrap_width)
+        || !(full_height || wrap_height)
+        || kind.container() && (!full_width || !attrs.yes("enabled"))
+    {
+        return Err(Bad);
+    }
+    let center = if kind.container() {
+        match attrs.0.get("gravity") {
+            None => false,
+            Some(Value::Integer(0x11)) if kind == Node::Column && full_height => true,
+            _ => return Err(Bad),
+        }
+    } else {
+        false
+    };
+    let owner = parent.map(|i| items[i].kind);
+    match (kind, owner) {
+        (Node::Frame, None)
+            if full_height
+                && padding == [0; 4]
+                && matches!(attrs.0.get("orientation"), None | Some(Value::Integer(1))) => {}
+        (Node::Scroll, Some(Node::Frame))
+            if full_height
+                && padding == [0; 4]
+                && !items.iter().any(|item| item.kind == Node::Scroll) => {}
+        (Node::Column, Some(Node::Frame)) if full_height => {}
+        (Node::Column, Some(Node::Scroll)) if wrap_height => {}
+        (Node::Text | Node::Button, Some(Node::Frame | Node::Column)) if wrap_height => {}
+        _ => return Err(Bad),
+    }
+    // Android XML encodes the visibility enum as 0/1/2. The View API
+    // accepts the corresponding bit flags 0/4/8.
+    let visibility = match attrs.0.get("visibility") {
+        None | Some(Value::Integer(0)) => Visibility::Visible,
+        Some(Value::Integer(1)) => Visibility::Invisible,
+        Some(Value::Integer(2)) => Visibility::Gone,
+        _ => return Err(Bad),
+    };
+    Ok(FrameParams {
+        visibility,
+        center,
+        wrap_width,
+    })
+}
+
 fn dimension(attrs: &Attrs<'_>, name: &str, unit: u32) -> Result<Option<f32>> {
     match attrs.0.get(name) {
         Some(Value::Dimension(raw)) if raw & 0xcf == unit => {
-            let mantissa = (*raw as i32) >> 8;
-            let shift = [0, 7, 15, 23][((raw >> 4) & 3) as usize];
-            if mantissa < 0 {
+            let n = Dimension::new(*raw)?.logical();
+            if n < 0. {
                 return Err(Bad);
             }
-            Ok(Some(mantissa as f32 / (1u32 << shift) as f32))
+            Ok(Some(n))
         }
         None => Ok(None),
         _ => Err(Bad),
     }
+}
+
+fn insets(attrs: &Attrs<'_>) -> Result<[u16; 4]> {
+    let uniform = dimension(attrs, "padding", 1)?;
+    let mut result = [uniform.unwrap_or(0.).clamp(0., 40.) as u16; 4];
+    for (slot, name) in
+        result
+            .iter_mut()
+            .zip(["paddingLeft", "paddingTop", "paddingRight", "paddingBottom"])
+    {
+        if let Some(dp) = dimension(attrs, name, 1)? {
+            if uniform.is_some() || dp > 128. {
+                return Err(Bad);
+            }
+            *slot = dp as u16;
+        }
+    }
+    result[2] += dimension(attrs, "layout_marginRight", 1)?
+        .unwrap_or(0.)
+        .clamp(0., 40.) as u16;
+    Ok(result)
 }
 
 // Match only the control's supported XML contract. In particular, a
@@ -470,4 +597,47 @@ fn picker(attrs: &Attrs<'_>, kind: Node) -> Result<Picker> {
         };
     }
     Ok(spec)
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::*;
+
+    #[test]
+    fn dimension_references_keep_control_units_and_side_order() {
+        let item = |unit: u32, name, value| {
+            let mut res = Resources::default();
+            for (id, dp) in [(0x7f03_0000, 16u32), (0x7f03_0001, 16), (0x7f03_0002, 72)] {
+                res.dimensions
+                    .insert(id, Dimension::new((dp << 8) | unit).unwrap());
+            }
+            let ids = BTreeSet::new();
+            let mut tree = Tree {
+                res: &mut res,
+                ids: &ids,
+                items: Vec::new(),
+                stack: Vec::new(),
+            };
+            let mut attrs = Attrs(BTreeMap::from([
+                ("layout_width", Value::Integer(u32::MAX)),
+                ("layout_height", Value::Integer(u32::MAX)),
+                ("paddingLeft", Value::Reference(0x7f03_0000)),
+                ("paddingTop", Value::Reference(0x7f03_0002)),
+                ("paddingRight", Value::Reference(0x7f03_0000)),
+                ("paddingBottom", Value::Reference(0x7f03_0001)),
+            ]));
+            attrs.0.insert(name, value);
+            tree.enter("", "TextView", attrs, 0)?;
+            Ok::<_, Error>(tree.items[0].padding)
+        };
+        assert_eq!(
+            item(1, "textSize", Value::Dimension(0x1202)),
+            Ok([16, 72, 16, 16])
+        );
+        assert!(item(2, "textSize", Value::Dimension(0x1202)).is_err());
+        assert!(item(1, "padding", Value::Dimension(1)).is_err());
+        assert!(item(1, "paddingTop", Value::Reference(0x0101_0000)).is_err());
+        assert!(item(1, "paddingTop", Value::Dimension(0xffff_ff01)).is_err());
+        assert!(item(1, "text", Value::Reference(0x7f03_0000)).is_err());
+    }
 }

@@ -15,6 +15,8 @@ pub(super) use external::WebScope;
 #[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
 mod logbook_tests;
 #[cfg(test)]
 mod members_tests;
@@ -22,6 +24,8 @@ mod members_tests;
 mod notesize_tests;
 #[cfg(test)]
 mod palette_tests;
+#[cfg(test)]
+mod shade_tests;
 mod share;
 #[cfg(test)]
 mod tune_tests;
@@ -358,6 +362,7 @@ impl State {
             content: None,
             title: None,
             no_title: false,
+            theme: None,
             initialized: false,
             // A nested Activity shares its existing bound Application.
             // Without an override the platform binds the base context.

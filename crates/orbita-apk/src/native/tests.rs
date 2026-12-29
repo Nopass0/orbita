@@ -1541,6 +1541,23 @@ fn signed_logbook_proves_log_sites_and_both_boolean_branches_on_both_targets() {
 }
 
 #[test]
+fn signed_frame_layers_compile_visibility_dispatch_for_both_native_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/frame/Frame.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let home = &p.screens[&p.entry];
+    let click = &p.xml_clicks[&home.init];
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (11, 14));
+    assert_eq!(count(click["hide"], &[]), (6, 7));
+    assert_eq!(count(click["show"], &[false]), (9, 12));
+    assert_eq!(count(click["show"], &[true]), (4, 6));
+}
+
+#[test]
 fn signed_palette_string_array_sites_match_both_native_targets() {
     use crate::dex::Call;
     let package =
@@ -1674,4 +1691,50 @@ fn signed_tune_checks_the_listener_and_both_nested_changes_on_both_targets() {
         (save.0 + theme.0 + nested.0, save.1 + theme.1 + nested.1),
         (38, 46)
     );
+}
+
+#[test]
+fn signed_shade_sites_and_branch_counts_match_both_native_targets() {
+    use crate::dex::{Call, DisplayOp};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/shade/Shade.apk").to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let home = &p.screens[&p.entry];
+    let click = &p.xml_clicks[&home.init];
+    let mut ordered = Vec::new();
+    for (pc, op) in p.methods[home.create]
+        .as_ref()
+        .unwrap()
+        .ops
+        .iter()
+        .enumerate()
+    {
+        if let Op::Invoke { target, .. } = op
+            && matches!(
+                target,
+                Call::SetTheme | Call::BaseCreate | Call::Inflate | Call::Display(_)
+            )
+        {
+            assert!(sites[home.create][pc]);
+            ordered.push(*target);
+        }
+    }
+    assert_eq!(
+        ordered,
+        [
+            Call::SetTheme,
+            Call::BaseCreate,
+            Call::Inflate,
+            Call::Display(DisplayOp::PixelSize),
+            Call::Display(DisplayOp::PixelOffset)
+        ]
+    );
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[true, true]), (43, 52));
+    assert_eq!(count(home.create, &[false, false]), (43, 54));
+    assert_eq!(count(click["light"], &[]), (13, 15));
+    assert_eq!(count(click["dark"], &[]), (13, 14));
 }

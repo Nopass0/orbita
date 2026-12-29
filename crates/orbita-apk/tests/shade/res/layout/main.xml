@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:paddingTop="@dimen/head" android:paddingBottom="@dimen/edge"
+    android:paddingLeft="@dimen/edge" android:paddingRight="@dimen/edge"
+    android:orientation="vertical">
+    <TextView android:id="@+id/title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" />
+    <TextView android:id="@+id/metrics" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="light" android:text="Use light next time" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="dark" android:text="Use dark next time" />
+</LinearLayout>

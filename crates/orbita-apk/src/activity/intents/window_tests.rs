@@ -116,3 +116,45 @@ fn window_request_is_private_to_one_screen_and_survives_back() {
         assert!(app.history.is_empty() && app.views().len() == 1);
     }
 }
+
+#[test]
+fn window_theme_is_activity_local_and_immutable_after_inflation() {
+    use crate::WindowTheme;
+    let p = program();
+    let mut s = initial(&p);
+    const DARK: i32 = 0x0103_006b;
+    const LIGHT: i32 = 0x0103_0119;
+    let apply = |s: &mut State, args: &[Value]| s.framework(&p, Call::SetTheme, args, &mut 0);
+    assert!(apply(&mut s, &[This, Int(DARK)]).is_err());
+    s.framework(&p, BaseInit, &[This], &mut 0).unwrap();
+    assert!(apply(&mut s, &[This, Int(DARK)]).is_err());
+    s.attached = true;
+    for args in [
+        &[][..],
+        &[This],
+        &[This, Int(DARK), This],
+        &[Value::Application, Int(DARK)],
+        &[Value::Object(0), Int(DARK)],
+        &[This, Platform("Dark")],
+        &[This, Int(-1)],
+        &[This, Int(0)],
+        &[This, Int(0x7f0a_0000)],
+    ] {
+        assert!(apply(&mut s, args).is_err());
+    }
+    assert_eq!(s.theme, None);
+    s.pending = Some(Action::Finish);
+    assert!(apply(&mut s, &[This, Int(DARK)]).is_err());
+    s.pending = None;
+    assert_eq!(apply(&mut s, &[This, Int(DARK)]), Ok(None));
+    assert_eq!(s.theme, Some(WindowTheme::Dark));
+    assert!(apply(&mut s, &[This, Int(0)]).is_err());
+    assert_eq!(s.theme, Some(WindowTheme::Dark));
+    assert_eq!(initial(&p).theme, None);
+    s.framework(&p, BaseCreate, &[This, Int(0)], &mut 0)
+        .unwrap();
+    assert_eq!(apply(&mut s, &[This, Int(LIGHT)]), Ok(None));
+    content(&mut s, &p);
+    assert_eq!(apply(&mut s, &[This, Int(DARK)]), Err(Error::Framework));
+    assert_eq!(s.theme, Some(WindowTheme::Light));
+}

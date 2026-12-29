@@ -103,6 +103,7 @@ const SWITCH: &str = "Landroid/widget/Switch;";
 const COMPOUND: &str = "Landroid/widget/CompoundButton;";
 const CHECKED_LISTENER: &str = "Landroid/widget/CompoundButton$OnCheckedChangeListener;";
 const ONE_CHANGE: &str = "(Landroid/widget/CompoundButton;Z)V";
+const FRAME: &str = "Landroid/widget/FrameLayout;";
 const SCROLL: &str = "Landroid/widget/ScrollView;";
 const LAYOUT: &str = "Landroid/widget/LinearLayout;";
 const DRAG_LISTENER: &str = "Landroid/view/View$OnDragListener;";
@@ -134,6 +135,7 @@ pub(super) enum Node {
     Progress,
     // Cast target only. The abstract base class cannot be instantiated.
     Compound,
+    Frame,
     Column,
     Row,
     Scroll,
@@ -148,7 +150,13 @@ impl Node {
     pub(super) fn container(self) -> bool {
         matches!(
             self,
-            Self::Column | Self::Row | Self::Scroll | Self::List | Self::Grid | Self::RadioGroup
+            Self::Frame
+                | Self::Column
+                | Self::Row
+                | Self::Scroll
+                | Self::List
+                | Self::Grid
+                | Self::RadioGroup
         )
     }
     pub(super) fn editable(self) -> bool {
@@ -177,6 +185,7 @@ impl Node {
             PROGRESS => Ok(Self::Progress),
             COMPOUND => Ok(Self::Compound),
             LAYOUT => Ok(Self::Column),
+            FRAME => Ok(Self::Frame),
             SCROLL => Ok(Self::Scroll),
             AUTO => Ok(Self::Auto),
             SPINNER => Ok(Self::Spinner),
@@ -307,6 +316,7 @@ pub(super) enum Call {
     BaseConfiguration,
     SetContent,
     RequestWindowFeature,
+    SetTheme,
     Inflate,
     FindView,
     GetId,
@@ -353,6 +363,8 @@ pub(super) enum Call {
     SetLayout,
     SetGravity,
     SetEnabled,
+    SetVisibility,
+    GetVisibility,
 }
 
 // Format 12x operations with one 32-bit word on each side.
@@ -928,6 +940,11 @@ impl Target {
                 (Construct(Node::Image), false)
             }
             (web::WEB, "<init>", "(Landroid/content/Context;)V") => (Construct(Node::Web), false),
+            (_, "setTheme", "(I)V")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+            {
+                (SetTheme, false)
+            }
             (_, "requestWindowFeature", "(I)Z")
                 if own || matches!(owner, ACTIVITY | LIST_ACTIVITY) =>
             {
@@ -1016,6 +1033,12 @@ impl Target {
                 "setOnClickListener",
                 "(Landroid/view/View$OnClickListener;)V",
             ) => (SetListener, false),
+            (VIEW | FRAME | SCROLL | TEXT | BUTTON | LAYOUT, "setVisibility", "(I)V") => {
+                (SetVisibility, false)
+            }
+            (VIEW | FRAME | SCROLL | TEXT | BUTTON | LAYOUT, "getVisibility", "()I") => {
+                (GetVisibility, false)
+            }
             (RADIO_GROUP, "getCheckedRadioButtonId", "()I") => (SelectedRadio, false),
             (RADIO_GROUP, "check", "(I)V") => (CheckRadio, false),
             (RADIO_GROUP, "clearCheck", "()V") => (ClearRadio, false),
@@ -1086,6 +1109,7 @@ impl Target {
                     | FindView
                     | RequestWindowFeature
                     | GetId
+                    | GetVisibility
                     | GetString
                     | GetText
                     | GetHint

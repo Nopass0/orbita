@@ -480,6 +480,7 @@ fn main() {
         | "seed-android-pocket" | "seed-android-selfapk"
         | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults"
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
+        | "seed-android-frame" | "seed-android-shade"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -523,6 +524,10 @@ fn main() {
                 ("/home/user/Загрузки/Pocket.apk", include_bytes!("../../orbita-apk/tests/pocket/Pocket.apk"))
             } else if action == "seed-android-selfapk" {
                 ("/home/user/Загрузки/SelfApk.apk", include_bytes!("../../orbita-apk/tests/selfapk/SelfApk.apk"))
+            } else if action == "seed-android-frame" {
+                ("/home/user/Загрузки/Frame.apk", include_bytes!("../../orbita-apk/tests/frame/Frame.apk"))
+            } else if action == "seed-android-shade" {
+                ("/home/user/Загрузки/Shade.apk", include_bytes!("../../orbita-apk/tests/shade/Shade.apk"))
             } else if action == "seed-android-palette" {
                 ("/home/user/Загрузки/Palette.apk", include_bytes!("../../orbita-apk/tests/palette/Palette.apk"))
             } else if action == "seed-android-tune" {

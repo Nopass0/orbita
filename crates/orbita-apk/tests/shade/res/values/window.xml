@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#ff000000</color>
+    <color name="white">#ffffffff</color>
+    <dimen name="edge">16dp</dimen>
+    <dimen name="head">32dp</dimen>
+    <style name="Day" parent="@android:style/Theme.Holo.Light.DarkActionBar">
+        <item name="android:windowBackground">@color/white</item>
+    </style>
+    <style name="Night" parent="@android:style/Theme.Holo">
+        <item name="android:windowBackground">@color/black</item>
+    </style>
+    <string name="day">Light</string>
+    <string name="night">Dark</string>
+</resources>

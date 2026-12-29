@@ -9,7 +9,7 @@ mod list;
 mod meter;
 mod paragraphs;
 use crate::ui::TextEdit;
-use orbita_apk::{View, Widget};
+use orbita_apk::{View, Widget, WindowTheme};
 
 // Android ems describe text capacity. The XML margin is external to that
 // width. Subtracting it twice used to turn a two-digit slider value into
@@ -25,6 +25,7 @@ fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
 pub(super) struct Editors {
     feedback: feedback::Feedback,
     captions: paragraphs::Cache,
+    frame: orbita_apk::FrameLayout,
     pub(super) display_pending: Option<(orbita_apk::Viewport, f64)>,
     fields: Vec<(usize, TextEdit)>,
     rejected_until: f64,
@@ -267,6 +268,35 @@ pub(super) fn draw(
     let mut captions = core::mem::take(&mut editors.captions);
     captions.prepare(&mut cx.ui.p.fonts, app, width - s.inset * 2. - start - end);
     let (metrics, h) = layout::Metrics::measure(s, app, area.h, Some(&captions));
+    // A root FrameLayout occupies the viewport. Its layers share one
+    // origin, and only the actual ScrollView receives the scroll offset.
+    let mut layers = core::mem::take(&mut editors.frame);
+    let framed = layers.measure(
+        app,
+        [width, area.h],
+        metrics.inset,
+        metrics.gap,
+        |view, wrap| {
+            let row = metrics.row(core::slice::from_ref(view));
+            if !wrap {
+                return [0., row];
+            }
+            let style = label_style(view);
+            let text = view
+                .text
+                .split('\n')
+                .map(|line| cx.ui.p.measure(&style, line))
+                .fold(0., f32::max);
+            let preferred = if view.kind == Widget::Button {
+                (text + 32.).max(64.)
+            } else {
+                text + 10.
+            };
+            [preferred, row]
+        },
+    );
+    let frame = framed.then_some(&layers);
+    let h = frame.map_or(h, |frame| frame.content_height());
     editors.reveal(cx, sequence, app, metrics, area.h, scroll);
     editors.feedback.begin(cx, app);
     let overlay = editors.feedback.layout(cx, area);
@@ -285,7 +315,25 @@ pub(super) fn draw(
     if app.has_picker() || grid.is_some() {
         card.y = area.y;
     }
-    cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
+    let frame_hit = frame
+        .as_ref()
+        .and_then(|frame| frame.hit(cx.ui.mouse.x - card.x, cx.ui.mouse.y - card.y, offset));
+    // Window colors apply only inside the untrusted card. Keep host
+    // warnings, navigation and feedback in the shell's own palette.
+    let shell = t;
+    let theme = app.window_theme();
+    let t = match theme {
+        Some(WindowTheme::Dark | WindowTheme::Black) => crate::tokens::DARK,
+        Some(WindowTheme::Light | WindowTheme::White) => crate::tokens::LIGHT,
+        None => shell,
+    };
+    let paper = match theme {
+        Some(WindowTheme::Black) => Color::rgb_hex(0),
+        Some(WindowTheme::White) => Color::rgb_hex(0xffffff),
+        _ => s.sheet(t),
+    };
+    cx.ui.theme = t;
+    cx.ui.p.rect(card, s.radius, Paint::Solid(paper));
     cx.ui.push_clip(card, s.radius);
     let mut y = card.y + metrics.inset + before;
     if header == 0. {
@@ -324,12 +372,19 @@ pub(super) fn draw(
             let width = if v.ems() != 0 { fixed(v) } else { width };
             let index = first + column;
             let [left, top, right, bottom] = v.padding.map(f32::from);
-            let row = Rect::new(
-                x + left,
-                y + top,
-                (width - left - right).max(1.),
-                total - top - bottom,
-            );
+            let row = if let Some(frame) = &frame {
+                let Some([x, y, w, h]) = frame.bounds(index, offset) else {
+                    continue;
+                };
+                Rect::new(card.x + x, card.y + y, w, h)
+            } else {
+                Rect::new(
+                    x + left,
+                    y + top,
+                    (width - left - right).max(1.),
+                    total - top - bottom,
+                )
+            };
             x += width + gap;
             let clipped = row.intersect(&clip);
             if clipped.is_empty() {
@@ -397,7 +452,13 @@ pub(super) fn draw(
                 }
                 continue;
             }
-            let hit = cx.ui.interact(key, clipped);
+            // Resolve ownership before the first interaction. Otherwise
+            // the lower child could capture a press before the top is drawn.
+            let hit = if frame.is_some() && frame_hit != Some(index) {
+                Default::default()
+            } else {
+                cx.ui.interact(key, clipped)
+            };
             let can_press = v.interactive || v.long_press;
             let hover = if can_press {
                 cx.ui.hover_t(key, hit.hovered)
@@ -412,6 +473,13 @@ pub(super) fn draw(
                 let radius = if keypad { s.key_radius } else { s.radius };
                 let keycap = row.inset(press * 1.8);
                 let color = if numeric { t.ink } else { t.accent };
+                if frame.is_some() {
+                    // The normal keycap uses a translucent tint. Cover the
+                    // previous label so stacked buttons remain legible.
+                    cx.ui
+                        .p
+                        .rect(row, radius.min(row.h * 0.5), Paint::Solid(paper));
+                }
                 cx.ui.p.rect(
                     keycap,
                     radius.min(keycap.h * 0.5),
@@ -431,7 +499,6 @@ pub(super) fn draw(
             };
             let style = label_style(v);
             let ink = v.color.map_or(ink, |argb| {
-                let paper = s.sheet(t);
                 let wanted = paper.mix(Color::rgb_hex(argb & 0xffffff), (argb >> 24) as f32 / 255.);
                 crate::tokens::on_surface(wanted, paper)
             });
@@ -479,6 +546,7 @@ pub(super) fn draw(
         cx.ui.pop_clip();
     }
     cx.ui.pop_clip();
+    cx.ui.theme = shell;
     if let Some(snapshot) = held {
         cx.ui.resume_input(snapshot);
     }
@@ -488,6 +556,7 @@ pub(super) fn draw(
         cx.ui.pop_clip();
     }
     editors.captions = captions;
+    editors.frame = layers;
     event
 }
 

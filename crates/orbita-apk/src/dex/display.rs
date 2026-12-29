@@ -52,6 +52,9 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
 pub(crate) enum DisplayOp {
     Metrics,
     Config,
+    Dimension,
+    PixelOffset,
+    PixelSize,
     DefaultLocale,
     Language,
     Script,
@@ -65,6 +68,9 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     let op = match (owner, name, p.descriptor.as_str()) {
         (RESOURCES, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;") => Metrics,
         (RESOURCES, "getConfiguration", "()Landroid/content/res/Configuration;") => Config,
+        (RESOURCES, "getDimension", "(I)F") => Dimension,
+        (RESOURCES, "getDimensionPixelOffset", "(I)I") => PixelOffset,
+        (RESOURCES, "getDimensionPixelSize", "(I)I") => PixelSize,
         (LOCALE, "getDefault", "()Ljava/util/Locale;") => DefaultLocale,
         (LOCALE, "getLanguage", "()Ljava/lang/String;") => Language,
         (LOCALE, "getScript", "()Ljava/lang/String;") => Script,
@@ -85,6 +91,28 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dimension_symbols_require_the_platform_owner_and_exact_signature() {
+        for (name, signature, op) in [
+            ("getDimension", "(I)F", DisplayOp::Dimension),
+            ("getDimensionPixelSize", "(I)I", DisplayOp::PixelSize),
+            ("getDimensionPixelOffset", "(I)I", DisplayOp::PixelOffset),
+        ] {
+            let proto = |raw| Proto {
+                descriptor: String::from(raw),
+                count: 1,
+            };
+            let result = resolve(RESOURCES, name, &proto(signature)).unwrap();
+            assert_eq!(result.call, Call::Display(op));
+            assert_eq!(
+                (result.argc, result.is_static, result.returns),
+                (2, false, true)
+            );
+            assert!(resolve(ACTIVITY, name, &proto(signature)).is_none());
+            assert!(resolve(RESOURCES, name, &proto("(I)J")).is_none());
+        }
+    }
 
     #[test]
     fn window_request_requires_activity_dispatch_and_boolean_result() {
@@ -130,5 +158,37 @@ mod tests {
         assert!(field(CONFIG, "widthPixels", "I").is_none());
         assert!(field(METRICS, "orientation", "I").is_none());
         assert!(field(CONFIG, "serial", STRING).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn window_theme_requires_exact_instance_receiver_and_void_signature() {
+    let resolve = |owner, own, descriptor| {
+        Target::framework(
+            owner,
+            own,
+            "setTheme",
+            &Proto {
+                descriptor: String::from(descriptor),
+                count: 1,
+            },
+        )
+    };
+    for (owner, own) in [
+        (ACTIVITY, false),
+        (LIST_ACTIVITY, false),
+        (CONTEXT, false),
+        ("Ltest/Main;", true),
+    ] {
+        let target = resolve(owner, own, "(I)V").unwrap();
+        assert_eq!(target.call, Call::SetTheme);
+        assert!(!target.is_static && !target.returns && target.argc == 2);
+        for bad in ["()V", "(I)Z", "(J)V", "(Z)V", "(II)V"] {
+            assert!(resolve(owner, own, bad).is_err());
+        }
+    }
+    for owner in [APPLICATION, "Ltest/Other;", "Landroid/view/Window;"] {
+        assert!(resolve(owner, false, "(I)V").is_err());
     }
 }

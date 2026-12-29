@@ -1,7 +1,11 @@
 //! Resolve an APK's own localized strings and default layouts. No Android
-//! framework resource fallback, file paths, external packages or themes.
+//! framework resource fallback, filesystem paths or external packages.
+mod dimension;
+use dimension::Dimension;
 mod layout;
 mod locale;
+mod menu;
+pub use menu::{MenuItem, OptionsMenu};
 mod table;
 pub(super) use table::preview::resolve as preview;
 
@@ -53,9 +57,35 @@ impl Default for Meter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Visible,
+    Invisible,
+    Gone,
+}
+
+impl Visibility {
+    pub(crate) fn parse(value: u32) -> Result<Self> {
+        match value {
+            0 => Ok(Self::Visible),
+            4 => Ok(Self::Invisible),
+            8 => Ok(Self::Gone),
+            _ => Err(Bad),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FrameParams {
+    pub visibility: Visibility,
+    pub wrap_width: bool,
+    pub center: bool,
+}
+
 /// A validated, parent-first, shallow hierarchy. Every index and literal
 /// belongs to this particular APK. Inflation doesn't touch the ZIP or VFS.
 pub(crate) struct Item {
+    pub frame: Option<FrameParams>,
     pub kind: Node,
     pub parent: Option<usize>,
     pub id: i32,
@@ -84,15 +114,28 @@ pub(super) struct IconFile {
     pub background: Option<u32>,
 }
 
+/// Native colors for the application surface. System chrome, prompts
+/// and OS warnings always use Orbita's own theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowTheme {
+    Dark,
+    Black,
+    Light,
+    White,
+}
+
 #[derive(Default)]
 pub(crate) struct Resources {
+    themes: BTreeMap<u32, (WindowTheme, Option<u32>)>,
     text: Vec<String>,
     translations: locale::Translations,
     strings: BTreeMap<u32, u16>,
     // Original key index and unique localized text slots in array order.
     arrays: BTreeMap<u32, (u32, Vec<u16>)>,
     colors: BTreeMap<u32, u32>,
+    dimensions: BTreeMap<u32, Dimension>,
     layouts: BTreeMap<u32, Vec<Item>>,
+    menus: BTreeMap<u32, Vec<menu::Entry>>,
 }
 
 pub(crate) fn supported_tag(tag: &str) -> bool {
@@ -121,7 +164,7 @@ impl Resources {
             return Ok((Self::default(), None));
         };
         let mut table = table::read(&raw, package, icon).map_err(xml_error)?;
-        let mut total = 0;
+        let mut total = menu::read(zip, &mut table).map_err(xml_error)?;
         for (id, path) in table.paths {
             let bytes = zip.extract_cow(&path, 64 * 1024)?.ok_or(Bad)?;
             total += bytes.len();
@@ -164,6 +207,9 @@ impl Resources {
 
     pub(crate) fn reference(&self, id: u32) -> Result<u16> {
         self.strings.get(&id).copied().ok_or(Bad)
+    }
+    pub(crate) fn dimension(&self, id: u32) -> Result<Dimension> {
+        self.dimensions.get(&id).copied().ok_or(Bad)
     }
     pub(crate) fn string_array(&self, id: u32) -> Result<&[u16]> {
         self.arrays
