@@ -52,16 +52,22 @@ fn publish(mem: &mut Stopped, root: u64, map: &fixed::Overlay, frames: &[u64]) {
 
 #[test]
 fn fixed_command_returns_overlay_and_partial_stack_before_releasing_root() {
-    stopped_command(fixed::TABLES);
+    stopped_command(fixed::TABLES, false);
 }
 
 #[cfg(feature = "compact-fixed")]
 #[test]
 fn one_table_preserves_the_same_code_stack_and_rollback_contract() {
-    stopped_command(1);
+    stopped_command(1, false);
 }
 
-fn stopped_command(tables: usize) {
+#[cfg(feature = "console-image")]
+#[test]
+fn direct_image_and_stack_shortages_return_all_private_frames() {
+    stopped_command(1, true);
+}
+
+fn stopped_command(tables: usize, image: bool) {
     let (src, source) = command_source();
     let before = src.0.clone();
     // Selected low PTs, three private replacements for the host's unmapped
@@ -114,7 +120,30 @@ fn stopped_command(tables: usize) {
         };
         assert_eq!(map.is_some(), budget >= ready);
         if let Some(map) = map {
-            publish(&mut mem, root, &map, &frames);
+            if image {
+                #[cfg(feature = "console-image")]
+                {
+                    let spans = [
+                        fixed::Initial::new(START, PAGE, 1, 0, b"header").unwrap(),
+                        fixed::Initial::new(START + PAGE, PAGE, 5, 3, b"code").unwrap(),
+                        fixed::Initial::new(START + 2 * PAGE, PAGE, 3, 0, b"rw").unwrap(),
+                    ];
+                    let keep_root = |m: &dyn FrameMemory| owner.validate(m);
+                    assert_eq!(
+                        map.install_image(&mut mem, root, &spans, keep_root),
+                        Some(3)
+                    );
+                    for (index, at) in PAGES.into_iter().enumerate() {
+                        assert!(fixed::permits(&mem, root, at, PAGE, false));
+                        assert_eq!(fixed::permits(&mem, root, at, PAGE, true), index == 2);
+                        assert_eq!(fixed::executable(&mem, root, at), index == 1);
+                    }
+                    assert!(!fixed::accessible(&mem, root, START + 3 * PAGE));
+                    assert!(!fixed::accessible(&mem, root, LAYOUT.base));
+                }
+            } else {
+                publish(&mut mem, root, &map, &frames);
+            }
             if tables == 1 {
                 let active = *mem.frame(dir).unwrap();
                 for i in 0..ENTRIES {

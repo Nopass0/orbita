@@ -36,6 +36,8 @@ pub(crate) use heap::fork_activity;
 pub(crate) use heap::commit_stack;
 #[cfg(feature = "test-v2-fixed")]
 pub(crate) use heap::prepare_console_table;
+#[cfg(feature = "test-v2-image")]
+pub(crate) use heap::install_console_image;
 #[cfg(feature = "test-source-prefix")]
 pub(crate) use heap::commit_shifted_image;
 #[cfg(feature = "v8-runtime")]

@@ -62,6 +62,25 @@ class Measure(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     m.command_root(valid, enabled, source, {}, compact=compact)
 
+    def test_image_uses_one_flush_in_the_same_fixed_command(self):
+        for source, pid in ((True, 2), (False, 1)):
+            fixed = f"v2-fixed: pid={pid} tables=1 shadows=0\n"
+            image = f"v2-image: pid={pid} regions=3 pages=3 image_flushes=1\n"
+            trial = {"fixed_tables": 1}
+            m.command_install(fixed + image, True, source, trial)
+            self.assertEqual((trial["image_pages"], trial["image_flushes"]), (3, 1))
+            for invalid in (fixed, image + fixed, fixed + "\n" + image, fixed + image * 2,
+                            fixed + image.replace("regions=3", "regions=4"),
+                            fixed + image.replace("pages=3", "pages=03"),
+                            fixed + image.replace("flushes=1", "flushes=2"),
+                            fixed + image.replace(f"pid={pid}", "pid=3"), fixed + " " + image):
+                with self.subTest(log=invalid), self.assertRaises(ValueError):
+                    m.command_install(invalid, True, source, {"fixed_tables": 1})
+            with self.assertRaises(ValueError):
+                m.command_install(fixed + image, False, source, trial)
+            with self.assertRaises(ValueError):
+                m.command_install(fixed + image, True, source, {})
+
     def test_terminal_result_must_match_the_only_measured_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / str(i) for i in range(4)]

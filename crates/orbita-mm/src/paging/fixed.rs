@@ -25,6 +25,10 @@ mod branch;
 mod compact;
 #[cfg(feature = "compact-fixed")]
 pub use compact::SingleTable;
+#[cfg(feature = "console-image")]
+mod image;
+#[cfg(feature = "console-image")]
+pub use image::Initial;
 
 impl PersistentFrameAllocator {
     /// Validate before altering the frame walk. Keep ACPI descriptors in

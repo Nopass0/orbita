@@ -990,6 +990,54 @@ pub(crate) fn prepare_console_table(owner: &DirectRoot, base: u64) -> Option<usi
     Some(count - 1)
 }
 
+/// Final rights for a fresh single-table console. No system call exposes
+/// this operation. Only the private root selected by the launcher may use it.
+#[cfg(feature = "test-v2-image")]
+pub(crate) fn install_console_image(
+    owner: &DirectRoot,
+    program: &orbita_compat::native::Program<'_>,
+) -> Option<usize> {
+    let root = owner.address();
+    if program.platform() != orbita_compat::Platform::Linux
+        || program.ia32()
+        || !program.imports().is_empty()
+        || !(1..=orbita_mm::paging::ENTRIES).contains(&program.regions().len())
+        || read_cr3() != root
+        || !direct_context(root)
+        || !owns_context(root)
+    {
+        return None;
+    }
+    let mut spans = Vec::new();
+    spans.try_reserve_exact(program.regions().len()).ok()?;
+    for r in program.regions() {
+        let (offset, data) = r.initial();
+        spans.push(fixed::Initial::new(
+            r.address(), r.length(), r.rights().into(), offset, data,
+        )?);
+    }
+    // Nothing can replace this process or lend a frame during publication.
+    // Reject stale ownership again before the first leaf becomes accessible.
+    let guard = SCHEDULER.lock();
+    let heap = &guard.as_ref()?.states.first()?.heap;
+    if heap.root != root
+        || heap.pages != 0
+        || heap.sparse_frames != 0
+        || heap.shared().is_some()
+        || heap.lease.is_none()
+        || !heap.frames.is_empty()
+        || heap.parked.iter().any(Option::is_some)
+    {
+        return None;
+    }
+    let pages = heap.fixed.as_ref()?.install_image(
+        &mut CloneFrames::new(), root, &spans,
+        |mem| !suspended() && read_cr3() == root && owner.validate(mem),
+    )?;
+    flush(root);
+    (read_cr3() == root && !suspended()).then_some(pages)
+}
+
 fn new_overlay(
     mem: &mut dyn FrameMemory,
     root: u64,

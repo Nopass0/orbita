@@ -73,6 +73,24 @@ def command_root(log, requested, source, trial, *, compact=False):
     trial.update(command_root_tables=3, supervisor_large_pages=8, fixed_image=True)
 
 
+def command_install(log, requested, source, trial):
+    """The small stdout test and its control each have three one-page regions."""
+    if not requested:
+        if "v2-image:" in log:
+            raise ValueError("unexpected batched image")
+        return
+    lines = log.splitlines()
+    pid = 2 if source else 1
+    expected = f"v2-image: pid={pid} regions=3 pages=3 image_flushes=1"
+    if (trial.get("fixed_tables") != 1 or log.count("v2-image:") != 1
+            or lines.count(expected) != 1):
+        raise ValueError("missing or inconsistent batched image")
+    pos = lines.index(expected)
+    if not pos or not lines[pos - 1].startswith(f"v2-fixed: pid={pid} "):
+        raise ValueError("image outside the private mapping")
+    trial.update(image_regions=3, image_pages=3, image_flushes=1)
+
+
 def measure(log, result):
     """Start after path resolution, before reading the selected file version."""
     if log.count("UEFI entry reached") != 1 or "PANIC:" in log or "Exception Type" in log:
@@ -156,7 +174,7 @@ def terminal_timing(log, requested, trial):
 
 
 def compare(paths, reader_profile="baseline", *, first_command=False, stack_profile=None, terminal_return=False,
-            direct_root=False, compact=False):
+            direct_root=False, compact=False, image=False):
     """Require four independently booted trials in a fixed order."""
     if len(paths) != 4 or len({p.resolve() for p in paths}) != 4:
         raise ValueError("need four different boot directories")
@@ -180,6 +198,7 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         trial = measure(log, result)
         command_stack(log, stack_profile, kind == "source", trial)
         command_root(log, direct_root, kind == "source", trial, compact=compact)
+        command_install(log, image, kind == "source", trial)
         terminal_timing(log, terminal_return, trial)
         trials.append(trial)
     medians = {kind: statistics.median(t["dispatch_to_entry_us"] for t in trials if t["kind"] == kind)
@@ -195,6 +214,8 @@ def compare(paths, reader_profile="baseline", *, first_command=False, stack_prof
         table["command_root"] = "direct"
     if compact:
         table["command_fixed"] = "single"
+    if image:
+        table["command_image"] = "batch"
     if terminal_return:
         table["median_dispatch_to_terminal_us"] = {
             kind: statistics.median(t["dispatch_to_terminal_us"] for t in trials if t["kind"] == kind)
@@ -215,11 +236,13 @@ if __name__ == "__main__":
     parser.add_argument("--command-stack", choices=("eager", "demand"))
     parser.add_argument("--command-root", action="store_true")
     parser.add_argument("--command-fixed", action="store_true")
+    parser.add_argument("--command-image", action="store_true")
     parser.add_argument("--terminal-return", action="store_true")
     args = parser.parse_args()
     table = compare(args.boots, args.reader_profile, first_command=args.first_command,
                     stack_profile=args.command_stack, terminal_return=args.terminal_return,
-                    direct_root=args.command_root or args.command_fixed, compact=args.command_fixed)
+                    direct_root=args.command_root or args.command_fixed or args.command_image,
+                    compact=args.command_fixed or args.command_image, image=args.command_image)
     table.update(accelerator=args.accelerator, cpus=1)
     with args.output.open("x") as dest:
         json.dump(table, dest, indent=2)

@@ -8,6 +8,7 @@ authors.workspace = true
 [features]
 private-fork = []
 compact-fixed = []
+console-image = ["compact-fixed"]
 
 [dependencies]
 spin.workspace = true

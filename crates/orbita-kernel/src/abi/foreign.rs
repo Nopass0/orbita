@@ -757,6 +757,15 @@ fn install(
     if !program.imports().is_empty() {
         map(root, program.gate_base(), native::PAGE, 0, &program.gates(), 5)?;
     }
+    install_stack(root, program, stack, stack_bytes)
+}
+
+fn install_stack(
+    root: u64,
+    program: &Program<'_>,
+    stack: &native::Stack,
+    stack_bytes: u64,
+) -> Result<ResumeFrame, &'static str> {
     let base = program.stack_base();
     if base == native::STACK_BASE {
         // The x64 stack fits in one PT. Populate its suffix while the
@@ -1289,6 +1298,16 @@ fn execute(
     } else {
         None
     };
+    #[cfg(feature = "test-v2-image")]
+    let (initial, image_pages) = if fixed_shadows.is_some() {
+        let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
+        let pages = scheduler::install_console_image(owner, program)
+            .ok_or("run: private console image unavailable")?;
+        (install_stack(root, program, &stack, stack_bytes)?, Some(pages))
+    } else {
+        (install(root, program, &stack, stack_bytes)?, None)
+    };
+    #[cfg(not(feature = "test-v2-image"))]
     let initial = install(root, program, &stack, stack_bytes)?;
     #[cfg(feature = "test-v2-root")]
     if direct_client.is_some()
@@ -1439,6 +1458,14 @@ fn execute(
                 console_line(records.as_deref(), format_args!(
                     "v2-fixed: pid={pid} tables=1 shadows={shadows}"
                 ));
+                #[cfg(feature = "test-v2-image")]
+                if let Some(pages) = image_pages {
+                    // Excludes table attachment and the independent stack.
+                    console_line(records.as_deref(), format_args!(
+                        "v2-image: pid={pid} regions={} pages={pages} image_flushes=1",
+                        program.regions().len(),
+                    ));
+                }
             }
         }
     }

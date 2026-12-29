@@ -10,6 +10,10 @@ on:
         description: Measure the first line through consumption of output and status in Terminal
         type: boolean
         default: false
+      command_image:
+        description: Require one installation and TLB flush for all client image pages
+        type: boolean
+        default: false
       command_fixed:
         description: Require a single private split for an eligible fixed command
         type: boolean
@@ -42,8 +46,9 @@ jobs:
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
       COMMAND_STACK: ${{ inputs.command_stack }}
-      COMMAND_ROOT: ${{ inputs.command_root || inputs.command_fixed }}
-      COMMAND_FIXED: ${{ inputs.command_fixed }}
+      COMMAND_ROOT: ${{ inputs.command_root || inputs.command_fixed || inputs.command_image }}
+      COMMAND_FIXED: ${{ inputs.command_fixed || inputs.command_image }}
+      COMMAND_IMAGE: ${{ inputs.command_image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -66,6 +71,7 @@ jobs:
           features=v8-browser,test-kit,test-source-embedded
           if [[ "$COMMAND_FIXED" = true ]]; then features+=,test-v2-fixed
           elif [[ "$COMMAND_ROOT" = true ]]; then features+=,test-v2-root; fi
+          if [[ "$COMMAND_IMAGE" = true ]]; then features+=,test-v2-image; fi
           if [[ "$TERMINAL_RETURN" = true ]]; then features+=,test-source-return; fi
           case "$COMMAND_STACK" in
             standard) ;;
@@ -99,6 +105,7 @@ jobs:
           if [[ "$COMMAND_FIXED" = true ]]; then
             cold+=(--command-fixed)
           fi
+          if [[ "$COMMAND_IMAGE" = true ]]; then cold+=(--command-image); fi
           if [[ "$TERMINAL_RETURN" = true ]]; then stack+=(--terminal-return); fi
           for test in control1 direct1 direct2 control2 copy; do
             extra=(--reader-profile "$READER")

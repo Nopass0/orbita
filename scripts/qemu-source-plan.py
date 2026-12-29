@@ -240,7 +240,7 @@ def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False, c
 
 def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
              embedded=False, file_command=None, reader_profile="baseline", first_command=False, chmod=False,
-             command_fixed=False):
+             command_fixed=False, command_image=False):
     command, capture, persisted, serial, before = authorize(
         qmp, out, root, verifier, check_renamed=not copy and file_command is None,
         first_command=first_command, chmod=chmod)
@@ -320,6 +320,9 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         measure(log, result)
         if command_fixed:
             command_root(log, True, not control, result, compact=True)
+            if command_image:
+                from source_measure import command_install
+                command_install(log, True, not control, result)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_PLAN_PASS", json.dumps(result), flush=True)
 
@@ -334,6 +337,8 @@ if __name__ == "__main__":
                       help="grant and revoke execute with the shell builtin, without a helper")
     parser.add_argument("--first-command", action="store_true",
                         help="boot with persisted owner permissions and run no prior shell command")
+    parser.add_argument("--command-image", action="store_true",
+                        help="also verify a single installation of all three image pages")
     parser.add_argument("--command-fixed", action="store_true",
                         help="require the first fixed command to use one split page table")
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
@@ -341,6 +346,8 @@ if __name__ == "__main__":
                         help="verify the reader-free package and, except in the control, require the built-in reader")
     reader_arguments(parser)
     args = parser.parse_args()
+    if args.command_image:
+        args.command_fixed = True
     if args.command_fixed and not args.first_command:
         parser.error("a compact root comparison needs the first command")
     if args.first_command and args.chmod:
@@ -359,6 +366,7 @@ if __name__ == "__main__":
             seed = "seed-source-copy=" + str(Path(temp).resolve())
         run(args, lambda *a: exercise(*a, control=args.control, copy=copy, first_command=args.first_command,
                                       chmod=args.chmod, command_fixed=args.command_fixed,
+                                      command_image=args.command_image,
                                       require_compact_stack=args.require_compact_stack,
                                       reader_profile=args.reader_profile,
                                       embedded=args.embedded and not args.control), cpus=1, seed=seed)
