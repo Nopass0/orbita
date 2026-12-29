@@ -23,6 +23,7 @@ struct Read {
 }
 
 pub(super) fn open(handle: Arc<CheckedSource>) -> Result<Option<Box<dyn FileRead>>, FsError> {
+    handle.ensure_live()?;
     let cached = handle.cache.lock().upgrade();
     let state = if let Some(file) = cached {
         State::Cached(file)
@@ -40,6 +41,7 @@ impl FileRead for Read {
         if max_bytes == 0 {
             return Err(FsError::Corrupted);
         }
+        self.handle.ensure_live()?;
         match state {
             State::Finished => Err(FsError::Corrupted),
             State::Cached(file) => Ok(Some(file)),

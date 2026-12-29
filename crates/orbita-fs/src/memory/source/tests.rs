@@ -510,6 +510,73 @@ fn range_accounting_is_pinned_to_the_checked_version_without_io() {
     assert_eq!(old.range_usage(), Some((77, 1)));
 }
 
+#[test]
+fn a_revoked_medium_cannot_issue_new_reads_from_cached_or_borrowed_bytes() {
+    struct Media(AtomicUsize);
+    impl FileSource for Media {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+            assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0);
+            Ok(Arc::new(b"frozen".to_vec()))
+        }
+
+        fn range_failed(&self) -> bool {
+            self.0.load(Ordering::SeqCst) > 1
+        }
+    }
+
+    let mut fs = volume();
+    let media = Arc::new(Media(AtomicUsize::new(0)));
+    fs.install_source("/s", 6, media.clone()).unwrap();
+    let inode = fs.resolve_regular_file("/s").unwrap();
+    let handle = fs.file_source("/s").unwrap();
+    let snapshot = handle.load().unwrap();
+    let mut reader = handle.clone().begin().unwrap().unwrap();
+    let mut pin = None;
+    assert_eq!(fs.read_range(inode, 2, 2, Some(&mut pin)).unwrap(), b"oz");
+    assert_eq!(fs.regular_file_range(inode, 0, 3).unwrap(), b"fro");
+    assert!(fs.cached_version(inode).is_some());
+    let mut data = [1; 3];
+    assert_eq!(handle.read_at(3, &mut data), Ok(3));
+    assert_eq!(&data, b"zen");
+
+    media.0.store(2, Ordering::SeqCst);
+    assert_eq!(handle.load(), Err(FsError::InvalidHandle));
+    assert_eq!(fs.file_version("/s"), Err(FsError::InvalidHandle));
+    assert!(matches!(handle.clone().begin(), Err(FsError::InvalidHandle)));
+    assert_eq!(reader.step(1), Err(FsError::InvalidHandle));
+    assert!(fs.cached_version(inode).is_none());
+    assert_eq!(handle.read_at(3, &mut data), Err(FsError::InvalidHandle));
+    assert_eq!(data, [0; 3]);
+    assert_eq!(handle.read_at(0, &mut []), Err(FsError::InvalidHandle));
+    assert_eq!(fs.regular_file_range(inode, 0, 2), Err(FsError::InvalidHandle));
+    assert_eq!(fs.read_range(inode, 0, 2, Some(&mut pin)), Err(FsError::InvalidHandle));
+    assert!(pin.is_none());
+    assert_eq!(media.0.load(Ordering::SeqCst), 2);
+    // A snapshot legitimately returned before removal is independent.
+    assert_eq!(snapshot.as_slice(), b"frozen");
+}
+
+#[test]
+fn revocation_during_a_load_prevents_the_first_cache_publication() {
+    struct Interrupted(AtomicUsize);
+    impl FileSource for Interrupted {
+        fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+            self.0.store(1, Ordering::SeqCst);
+            Ok(Arc::new(b"gone".to_vec()))
+        }
+
+        fn range_failed(&self) -> bool {
+            self.0.load(Ordering::SeqCst) != 0
+        }
+    }
+
+    let mut fs = volume();
+    fs.install_source("/s", 4, Arc::new(Interrupted(AtomicUsize::new(0)))).unwrap();
+    let inode = fs.resolve_regular_file("/s").unwrap();
+    assert_eq!(fs.file_version("/s"), Err(FsError::InvalidHandle));
+    assert!(fs.cached_version(inode).is_none());
+}
+
 mod incremental;
 
 #[test]

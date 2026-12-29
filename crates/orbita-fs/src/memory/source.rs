@@ -45,6 +45,8 @@ pub trait FileSource: Send + Sync {
 
     /// Permanent range-source failure, shared by file and mapping views.
     /// A failed version must never rebind to another file. No device I/O.
+    /// This revokes new reads, including cache hits. Snapshots already
+    /// returned to callers remain immutable.
     fn range_failed(&self) -> bool {
         false
     }
@@ -87,6 +89,10 @@ impl FileSource for CheckedSource {
         if end > self.size {
             return Err(FsError::Corrupted);
         }
+        if let Err(error) = self.ensure_live() {
+            out.fill(0);
+            return Err(error);
+        }
         if out.is_empty() {
             return Ok(0);
         }
@@ -100,6 +106,7 @@ impl FileSource for CheckedSource {
     }
 
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        self.ensure_live()?;
         if let Some(data) = self.cache.lock().upgrade() {
             return Ok(data);
         }
@@ -114,10 +121,20 @@ impl FileSource for CheckedSource {
 }
 
 impl CheckedSource {
+    // Ask the source outside the weak-cache lock. A revoked mount can
+    // stay allocated while a snapshot or descriptor still owns its bytes.
+    fn ensure_live(&self) -> Result<(), FsError> {
+        if self.range_failed() {
+            return Err(FsError::InvalidHandle);
+        }
+        Ok(())
+    }
+
     fn publish(&self, data: Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, FsError> {
         if data.len() != self.size {
             return Err(FsError::Corrupted);
         }
+        self.ensure_live()?;
         let mut cache = self.cache.lock();
         if let Some(existing) = cache.upgrade() {
             return Ok(existing);
@@ -279,7 +296,10 @@ impl MemoryVolume {
     pub(crate) fn cached_version(&self, inode: InodeId) -> Option<Arc<Vec<u8>>> {
         match self.file_data(inode).ok()? {
             FileData::Resident(data) => Some(data.clone()),
-            FileData::Deferred { source, .. } => source.cache.lock().upgrade(),
+            FileData::Deferred { source, .. } => {
+                source.ensure_live().ok()?;
+                source.cache.lock().upgrade()
+            }
         }
     }
 
@@ -316,7 +336,9 @@ impl MemoryVolume {
             // version across reads and releases a stale one before loading
             // a replacement, even after unlink or at the new EOF.
             *slot = match &file {
-                Ok(FileData::Deferred { source, .. }) => source.cache.lock().upgrade(),
+                Ok(FileData::Deferred { source, .. }) if !source.range_failed() => {
+                    source.cache.lock().upgrade()
+                }
                 _ => None,
             };
         }
@@ -350,17 +372,20 @@ impl MemoryVolume {
         }
         let bytes: &Arc<Vec<u8>> = match file {
             FileData::Resident(data) => data,
-            FileData::Deferred { source, borrowed } => match pin {
-                Some(Some(data)) => data,
-                Some(slot) => slot.insert(source.load()?),
-                None => borrowed.try_call_once(|| {
-                    let data = source.load()?;
-                    let mut pins = self.borrowed.lock();
-                    pins.try_reserve(1).map_err(|_| FsError::NoSpace)?;
-                    pins.push(inode);
-                    Ok::<_, FsError>(data)
-                })?,
-            },
+            FileData::Deferred { source, borrowed } => {
+                source.ensure_live()?;
+                match pin {
+                    Some(Some(data)) => data,
+                    Some(slot) => slot.insert(source.load()?),
+                    None => borrowed.try_call_once(|| {
+                        let data = source.load()?;
+                        let mut pins = self.borrowed.lock();
+                        pins.try_reserve(1).map_err(|_| FsError::NoSpace)?;
+                        pins.push(inode);
+                        Ok::<_, FsError>(data)
+                    })?,
+                }
+            }
         };
         let start = offset as usize;
         Ok(&bytes[start..start + limit.min(bytes.len() - start)])
