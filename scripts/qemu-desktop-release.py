@@ -43,6 +43,9 @@ def observe(before, after):
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
             continue
+        if line.startswith("usb-child:"):
+            desktop_failure.add_child(line.rstrip("\r\n"), result)
+            continue
         if line.startswith("usb-failure:"):
             result["failure"] = desktop_failure.parse(line.rstrip("\r\n"), result)
             continue

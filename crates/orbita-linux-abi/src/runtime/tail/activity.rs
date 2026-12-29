@@ -77,6 +77,8 @@ pub(super) struct Snapshot {
 
 #[cfg(feature = "source-outcome")]
 impl Snapshot {
+    pub(super) fn child_calls(&self) -> &Recent<10> { &self.activity.calls }
+
     pub(super) fn failure(&self) -> (&Recent<4>, &History) {
         (&self.activity.errors, &self.files)
     }

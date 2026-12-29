@@ -78,6 +78,9 @@ impl Session {
             u8::from(error), s.syscalls, s.unsupported, s.child_faults, s.clients,
             s.protocol_errors, s.commits, app.launch_outcome(),
         ));
+        if let Some(history) = app.child_outcome() {
+            orbita_platform::log_record_fmt(format_args!("usb-child: pid={pid} {history}"));
+        }
     }
 
     pub(in crate::abi::background) fn profile_queued(&mut self, pid: u32) {

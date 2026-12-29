@@ -112,6 +112,37 @@ def child_rows(tokens, child):
         child.update(errors=failed, files=lookups)
 
 
+PROC = (None, "root", "task_list", "task", "descriptors", "status", "namespace", "user_map", "other")
+
+
+def add_child(line, job):
+    """Join a bounded companion record only to its first stopped child and current job."""
+    failure = job.get("failure")
+    child = failure and failure.get("child_fault")
+    if (not child or "proc" in child or "files" not in child or "exit" in job
+            or len(line) > 230 or not line.startswith("usb-child: ")):
+        raise ValueError("unexpected child history")
+    fields = line.removeprefix("usb-child: ").split(" ")
+    if len(fields) != 3 or fields[0] != f"pid={job.get('pid')}" or not fields[1].startswith("recent=") \
+            or not fields[2].startswith("proc="):
+        raise ValueError("unknown child history field")
+    recent = rows(fields[1][7:], "recent")
+    if len(recent) > 10 or any(call[0] not in (3, 4) for call in recent):
+        raise ValueError("invalid child activity")
+    proc = []
+    if fields[2] != "proc=-":
+        for row in fields[2][5:].split(","):
+            op, location = [number(v, limit) for v, limit in zip(row.split("/"), (7, 8), strict=True)]
+            if op == 0 or len(proc) == 8:
+                raise ValueError("invalid proc activity")
+            proc.append([op, PROC[location]])
+    # The final two slots appear independently in both records.
+    if [[op, kind is not None] for op, kind in proc[-2:]] != [
+            [op, area == 1] for op, area, _ in child["files"]]:
+        raise ValueError("child file records disagree")
+    child.update(recent=recent, proc=proc)
+
+
 def parse(line, job):
     """Match the current job before its first window or exit. Never return log text."""
     if any(key in job for key in ("mount_ms", "exit", "failure")):

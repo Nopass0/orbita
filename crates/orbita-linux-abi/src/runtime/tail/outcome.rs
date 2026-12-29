@@ -73,6 +73,27 @@ impl<const N: usize> Recent<N> {
     }
 }
 
+/// A separate, bounded record avoids truncating the original crash line.
+/// Freeze both histories at the first fault, before any parent wait or I/O.
+struct Child<'a>(&'a Recent<10>, &'a History);
+
+impl Tail {
+    pub(in crate::runtime) fn child_outcome(&self) -> Option<impl fmt::Display + '_> {
+        self.launch.child?;
+        let snapshot = self.snapshots[0].as_ref()?;
+        Some(Child(snapshot.child_calls(), snapshot.failure().1))
+    }
+}
+
+impl fmt::Display for Child<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("recent=")?;
+        self.0.numbers(f, 10)?;
+        f.write_str(" proc=")?;
+        self.1.proc_kinds(f)
+    }
+}
+
 impl fmt::Display for Outcome<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "terminal={} recent=", self.0.terminal)?;
@@ -172,6 +193,11 @@ mod tests {
         for nr in 100..170 {
             tail.push(nr, true, true, Some(13));
         }
+        let detail = tail.child_outcome().unwrap().to_string();
+        assert!(detail.starts_with("recent=3/5/22/1,3/6/22/1,"));
+        assert!(detail.ends_with("4/257/2/1,3/59/2/1,3/1/0/1 proc=1/0,1/0,1/0,1/0,1/0,1/0,1/5,2/0"));
+        assert!(detail.len() < 200 && !detail.contains("49177"));
+        assert!(Tail::default().child_outcome().is_none());
         let result = tail.outcome(&History::default()).to_string();
         assert!(result.ends_with(
             " child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=- ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2"

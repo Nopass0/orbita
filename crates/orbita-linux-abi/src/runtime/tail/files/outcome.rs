@@ -52,6 +52,25 @@ fn kind(path: &str) -> u8 {
 }
 
 impl History {
+    // Break down only the preclassified proc family. Zero means unrelated.
+    // This deliberately skips names, paths, descriptor numbers and task ids.
+    pub(in crate::runtime) fn proc_kinds(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use Target::*;
+        let mut separator = "";
+        for i in 0..self.entries.len() {
+            let index = (self.next as usize + i) % self.entries.len();
+            let Some((op, target)) = self.entries[index] else { continue };
+            let kind = match target {
+                Proc => 1, TaskList => 2, Task => 3, Files => 4, Status => 5,
+                Namespace => 6, UserMap => 7, ProcOther => 8, _ => 0,
+            };
+            write!(f, "{separator}{}/{kind}", op.mode())?;
+            separator = ",";
+        }
+        if separator.is_empty() { f.write_str("-")?; }
+        Ok(())
+    }
+
     pub(in crate::runtime) fn numbers(&self, f: &mut fmt::Formatter<'_>, limit: usize) -> fmt::Result {
         use Target::*;
         let mut separator = "";

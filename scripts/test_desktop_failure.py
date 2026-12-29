@@ -19,6 +19,27 @@ def parse(text):
 
 
 class LaunchStop(unittest.TestCase):
+    def test_stopped_child_companion_is_bounded_and_belongs_to_the_same_snapshot(self):
+        observe = TRIAL["observe"]
+        base = LOAD + ROW + DETAILS + "\n"
+        line = "usb-child: pid=2 recent=3/257/0/1,3/217/0/3,4/1/0/1 proc=1/4,2/0"
+        result = observe("", base + line + "\n" + FAULT)
+        child = result["failure"]["child_fault"]
+        self.assertEqual(child["proc"], [[1, "descriptors"], [2, None]])
+        self.assertEqual(child["recent"][1], [3, 217, 0, 3])
+        self.assertNotIn("proc", observe("", base + line)["failure"]["child_fault"])
+        for bad in (line.replace("pid=2", "pid=3"), line.replace("3/217", "1/217"),
+                    line.replace("3/217/0/3", "3/217/0/0"), line.replace("2/0", "2/9"),
+                    line.replace("1/4,2/0", "1/0,2/0"), line.replace("1/4,2/0", "1/4,1/0"),
+                    line.replace("recent=", "recent=" + "4/1/0/1,"*8),
+                    line.replace("proc=", "proc=" + "2/1,"*7), line + " private=1",
+                    line.replace("1/4", "1/private")):
+            with self.assertRaises(ValueError):
+                observe("", base + bad + "\n")
+        for before in (LOAD, base + FAULT, base + line + "\n"):
+            with self.assertRaises(ValueError):
+                observe("", before + line + "\n")
+
     def test_first_missing_uses_an_independent_history_and_two_owners(self):
         old = parse(ROW)
         self.assertNotIn("missing", old)

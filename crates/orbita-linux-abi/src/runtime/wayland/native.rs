@@ -453,6 +453,12 @@ impl<'a> Desktop<'a> {
         m.tail.outcome(m.family.current_lookups())
     }
 
+    /// Numeric history of the same first stopped group as launch_outcome().
+    #[cfg(feature = "source-outcome")]
+    pub fn child_outcome(&self) -> Option<impl core::fmt::Display + '_> {
+        self.machine.tail.child_outcome()
+    }
+
     /// Bounded activity of the first two faulted children, including their
     /// file classes. Only with `syscall-tail`. No identifiers or arguments.
     pub fn child_lookups(&self) -> Option<impl core::fmt::Display + '_> {
