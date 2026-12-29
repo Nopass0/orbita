@@ -595,6 +595,20 @@ impl BitmapWallpaper {
                 if inner==(y0..y1) {return true;}
             }
         }
+        // Native window buffers are opaque after the BGRA conversion.
+        // During an opening fade only the *outer* clip needs antialiasing.
+        // Blend the fully covered rows with the original fixed-point alpha.
+        // Keep the first/last partial rows and all sprites on the scalar path.
+        if inner.is_empty() && self.opaque && radius == 0 && drift == [0.; 2]
+            && let Some((inst, first)) = rounded_clip
+            && let Some(rows) = scale::window_rows(inst, first, x0..x1, y0..y1)
+        {
+            let region = [(x0 - x) as usize, (rows.start - y) as usize, (x1 - x0) as usize, rows.len()];
+            let pixels = &mut target[rows.start as usize * stride + x0 as usize..];
+            self.paint_cover(pixels, stride, (w, h), region, (0, alpha));
+            if rows == (y0..y1) { return true; }
+            inner = rows;
+        }
         // Bound scratch on each worker even for a large translucent
         // window or a zoomed photo. Reuse the taps on every visible row.
         let mut taps = [(0u16, 0u16, 0u16); 384];

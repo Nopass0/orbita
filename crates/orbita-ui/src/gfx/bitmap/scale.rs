@@ -2,11 +2,43 @@
 //! A tile holds 3.5 KiB regardless of the display or source resolution.
 
 use super::{BitmapWallpaper, corner_weight, interpolate, sample_axis};
+use super::super::{Instance, soft::clip_coverage};
+use core::ops::Range;
 
 const TILE: usize = 256;
 
 // All constructors bound source axes to 8192 pixels or fewer.
 type Tap = (u16, u16, u16);
+
+/// Whole rows of one damage band, in worker-local coordinates. A margin
+/// beyond the corner boxes puts every centre along a straight clip edge:
+/// the rounded-rectangle distance is then the larger of two axis distances.
+/// Each is maximal at an endpoint. Use the scalar coverage function there
+/// as well, since a fractional horizontal clip can expose a partial pixel.
+pub(super) fn window_rows(
+    inst: &Instance, first: usize, x: Range<i32>, y: Range<i32>,
+) -> Option<Range<i32>> {
+    let [l, t, r, b] = inst.clip;
+    let radius = inst.extra[0];
+    if first > 65_536 || x.start < 0 || y.start < 0 || x.is_empty() || y.is_empty()
+        || x.end > 65_536 || y.end > 65_536
+        || x.end - x.start < 96 || !(l < r && t < b && radius > 0.)
+        || ![l, t, r, b, radius].into_iter().all(|v| v.abs() <= 65_536.)
+    {
+        return None;
+    }
+    let lo = y.start.max(libm::ceilf(t + radius + 1.) as i32 - first as i32);
+    let hi = y.end.min(libm::floorf(b - radius - 1.) as i32 - first as i32);
+    if hi - lo < 4 { return None; }
+    for py in [lo, hi - 1] {
+        for px in [x.start, x.end - 1] {
+            if clip_coverage(inst, px as f32 + 0.5, (py as usize + first) as f32 + 0.5) != 1. {
+                return None;
+            }
+        }
+    }
+    Some(lo..hi)
+}
 
 impl BitmapWallpaper {
     /// The first target pixel is already clipped to the visible region.
@@ -174,6 +206,67 @@ fn paint_row(
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn full_cover_requires_both_edges_in_the_same_clip_and_band() {
+        let mut inst = Instance { clip: [0., 20., 249., 269.], ..Instance::default() };
+        inst.extra[0] = 20.;
+        assert_eq!(window_rows(&inst, 10, 0..249, 0..300), Some(31..238));
+        assert_eq!(window_rows(&inst, 111, 0..249, 0..16), Some(0..16));
+        assert_eq!(window_rows(&inst, 20, 20..210, 0..19), None);
+        assert_eq!(window_rows(&inst, 0, 12..62, 40..240), None);
+        assert_eq!(window_rows(&inst, usize::MAX, 0..220, 0..64), None);
+        inst.clip[0] = 0.125;
+        assert_eq!(window_rows(&inst, 111, 0..200, 0..16), None);
+        inst.clip[2] = 248.875;
+        assert_eq!(window_rows(&inst, 111, 1..249, 0..16), None);
+        assert_eq!(window_rows(&inst, 111, 1..248, 0..16), Some(0..16));
+        inst.clip[1] = f32::NAN;
+        assert_eq!(window_rows(&inst, 111, 1..248, 0..16), None);
+    }
+
+    #[test]
+    fn fading_window_matches_scalar_under_rounded_damage_and_band_clips() {
+        let (width, height, stride) = (732, 389, 737);
+        // The first two cards use the shell's initial scale and opacity.
+        for ((sw, sh), card, bounds, radius) in [
+            ((720, 600), [8, -216, 716, 597], [8.016, -261.9512, 723.984, 380.4312], 19.888),
+            ((250, 250), [23, 33, 249, 249], [23.1, -13.7, 271.79, 281.2], 19.888),
+            ((512, 245), [100, 9, 512, 245], [100., 9., 612., 254.], 24.),
+            ((331, 210), [-12, 83, 694, 374], [-12., 83., 682., 456.8], 28.5),
+        ] {
+            let mut surface = BitmapWallpaper {
+                width: sw, height: sh, opaque: true,
+                pixels: (0..sw * sh).map(|i| 0xff00_0000 | (i as u32).wrapping_mul(172391))
+                    .collect::<alloc::vec::Vec<_>>().into(),
+            };
+            let mut inst = Instance { clip: bounds, ..Instance::default() };
+            inst.extra[0] = radius;
+            for alpha in [1. / 256., 0.84, 0.991, 1.] {
+                let mut fast = vec![0xff31_7a90; stride * height];
+                let mut scalar = fast.clone();
+                let left = libm::ceilf(bounds[0]) as i32;
+                let right = libm::floorf(bounds[2]) as i32;
+                for (first, last) in [(0, 24), (24, 161), (161, height)] {
+                    let h = last - first;
+                    let card = [card[0], card[1] - first as i32, card[2], card[3]];
+                    for (x0, x1) in [(left, 123), (123, right)] {
+                        let mut draw = |out: &mut [u32], opaque| {
+                            // Suppress the optimization without changing a single texel.
+                            surface.opaque = opaque;
+                            surface.blit_faded_preview(
+                                &mut out[first * stride..last * stride], (width, h, stride), card,
+                                [x0, 0, x1, h as i32], 0, alpha, Some((&inst, first)), [0.; 2],
+                            )
+                        };
+                        assert_eq!(draw(&mut fast, true), draw(&mut scalar, false));
+                    }
+                }
+                let difference = fast.iter().zip(&scalar).position(|(a, b)| a != b);
+                assert!(difference.is_none(), "{sw}x{sh} alpha {alpha} at {difference:?}");
+            }
+        }
+    }
 
     #[test]
     fn tiled_sampling_matches_scalar_cover_and_clipping() {
