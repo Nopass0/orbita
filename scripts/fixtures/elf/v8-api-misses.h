@@ -971,7 +971,12 @@ public:
         static constexpr unsigned slot = 2; // 0 channel, 1 module loader
         v8::Isolate *owner = nullptr;
         unsigned names = 2048, remaining = 64;
-        int script = -1, position = -1, caller_script = 0, caller_position = -1;
+        int script = -1, position = -1;
+        // Match all frames that follow() can inspect. Earlier profiles
+        // retain their original two-frame limit and matching rules.
+        struct Caller { int script, position; };
+        Caller callers[2]{};
+        int depth = 0, limit = 2;
         std::uint16_t id = 0;
         bool running = false;
         Site::Stop reason = Site::ReadNone;
@@ -1003,19 +1008,18 @@ public:
             read->reason = Site::ReadStack;
             v8::HandleScope scope(vm);
             using Trace = v8::StackTrace;
-            const auto stack = Trace::CurrentStackTrace(vm, 2,
+            const auto stack = Trace::CurrentStackTrace(vm, read->limit,
                 Trace::StackTraceOptions(Trace::kScriptId | Trace::kColumnOffset));
             if (!stack.IsEmpty() && stack->GetFrameCount()) {
                 const auto frame = stack->GetFrame(vm, 0);
                 if (!frame.IsEmpty() && frame->IsUserJavaScript() && !frame->IsEval()) {
-                    read->caller_script = 0;
-                    if (stack->GetFrameCount() > 1) {
-                        const auto caller = stack->GetFrame(vm, 1);
+                    read->depth = std::min(stack->GetFrameCount(), read->limit);
+                    for (int i = 1; i < read->depth; ++i) {
+                        const auto caller = stack->GetFrame(vm, i);
                         if (caller.IsEmpty() || !caller->IsUserJavaScript() || caller->IsEval() ||
                             caller->GetScriptId() <= 0 || caller->GetSourcePosition() < 0)
                             return v8::Intercepted::kNo;
-                        read->caller_script = caller->GetScriptId();
-                        read->caller_position = caller->GetSourcePosition();
+                        read->callers[i - 1] = {caller->GetScriptId(), caller->GetSourcePosition()};
                     }
                     read->script = frame->GetScriptId();
                     read->position = frame->GetSourcePosition();
@@ -1037,8 +1041,9 @@ public:
             return slot < vm->GetNumberOfDataSlots() ? static_cast<Read *>(vm->GetData(slot))
                                                      : nullptr;
         }
-        void start(v8::Isolate *vm) {
+        void start(v8::Isolate *vm, bool filter) {
             if (slot >= vm->GetNumberOfDataSlots() || active(vm)) return;
+            limit = filter ? int(std::size(callers)) + 1 : 2;
             owner = vm;
             running = true;
             vm->SetData(slot, this);
@@ -1048,13 +1053,15 @@ public:
         int offset(int origin, v8::Local<v8::StackTrace> stack) const {
             if (!id || origin <= 0 || script != origin || stack.IsEmpty() ||
                 !stack->GetFrameCount()) return -1;
-            // Match the immediate call site as well as the read. A helper
-            // can run repeatedly with different keys in the same script.
-            if (stack->GetFrameCount() == 1) return caller_script ? -1 : position;
-            const auto caller = stack->GetFrame(owner, 1);
-            if (!caller_script || caller.IsEmpty() || !caller->IsUserJavaScript() ||
-                caller->IsEval() || caller_script != caller->GetScriptId() ||
-                caller_position != caller->GetSourcePosition()) return -1;
+            // A wrapper can call the same helper twice with different keys.
+            if (std::min(stack->GetFrameCount(), limit) != depth) return -1;
+            for (int i = 1; i < depth; ++i) {
+                const auto caller = stack->GetFrame(owner, i);
+                const auto &expected = callers[i - 1];
+                if (caller.IsEmpty() || !caller->IsUserJavaScript() || caller->IsEval() ||
+                    expected.script != caller->GetScriptId() ||
+                    expected.position != caller->GetSourcePosition()) return -1;
+            }
             return position;
         }
         unsigned code() const { return id; }
@@ -1157,10 +1164,12 @@ public:
         for (int i = 0; i < used; ++i) {
             binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]),
                              with_site ? &site : nullptr, &keys, i == 0 ? offset : -1);
-            // Preserve the literal, loop and caller analyses, including their
-            // refusal modes. Only supplement an unresolved expression here.
-            if (!i && keys.exact && !keys.count && !binding.slot && !binding.id &&
-                site.stop == Site::Expression && read) candidate(read->code());
+            // Only the faulting frame can establish exact_read. A key passed
+            // as an argument can resolve to Expression in a caller instead.
+            // Apply the same absence checks there before reporting a failed
+            // check. Keep legacy trailers and all other refusal modes intact.
+            if ((!i || with_filter) && keys.exact && !keys.count && !binding.slot &&
+                !binding.id && site.stop == Site::Expression && read) candidate(read->code());
             if (!binding.slot) break;
         }
         candidate(binding.id);

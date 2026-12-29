@@ -456,6 +456,35 @@ def check_filter_detail(worker):
             data = run(worker, first + extended(2, flags | FLUSH, steps, option))
             require(data == LOOKUP + done(1) + done(2, 1, expected),
                     f"unexpected global-property filter result {reason}")
+    # The exact bracket belongs to the helper. Only the caller reveals
+    # that the key comes from an expression. A skipped absence check used
+    # to look like a failed one, despite an exact read of a missing API.
+    indirect = """function readKey(k){const x=window[k];Object.create(x.prototype)}
+        function relay(n){readKey(n)}
+        function present(){return 'undefined'}
+        function privateKey(){return 'privateCase'}"""
+    nested = BOOT + [(0, helpers + indirect)] + [(0, "1")] * 7
+    for option, script, code, stop in (
+        (0x40, "readKey(unknown())", 0, 18),
+        (0x60, "readKey(unknown())", 320, 0),
+        (0x60, "relay(unknown())", 320, 0),
+        (0x60, "readKey(privateKey())", 0, 14),
+        (0x60, "try{readKey(unknown())}catch{}readKey(present())", 0, 16),
+        (0x60, "try{relay(unknown())}catch{}relay(present())", 0, 16),
+        (0x60, "delete window[known()];readKey(known())", 0, 19),
+        (0x60, "effect(()=>Object.defineProperty(EventTarget.prototype,unknown(),"
+               "{get(){++touched}}));readKey(unknown())", 0, 20),
+        (0x60, "effect(()=>Object.setPrototypeOf(window,new Proxy(Window.prototype,"
+               "{getPrototypeOf(){++touched;throw 1}})));readKey(unknown())", 0, 21),
+        (0x60, "add(5);readKey(unknown())", 0, 22),
+    ):
+        steps = [(0, script), (0, "if(touched)throw 1")]
+        expected = before + struct.pack("<4HB", code, 0, 0, 0, 0xfb)
+        expected += struct.pack("<3BHB", 0 if code else 6, 0 if code else 6, stop, 0, 0xfa)
+        first = extended(1, flags, nested, option) + REPLY
+        data = run(worker, first + extended(2, flags | FLUSH, steps, option))
+        require(data == LOOKUP + done(1) + done(2, 1, expected),
+                f"unexpected indirect global-property filter result {stop}")
     for start, end in ((0x40, 0x60), (0x60, 0x40)):
         data = extended(1, flags, setup, start) + REPLY + extended(2, flags | FLUSH, [], end)
         require(run(worker, data) == LOOKUP + done(1), "filter changed between fragments")

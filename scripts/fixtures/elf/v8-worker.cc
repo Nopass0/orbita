@@ -251,7 +251,7 @@ class Page {
 #ifdef ORBITA_V8_STATIC
                     const bool capture = kinds && kinds->misses_enabled() && kinds->capture_message();
                     if (capture) vm->SetCaptureStackTraceForUncaughtExceptions(true, 3);
-                    if (capture && kinds->site_enabled()) read.start(vm);
+                    if (capture && kinds->site_enabled()) read.start(vm, kinds->filter_enabled());
 #endif
                     failed = script->Run(ctx).IsEmpty();
 #ifdef ORBITA_V8_STATIC
