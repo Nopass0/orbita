@@ -25,7 +25,7 @@ COUNTERS = {
 }
 CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner")
 TARGETS = ("x86_64", "arm64")
-# Leave room for nine small JSON reports and archive headers below 24 MB.
+# Leave room for ten small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 
@@ -111,8 +111,8 @@ def png(path, budget):
     return output.getvalue()
 
 
-def run(arch, out, *, defaults=False, logbook=False, notesize=False):
-    optional = (("defaults", defaults), ("logbook", logbook), ("notesize", notesize))
+def run(arch, out, *, defaults=False, logbook=False, notesize=False, tune=False):
+    optional = (("defaults", defaults), ("logbook", logbook), ("notesize", notesize), ("tune", tune))
     cases = CASES + tuple(name for name, enabled in optional if enabled)
     out.mkdir(parents=True)
     budget = PNG_BUDGET
@@ -164,10 +164,13 @@ def arguments(argv=None):
     cli.add_argument("--notesize", action="store_true",
                      default=os.environ.get("PHONE_APK_NOTESIZE") == "true",
                      help="also check typed decimal recovery before Activity launch")
+    cli.add_argument("--tune", action="store_true",
+                     default=os.environ.get("PHONE_APK_TUNE") == "true",
+                     help="also verify nested preference listeners")
     return cli.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = arguments()
     sys.exit(run(args.arch, Path("target") / ("phone-proof-" + args.arch),
-                 defaults=args.defaults, logbook=args.logbook, notesize=args.notesize))
+                 defaults=args.defaults, logbook=args.logbook, notesize=args.notesize, tune=args.tune))

@@ -760,7 +760,10 @@ impl<'a> Tables<'a> {
             let config_callback = handler.is_some()
                 && name == "onConfigurationChanged"
                 && proto.descriptor == display::CALLBACK;
-            if (key_callback || config_callback) && body.access & 7 != 1 {
+            let preference_callback = handler.as_ref().is_some_and(|h| h.has_preferences)
+                && name == "onSharedPreferenceChanged"
+                && proto.descriptor == preferences::CALLBACK;
+            if (key_callback || config_callback || preference_callback) && body.access & 7 != 1 {
                 return Err(Error::Framework);
             }
             let camera_callback = handler.is_some()
@@ -776,6 +779,7 @@ impl<'a> Tables<'a> {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
                 ("onConfigurationChanged", display::CALLBACK) => Some(&mut h.configuration),
+                _ if preference_callback => Some(&mut h.preference_change),
                 ("onKeyDown", keys::CALLBACK) => Some(&mut h.key_handlers[0]),
                 ("onKeyUp", keys::CALLBACK) => Some(&mut h.key_handlers[1]),
                 ("onRequestPermissionsResult", camera::PERMISSIONS) => {
@@ -818,6 +822,7 @@ impl<'a> Tables<'a> {
                 call: if static_literals
                     || key_callback
                     || config_callback
+                    || preference_callback
                     || camera_callback
                     || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))
                 {

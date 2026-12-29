@@ -2,6 +2,10 @@
 use super::*;
 pub(super) const STORE: &str = "Landroid/content/SharedPreferences;";
 const MANAGER: &str = "Landroid/preference/PreferenceManager;";
+pub(super) const LISTENER: &str =
+    "Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;";
+pub(super) const CALLBACK: &str = "(Landroid/content/SharedPreferences;Ljava/lang/String;)V";
+const OBSERVER: &str = "(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V";
 const EDITOR: &str = "Landroid/content/SharedPreferences$Editor;";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,6 +13,8 @@ pub(crate) enum Access {
     Open,
     DefaultStore,
     DefaultName,
+    Register,
+    Unregister,
     Int,
     Flag,
     Text,
@@ -52,6 +58,8 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, signature: &str) -> Op
         {
             Open
         }
+        (STORE, "registerOnSharedPreferenceChangeListener", OBSERVER) => Register,
+        (STORE, "unregisterOnSharedPreferenceChangeListener", OBSERVER) => Unregister,
         (STORE, "getInt", "(Ljava/lang/String;I)I") => Int,
         (STORE, "getBoolean", "(Ljava/lang/String;Z)Z") => Flag,
         (STORE, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Text,

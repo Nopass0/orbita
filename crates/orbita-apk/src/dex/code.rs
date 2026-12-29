@@ -1468,6 +1468,55 @@ mod tests {
     }
 
     #[test]
+    fn tune_listener_methods_are_exact_void_interface_calls() {
+        let signature = "(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V";
+        for (name, expected) in [
+            ("registerOnSharedPreferenceChangeListener", Access::Register),
+            (
+                "unregisterOnSharedPreferenceChangeListener",
+                Access::Unregister,
+            ),
+        ] {
+            let resolve = |owner, descriptor: &str| {
+                Target::framework(
+                    owner,
+                    false,
+                    name,
+                    &Proto {
+                        descriptor: descriptor.into(),
+                        count: 1,
+                    },
+                )
+            };
+            let target = resolve(preferences::STORE, signature).unwrap();
+            assert_eq!(target.call, Call::Preferences(expected));
+            assert!(!target.is_static && !target.returns && target.argc == 2);
+            assert!(resolve(preferences::STORE, "(Ljava/lang/Object;)V").is_err());
+            assert!(resolve("Lfoo/SharedPreferences;", signature).is_err());
+            let invoke = |op, result| {
+                decode(
+                    &[op, 0, 0, result, 0x0e],
+                    &[],
+                    &[Ref {
+                        class: 1,
+                        name: 0,
+                        signature: 0,
+                    }],
+                    &[target],
+                )
+            };
+            for op in [0x2072, 0x0278] {
+                assert!(invoke(op, 0x0000).is_ok());
+                assert!(invoke(op, 0x020a).is_err());
+                assert!(invoke(op, 0x020c).is_err());
+            }
+            for op in [0x206e, 0x2070, 0x2071, 0x0274, 0x0277] {
+                assert!(invoke(op, 0x0000).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn default_preferences_require_one_context_static_call_and_reference_result() {
         let owner = "Landroid/preference/PreferenceManager;";
         for (name, signature, operation) in [

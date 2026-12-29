@@ -21,6 +21,8 @@ mod members_tests;
 #[cfg(test)]
 mod notesize_tests;
 mod share;
+#[cfg(test)]
+mod tune_tests;
 pub use share::ShareText;
 mod uri;
 
@@ -218,6 +220,11 @@ impl Activity {
                 return Ok(());
             }
             Some(Action::Start(intent)) => {
+                // A suspended listener would miss writes by the next
+                // Activity. Require an explicit unregister before nesting.
+                if state.preference_listeners.contains(&true) {
+                    return Err(Error::Framework);
+                }
                 if self.depth() >= MAX_DEPTH {
                     return Err(Error::Budget);
                 }
@@ -338,6 +345,7 @@ impl State {
             contexts: running.unwrap_or_default(),
             preferences,
             stores: Vec::new(),
+            preference_listeners: Default::default(),
             objects: Vec::new(),
             inputs: Vec::new(),
             private_clip,

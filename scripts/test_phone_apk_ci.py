@@ -46,6 +46,9 @@ class PhoneCi(unittest.TestCase):
         data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(data["on"]), {"workflow_dispatch"})
         inputs = data["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["tune"]["type"], "boolean")
+        self.assertEqual(inputs["tune"]["default"], "false")
+        self.assertIn("test_qemu_apk_tune", path.read_text())
         self.assertEqual(inputs["notesize"]["type"], "boolean")
         self.assertEqual(inputs["notesize"]["default"], "false")
         self.assertIn("test_qemu_apk_notesize", path.read_text())
@@ -59,6 +62,7 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(job["strategy"]["fail-fast"], "false")
         steps = job["steps"]
         guest = next(step for step in steps if step.get("id") == "guests")
+        self.assertEqual(guest["env"]["PHONE_APK_TUNE"], "${{ inputs.tune }}")
         self.assertEqual(guest["env"]["PHONE_APK_NOTESIZE"], "${{ inputs.notesize }}")
         self.assertEqual(guest["env"]["PHONE_APK_LOGBOOK"], "${{ inputs.logbook }}")
         self.assertEqual(guest["env"]["PHONE_APK_DEFAULTS"], "${{ inputs.defaults }}")
@@ -116,13 +120,30 @@ class PhoneCi(unittest.TestCase):
                                   (14, 15), (2, 2), (22, 28), (13, 13),
                                   (21, 21), (2, 2), (19, 23)))
 
-    def test_eighteen_real_command_lines_stop_at_qemu_with_no_nic(self):
+    def test_tune_is_independently_opt_in(self):
+        for arch in ci.TARGETS:
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(ci.arguments([arch]).tune)
+                self.assertFalse(ci.arguments([arch, "--defaults", "--logbook", "--notesize"]).tune)
+                chosen = ci.arguments([arch, "--tune"])
+                self.assertTrue(chosen.tune)
+                self.assertFalse(chosen.defaults or chosen.logbook or chosen.notesize)
+            for flag in ("true", "false", "0", "TRUE", "--tune", ""):
+                with patch.dict(os.environ, PHONE_APK_TUNE=flag):
+                    self.assertEqual(ci.arguments([arch]).tune, flag == "true")
+        args, frames, events = ci.scenario("tune")
+        self.assertEqual(args, ["qemu-apk-tune.py"])
+        self.assertEqual(frames, ("opened", "nested", "unchanged", "stopped", "reopened", "changed"))
+        self.assertEqual(events, ((2, 2), (17, 21), (38, 46), (13, 13), (15, 15),
+                                  (2, 2), (17, 22), (26, 29)))
+
+    def test_twenty_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner"))
         for arch in ci.TARGETS:
-            for name in ci.CASES + ("defaults", "logbook", "notesize"):
+            for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
                     argv = ci.command(arch, ci.scenario(name)[0], self.base / (arch + name))
                     self.assertNotIn("--download", argv)
@@ -185,7 +206,7 @@ class PhoneCi(unittest.TestCase):
 
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
-            selected = ci.CASES + ("defaults", "logbook", "notesize")
+            selected = ci.CASES + ("defaults", "logbook", "notesize", "tune")
             todo = iter(selected)
             out = self.base / arch
 
@@ -208,7 +229,7 @@ class PhoneCi(unittest.TestCase):
                 return 0
 
             with patch.object(ci, "invoke", fixture), redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(ci.run(arch, out, defaults=True, logbook=True, notesize=True), 0)
+                self.assertEqual(ci.run(arch, out, defaults=True, logbook=True, notesize=True, tune=True), 0)
             self.assertNotIn("private", output.getvalue())
             self.assertEqual({p.name for p in out.iterdir()}, set(selected))
             for name in selected:
@@ -267,7 +288,7 @@ class PhoneCi(unittest.TestCase):
 
     @unittest.skipUnless(VERIFY, "set PHONE_TEST_VERIFIER to the built gui_workflow_disk")
     def test_each_seed_populates_only_the_source_on_a_new_volume(self):
-        for name in ci.CASES + ("defaults", "logbook", "notesize"):
+        for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
             if name in ci.COUNTERS:
                 apk = ROOT / "crates/orbita-apk/tests" / name / ci.COUNTERS[name][1]
                 saved = "/home/user/Android/dev.orbita." + name + ".apk"

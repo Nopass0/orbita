@@ -578,7 +578,14 @@ fn body_ops(
                 ..
             } if values[usize::from(args[0])] == Kind::Context => {}
             Op::Invoke {
-                target: Preferences(Access::Open | Access::DefaultStore | Access::DefaultName),
+                target:
+                    Preferences(
+                        Access::Open
+                        | Access::DefaultStore
+                        | Access::DefaultName
+                        | Access::Register
+                        | Access::Unregister,
+                    ),
                 ..
             } => return Err(Error::Framework),
             Op::Invoke {

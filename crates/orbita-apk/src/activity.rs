@@ -589,6 +589,8 @@ struct State {
     pending: Option<intents::Action>,
     preferences: Preferences,
     stores: Vec<String>,
+    // One listener identity, the foreground Activity, per private store.
+    preference_listeners: [bool; preferences::MAX_STORES],
     fields: Vec<Value>,
     contexts: contexts::Slots,
     objects: Vec<Object>,
@@ -626,6 +628,7 @@ struct Budget {
     files: files::Handles,
     download: download::Draft,
     editors: Vec<preferences::Editor>,
+    preference_change: Option<(u8, Value)>,
     intents: Vec<Option<intents::Draft>>,
     bundles: Vec<Option<intents::Values>>,
     uris: Vec<Arc<str>>,
@@ -662,6 +665,7 @@ impl Budget {
             files: Default::default(),
             download: Default::default(),
             editors: Vec::new(),
+            preference_change: None,
             intents: Vec::new(),
             bundles: Vec::new(),
             uris: Vec::new(),
@@ -2028,7 +2032,9 @@ impl State {
                         }
                         Call::Preferences(op) => {
                             frame.result = self.preference(p, op, params, budget)?;
-                            None
+                            // On this thread Android notifies before apply
+                            // returns. Nested writes share the event budget.
+                            self.preference_frame(p, budget)?
                         }
                         Call::AdapterInit
                         | Call::SetAdapter

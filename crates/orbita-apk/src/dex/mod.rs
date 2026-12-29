@@ -652,6 +652,7 @@ pub(super) struct Screen {
     pub create: usize,
     pub click: Option<usize>,
     pub change: Option<usize>,
+    pub preference_change: Option<usize>,
     pub long_click: Option<usize>,
     pub drag: Option<usize>,
     pub list_click: Option<usize>,
@@ -771,7 +772,10 @@ impl Target {
                 call: Preferences(access),
                 argc: p.count + u8::from(!is_static),
                 is_static,
-                returns: access != Access::Apply,
+                returns: !matches!(
+                    access,
+                    Access::Apply | Access::Register | Access::Unregister
+                ),
             });
         }
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {

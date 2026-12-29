@@ -1,10 +1,10 @@
-//! Activity-local, typed SharedPreferences. DEX receives neither paths nor
-//! callbacks. Only a successful event can request an external save.
+//! Activity-local, typed SharedPreferences. A listener sees a store handle
+//! and a key. Only a successful event can request an external save.
 use super::*;
 use crate::dex::Access;
 use alloc::collections::BTreeMap;
 
-const MAX_STORES: usize = 8;
+pub(super) const MAX_STORES: usize = 8;
 const MAX_EDITS: usize = 4;
 pub(crate) const ENTRIES: usize = 48;
 pub(crate) const BYTES: usize = 8192;
@@ -103,6 +103,17 @@ impl State {
         Ok(name)
     }
 
+    pub(super) fn preference_frame(&self, p: &Program, b: &mut Budget) -> Result<Option<Frame>> {
+        let Some((store, key)) = b.preference_change.take() else {
+            return Ok(None);
+        };
+        let callback = self.screen.preference_change.ok_or(Bad)?;
+        if !self.attached || self.preference_listeners.get(usize::from(store)) != Some(&true) {
+            return Err(Bad);
+        }
+        Frame::new(p, callback, &[Value::This, Value::Store(store), key]).map(Some)
+    }
+
     pub(super) fn preference(
         &mut self,
         p: &Program,
@@ -164,6 +175,19 @@ impl State {
                 });
                 Value::Editor((b.editors.len() - 1) as u8)
             }
+            (Register | Unregister, Value::Store(i)) => {
+                let index = usize::from(i);
+                if args.len() != 2
+                    || arg(1)? != Value::This
+                    || !self.attached
+                    || self.screen.preference_change.is_none()
+                    || self.stores.get(index).is_none()
+                {
+                    return Err(Bad);
+                }
+                *self.preference_listeners.get_mut(index).ok_or(Bad)? = op == Register;
+                return Ok(None);
+            }
             (Contains | Int | Flag | Text, Value::Store(i)) => {
                 let store = self.stores.get(usize::from(i)).ok_or(Bad)?.clone();
                 let wanted = self.name(p, arg(1)?, b)?;
@@ -215,18 +239,48 @@ impl State {
             }
             (Apply, Value::Editor(i)) => {
                 let editor = b.editors.get_mut(usize::from(i)).ok_or(Bad)?;
-                let store = self.stores.get(usize::from(editor.store)).ok_or(Bad)?;
+                let slot = editor.store;
+                let store = self.stores.get(usize::from(slot)).ok_or(Bad)?;
+                let listening = *self
+                    .preference_listeners
+                    .get(usize::from(slot))
+                    .ok_or(Bad)?;
+                // The order of multiple key callbacks and the null key for
+                // clear() depend on Android's implementation and target SDK.
+                // Reject that case before any changes reach the draft.
+                if listening && (editor.clear || editor.changes.len() > 1) {
+                    return Err(Error::Framework);
+                }
+                if b.preference_change.is_some() {
+                    return Err(Bad);
+                }
+                let mut changed = None;
                 let data = &mut self.preferences.data;
                 if core::mem::take(&mut editor.clear) {
                     data.retain(|(s, _), _| s != store);
                 }
                 for (key, val) in core::mem::take(&mut editor.changes) {
                     let name = (store.clone(), key);
+                    if listening {
+                        // Compare the final edit with the previously visible
+                        // value. Removing an absent key is also a no-op.
+                        if data.get(&name) == val.as_ref() {
+                            continue;
+                        }
+                        changed = Some(name.1.clone());
+                    }
                     if let Some(v) = val {
                         data.insert(name, v);
                     } else {
                         data.remove(&name);
                     }
+                }
+                if listening {
+                    let Some(key) = changed else {
+                        return Ok(None);
+                    };
+                    b.charge(key.len())?;
+                    b.preference_change = Some((slot, self.keep_text(&key, &mut b.live)?));
                 }
                 b.charge(self.preferences.size()?)?;
                 self.preferences.dirty = true;

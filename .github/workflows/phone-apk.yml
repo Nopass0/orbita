@@ -3,6 +3,10 @@ name: Offline APKs on Orbita Phone
 on:
   workflow_dispatch:
     inputs:
+      tune:
+        description: Verify nested Android preference callbacks and listener removal
+        type: boolean
+        default: false
       notesize:
         description: Verify decimal preference recovery and three launches
         type: boolean
@@ -59,7 +63,7 @@ jobs:
           PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_phone_apk_ci \
             test_qemu_apk_members test_qemu_apk_devices test_qemu_apk_classpath \
             test_qemu_apk_typenames test_qemu_apk_sessionowner test_qemu_apk_defaults test_qemu_apk_logbook \
-            test_qemu_apk_notesize
+            test_qemu_apk_notesize test_qemu_apk_tune
       - name: Build the x86-64 UEFI phone and empty delivery disk
         if: matrix.arch == 'x86_64'
         env:
@@ -88,6 +92,7 @@ jobs:
       - name: Check native calls, screens and persistence without a guest NIC
         id: guests
         env:
+          PHONE_APK_TUNE: ${{ inputs.tune }}
           PHONE_APK_NOTESIZE: ${{ inputs.notesize }}
           PHONE_APK_LOGBOOK: ${{ inputs.logbook }}
           PHONE_APK_DEFAULTS: ${{ inputs.defaults }}

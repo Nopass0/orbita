@@ -60,6 +60,7 @@ EXAMPLES = {
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
+    "tune": ("Tune", "TuneActivity"),
     "notesize": ("Notesize", "NotesizeActivity"),
     "logbook": ("Logbook", "LogbookActivity"),
     "defaults": ("Defaults", "DefaultsActivity"),
@@ -291,6 +292,8 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",
                          help="build two Activities sharing the Application context across DEX files")
+    samples.add_argument("--tune", action="store_const", dest="example", const="tune",
+                         help="test nested changes with a SharedPreferences listener")
     samples.add_argument("--notesize", action="store_const", dest="example", const="notesize",
                          help="recover a malformed decimal preference in Application.onCreate")
     samples.add_argument("--logbook", action="store_const", dest="example", const="logbook",

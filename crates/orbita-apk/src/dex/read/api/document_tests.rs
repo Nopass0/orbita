@@ -437,6 +437,75 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
             Store(Access::Apply),
         ],
     );
+    // Report the independent full-package decision. Compiling a method
+    // never changes the installer's checks or creates launch authority.
+    let package = crate::Package::inspect(apk.clone()).unwrap();
+    assert_eq!(package.info().id, "com.github.nclok1405.textviewer");
+    std::println!(
+        "TextViewer package eligibility {:?}, no launch",
+        package.installable()
+    );
+    let screen = "Lcom/github/nclok1405/textviewer/MainActivity;";
+    let class = index.class(screen).unwrap().unwrap();
+    assert!(
+        class
+            .interfaces
+            .iter()
+            .any(|name| name == preferences::LISTENER)
+    );
+    fragment(
+        &index,
+        (screen, "onCreate", "(Landroid/os/Bundle;)V", 0x2638),
+        5..12,
+        &[],
+        &[Store(Access::DefaultStore), Store(Access::Register)],
+    );
+    let callback = (
+        screen,
+        "onSharedPreferenceChanged",
+        preferences::CALLBACK,
+        0x2764,
+    );
+    let method = class.method(callback.1, callback.2).unwrap();
+    assert!(!method.direct && method.access & 7 == 1 && method.code_units == 26);
+    fragment(
+        &index,
+        callback,
+        0..6,
+        &["pref_textviewer_theme"],
+        &[Call::ContentEquals],
+    );
+    fragment(
+        &index,
+        callback,
+        8..22,
+        &["activityBeingRecreated"],
+        &[
+            Store(Access::Edit),
+            Store(Access::PutFlag),
+            Store(Access::Apply),
+        ],
+    );
+    // Preserve the branch to the return at 25 and identify the actual
+    // remaining call. These spans do not imply Activity recreation.
+    let d = File(&index.parts[class.file - 1]);
+    let words = callback.3 + 16;
+    assert_eq!(d.u16(words + 6 * 2).unwrap(), 0x0338);
+    assert_eq!(d.u16(words + 7 * 2).unwrap() + 6, 25);
+    assert_eq!(d.u16(words + 25 * 2).unwrap(), 0x000e);
+    assert_eq!(d.u16(words + 22 * 2).unwrap(), 0x106e);
+    let mut work = TEXT;
+    let mut symbols = Symbols::checked(&d, &mut work).unwrap();
+    let row = symbols.methods.at(d.u16(words + 23 * 2).unwrap()).unwrap();
+    assert_eq!(
+        symbols.ty(d.u16(row).unwrap()).unwrap(),
+        "Landroid/app/Activity;"
+    );
+    let (name, proto) = symbols.signature(row).unwrap();
+    assert_eq!(
+        (name.as_str(), proto.descriptor.as_str()),
+        ("recreate", "()V")
+    );
 }
 
 #[test]

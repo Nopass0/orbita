@@ -29,6 +29,7 @@ pub(super) struct Handlers {
     pub has_click: bool,
     pub xml_clicks: BTreeMap<String, usize>,
     pub has_change: bool,
+    pub has_preferences: bool,
     pub has_seek: bool,
     pub has_radio: bool,
     pub radio: Option<usize>,
@@ -48,6 +49,7 @@ pub(super) struct Handlers {
     pub create: Option<usize>,
     pub click: Option<usize>,
     pub change: Option<usize>,
+    pub preference_change: Option<usize>,
     pub long_click: Option<usize>,
     pub list_click: Option<usize>,
     pub key_handlers: [Option<usize>; 2],
@@ -60,6 +62,7 @@ impl Handlers {
     pub fn resolve(self) -> Result<Screen> {
         if self.has_click != self.click.is_some()
             || self.has_change != self.change.is_some()
+            || self.has_preferences != self.preference_change.is_some()
             || self.has_drag != self.drag.is_some()
             || self.has_long != self.long_click.is_some()
             || self.has_item != self.item_click.is_some()
@@ -76,6 +79,7 @@ impl Handlers {
             create: self.create.ok_or(Error::Launcher)?,
             click: self.click,
             change: self.change,
+            preference_change: self.preference_change,
             long_click: self.long_click,
             drag: self.drag,
             list_click: self.list_click,
@@ -356,6 +360,9 @@ pub(super) fn read(
                     ITEM_CLICK if !handler.has_item => handler.has_item = true,
                     LISTENER if !handler.has_click => handler.has_click = true,
                     CHECKED_LISTENER if !handler.has_change => handler.has_change = true,
+                    preferences::LISTENER if !handler.has_preferences => {
+                        handler.has_preferences = true
+                    }
                     DRAG_LISTENER if !handler.has_drag => handler.has_drag = true,
                     LONG_LISTENER if !handler.has_long => handler.has_long = true,
                     _ => return Err(Error::Framework),

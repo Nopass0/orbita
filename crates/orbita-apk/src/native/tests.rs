@@ -1595,3 +1595,47 @@ fn signed_notesize_decimal_recovery_keeps_distinct_paths_on_both_targets() {
     assert_eq!(count(clicks["save"], &[]), (13, 13));
     assert_eq!(count(clicks["damage"], &[]), (13, 13));
 }
+
+#[test]
+fn signed_tune_checks_the_listener_and_both_nested_changes_on_both_targets() {
+    use crate::dex::{Access, Call};
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/tune/Tune.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let home = &p.screens[&p.entry];
+    let notify = home.preference_change.unwrap();
+    let clicks = &p.xml_clicks[&home.init];
+    for (id, op) in [
+        (home.create, Access::Register),
+        (clicks["stop"], Access::Unregister),
+    ] {
+        let mut n = 0;
+        for (pc, instruction) in p.methods[id].as_ref().unwrap().ops.iter().enumerate() {
+            if matches!(instruction, Op::Invoke {target: Call::Preferences(found), ..} if *found == op)
+            {
+                assert!(sites[id][pc]);
+                n += 1;
+            }
+        }
+        assert_eq!(n, 2);
+    }
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[true]), (17, 21));
+    assert_eq!(count(home.create, &[false]), (17, 22));
+    assert_eq!(count(clicks["stop"], &[]), (15, 15));
+    let save = count(clicks["save"], &[]);
+    let theme = count(notify, &[false]);
+    let nested = count(notify, &[true, false, false]);
+    assert_eq!(save, (13, 13));
+    assert_eq!(theme, (13, 16));
+    assert_eq!(nested, (12, 17));
+    assert_eq!(count(notify, &[true, false, true]), (12, 16));
+    assert_eq!(count(notify, &[true, true]), (7, 9));
+    assert_eq!(
+        (save.0 + theme.0 + nested.0, save.1 + theme.1 + nested.1),
+        (38, 46)
+    );
+}
