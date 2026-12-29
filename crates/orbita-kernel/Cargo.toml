@@ -94,6 +94,9 @@ test-demand-sector = ["test-demand-reuse", "test-demand-window512", "test-demand
 test-page-gdtr = ["test-demand-stack", "orbita-arch-x86_64/page-gdtr"]
 # Sparse checked v5 commands, independent of the Telegram medium and its test profile.
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
+# Paired, aggregate stopped-owner costs in the same sparse window profile.
+test-owner-profile = ["test-kit", "command-pages"]
+test-compact-owner = ["test-owner-profile"]
 # Only for directly owned v5 PIE and verified primary desktop experiments.
 test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
 # Both measurement builds retain the same full-file reader and command services.

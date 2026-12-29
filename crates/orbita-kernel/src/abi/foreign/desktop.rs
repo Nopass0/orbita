@@ -21,6 +21,8 @@ pub(in crate::abi) mod pair;
 
 #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
 mod primary;
+#[cfg(feature = "test-owner-profile")]
+pub(in crate::abi) use primary::OwnerTiming;
 
 // Sample the actual stopped-owner gate at presentation and independently
 // check its identity with CPUID outside the entry loop.

@@ -315,6 +315,8 @@ pub(super) struct Session {
     pairs: desktop::pair::Stats,
     #[cfg(feature = "test-kit")]
     pub(super) launch: launch::Launch,
+    #[cfg(feature = "test-owner-profile")]
+    owner: desktop::OwnerTiming,
     source: Source,
     telegram_home: Option<DesktopGrant>,
     check: Option<check::Check>,
@@ -356,6 +358,8 @@ impl Session {
         Self {
             #[cfg(feature = "test-kit")]
             launch: launch::Launch::default(),
+            #[cfg(feature = "test-owner-profile")]
+            owner: desktop::OwnerTiming::default(),
             #[cfg(feature = "parallel-quantum")]
             pairs: desktop::pair::Stats::default(),
             source,
@@ -577,11 +581,24 @@ impl Session {
                 }
             }
         }
+        #[cfg(feature = "test-owner-profile")]
+        if phase == "first" && self.owner.active() {
+            report.line(format_args!("linux: {label} owner first {}", self.owner));
+        }
         #[cfg(feature = "test-kit")]
         if phase == "first"
             && let Some(profile) = self.app.as_mut().and_then(|app| app.finish_launch_profile())
         {
-            self.launch.report(profile, &mut report);
+            if cfg!(feature = "test-owner-profile") && !self.telegram() {
+                report.line(format_args!(
+                    "linux: Wayland runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} forks={} max_anon_bytes={} top={:?}",
+                    profile.enter, profile.dispatch, profile.service,
+                    profile.rotate_timer, profile.rotate_syscall, profile.parked,
+                    profile.forks, profile.max_anonymous_copy, profile.top,
+                ));
+            } else {
+                self.launch.report(profile, &mut report);
+            }
         }
         #[cfg(feature = "test-kit")]
         if let Some(first) = report.first {
@@ -760,6 +777,10 @@ impl Session {
                     }
                     self.app = Some(Box::new(app));
                     if window.diagnostics() {
+                        #[cfg(feature = "test-owner-profile")]
+                        if let Some(app) = &mut self.app {
+                            app.profile_launch(desktop::now_us);
+                        }
                         log_line_fmt(format_args!(
                             "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
                             window.name()?, monotonic_ms().saturating_sub(self.started)
@@ -857,10 +878,18 @@ impl Session {
         }
         let app = self.app.as_mut().ok_or("missing application state")?;
         let started = cfg!(feature = "test-kit").then(monotonic_ms);
+        #[cfg(feature = "test-owner-profile")]
+        let owner_turn = if self.frames == 0 && self.source.diagnostics() {
+            self.owner.turn()
+        } else {
+            None
+        };
         #[cfg(feature = "test-kit")]
         let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
         #[cfg(not(feature = "test-kit"))]
         let step = app.advance_canvas(volume, core::slice::from_ref(&event), 12);
+        #[cfg(feature = "test-owner-profile")]
+        drop(owner_turn);
         let step = match step {
             Ok(step) => step,
             Err(WindowFailure::Revoked) => return self.revoke(),

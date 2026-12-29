@@ -6,6 +6,31 @@ use core::{
 
 const PAGE_STOP: u64 = 0x100;
 
+/// One stopped entry only. A successful first probe can cover the first
+/// arm, never a second arm or a return from user mode or a resolver.
+pub(super) struct CheckedRoot {
+    root: u64,
+    first: bool,
+}
+
+impl CheckedRoot {
+    pub(super) fn begin(probe: impl FnOnce() -> Option<u64>) -> Option<Self> {
+        let root = probe()?;
+        (root != 0).then_some(Self {
+            root,
+            first: cfg!(feature = "test-compact-owner"),
+        })
+    }
+
+    pub(super) fn before_arm(&mut self, probe: impl FnOnce() -> Option<u64>) -> Option<u64> {
+        (core::mem::take(&mut self.first) || self.matches(probe())).then_some(self.root)
+    }
+
+    pub(super) fn matches(&self, current: Option<u64>) -> bool {
+        current == Some(self.root)
+    }
+}
+
 pub(super) struct Window {
     root: AtomicU64,
     start: AtomicU64,
@@ -131,6 +156,33 @@ fn fault(reason: u64, address: u64, span: &Range<u64>, pc: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_arm_can_reuse_a_successful_check() {
+        assert!(CheckedRoot::begin(|| None).is_none());
+        assert!(CheckedRoot::begin(|| Some(0)).is_none());
+        for invalid in [None, Some(0), Some(2)] {
+            let mut checks = 0;
+            let mut current = || {
+                checks += 1;
+                Some(1)
+            };
+            let mut entry = CheckedRoot::begin(&mut current).unwrap();
+            assert_eq!(entry.before_arm(&mut current), Some(1));
+            assert_eq!(
+                checks,
+                if cfg!(feature = "test-compact-owner") {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert!(!entry.matches(invalid));
+            assert!(entry.matches(Some(1)));
+            assert_eq!(entry.before_arm(|| Some(1)), Some(1));
+            assert_eq!(entry.before_arm(|| invalid), None);
+        }
+    }
 
     #[test]
     fn image_only_does_not_admit_a_write_or_an_absent_envelope() {

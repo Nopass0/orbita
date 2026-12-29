@@ -3,6 +3,10 @@
 use super::*;
 use core::ops::Range;
 mod gate;
+#[cfg(feature = "test-owner-profile")]
+mod measure;
+#[cfg(feature = "test-owner-profile")]
+pub(in crate::abi) use measure::OwnerTiming;
 
 static WINDOW: gate::Window = gate::Window::new();
 
@@ -19,12 +23,17 @@ fn page_owner() -> Option<u64> {
         let cpu = orbita_arch_x86_64::gdt::current_bsp_apic()?;
         #[cfg(not(feature = "test-page-gdtr"))]
         let cpu = smp_ap::apic_id();
-        (cpu == BSP.load(Ordering::Acquire)
-            && !FIXED.load(Ordering::Relaxed)
-            && !syscall::switch_pending()
-            && (scheduler::direct_context(root)
-                || COMMAND_OWNER.load(Ordering::Acquire) == root)
-            && scheduler::owns_context(root)).then_some(root)
+        if cpu != BSP.load(Ordering::Acquire) || FIXED.load(Ordering::Relaxed)
+            || syscall::switch_pending()
+        {
+            return None;
+        }
+        #[cfg(feature = "test-compact-owner")]
+        let valid = scheduler::owns_page_context(root, COMMAND_OWNER.load(Ordering::Acquire));
+        #[cfg(not(feature = "test-compact-owner"))]
+        let valid = (scheduler::direct_context(root) || COMMAND_OWNER.load(Ordering::Acquire) == root)
+            && scheduler::owns_context(root);
+        valid.then_some(root)
     }
 }
 
@@ -71,11 +80,24 @@ pub(super) fn enter(
     if cfg!(feature = "parallel-quantum") || image.is_some_and(invalid) || stack.is_some_and(invalid) {
         return None;
     }
-    let root = page_owner()?;
+    #[cfg(feature = "test-owner-profile")]
+    let mut timing = measure::Entry::start();
+    #[cfg(feature = "test-owner-profile")]
+    let mut page_owner = || timing.owner.measure(page_owner);
+    #[cfg(feature = "test-owner-profile")]
+    let mut resolve = |address, error| timing.resolve.measure(|| resolve(address, error));
+
+    // No callback or interruptible work separates this check from the
+    // very first validation below. Only this one duplicate can be omitted.
+    let mut owner = gate::CheckedRoot::begin(|| page_owner())?;
     let mut completed = 0u16;
     let mut cpu = kernel::CpuTime::default();
     loop {
-        if page_owner()? != root || !validated(root, regs) || !WINDOW.arm_regions(root, image, stack) {
+        // Consume the first-entry marker before arming. Every timer and
+        // syscall returns through the post-check. A retry after resolve()
+        // checks the active CPU, root and scheduler again before any arm.
+        let root = owner.before_arm(|| page_owner())?;
+        if !validated(root, regs) || !WINDOW.arm_regions(root, image, stack) {
             return None;
         }
         let result = run_frame(root, regs, labels);
@@ -83,7 +105,7 @@ pub(super) fn enter(
         let address = WINDOW.disarm();
         let (reason, count, part) = result?;
         cpu.add(part);
-        if page_owner()? != root {
+        if !owner.matches(page_owner()) {
             return None;
         }
         completed = completed.checked_add(count)?;
@@ -104,7 +126,7 @@ pub(super) fn enter(
         }
         match resolve(address, error) {
             kernel::PrimaryFault::Resolved => {}
-            kernel::PrimaryFault::Denied if page_owner() == Some(root) => {
+            kernel::PrimaryFault::Denied if owner.matches(page_owner()) => {
                 // Never replay the denied instruction or dispatch its registers.
                 return Some((Stop::UserFault, completed, cpu));
             }

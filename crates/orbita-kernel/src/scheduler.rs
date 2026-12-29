@@ -233,6 +233,17 @@ pub(crate) fn direct_context(root: u64) -> bool {
         s.cow.is_none() && s.root == root && s.current == s.leader && s.states.len() == 1)
 }
 
+/// Equivalent to (direct_context || a matching command) && owns_context.
+/// The BSP cannot switch a family between these tests while they share
+/// the scheduler guard. Never retain this decision across a user entry.
+#[cfg(feature = "test-compact-owner")]
+pub(crate) fn owns_page_context(root: u64, command_owner: u64) -> bool {
+    root != 0 && !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
+        s.root == root && s.current == s.leader && s.states.len() == 1
+            && (s.cow.is_none() || command_owner == root)
+            && s.pending_copies() == 0)
+}
+
 pub(crate) extern "win64" fn timer_tick() {
     if crate::abi::foreign::tick() {
         return;
