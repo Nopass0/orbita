@@ -76,6 +76,9 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(timeline([350_000_000, 610_000_000]).splitlines(), [
             "ffconcat version 1.0", "file release-selected.ppm", "duration 0.350000000",
             "file release-00.ppm", "duration 0.260000000", "file release-01.ppm"])
+        self.assertTrue(timeline(list(range(1, 97)), navigation=True).endswith("file release-95.ppm\n"))
+        with self.assertRaises(ValueError):
+            timeline(list(range(1, 98)), navigation=True)
         for frames in ([], [0], [2, 1], [1, 1], [True], list(range(1, 62))):
             with self.assertRaises(ValueError):
                 timeline(frames)

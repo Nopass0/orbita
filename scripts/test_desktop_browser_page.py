@@ -1,0 +1,148 @@
+"""Synthetic keyboard and display checks. No package, browser, account or network."""
+import json
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import unquote
+
+import desktop_browser_page as page
+from frame_timing import Sample
+
+
+JOB = dict(pid=3, mount_ms=6559)
+# Five-bit rows of a small monospace control, solely for detector tests.
+LETTERS = {
+    "O": [14, 17, 17, 17, 17, 17, 14],
+    "R": [30, 17, 17, 30, 20, 18, 17],
+    "B": [30, 17, 17, 30, 17, 17, 30],
+    "I": [31, 4, 4, 4, 4, 4, 31],
+    "T": [31, 4, 4, 4, 4, 4, 4],
+    "A": [14, 17, 17, 31, 17, 17, 17],
+    "E": [31, 16, 16, 30, 16, 16, 31],
+}
+
+
+def frame(stage="blank", *, word="ORBITA", alice=True, title=True, edge=False,
+          width=336, color=page.TEAL, panel=page.GOLD):
+    rgb = bytearray(b"\xff"*(1920*1080*3))
+
+    def paint(x, y, w, h, c=b"\x12"*3):
+        for row in range(y, y+h):
+            off = (1920*row+x)*3
+            rgb[off:off+3*w] = c*w
+
+    paint(494, 215, 202, 24)
+    if title:
+        paint(499, 219, 100, 3, b"\xff"*3)
+    for x in (466, 1396):
+        paint(x, 332, 2, 460)
+    paint(711, 270, 4, 7)
+    paint(790, 263, 300, 12, bytes((0, 76, 111)))
+    paint(539, 305, 9, 10)
+    paint(644, 310, 110, 2)
+    if alice:
+        paint(1220, 304, 13, 13, bytes((251, 95, 147)))
+    paint(1244, 305, 60, 5)
+    paint(1353, 306, 7, 8)
+    if stage == "focused":
+        paint(640, 303, 120, 20, bytes((125, 170, 240)))
+    if stage == "typed":
+        paint(637, 307, 496, 3)
+    if stage == "rendered":
+        paint(482, 335, 900, 486, color)
+        paint(490, 343, width, 112, panel)
+        for i, letter in enumerate(word):
+            for y, bits in enumerate(LETTERS[letter]):
+                for x in range(5):
+                    if bits & (16 >> x):
+                        paint(494+i*34+x*5, 353+y*5, 5, 5)
+        if edge:
+            paint(1040, 520, 160, 90, b"\xff"*3)
+    return 1920, 1080, bytes(rgb)
+
+
+class OfflinePage(unittest.TestCase):
+    def test_distinct_visual_states_and_actual_glyphs(self):
+        self.assertTrue(page.browser(frame()))
+        for invalid in (dict(alice=False), dict(title=False)):
+            self.assertFalse(page.browser(frame(**invalid)))
+        self.assertTrue(page.focused(frame("focused")))
+        self.assertFalse(page.focused(frame()))
+        self.assertFalse(page.focused(frame("typed")))
+        self.assertEqual(page.rendered(frame("rendered")), (490, 343, 336, 112))
+        for kwargs in (dict(word=""), dict(word="ORBETA"), dict(word="ORBIT"),
+                       dict(color=b"\xff"*3), dict(panel=page.TEAL), dict(width=286),
+                       dict(edge=True), dict(title=False)):
+            with self.subTest(kwargs=kwargs):
+                self.assertIsNone(page.rendered(frame("rendered", **kwargs)))
+        for state in ("blank", "focused", "typed"):
+            self.assertIsNone(page.rendered(frame(state)))
+        for detect in (page.browser, page.focused, page.rendered):
+            with self.assertRaises(ValueError):
+                detect((1920, 1080, b""))
+
+    def test_no_blind_input_on_replayed_incomplete_or_foreign_controls(self):
+        probe = page.Page(10)
+        qmp = Mock()
+        initial = frame()
+        self.assertIsNone(probe.observe({}, initial, Sample(12, 14)))
+        self.assertIsNone(probe.observe(JOB, initial, Sample(15, 16)))
+        with self.assertRaises(ValueError):
+            probe.observe(JOB, initial, Sample(15, 16))
+        self.assertIsNone(probe.observe(JOB, frame(alice=False), Sample(17, 18)))
+        self.assertIsNone(probe.observe(JOB, initial, Sample(19, 20)))
+        with self.assertRaises(ValueError):
+            probe.observe(dict(JOB, pid=4), initial, Sample(21, 22))
+        self.assertIsNone(probe.observe(dict(JOB, exit=1), initial, Sample(23, 24)))
+        with self.assertRaises(ValueError):
+            probe.press(qmp, "focus", Mock())
+        qmp.call.assert_not_called()
+        self.assertNotEqual(probe.result(JOB), "offline_page_rendered")
+
+    def test_keyboard_only_and_two_confirmations_for_each_phase(self):
+        probe, qmp = page.Page(100), Mock()
+        capture = Mock(side_effect=[(frame("focused"), Sample(140, 145)),
+                                    (frame("typed"), Sample(181, 182)),
+                                    (frame("typed"), Sample(184, 185)),
+                                    (frame("typed"), Sample(187, 188)),
+                                    (frame("typed"), Sample(190, 195)),
+                                    (frame(), Sample(210, 215))])
+        with patch.object(page.time, "monotonic_ns", side_effect=(130, 180, 200)), \
+                patch.object(page.time, "sleep"):
+            for t, stage, action in ((100, "blank", "focus"), (150, "focused", "navigate")):
+                shot = frame(stage)
+                self.assertIsNone(probe.observe(JOB, shot, Sample(t+5, t+10)))
+                self.assertEqual(probe.observe(JOB, shot, Sample(t+15, t+20)), action)
+                with self.assertRaises(ValueError):
+                    probe.observe(JOB, shot, Sample(t+21, t+22))
+                probe.press(qmp, action, capture)
+                with self.assertRaises(ValueError):
+                    probe.press(qmp, action, capture)
+        self.assertEqual([c.args[0] for c in capture.call_args_list],
+                         ["focus", None, None, None, "typed", "navigate"])
+        self.assertEqual(probe.report["progress_ns"], [82, 85, 88])
+        chords = []
+        for call in qmp.call.call_args_list:
+            self.assertEqual(call.args, ("send-key",))
+            self.assertEqual(call.kwargs["hold-time"], 55)
+            self.assertTrue(all(key["type"] == "qcode" for key in call.kwargs["keys"]))
+            chords.append(tuple(key["data"] for key in call.kwargs["keys"]))
+        self.assertEqual((chords[0], chords[-1]), (("ctrl", "l"), ("ret",)))
+        punctuation = {("shift", "semicolon"): ":", ("shift", "5"): "%", ("equal",): "=",
+                       ("slash",): "/", ("comma",): ",", ("minus",): "-", ("semicolon",): ";"}
+        decoded = "".join(punctuation.get(c, c[-1].upper() if len(c) == 2 else c[0])
+                          for c in chords[1:-1])
+        self.assertEqual(unquote(decoded), "data:text/html,<body bgcolor=teal><pre "
+                         "style=background:gold;width:6em;height:2em;margin:0;font-size:56px>ORBITA")
+        final = frame("rendered")
+        probe.observe(JOB, final, Sample(220, 225))
+        self.assertFalse(probe.report["rendered"])
+        probe.observe(JOB, frame(), Sample(230, 235))
+        probe.observe(JOB, final, Sample(240, 245))
+        self.assertFalse(probe.report["rendered"])
+        probe.observe(JOB, final, Sample(250, 255))
+        self.assertEqual(probe.result(JOB), "offline_page_rendered")
+        self.assertEqual(probe.report["page"]["upper_ns"], 145)
+        self.assertEqual(probe.report["confirmed_ns"], 155)
+        self.assertEqual(probe.result(dict(JOB, exit=0)), "browser_exited")
+        self.assertEqual(probe.result(dict(JOB, failure={})), "browser_exited")
+        json.dumps(probe.report)

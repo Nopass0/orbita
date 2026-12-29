@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import desktop_browser
+import desktop_browser_page
 import desktop_release as release
 import desktop_reuse as reuse
 import desktop_reuse_pair as paired
@@ -75,9 +76,9 @@ def observe(before, after):
     return result
 
 
-def timeline(frames):
+def timeline(frames, *, navigation=False):
     """Use actual monotonic capture offsets. The selected file is the initial frame."""
-    if (not 1 <= len(frames) <= 60 or any(type(t) is not int for t in frames)
+    if (not 1 <= len(frames) <= (96 if navigation else 60) or any(type(t) is not int for t in frames)
             or any(b <= a for a, b in zip([0, *frames[:-1]], frames))):
         raise ValueError("non-monotonic captures")
     rows = ["ffconcat version 1.0", "file release-selected.ppm"]
@@ -100,7 +101,7 @@ def status(job, samples):
     return "window_candidate"
 
 
-def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None):
+def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=None, offline_page=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -118,7 +119,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     start, released = USB["press_run"](qmp, target, serial, before)
     dialog = reuse.Dialog(arm, start, released) if arm else None
     frames, samples = [], []
-    deadline = start + 45_000_000_000
+    deadline = start + (65 if offline_page else 45) * 1_000_000_000
+    limit = 96 if offline_page else 60
+    page = desktop_browser_page.Page(start) if offline_page else None
     saw_window = None
     browser = desktop_browser.FirstRun(start) if first_run else None
     setup = None
@@ -133,7 +136,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             (out / f"release-{label}.ppm").hardlink_to(out / f"release-{name}.ppm")
         return shot, when
 
-    while len(frames) < 60:
+    while len(frames) < limit:
         i = len(frames)
         running = serial.read_text(errors="replace")
         job = observe(before, running)
@@ -162,7 +165,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             continue
         if setup is not None:
             action = setup.observe(job, frame, sample)
-            if action and len(frames) < 59:
+            if action and len(frames) < limit - 1:
                 label = "paused" if action == "retry" else "paused-again"
                 (out / f"release-{label}.ppm").hardlink_to(out / f"release-{i:02}.ppm")
                 setup.press(qmp, action, record)
@@ -175,7 +178,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             gesture = browser.observe(job, frame, sample)
             if "exit" in job or "failure" in job:
                 break
-            if gesture and len(frames) < 59:
+            if gesture and len(frames) < limit - 1:
                 label = desktop_browser.LABELS[len(browser.report["presses"])]
                 (out / f"release-{label}.ppm").hardlink_to(out / f"release-{i:02}.ppm")
                 browser.press(qmp, gesture, record)
@@ -183,11 +186,20 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                 dismissed = out / "release-dismissed.ppm"
                 if not dismissed.exists():
                     dismissed.hardlink_to(out / f"release-{i:02}.ppm")
-                if sample.start >= start + browser.report["confirmed_ns"] + 8_000_000_000:
+                if page is not None:
+                    action = page.observe(job, frame, sample)
+                    if action:
+                        if len(frames) > limit - 7:
+                            break
+                        page.press(qmp, action, record)
+                    if page.report["rendered"]:
+                        break
+                elif sample.start >= start + browser.report["confirmed_ns"] + 8_000_000_000:
                     break
         elif "exit" in job:
             break
-        time.sleep(.25 if i < 16 or (browser and saw_window and len(browser.report["presses"]) < 3) else 1)
+        active = browser and saw_window and (page or len(browser.report["presses"]) < 3)
+        time.sleep(.25 if i < 16 or active else 1)
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     after = serial.read_text(errors="replace")
     desktop_usb.require_protected(after)
@@ -216,10 +228,13 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["first_run"] = browser.report
         report["interaction_confirmed"] = len(browser.report["seen"]) == 3
         report["navigation_confirmed"] = False
+    if page is not None:
+        result = page.result(job)
+        report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
     if dialog is not None:
         dialog.finish(report, before, after, root / "packages.img")
         result = report["result"]
-    (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
+    (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
@@ -227,6 +242,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     confirmed = report["interaction_confirmed"] if setup else result == "window_candidate"
     if browser is not None:
         confirmed = result == "first_run_dismissed"
+    if page is not None:
+        confirmed = report["navigation_confirmed"] and report["interaction_confirmed"]
     if dialog is not None:
         confirmed = result == "dialog_confirmed"
     if not confirmed or reads == 0 or requests == 0:
@@ -272,7 +289,8 @@ def boot(args, program, *, arm=None):
         verify_inputs(pins, args.app, program, resources, tools)
 
     args.pkg = media
-    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run, arm=arm),
+    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run,
+                               arm=arm, offline_page=args.offline_page),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -285,6 +303,8 @@ if __name__ == "__main__":
         parser.add_argument(flag, type=Path)
     parser.add_argument("--paired-efi", type=Path,
                         help="compare --efi control to this shared-page EFI in six fresh offline boots")
+    parser.add_argument("--offline-page", action="store_true",
+                        help="type an offline HTML document in the original browser after --first-run")
     parser.add_argument("--first-run", action="store_true",
                         help="verify and disable both options in the offline Yandex dialog before continuing")
     roots = parser.add_mutually_exclusive_group()
@@ -293,6 +313,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
+    if args.offline_page and not args.first_run:
+        parser.error("--offline-page requires --first-run")
     if args.first_run and not args.crashpad_root:
         parser.error("--first-run requires --crashpad-root")
     if args.paired_efi and (not args.crashpad_root or args.first_run or args.cpu_accelerator != "kvm"):

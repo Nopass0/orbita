@@ -23,6 +23,10 @@ on:
         type: boolean
         description: Disable both first-run choices and continue offline (requires crashpad and reexec)
         default: false
+      offline_page:
+        type: boolean
+        description: Type and recognize a local data URL through the original browser UI (requires first_run)
+        default: false
       reuse_pair:
         type: boolean
         description: Six clean browser boots comparing immutable pages across exec (requires crashpad, reexec and resource_table)
@@ -58,6 +62,7 @@ jobs:
             [[ "${{ inputs.crashpad }}" == true && "${{ inputs.reexec }}" == true ]]
             [[ "${{ inputs.resource_table }}" == true && "${{ inputs.first_run }}" == false ]]
           fi
+          if [[ "${{ inputs.offline_page }}" == true ]]; then [[ "${{ inputs.first_run }}" == true ]]; fi
           if [[ "${{ inputs.first_run }}" == true ]]; then
             [[ "${{ inputs.crashpad }}" == true && "${{ inputs.reexec }}" == true ]]
           fi
@@ -76,7 +81,7 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
-            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse
+            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page
       - name: Check private browser helper layout and parent binding
         if: inputs.crashpad
         run: |
@@ -190,6 +195,7 @@ jobs:
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
           if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "${{ inputs.first_run }}" == true ]]; then options+=(--first-run); fi
+          if [[ "${{ inputs.offline_page }}" == true ]]; then options+=(--offline-page); fi
           if [[ "${{ inputs.reuse_pair }}" == true ]]; then
             options+=(--efi "$RUNNER_TEMP/control.efi" --paired-efi target/x86_64-orbita-uefi/release/orbita-kernel.efi)
           fi
@@ -234,6 +240,9 @@ jobs:
             target/proof/release-both-disabled.png
             target/proof/release-continue.png
             target/proof/release-dismissed.png
+            target/proof/release-focus.png
+            target/proof/release-typed.png
+            target/proof/release-navigate.png
             target/proof/release-last.png
             target/proof/failure.png
             target/proof/results.json
