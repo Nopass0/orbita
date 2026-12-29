@@ -33,7 +33,7 @@ class Embedded(unittest.TestCase):
         source = TOOLS["SOURCE"]
         raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
         image = bytes.fromhex(raw.decode("ascii"))
-        self.assertEqual(len(image), 1695)
+        self.assertEqual(len(image), 2537)
         self.assertEqual(image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(TOOLS["encode_hex"](image), raw)
         self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
@@ -101,14 +101,14 @@ class Counters(unittest.TestCase):
 
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
-        marker = "source-reader: pid=2 embedded_bytes=1695\n"
+        marker = "source-reader: pid=2 embedded_bytes=2537\n"
         log = TRACE + stack + marker
         result = CAPTURE(log, source=True, embedded=True)
-        self.assertEqual(result["embedded_reader_bytes"], 1695)
+        self.assertEqual(result["embedded_reader_bytes"], 2537)
         with self.assertRaises(ValueError):
             CAPTURE(log, source=True)
         for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
-                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("1695", "808")):
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("2537", "808")):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 CAPTURE(text, source=True, embedded=True)
 
@@ -388,7 +388,69 @@ class Reader(unittest.TestCase):
                     self.assertEqual(self.consume(changed, 126), (used, b""))
             self.assertEqual(self.consume(raw[:start + size - 1], 126), (used, b""))
 
-    def test_dynamic_real_system_file_is_not_a_standalone_program(self):
+    @unittest.skipUnless(shutil.which("gcc") and Path("/lib64/ld-linux-x86-64.so.2").is_file(),
+                         "requires an x86-64 glibc toolchain")
+    def test_linked_libc_profile_checks_the_interpreter_dependency_and_versions(self):
+        # Compile an independent glibc command. The tests run the pinned
+        # reader only, never the dynamic command or any mutated executable.
+        with tempfile.TemporaryDirectory() as root:
+            program = Path(root, "inspect")
+            source = b'#include <stdio.h>\nint main(void){return puts("linked") < 0;}\n'
+            subprocess.run(["gcc", "-O2", "-fPIE", "-pie", "-Wl,-z,noexecstack",
+                            "-o", program, "-x", "c", "-"], input=source, check=True)
+            raw = program.read_bytes()
+        headers, = struct.unpack_from("<H", raw, 56)
+        used = 64 + 56 * headers
+        rows = [(i, struct.unpack_from("<II6Q", raw, i)) for i in range(64, used, 56)]
+        (at, dynamic), = ((i, row) for i, row in rows if row[0] == 2)
+        (ip, interp), = ((i, row) for i, row in rows if row[0] == 3)
+        phdr, = (i for i, row in rows if row[0] == 6)
+        note = next(i for i, row in rows if row[0] in (4, 0x6474e550))
+        values = {}
+        for i in range(dynamic[2], dynamic[2] + dynamic[5], 16):
+            tag, value = struct.unpack_from("<QQ", raw, i)
+            if not tag:
+                break
+            values[tag] = (i, value)
+        need, dep = values[1]
+        strings = values[5][1]
+        name = strings + dep
+        versions, table = values[0x6ffffffe]
+        total, = struct.unpack_from("<H", raw, table + 2)
+        cursor, plan = self.consume(raw, 0)
+        entry, = struct.unpack_from("<Q", raw, 24)
+        spans = [row for _, row in rows if row[0] == 1]
+        self.assertEqual(cursor, used)
+        self.assertEqual(struct.unpack_from("<8s4I", plan),
+                         (b"ORBRNG\x01\x01", entry, headers, len(spans), 2))
+        self.assertEqual(len(plan), 24 + 20 * len(spans))
+        for i, (_, flags, offset, addr, _, size, memory, _) in enumerate(spans):
+            self.assertEqual(struct.unpack_from("<5I", plan, 24 + i * 20),
+                             (addr, offset, size, memory, flags))
+        changes = [
+            (ip, "I", 0), (ip + 4, "I", 5), (ip + 8, "Q", 64),
+            (ip + 16, "Q", interp[3] + 1), (ip + 32, "QQ", 27, 27),
+            (ip + 48, "Q", 0), (ip + 8, "QQ", 1 << 32, 1 << 32),
+            (interp[2], "B", 0), (interp[2] + 27, "B", 1),
+            (note, "56s", raw[ip:ip + 56]), (note, "56s", raw[phdr:phdr + 56]),
+            (phdr, "I", 0), (phdr + 16, "Q", 48), (phdr + 40, "Q", 0),
+            (at, "I", 0), (need + 8, "Q", values[10][1] - 9), (name + 9, "B", 1),
+            (name, "10s", b"libm.so.6\0"), (name, "10s", b"../libc.x\0"),
+            (versions + 8, "Q", 64), (versions + 8, "Q", dynamic[3]),
+            (values[0x6fffffff][0] + 8, "Q", 2), (values[0x6ffffff0][0] + 8, "Q", 65),
+            (table, "H", 0), (table + 2, "H", 0), (table + 2, "H", 65),
+            (table + 4, "I", dep + 1), (table + 8, "I", 0), (table + 12, "I", 16),
+            (table + 24, "I", values[10][1]), (table + 16 * total + 12, "I", 16),
+        ]
+        for tag in (1, 14, 15, 22, 29, 0x6ffffefc, 0x6ffffefb, 0x7ffffffd, 0x7fffffff):
+            changes.append((values[6][0], "Q", tag))
+        for offset, fmt, *bad in changes:
+            changed = bytearray(raw)
+            struct.pack_into("<" + fmt, changed, offset, *bad)
+            with self.subTest(at=offset, value=bad):
+                self.assertEqual(self.consume(changed, 126), (used, b""))
+
+    def test_truncated_dynamic_real_system_file_is_not_a_standalone_program(self):
         path = Path("/usr/bin/env")
         if not path.is_file():
             self.skipTest("no system env")

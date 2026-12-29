@@ -8,6 +8,9 @@ use crate::{
 };
 use alloc::sync::Arc;
 
+#[cfg(all(feature = "source-dynamic", not(target_os = "orbita")))]
+pub mod linked;
+
 const OUTPUT: usize = 1 << 20;
 const WINDOW_TAIL: usize = 2048;
 const ARG_BYTES: usize = 32 << 10;
@@ -198,9 +201,25 @@ pub fn run_checked(
     desktop: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
 ) -> Result<Output, String> {
     let Foreground { opened, budget_ms, image } = command;
-    let (mut fs, path) = Store::mount_command(&image);
+    let (fs, path) = Store::mount_command(&image);
     drop(image);
-    let args = argv(path, args)?;
+    execute(fs, argv(path, args)?, input, desktop, opened, budget_ms, |machine, args, env| {
+        machine.load(args, env)
+    })
+}
+
+// Both admissions have identical capture, cwd and borrowed desktop authority,
+// deadlines, execution and cleanup. Only the initial mapping is different.
+fn execute(
+    mut fs: Store,
+    args: Vec<String>,
+    input: Option<Arc<Vec<u8>>>,
+    desktop: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
+    opened: Instant,
+    budget_ms: u64,
+    load: impl FnOnce(&mut Machine<'_>, &[String], &[String])
+        -> Result<super::Registers, String>,
+) -> Result<Output, String> {
     let mut env = environment(&mut fs);
     env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
     let mut machine = Machine::new(&mut fs, false);
@@ -208,7 +227,7 @@ pub fn run_checked(
         machine.bind_files(files, cwd, &mut env);
     }
     capture(&mut machine, input);
-    let mut regs = machine.load(&args, &env)?;
+    let mut regs = load(&mut machine, &args, &env)?;
     let ready = Instant::now();
     let until = deadline(opened, ready, budget_ms)?;
     machine.expires = Some(until);

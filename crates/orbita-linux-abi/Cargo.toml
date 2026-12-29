@@ -12,6 +12,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 [features]
 default = []
 desktop-profile = ["dep:sha2"]
+# Accept a single-use, checked source plan with native system dependencies.
+source-dynamic = ["dep:sha2", "dep:orbita-compat"]
 # Verify completed owned pairs without a second full block copy.
 paired-buffer = ["desktop-profile"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.
@@ -53,6 +55,7 @@ v8-worker = ["tools"]
 
 [dependencies]
 orbita-abi = { path = "../orbita-abi" }
+orbita-compat = { path = "../orbita-compat", features = ["source-dynamic"], optional = true }
 orbita-fs = { path = "../orbita-fs" }
 spin.workspace = true
 orbita-net = { path = "../orbita-net", optional = true }

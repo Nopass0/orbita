@@ -13,6 +13,8 @@ mod directory;
 #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
 pub(crate) use directory::{Directory, Record};
 mod input;
+#[cfg(all(feature = "source-dynamic", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) mod linked;
 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
 pub(crate) mod pending;
 #[cfg(not(feature = "tools"))]
@@ -83,7 +85,7 @@ pub struct Store {
     // Separate, typed handles. No missing body can masquerade as Content.
     #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
     pub(crate) pending: pending::Pending,
-    // Set only by v5 images with explicitly declared helpers. The retained
+    // Set by v5 images with helpers or a linked source admission. The retained
     // references distinguish a checked file from a replacement or COW edit.
     command_images: BTreeMap<String, Bytes>,
     #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]

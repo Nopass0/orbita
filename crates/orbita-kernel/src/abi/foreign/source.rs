@@ -1,7 +1,7 @@
 //! A one-shot, pinned user-mode reader. Its process is retired before
 //! any client page is installed and never receives the caller's authority.
 use super::{Arc, Origin, Startup, String, Vec, execute};
-use orbita_compat::native::image::{self, ConsoleImage, source};
+use orbita_compat::native::image::{self, source};
 use orbita_fs::MemoryVolume;
 use orbita_shell::ConsoleOutput;
 #[cfg(not(feature = "test-source-embedded"))]
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 // Only the measured profile links this immutable object. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(feature = "test-source-embedded")]
-static EMBEDDED: &[u8; 1695] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; 2537] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(feature = "test-source-embedded")]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(feature = "test-source-embedded"))]
@@ -27,7 +27,7 @@ pub(crate) fn launch(
     uid: u32,
     path: &str,
     version: Arc<Vec<u8>>,
-    run: impl FnOnce(&mut MemoryVolume, ConsoleImage<'_>) -> Result<ConsoleOutput, String>,
+    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>) -> Result<ConsoleOutput, String>,
 ) -> Result<ConsoleOutput, String> {
     let begin = micros();
     source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
@@ -61,12 +61,12 @@ pub(crate) fn launch(
         .ok_or(DENIED)?;
     let finished = micros();
     let extra = console.source_extra_bytes();
-    console.source_image(status, |image, used| {
+    console.source_launch(status, |image, used| {
         if !Arc::ptr_eq(&image.version(), &version) {
             return Err(DENIED.into());
         }
         source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
-        let spans = image.program().regions().len();
+        let spans = image.regions();
         let ready = micros();
         let result = run(fs, image);
         #[cfg(feature = "test-source-direct-root")]
@@ -104,5 +104,5 @@ pub(crate) fn launch(
             "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
         ));
         result
-    }).map_err(|_| "run: unsupported static x64 source or invalid mapping")?
+    }).map_err(|_| "run: unsupported x64 source or invalid mapping")?
 }

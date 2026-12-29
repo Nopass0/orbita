@@ -448,7 +448,7 @@ impl Console {
         Ok(())
     }
 
-    /// Bytes copied by the single optional positional reader operation.
+    /// Bytes copied by all approved positional reader operations.
     #[cfg(feature = "source-plan")]
     pub fn source_extra_bytes(&self) -> usize {
         self.reader.as_ref().map_or(0, |reader| reader.extra_bytes())
@@ -461,6 +461,19 @@ impl Console {
         self,
         status: i32,
         run: impl FnOnce(super::image::ConsoleImage<'_>, usize) -> T,
+    ) -> crate::Result<T> {
+        self.source_launch(status, |launch, used| {
+            Ok(run(launch.into_static()?, used))
+        })?
+    }
+
+    /// Consume the reply without allowing a linked command to bypass its
+    /// interpreter. Compatibility callers can still request only static plans.
+    #[cfg(feature = "source-plan")]
+    pub fn source_launch<T>(
+        self,
+        status: i32,
+        run: impl FnOnce(super::image::source::Launch<'_>, usize) -> T,
     ) -> crate::Result<T> {
         if status != 0 || !self.errors.is_empty() || self.services.is_some() {
             return Err(crate::Error::Format);

@@ -6,7 +6,7 @@ const HELLO: &[u8] = include_bytes!("../../../../tests/examples/hello.elf");
 const USED: usize = 64 + 4 * 56;
 
 fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'a>> {
-    validate_plan(source, used, reply, None)
+    validate_plan(source, used, reply, None, false)
 }
 
 // Output for the three loaded regions of tests/examples/hello.elf.
@@ -367,6 +367,85 @@ fn extra_read_is_bounded_single_use_and_never_changes_the_prefix_cursor() {
         assert!(g.read_extra(Some(&input), args, |data| data.len() == args[2] as usize));
         assert_eq!(g.input, USED);
         assert!(!g.read_extra(Some(&input), args, |_| panic!()));
+        assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
+    }
+}
+
+#[cfg(feature = "source-dynamic")]
+#[test]
+fn linked_reader_requires_exact_exclusive_fields_and_separate_entry() {
+    let version = Arc::new(vec![0xa4; 0x2100]);
+    let fields = [(28, 288), (10, 318), (16, 328), (48, 344)];
+    let exchange = |profile: u32, n: usize, first: u32| {
+        let mut c = console(&version);
+        let mut data = Buffer([0; 5120]);
+        assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+        assert_eq!(c.linux(&mut data, 0, [0, 64, 224, 0, 0, 0]), Action::Resume(224));
+        assert_eq!(c.linux(&mut data, 17, [0, 0, 32, 8192, 0, 0]), Action::Resume(32));
+        for &(len, at) in &fields[..n] {
+            assert_eq!(c.linux(&mut data, 17, [0, 0, len, at, 0, 0]), Action::Resume(len));
+        }
+        let mut reply = relative_reply();
+        for (at, word) in [(20, profile), (32, first), (36, first)] {
+            reply[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        data.0[4096..][..reply.len()].copy_from_slice(&reply);
+        let len = reply.len() as u64;
+        assert_eq!(c.linux(&mut data, 1, [1, 4096, len, 0, 0, 0]), Action::Resume(len));
+        assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+        c
+    };
+    let c = exchange(2, 4, 392);
+    assert_eq!(c.source_extra_bytes(), 32 + 28 + 10 + 16 + 48);
+    c.source_launch(0, |launch, used| {
+        assert_eq!(used, USED);
+        assert!(Arc::ptr_eq(&version, &launch.version()));
+        assert_eq!(launch.regions(), 3);
+        let Launch::Linked(main) = launch else { panic!() };
+        assert_eq!(main.auxiliary(), (main.origin() + 64, 4));
+        let [first, code, data] = main.program().regions() else { panic!() };
+        assert_eq!(first.initial(), (64, &version[64..392]));
+        assert_eq!(code.data().as_ptr(), version[4096..].as_ptr());
+        assert_eq!(data.rights(), 3);
+    }).unwrap();
+    assert!(exchange(2, 4, 392).source_image(0, |_, _| panic!()).is_err());
+    for n in 0..4 {
+        assert!(exchange(2, n, 392).source_launch(0, |_, _| panic!()).is_err());
+    }
+    for profile in [0, 1, 3, u32::MAX] {
+        assert!(exchange(profile, 4, 392).source_launch(0, |_, _| panic!()).is_err());
+    }
+    assert!(exchange(2, 4, 391).source_launch(0, |_, _| panic!()).is_err());
+    assert_eq!(Arc::strong_count(&version), 1);
+}
+
+#[cfg(feature = "source-dynamic")]
+#[test]
+fn linked_positional_fields_cannot_overlap_repeat_or_escape_the_source() {
+    let input = (Arc::new(vec![0; 0x2100]), USED);
+    let fields = [(32, 8192), (28, 288), (10, 318), (16, 328), (48, 344)];
+    let prefix = |count: usize| {
+        let mut g = Gate::default();
+        assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+        assert!(g.accept(0, [0, 64, 224, 0, 0, 0]));
+        for &(len, at) in &fields[..count] {
+            assert!(g.read_extra(Some(&input), [0, 0, len, at, 0, 0], |_| true));
+        }
+        g
+    };
+    for (before, len, at) in [
+        (1, 10, 288), (1, 28, 287), (1, 28, 8165), (1, 28, u64::MAX),
+        (2, 10, 315), (2, 10, 299), (2, 11, 318), (2, 28, 318),
+        (3, 16, 327), (3, 16, 329), (4, 16, 343), (4, 16, 345),
+        (4, 0, 344), (4, 1040, 344), (4, 15, 344), (5, 16, 392),
+    ] {
+        let mut g = prefix(before);
+        assert!(!g.read_extra(Some(&input), [0, 0, len, at, 0, 0], |_| panic!()));
+        assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
+    }
+    for (index, (len, at)) in fields.into_iter().enumerate() {
+        let mut g = prefix(index);
+        assert!(!g.read_extra(Some(&input), [0, 0, len, at, 0, 0], |_| false));
         assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
     }
 }

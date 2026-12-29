@@ -8,6 +8,8 @@ authors.workspace = true
 [features]
 # Fixed x64 source commands via a one-shot user-mode decoder.
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
+# Foreground PIE commands using pinned OrbitaFS linker and libc components.
+test-source-dynamic = ["test-source-plan", "orbita-linux-abi/source-dynamic", "orbita-compat/source-dynamic"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
 # Only the pinned source reader may use a private supervisor-only APP chain.

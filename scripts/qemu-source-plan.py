@@ -148,9 +148,9 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             result.update(reader_sparse_rx_bytes=4096)
         result.update(reader_profile=reader_profile)
         if embedded:
-            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=1695":
+            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=2537":
                 raise ValueError("wrong embedded reader identity or size")
-            result.update(embedded_reader_bytes=1695)
+            result.update(embedded_reader_bytes=2537)
     if file_command is not None:
         result.update(command=file_command.name, program_sha256=sha256(file_command.program).hexdigest(),
                       input_bytes=len(file_command.data), output_sha256=sha256(output).hexdigest(),
@@ -172,15 +172,15 @@ def inspect(pkg, *, embedded=False):
                 raise ValueError("wrong test package")
 
 
-def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
-             embedded=False, file_command=None, reader_profile="baseline"):
+def authorize(qmp, out, root, verifier, *, check_renamed):
+    """Prove an ordinary home file is inert, then grant owner execute permission."""
     from gui_fixture import actions, gui
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "source")
 
     def send(*codes, hold):
         if len(codes) == 1:
-            codes = {";": ("semicolon",), "$": ("shift", "4"),
+            codes = {";": ("semicolon",), "=": ("equal",), "$": ("shift", "4"),
                      "?": ("shift", "slash")}.get(codes[0], codes)
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes], **{"hold-time": hold})
 
@@ -194,7 +194,7 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
     capture("terminal")
     # Neither fixture supplies execute permission. No denial starts a reader.
     checks = [("noexec", "old")]
-    if not copy and file_command is None:
+    if check_renamed:
         checks.append(("renamed", "renamed.orbimg"))
     for label, path in checks:
         command("./" + path)
@@ -213,6 +213,14 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
     before = serial.read_text(errors="replace")
     if not re.search(r"^native: Linux ring3 pid=\d+ calls=2 exit=0 ", before, re.M):
         raise ValueError("missing mode-setting command")
+    return command, capture, persisted, serial, before
+
+
+def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
+             embedded=False, file_command=None, reader_profile="baseline"):
+    command, capture, persisted, serial, before = authorize(
+        qmp, out, root, verifier, check_renamed=not copy and file_command is None)
+
     def measured(before, **extra):
         log = serial.read_text(errors="replace")
         if not log.startswith(before) or log.count("UEFI entry reached") != 1:

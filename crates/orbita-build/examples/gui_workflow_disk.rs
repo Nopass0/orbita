@@ -155,6 +155,40 @@ fn main() {
             assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
             image.0.sync_all().unwrap();
         }
+        _ if action.starts_with("seed-source-linked=") || action.starts_with("seed-source-linked-dd=") => {
+            // Only the raw executable and independent system components
+            // enter this fresh volume. Never seed executable permission.
+            let dir = std::path::Path::new(action.split_once('=').unwrap().1);
+            assert!(dir.is_absolute() && dir.is_dir(), "expected the test directory");
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            if action.starts_with("seed-source-linked-dd=") {
+                let input = dir.join("sample");
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut data = Vec::new();
+                File::open(input).unwrap().take(8193).read_to_end(&mut data).unwrap();
+                assert!((513..=8192).contains(&data.len()));
+                assert!(fs.write_file(&mut image, "/home/user/sample", &data));
+                assert_eq!(fs.read_file(&mut image, "/home/user/sample").as_deref(), Some(data.as_slice()));
+                assert!(fs.read_file(&mut image, "/home/user/clone").is_none());
+            }
+            for (name, target, max) in [
+                ("old", "/home/user/old", 1 << 20),
+                ("ld-orbita", "/system/lib/x86-64/ld-orbita.orbimg", 225576),
+                ("libc", "/system/lib/x86-64/libc.so.6.orbimg", 1995216),
+            ] {
+                let input = dir.join(name);
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut data = Vec::new();
+                File::open(input).unwrap().take(max + 1).read_to_end(&mut data).unwrap();
+                assert!(!data.is_empty() && data.len() <= max as usize);
+                assert!(fs.write_file(&mut image, target, &data));
+                assert_eq!(fs.read_file(&mut image, target).as_deref(), Some(data.as_slice()));
+            }
+            image.0.sync_all().unwrap();
+        }
         _ if action.starts_with("seed-source-copy=") => {
             // A disposable home disk, with NO import step or execute bit.
             // The guest must refuse 'old' before the explicit permission grant.

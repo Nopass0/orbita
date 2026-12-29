@@ -53,7 +53,23 @@ impl Code {
     }
 
     pub(crate) fn name(&self) -> &str {
+        #[cfg(all(feature = "source-dynamic", not(target_os = "orbita")))]
+        if self.span.start == 0 {
+            return super::LINKER;
+        }
         self.span.member(&self.volume).name
+    }
+
+    // A standalone system file has no v5 directory. Its only possible
+    // role is the interpreter, and it never selects a low-address root.
+    #[cfg(all(feature = "source-dynamic", not(target_os = "orbita")))]
+    pub(crate) fn system_linker(volume: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+        let image = super::desktop::read(&volume)?;
+        if image.fixed.is_some() || image.interpreter.is_some() {
+            return Err("invalid standalone command linker");
+        }
+        let end = u32::try_from(volume.len()).map_err(|_| "oversized command linker")?;
+        Ok(Self { volume, span: Span { name: 0, start: 0, end }, image })
     }
 }
 

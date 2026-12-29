@@ -34,7 +34,55 @@ pub(in crate::native) struct Gate {
     input: usize,
     output: usize,
     extra: Option<core::ops::Range<usize>>,
+    #[cfg(feature = "source-dynamic")]
+    names: Metadata,
 }
+
+/// An admission consumes the reader. A dynamically linked command never
+/// yields a directly executable console image.
+pub enum Launch<'a> {
+    /// Fixed or self-relocating program with no external dependencies.
+    Static(ConsoleImage<'a>),
+    /// A position-independent main requiring the pinned system linker.
+    #[cfg(feature = "source-dynamic")]
+    Linked(LinkedImage<'a>),
+}
+
+impl<'a> Launch<'a> {
+    fn image(&self) -> &ConsoleImage<'a> {
+        match self {
+            Self::Static(image) => image,
+            #[cfg(feature = "source-dynamic")]
+            Self::Linked(image) => &image.0,
+        }
+    }
+
+    /// The same immutable input previously given to the reader.
+    pub fn version(&self) -> Arc<Vec<u8>> {
+        self.image().version()
+    }
+
+    /// Count validated mappings without exposing an entry point to the caller.
+    pub fn regions(&self) -> usize {
+        self.image().program().regions().len()
+    }
+
+    /// Refuse to return a direct entry for an interpreter-dependent program.
+    pub fn into_static(self) -> Result<ConsoleImage<'a>> {
+        match self {
+            Self::Static(image) => Ok(image),
+            #[cfg(feature = "source-dynamic")]
+            Self::Linked(_) => Err(Error::Format),
+        }
+    }
+}
+
+#[cfg(feature = "source-dynamic")]
+mod linked;
+#[cfg(feature = "source-dynamic")]
+pub use linked::LinkedImage;
+#[cfg(feature = "source-dynamic")]
+use linked::Metadata;
 
 impl Gate {
     /// Nothing can switch the reader to ordinary file or SDK dispatch.
@@ -57,7 +105,8 @@ impl Gate {
         self.step != Step::Failed
     }
 
-    /// Allow one positional read between the prefix and the reply. The
+    /// Allow one table read and, only for linked profiles, four bounded
+    /// fields from a disjoint read-only mapping before the reply. The
     /// source is the same pinned stdin. No handle lookup or seek is involved.
     /// A denied range or failed user copy permanently closes the gate.
     pub(in crate::native) fn read_extra(
@@ -68,25 +117,41 @@ impl Gate {
     ) -> bool {
         let prior = core::mem::replace(&mut self.step, Step::Failed);
         let Some((bytes, used)) = input else { return false };
-        if prior != Step::Reply || self.extra.is_some() || fd != 0
+        if prior != Step::Reply || fd != 0
             || *used != self.input || offset < self.input as u64
-            || !offset.is_multiple_of(8) || !(32..=3584).contains(&len)
-            || !len.is_multiple_of(16)
             || offset.checked_add(len).is_none_or(|end| end > bytes.len() as u64)
         {
             return false;
         }
         let range = offset as usize..(offset + len) as usize;
-        if !copy(&bytes[range.clone()]) {
+        if let Some(table) = &self.extra {
+            #[cfg(feature = "source-dynamic")]
+            if !self.names.record(range.clone(), table.start) {
+                return false;
+            }
+            #[cfg(not(feature = "source-dynamic"))]
+            {
+                let _ = table;
+                return false;
+            }
+        } else {
+            if !offset.is_multiple_of(8) || !(32..=3584).contains(&len) || !len.is_multiple_of(16) {
+                return false;
+            }
+            self.extra = Some(range.clone());
+        }
+        if !copy(&bytes[range]) {
             return false;
         }
-        self.extra = Some(range);
         self.step = Step::Reply;
         true
     }
 
     pub(in crate::native) fn extra_bytes(&self) -> usize {
-        self.extra.as_ref().map_or(0, |range| range.len())
+        let bytes = self.extra.as_ref().map_or(0, |range| range.len());
+        #[cfg(feature = "source-dynamic")]
+        let bytes = bytes + self.names.bytes();
+        bytes
     }
 
     pub(in crate::native) fn finish<T>(
@@ -94,13 +159,23 @@ impl Gate {
         version: &Arc<Vec<u8>>,
         used: usize,
         reply: &[u8],
-        run: impl FnOnce(ConsoleImage<'_>, usize) -> T,
+        run: impl FnOnce(Launch<'_>, usize) -> T,
     ) -> Result<T> {
         if self.step != Step::Done || self.input != used || self.output != reply.len() {
             return Err(Error::Format);
         }
-        let program = validate_plan(version, used, reply, self.extra)?;
-        Ok(run(ConsoleImage { version, program }, used))
+        #[cfg(feature = "source-dynamic")]
+        let linked = self.names.complete()?;
+        #[cfg(not(feature = "source-dynamic"))]
+        let linked = false;
+        let program = validate_plan(version, used, reply, self.extra, linked)?;
+        let image = ConsoleImage { version, program };
+        #[cfg(feature = "source-dynamic")]
+        if linked {
+            let plan = LinkedImage::new(image, self.names)?;
+            return Ok(run(Launch::Linked(plan), used));
+        }
+        Ok(run(Launch::Static(image), used))
     }
 }
 
@@ -112,13 +187,15 @@ fn validate_plan<'a>(
     used: usize,
     reply: &[u8],
     extra: Option<core::ops::Range<usize>>,
+    linked: bool,
 ) -> Result<Program<'a>> {
     let relative = extra.is_some();
     let (head, body) = reply.split_at_checked(HEADER).ok_or(Error::Format)?;
     let count = word(head, 12) as usize;
     let nr = word(head, 16) as usize;
     if head[..8] != *b"ORBRNG\x01\x01"
-        || word(head, 20) != u32::from(relative)
+        || linked && !relative
+        || word(head, 20) != u32::from(relative) + u32::from(linked)
         || !(1..=MAX_AUX).contains(&count)
         || REQUEST + count * AUX != used
         || used > source.len()

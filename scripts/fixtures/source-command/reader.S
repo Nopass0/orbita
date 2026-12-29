@@ -1,11 +1,12 @@
 /*
- * One-shot Orbita ring-3 reader for fixed and self-relocating x86-64 commands.
- * Only stdin (including one bounded positional read), stdout and exit. No pathname or client code, no writable
+ * One-shot Orbita ring-3 reader for x86-64 console commands.
+ * Only bounded reads on the immutable stdin, stdout and exit. No writable
  * globals, no dynamic references. The kernel independently checks all
  * returned ranges against the original immutable input.
  *
  * Stack: 64-byte header, up to 64 x 56-byte entries, padding, then a
  * 24-byte reply header followed by at most 48 x 20-byte records.
+ * The final 40 bytes are private scratch and never enter the reply.
  */
 .section .text
 .global _start
@@ -69,6 +70,8 @@ _start:
     xor %r14d, %r14d
     xor %r15d, %r15d                /* Optional static TLS template. */
     xor %ebp, %ebp                  /* Optional PIE dynamic table. */
+    movq $0, 5080(%rsp)             /* Interpreter offset. */
+    movq $0, 5088(%rsp)             /* PHDR row. */
     lea 24(%r13), %rdi
 .Lnext:
     mov (%rsi), %eax
@@ -76,6 +79,8 @@ _start:
     je .Lload
     cmp $2, %eax                    /* PT_DYNAMIC */
     je .Ldynamic
+    cmp $3, %eax                    /* PT_INTERP */
+    je .Linterpreter
     cmp $7, %eax                    /* PT_TLS */
     je .Ltls
     cmp $0x6474e551, %eax           /* PT_GNU_STACK */
@@ -89,13 +94,44 @@ _start:
     cmp $4, %eax                    /* NOTE */
     je .Ladvance
     cmp $6, %eax                    /* PHDR */
-    je .Ladvance
+    jne .Lgnu
+    cmpq $0, 5088(%rsp)
+    jne .Lbad
+    mov %rsi, 5088(%rsp)
+    jmp .Ladvance
+.Lgnu:
     cmp $0x6474e550, %eax           /* GNU_EH_FRAME */
     je .Ladvance
     cmp $0x6474e552, %eax           /* GNU_RELRO */
     je .Ladvance
     cmp $0x6474e553, %eax           /* GNU_PROPERTY */
-    jne .Lbad                       /* Includes INTERP. */
+    jne .Lbad
+    jmp .Ladvance
+.Linterpreter:
+    /* The linker needs a PIE main with a canonical original PHDR table.
+     * The literal name is checked later in this process, never opened. */
+    cmpw $3, 16(%rsp)
+    jne .Lbad
+    cmpq $0, 5080(%rsp)
+    jne .Lbad
+    cmpl $4, 4(%rsi)
+    jne .Lbad
+    cmpq $28, 32(%rsi)
+    jne .Lbad
+    cmpq $28, 40(%rsi)
+    jne .Lbad
+    cmpq $1, 48(%rsi)
+    jne .Lbad
+    mov 8(%rsi), %rax
+    cmp 16(%rsi), %rax
+    jne .Lbad
+    imul $56, 12(%r13), %edx
+    add $64, %edx
+    cmp %rdx, %rax
+    jb .Lbad
+    cmp $0x100000-28, %rax
+    ja .Lbad
+    mov %rax, 5080(%rsp)
     jmp .Ladvance
 .Ldynamic:
     /* One writable table entirely inside an initialized RW load. A plain
@@ -248,6 +284,29 @@ _start:
     lea 24(%r13), %rsi
     jmp .Lowner
 .Ltable:
+    mov 5080(%rsp), %rax
+    test %rax, %rax
+    jz .Lmetadata_read
+    add $28, %eax
+    cmp %eax, 32(%r13)              /* Full interpreter in first R span. */
+    jb .Lbad
+    mov 5088(%rsp), %rsi
+    test %rsi, %rsi
+    jz .Lbad
+    cmpl $4, 4(%rsi)
+    jne .Lbad
+    cmpq $64, 8(%rsi)
+    jne .Lbad
+    cmpq $64, 16(%rsi)
+    jne .Lbad
+    imul $56, 12(%r13), %eax
+    cmp %rax, 32(%rsi)
+    jne .Lbad
+    cmp %rax, 40(%rsi)
+    jne .Lbad
+    cmpq $8, 48(%rsi)
+    jne .Lbad
+.Lmetadata_read:
     /* Both template checks are complete. Reuse the header scratch area.
      * pread64 can only target this single immutable stdin file version. */
     mov %r14d, 16(%r13)
@@ -278,9 +337,13 @@ _start:
     rep stosq
     xor %r8d, %r8d
     lea (%rsp,%rdx), %r9
-    /* Only tags 2..13, 20, 21, 23..28, 30, 32, 33 and the GNU slots.
-     * Reject NEEDED, TEXTREL, FILTER, AUXILIARY, AUDIT and unknown tags. */
+    /* The standalone profile still rejects every import. A separate
+     * linked profile requires exactly one dependency and version group.
+     * Neither accepts search paths, TEXTREL, FILTER, AUXILIARY or AUDIT. */
     movabs $0x1c35fb03ffc, %r10
+    cmpq $0, 5080(%rsp)
+    je .Ltag
+    movabs $0xfc35fb03ffe, %r10
 .Ltag:
     cmp %r9, %rsi
     jae .Lbad                       /* No terminating null. */
@@ -295,9 +358,24 @@ _start:
     je .Lgnu_hash
     cmp $0x6ffffffb, %rax
     je .Lflags
+    cmp $0x6ffffff0, %rax
+    je .Lversym
+    cmp $0x6ffffffe, %rax
+    je .Lneed
+    cmp $0x6fffffff, %rax
+    je .Lcount
     cmp $0x6ffffff9, %rax
     jne .Lbad
     mov $40, %eax
+    jmp .Lslot
+.Lversym:
+    mov $41, %eax
+    jmp .Lslot
+.Lneed:
+    mov $42, %eax
+    jmp .Lslot
+.Lcount:
+    mov $43, %eax
     jmp .Lslot
 .Lgnu_hash:
     mov $38, %eax
@@ -383,6 +461,12 @@ _start:
     movzbl 3(%r10), %r11d
     cmp $1, %r11d
     je .Lbyte_span
+    cmp $2, %r11d
+    jne .Lword
+    test $1, %ebx
+    jnz .Lbad
+    jmp .Lbyte_span
+.Lword:
     test $7, %ebx
     jnz .Lbad
 .Lbyte_span:
@@ -420,8 +504,99 @@ _start:
     add $4, %r10
     jmp .Lrule
 .Lpie_ok:
+    mov 5080(%rsp), %r10
+    test %r10, %r10
+    jz .Lstandalone
+    /* DT_NEEDED, STRTAB, SYMTAB, VERSYM, VERNEED, VERNEEDNUM.
+     * All pointers used for these positional reads must be relative
+     * offsets into the file-backed first read-only load. */
+    movabs $0xe0000000062, %rax
+    and %r8, %rax
+    movabs $0xe0000000062, %rcx
+    cmp %rcx, %rax
+    jne .Lbad
+    cmpq $1, 43*8(%r14)
+    jne .Lbad
+    mov 32(%r13), %r15d
+    mov 5*8(%r14), %rax
+    add 10*8(%r14), %rax
+    cmp %r15, %rax
+    ja .Lbad
+    mov 1*8(%r14), %rax
+    add $10, %rax
+    cmp 10*8(%r14), %rax
+    ja .Lbad
+    mov 42*8(%r14), %rax
+    add $16, %rax
+    cmp %r15, %rax
+    ja .Lbad
+.macro metadata
+    mov %rsp, %rsi
+    xor %edi, %edi
+    mov $17, %eax
+    syscall
+    cmp %rdx, %rax
+    jne .Lbad
+.endm
+    mov $28, %edx
+    metadata
+    lea .Lpath(%rip), %rdi
+    mov $28, %ecx
+    repe cmpsb
+    jne .Lbad
+    mov 5*8(%r14), %r10
+    add 1*8(%r14), %r10
+    mov $10, %edx
+    metadata
+    lea .Llibc(%rip), %rdi
+    mov $10, %ecx
+    repe cmpsb
+    jne .Lbad
+
+    /* Only one version group for that exact string table entry.
+     * Every auxiliary row is contiguous and belongs to this version.
+     * ld-orbita performs the symbol and version matches in user mode. */
+    mov 42*8(%r14), %r10
+    mov $16, %edx
+    metadata
+    cmpw $1, (%rsp)
+    jne .Lbad
+    mov 4(%rsp), %eax
+    cmp 1*8(%r14), %eax
+    jne .Lbad
+    cmpq $16, 8(%rsp)              /* vn_aux=16, vn_next=0 */
+    jne .Lbad
+    movzwl 2(%rsp), %edx
+    lea -1(%rdx), %eax
+    cmp $63, %eax
+    ja .Lbad
+    shl $4, %edx
+    add $16, %r10
+    lea (%r10,%rdx), %rax
+    cmp %r15, %rax
+    ja .Lbad
+    metadata
+.Lversion:
+    mov 8(%rsi), %eax
+    cmp 10*8(%r14), %eax
+    jae .Lbad
+    sub $16, %edx
+    jz .Lend_versions
+    cmpl $16, 12(%rsi)
+    jne .Lbad
+    add $16, %rsi
+    jmp .Lversion
+.Lend_versions:
+    cmpl $0, 12(%rsi)
+    jne .Lbad
+    movl $2, 20(%r13)              /* Linked, never direct entry. */
+.Lstandalone:
     mov %r12, %rdi
     jmp .Lsend
+.Lpath:
+    .asciz "/lib64/ld-linux-x86-64.so.2"
+.Llibc:
+    .asciz "libc.so.6"
 .Lrules:
     /* Pointer slot, optional size slot, required load flags, entry size. */
     .byte  3,  0, 6, 24            /* PLTGOT */
@@ -436,6 +611,8 @@ _start:
     .byte 26, 28, 6,  8            /* FINI_ARRAY */
     .byte 32, 33, 6,  8            /* PREINIT_ARRAY */
     .byte 38,  0, 4, 16            /* GNU_HASH */
+    .byte 41,  0, 4,  2            /* VERSYM */
+    .byte 42,  0, 4, 16            /* VERNEED */
     .byte  0,  0, 0,  0
 .Lreply:
     mov %r14d, 16(%r13)

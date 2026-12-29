@@ -911,11 +911,63 @@ pub(crate) fn command(
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
-    let pid = startup.pid;
     let size = volume.len();
     let began = super::monotonic_ms();
     let command = orbita_linux_abi::runtime::console::Foreground::new(volume, FOREGROUND_MS)?;
-    let fixed_image = command.needs_fixed();
+    bundle_foreground(root, startup, command.needs_fixed(), began, size, "ORBIMG", || {
+        orbita_linux_abi::runtime::console::run_checked(command, args, stdin, home)
+    })
+}
+
+/// A foreground linked main never receives a disk handle. Its user-mode
+/// reader has already retired and its access has been checked again.
+#[cfg(feature = "test-source-dynamic")]
+pub(crate) fn linked(
+    main: orbita_compat::native::image::source::LinkedImage<'_>,
+    path: &str,
+    (fs, device): (&orbita_fs::diskfs::OrbitaDiskFs, &mut crate::disk::SystemDisk),
+    startup: Startup,
+    args: &[String],
+    stdin: Option<Arc<Vec<u8>>>,
+    home: (orbita_fs::DesktopFiles<'_>, &str),
+) -> Result<orbita_shell::ConsoleOutput, String> {
+    use orbita_linux_abi::runtime::console::linked::{Linked, SYSTEM_BYTES};
+    let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
+    let root = foreground_root()?;
+    let pid = startup.pid;
+    let size = main.version().len();
+    let began = super::monotonic_ms();
+    let opened = source::micros();
+    let command = Linked::open(main, path, fs, device, FOREGROUND_MS).map_err(|error| {
+        orbita_platform::log_line_fmt(format_args!(
+            "source-linked: rejected pid={pid} stage=admission opened_us={opened} refused_us={}",
+            source::micros(),
+        ));
+        error
+    })?;
+    let verified = source::micros();
+    let mut mapped = None;
+    let result = bundle_foreground(root, startup, false, began, size, "linked", || {
+        command.run(args, stdin, home, || mapped = Some(source::micros()))
+    });
+    if let Some(mapped) = mapped {
+        orbita_platform::log_line_fmt(format_args!(
+            "source-linked: pid={pid} system_bytes={SYSTEM_BYTES} opened_us={opened} verified_us={verified} mapped_us={mapped}"
+        ));
+    }
+    result
+}
+
+fn bundle_foreground(
+    root: u64,
+    startup: Startup,
+    fixed_image: bool,
+    began: u64,
+    size: usize,
+    profile: &'static str,
+    run: impl FnOnce() -> Result<orbita_linux_abi::runtime::console::Output, String>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
+    let pid = startup.pid;
     let _startup = StartupGuard;
     #[cfg(feature = "test-sparse-tlb")]
     let tlb;
@@ -924,7 +976,7 @@ pub(crate) fn command(
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
         let _slice = desktop::Slice::command(root, fixed_image).ok_or("run: private command root unavailable")?;
-        let result = orbita_linux_abi::runtime::console::run_checked(command, args, stdin, home)?;
+        let result = run()?;
         #[cfg(feature = "test-sparse-tlb")]
         { tlb = scheduler::fresh_tlb(); }
         result
@@ -932,7 +984,7 @@ pub(crate) fn command(
     if cfg!(feature = "test-kit") {
         let end_us = (crate::gui::now_s() * 1_000_000.) as u64;
         orbita_platform::log_line_fmt(format_args!(
-            "native: ORBIMG command pid={pid} bytes={size} sdk=0 network=offline exit={} calls={} timers={} enosys={} stdout={} stderr={} elapsed_ms={}",
+            "native: {profile} command pid={pid} bytes={size} sdk=0 network=offline exit={} calls={} timers={} enosys={} stdout={} stderr={} elapsed_ms={}",
             output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
             output.stderr.len(), super::monotonic_ms().saturating_sub(began)
         ));

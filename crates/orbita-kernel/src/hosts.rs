@@ -126,7 +126,22 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err("run: foreground execution required".into());
         }
         let uid = env.login_uid().unwrap_or(1000);
-        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, image| {
+        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, launch| {
+            #[cfg(feature = "test-source-dynamic")]
+            if let orbita_compat::native::image::source::Launch::Linked(main) = launch {
+                let (disk_fs, disk) = self.system_disk.as_mut()
+                    .ok_or("run: system components unavailable")?;
+                let mut startup = orbita_process::startup::Startup::new(
+                    path, args.iter().map(String::as_str), [],
+                )?.with_identity(uid, uid);
+                startup.bounding_capabilities = 0;
+                let files = orbita_fs::DesktopFiles::bind(fs, uid)
+                    .map_err(|_| "run: desktop home access denied")?;
+                return crate::abi::foreign::linked(
+                    main, path, (&**disk_fs, &mut **disk), startup, args, stdin, (files, env.cwd()),
+                );
+            }
+            let image = launch.into_static().map_err(|_| "run: system components unavailable")?;
             self.exec_console(env, fs, path, image, args, stdin)
                 .ok_or("run: direct foreground service unavailable")?
         })
