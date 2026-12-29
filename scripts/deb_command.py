@@ -259,6 +259,9 @@ def closure(selection, report):
                 layout = source_layout.summarize(path)
                 if layout is not None:
                     report["source_layout"] = dict(layout, dependencies=sorted(direct))
+                    if os.environ.get("ORBITA_QA_SOURCE_READER") == "1":
+                        from source_reader_probe import probe
+                        report["host_reader"] = probe(path, layout)
     seen = set()
     available = 512 - sum(role in ("private", "helper") for role in selection.wanted.values())
     while pending:

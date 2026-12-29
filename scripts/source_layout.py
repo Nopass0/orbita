@@ -12,6 +12,27 @@ LIMIT = 512 << 20
 PAGE = 4096
 
 
+def table_order(spans, fields, offsets):
+    """Describe distances in a single R span, never raw dynamic pointers."""
+    labels = {4: "hash", 5: "strings", 6: "symbols", 7: "rela", 23: "plt",
+              0x6ffffef5: "gnu_hash", 0x6ffffff0: "versym", 0x6ffffffe: "versions"}
+    keys = (5, 6, 7, 10, 0x6ffffff0, 0x6ffffffe, 0x6fffffff)
+    if any(key not in fields for key in keys) or not offsets or max(offsets) >= fields[10]:
+        return None
+    order = sorted((fields[k], label) for k, label in labels.items() if k in fields)
+    first = order[0][0]
+    end = max(order[-1][0] + 1, fields[5] + fields[10])
+    if not any(s["flags"] == 4 and s["relative"] <= first and end <= s["relative"] + s["stored"]
+               for s in spans):
+        return None
+    order.append((fields[5] + min(offsets), "first_name"))
+    order.append((fields[5] + fields[10], "strings_end"))
+    order.sort()
+    return dict(order=[name for _, name in order],
+                gaps=[b[0] - a[0] for a, b in zip(order, order[1:])],
+                groups=fields[0x6fffffff])
+
+
 def inspect(stream, length):
     """Summarize a regular input in at most 64 + 64*56 + 32768 bytes."""
     def block(start, size):
@@ -60,7 +81,7 @@ def inspect(stream, length):
     report = dict(bytes=length, pie=kind == 3, abi=ident[7], header_count=count, table_offset=table,
                   mapped_span=(top - base + PAGE - 1) // PAGE * PAGE, spans=spans, **extra)
     if dynamic:
-        tags, offsets = [], []
+        tags, offsets, fields = [], [], {}
         for tag, value in TAG.iter_unpack(block(*dynamic)):
             if tag == 0:
                 break
@@ -68,10 +89,15 @@ def inspect(stream, length):
                 offsets.append(value)
             else:
                 tags.append(tag)
+                fields[tag] = value
         else:
             raise ValueError("unterminated dynamic table")
         report["dynamic"] = dict(offset=dynamic[0], bytes=dynamic[1], needed=len(offsets),
                                  tags=sorted(set(tags)), names_span=max(offsets) - min(offsets) if offsets else 0)
+
+        order = table_order(spans, fields, offsets) if kind == 3 and base == 0 else None
+        if order:
+            report["dynamic"]["tables"] = order
     return report
 
 

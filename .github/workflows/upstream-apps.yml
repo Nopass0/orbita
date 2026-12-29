@@ -30,13 +30,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify offline checks before using the network
-        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command test_source_layout
+        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command test_source_layout test_source_reader_probe
       - name: Build the local Orbita manifest reader
         if: matrix.package == 'telegram-android'
         run: cargo build --locked --release -p orbita-apk --example inspect-apk
       - name: Check the release transport and inspect the package without installing it
         env:
           VENDOR: ${{ matrix.package }}
+          ORBITA_QA_SOURCE_READER: '1'
         run: |
           extra=()
           if [[ "$VENDOR" == yandex || "$VENDOR" == discord ]]; then
