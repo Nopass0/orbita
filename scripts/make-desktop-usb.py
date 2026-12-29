@@ -187,7 +187,7 @@ def require_archive_only(volume, *, embedded=False):
         raise ValueError("unexpected system directory contents")
 
 
-def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=()):
+def build(output, loader, system, index, programs, *, compact_fat=False, extra=None, resources=(), tools=(), first=()):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
     if not output.name or output.name in (".", "..") or "@@" in str(parent):
@@ -200,10 +200,14 @@ def build(output, loader, system, index, programs, *, compact_fat=False, extra=N
         image = Path(temp) / "desktop.img"
         report = {}
         capacity = desktop_usb.CAPACITY
+        if first and compact_fat:
+            raise ValueError("fixed payload order requires the full-size comparison medium")
         if compact_fat:
             sectors = desktop_usb.compact_sectors({name: size for name, (size, _) in expected.items()})
             report["fat32"] = desktop_usb.create(image, loader, files, sectors=sectors)
             capacity = report["fat32"]["capacity"]
+        elif first:
+            desktop_usb.create(image, loader, files, first=first)
         else:
             desktop_usb.create(image, loader, files)
         for name, pin in expected.items():

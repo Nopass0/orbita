@@ -100,7 +100,19 @@ def partition(image):
     return f"{image}@@{START * 512}"
 
 
-def create(image, efi, files, *, sectors=None):
+def copy_order(efi, files, first=()):
+    """Place common payloads before varying EFI and metadata in paired tests only."""
+    entries = [(efi, "/EFI/BOOT/BOOTX64.EFI"), *files]
+    if not first:
+        return entries
+    unique = set(first)
+    sources = {target: source for source, target in entries[1:]}
+    if len(unique) != len(first) or len(sources) != len(entries) - 1 or not unique <= sources.keys():
+        raise ValueError("ambiguous or absent common USB payload")
+    return [(sources[name], name) for name in first] + [row for row in entries if row[1] not in unique]
+
+
+def create(image, efi, files, *, sectors=None, first=()):
     compact = sectors is not None
     if not compact:
         sectors = SECTORS
@@ -139,7 +151,7 @@ def create(image, efi, files, *, sectors=None):
     files = list(files)
     for directory in program_directories(target for _, target in files)[1:]:
         subprocess.run(["mmd", "-i", volume, "::" + directory], check=True, timeout=30)
-    for source, target in [(efi, "/EFI/BOOT/BOOTX64.EFI"), *files]:
+    for source, target in copy_order(efi, files, first):
         subprocess.run(["mcopy", "-i", volume, source.resolve(), "::" + target],
                        check=True, timeout=80)
     with image.open("rb") as stream:

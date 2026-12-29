@@ -22,6 +22,7 @@ import desktop_usb_groups as sizes
 import desktop_usb_csw as stages
 import desktop_usb_r128 as data_groups
 import desktop_usb_pairs as cases
+import desktop_usb_index as index_check
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -211,7 +212,7 @@ RANKS = ("first", "second", "third")
 MEDIA_POLICIES = cases.MEDIA_POLICIES
 MEASURED = cases.MEASURED
 WORKING = ("usb-work", "usb-touch")
-POLICIES = ("base", *cases.PAIRS)
+POLICIES = ("base", cases.FAST_FULL, *cases.PAIRS)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -308,7 +309,11 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     if len(set(hashes.values())) != 2:
         raise ValueError("comparison requires different release kernels")
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
-    expected_index = not full_system
+    mixed = variant == cases.FAST_INDEX
+    if (mixed and (not run_button or full_system is not None)) or (not mixed and type(full_system) is not bool):
+        raise ValueError("only fast-index compares different system modes and requires Run")
+    allocation = None
+    indices = {policy: policy == cases.FAST_INDEX if mixed else not full_system for policy in hashes}
     samples, frames = {}, {}
     guest, activities, probes = [], [], []
     by_policy = {p: [] for p in hashes}
@@ -322,18 +327,27 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     io = {policy: [] for policy in hashes}
     operations = {policy: [] for policy in hashes}
     for policy, digest in hashes.items():
+        expected_index = indices[policy]
         rows = []
         for rank in RANKS:
             sample = f"{rank}-{policy}"
             folder = out / (sample + ("-smp" if cpus == 2 else ""))
             data = json.loads((folder / "results.json").read_text())
-            if variant == cases.COMBINED:
+            if mixed:
+                located = index_check.checked(data.get("common_fat"), CLIENT)
+                if (allocation is not None and located != allocation
+                        or data.get("system_files") != index_check.metadata(CLIENT, expected_index)):
+                    raise ValueError("different USB allocation or unmatched system pins")
+                allocation = located
+            elif "common_fat" in data or "system_files" in data:
+                raise ValueError("unexpected comparison medium evidence")
+            if variant == cases.COMBINED or mixed:
                 cases.check_evidence(data.get("topology"), cpus)
                 if any(type(data.get(key)) is not int for key in
                        ("double_clicks", "run_clicks", "welcome_clicks", "device_writes")):
-                    raise ValueError("invalid combined pair counters")
+                    raise ValueError("invalid matched USB counters")
             elif "topology" in data:
-                raise ValueError("unexpected topology outside combined comparison")
+                raise ValueError("unexpected topology outside matched comparison")
             if (data["sample"] != folder.name or data["efi_sha256"] != digest
                     or data["program"] != CLIENT["MAIN"] or data["sha256"] != CLIENT["PROGRAM"][1]
                     or data["launched_from"] != "files" or data["network"] is not False
@@ -346,7 +360,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                 ops = data.get("device_read_operations_after_selection")
                 count = data["device_reads_after_selection_bytes"]
                 if (type(ops) is not int or type(count) is not int or not 0 < ops <= count // 512
-                        or count < CLIENT["SYSTEM"][0] or count % 512):
+                        or count < index_check.read_floor(CLIENT, expected_index) or count % 512):
                     raise ValueError("inconsistent USB device sample")
                 operations[policy].append(dict(bytes=count, operations=ops))
             elif "device_read_operations_after_selection" in data:
@@ -409,22 +423,29 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                                row["run_release_to_welcome"] + row["run_hold"] != row["press_to_welcome"]):
                 raise ValueError("mismatched Run press and release times")
             frames[folder.name] = frame_bounds(data, run_button)
+            if mixed and frames[folder.name] is None:
+                raise ValueError("the archive comparison requires QMP capture boundaries")
             rows.append(row)
         samples[policy] = rows
     medians = {p: {f: median(r[f] for r in rows) for f in fields} for p, rows in samples.items()}
     changes = [{f: b[f] - a[f] for f in fields}
                for a, b in zip(samples[control], samples[variant], strict=True)]
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
-                  gesture="run" if run_button else "double", system_index=not full_system,
+                  gesture="run" if run_button else "double",
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields},
                   **frame_timing.comparison(frames))
+    if mixed:
+        report.update(control=control, system_index_by_policy=indices, common_fat=allocation,
+                      system_files={p: index_check.metadata(CLIENT, flag) for p, flag in indices.items()})
+    else:
+        report["system_index"] = not full_system
     if cases.lookup(variant).switch:
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = operations
     if variant in (*MEDIA_POLICIES, *MEASURED):
         report.update(control=control, device_reads_after_selection_bytes=io)
-    if variant == cases.COMBINED:
+    if variant == cases.COMBINED or mixed:
         device = reader.deltas(operations, (control, variant), ("bytes", "operations"))
         report.update(topology=topology, device_pair=device,
                       paired_spread=dict(host_ns=replies.spread(changes),
@@ -562,7 +583,8 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
         report["topology"] = cases.confirm(before, receipts, check_cpus)
     if usb_pair:
         operations = final[1] - baseline[1]
-        if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
+        if (not 0 < operations <= reads // 512 or reads % 512
+                or reads < index_check.read_floor(CLIENT, not full_system)):
             raise ValueError("inconsistent USB device operations")
         report["device_read_operations_after_selection"] = operations
     if sample is not None:
@@ -579,6 +601,9 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:
         BUILD["require_archive_only"](volume)
+    if policy in cases.INDEX_POLICIES:
+        report.update(common_fat=index_check.allocation(root / "packages.img", CLIENT),
+                      system_files=index_check.metadata(CLIENT, not full_system))
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_USB_FILES_PASS", json.dumps(report), flush=True)
 
@@ -587,12 +612,16 @@ def boot_trial(args):
     # Bind the sample to the program and EFI verified on FAT readback.
     # No guest-supplied label or filename reaches the report.
     loaded = {}
+    mixed = getattr(args, "fast_index_pair", False)
 
     def media(path):
         if loaded:
             raise ValueError("one USB boot per sample")
-        data = BUILD["build"](path, args.efi, args.system, args.index, [args.program])
+        order = dict(first=index_check.inputs(CLIENT)) if mixed else {}
+        data = BUILD["build"](path, args.efi, args.system, args.index, [args.program], **order)
         files = data["files"]
+        if mixed:
+            index_check.check_files(CLIENT, files, BUILD["LOADER"], args.index is not None)
         if files[CLIENT["MAIN"]] != dict(zip(("bytes", "sha256"), CLIENT["PROGRAM"], strict=True)):
             raise ValueError("different program on launch medium")
         if (BUILD["DIRECTORY"] in files) != (args.index is not None):
@@ -602,7 +631,9 @@ def boot_trial(args):
     def trial(qmp, out, root, verifier):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         paired = {key: True for key in ("local_pair", "group_pair", "csw_pair", "r128_pair") if getattr(args, key, False)}
-        if getattr(args, "base_media_pair", False):
+        if mixed:
+            paired["check_cpus"] = 1
+        elif getattr(args, "base_media_pair", False):
             paired["check_cpus"] = 2 if args.check_ap else 1
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
                  run_button=args.run_button, full_system=args.index is None,
@@ -640,6 +671,8 @@ def main():
                         help="record device operations in both profiled reader kernels")
     parser.add_argument("--check-ap", action="store_true",
                         help="run a separate second-CPU series and require kernel worker receipts")
+    parser.add_argument("--fast-index-pair", action="store_true",
+                        help="compare the pinned archive and per-page index at the same physical file offsets")
     parser.add_argument("--base-media-pair", action="store_true",
                         help="count device operations in two ordinary, unprofiled USB kernels")
     parser.add_argument("--usb-pair", action="store_true",
@@ -655,7 +688,7 @@ def main():
     name = args.sample.partition("-")[2] if args.sample else None
     if not cases.valid_sample(name, switches(args), profile=args.usb_profile,
                               full=args.index is None, run=args.run_button):
-        parser.error("USB sample, pair and profile must match. Measured pairs need --run-button and --full-system")
+        parser.error("USB sample, pair, system mode, profile and Run gesture must match")
     if args.program.name != "Telegram":
         parser.error("use the original filename Telegram")
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])

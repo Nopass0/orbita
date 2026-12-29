@@ -56,15 +56,16 @@ class Pairs(unittest.TestCase):
             flags = {pair.switch} if pair.switch else set()
             for name in (variant, pair.control):
                 profile = name in api["MEASURED"]
-                self.assertTrue(cases.valid_sample(name, flags, profile=profile, full=True, run=True))
-                self.assertFalse(cases.valid_sample(name, flags, profile=not profile, full=True, run=True))
+                full = name != cases.FAST_INDEX
+                self.assertTrue(cases.valid_sample(name, flags, profile=profile, full=full, run=True))
+                self.assertFalse(cases.valid_sample(name, flags, profile=not profile, full=full, run=True))
                 if pair.switch:
                     for other in cases.PAIRS.values():
                         if other.switch and other.switch != pair.switch:
                             self.assertFalse(cases.valid_sample(name, flags | {other.switch},
-                                                                profile=profile, full=True, run=True))
-                    self.assertFalse(cases.valid_sample(name, flags, profile=profile, full=False, run=True))
-                    self.assertFalse(cases.valid_sample(name, flags, profile=profile, full=True, run=False))
+                                                                profile=profile, full=full, run=True))
+                    self.assertFalse(cases.valid_sample(name, flags, profile=profile, full=not full, run=True))
+                    self.assertFalse(cases.valid_sample(name, flags, profile=profile, full=full, run=False))
 
     def test_physical_boot_telemetry_precedes_the_launch_and_has_no_fallback(self):
         for cpus, snapshot in [(1, ONE), (2, TWO)]:

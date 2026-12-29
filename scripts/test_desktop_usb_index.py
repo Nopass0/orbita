@@ -1,0 +1,180 @@
+"""Offline guardrails for the ordinary fixed-geometry USB library comparison."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import desktop_usb
+import desktop_usb_index as check
+import desktop_usb_pairs as cases
+import frame_timing as ft
+from test_make_live_usb import sample_efi
+from test_qemu_desktop_usb import API, BOOT, OPEN
+
+
+CLIENT = API["CLIENT"]
+BUILD = API["BUILD"]
+FULL, INDEX = cases.INDEX_POLICIES
+
+
+def pin(data):
+    return len(data), sha256(data).hexdigest()
+
+
+class Boot(unittest.TestCase):
+    def test_fixed_flags_sample_and_one_system_mode_per_side(self):
+        self.assertEqual(cases.fields(INDEX),
+                         (INDEX, FULL, cases.FAST, "desktop-usb-index", "--fast-index-pair", "-", "1"))
+        self.assertIn(FULL, API["POLICIES"])
+        self.assertNotIn(INDEX, API["MEASURED"])
+        with self.assertRaises(ValueError):
+            cases.fields(FULL)
+        switch = {"--fast-index-pair"}
+        for name in (*API["POLICIES"], None):
+            for full in (True, False):
+                allowed = name == (FULL if full else INDEX)
+                self.assertIs(cases.valid_sample(name, switch, profile=False, full=full, run=True), allowed)
+                if allowed:
+                    self.assertFalse(cases.valid_sample(name, set(), profile=False, full=full, run=True))
+                    self.assertFalse(cases.valid_sample(name, switch, profile=True, full=full, run=True))
+
+    def test_program_and_archive_come_first_only_in_this_experiment(self):
+        first = check.inputs(CLIENT)
+        files = [(1, first[0]), (2, CLIENT["DIRECTORY"]), (3, first[1])]
+        ordered = desktop_usb.copy_order
+        self.assertEqual([a for a, _ in ordered(0, files)], [0, 1, 2, 3])
+        self.assertEqual([a for a, _ in ordered(0, iter(files), first)], [1, 3, 0, 2])
+        for extra, prefix in [([], ["missing"]), ([], first * 2), (files[:1], first)]:
+            with self.assertRaises(ValueError):
+                ordered(0, files + extra, prefix)
+
+    def test_no_fragment_alias_or_extra_cluster_tolerated(self):
+        key = CLIENT["MAIN"]
+        for line in [b"::/programs/Telegram <10-26> <30-39>\n",
+                     b"::/programs/telegram <10-26>\n", b"::/programs/Telegram <1-26>\nextra\n"]:
+            with patch.object(subprocess, "check_output", return_value=line), self.assertRaises(ValueError):
+                check.chain("image", key)
+
+    def test_verify_all_pins_and_count_the_same_cpu_and_io_on_both_sides(self):
+        trial = API["boot_trial"]
+        for name, index in [(FULL, None), (INDEX, 3)]:
+            args = SimpleNamespace(efi=1, system=2, index=index, program=4, fast_index_pair=True,
+                                   sample="first-" + name, run_button=True)
+            files = {BUILD["LOADER"]: dict(sha256="a"*64)}
+            for key, source in (("LIBRARIES", "SYSTEM"), ("MAIN", "PROGRAM"), ("DIRECTORY", "INDEX")):
+                if key != "DIRECTORY" or index:
+                    files[CLIENT[key]] = dict(zip(("bytes", "sha256"), CLIENT[source], strict=True))
+            build = Mock(return_value={"files": files})
+            with patch.dict(BUILD, build=build), patch.dict(trial.__globals__, exercise=Mock()) as env:
+                exercise = trial(args)
+                args.pkg(0)
+                build.assert_called_once_with(0, 1, 2, index, [4], first=check.inputs(CLIENT))
+                exercise(5, 6, 7, 8)
+                env["exercise"].assert_called_once_with(
+                    5, 6, 7, 8, sample=("first-" + name, "a"*64), full_system=index is None,
+                    run_button=True, usb_pair=True, check_cpus=1)
+                for changed in ({CLIENT["LIBRARIES"]: {}}, {CLIENT["DIRECTORY"]: {}}, {"extra": {}}):
+                    with patch.dict(files, changed), self.assertRaises(ValueError):
+                        trial(args)
+                        args.pkg(0)
+
+    @unittest.skipUnless(all(shutil.which(c) for c in ("mkfs.fat", "mcopy", "mdir", "mmd", "mshowfat")),
+                         "FAT utilities required")
+    def test_actual_fat_chains_ignore_different_efi_lengths_and_the_extra_index(self):
+        build = BUILD["build"]
+        with TemporaryDirectory() as temp, patch.dict(build.__globals__, PROFILE=Path(temp)):
+            root = Path(temp)
+            client = dict(CLIENT)
+            for filename, key, size, lock in (("desktop.tar", "SYSTEM", 8193, "source-desktop"),
+                                              ("desktop.idx", "INDEX", 4500, "source-desktop-index"),
+                                              ("Telegram", "PROGRAM", 15199, "")):
+                data = bytes(range(256)) * (size // 256) + bytes(size % 256)
+                (root / filename).write_bytes(data)
+                client[key] = pin(data)
+                if lock:
+                    (root / (lock + ".lock")).write_text("%d %s\n" % client[key])
+            shapes = []
+            for count, index in [(0, None), (12345, root / "desktop.idx")]:
+                efi = root / "loader.efi"
+                efi.write_bytes(sample_efi() + b"usb: protected BOT capacity=" + bytes(count))
+                image = root / f"{count}.img"
+                result = build(image, efi, root / "desktop.tar", index, [root / "Telegram"],
+                               first=check.inputs(client))
+                check.check_files(client, result["files"], BUILD["LOADER"], index is not None)
+                shapes.append(check.allocation(image, client))
+            self.assertEqual(shapes[0], shapes[1])
+            self.assertEqual(shapes[0]["archive"][1] + 1, shapes[0]["program"][0])
+
+
+class Summary(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.compare = API["compare"]
+        self.args = self.root, INDEX, self.root / FULL, self.root / INDEX
+        self.options = dict(run_button=True, full_system=None)
+        overlay = patch.dict(self.compare.__globals__, review_frames=Mock())
+        overlay.start()
+        self.addCleanup(overlay.stop)
+        end = 7 + (CLIENT["SYSTEM"][0] - 1) // 4096
+        self.layout = dict(first_data_lba=3872, sectors_per_cluster=8, archive=[7, end],
+                           program=[end + 1, end + 1 + (CLIENT["PROGRAM"][0] - 1) // 4096])
+        for name in FULL, INDEX:
+            (self.root / name).write_bytes(name.encode())
+            for rank in API["RANKS"]:
+                folder = self.root / f"{rank}-{name}"
+                folder.mkdir()
+                full = name == FULL
+                reads = (64 if full else 42) << 20
+                r = API["result"](BOOT, BOOT + OPEN, .3, reads, run_button=True, full_system=full)
+                first = ft.Sample(60, 70 if full else 90)
+                prior, login = ft.Sample(40, 50), ft.Sample(570, 590)
+                r.update(sample=folder.name, efi_sha256=sha256(name.encode()).hexdigest(),
+                         system_files=check.metadata(CLIENT, not full), topology=cases.topology(1),
+                         common_fat=self.layout, device_read_operations_after_selection=1000 if full else 1200,
+                         host_observed_ns=API["observed"](1, 20, first.finish, 120, 150, 500, 590, released=11))
+                ft.add(r, dict(press_to_welcome=ft.bounds(1, prior, first),
+                               run_release_to_welcome=ft.bounds(11, prior, first),
+                               press_to_stable_welcome=ft.bounds(1, first, ft.Sample(100, 120)),
+                               button_press_to_login=ft.bounds(150, None, login),
+                               button_release_to_login=ft.bounds(500, None, login)))
+                (folder / "results.json").write_text(json.dumps(r))
+
+    def test_keeps_slowdowns_and_reduced_device_traffic_separate(self):
+        report = self.compare(*self.args, **self.options)
+        self.assertEqual(report["control"], FULL)
+        self.assertEqual(report["system_index_by_policy"], {FULL: False, INDEX: True})
+        self.assertNotIn("system_index", report)
+        self.assertEqual(report["common_fat"], self.layout)
+        self.assertEqual(report["paired_median_ns"]["press_to_welcome"], 20)
+        self.assertEqual(report["device_pair"]["paired_median"], dict(bytes=-(22 << 20), operations=200))
+        self.assertEqual(len(report[ft.KEY]["samples"]), 6)
+        for kwargs in [dict(full_system=False), dict(full_system=True), dict(cpus=2), dict(run_button=False)]:
+            with self.assertRaises(ValueError):
+                self.compare(*self.args, **{**self.options, **kwargs})
+
+    def test_rejects_wrong_geometry_pins_timings_and_counter_origins(self):
+        shifted = dict(self.layout, first_data_lba=self.layout["first_data_lba"] + 2)
+        for name in FULL, INDEX:
+            path = self.root / ("third-" + name) / "results.json"
+            data = json.loads(path.read_text())
+            bad = [dict(common_fat=shifted), dict(common_fat=dict(self.layout, sectors_per_cluster=4)),
+                   dict(common_fat=dict(self.layout, archive=[7, 9])), dict(common_fat=None),
+                   dict(system_index=name == FULL), dict(system_files=check.metadata(CLIENT, name == FULL)),
+                   dict(guest_start={}), dict(topology=cases.topology(2)), dict(device_writes=True),
+                   dict(device_read_operations_after_selection=0),
+                   dict(device_reads_after_selection_bytes=check.read_floor(CLIENT, name == INDEX) - 512)]
+            for change in bad:
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    path.write_text(json.dumps({**data, **change}))
+                    self.compare(*self.args, **self.options)
+            with self.assertRaises(ValueError):
+                path.write_text(json.dumps({k: v for k, v in data.items() if k != ft.KEY}))
+                self.compare(*self.args, **self.options)
+            path.write_text(json.dumps(data))
