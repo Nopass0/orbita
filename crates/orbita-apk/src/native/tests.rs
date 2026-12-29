@@ -1880,3 +1880,48 @@ fn signed_toolbar_screen_uses_the_same_menu_callbacks_on_both_targets() {
     assert_eq!(count(select, &[true, true, true]), (3, 11));
     assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
 }
+
+#[test]
+fn signed_bootslots_screen_keeps_the_super_order_and_secondary_context_helper() {
+    use crate::dex::{Call, Fault};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/bootslots/BootSlots.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let app = p.application.as_ref().unwrap();
+    let create = app.create.unwrap();
+    let method = p.methods[create].as_ref().unwrap();
+    let g = method.guard.unwrap();
+    assert_eq!(
+        (g.kind, g.first, g.limit, g.handler),
+        (Fault::ContextSetup, 1, 5, 6)
+    );
+    for fault in [
+        Fault::ContextSetup,
+        Fault::Io,
+        Fault::Number,
+        Fault::NoActivity,
+        Fault::NoPackage,
+    ] {
+        assert!(!g.catches(2, fault));
+    }
+    assert!(matches!(
+        method.ops[8],
+        Op::Invoke {
+            target: Call::AppCreate,
+            ..
+        }
+    ));
+    assert!(matches!(method.ops[9], Op::Invoke{target:Call::Local(id),..} if id>create));
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(create, &[false, false]), (12, 15));
+    let home = &p.screens[&p.entry];
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[true]), (17, 21));
+    let clicks = &p.xml_clicks[&home.init];
+    assert_eq!(count(clicks["clear"], &[false]), (13, 16));
+    assert_eq!(count(clicks["open"], &[false, false, true]), (17, 20));
+}

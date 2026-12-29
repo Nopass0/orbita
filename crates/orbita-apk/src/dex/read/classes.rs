@@ -475,7 +475,11 @@ pub(super) fn read(
                 && instance.is_none()
                 && (instances != 0 || virtuals != 0))
             || (base && (statics != 0 || direct != 1 || virtuals > 1))
-            || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 2))
+            || (application
+                && (statics > application::owner::MAX_SLOTS
+                    || instances != 0
+                    || direct != 1
+                    || virtuals > 2))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
         {
@@ -517,6 +521,8 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 let kind = match (is_static, member.ty) {
+                    (true, ty) if application => application::owner::slot(name, ty, access)?,
+
                     (false, "I") if instance.is_some() => {
                         instances::integer(instance.ok_or(Bad)?, i, access)?
                     }

@@ -575,7 +575,7 @@ impl Compiler<'_> {
                     match (code, field) {
                         // Only the defining class can read or write its
                         // slot. Other DEX files call a checked static method.
-                        (0x62 | 0x69, Field::AppContext)
+                        (0x62 | 0x69, Field::AppContext | Field::ApplicationSlot(_))
                             if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
                         {
                             Op::StaticContext {
@@ -685,6 +685,7 @@ impl Compiler<'_> {
                                 Field::Static(_)
                                     | Field::StaticBoolean(_)
                                     | Field::AppContext
+                                    | Field::ApplicationSlot(_)
                                     | Field::Utf8
                                     | Field::Device(_)
                                     | Field::Label(_)

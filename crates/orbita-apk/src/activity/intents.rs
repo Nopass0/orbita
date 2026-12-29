@@ -892,6 +892,117 @@ mod tests {
     const JOT: &[u8] = include_bytes!("../../tests/jot/Jot.apk");
 
     #[test]
+    fn bootslots_screen_preserves_owner_and_context_before_the_real_super() {
+        use crate::dex::{Call, SlotType};
+        let pkg = Package::inspect(include_bytes!("../../tests/bootslots/BootSlots.apk").to_vec())
+            .unwrap();
+        pkg.installable().unwrap();
+        let p = pkg.program.as_ref().unwrap();
+        let app = p.application.as_ref().unwrap();
+        let create = app.create.unwrap();
+        let field = |kind| {
+            p.fields
+                .iter()
+                .position(|f| *f == Field::ApplicationSlot(kind))
+                .unwrap() as u16
+        };
+        let instance = field(SlotType::Instance);
+        let context = field(SlotType::Context);
+        let helper = p
+            .fields
+            .iter()
+            .position(|f| *f == Field::AppContext)
+            .unwrap() as u16;
+        let fresh = || {
+            State::initial_state(p, Intent::new(p.entry), Default::default(), None, None).unwrap()
+        };
+        let mut state = fresh();
+        let mut frame = Frame::new(p, create, &[Value::Application]).unwrap();
+        assert!(
+            state
+                .static_context(p, &mut frame, instance, 1, true)
+                .is_err()
+        );
+        frame.ip = 2;
+        assert!(
+            state
+                .static_context(p, &mut frame, instance, 0, false)
+                .is_err()
+        );
+        frame.ip = 1;
+        for invalid in [
+            Value::This,
+            Value::Int(0),
+            Value::BaseContext,
+            Value::Int(1),
+        ] {
+            frame.put(1, invalid);
+            assert!(
+                state
+                    .static_context(p, &mut frame, instance, 1, true)
+                    .is_err()
+            );
+        }
+        assert_eq!(state.contexts.load(instance), Ok(Value::Int(0)));
+        frame.put(1, Value::Application);
+        assert!(
+            state
+                .static_context(p, &mut frame, context, 1, true)
+                .is_err()
+        );
+        state
+            .static_context(p, &mut frame, instance, 1, true)
+            .unwrap();
+        frame.ip = 2;
+        state
+            .static_context(p, &mut frame, instance, 0, false)
+            .unwrap();
+        let actor = frame.get(0).unwrap();
+        assert_eq!(actor, Value::Application);
+        let mut budget = Budget::new(&state).unwrap();
+        let value = state
+            .platform(p, Call::ApplicationContext, &[actor], &mut budget)
+            .unwrap()
+            .unwrap();
+        frame.put(0, value);
+        frame.ip = 5;
+        state
+            .static_context(p, &mut frame, context, 0, true)
+            .unwrap();
+        frame.ip = 8;
+        frame.put(0, Value::Int(0));
+        state
+            .static_context(p, &mut frame, context, 0, false)
+            .unwrap();
+        assert_eq!(frame.get(0), Ok(Value::Application));
+        assert_eq!(state.contexts.load(helper), Ok(Value::Int(0)));
+        assert_eq!(fresh().contexts.load(instance), Ok(Value::Int(0)));
+        assert_eq!(fresh().contexts.load(context), Ok(Value::Int(0)));
+        assert_eq!(app.super_ip(Call::AppCreate), 9);
+        for ip in [1, 5, 8, 10] {
+            assert!(
+                state
+                    .application_super(p, Call::AppCreate, create, ip, &[actor])
+                    .is_err()
+            );
+        }
+        assert!(
+            state
+                .application_super(p, Call::AppCreate, create, 9, &[Value::This])
+                .is_err()
+        );
+        state
+            .application_super(p, Call::AppCreate, create, 9, &[actor])
+            .unwrap();
+        state.attached = true;
+        assert!(
+            state
+                .static_context(p, &mut frame, context, 0, false)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn relocated_listener_binds_only_its_live_activity_without_running_apk() {
         let pkg =
             Package::inspect(include_bytes!("../../tests/capture/Capture.apk").to_vec()).unwrap();

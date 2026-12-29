@@ -1,8 +1,9 @@
-//! A field-free Application is attached before the first Activity. Only the
+//! The Application is attached before the first Activity. Only the
 //! manifest may choose its entry. Verify the entire chain before binding a
 //! single super call to an APK method, even across different DEX files.
 use super::*;
 
+pub(super) mod owner;
 mod preferences;
 pub(super) use preferences::guarded_preferences;
 
@@ -15,6 +16,7 @@ pub(crate) struct Application {
     // helper. A forward null guard can only shorten the executed path.
     pub steps: usize,
     terminal: Methods,
+    slot_prefixes: Vec<(usize, usize)>,
 }
 
 impl Application {
@@ -22,10 +24,21 @@ impl Application {
     pub(crate) fn terminal(&self, call: Call, id: usize) -> bool {
         self.terminal.role(id) == Some(call)
     }
+
+    pub(crate) fn owns_slot(&self, method: usize, ip: usize) -> bool {
+        self.slot_prefixes
+            .iter()
+            .any(|&(owner, len)| method == owner && (1..=len).contains(&ip))
+    }
+
+    pub(crate) fn super_ip(&self, call: Call) -> usize {
+        self.terminal.prelude(call).ops + 1
+    }
 }
 
 #[derive(Default)]
 struct Methods {
+    prefix: owner::Prefix,
     init: Option<usize>,
     attach: Option<usize>,
     create: Option<usize>,
@@ -177,6 +190,9 @@ impl<'a> Chain<'a> {
             return Methods::ordinary(ops);
         };
         let kind = level.methods.role(global).ok_or(Bad)?;
+        let code = code
+            .get(level.methods.prelude(kind).words * 2..)
+            .ok_or(Bad)?;
         let slot = u16::from_le_bytes(code.get(2..4).ok_or(Bad)?.try_into().unwrap()) as usize;
         let callee = unit.methods.get(slot).ok_or(Bad)?;
         if (kind == Call::AppCreate && level.bridge_create && ops.len() != 2)
@@ -212,6 +228,7 @@ impl<'a> Chain<'a> {
             return Ok(None);
         };
         let mut terminal = Methods::default();
+        let mut slot_prefixes = Vec::new();
         let mut entry = Methods::default();
         let mut public_attach = false;
         let mut steps = 0usize;
@@ -259,7 +276,10 @@ impl<'a> Chain<'a> {
                     // of this method to an ordinary local dispatch.
                     let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
-                    if method.guard.is_some() {
+                    if method
+                        .guard
+                        .is_some_and(|guard| guard.kind != Fault::ContextSetup)
+                    {
                         if kind != Call::AppCreate || m.role(id) != Some(kind) {
                             return Err(Error::Framework);
                         }
@@ -291,7 +311,11 @@ impl<'a> Chain<'a> {
                         })?;
                     }
                     let method = methods[id].as_mut().ok_or(Bad)?;
-                    let Some(Op::Invoke { target, .. }) = method.ops.first_mut() else {
+                    let prefix = m.prelude(kind);
+                    if prefix.ops != 0 {
+                        slot_prefixes.push((id, prefix.ops));
+                    }
+                    let Some(Op::Invoke { target, .. }) = method.ops.get_mut(prefix.ops) else {
                         return Err(Bad);
                     };
                     if *target != kind {
@@ -301,6 +325,9 @@ impl<'a> Chain<'a> {
                         *target = Call::Local(parent);
                     } else {
                         *last = Some(id);
+                        if kind == Call::AppCreate {
+                            terminal.prefix = prefix;
+                        }
                     }
                 }
             }
@@ -317,6 +344,7 @@ impl<'a> Chain<'a> {
             create: entry.create,
             steps,
             terminal,
+            slot_prefixes,
         }))
     }
 }
@@ -341,6 +369,14 @@ pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
 }
 
 impl Methods {
+    fn prelude(&self, kind: Call) -> owner::Prefix {
+        if kind == Call::AppCreate {
+            self.prefix
+        } else {
+            owner::Prefix::default()
+        }
+    }
+
     fn role(&self, id: usize) -> Option<Call> {
         if Some(id) == self.init {
             Some(Call::AppInit)
@@ -381,7 +417,9 @@ impl Methods {
             return Self::ordinary(ops);
         };
         let params = if expected == AppAttach { 2 } else { 1 };
-        // The first instruction is the corresponding invoke-direct/super
+        let prefix = self.prelude(expected);
+        let ops = ops.get(prefix.ops..).ok_or(Bad)?;
+        // After any verified local stores, require invoke-direct/super
         // on the unmodified receiver and, for attach, the original Context.
         let [
             Op::Invoke { target, argc, args },
@@ -399,7 +437,7 @@ impl Methods {
         {
             return Err(Error::Framework);
         }
-        body_ops(expected, registers, params, body, helper)
+        body_with_contexts(expected, registers, params, body, prefix.contexts, helper)
     }
 }
 
@@ -509,6 +547,17 @@ fn body_ops(
     registers: usize,
     params: usize,
     body: &[Op],
+    helper: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    body_with_contexts(kind, registers, params, body, 0, helper)
+}
+
+fn body_with_contexts(
+    kind: Call,
+    registers: usize,
+    params: usize,
+    body: &[Op],
+    initialized: u64,
     mut helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     use Call::*;
@@ -523,6 +572,11 @@ fn body_ops(
         Class,
     }
     let mut values = [Kind::Other; MAX_REGISTERS];
+    let mut mask = initialized;
+    while mask != 0 {
+        *values.get_mut(mask.trailing_zeros() as usize).ok_or(Bad)? = Kind::Context;
+        mask &= mask - 1;
+    }
     let first = registers.checked_sub(params).ok_or(Bad)?;
     values
         .get_mut(first..registers)
@@ -646,6 +700,7 @@ mod tests {
             init: Some(1),
             attach: None,
             create: Some(4),
+            ..Methods::default()
         };
         let end = || Op::Return(None);
         assert!(

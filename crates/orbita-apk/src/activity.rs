@@ -797,7 +797,7 @@ impl State {
         } else {
             params == [Value::Application]
         };
-        if !valid || !app.terminal(target, method) || ip != 1 {
+        if !valid || !app.terminal(target, method) || ip != app.super_ip(target) {
             return Err(Bad);
         }
         if target == Call::AppAttach {
@@ -1645,14 +1645,7 @@ impl State {
                     register,
                     field,
                 } => {
-                    if p.fields.get(usize::from(field)) != Some(&Field::AppContext) {
-                        return Err(Bad);
-                    }
-                    if store {
-                        self.contexts.store(field, frame.get(register)?)?;
-                    } else {
-                        frame.put(register, self.contexts.load(field)?);
-                    }
+                    self.static_context(p, frame, field, register, store)?;
                 }
                 Op::GetObject(dst, array, index) => {
                     let value = match (frame.get(array)?, frame.get(index)?) {

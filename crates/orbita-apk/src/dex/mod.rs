@@ -206,6 +206,13 @@ pub(super) enum FragmentField {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlotType {
+    Instance,
+    Application,
+    Context,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     Fragment(FragmentField),
     // A final Activity reference or a private per-instance slot.
@@ -219,6 +226,7 @@ pub(super) enum Field {
     Static(i32),
     StaticBoolean(bool),
     AppContext,
+    ApplicationSlot(SlotType),
     Device(crate::device::Property),
     Label(&'static str),
     Literal(u16),
@@ -584,6 +592,9 @@ pub(super) enum Fault {
     NoActivity,
     NoPackage,
     Number,
+    // Describes a statically non-throwing local Context access. It
+    // cannot intercept a service failure or any other Java exception.
+    ContextSetup,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -596,7 +607,8 @@ pub(super) struct Guard {
 
 impl Guard {
     pub fn catches(self, ip: usize, error: Fault) -> bool {
-        self.first as usize <= ip
+        self.kind != Fault::ContextSetup
+            && self.first as usize <= ip
             && ip < self.limit as usize
             && (self.kind == error || (self.kind == Fault::Io && error == Fault::Missing))
     }

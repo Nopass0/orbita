@@ -178,13 +178,20 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(calls, ((2, 2), (33, 43), (8, 11), (8, 14), (6, 14),
                                  (4, 4), (8, 11), (2, 2), (33, 43)))
 
+    def test_two_dex_files_recreate_application_fields_on_reopen(self):
+        argv, frames, calls = ci.scenario("bootslots")
+        self.assertEqual(argv, ["qemu-apk-bootslots.py"])
+        self.assertEqual(frames, ("opened", "cleared", "recovered", "cleared-again", "reopened"))
+        start = ((14, 17), (2, 2), (17, 21))
+        self.assertEqual(calls, (*start, (13, 16), (17, 20), (13, 16), *start))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

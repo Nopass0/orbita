@@ -1,6 +1,7 @@
 //! Typed terminal exceptions for content streams and Android intents.
 //! Decimal parsing also permits one straight-line recovery with a forward join.
-//! No general throw, rethrow, nested try or catch-all.
+//! No general throw, rethrow or nested try. A single discard handler
+//! for proven local Application references is decoded separately.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -167,6 +168,56 @@ impl Pending {
     pub(super) fn dispatch(self) -> bool {
         self.kind == Fault::NoActivity
     }
+    // Only the manifest Application's verifier may request this shape.
+    // Exactly one catch-all, with no typed alternatives. The handler must
+    // immediately rejoin after discarding the exception register. The
+    // typed pre-super verifier proves every protected operation separately.
+    pub(super) fn context_setup(d: &File<'_>, code: usize, words: usize) -> Result<Self> {
+        Self::first_context_handler(d, code, words, 1)
+    }
+
+    // The executable linker always requires exactly one try_item. Static
+    // inspection may inspect the first item in a method with more handlers.
+    pub(super) fn first_context_handler(
+        d: &File<'_>,
+        code: usize,
+        words: usize,
+        tries: usize,
+    ) -> Result<Self> {
+        if !(1..=16).contains(&tries) {
+            return Err(Bad);
+        }
+        let mut at = code
+            .checked_add(words.checked_mul(2).ok_or(Bad)?)
+            .ok_or(Bad)?;
+        if words % 2 != 0 {
+            if d.u16(at)? != 0 {
+                return Err(Bad);
+            }
+            at += 2;
+        }
+        let first = d.word(at)?;
+        let limit = first.checked_add(d.u16(at + 4)?).ok_or(Bad)?;
+        let list = at + 8 * tries;
+        if first >= limit
+            || limit >= words
+            || d.u16(at + 6)? != 1
+            || d.at(list, 2)? != [tries as u8, 0]
+        {
+            return Err(Error::Framework);
+        }
+        let handler = usize::from(d.at(list + 2, 1)?[0]);
+        if handler >= 128 || handler != limit + 1 || handler + 1 >= words {
+            return Err(Error::Framework);
+        }
+        Ok(Self {
+            first,
+            limit,
+            handler,
+            kind: Fault::ContextSetup,
+        })
+    }
+
     pub(in crate::dex) fn resolve(self, starts: &[u16], ops: &[Op]) -> Result<Guard> {
         let start = |index: usize| {
             starts
@@ -185,6 +236,20 @@ impl Pending {
             || !matches!(ops.get(id - 1), Some(Op::Return(_) | Op::Goto(_)))
         {
             return Err(Bad);
+        }
+        if self.kind == Fault::ContextSetup {
+            if limit + 1 != handler
+                || !matches!(ops.get(usize::from(limit)), Some(Op::Goto(target)) if *target==handler+1)
+                || !matches!(ops.get(id), Some(Op::DiscardException(_)))
+            {
+                return Err(Error::Framework);
+            }
+            return Ok(Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            });
         }
         if self.decimal() {
             let guard = Guard {
@@ -313,6 +378,49 @@ mod tests {
     fn table() -> [u8; 20] {
         // 4 code units followed by one [0,1) try and a handler at code unit 2.
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 2]
+    }
+
+    #[test]
+    fn bootslots_screen_handler_is_local_and_cannot_swallow_a_service_error() {
+        // 21 units, 2-byte zero padding, [2,10), a single untyped
+        // handler at 11. This shape is not a general IO catch.
+        let mut raw = [0u8; 55];
+        raw[44..].copy_from_slice(&[2, 0, 0, 0, 8, 0, 1, 0, 1, 0, 11]);
+        let pending = Pending::context_setup(&File(&raw), 0, 21).unwrap();
+        assert!(parse(&File(&raw), 0, 21, &[IO]).is_err());
+        let mut starts = [u16::MAX; 21];
+        for (pc, ip) in [(2, 1), (10, 5), (11, 6), (12, 7)] {
+            starts[pc] = ip;
+        }
+        let mut ops = [Op::Nop; 8];
+        ops[5] = Op::Goto(7);
+        ops[6] = Op::DiscardException(0);
+        let guard = pending.resolve(&starts, &ops).unwrap();
+        for error in [Fault::Io, Fault::NoActivity, Fault::ContextSetup] {
+            assert!(!guard.catches(2, error));
+        }
+        for (ip, op) in [(5, Op::Goto(6)), (5, Op::Return(None)), (6, Op::Nop)] {
+            let mut bad = ops;
+            bad[ip] = op;
+            assert!(pending.resolve(&starts, &bad).is_err());
+        }
+        for (at, value) in [
+            (42, 1),
+            (44, 20),
+            (48, 0),
+            (50, 2),
+            (52, 2),
+            (53, 1),
+            (54, 10),
+            (54, 128),
+        ] {
+            let mut bad = raw;
+            bad[at] = value;
+            assert!(Pending::context_setup(&File(&bad), 0, 21).is_err());
+        }
+        for n in 0..raw.len() {
+            assert!(Pending::context_setup(&File(&raw[..n]), 0, 21).is_err());
+        }
     }
 
     #[test]

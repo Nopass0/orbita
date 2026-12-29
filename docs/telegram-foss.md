@@ -559,6 +559,48 @@ ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib \
 и [личный каталог](apk-native.md#каталог-данных-текущего-приложения).
 Размер пакета превышает предел обычного установщика.
 
+Для этого выпуска порог 4 относится лишь к одному сравнению AndroidX.
+В манифесте Telegram FOSS 49279 указан
+[`minSdkVersion`](https://developer.android.com/guide/topics/manifest/uses-sdk-element)
+19. Объём обязательств платформы для такого уровня описан в
+[требованиях совместимости Android 4.4](https://source.android.com/docs/compatibility/4.4/android-4.4-cdd).
+
+### Проверка начала Application.onCreate
+
+Запуск останавливается в `attachBaseContext`. Следующий участок проверяется
+отдельно по байтам подписанного APK. В первом DEX метод 9446 содержит
+273 слова и четыре защищённых диапазона. Тест сверяет типы и владельца
+двух полей и разбирает первые 13 слов, включая настоящий вызов родителя.
+
+| Позиция | Действие |
+|---|---|
+| 0 | Запись текущего экземпляра в `applicationLoaderInstance` |
+| 2–7 | Получение `getApplicationContext()` и запись в поле `volatile applicationContext` |
+| 8–9 | Переход через обработчик первого диапазона `[2, 8)` |
+| 10–12 | Вызов `Application.onCreate()` |
+| 13 | Начало следующего участка с `sget-boolean` |
+
+[Проверка типов](../crates/orbita-apk/src/dex/read/application/owner.rs)
+допускает до восьми собственных статических ссылок при запуске
+Application. Чтение требует предшествующей записи. Защищённый диапазон
+может включать только получение текущего контекста, запись результата
+и необязательное чтение уже инициализированной ссылки. Обработчик
+не перехватывает ошибки служб Orbita. Весь метод Telegram пока не принят
+для исполнения. Частичной точки входа у него нет.
+
+[Пример BootSlots](../crates/orbita-apk/tests/bootslots/SessionApplication.java)
+использует типизированную запись и чтение до `super.onCreate()`,
+затем передаёт ссылку коду второго DEX. В гостевом тесте есть очистка,
+восстановление и повторное открытие из карточки установленного приложения.
+При пересборке с временным ключом SHA-256 экземпляра APK изменится.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage bootslots_screen_
+python3 -m unittest discover -s scripts -p 'test_qemu_apk_bootslots.py'
+python3 scripts/qemu-apk-bootslots.py --arm --out target/bootslots-arm
+python3 scripts/qemu-apk-bootslots.py --out target/bootslots-x64
+```
+
 ### Что сообщает java.vm.version
 
 Свойство содержит версию реализации среды исполнения.

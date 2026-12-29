@@ -30,6 +30,64 @@ impl Slots {
     }
 }
 
+impl super::State {
+    pub(super) fn static_context(
+        &mut self,
+        p: &super::Program,
+        frame: &mut super::Frame,
+        field: u16,
+        register: u8,
+        store: bool,
+    ) -> Result<()> {
+        use crate::dex::Field;
+        // Only the foreground process's own Application is assignable to
+        // the statically typed startup references. Such slots cannot be
+        // accessed from an Activity, from attach or after startup.
+        let local = match p.fields.get(usize::from(field)) {
+            Some(Field::AppContext) => false,
+            Some(Field::ApplicationSlot(_))
+                if self.application_bound
+                    && !self.attached
+                    && !self.initialized
+                    && !self.created
+                    && p.application
+                        .as_ref()
+                        .is_some_and(|a| a.owns_slot(frame.method, frame.ip)) =>
+            {
+                true
+            }
+            _ => return Err(Bad),
+        };
+        if local {
+            let site = p
+                .methods
+                .get(frame.method)
+                .and_then(Option::as_ref)
+                .and_then(|m| m.ops.get(frame.ip - 1))
+                .ok_or(Bad)?;
+            if !matches!(site, crate::dex::Op::StaticContext{register:r,field:f,store:s}
+                if *r==register && *f==field && *s==store)
+            {
+                return Err(Bad);
+            }
+        }
+        if store {
+            let value = frame.get(register)?;
+            if local && value != Value::Application {
+                return Err(Bad);
+            }
+            self.contexts.store(field, value)?;
+        } else {
+            let value = self.contexts.load(field)?;
+            if local && value != Value::Application {
+                return Err(Bad);
+            }
+            frame.put(register, value);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

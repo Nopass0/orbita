@@ -108,6 +108,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     .unwrap();
     let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size))).unwrap();
     reachability::check(&bound, &unit);
+    foss_owner_prefix(&index, &unit);
     let attach = bound.attach.as_ref().unwrap();
     assert_eq!(attach.method, Some(9416));
     let pending = attach.pending.as_ref().unwrap();
@@ -517,4 +518,128 @@ fn prologue_selection_still_requires_an_original_signature_and_all_methods() {
     assert!(Bootstrap::link(&report, &index).is_err());
     report.entries.retain(|e| e.role != "AppComponentFactory");
     assert!(Bootstrap::link(&report, &index).is_err());
+}
+
+// Inspect the true first try_item and the two exact field declarations.
+// This does not link the suffix or give a partial method an entry point.
+fn foss_owner_prefix(index: &DexIndex<'_>, unit: &Tables<'_>) {
+    use crate::dex::read::application::{self, owner};
+    let name = "Lorg/telegram/messenger/ApplicationLoader;";
+    let class = index.class(name).unwrap().unwrap();
+    let method = class.method("onCreate", "()V").unwrap();
+    assert_eq!(class.file, 1);
+    assert_eq!(class.parent.as_deref(), Some(APPLICATION));
+    let at = method.code_offset.unwrap();
+    assert_eq!((method.id, at, method.code_units), (9446, 0xe0570, 273));
+    let d = &unit.d;
+    let def = index.find(name).unwrap().offset(d).unwrap();
+    let owner = d.word(def).unwrap();
+    let mut data = d.word(def + 24).unwrap();
+    let count = d.leb(&mut data).unwrap();
+    for _ in 0..3 {
+        d.leb(&mut data).unwrap();
+    }
+    let table = Table::read(d, 80, 8).unwrap();
+    let code = at + 16;
+    let instance = d.u16(code + 2).unwrap();
+    let context = d.u16(code + 14).unwrap();
+    assert_eq!((count, instance, context), (21, 774, 771));
+    let mut fields = vec![Field::Static(0); table.count];
+    let mut field_owners = vec![usize::MAX; table.count];
+    let mut id = 0;
+    for i in 0..count {
+        id = next_id(d, &mut data, id, i).unwrap();
+        let access = d.leb(&mut data).unwrap();
+        if id != instance && id != context {
+            continue;
+        }
+        let row = table.at(id).unwrap();
+        field_owners[id] = d.u16(row).unwrap();
+        assert_eq!(field_owners[id], owner);
+        let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
+        assert_eq!(
+            (ty, access),
+            if id == instance {
+                (name, 9)
+            } else {
+                (CONTEXT, 0x49)
+            }
+        );
+        fields[id] = owner::slot(name, ty, access).unwrap();
+    }
+    let mut targets = vec![
+        Target {
+            call: Call::Initializer,
+            is_static: false,
+            argc: 0,
+            returns: false
+        };
+        unit.methods.len()
+    ];
+    for (pc, receiver, expected) in [
+        (2, name, Call::ApplicationContext),
+        (10, APPLICATION, Call::AppCreate),
+    ] {
+        let id = d.u16(code + 2 * pc + 2).unwrap();
+        let m = &unit.methods[id];
+        assert_eq!(unit.class(m.class).unwrap(), receiver);
+        let target =
+            application::context(&unit.strings[m.name], &unit.protos[m.signature]).unwrap();
+        assert_eq!(target.call, expected);
+        targets[id] = target;
+    }
+    let registers = d.u16(at).unwrap();
+    let tries = d.u16(at + 6).unwrap();
+    assert_eq!((registers, d.u16(at + 2).unwrap(), tries), (7, 1, 4));
+    assert!(io::Pending::context_setup(d, code, method.code_units).is_err());
+    let first = io::Pending::first_context_handler(d, code, method.code_units, tries).unwrap();
+    let words = d.at(code, 2 * 13).unwrap();
+    let types = unit.type_names();
+    let (ops, guard) = code::Compiler {
+        owner,
+        application: Some(name),
+        listeners: &Default::default(),
+        instances: &Default::default(),
+        method: usize::from(method.id),
+        client: None,
+        client_init: None,
+        launcher: usize::MAX,
+        file_callback: false,
+        screens: &Default::default(),
+        methods: &unit.methods,
+        field_owners: &field_owners,
+        inherited: None,
+        words,
+        registers: registers as u8,
+        outs: d.u16(at + 4).unwrap() as u8,
+        types: &types,
+        targets: &targets,
+        fields: &fields,
+        strings: &unit.strings,
+        returns: false,
+        wide_return: false,
+        widths: &vec![Widths::default(); unit.protos.len()],
+    }
+    .compile(Some(first))
+    .unwrap();
+    let setup = owner::Input {
+        code: words,
+        ops: &ops,
+        fields: &fields,
+        registers,
+        guard,
+    }
+    .prove(|id, kind| {
+        assert_eq!(kind, crate::dex::SlotType::Instance);
+        assert_eq!(unit.class(unit.methods[id].class).unwrap(), name);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((setup.ops, setup.words), (6, 10));
+    assert!(matches!(ops[setup.ops],Op::Invoke{target:Call::AppCreate,argc:1,args} if args[0]==6));
+    assert_eq!(ops.len(), setup.ops + 1);
+    assert_eq!(d.u16(code + 26).unwrap() & 255, 0x63);
+    std::println!(
+        "verified Application.onCreate owner/context prefix through super, words 0..13 of 273, 4 try items, no partial entry"
+    );
 }

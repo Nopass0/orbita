@@ -944,7 +944,15 @@ impl<'a> Tables<'a> {
                 continue;
             }
             let code = d.at(p + 16, count * 2)?;
-            let guard = if tries == 1 {
+            let guard = if tries == 1
+                && code.first() == Some(&0x69)
+                && targets[i].call == Call::AppCreate
+                && !targets[i].is_static
+                && app.contains(class(methods[i].class)?)
+                && protos[methods[i].signature].descriptor == "()V"
+            {
+                Some(io::Pending::context_setup(d, p + 16, count)?)
+            } else if tries == 1 {
                 let guard = io::parse(d, p + 16, count, &types)?;
                 if guard.decimal() {
                     let m = &methods[i];
@@ -1062,6 +1070,20 @@ impl<'a> Tables<'a> {
                 .validate(&ops)?;
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
+            if app.contains(class(methods[i].class)?) {
+                app.prepare_owner(
+                    self,
+                    i,
+                    method_base + i,
+                    application::owner::Input {
+                        code,
+                        ops: &ops,
+                        fields: &fields,
+                        registers,
+                        guard,
+                    },
+                )?;
+            }
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
