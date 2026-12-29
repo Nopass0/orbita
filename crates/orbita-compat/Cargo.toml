@@ -8,6 +8,7 @@ authors.workspace = true
 
 [features]
 source-plan = []
+source-desktop = ["source-plan"]
 source-dynamic = ["source-plan"]
 source-catalog = ["source-dynamic"]
 source-window = ["source-catalog"]

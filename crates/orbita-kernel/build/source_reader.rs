@@ -8,7 +8,7 @@ mod pin;
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
-const SOURCE_SHA256: &str = "bee367e6ea3acc0415523e4850d42d30843d381fa4aac3275ec3effef9a7b00d";
+const SOURCE_SHA256: &str = "4f4c52205357b280ff5acab457ddefe3811491da5e34ad4578e1302b11cfffc8";
 
 fn verified(source: &str, hex: &str) -> Option<[u8; 3371]> {
     // Git may check out text as CRLF on a Windows builder.

@@ -18,10 +18,23 @@ const MAX_REPLY: usize = HEADER + MAX_REGIONS * RECORD;
 mod pin;
 pub use pin::READER_DIGEST;
 
+#[cfg(feature = "source-desktop")]
+mod desktop;
+#[cfg(feature = "source-desktop")]
+mod desktop_pin;
+#[cfg(feature = "source-desktop")]
+pub use desktop::{DesktopImage, MAX_DESKTOP_FILE};
+#[cfg(feature = "source-desktop")]
+pub use desktop_pin::DESKTOP_READER_DIGEST;
+
 #[derive(Default, PartialEq, Eq)]
 enum Step {
     #[default]
     Header,
+    #[cfg(feature = "source-desktop")]
+    DesktopHeader,
+    #[cfg(feature = "source-desktop")]
+    DesktopTail,
     Auxiliary,
     Reply,
     Exit,
@@ -37,6 +50,8 @@ pub(in crate::native) struct Gate {
     extra: Option<core::ops::Range<usize>>,
     #[cfg(feature = "source-dynamic")]
     names: Metadata,
+    #[cfg(feature = "source-desktop")]
+    desktop: Option<desktop::Metadata>,
 }
 
 /// An admission consumes the reader. A dynamically linked command never
@@ -90,6 +105,10 @@ impl Gate {
     pub(in crate::native) fn accept(&mut self, nr: u64, [fd, _, n, ..]: [u64; 6]) -> bool {
         self.step = match (&self.step, nr, fd) {
             (Step::Header, 0, 0) if n == REQUEST as u64 => Step::Auxiliary,
+            #[cfg(feature = "source-desktop")]
+            (Step::DesktopHeader, 0, 0) if n == 16 => Step::DesktopTail,
+            #[cfg(feature = "source-desktop")]
+            (Step::DesktopTail, 0, 0) if n == 48 => Step::Auxiliary,
             (Step::Auxiliary, 0, 0)
                 if n > 0 && n <= (AUX * MAX_AUX) as u64 && n.is_multiple_of(AUX as u64) =>
             {
@@ -104,6 +123,22 @@ impl Gate {
             _ => Step::Failed,
         };
         self.step != Step::Failed
+    }
+
+    fn record_names(&mut self, range: core::ops::Range<usize>, table: usize) -> bool {
+        #[cfg(feature = "source-desktop")]
+        if let Some(metadata) = &mut self.desktop {
+            return metadata.record(range, table);
+        }
+        #[cfg(feature = "source-dynamic")]
+        {
+            self.names.record(range, table)
+        }
+        #[cfg(not(feature = "source-dynamic"))]
+        {
+            let _ = (range, table);
+            false
+        }
     }
 
     /// Allow one table read and, for a linked profile, at most four
@@ -126,13 +161,7 @@ impl Gate {
         }
         let range = offset as usize..(offset + len) as usize;
         if let Some(table) = &self.extra {
-            #[cfg(feature = "source-dynamic")]
-            if !self.names.record(range.clone(), table.start) {
-                return false;
-            }
-            #[cfg(not(feature = "source-dynamic"))]
-            {
-                let _ = table;
+            if !self.record_names(range.clone(), table.start) {
                 return false;
             }
         } else {
@@ -152,6 +181,8 @@ impl Gate {
         let bytes = self.extra.as_ref().map_or(0, |range| range.len());
         #[cfg(feature = "source-dynamic")]
         let bytes = bytes + self.names.bytes();
+        #[cfg(feature = "source-desktop")]
+        let bytes = bytes + self.desktop.as_ref().map_or(0, desktop::Metadata::bytes);
         bytes
     }
 
@@ -162,6 +193,10 @@ impl Gate {
         reply: &[u8],
         run: impl FnOnce(Launch<'_>, usize) -> T,
     ) -> Result<T> {
+        #[cfg(feature = "source-desktop")]
+        if self.desktop.is_some() {
+            return Err(Error::Format);
+        }
         if self.step != Step::Done || self.input != used || self.output != reply.len() {
             return Err(Error::Format);
         }

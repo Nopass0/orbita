@@ -8,6 +8,17 @@
  * 24-byte reply header followed by at most 48 x 20-byte records.
  * The final 40 bytes are private scratch and never enter the reply.
  */
+/* A separate desktop reader is identified by its pin and first syscall.
+ * The default build retains the original console reader. */
+.ifdef ORBITA_DESKTOP
+    .equ file_bound, 320 << 20
+    .equ count_slot, 59
+    .equ catalog_size, 15
+.else
+    .equ file_bound, 1 << 20
+    .equ count_slot, 58
+    .equ catalog_size, 14
+.endif
 .section .text
 .global _start
 .type _start,@function
@@ -16,9 +27,21 @@ _start:
     xor %eax, %eax
     xor %edi, %edi
     mov %rsp, %rsi
+.ifdef ORBITA_DESKTOP
+    mov $16, %edx
+    syscall
+    cmp $16, %rax
+    jne .Lbad
+    xor %eax, %eax
+    lea 16(%rsp), %rsi
+    mov $48, %edx
+    syscall
+    cmp $48, %rax
+.else
     mov $64, %edx
     syscall
     cmp $64, %rax
+.endif
     jne .Lbad
 
     cmpl $0x464c457f, (%rsp)
@@ -36,8 +59,12 @@ _start:
     cmpq $0, 8(%rsp)
     jne .Lbad
     mov 16(%rsp), %eax
+.ifdef ORBITA_DESKTOP
+    cmp $0x003e0003, %eax           /* Linked x86-64 PIE only. */
+.else
     and $-2, %eax
     cmp $0x003e0002, %eax           /* x86-64 ET_EXEC or ET_DYN. */
+.endif
     jne .Lbad
     cmpl $1, 20(%rsp)
     jne .Lbad
@@ -72,6 +99,9 @@ _start:
     xor %ebp, %ebp                  /* Optional PIE dynamic table. */
     movq $0, 5080(%rsp)             /* Interpreter offset. */
     movq $0, 5088(%rsp)             /* PHDR row. */
+.ifdef ORBITA_DESKTOP
+    movq $0, 5096(%rsp)             /* Exactly one explicit RW stack. */
+.endif
     lea 24(%r13), %rdi
 .Lnext:
     mov (%rsi), %eax
@@ -85,8 +115,14 @@ _start:
     je .Ltls
     cmp $0x6474e551, %eax           /* PT_GNU_STACK */
     jne .Lmetadata
+.ifdef ORBITA_DESKTOP
+    cmpl $6, 4(%rsi)
+    jne .Lbad
+    incq 5096(%rsp)
+.else
     testb $1, 4(%rsi)
     jnz .Lbad
+.endif
     jmp .Ladvance
 .Lmetadata:
     test %eax, %eax                 /* NULL */
@@ -129,7 +165,7 @@ _start:
     add $64, %edx
     cmp %rdx, %rax
     jb .Lbad
-    cmp $0x100000-28, %rax
+    cmp $file_bound-28, %rax
     ja .Lbad
     mov %rax, 5080(%rsp)
     jmp .Ladvance
@@ -219,8 +255,27 @@ _start:
     add $56, %rsi
     dec %r12d
     jnz .Lnext
+.ifdef ORBITA_DESKTOP
+    /* Exactly RX / R / RW. The gate independently checks each span. */
+    cmp $3, %r14d
+    jne .Lbad
+    cmpq $1, 5096(%rsp)
+    jne .Lbad
+    cmpq $0, 5080(%rsp)
+    je .Lbad
+    test %rbp, %rbp
+    jz .Lbad
+    cmpl $4, 60(%r13)
+    jne .Lbad
+    cmpl $6, 80(%r13)
+    jne .Lbad
+    mov 44(%r13), %eax
+    cmp 48(%r13), %eax              /* Read-only metadata has no bias. */
+    jne .Lbad
+.else
     test %r14d, %r14d
     jz .Lbad
+.endif
     test %rbp, %rbp
     jnz .Lpie
     cmpw $2, 16(%rsp)
@@ -238,7 +293,11 @@ _start:
      * entries in the first read-only span, starting at file offset zero. */
     cmpl $0, 28(%r13)
     jne .Lbad
+.ifdef ORBITA_DESKTOP
+    cmpl $5, 40(%r13)
+.else
     cmpl $4, 40(%r13)
+.endif
     jne .Lbad
     imul $56, 12(%r13), %eax
     add $64, %eax
@@ -287,8 +346,18 @@ _start:
     mov 5080(%rsp), %rax
     test %rax, %rax
     jz .Lmetadata_read
+.ifdef ORBITA_DESKTOP
+    mov 48(%r13), %edx
+    cmp %rdx, %rax
+    jb .Lbad
+    mov 52(%r13), %ecx
+    add %rdx, %rcx
+    add $28, %rax
+    cmp %rax, %rcx                  /* Full interpreter in second R span. */
+.else
     add $28, %eax
     cmp %eax, 32(%r13)              /* Full interpreter in first R span. */
+.endif
     jb .Lbad
     mov 5088(%rsp), %rsi
     test %rsi, %rsi
@@ -319,7 +388,7 @@ _start:
     cmp %rax, %r10
     jb .Lbad
     lea (%r10,%rdx), %rax
-    cmp $0x100000, %rax             /* Match the immutable input bound. */
+    cmp $file_bound, %rax             /* Match the immutable input bound. */
     ja .Lbad
     mov %rsp, %rsi
     xor %edi, %edi
@@ -329,7 +398,7 @@ _start:
     jne .Lbad
 
     /* Reserve 64 slots. Only DT_NEEDED can repeat. Slots 38..43 hold
-     * GNU tags, 44..57 the direct import offsets, 58 their count. */
+     * GNU tags. Direct import offsets start at 44, followed by the count. */
     lea 3584(%rsp), %r14
     mov %r14, %rdi
     xor %eax, %eax
@@ -392,11 +461,11 @@ _start:
     jne .Lunique
     test %edx, %edx
     jz .Lbad
-    mov 58*8(%r14), %ecx
-    cmp $14, %ecx
+    mov count_slot*8(%r14), %ecx
+    cmp $catalog_size, %ecx
     jae .Lbad
     mov %rdx, 44*8(%r14,%rcx,8)
-    incl 58*8(%r14)
+    incl count_slot*8(%r14)
     test %ecx, %ecx
     jnz .Ltag
 .Lunique:
@@ -531,9 +600,15 @@ _start:
     mov 43*8(%r14), %eax
     test %eax, %eax
     jz .Lbad
-    cmp 58*8(%r14), %eax
+    cmp count_slot*8(%r14), %eax
     ja .Lbad
+.ifdef ORBITA_DESKTOP
+    mov 48(%r13), %r15d
+    mov 52(%r13), %eax
+    add %rax, %r15                  /* End of the read-only span. */
+.else
     mov 32(%r13), %r15d
+.endif
     mov 5*8(%r14), %rax
     add 10*8(%r14), %rax
     cmp %r15, %rax
@@ -556,7 +631,10 @@ _start:
     mov $28, %ecx
     repe cmpsb
     jne .Lbad
-    cmpl $1, 58*8(%r14)
+.ifdef ORBITA_DESKTOP
+    jmp .Lcatalog
+.else
+    cmpl $1, count_slot*8(%r14)
     jne .Lcatalog
     mov 1*8(%r14), %rax
     add $10, %rax
@@ -608,13 +686,14 @@ _start:
     cmpl $0, 12(%rsi)
     jne .Lbad
     movl $2, 20(%r13)              /* Linked, never direct entry. */
+.endif
 .Lstandalone:
     mov %r12, %rdi
     jmp .Lsend
 
 .Lcatalog:
     /* Canonical GNU layout only. The tail of dynstr, versym, verneed and
-     * its auxiliaries must fit before RELA in the same first R span.
+     * its auxiliaries must fit before RELA in the same R span.
      * Read this single interval once, regardless of dependency count. */
     mov 5*8(%r14), %rax
     add 10*8(%r14), %rax
@@ -638,7 +717,7 @@ _start:
     cmp %rbx, %rax
     cmovb %rax, %rbx
     inc %ecx
-    cmp 58*8(%r14), %ecx
+    cmp count_slot*8(%r14), %ecx
     jb .Lminimum
     mov 5*8(%r14), %r15
     add %rbx, %r15
@@ -666,7 +745,11 @@ _start:
     sub %rbx, %rax
     add %rsp, %rax
     xor %r10d, %r10d
+.ifdef ORBITA_DESKTOP
+    lea .Ldesktop_names(%rip), %r11
+.else
     lea .Lnames(%rip), %r11
+.endif
 .Lcandidate:
     movzbl (%r11), %ecx
     test %ecx, %ecx
@@ -685,7 +768,7 @@ _start:
     bts %r10d, %r8d
     jc .Lbad
     inc %r9d
-    cmp 58*8(%r14), %r9d
+    cmp count_slot*8(%r14), %r9d
     jb .Limport
     test $1, %r8d                   /* libc remains mandatory. */
     jz .Lbad
@@ -710,7 +793,7 @@ _start:
     cmp 44*8(%r14,%rcx,8), %rax
     je .Lconsume_name
     inc %ecx
-    cmp 58*8(%r14), %ecx
+    cmp count_slot*8(%r14), %ecx
     jb .Lowner_name
     jmp .Lbad
 .Lconsume_name:
@@ -751,10 +834,49 @@ _start:
     cmp %rbp, %rsi
     jne .Lbad
     shl $8, %r8d
+.ifdef ORBITA_DESKTOP
+    or $4, %r8d                     /* Distinct desktop catalog, profile 4. */
+.else
     or $3, %r8d                     /* 14-bit direct mask, profile 3. */
+.endif
     mov %r8d, 20(%r13)
     jmp .Lstandalone
 
+.ifdef ORBITA_DESKTOP
+.Ldesktop_names:
+    /* Bits 0..14 in source::DesktopImage::imports(). */
+    .byte 10
+    .asciz "libc.so.6"
+    .byte 11
+    .asciz "libdl.so.2"
+    .byte 10
+    .asciz "libm.so.6"
+    .byte 16
+    .asciz "libpthread.so.0"
+    .byte 23
+    .asciz "libpangocairo-1.0.so.0"
+    .byte 14
+    .asciz "libcairo.so.2"
+    .byte 16
+    .asciz "libgio-2.0.so.0"
+    .byte 21
+    .asciz "libpangoft2-1.0.so.0"
+    .byte 18
+    .asciz "libpango-1.0.so.0"
+    .byte 20
+    .asciz "libgobject-2.0.so.0"
+    .byte 17
+    .asciz "libglib-2.0.so.0"
+    .byte 17
+    .asciz "libfreetype.so.6"
+    .byte 19
+    .asciz "libfontconfig.so.1"
+    .byte 11
+    .asciz "librt.so.1"
+    .byte 21
+    .asciz "ld-linux-x86-64.so.2"
+    .byte 0
+.else
 .Lnames:
     /* Stable bit positions. Keep in sync with store/linked/catalog.rs. */
     .byte 10
@@ -786,6 +908,7 @@ _start:
     .byte 23
     .asciz "libwayland-client.so.0"
     .byte 0
+.endif
 .Lpath:
     .asciz "/lib64/ld-linux-x86-64.so.2"
 .Llibc:

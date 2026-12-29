@@ -12,11 +12,15 @@ SOURCE = Path(__file__).parent / "fixtures" / "source-command" / "reader.S"
 READER_SHA256 = "5b802a5e5a233772a31c25023b3c0dbc0c3809fbd3da2194d6d17e9bf69ed78a"
 
 
-def build(directory, source=SOURCE):
+DESKTOP_READER_SHA256 = "7513af7298d6e1fbf6ae81c1abca6928bac1bb23c45a18b8c54df66093ee2814"
+
+
+def build(directory, source=SOURCE, *, desktop=False):
     directory = Path(directory)
     obj = directory / "reader.o"
     code = directory / "reader.text"
-    subprocess.run(["as", "--64", "-o", obj, source], check=True)
+    flags = ["--defsym", "ORBITA_DESKTOP=1"] if desktop else []
+    subprocess.run(["as", "--64", *flags, "-o", obj, source], check=True)
     # Resolve the exact freestanding text and discard all build metadata.
     subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "--oformat", "binary",
                     "-Ttext", "0x400000", "-o", code, obj], check=True)
@@ -27,9 +31,10 @@ def build(directory, source=SOURCE):
             + struct.pack("<4I", 0x400000, len(data), 4096, 5) + data)
 
 
-def reader(directory):
-    data = build(directory)
-    if sha256(data).hexdigest() != READER_SHA256:
+def reader(directory, *, desktop=False):
+    data = build(directory, desktop=desktop)
+    expected = DESKTOP_READER_SHA256 if desktop else READER_SHA256
+    if sha256(data).hexdigest() != expected:
         raise ValueError("reader build disagrees with the kernel pin")
     return data
 
@@ -81,14 +86,17 @@ if __name__ == "__main__":
     parser.add_argument("--embedded", action="store_true",
                         help="omit the reader from the test package for test-source-embedded")
     parser.add_argument("--hex", action="store_true", help="emit the reproducible embedded reader text")
+    parser.add_argument("--desktop", action="store_true", help="build the distinct linked desktop reader")
     args = parser.parse_args()
+    if args.desktop and args.fixture:
+        parser.error("--desktop writes only the separate reader")
     if args.embedded and not args.fixture or args.hex and args.fixture:
         parser.error("--embedded requires --fixture and --hex writes only the reader")
     if args.fixture:
         fixture(args.output, embedded=args.embedded)
     else:
         with tempfile.TemporaryDirectory() as temp:
-            image = reader(temp)
+            image = reader(temp, desktop=args.desktop)
         with args.output.open("xb") as file:
             file.write(encode_hex(image) if args.hex else image)
     print(f"{sha256(args.output.read_bytes()).hexdigest()}  {args.output}")

@@ -448,6 +448,35 @@ impl Console {
         Ok(())
     }
 
+    /// Bind only a separately authenticated desktop reader. Its first read
+    /// and terminal profile are both incompatible with the command reader.
+    #[cfg(feature = "source-desktop")]
+    pub fn bind_desktop_source(&mut self, source: Arc<Vec<u8>>) -> crate::Result<()> {
+        if self.platform != Platform::Linux {
+            return Err(crate::Error::Format);
+        }
+        let gate = super::image::source::Gate::desktop(source.len())?;
+        self.bind_stdin(source)?;
+        self.reader = Some(gate);
+        Ok(())
+    }
+
+    /// Return a borrowed desktop plan only after the reader retired. The
+    /// caller still has to recheck access and supply the pinned system linker.
+    #[cfg(feature = "source-desktop")]
+    pub fn desktop_launch<T>(
+        self,
+        status: i32,
+        run: impl FnOnce(super::image::source::DesktopImage<'_>, usize) -> T,
+    ) -> crate::Result<T> {
+        if status != 0 || !self.errors.is_empty() || self.services.is_some() {
+            return Err(crate::Error::Format);
+        }
+        let gate = self.reader.ok_or(crate::Error::Format)?;
+        let (version, used) = self.input.ok_or(crate::Error::Format)?;
+        gate.finish_desktop(&version, used, &self.output, run)
+    }
+
     /// Bytes copied by all approved positional reader operations.
     #[cfg(feature = "source-plan")]
     pub fn source_extra_bytes(&self) -> usize {
