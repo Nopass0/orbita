@@ -12,6 +12,7 @@ import runpy
 import tempfile
 import time
 
+import desktop_browser
 import desktop_release as release
 import desktop_failure
 import desktop_setup
@@ -97,7 +98,7 @@ def status(job, samples):
     return "window_candidate"
 
 
-def trial(qmp, out, root, verifier, *, app, program, pins):
+def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "release")
     initial = {}
@@ -116,6 +117,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
     frames, samples = [], []
     deadline = start + 45_000_000_000
     saw_window = None
+    browser = desktop_browser.FirstRun(start) if first_run else None
     setup = None
     if app == release.private.PARENT and any(".tools/" in key for key in pins):
         setup = desktop_setup.Setup(initial["selected"], start)
@@ -134,7 +136,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
         job = observe(before, running)
         if "mount_ms" in job and saw_window is None:
             saw_window = time.monotonic_ns() - start
-            if setup is None:
+            if setup is None and browser is None:
                 deadline = min(deadline, start + saw_window + 4_000_000_000)
         frame, sample = record()
         if saw_window is not None:
@@ -152,9 +154,24 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
                 break
             if "exit" in job and len(setup.report["presses"]) != 2:
                 break
+        elif browser is not None:
+            gesture = browser.observe(job, frame, sample)
+            if "exit" in job or "failure" in job:
+                break
+            if gesture and len(frames) < 59:
+                label = desktop_browser.LABELS[len(browser.report["presses"])]
+                (out / f"release-{label}.ppm").hardlink_to(out / f"release-{i:02}.ppm")
+                browser.press(qmp, gesture, record)
+            if browser.report["dismissed"]:
+                dismissed = out / "release-dismissed.ppm"
+                if not dismissed.exists():
+                    dismissed.hardlink_to(out / f"release-{i:02}.ppm")
+                if sample.start >= start + browser.report["confirmed_ns"] + 8_000_000_000:
+                    break
         elif "exit" in job:
             break
-        time.sleep(.25 if i < 16 else 1)
+        time.sleep(.25 if i < 16 or (browser and saw_window and len(browser.report["presses"]) < 3) else 1)
+    (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     after = serial.read_text(errors="replace")
     desktop_usb.require_protected(after)
     job = observe(before, after)
@@ -165,6 +182,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
         if BUILD["readback"](root / "packages.img", name) != pin:
             raise ValueError("read-only image changed")
     result = setup.result(job) if setup else status(job, samples)
+    if browser is not None:
+        result = browser.result(job)
     report = dict(app=app, result=result, job=job, network=False, disk_writes=0, device_bytes=reads,
                   operations=requests, hold_ns=released-start, window_log_ns=saw_window,
                   screenshots_ns=frames, changed_fraction=samples, media=pins,
@@ -176,12 +195,18 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
         report["interaction_confirmed"] = result in ("installer_cancelled", "installer_cancel_observed")
         report["clean_exit"] = job.get("exit") == 0 and "failure" not in job
         report["installation_completed"] = False
+    if browser is not None:
+        report["first_run"] = browser.report
+        report["interaction_confirmed"] = len(browser.report["seen"]) == 3
+        report["navigation_confirmed"] = False
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
     # A nonzero vendor exit is separately reported. No result implies a completed install.
     confirmed = report["interaction_confirmed"] if setup else result == "window_candidate"
+    if browser is not None:
+        confirmed = result == "first_run_dismissed"
     if not confirmed or reads == 0 or requests == 0:
         raise ValueError("upstream desktop interaction not confirmed")
 
@@ -224,7 +249,7 @@ def boot(args, program):
         verify_inputs(pins, args.app, program, resources, tools)
 
     args.pkg = media
-    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins),
+    run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins, first_run=args.first_run),
         network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 
@@ -235,12 +260,16 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
+    parser.add_argument("--first-run", action="store_true",
+                        help="verify and disable both options in the offline Yandex dialog before continuing")
     roots = parser.add_mutually_exclusive_group()
     roots.add_argument("--crashpad-root", type=Path, help="folder created by desktop_release.py --with-crashpad")
     roots.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
+    if args.first_run and not args.crashpad_root:
+        parser.error("--first-run requires --crashpad-root")
     if args.crashpad_root:
         if args.app != "yandex" or not args.resources:
             parser.error("--crashpad-root requires Yandex and --resources")
