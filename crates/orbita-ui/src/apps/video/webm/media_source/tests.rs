@@ -309,3 +309,141 @@ fn paired_webm_unknown_final_clusters_are_sealed_together() {
     assert_eq!(full.0.frames.len(), 12);
     assert_eq!(s.len(), video.len() + audio.len());
 }
+
+// Extend only the Timestamp fields of the two fixture Clusters. Preserve
+// all coded frames and Opus packets; recalculate the three affected sizes.
+fn recording(bytes: &[u8], ticks: f64, starts: [u64; 2]) -> (Vec<u8>, usize) {
+    let mut scan = Scan::default();
+    scan.advance(bytes, &mut Vec::new(), false).unwrap();
+    let segment = scan.segment.unwrap();
+    assert_eq!(scan.count, 2);
+    let mut out = bytes.to_vec();
+    // All five FFmpeg fixtures use TimecodeScale 1 ms and a binary64 Duration.
+    assert_eq!(&out[214..221], &[0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40]);
+    assert_eq!(&out[235..238], &[0x44, 0x89, 0x88]);
+    out[238..246].copy_from_slice(&ticks.to_be_bytes());
+    let mut split = 0;
+    for (at, stamp) in [(scan.previous, starts[1]), (scan.init, starts[0])] {
+        let cluster = Header::read(&out, at).unwrap().unwrap();
+        assert_eq!(cluster.id, CLUSTER);
+        let time = Header::read(&out, cluster.body).unwrap().unwrap();
+        assert_eq!(time.id, 0xe7);
+        let extra = 8 - (time.end.unwrap() - time.body);
+        out.splice(time.body..time.end.unwrap(), stamp.to_be_bytes());
+        set_size(&mut out[time.size..time.body], Some(8)).unwrap();
+        split = cluster.end.unwrap() + extra;
+        set_size(
+            &mut out[cluster.size..cluster.body],
+            Some(split - cluster.body),
+        )
+        .unwrap();
+    }
+    let len = out.len() - segment.body;
+    set_size(&mut out[segment.size..segment.body], Some(len)).unwrap();
+    (out, split)
+}
+
+#[test]
+fn long_webm_declarations_keep_only_real_local_frames_after_seek() {
+    for (bytes, first_crc, next_crc) in
+        [(VP9, 0xb30e4131, 0x26d539d7), (AV1, 0x88dd3e51, 0xe4e5d66b)]
+    {
+        let (stream, split) = recording(bytes, 7_200_000., [3_600_000, 3_601_001]);
+        // The same header in an ordinary whole-file load is still too long.
+        assert!(matches!(
+            super::super::parse(Cow::Owned(stream.clone())),
+            Err(super::super::Error::Limit)
+        ));
+        let mut source = MediaSource::webm();
+        assert!(matches!(source.append(0, &stream[..243]), Ok(Append::More)));
+        let Append::Ready(first) = source.append(0, &stream[243..split]).unwrap() else {
+            panic!("no indexed first cluster")
+        };
+        assert_eq!(first.0.frames.len(), 6);
+        assert_eq!(first_byte_group(&first.0), first_crc);
+        let mut live = Embedded::media_start(first, Some(7200.));
+        assert!((0.99..1.01).contains(&live.buffered()));
+        live.play();
+        live.seek(1.3);
+        assert!(live.buffering());
+        let Append::Ready(both) = source.append(0, &stream[split..]).unwrap() else {
+            panic!("no indexed second cluster")
+        };
+        assert_eq!(both.0.frames.len(), 12);
+        assert!(live.media_extend(both, Some(7200.)));
+        let (origin, tail) = source.remove_before(1.3).unwrap().unwrap();
+        assert_eq!(origin, 1.);
+        assert_eq!(first_byte_group(&tail.0), next_crc);
+        assert!(live.media_remove(origin, tail));
+        assert!((live.position() - 1.3).abs() < 0.001);
+        assert!((live.buffered() - 2.).abs() < 0.001);
+        assert!(matches!(source.close(), Ok(Append::End)));
+    }
+}
+
+#[test]
+fn long_webm_separate_clocks_do_not_wrap_at_u32_milliseconds() {
+    // The WebM timestamp epoch is independent of the relative browser clock.
+    let zero = u64::from(u32::MAX) + 2300;
+    let (video, v1) = recording(VIDEO, 4_294_967_000., [zero, zero + 1000]);
+    let (audio, a1) = recording(OPUS, 4_294_967_000., [zero, zero + 1021]);
+    let mut pair = MediaSource::webm();
+    pair.separate_audio().unwrap();
+    assert!(matches!(pair.append(1, &audio[..a1]), Ok(Append::More)));
+    let Append::Ready(start) = pair.append(0, &video[..v1]).unwrap() else {
+        panic!("audio and video clocks did not align")
+    };
+    assert_eq!(first_byte_group(&start.0), 0xb30e4131);
+    assert!(pcm(&start.0, 14080).abs_diff(-1539) <= 1);
+    assert!(matches!(pair.append(0, &video[v1..]), Ok(Append::More)));
+    let Append::Ready(both) = pair.append(1, &audio[a1..]).unwrap() else {
+        panic!("missing paired frames")
+    };
+    assert_eq!(both.0.duration(), 2.);
+    let (origin, tail) = pair.remove_before(1.4).unwrap().unwrap();
+    assert_eq!(origin, 1.);
+    assert_eq!(first_byte_group(&tail.0), 0x26d539d7);
+    assert!(matches!(pair.close(), Ok(Append::End)));
+}
+
+#[test]
+fn long_webm_clock_failures_preserve_prior_data() {
+    let mut source = MediaSource::webm();
+    for (ticks, fault) in [
+        (0., Fault::Invalid),
+        (-1., Fault::Invalid),
+        (f64::NAN, Fault::Invalid),
+        (f64::INFINITY, Fault::Invalid),
+        (f64::MAX, Fault::Invalid),
+        (4_294_967_001., Fault::Limit),
+    ] {
+        let (data, _) = recording(VP9, ticks, [0, 1001]);
+        assert_eq!(source.append(0, &data[..246]).err(), Some(fault));
+        assert_eq!(source.len(), 0);
+    }
+    let (valid, split) = recording(VP9, 3_600_000., [2000, 3001]);
+    assert!(matches!(
+        source.append(0, &valid[..split]),
+        Ok(Append::Ready(_))
+    ));
+    // A declared hour must not buy another hour of buffered frames. Test
+    // an overlong window, a backwards timestamp and conversion overflow.
+    for stamp in [603_001, 0, u64::MAX] {
+        let (bad, start) = recording(VP9, 3_600_000., [2000, stamp]);
+        assert_eq!(source.append(0, &bad[start..]).err(), Some(Fault::Invalid));
+        assert_eq!(source.len(), split);
+    }
+    assert!(matches!(
+        source.append(0, &valid[split..]),
+        Ok(Append::Ready(_))
+    ));
+    assert!(matches!(source.close(), Ok(Append::End)));
+    assert_eq!(interval(5, 4, 1.), Err(Fault::Invalid));
+    assert_eq!(
+        interval(0, 4_294_966_000_000_000, 1.),
+        Ok((4_294_966., 4_294_967.))
+    );
+    assert_eq!(interval(0, 4_294_966_000_000_001, 1.), Err(Fault::Limit));
+    assert_eq!(interval(0, 4_294_967_000_000_001, 1.), Err(Fault::Limit));
+    assert_eq!(interval(u64::MAX - 1, u64::MAX, 1.), Err(Fault::Invalid));
+}

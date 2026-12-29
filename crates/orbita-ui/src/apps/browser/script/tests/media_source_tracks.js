@@ -3,8 +3,10 @@
     "use strict";
     const video=document.getElementById("clip"),source=new MediaSource();
     const url=URL.createObjectURL(source);
-    const image=webm?'video/webm; codecs="vp9"':'video/mp4; codecs="avc1.42E01E"';
-    const audio=webm?'audio/webm; codecs="opus"':'audio/mp4; codecs="mp4a.40.2"';
+    const image=webm?'video/webm; codecs="vp9"':
+        mp4Opus?'video/mp4; codecs="vp09.00.10.08"':'video/mp4; codecs="avc1.42E01E"';
+    const audio=webm?'audio/webm; codecs="opus"':
+        mp4Opus?'audio/mp4; codecs="opus"':'audio/mp4; codecs="mp4a.40.2"';
     const other=audioFirst?(webm?'video/mp4; codecs="avc1.42E01E"':'video/webm; codecs="vp9"'):
         (webm?'audio/mp4; codecs="mp4a.40.2"':'audio/webm; codecs="opus"');
     function check(ok,stage) { if(!ok) throw Error(stage); }

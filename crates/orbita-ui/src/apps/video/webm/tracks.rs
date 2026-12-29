@@ -63,7 +63,7 @@ pub(super) fn doc(header: Element) -> Result<()> {
     }
 }
 
-pub(super) fn timing(info: Element) -> Result<(u64, Option<f64>)> {
+pub(super) fn timing(info: Element, streaming: bool) -> Result<(u64, Option<f64>)> {
     let (mut scale, mut duration) = (None, None);
     info.children(64, |e| {
         match e.id {
@@ -76,6 +76,21 @@ pub(super) fn timing(info: Element) -> Result<(u64, Option<f64>)> {
     let scale = scale.unwrap_or(1_000_000);
     if !(1..=1_000_000_000).contains(&scale) {
         return Err(Error::Limit);
+    }
+    // Duration describes the complete Segment, not the retained MSE
+    // prefix. Validate it in nanoseconds before the conversion to seconds.
+    // Never let this hint set buffered time, allocation size or frame count.
+    if streaming {
+        if let Some(ticks) = duration {
+            let ns = ticks * scale as f64;
+            if !ns.is_finite() {
+                return Err(Error::Format);
+            }
+            if ns > super::MSE_NANOS as f64 {
+                return Err(Error::Limit);
+            }
+        }
+        return Ok((scale, None));
     }
     let duration = duration.map(|d| d * scale as f64 * 1e-9);
     if duration.is_some_and(|n| n > super::SECONDS + 1.) {

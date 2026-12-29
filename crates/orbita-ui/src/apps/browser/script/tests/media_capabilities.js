@@ -20,6 +20,7 @@ async function chooseVideo() {
     const mse="media-source", vp9='video/webm; codecs="vp9"';
     const sample={contentType:vp9,width:96,height:64,bitrate:40000,framerate:6};
     const opus={contentType:'audio/webm; codecs="opus"',channels:"2",samplerate:48000};
+    const mp4Opus={...opus,contentType:'audio/mp4; codecs="opus"'};
     const avc={...sample,contentType:'video/mp4; codecs="avc1.42E01E"'};
     const aac={contentType:"audio/mp4; codecs=mp4a.40.2",samplerate:44100};
     const read=(video,audio,type=mse)=>api.decodingInfo({type,video,audio});
@@ -39,6 +40,8 @@ async function chooseVideo() {
     check(valid.every(x=>x.supported),"valid file or stream");
     check((await read(avc,aac)).supported===extra && (await read(sample,opus)).supported===extra &&
         (await read(undefined,opus)).supported===extra,"feature flag");
+    check((await read(avc,mp4Opus)).supported===extra &&
+        (await read(undefined,mp4Opus)).supported===extra,"fMP4 with Opus");
     const getter={...sample,get width(){reads++;return 96;},bitrate:2**32+100};
     let reads=0;
     const copied=(await read(getter)).configuration.video;
@@ -52,6 +55,8 @@ async function chooseVideo() {
         read({...avc,contentType:"video/mp4; codecs=avc1.6e001f"}),
         read({...avc,contentType:"video/mp4; codecs=avc1.6400ff"}),
         read(sample,aac), read(avc,opus), read(sample,aac,"file"),
+        read(sample,mp4Opus), read(avc,mp4Opus,"file"),
+        read(avc,{...mp4Opus,channels:"6"}), read(avc,{...mp4Opus,samplerate:44100}),
         read(sample,{...opus,channels:"6"}), read(sample,{...opus,samplerate:44100}),
         read(undefined,{...aac,samplerate:96001}), read(undefined,{...aac,samplerate:44444}),
         read(sample,{...opus,spatialRendering:true}), read(avc,{...aac,contentType:"audio/mp4; codecs=mp4a.40.5"}),

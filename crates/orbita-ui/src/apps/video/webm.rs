@@ -22,6 +22,9 @@ use tracks::{Tracks, replace};
 pub(super) use vpx::Cursor;
 
 const SECONDS: f64 = 600.;
+// The MSE bridge reports times as u32 milliseconds. This mirrors
+// MediaSource.duration without changing the maximum indexed window.
+const MSE_NANOS: u64 = (u32::MAX as u64 / 1000) * 1_000_000_000;
 const MAX_AUDIO: usize = 32768;
 const MAX_PACKETS: usize = MAX_FRAMES * 2;
 const MAX_CLUSTER: usize = 4096;
@@ -176,7 +179,9 @@ impl Index {
                     return Err(Error::Format);
                 }
                 self.last = Some(elapsed);
-                self.end = duration.and_then(|d| elapsed.checked_add(d));
+                self.end = duration
+                    .map(|d| elapsed.checked_add(d).ok_or(Error::Format))
+                    .transpose()?;
                 self.visible.push(self.packets.len());
                 self.timeline.push(elapsed as f64 * 1e-9);
             }
@@ -312,7 +317,7 @@ struct Demux<'a> {
 
 /// Each WebM input owns its own EBML document, TimecodeScale, track
 /// numbers and byte offsets. Keep these independent until both are valid.
-fn demux(source: &[u8]) -> Result<Demux<'_>> {
+fn demux(source: &[u8], streaming: bool) -> Result<Demux<'_>> {
     let (mut header, mut segment) = (None, None);
     Element::root(source).children(16, |e| {
         match e.id {
@@ -328,7 +333,7 @@ fn demux(source: &[u8]) -> Result<Demux<'_>> {
         .ok_or(Error::Format)?
         .children(MAX_CLUSTER + 64, |e| {
             match e.id {
-                0x1549a966 => replace(&mut info, tracks::timing(e)?)?,
+                0x1549a966 => replace(&mut info, tracks::timing(e, streaming)?)?,
                 0x1654ae6b => replace(&mut tracks, tracks::read(e)?)?,
                 0x1f43b675 if clusters.len() < MAX_CLUSTER => clusters.push(e),
                 0x114d9b74 | 0x1c53bb6b | 0x1254c367 | 0x1043a770 | 0x1941a469 => {}
@@ -364,9 +369,9 @@ fn indexed(
         scale: _tick_ns,
         duration,
         mut index,
-    } = demux(source.get(..split).ok_or(Error::Format)?)?;
+    } = demux(source.get(..split).ok_or(Error::Format)?, streaming)?;
     if paired_at.is_some() {
-        let mut other = demux(source.get(split..).ok_or(Error::Format)?)?;
+        let mut other = demux(source.get(split..).ok_or(Error::Format)?, streaming)?;
         if !streaming
             || tracks.video.is_none()
             || tracks.audio.is_some()

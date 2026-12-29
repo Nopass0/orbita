@@ -31,7 +31,7 @@ impl From<Error> for Fault {
 }
 
 pub(crate) enum Append {
-    /// An incomplete header, an init segment or a pending AAC boundary.
+    /// An incomplete header, an init segment or a pending audio boundary.
     More,
     /// One or more complete, independently verified video fragments.
     Ready(Prefix),
@@ -76,6 +76,11 @@ impl Role {
                     // the page has not yet supplied any media fragments.
                     super::codecs::track(&table.sample, table.video_size()?)?;
                     video = true;
+                }
+                #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+                (b"soun", b"Opus") if !audio => {
+                    super::fragments::opus::identify(media, &table).ok_or(Fault::Invalid)?;
+                    audio = true;
                 }
                 (b"soun", b"mp4a") if !audio => {
                     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -240,11 +245,12 @@ impl Input {
 
 #[derive(Clone, Copy)]
 struct Point {
-    // Keep the last AAC fragment if it crosses this video boundary.
+    // Preserve overlapping audio and any required decoder pre-roll.
     video: usize,
     audio: usize,
     audio_end: usize,
     mismatch: f64,
+    combined_opus: bool,
     time: f64,
     frames: usize,
 }
@@ -343,12 +349,26 @@ impl MediaSource {
         if !self.separate && heard + TOLERANCE < duration {
             prefix.0.playable_until = Some(heard);
         }
+        // Opus needs at least 80 ms of preceding packets after a seek.
+        // Only drop a separately indexed prefix whose *latest* possible
+        // end leaves that much pre-roll. Keep all audio if in doubt.
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        let opus = matches!(prefix.0.audio.as_ref(), Some(super::Sound::Opus(_)));
+        #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+        let opus = false;
         self.points.try_reserve(1).map_err(|_| Fault::Limit)?;
         self.points.push(Point {
             video: video.complete,
             audio_end: audio.complete,
             mismatch: (heard - duration).abs(),
-            audio: if heard > duration + 0.001 {
+            combined_opus: !self.separate && opus,
+            audio: if self.separate && opus {
+                self.points
+                    .iter()
+                    .rev()
+                    .find(|p| p.time + p.mismatch + 0.080 <= time)
+                    .map_or(audio.init, |p| p.audio_end)
+            } else if heard > duration + 0.001 {
                 audio.previous
             } else {
                 audio.complete
@@ -360,7 +380,7 @@ impl MediaSource {
     }
 
     /// Discard complete, consumed groups, preserving the init segment
-    /// and an AAC fragment which spans the destination boundary. Verify
+    /// and sufficient sound at the destination boundary. Verify
     /// the retained window starts on a coded keyframe before committing.
     /// If the remaining video depends on an older GOP, nothing changes.
     pub(crate) fn remove_before(&mut self, seconds: f64) -> Result<Option<(f64, Prefix)>> {
@@ -377,7 +397,10 @@ impl MediaSource {
             return Ok(None);
         };
         let cut = prior[at];
-        if self.tracks[0].scan.complete != last.video
+        // Dropping a joint group could lose Opus pre-roll. Its audio cannot
+        // be retained independently without rewriting the multiplexed stream.
+        if cut.combined_opus
+            || self.tracks[0].scan.complete != last.video
             || self.tracks[1].scan.complete != last.audio_end
         {
             return Ok(None);
@@ -416,7 +439,7 @@ impl MediaSource {
     }
 
     /// Only a fully published, complete pair may become seekable to EOF.
-    /// Trailing incomplete boxes, missing AAC and stray data are errors.
+    /// Trailing incomplete boxes, missing audio and stray data are errors.
     pub(crate) fn close(&mut self) -> Result<Append> {
         if self.sealed_bytes.is_some() {
             return Err(Fault::Closed);

@@ -211,7 +211,7 @@ impl Scan {
                 }
                 _ if self.segment.is_none() => return Err(Fault::Invalid),
                 INFO if !self.info && self.count == 0 => {
-                    tracks::timing(field)?;
+                    tracks::timing(field, true)?;
                     self.info = true;
                 }
                 TRACKS if self.audio.is_none() && self.count == 0 => {
@@ -392,6 +392,24 @@ impl Input {
     }
 }
 
+// Input timestamps can have a large absolute origin. Subtract it while
+// still in integer nanoseconds and check both the coded and browser clocks
+// before committing an index, including after eviction and seeking.
+fn interval(zero: u64, stamp: u64, duration: f64) -> Result<(f64, f64)> {
+    let elapsed = stamp.checked_sub(zero).ok_or(Fault::Invalid)?;
+    if !(duration > 0. && duration <= super::SECONDS)
+        || duration > (u64::MAX - stamp) as f64 / 1_000_000_000.
+    {
+        return Err(Fault::Invalid);
+    }
+    let remaining = super::MSE_NANOS.checked_sub(elapsed).ok_or(Fault::Limit)?;
+    if duration > remaining as f64 / 1_000_000_000. {
+        return Err(Fault::Limit);
+    }
+    let start = elapsed as f64 / 1_000_000_000.;
+    Ok((start, start + duration))
+}
+
 #[derive(Default)]
 pub(in crate::apps::video) struct Source {
     tracks: [Input; 2],
@@ -475,8 +493,8 @@ impl Source {
         }
         let (mut prefix, stamp, heard) = self.index()?;
         let zero = self.first.unwrap_or(stamp);
-        let origin = stamp.checked_sub(zero).ok_or(Fault::Invalid)? as f64 * 1e-9;
         let duration = prefix.0.duration();
+        let (_, time) = interval(zero, stamp, duration)?;
         if self.separate && heard + TOLERANCE < duration {
             return if eof {
                 Err(Fault::Invalid)
@@ -498,7 +516,7 @@ impl Source {
                 a.complete
             },
             frames: prefix.0.frames.len(),
-            time: origin + duration,
+            time,
             delta: (heard - duration).abs(),
         };
         if heard <= 0.
@@ -624,14 +642,11 @@ impl Source {
             Err(Fault::Limit) => return Err(Fault::Limit),
             Err(_) => return Ok(None),
         };
-        let Some(elapsed) = stamp.checked_sub(initial) else {
-            return Ok(None);
-        };
-        let origin = elapsed as f64 * 1e-9;
         let duration = prefix.0.duration();
+        let (origin, time) = interval(initial, stamp, duration)?;
         if (origin - cut.time).abs() > TOLERANCE
             || origin > seconds + 0.001
-            || (origin + duration - last.time).abs() > TOLERANCE
+            || (time - last.time).abs() > TOLERANCE
             || heard + TOLERANCE < duration
             || prefix.0.frames.len() != last.frames - cut.frames
         {

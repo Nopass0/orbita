@@ -9,6 +9,9 @@ use super::{
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use core::ops::Range;
 
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+pub(super) mod opus;
+
 const MAX_RUNS: usize = 4096;
 const AUDIO_UNITS: usize = 32768;
 
@@ -344,7 +347,7 @@ pub(super) fn read(
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     if let Some(audio) = tracks.pop() {
         let mut movie = movie;
-        movie.audio = sound(metadata, metadata, &video, _first, audio);
+        movie.audio = sound(&movie.data, metadata, metadata, &video, _first, audio);
         return Ok(movie);
     }
     Ok(movie)
@@ -360,7 +363,7 @@ fn single(bytes: &[u8], video: bool) -> R<(&[u8], Track<'_>)> {
     Ok((file.metadata, tracks.swap_remove(0)))
 }
 
-/// Validate each fMP4 address space before translating AAC sample ranges
+/// Validate each fMP4 address space before translating audio sample ranges
 /// into shared storage. A forged run offset can never refer across files.
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 pub(super) fn split(data: Arc<Cow<'static, [u8]>>, at: usize) -> R<Movie> {
@@ -374,12 +377,13 @@ pub(super) fn split(data: Arc<Cow<'static, [u8]>>, at: usize) -> R<Movie> {
     let (mut movie, first) = video
         .table
         .render(data.clone(), core::mem::take(&mut video.samples))?;
-    movie.audio = Some(sound(vide, soun, &video, first, audio).ok_or(Error::Codec)?);
+    movie.audio = Some(sound(&data, vide, soun, &video, first, audio).ok_or(Error::Codec)?);
     Ok(movie)
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 fn sound(
+    data: &[u8],
     vide: &[u8],
     soun: &[u8],
     video: &Track<'_>,
@@ -388,6 +392,9 @@ fn sound(
 ) -> Option<super::Sound> {
     use super::super::aac;
     use super::{Sound, audio};
+    if audio.table.sample.kind == *b"Opus" {
+        return opus::sound(data, vide, soun, video, first, audio);
+    }
     let config = audio::track_config(&audio.table)?;
     let rate = audio.table.clock;
     let clock = video.table.clock;

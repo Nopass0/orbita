@@ -1,3 +1,5 @@
+mod opus;
+
 use super::*;
 use crate::apps::video::Embedded;
 use alloc::vec;

@@ -3504,7 +3504,7 @@ fn media_source_pairs_video_with_early_audio_or_audio_after_its_init() {
 
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let test = include_str!("script/tests/media_source_tracks.js");
-    for webm in [true, false] {
+    for (webm, mp4_opus) in [(true, false), (false, false), (false, true)] {
         let (picture, sound, header) = if webm {
             let picture = include_bytes!("../video/fixtures/webm/paired-vp9.webm");
             let sound = include_bytes!("../video/fixtures/webm/paired-opus.webm");
@@ -3513,6 +3513,16 @@ fn media_source_pairs_video_with_early_audio_or_audio_after_its_init() {
                 .position(|s| s == [0x1f, 0x43, 0xb6, 0x75])
                 .unwrap();
             (picture.to_vec(), sound.to_vec(), init)
+        } else if mp4_opus {
+            let init = include_bytes!("../video/fixtures/fmp4/vp9/init-0.m4s");
+            let picture = [
+                init.as_slice(),
+                include_bytes!("../video/fixtures/fmp4/vp9/part-0-1.m4s"),
+                include_bytes!("../video/fixtures/fmp4/vp9/part-0-2.m4s"),
+            ]
+            .concat();
+            let sound = crate::apps::video::MediaSource::opus_fixture();
+            (picture, sound, init.len())
         } else {
             let init = include_bytes!("../video/fixtures/dash/init-0.m4s");
             let picture = [
@@ -3535,7 +3545,7 @@ fn media_source_pairs_video_with_early_audio_or_audio_after_its_init() {
         for audio_first in [true, false] {
             let html = alloc::format!(
                 r#"<title>Waiting</title><video id="clip" muted></video><script>
-                const webm={webm},audioFirst={audio_first},header={header};
+                const webm={webm},mp4Opus={mp4_opus},audioFirst={audio_first},header={header};
                 const binary=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
                 const picture=binary("{picture}"),sound=binary("{sound}");
                 {test}</script>"#
@@ -3544,7 +3554,10 @@ fn media_source_pairs_video_with_early_audio_or_audio_after_its_init() {
             let mut sys = Broker::default();
             drain(&mut tab, &mut sys);
             assert_eq!(tab.session.fault, None);
-            assert_eq!(tab.document.title, "sealed", "{webm}/{audio_first}");
+            assert_eq!(
+                tab.document.title, "sealed",
+                "{webm}/{mp4_opus}/{audio_first}"
+            );
             assert_eq!(tab.session.errors, 0);
             let (_, _, clip) = tab.resources.loaded_movie().unwrap();
             assert!(clip.has_audio() && clip.muted() && !clip.loading() && !clip.playing());
@@ -4688,13 +4701,18 @@ fn media_codec_hints_distinguish_direct_files_webm_source_and_dash() {
         ];
         const mse=s=>MediaSource.isTypeSupported(s);
         const allowed=good.filter(mse);
-        const denied=[...bad,'audio/mp4; codecs="av01.0.00M.08"','video/mp4; codecs="vp09.00.10.08,opus"',
+        const streaming=['audio/mp4; codecs=opus','video/mp4; codecs="vp09.00.10.08,opus"',
+                         'video/mp4; codecs="av01.0.00M.08,Opus"'];
+        const denied=[...bad,'audio/mp4; codecs="av01.0.00M.08"','video/mp4; codecs=opus',
+                     'audio/mp4; codecs="opus,mp4a.40.2"','audio/mp4; codecs="opus,opus"',
+                     'audio/mp4; codecs=opus.bad','video/mp4; codecs="avc1.42E01E,opus,mp4a.40.2"',
                      'video/mp4; codecs="vp09.00.10.08,avc1.42E01E"','video/mp4; codecs="av01.0.00M.08,pcm"',
                      'video/mp4; codecs="av01.0.00M.08,vp09.00.10.08"','video/mp4; codecs="jpeg"',
                      'audio/webm; codecs=vorbis','video/webm; codecs=opus','video/webm; codecs="vp9,vp9"',
                      'video/webm; codecs="avc1.64000a"','video/webm; codecs="vp8,mp4a.40.2"'];
         document.title=[good.every(ok),!bad.some(ok),allowed.length,accelerated.every(ok),
                         allowed.every(s=>s.startsWith("video/webm") || mse("video/mp4")),!denied.some(mse),
+                        !streaming.some(ok) && streaming.every(v=>mse(v)===mse("video/mp4")),
                         accelerated.every(mse),mse("video/webm") && mse("audio/webm") && mse('audio/webm; codecs="opus"')].join("/");
     });
     </script>"#,
@@ -4704,9 +4722,9 @@ fn media_codec_hints_distinguish_direct_files_webm_source_and_dash() {
     assert_eq!(
         tab.document.title,
         if cfg!(any(not(target_os = "uefi"), target_feature = "sse2")) {
-            "true/true/5/true/true/true/true/true"
+            "true/true/5/true/true/true/true/true/true"
         } else {
-            "true/true/2/false/true/true/false/false"
+            "true/true/2/false/true/true/true/false/false"
         }
     );
 }
