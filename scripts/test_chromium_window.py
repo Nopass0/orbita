@@ -302,6 +302,59 @@ class ChromiumChecks(unittest.TestCase):
         self.assertEqual(report["reason"], "window_disappeared")
         self.assertEqual(report["breakpoint_activity"]["restored"], 0)
 
+    def test_last_write_preserves_the_order_and_categories_of_the_existing_window_summary(self):
+        stats = "linux: Wayland breakpoints stop frames=1 restored=1 terminated=0 invalid=0\r\n"
+        site = ("linux: Wayland trap-origin stop role=Main sigtrap=Handler/Unblocked"
+                " calls M262 M14x2 M1 errors W141/13 stderr=Before"
+                " last_write=Latest/Write/Error/Dbus/Denied self_posts=1\r\n")
+        log = LOG.replace("desktop job", stats + site + "desktop job")
+        flags = dict(PROOF, breakpoint_diagnostics=True)
+        data = (f"stderr  [WARNING:wayland_display.cc(2)] private\n"
+                f"stderr  [ERROR:unknown.cc(9)] private\n{FOOTER}").encode()
+        flags["stderr_category"] = probe["diagnostic"](BOOT + START + EXIT, data, flags)
+        row = check(log, flags)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["stderr_category"], "wayland_display")
+        self.assertEqual(row["stderr_diagnostics"], [
+            dict(category="wayland_display", severity="warning", check_failed=False),
+            dict(category="unclassified", severity="error", check_failed=False)])
+        self.assertEqual(row["trap_origin"]["last_write"], dict(
+            writer="Latest", call="write", record="Log", severity="error", source="Dbus", reason="Denied"))
+        self.assertNotIn("private", json.dumps(row))
+        self.assertEqual(row["trap_origin"]["group_calls"], ["M262", "M14x2", "M1"])
+        self.assertEqual(row["trap_origin"]["group_errors"], ["W141/13"])
+        crashed = log.replace("wayland exit=0", "wayland exit=133")
+        failed = check(crashed, dict(flags, close_sent=False))
+        self.assertFalse(failed["passed"])
+        self.assertEqual(failed["reason"], "window_disappeared")
+        self.assertEqual(failed["trap_origin"], row["trap_origin"])
+
+    def test_last_stderr_write_validates_the_source_call_and_the_complete_vocabulary(self):
+        stats = "linux: Wayland breakpoints stop frames=1 restored=1 terminated=0 invalid=0\r\n"
+        site = ("linux: Wayland trap-origin stop role=ChildWorker sigtrap=Handler/Unblocked"
+                " calls C1 T20x2 errors stderr=Before last_write=Latest/Writev/Error/Ipc/Pipe self_posts=0\r\n")
+        flags = dict(PROOF, breakpoint_diagnostics=True)
+        log = LOG.replace("desktop job", stats + site + "desktop job")
+        marker = "Latest/Writev/Error/Ipc/Pipe"
+        report = check(log, flags)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["trap_origin"]["last_write"]["call"], "writev")
+        for writer in ("Latest", "Earlier", "Sibling", "Process"):
+            for shape in ("Blank", "Clipped", "Fragment", "Opaque"):
+                row = check(log.replace(marker, f"{writer}/Writev/{shape}"), flags)
+                self.assertEqual(row["trap_origin"]["last_write"], dict(writer=writer, call="writev", record=shape))
+        for value in ("Latest/Write/Opaque", "Latest/Writev/Error/private/Pipe", "Latest/Writev/Warning",
+                      "Latest/Writev/Error/Ipc/private", "Latest/Writev/Error/Ipc/Pipe/more", "Latest/Writev",
+                      "Latest/Writev/Error/Ipc/32", "private/Writev/Opaque", "Latest/File/Opaque",
+                      "Latest/Writev/Opaque last_write=Latest/Writev/Opaque", "Latest/Writev/private", ""):
+            row = check(log.replace(marker, value), flags)
+            self.assertEqual(row["reason"], "invalid_breakpoint_activity")
+            self.assertNotIn("private", json.dumps(row))
+            self.assertNotIn("trap_origin", row)
+        for old, new in (("T20x2", "C20"), ("T20x2", "T20/9"), ("T20x2", "T10"),
+                         ("stderr=Before ", ""), ("stderr=Before", "stderr=Empty")):
+            self.assertEqual(check(log.replace(old, new), flags)["reason"], "invalid_breakpoint_activity")
+
     def test_first_cpu_breakpoint_never_exports_registers_or_other_group_calls(self):
         stats = "linux: Wayland breakpoints stop frames=1 restored=1 terminated=0 invalid=0\r\n"
         site = ("linux: Wayland trap-origin stop role=ChildWorker sigtrap=Handler/Unblocked"

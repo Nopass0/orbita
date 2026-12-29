@@ -64,6 +64,9 @@ impl Machine<'_> {
         result: Result<u64, i32>,
     ) {
         self.record_call(nr, result.err());
+        if matches!(nr, 1 | 20) && let Some(capture) = &mut self.capture {
+            capture.finish_write(self.family.pid(), self.tid, nr, result);
+        }
         if self.family.pid() != 1 || self.tid != self.family.local_pid() {
             return;
         }

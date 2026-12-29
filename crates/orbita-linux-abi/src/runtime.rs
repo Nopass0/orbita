@@ -836,6 +836,10 @@ impl<'a> Machine<'a> {
     // intact for the selected I/O retry. No queue selection happens here.
     fn dispatch(&mut self, regs: &mut Registers, args: [u64; 6]) -> Option<Result<u64>> {
         let n = regs.rax;
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if let Some(capture) = &mut self.capture {
+            capture.begin_call();
+        }
         #[cfg(not(feature = "tools"))]
         let system_start = self.start_system();
         #[cfg(not(feature = "tools"))]

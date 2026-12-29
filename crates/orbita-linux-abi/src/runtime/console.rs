@@ -10,6 +10,8 @@ use alloc::sync::Arc;
 
 #[cfg(all(feature = "source-dynamic", not(target_os = "orbita")))]
 pub mod linked;
+#[cfg(feature = "syscall-tail")]
+mod recent;
 
 const OUTPUT: usize = 1 << 20;
 const WINDOW_TAIL: usize = 2048;
@@ -29,6 +31,8 @@ pub(super) struct Capture {
     window: bool,
     #[cfg(feature = "syscall-tail")]
     before_trap: bool,
+    #[cfg(feature = "syscall-tail")]
+    recent: recent::Recent,
 }
 
 impl Capture {
@@ -78,11 +82,16 @@ impl Capture {
                 if self.before_trap {
                     return Ok(data.len() as u64);
                 }
+                #[cfg(feature = "syscall-tail")]
+                self.recent.accept(data.len(), self.err.last().copied());
                 let tail = &data[data.len().saturating_sub(WINDOW_TAIL)..];
                 let excess = (self.err.len() + tail.len()).saturating_sub(WINDOW_TAIL);
                 self.err.drain(..excess);
                 if self.err.try_reserve_exact(tail.len()).is_ok() {
                     self.err.extend_from_slice(tail);
+                } else {
+                    #[cfg(feature = "syscall-tail")]
+                    { self.recent = recent::Recent::default(); }
                 }
             }
             return Ok(data.len() as u64);

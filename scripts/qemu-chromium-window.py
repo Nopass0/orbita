@@ -525,6 +525,45 @@ def pointer_activity(body):
                 first_commit=first, accepted_commit=accepted)
 
 
+# Exact vocabulary emitted by console/recent. Neither a file name, a
+# numeric identifier nor an arbitrary diagnostic string is accepted here.
+WRITE_SOURCES = frozenset("""
+    Base Browser Component Dbus Files Graphics Ipc Media Memory Network Other
+    Process Renderer Sandbox Service Thread Ui V8 Wayland
+""".split())
+WRITE_REASONS = frozenset("""
+    Allocation Check Connect Denied Descriptor FileLimit Forbidden Gone Invalid
+    Missing NotDirectory Other Pipe Refused Reset Retry Storage Timeout Unsupported
+""".split())
+
+
+def last_stderr_write(value, role, calls):
+    """Describe the last accepted write, independently of the jobs summary."""
+    parts = value.split("/")
+    if len(parts) not in (3, 5):
+        return None
+    writer, op = parts[:2]
+    if writer not in ("Latest", "Earlier", "Sibling", "Process") or op not in ("Write", "Writev"):
+        return None
+    if writer == "Latest":
+        caller = {"Main": "M", "Worker": "W", "ChildMain": "C", "ChildWorker": "T"}[role]
+        expected = caller + ("1" if op == "Write" else "20")
+        # call_tokens already checked the repetition count. An errno,
+        # different thread role or different syscall invalidates adjacency.
+        if not calls or calls[-1].split("x", 1)[0] != expected:
+            return None
+    if len(parts) == 3:
+        if parts[2] not in ("Blank", "Clipped", "Fragment", "Opaque"):
+            return None
+        return dict(writer=writer, call=op.lower(), record=parts[2])
+    level, source, reason = parts[2:]
+    if (level not in ("Fatal", "Error", "Warning", "Info")
+            or source not in WRITE_SOURCES or reason not in WRITE_REASONS):
+        return None
+    return dict(writer=writer, call=op.lower(), record="Log",
+                severity=level.lower(), source=source, reason=reason)
+
+
 def breakpoint_activity(log, body):
     """Accept one final family total. Never attribute it to an individual thread."""
     prefix = "linux: Wayland breakpoint"
@@ -550,11 +589,12 @@ def breakpoint_activity(log, body):
     site = re.search(r"^linux: Wayland trap-origin stop role=(Main|Worker|ChildMain|ChildWorker)"
                      r" sigtrap=(Default|Ignored|Handler)/(Blocked|Unblocked)"
                      r" calls((?: [^ \r\n=]{2,40}){0,10}) errors((?: [^ \r\n=]{2,40}){0,4})"
-                     r"(?: stderr=(Before|Empty))? self_posts=" + count + r"\r?$", body, re.M)
+                     r"(?: stderr=(Before|Empty)(?: last_write=([A-Za-z0-9/]{1,72}))?)?"
+                     r" self_posts=" + count + r"\r?$", body, re.M)
     if (not site or log.count(origin) != 1 or site.start() <= hit.end()
             or frames + terminated + invalid == 0):
         return {"invalid_breakpoint_activity": True}
-    role, action, mask, calls, errors, stderr, posts = site.groups()
+    role, action, mask, calls, errors, stderr, last_write, posts = site.groups()
     primary = role in ("Main", "Worker")
     recent = call_tokens(calls, errors=False, primary=primary)
     failed = call_tokens(errors, errors=True, primary=primary)
@@ -564,6 +604,11 @@ def breakpoint_activity(log, body):
                                  group_calls=recent, group_errors=failed, family_self_posts=int(posts))
     if stderr:
         result["trap_origin"]["window_stderr"] = stderr
+    if last_write:
+        entry = last_stderr_write(last_write, role, recent)
+        if stderr != "Before" or entry is None:
+            return {"invalid_breakpoint_activity": True}
+        result["trap_origin"]["last_write"] = entry
     return result
 
 

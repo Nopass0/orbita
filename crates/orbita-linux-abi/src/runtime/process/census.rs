@@ -51,8 +51,11 @@ impl Machine<'_> {
         }
         let _ = write!(text, "role={role} sigtrap={action}/{mask}");
         self.family.active.activity.before_breakpoint(text);
-        if let Some(stage) = self.capture.as_mut().and_then(|c| c.before_breakpoint()) {
+        if let Some(capture) = &mut self.capture
+            && let Some(stage) = capture.before_breakpoint()
+        {
             let _ = write!(text, " stderr={stage}");
+            capture.append_last_write(text, self.family.pid(), self.tid);
         }
     }
 
