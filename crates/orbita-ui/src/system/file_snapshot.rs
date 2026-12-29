@@ -54,6 +54,41 @@ impl FileSnapshot {
         })
     }
 
+    /// Pin a version for an explicit one-file transfer. Confirm the active
+    /// user, ACLs and the exact original inode before reading any file data.
+    /// The returned Arc is the filesystem's immutable version. The recipient
+    /// receives neither a path capability nor a handle into this volume.
+    #[cfg(feature = "system")]
+    pub fn pin_shared(
+        self,
+        fs: &mut orbita_fs::MemoryVolume,
+        uid: u32,
+        path: &str,
+    ) -> Option<alloc::sync::Arc<Vec<u8>>> {
+        if self.session != Some(fs.desktop_epoch()) {
+            return None;
+        }
+        let mut home = orbita_fs::DesktopFiles::bind(fs, uid).ok()?;
+        let file = home
+            .open(
+                path,
+                orbita_fs::AccessRequest::READ,
+                None,
+                false,
+                false,
+                false,
+            )
+            .ok()?;
+        let m = home.stat(file).ok()?;
+        if !m.is_file()
+            || (m.inode.0, m.generation, m.size_bytes) != (self.inode, self.generation, self.len)
+        {
+            return None;
+        }
+        let version = home.version(file).ok()?;
+        (version.len() as u64 == self.len).then_some(version)
+    }
+
     /// Append the next bounded range. On a renamed, removed or modified
     /// file the destination is unchanged. No file handle is kept open.
     #[cfg(feature = "system")]
@@ -137,6 +172,97 @@ impl FileSnapshot {
             Err(ReadFault::Changed)
         }
     }
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn named_acl_mask_and_parent_search_are_rechecked_at_document_approval() {
+    use crate::system::ShellPort;
+    use orbita_fs::{ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ, AclEntry};
+    let mut port = ShellPort::demo("VM", "CPU");
+    let fs = &mut port.fs;
+    let dir = "/home/user/Shared";
+    let path = "/home/user/Shared/input.txt";
+    fs.create_dir_all(dir).unwrap();
+    fs.replace_file_path(path, b"chosen").unwrap();
+    fs.set_owner_path(path, 2000, 2000).unwrap();
+    let acl = |mask| {
+        [
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_USER, 1000, 4),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_MASK, 0, mask),
+            // A named user must never fall back to these world-readable bits.
+            AclEntry::new(ACL_OTHER, 0, 4),
+        ]
+    };
+    fs.set_acl_path(path, &acl(0)).unwrap();
+    let denied = FileSnapshot::share(fs, path).unwrap();
+    assert!(denied.pin_shared(fs, 1000, path).is_none());
+    fs.set_acl_path(path, &acl(4)).unwrap();
+    let allowed = FileSnapshot::share(fs, path).unwrap();
+    assert_eq!(
+        allowed.pin_shared(fs, 1000, path).unwrap().as_slice(),
+        b"chosen"
+    );
+    fs.set_acl_path(
+        dir,
+        &[
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ],
+    )
+    .unwrap();
+    // File data, owner and its own ACL are intact. Withdrawing search on
+    // a parent between drag and Run must still invalidate access.
+    assert!(allowed.pin_shared(fs, 1000, path).is_none());
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn sharing_pins_only_the_approved_version_and_rechecks_owner_and_permissions() {
+    use crate::system::ShellPort;
+    use alloc::sync::Arc;
+    use orbita_fs::InodePermissions;
+    let mut port = ShellPort::demo("VM", "CPU");
+    let fs = &mut port.fs;
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let path = "/home/user/book.txt";
+    let original = Arc::new(alloc::vec![42; 128 * 1024]);
+    fs.install_version(path, original.clone()).unwrap();
+    let share = FileSnapshot::share(fs, path).unwrap();
+    assert!(
+        FileSnapshot::select(fs, path)
+            .unwrap()
+            .pin_shared(fs, 1000, path)
+            .is_none()
+    );
+    assert!(share.pin_shared(fs, 1001, path).is_none());
+    let pinned = share.pin_shared(fs, 1000, path).unwrap();
+    assert!(Arc::ptr_eq(&original, &pinned));
+    fs.replace_file_path(path, &alloc::vec![43; original.len()])
+        .unwrap();
+    assert!(share.pin_shared(fs, 1000, path).is_none());
+    assert_eq!(pinned.as_ref(), original.as_ref());
+    fs.set_permissions_path(path, InodePermissions(0)).unwrap();
+    assert!(
+        FileSnapshot::share(fs, path)
+            .unwrap()
+            .pin_shared(fs, 1000, path)
+            .is_none()
+    );
+    fs.set_permissions_path(path, InodePermissions(0o600))
+        .unwrap();
+    let fresh = FileSnapshot::share(fs, path).unwrap();
+    assert!(fresh.pin_shared(fs, 1000, path).is_some());
+    fs.create_hard_link_path(path, "/home/user/alias.txt")
+        .unwrap();
+    assert!(fresh.pin_shared(fs, 1000, path).is_none());
+    fs.remove_path("/home/user/alias.txt").unwrap();
+    let fresh = FileSnapshot::share(fs, path).unwrap();
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert!(fresh.pin_shared(fs, 1000, path).is_none());
 }
 
 #[cfg(all(test, feature = "system"))]

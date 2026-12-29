@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec29-win-document"></a>
+## 29 декабря · Передача одного документа в Win64
+
+| Перетаскивание | Подтверждение | Чтение | Результат |
+|---|---|---|---|
+| ![Выбор](media/orbita-dec29-file-hover.webp) | ![Только чтение](media/orbita-dec29-file-approval.webp) | ![Диалог Win64](media/orbita-dec29-file-prompt.webp) | ![Код 0](media/orbita-dec29-file-result.webp) |
+
+QEMU x86-64, TCG, два процессора, GOP 1920×1080, масштаб 100%.
+Сценарий `scripts/qemu-compat-window.py --document` запускает тестовый
+`viewer.exe` через терминал. EXE проверяет запрет записи и чтения соседнего
+файла, читает 16 384 байта до диалога и ещё 25 после него. Независимая
+проверка OrbitaFS сверяет исходные файлы и ответ.
+
 <a id="dec29-win64-file"></a>
 ## 29 декабря · Оконный файл Win64 из терминала
 

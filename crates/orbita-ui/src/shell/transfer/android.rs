@@ -1,11 +1,18 @@
-//! An APK gets no file descriptor from a drag. On release the installer
-//! prompts for the exact recipient and source snapshot. Folder moves never
-//! share this branch, including rejected and canceled media drags.
+//! No application gets a file descriptor from a drag. On release, stage
+//! a single file in either an Android offer or a Windows program review.
+//! Folder moves never share this branch, even for canceled media drags.
 use super::*;
 use crate::apps::packages::Packages;
 
+#[derive(Clone, Copy)]
+enum Recipient {
+    Android,
+    WindowDocument(u64),
+}
+
 pub(super) struct Receiver {
     pub(super) layer: u32,
+    recipient: Recipient,
     owner: u64,
     rect: Rect,
 }
@@ -13,8 +20,17 @@ pub(super) struct Receiver {
 impl Ui {
     /// Called only by a running Android screen with a registered listener.
     pub(crate) fn drop_android(&mut self, rect: Rect, owner: u64) {
+        self.drop_recipient(rect, owner, Recipient::Android);
+    }
+
+    pub(crate) fn drop_window_document(&mut self, rect: Rect, owner: u64, sequence: u64) {
+        self.drop_recipient(rect, owner, Recipient::WindowDocument(sequence));
+    }
+
+    fn drop_recipient(&mut self, rect: Rect, owner: u64, recipient: Recipient) {
         if self.drag_hover(rect) {
             self.files.receiver = Some(Receiver {
+                recipient,
                 layer: self.current_layer(),
                 owner,
                 rect,
@@ -95,9 +111,12 @@ impl Desktop {
                     win_key(w.id, 0) == r.owner
                         && !w.closing
                         && !w.minimized
-                        && matches!(&w.app,App::Packages(app) if app.accepts_drop())
+                        && matches!(&w.app, App::Packages(app) if match r.recipient {
+                            Recipient::Android => app.accepts_drop(),
+                            Recipient::WindowDocument(seq) => app.accepts_window_document(seq),
+                        })
                 })
-                .map(|index| (index, r.rect))
+                .map(|index| (index, r.rect, r.recipient))
         });
         let path = selection.offered_path();
         let lang = self.settings.language;
@@ -108,7 +127,7 @@ impl Desktop {
             } else {
                 CursorKind::Forbidden
             };
-            let label = if let Some((_, rect)) = target {
+            let label = if let Some((_, rect, _)) = target {
                 let t = self.ui.theme;
                 let color = if valid { t.accent } else { t.danger };
                 self.ui.p.rect_ex(
@@ -137,7 +156,7 @@ impl Desktop {
             self.ui.files = drag;
             return;
         }
-        let Some((index, _)) = target else {
+        let Some((index, _, recipient)) = target else {
             return;
         };
         let window = &mut self.windows[index];
@@ -146,7 +165,18 @@ impl Desktop {
             return;
         };
         let result = match path {
-            Some(path) => app.offer_drop(&[path], self.sys.as_mut()),
+            Some(path) => match recipient {
+                Recipient::Android => app.offer_drop(&[path], self.sys.as_mut()),
+                Recipient::WindowDocument(seq) => {
+                    if app.offer_window_document(seq, &path, self.sys.as_ref(), self.ui.now) {
+                        Ok(())
+                    } else {
+                        Err(lang
+                            .text("Выберите файл заново", "Choose your file again")
+                            .into())
+                    }
+                }
+            },
             None => Err(lang
                 .text(
                     "Выберите один TXT, MD, CSV, PNG, JPEG или PDF из личной папки",

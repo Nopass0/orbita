@@ -205,7 +205,7 @@ impl Reviewed {
         }
     }
 
-    pub(in crate::apps::packages) fn start(&self, sys: &dyn SystemPort) -> Option<Panel> {
+    pub(in crate::apps::packages) fn start(&self, sys: &mut dyn SystemPort) -> Option<Panel> {
         let work = match self {
             Self::Binary {
                 task,
@@ -214,15 +214,19 @@ impl Reviewed {
                 input,
                 ..
             } => {
-                let mut task = task.with_arguments(arguments.values()?).ok()?;
-                if let Some(binding) = input {
-                    task = match binding.attach(task, sys) {
-                        Ok(task) => task,
-                        Err(error) => return Some(Panel::unavailable(error)),
-                    };
-                }
-                if info.requires_window() {
-                    let task = task.with_window().ok()?;
+                let task = task.with_arguments(arguments.values()?).ok()?;
+                let window = info.requires_window();
+                let task = match (window, input) {
+                    (true, Some(binding)) => binding.attach_window(task, sys),
+                    (true, None) => task.with_window(),
+                    (false, Some(binding)) => binding.attach(task, sys),
+                    (false, None) => Ok(task),
+                };
+                let task = match task {
+                    Ok(task) => task,
+                    Err(error) => return Some(Panel::unavailable(error)),
+                };
+                if window {
                     Worker::Binary(Execution::new(task.clone()), Some(task))
                 } else {
                     Worker::Binary(Execution::new(task), None)
@@ -295,8 +299,9 @@ impl Panel {
         }
         let stamp = sys.share_snapshot(path);
         let reviewed = sys.compat_review(path).map_err(Fault::Binary)?;
-        let input = if !reviewed.info.requires_window() {
-            input::Binding::capture(sys, path, stamp)
+        let document = reviewed.info.accepts_window_document();
+        let input = if document || !reviewed.info.requires_window() {
+            input::Binding::capture(sys, path, stamp, document)
         } else {
             None
         };

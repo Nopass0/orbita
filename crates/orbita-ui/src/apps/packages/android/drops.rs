@@ -139,6 +139,38 @@ impl Packages {
         mime_type(path).is_some()
     }
 
+    /// A separate type of recipient. No Android intent, receiver or
+    /// file descriptor is created for a window document.
+    pub(crate) fn accepts_window_document(&self, sequence: u64) -> bool {
+        self.android.sequence == sequence
+            && self.android.offer.is_none()
+            && self.android.link.is_none()
+            && matches!(&self.android.page, Page::Console(panel) if panel.accepts_document())
+    }
+
+    pub(crate) fn offer_window_document(
+        &mut self,
+        sequence: u64,
+        path: &str,
+        sys: &dyn SystemPort,
+        now: f64,
+    ) -> bool {
+        if !self.accepts_window_document(sequence) {
+            return false;
+        }
+        let Page::Console(panel) = &self.android.page else {
+            return false;
+        };
+        let Some(next) = panel.with_document(path, sys) else {
+            return false;
+        };
+        // A fresh sequence prevents the pointer release, a pending click
+        // or a prior approval from launching this new file selection.
+        self.android.set(Page::Console(next));
+        self.android.armed_at = now + 0.42;
+        true
+    }
+
     /// A live Android listener is the only eligible recipient.
     pub fn accepts_drop(&self) -> bool {
         self.android.offer.is_none()

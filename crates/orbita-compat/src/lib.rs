@@ -123,6 +123,17 @@ impl Info {
         }
     }
 
+    /// A Win64 review may offer one named read-only document to an
+    /// application that actually imports the corresponding file APIs.
+    pub fn accepts_window_document(&self) -> bool {
+        self.platform == Platform::Windows
+            && self.bits == 64
+            && !self.orbimg
+            && self.requires_window()
+            && self.imports.contains(&"ReadFile")
+            && self.imports.iter().any(|name| matches!(*name, "CreateFileA" | "CreateFileW"))
+    }
+
     /// Only the Packages review window may launch a task requiring USER32.
     pub fn requires_window(&self) -> bool {
         self.imports
@@ -389,7 +400,7 @@ impl Cancellation {
 
 struct Selected {
     name: String,
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
 }
 
 /// Immutable executable, literal basename and explicitly supplied arguments.
@@ -414,6 +425,11 @@ impl Task {
     /// invocation has a fresh, independent cancellation signal.
     pub fn with_arguments(&self, args: &[String]) -> Result<Self> {
         self.signal.check()?;
+        // A grant made for one window invocation is not transferable to
+        // a fresh command, including a second invocation of the same PE.
+        if self.window.is_some() && self.selected.is_some() {
+            return Err(Error::Arguments);
+        }
         let mut next =
             Self::from_snapshot(self.name(), self.source.clone(), self.stdin.clone(), args)?;
         next.selected = self.selected.clone();
@@ -484,7 +500,7 @@ impl Task {
         }
         self.selected = Some(Arc::new(Selected {
             name: String::from(name),
-            data,
+            data: Arc::new(data),
         }));
         Ok(self)
     }
@@ -496,6 +512,11 @@ impl Task {
             return native::inspect_image(&self.source);
         }
         Ok(image::Plan::read(&self.source)?.info(self.source.len()))
+    }
+    /// Confirm that a foreground file grant is still bound to the
+    /// immutable executable that was originally reviewed.
+    pub fn same_source(&self, version: &Arc<Vec<u8>>) -> bool {
+        Arc::ptr_eq(&self.source, version)
     }
     /// Reviewed file name without the private home path.
     pub fn name(&self) -> &str {

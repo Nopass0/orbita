@@ -159,3 +159,71 @@ fn input_controls_cannot_be_invoked_on_an_unfocused_review_or_a_win32_dialog() {
         assert!(matches!(app.page, Page::Console(Panel::Review(_))));
     }
 }
+
+#[test]
+fn document_requires_a_new_focused_review_and_current_versions() {
+    // Parser fixture only. The separate guest test builds and runs a real
+    // Win64 client. Never poll the invocation with these synthetic imports.
+    let mut dialog = DIALOG.to_vec();
+    for (before, after) in [("GetStdHandle", "CreateFileW"), ("WriteFile", "ReadFile")] {
+        let at = dialog
+            .windows(before.len())
+            .position(|s| s == before.as_bytes())
+            .unwrap();
+        dialog[at..at + before.len()].fill(0);
+        dialog[at..at + after.len()].copy_from_slice(after.as_bytes());
+    }
+    for reason in 0..=4 {
+        let mut d = setup();
+        let mut requests = Vec::new();
+        let mut cx = context(&mut d, &mut requests);
+        let mut p = Packages::default();
+        open(&mut p.android, &mut cx, &dialog);
+        let sequence = p.android.sequence;
+        assert!(!p.accepts_drop());
+        assert!(p.accepts_window_document(sequence));
+        for path in [
+            SOURCE_FILE,
+            "/home/user/.profile.txt",
+            "/home/user/../test.txt",
+            "/home/user/missing.txt",
+        ] {
+            assert!(!p.offer_window_document(sequence, path, cx.sys, cx.ui.now));
+        }
+        let body = alloc::vec![77; orbita_compat::MAX_INPUT + 4096];
+        cx.sys.write_file(DATA, &body).unwrap();
+        if reason == 4 {
+            choose(&mut p.android, &mut cx, 640);
+        } else {
+            assert!(p.offer_window_document(sequence, DATA, cx.sys, cx.ui.now));
+            assert!(!p.offer_window_document(sequence, DATA, cx.sys, cx.ui.now));
+            p.android.event(&mut cx, Event::RunConsole);
+            assert!(matches!(p.android.page, Page::Console(Panel::Review(_))));
+        }
+        cx.ui.now += 1.;
+        cx.focused = false;
+        p.android.event(&mut cx, Event::RunConsole);
+        assert!(matches!(p.android.page, Page::Console(Panel::Review(_))));
+        cx.focused = true;
+        match reason {
+            0 => cx
+                .sys
+                .write_file(DATA, &alloc::vec![78; body.len()])
+                .unwrap(),
+            1 => cx.sys.write_file(SOURCE_FILE, WINDOWS).unwrap(),
+            2 => p.revoke_drop(),
+            _ => (),
+        }
+        p.android.event(&mut cx, Event::RunConsole);
+        assert_eq!(
+            matches!(p.android.page, Page::Console(Panel::Running(_))),
+            reason >= 3
+        );
+        assert_eq!(
+            matches!(p.android.page, Page::Console(Panel::Failed(_))),
+            reason < 3
+        );
+        assert!(!p.accepts_window_document(p.android.sequence));
+        assert!(cx.ui.clipboard.text().is_empty());
+    }
+}

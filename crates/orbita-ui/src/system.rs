@@ -752,6 +752,10 @@ pub trait SystemPort {
     /// Identity for a user-approved transfer. Reject links at every component,
     /// hard links and non-canonical paths. Never fall back to raw file reads.
     fn share_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
+    /// Pin exactly one explicitly approved version. Ports without a
+    /// verified personal filesystem must not fall back to reading a path.
+    fn pin_shared_file(&mut self, _path: &str, _snapshot: FileSnapshot)
+        -> Option<alloc::sync::Arc<Vec<u8>>> { None }
     /// Append at most maximum bytes from the original file at dest.len().
     /// A replaced file must return false without appending any data.
     fn copy_file_chunk(&self, _path: &str, _snapshot: FileSnapshot,
@@ -1119,6 +1123,12 @@ mod shell_port {
         }
         fn share_snapshot(&self, path: &str) -> Option<FileSnapshot> {
             FileSnapshot::share(&self.fs, path)
+        }
+        fn pin_shared_file(&mut self, path: &str, snapshot: FileSnapshot)
+            -> Option<alloc::sync::Arc<Vec<u8>>>
+        {
+            let uid = self.env.login_uid().unwrap_or(1000);
+            snapshot.pin_shared(&mut self.fs, uid, path)
         }
         fn copy_file_chunk(&self, path: &str, snapshot: FileSnapshot,
             dest: &mut Vec<u8>, maximum: usize) -> bool {

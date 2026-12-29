@@ -639,6 +639,15 @@ impl SystemPort for KernelPort {
         orbita_ui::system::FileSnapshot::share(unsafe { &*self.k.fs }, path)
     }
 
+    fn pin_shared_file(&mut self, path: &str, snapshot: orbita_ui::system::FileSnapshot)
+        -> Option<alloc::sync::Arc<Vec<u8>>>
+    {
+        // SAFETY: the GUI owns the shell and volume during this callback.
+        // No reference escapes. The caller retains only the immutable bytes.
+        let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        snapshot.pin_shared(unsafe { &mut *self.k.fs }, uid, path)
+    }
+
     fn copy_file_chunk(&self, path: &str, snapshot: orbita_ui::system::FileSnapshot,
         dest: &mut Vec<u8>, maximum: usize) -> bool {
         // SAFETY: the GUI copies a bounded slice into a separate owned buffer.

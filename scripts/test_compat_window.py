@@ -12,6 +12,26 @@ with patch.object(sys, "path", [str(HERE), *sys.path]):
 
 
 class WindowFixture(unittest.TestCase):
+    def test_window_document_requires_the_real_tail_and_unchanged_inputs(self):
+        from hashlib import sha256
+
+        program = b"MZ static test data"
+        digest = sha256(program).hexdigest()
+        document, reply = window["document_data"](digest)
+        self.assertEqual(document[16384:], reply)
+        self.assertNotIn(reply, document[:16384])
+        self.assertNotIn(reply, program)
+        self.assertNotEqual(reply, window["document_data"](sha256(program + b"x").hexdigest())[1])
+        files = {"drop/source.txt": document, "drop/unshared.txt": window["HIDDEN"],
+                 "approved": reply, "viewer.exe": program}
+        check = window["check_document_files"]
+        with patch("builtins.print"):
+            check(files.__getitem__, digest)
+        for name in files:
+            changed = {**files, name: files[name][:-1] + b"!"}
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                check(changed.__getitem__, digest)
+
     def test_direct_win64_commands_and_source_integrity(self):
         from hashlib import sha256
 

@@ -14,6 +14,11 @@ impl Binding {
         let l = cx.settings.language;
         let caption = match &self.choice {
             Choice::Empty => None,
+            Choice::File(file) if self.document && self.ready(cx.sys) => Some(format!(
+                "{} · {}",
+                l.text("Только чтение", "Read only"),
+                file.path.trim_start_matches("/home/user/")
+            )),
             Choice::File(file) if self.ready(cx.sys) => Some(format!(
                 "stdin · {}",
                 file.path.trim_start_matches("/home/user/")
@@ -34,6 +39,8 @@ impl Binding {
             .center_box(width, s.control.min(note.h));
         let title = if caption.is_some() {
             l.text("Изменить", "Change input")
+        } else if self.document {
+            l.text("Файл", "File")
         } else {
             l.text("Ввод", "File input")
         };
@@ -105,10 +112,14 @@ impl Picker {
             cx.ui,
             detail,
             &text::BODY_SM,
-            l.text(
-                "Только данные · stdin до 16 КиБ",
-                "Bytes only · stdin up to 16 KiB",
-            ),
+            if self.program.input().is_some_and(|b| b.document) {
+                l.text("Один файл · только чтение", "One file · read only")
+            } else {
+                l.text(
+                    "Только данные · stdin до 16 КиБ",
+                    "Bytes only · stdin up to 16 KiB",
+                )
+            },
             t.ink_muted,
             0.,
         );

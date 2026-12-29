@@ -40,7 +40,7 @@ fn review(
     program: &mut Reviewed,
     sequence: u64,
     armed: bool,
-) -> Option<Action> {
+) -> (Option<Action>, bool) {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
@@ -181,6 +181,12 @@ fn review(
         t.ink,
         0.,
     );
+    // Do not approve a clipped document path or a hidden grant.
+    let visible = caption_input.as_deref().is_some_and(|value| {
+        cx.ui.p.measure(&text::BODY_SM, value) <= caption.w
+            && caption.y >= r.y
+            && caption.bottom() + 22. <= r.bottom()
+    });
     line(
         cx.ui,
         caption.translate(Vec2::new(0., 22.)),
@@ -201,7 +207,7 @@ fn review(
         t.ink_muted,
         0.,
     );
-    action.or(choose)
+    (action.or(choose), visible)
 }
 
 impl Panel {
@@ -221,12 +227,23 @@ impl Panel {
         let checking = matches!(self, Self::Read(_) | Self::Checking(_));
         let busy = checking || matches!(self, Self::Running(_));
         let mut valid = true;
+        let document = self.has_document();
+        let run_label = if document {
+            l.text("Открыть файл", "Open file")
+        } else {
+            l.text("Запустить", "Run")
+        };
+        if armed && s.compat_input.contains(0) && self.accepts_document() {
+            cx.ui.drop_window_document(content, cx.wid, sequence);
+        }
         match self {
             Self::Review(program) => {
-                if let Some(action) = review(cx, content, scroll, program, sequence, armed) {
+                let (action, visible) = review(cx, content, scroll, program, sequence, armed);
+                if let Some(action) = action {
                     return Some(action);
                 }
-                valid = program.arguments().values().is_some()
+                valid = (!document || (visible && s.compat_input.contains(0)))
+                    && program.arguments().values().is_some()
                     && program.input().is_none_or(|input| input.ready(cx.sys))
             }
             Self::Input(picker) => return picker.draw(cx, r, scroll, sequence, armed),
@@ -333,7 +350,7 @@ impl Panel {
                     cx.ui,
                     button,
                     &text::TITLE_SM,
-                    l.text("Запустить", "Run"),
+                    run_label,
                     t.accent_text,
                     0.5,
                 )
@@ -342,7 +359,7 @@ impl Panel {
                 .button(
                     key,
                     button,
-                    l.text("Запустить", "Run"),
+                    run_label,
                     ButtonKind::Primary,
                     ButtonSize::Md,
                     Some(Icon::IPlay),

@@ -1,6 +1,6 @@
-//! A single foreground file-to-stdin transfer. The chooser retains only
-//! names and immutable identities. No data is read until the separate
-//! launch decision. An interpreter receives bytes, never a file handle.
+//! A foreground stdin transfer or a single read-only window document.
+//! The picker and drag target retain only names and immutable identities.
+//! The program never receives a filesystem handle or a parent directory.
 mod view;
 
 use super::*;
@@ -44,6 +44,7 @@ enum Choice {
 pub(in crate::apps::packages) struct Binding {
     source: File,
     choice: Choice,
+    document: bool,
 }
 
 impl Binding {
@@ -51,6 +52,7 @@ impl Binding {
         sys: &dyn SystemPort,
         path: &str,
         initial: Option<FileSnapshot>,
+        document: bool,
     ) -> Option<Box<Self>> {
         let stamp = initial?;
         if !orbita_compat::user_path(path) || sys.share_snapshot(path) != Some(stamp) {
@@ -62,6 +64,7 @@ impl Binding {
                 stamp,
             },
             choice: Choice::Empty,
+            document,
         }))
     }
 
@@ -74,9 +77,44 @@ impl Binding {
     }
 
     pub(super) fn attach(&self, task: Task, sys: &dyn SystemPort) -> Result<Task, Error> {
+        if self.document {
+            return Err(Error::Changed);
+        }
         match self.read(sys)? {
             Some(data) => task.with_stdin(data),
             None => Ok(task),
+        }
+    }
+
+    pub(super) fn attach_window(
+        &self,
+        task: Task,
+        sys: &mut dyn SystemPort,
+    ) -> Result<Task, Error> {
+        if !self.document || !self.ready(sys) {
+            return Err(Error::Changed);
+        }
+        match &self.choice {
+            Choice::Empty => task.with_window(),
+            Choice::Revoked => Err(Error::Changed),
+            Choice::File(file) => {
+                // Revalidate the reader as well as the document at the
+                // explicit Run decision. No executable path is resolved by
+                // the worker and it cannot substitute another file later.
+                let source = sys
+                    .pin_shared_file(&self.source.path, self.source.stamp)
+                    .ok_or(Error::Changed)?;
+                if !task.same_source(&source) {
+                    return Err(Error::Changed);
+                }
+                let bytes = sys
+                    .pin_shared_file(&file.path, file.stamp)
+                    .ok_or(Error::Changed)?;
+                if bytes.len() as u64 != file.stamp.size() || !self.ready(sys) {
+                    return Err(Error::Changed);
+                }
+                task.with_window_document(file.name(), bytes)
+            }
         }
     }
 
@@ -171,7 +209,7 @@ impl Picker {
                 break;
             }
             if entry.is_dir
-                || entry.size > MAX_INPUT as u64
+                || (!binding.document && entry.size > MAX_INPUT as u64)
                 || entry.name.starts_with(['.', ' '])
                 || entry.name.ends_with(' ')
                 || entry.name.contains('/')
@@ -181,6 +219,7 @@ impl Picker {
             }
             let path = format!("{dir}/{}", entry.name);
             if !orbita_compat::user_path(&path)
+                || (binding.document && !Packages::can_offer_path(&path))
                 || path == binding.source.path
                 || candidate(&path)
                 || installer(&path)
@@ -200,6 +239,42 @@ impl Picker {
 }
 
 impl Panel {
+    pub(in crate::apps::packages) fn accepts_document(&self) -> bool {
+        matches!(self, Self::Review(p) if p.input().is_some_and(|b| b.document))
+    }
+
+    pub(super) fn has_document(&self) -> bool {
+        matches!(self, Self::Review(p) if p.input().is_some_and(|b| {
+            b.document && matches!(b.choice, Choice::File(_))
+        }))
+    }
+
+    /// Stage only the identity. Dropping never runs or approves a program.
+    pub(in crate::apps::packages) fn with_document(
+        &self,
+        path: &str,
+        sys: &dyn SystemPort,
+    ) -> Option<Self> {
+        let Self::Review(program) = self else {
+            return None;
+        };
+        let mut program = program.clone();
+        let binding = program.input_mut()?;
+        if !binding.document
+            || !binding.source.current(sys)
+            || path == binding.source.path
+            || !Packages::can_offer_path(path)
+            || !orbita_compat::user_path(path)
+        {
+            return None;
+        }
+        binding.choice = Choice::File(File {
+            path: String::from(path),
+            stamp: sys.share_snapshot(path)?,
+        });
+        Some(Self::Review(program))
+    }
+
     pub(in crate::apps::packages) fn input_action(
         &self,
         cx: &AppCx,
@@ -265,8 +340,8 @@ fn file_input_delivers_only_the_chosen_bytes_and_checks_both_versions() {
     let path = "/home/user/test.bin";
     sys.write_file(source, b"original").unwrap();
     let stamp = sys.share_snapshot(source);
-    assert!(Binding::capture(sys.as_ref(), "/home/user/../etc/file", stamp).is_none());
-    let mut binding = Binding::capture(sys.as_ref(), source, stamp).unwrap();
+    assert!(Binding::capture(sys.as_ref(), "/home/user/../etc/file", stamp, false).is_none());
+    let mut binding = Binding::capture(sys.as_ref(), source, stamp, false).unwrap();
     assert_eq!(binding.read(sys.as_ref()), Ok(None));
     for length in [0, 13, MAX_INPUT, MAX_INPUT + 1] {
         let bytes: Vec<u8> = (0..length).map(|i| i as u8).collect();
@@ -289,5 +364,5 @@ fn file_input_delivers_only_the_chosen_bytes_and_checks_both_versions() {
     });
     sys.write_file(source, b"replaced").unwrap();
     assert_eq!(binding.read(sys.as_ref()), Err(Error::Changed));
-    assert!(Binding::capture(sys.as_ref(), source, stamp).is_none());
+    assert!(Binding::capture(sys.as_ref(), source, stamp, false).is_none());
 }

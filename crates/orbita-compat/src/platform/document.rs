@@ -199,7 +199,10 @@ impl Console {
         let start = self.document.position.min(selected.data.len() as u64) as usize;
         let rest = &selected.data[start..];
         let count = rest.len().min(len as u32 as usize);
-        if self.document.consumed + count > 4 * MAX_INPUT {
+        // Keep the existing command-line quota. A larger approved
+        // document permits four full passes across all seeks and reopens.
+        let budget = MAX_INPUT.max(selected.data.len()).saturating_mul(4);
+        if count > budget.saturating_sub(self.document.consumed) {
             return Err(Error::Limit);
         }
         if count > 0 {
@@ -224,7 +227,7 @@ mod tests {
         let mut c = Console::default();
         c.attach(Some(Arc::new(Selected {
             name: "Отчёт.pc".into(),
-            data: b"abcde".to_vec(),
+            data: Arc::new(b"abcde".to_vec()),
         })));
         let exe = include_bytes!("../../tests/examples/hello.exe");
         let mem = Memory::new(&Plan::read(exe).unwrap()).unwrap();
@@ -324,7 +327,7 @@ mod tests {
         let name = "x".repeat(128);
         c.attach(Some(Arc::new(Selected {
             name: name.clone(),
-            data: alloc::vec![],
+            data: Arc::new(alloc::vec![]),
         })));
         let h = open(&mut c, &mut m, &name);
         let fail = Ok(Reply::Value(0));
@@ -713,11 +716,38 @@ mod tests {
     }
 
     #[test]
+    fn reading_a_large_immutable_document_reaches_its_tail_and_keeps_a_shared_budget() {
+        let (mut c, mut m) = setup();
+        let mut bytes = alloc::vec![0x7a; 6 * MAX_INPUT + 3];
+        bytes[6 * MAX_INPUT..].copy_from_slice(b"end");
+        let pinned = Arc::new(bytes);
+        c.attach(Some(Arc::new(Selected {
+            name: "report.bin".into(),
+            data: pinned.clone(),
+        })));
+        let h = open(&mut c, &mut m, "report.bin");
+        let read = [h, DATA, MAX_INPUT as u64, COUNT];
+        for _ in 0..6 {
+            assert_eq!(c.windows(&mut m, Api::ReadFile, read, SP), Ok(Reply::Value(1)));
+            assert_eq!(m.number(COUNT, 4), Ok(MAX_INPUT as u64));
+        }
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read, SP), Ok(Reply::Value(1)));
+        assert_eq!(m.number(COUNT, 4), Ok(3));
+        assert_eq!(m.read(DATA, 3).unwrap(), b"end");
+        assert_eq!(c.document.consumed, pinned.len());
+        assert!(Arc::ptr_eq(&pinned, &c.document.source.as_ref().unwrap().data));
+        c.document.consumed = 4 * pinned.len() - 1;
+        c.document.position = 0;
+        assert_eq!(c.windows(&mut m, Api::ReadFile, read, SP), Err(Error::Limit));
+        assert_eq!(c.document.position, 0);
+    }
+
+    #[test]
     fn rewinding_does_not_restore_the_document_read_budget() {
         let (mut c, mut m) = setup();
         c.attach(Some(Arc::new(Selected {
             name: "sample.bin".into(),
-            data: alloc::vec![0x80; MAX_INPUT],
+            data: Arc::new(alloc::vec![0x80; MAX_INPUT]),
         })));
         let h = open(&mut c, &mut m, "sample.bin");
         let read = [h, DATA, MAX_INPUT as u64, COUNT];

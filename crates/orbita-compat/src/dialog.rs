@@ -192,14 +192,39 @@ impl Task {
     /// Bind a reviewed Windows invocation to its local native dialog.
     /// Only the window owner may initiate this invocation. CLI tasks
     /// without a binding never request desktop interaction.
-    pub fn with_window(mut self) -> Result<Self> {
+    pub fn with_window(self) -> Result<Self> {
+        self.bind_window(None)
+    }
+
+    /// Supply one explicitly approved immutable version to this invocation.
+    /// Insert the literal basename before the reviewed argument list. The
+    /// application receives no directory, writable handle or inherited stdin.
+    pub fn with_window_document(self, name: &str, data: Arc<Vec<u8>>) -> Result<Self> {
+        self.bind_window(Some((name, data)))
+    }
+
+    fn bind_window(mut self, document: Option<(&str, Arc<Vec<u8>>)>) -> Result<Self> {
         self.signal.check()?;
-        if self.window.is_some()
-            || self.stdin.is_some()
-            || self.selected.is_some()
-            || !self.inspect()?.requires_window()
-        {
+        if self.window.is_some() || self.stdin.is_some() || self.selected.is_some() {
             return Err(Error::Service);
+        }
+        let info = self.inspect()?;
+        if !info.requires_window() {
+            return Err(Error::Service);
+        }
+        if let Some((name, data)) = document {
+            if !info.accepts_window_document() || Arc::ptr_eq(&self.source, &data) {
+                return Err(Error::Service);
+            }
+            if !super::input_name(name) || !plain_line(name) {
+                return Err(Error::Arguments);
+            }
+            let mut args = self.argv[1..].to_vec();
+            args.insert(0, String::from(name));
+            // Reuse the normal argv validation, retaining the original
+            // cancellation identity rather than creating another invocation.
+            self.argv = self.with_arguments(&args)?.argv;
+            self.selected = Some(Arc::new(super::Selected { name: name.into(), data }));
         }
         self.window = Some(Arc::new(Bridge(Mutex::new(Phase::Fresh))));
         Ok(self)
@@ -275,6 +300,39 @@ mod tests {
 
     fn reviewed() -> Task {
         Task::new("window.exe", EXE.to_vec(), &[]).unwrap()
+    }
+
+    #[test]
+    fn document_is_a_single_read_only_version_bound_to_one_reviewed_window() {
+        // Parser fixture only. Replace two unused imports with shorter
+        // ones to describe a dialog that consumes a file, without running it.
+        let mut raw = EXE.to_vec();
+        for (before, after) in [("GetStdHandle", "CreateFileW"), ("WriteFile", "ReadFile")] {
+            let at = raw.windows(before.len()).position(|s| s == before.as_bytes()).unwrap();
+            raw[at..at + before.len()].fill(0);
+            raw[at..at + after.len()].copy_from_slice(after.as_bytes());
+        }
+        let task = Task::new("ask.exe", raw, &["--preview".into()]).unwrap();
+        assert!(task.inspect().unwrap().accepts_window_document());
+        let data = Arc::new(alloc::vec![0x7e; 1024 * 1024 + 1]);
+        let doc = |task: Task| task.with_window_document("two words.txt", data.clone());
+        assert!(doc(reviewed()).is_err());
+        assert!(doc(task.clone().with_stdin(Vec::new()).unwrap()).is_err());
+        assert!(doc(task.clone().with_input("old.txt", Vec::new()).unwrap()).is_err());
+        assert!(doc(task.clone().with_window().unwrap()).is_err());
+        assert!(task.clone().with_window_document("same.txt", task.source.clone()).is_err());
+        for name in ["file/other", "../doc", "COM1.txt", "x:y", "a\u{200d}b"] {
+            assert!(task.clone().with_window_document(name, data.clone()).is_err());
+        }
+        let bound = doc(task.clone()).unwrap();
+        assert_eq!(bound.arguments(), ["ask.exe", "two words.txt", "--preview"]);
+        assert!(Arc::ptr_eq(&bound.selected.as_ref().unwrap().data, &data));
+        assert!(bound.native_program().is_none());
+        assert!(bound.native_window().unwrap().is_ok());
+        assert!(bound.with_arguments(&[]).is_err());
+        assert!(doc(bound).is_err());
+        task.cancellation().cancel();
+        assert!(matches!(doc(task), Err(Error::Cancelled)));
     }
 
     #[test]

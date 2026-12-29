@@ -4,17 +4,19 @@
 Use tests/examples/window.rs by default, or the verified upstream
 W64DevKit launcher in --launcher mode, or the verified NSIS GUI preview in
 --wizard mode. Use --direct to request the Win64 review from a literal
-file command with no preliminary guest inspection or import. No host
-program runs guest code.
+file command with no preliminary guest inspection or import. --document
+builds a Win64 GUI reader, drops a file and checks its reply after resume.
+No host program runs guest code.
 """
 from hashlib import sha256
 from pathlib import Path
 import os
 import re
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
-from gui_fixture import actions, arguments, changed, gui, run, touch
+from gui_fixture import actions, arguments, changed, gui, move_pointer, run, touch
 
 
 def require(value, detail):
@@ -44,6 +46,53 @@ LAUNCHER = "056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2"
 
 
 WIZARD = "d21ac1c99bd12192a3866c35d1599f075732b36a6fb0b53115fab82e6131f53b"
+
+
+def document_data(digest):
+    # The expected output is derived from the actual PE after linking.
+    # No prefix, expected text or digest is compiled into the reader.
+    reply = b"APPROVED-" + digest[:16].encode("ascii")
+    return b"Orbita".ljust(16384, b".") + reply, reply
+
+
+HIDDEN = b"Hidden sibling"
+
+
+def prepare_document(work):
+    """Build a standalone Microsoft x64 PE. Never execute guest code here."""
+    source = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/examples/viewer.rs"
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    lld = sysroot / "lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+    rustc = sysroot / "bin/rustc"
+
+    def build(*args):
+        subprocess.run(args, cwd=work, check=True, timeout=60)
+
+    libraries = {
+        "KERNEL32": "GetCommandLineW GetLastError CreateFileW ReadFile CloseHandle "
+                    "GetStdHandle WriteFile ExitProcess",
+        "USER32": "MessageBoxW",
+    }
+    for name, functions in libraries.items():
+        definition = f"LIBRARY {name}.dll\nEXPORTS\n" + "\n".join(functions.split()) + "\n"
+        (work / (name + ".def")).write_text(definition, encoding="ascii")
+        build(lld, "-flavor", "link", "/lib", "/machine:x64",
+              f"/def:{name}.def", f"/out:{name}.lib")
+    build(rustc, "--edition=2024", "--crate-type=lib", "--emit=obj",
+          "--target", "x86_64-pc-windows-msvc", "-Cpanic=abort", "-Copt-level=s",
+          "-Ccodegen-units=1", source, "-o", "viewer.obj")
+    build(lld, "-flavor", "link", "/machine:x64", "/subsystem:windows", "/nodefaultlib",
+          "/entry:WinMainCRTStartup", "/Brepro", "/out:viewer.exe",
+          "viewer.obj", "KERNEL32.lib", "USER32.lib")
+    binary = (work / "viewer.exe").read_bytes()
+    digest = sha256(binary).hexdigest()
+    document, reply = document_data(digest)
+    require(reply not in binary, "document tail is present in the reader")
+    (work / "drop").mkdir()
+    (work / "drop/source.txt").write_bytes(document)
+    (work / "drop/unshared.txt").write_bytes(HIDDEN)
+    print("Win64 document reader", digest, flush=True)
+    return digest
 
 
 def prepare_wizard(source, work):
@@ -174,7 +223,16 @@ def check_source(persisted, name, expected):
     print("DIRECT_WIN64_REVIEW_PASS", name, expected, flush=True)
 
 
-def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False):
+def check_document_files(persisted, digest):
+    data, reply = document_data(digest)
+    require(persisted("drop/source.txt") == data, "selected document moved or changed")
+    require(persisted("drop/unshared.txt") == HIDDEN, "sibling moved or changed")
+    require(persisted("approved") == reply, "reply does not match the selected document tail")
+    check_source(persisted, "viewer.exe", digest)
+
+
+def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False,
+             document=None):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -215,6 +273,65 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
 
     marker = "compat offloaded to AP worker"
     area = (675, 379, 1215, 724)
+    if document is not None:
+        def settle():
+            gui["wait_for_gui_cycles"](serial, 2)
+
+        def drag(start, end, hover=False):
+            def button(down):
+                qmp.call("input-send-event", events=[
+                    dict(type="btn", data=dict(button="left", down=down))
+                ])
+                time.sleep(0.22)
+            move_pointer(qmp, *start)
+            button(True)
+            for i in range(1, 5):
+                move_pointer(qmp, *(round(a + (b - a) * i / 4) for a, b in zip(start, end)))
+            if hover:
+                capture("document-hover")
+            button(False)
+            move_pointer(qmp, 1860, 880)
+            settle()
+
+        require(direct, "the document test requires an original Win64 executable")
+        open_review("viewer.exe", "document")
+        check_dialog(serial.read_text(errors="replace"), [])
+        # Keep the terminal reachable between Files and the review. The
+        # first tile is source.txt, followed by the unshared sibling.
+        drag((932, 278), (1532, 278))
+        touch(qmp, 760, 490)
+        settle()
+        command("open files /home/user/drop")
+        drag((678, 305), (222, 305))
+        ready = capture("document-windows")
+        drag((350, 394), (1532, 546), hover=True)
+        offer = capture("document-approval")
+        require(changed(ready, offer, (1272, 641, 1804, 727)) > 0.002, "no document caption")
+        check_dialog(serial.read_text(errors="replace"), [])
+        # A separate foreground click authorizes this single version.
+        touch(qmp, 1624, 755)
+        prompt = capture("document-prompt")
+        log = serial.read_text(errors="replace")
+        check_dialog(log, [], pending=True)
+        parked = re.search(r"^native: Windows dialog parked pid=\d+ calls=(\d+)", log, re.M)
+        require(parked and int(parked[1]) >= 32, "missing reads before MessageBoxW")
+        touch(qmp, 1640, button_row(prompt, (1597, 532, 1701, 717)))
+        result = capture("document-result")
+        require(changed(prompt, result, (1275, 379, 1815, 724)) > 0.02, "no reader result")
+        check_dialog(serial.read_text(errors="replace"), [0])
+        touch(qmp, 1560, 755)
+        settle()
+        touch(qmp, 1060, 490)
+        settle()
+        type_text("echo ")
+        key("ctrl", "v")
+        command(" > approved")
+        check_document_files(persisted, document)
+        capture("document-verified")
+        check_dialog(serial.read_text(errors="replace"), [0])
+        verify_guest(serial)
+        print("DIRECT_WIN64_DOCUMENT_PASS", document, flush=True)
+        return
     if wizard:
         if not direct:
             command("compat inspect nsis.exe > report")
@@ -301,6 +418,8 @@ def verify_guest(serial):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--document", action="store_true",
+                         help="drop a file into a direct GUI review, requires x86_64-pc-windows-msvc")
     profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
@@ -308,7 +427,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.x86 and args.direct:
         parser.error("--direct requires a Win64 image")
-    if args.wizard:
+    if args.document:
+        with TemporaryDirectory(prefix="orbita-win-document-") as temp:
+            work = Path(temp).resolve()
+            digest = prepare_document(work)
+            run(args, lambda *a: exercise(*a, direct=True, document=digest),
+                cpus=2, seed="seed-win-document=" + str(work))
+    elif args.wizard:
         with TemporaryDirectory(prefix="orbita-nsis-") as temp:
             work = Path(temp)
             prepare_wizard(args.wizard, work)
