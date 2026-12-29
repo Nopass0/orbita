@@ -99,7 +99,7 @@ pub struct FatReadMount<D> {
     inner: Arc<Owner<D>>,
 }
 
-struct Owner<D> {
+pub(crate) struct Owner<D> {
     epoch: Arc<MediaEpoch>,
     slot: Mutex<Option<D>>,
 }
@@ -120,14 +120,7 @@ impl<D> Clone for FatReadMount<D> {
 impl<D: ReadPartition> FatReadMount<D> {
     /// Freeze the physical owner before the first metadata read.
     pub fn new(device: D) -> Result<Self, FsError> {
-        let epoch = device.current().cloned().ok_or(FsError::Unsupported)?;
-        if epoch.sectors == 0 || !epoch.live() {
-            return Err(FsError::InvalidHandle);
-        }
-        epoch.use_count.compare_exchange(0, FROZEN, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| FsError::Busy)?;
-        let inner = Arc::new(Owner { epoch, slot: Mutex::new(Some(device)) });
-        inner.access(None, |_| Ok(()))?;
+        let inner = Owner::freeze(device)?;
         Ok(Self { inner })
     }
 
@@ -188,7 +181,33 @@ fn error(failure: FatError) -> FsError {
 }
 
 impl<D: ReadPartition> Owner<D> {
-    fn live(&self) -> bool {
+    pub(crate) fn freeze(device: D) -> Result<Arc<Self>, FsError> {
+        let epoch = device.current().cloned().ok_or(FsError::Unsupported)?;
+        if epoch.sectors == 0 || !epoch.live() {
+            return Err(FsError::InvalidHandle);
+        }
+        epoch.use_count.compare_exchange(0, FROZEN, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| FsError::Busy)?;
+        let inner = Arc::new(Owner { epoch, slot: Mutex::new(Some(device)) });
+        inner.access(None, |_| Ok(()))?;
+        Ok(inner)
+    }
+
+    pub(crate) fn sectors(&self) -> u32 {
+        self.epoch.sectors
+    }
+
+    pub(crate) fn retire(&self) {
+        self.epoch.retire();
+    }
+
+    pub(crate) fn inspect<T>(
+        &self, work: impl FnOnce(&mut View<'_, D>) -> Result<T, FsError>,
+    ) -> Result<T, FsError> {
+        self.access(None, work)
+    }
+
+    pub(crate) fn live(&self) -> bool {
         if let Some(slot) = self.slot.try_lock()
             && let Some(device) = slot.as_ref()
             && device.current().is_none_or(|e| !Arc::ptr_eq(&self.epoch, e))
@@ -223,7 +242,7 @@ impl<D: ReadPartition> Owner<D> {
     }
 }
 
-struct View<'a, D> {
+pub(crate) struct View<'a, D> {
     epoch: &'a Arc<MediaEpoch>,
     device: &'a mut D,
     counts: Option<&'a mut ReadCounts>,

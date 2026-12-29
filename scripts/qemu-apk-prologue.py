@@ -8,6 +8,7 @@ Requires test-android-bootstrap on the selected guest platform.
 from pathlib import Path
 import hashlib
 import json
+import re
 import runpy
 import subprocess
 import tempfile
@@ -165,7 +166,32 @@ def check_disk(verifier, disk):
     require(files.returncode in (0, 3) and not files.stdout, "unexpected Android installation or state")
 
 
-def exercise(phone, command, disk, verifier, arm, attach):
+def frozen_metrics(text):
+    """Confirm metadata-only restore and all APK I/O inside the positive probe."""
+    traces = []
+    tree = []
+    for i, line in enumerate(text.splitlines()):
+        if "ARM64 frozen home" in line:
+            match = re.fullmatch(r"ARM64 frozen home stage=(mounted|restored|before|after) sectors=(0|[1-9][0-9]{0,12})", line)
+            require(match, "malformed frozen read counter")
+            traces.append((i, match[1], int(match[2])))
+        elif "ARM64 frozen tree" in line:
+            require(re.fullmatch(r"ARM64 frozen tree entries=[1-9][0-9]* failed=0", line),
+                    "missing frozen workspace")
+            tree.append(i)
+        elif "ARM64 OrbitaFS restored=" in line or "ARM64 OrbitaFS batch=" in line:
+            raise RuntimeError("unexpected writable mirror")
+    require([row[1] for row in traces] == ["mounted", "restored", "before", "after", "before", "after"],
+            "expected one immutable volume and two probes")
+    require(len(tree) == 1 and traces[0][0] < tree[0] < traces[1][0], "misplaced home volume")
+    mounted, restored, before, missing, selected, done = [row[2] for row in traces]
+    require(0 < mounted == restored == before == missing == selected, "early application I/O")
+    require(mounted < (APK[1] + 503) // 504 <= done - selected, "missing complete chain check")
+    return {"boot_metadata_sectors": mounted, "restore_sectors": restored - mounted,
+            "missing_file_sectors": missing - before, "probe_sectors": done - selected}
+
+
+def exercise(phone, command, disk, verifier, arm, attach, *, frozen=False):
     action = "apk-prologue --attach " if attach else "apk-prologue "
     check_disk(verifier, disk)
     mobile = android["mobile"]
@@ -180,7 +206,12 @@ def exercise(phone, command, disk, verifier, arm, attach):
     phone.settle(2)
     phone.frame("result")
     check_disk(verifier, disk)
-    report = validate(phone.log.read_text(errors="replace"), arm, attach=attach)
+    text = phone.log.read_text(errors="replace")
+    report = validate(text, arm, attach=attach)
+    if frozen:
+        report["frozen_home"] = frozen_metrics(text)
+    else:
+        require("ARM64 frozen" not in text, "unexpected read-only volume")
     (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print("APK_PROLOGUE_PASS", report, flush=True)
 
@@ -201,10 +232,11 @@ def check(args, apk):
         with tempfile.TemporaryDirectory(prefix="orbita-prologue-arm-") as tmp:
             root = Path(tmp)
             seed(root / "phone.img")
-            with arm_fixture.arm["boot"](args, root, "prologue") as base:
+            with arm_fixture.arm["boot"](args, root, "prologue", readonly=args.frozen_home) as base:
                 guest = arm_fixture.Guest(args, root, base)
                 guest.phone.settle()
-                exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach)
+                exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach,
+                         frozen=args.frozen_home)
         return
 
     def run(qmp, out, root, verifier):
@@ -218,7 +250,11 @@ def main():
     parser = release["arguments"](__doc__)
     parser.add_argument("--apk", type=Path, help="original TF-BETA-THERMATK-v10.14.3.apk")
     parser.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
+    parser.add_argument("--frozen-home", action="store_true",
+                        help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.frozen_home and not args.arm:
+        parser.error("--frozen-home requires --arm")
     if args.apk:
         check(args, args.apk)
     elif args.download:

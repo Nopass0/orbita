@@ -40,7 +40,88 @@ impl SectorDevice for Disk {
     }
 }
 
-pub struct Storage {
+#[cfg(feature = "test-android-bootstrap")]
+mod frozen;
+
+pub struct Storage(Backend);
+
+enum Backend {
+    Persistent(Persistent),
+    #[cfg(feature = "test-android-bootstrap")]
+    Frozen(frozen::Boot),
+}
+
+impl Storage {
+    pub fn mount(port: Port) -> Option<Self> {
+        let device = Disk(VirtIOBlk::new(port).ok()?);
+        let capacity = device.0.capacity();
+        if !(2048..=524_288).contains(&capacity) {
+            log!("ARM64 disk outside phone profile");
+            return None;
+        }
+        if device.0.readonly() {
+            // Only the fixed, read-only test attachment qualifies. An
+            // ordinary writable home continues to use the existing mirror.
+            #[cfg(feature = "test-android-bootstrap")]
+            return frozen::Boot::mount(device, capacity as u32).map(|d| Self(Backend::Frozen(d)));
+            #[cfg(not(feature = "test-android-bootstrap"))]
+            {
+                log!("ARM64 disk outside writable phone profile");
+                return None;
+            }
+        }
+        Persistent::mount(device, capacity).map(|d| Self(Backend::Persistent(d)))
+    }
+
+    pub fn blocks(&self) -> u64 {
+        match &self.0 {
+            Backend::Persistent(d) => d.blocks(),
+            #[cfg(feature = "test-android-bootstrap")]
+            Backend::Frozen(d) => d.fs.capacity_bytes() / 4096,
+        }
+    }
+
+    pub fn restore(&mut self, vol: &mut MemoryVolume) {
+        match &mut self.0 {
+            Backend::Persistent(d) => d.restore(vol),
+            #[cfg(feature = "test-android-bootstrap")]
+            Backend::Frozen(d) => d.restore(vol),
+        }
+    }
+
+    pub(super) fn read_accounts(&mut self) -> Record {
+        match &mut self.0 {
+            Backend::Persistent(d) => d.read_accounts(),
+            #[cfg(feature = "test-android-bootstrap")]
+            Backend::Frozen(d) => d.accounts(),
+        }
+    }
+
+    pub(super) fn write_accounts(&mut self, bytes: &[u8]) -> bool {
+        match &mut self.0 {
+            Backend::Persistent(d) => d.write_accounts(bytes),
+            #[cfg(feature = "test-android-bootstrap")]
+            Backend::Frozen(_) => false,
+        }
+    }
+
+    pub fn step(&mut self, vol: &mut MemoryVolume) {
+        match &mut self.0 {
+            Backend::Persistent(d) => d.step(vol),
+            #[cfg(feature = "test-android-bootstrap")]
+            Backend::Frozen(_) => {}
+        }
+    }
+
+    #[cfg(feature = "test-android-bootstrap")]
+    pub(super) fn probe_disk(&self, stage: &str) {
+        if let Backend::Frozen(d) = &self.0 {
+            d.trace(stage);
+        }
+    }
+}
+
+struct Persistent {
     fs: OrbitaDiskFs,
     device: Disk,
     commits: usize,
@@ -48,14 +129,8 @@ pub struct Storage {
     stopped: bool,
 }
 
-impl Storage {
-    pub fn mount(port: Port) -> Option<Self> {
-        let mut device = Disk(VirtIOBlk::new(port).ok()?);
-        let capacity = device.0.capacity();
-        if !(2048..=524_288).contains(&capacity) || device.0.readonly() {
-            log!("ARM64 disk outside writable phone profile");
-            return None;
-        }
+impl Persistent {
+    fn mount(mut device: Disk, capacity: u64) -> Option<Self> {
         let Ok(fs) = OrbitaDiskFs::mount_for_device(&mut device, capacity) else {
             log!("ARM64 disk not mounted, no writes");
             return None;

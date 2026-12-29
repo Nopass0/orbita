@@ -47,6 +47,27 @@ impl MemoryVolume {
         data: Arc<Vec<u8>>,
         mode: Option<u16>,
     ) -> Result<InodeMetadata, FsError> {
+        self.mirror_body(parent, name, FileData::Resident(data), mode)
+    }
+
+    pub(crate) fn mirror_source(
+        &mut self,
+        parent: InodeId,
+        name: &str,
+        size: usize,
+        source: Arc<dyn FileSource>,
+        mode: Option<u16>,
+    ) -> Result<InodeMetadata, FsError> {
+        self.mirror_body(parent, name, FileData::deferred(size, source), mode)
+    }
+
+    fn mirror_body(
+        &mut self,
+        parent: InodeId,
+        name: &str,
+        data: FileData,
+        mode: Option<u16>,
+    ) -> Result<InodeMetadata, FsError> {
         let existing = self.lookup_child(parent, name)?;
         if let Some(inode) = existing {
             let node = self.node(inode)?;
@@ -60,9 +81,7 @@ impl MemoryVolume {
                 return Err(FsError::PermissionDenied);
             }
         }
-        let inode = self.replace_version_at(parent, name, existing, data.len(), || {
-            Ok(FileData::Resident(data))
-        })?;
+        let inode = self.replace_version_at(parent, name, existing, data.len(), || Ok(data))?;
         // An on-disk mode must never replace the permissions of a preloaded
         // system object. Explicit mode restoration applies on creation only.
         if let Some(mode) = mode.filter(|_| existing.is_none()) {

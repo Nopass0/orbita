@@ -20,6 +20,7 @@ mod names;
 mod read;
 pub use read::ScanCounts;
 pub mod mirror;
+pub mod frozen;
 
 use alloc::string::String;
 use alloc::vec;

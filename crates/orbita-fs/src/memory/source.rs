@@ -200,6 +200,17 @@ impl Clone for FileData {
 }
 
 impl FileData {
+    pub(super) fn deferred(size: usize, source: Arc<dyn FileSource>) -> Self {
+        Self::Deferred {
+            source: Arc::new(CheckedSource {
+                size,
+                source,
+                cache: Mutex::new(Weak::new()),
+            }),
+            borrowed: Once::new(),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Resident(data) => data.len(),
@@ -287,14 +298,7 @@ impl MemoryVolume {
         source: Arc<dyn FileSource>,
     ) -> Result<(), FsError> {
         self.replace_version(path, size, || {
-            Ok(FileData::Deferred {
-                source: Arc::new(CheckedSource {
-                    size,
-                    source,
-                    cache: Mutex::new(Weak::new()),
-                }),
-                borrowed: Once::new(),
-            })
+            Ok(FileData::deferred(size, source))
         })
         .map(|_| ())
     }

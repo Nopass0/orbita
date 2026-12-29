@@ -91,6 +91,27 @@ class Prologue(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     validate(log.replace(before, after, 1), arm, attach=True)
 
+    def test_frozen_boot_rejects_early_reads_writes_and_incomplete_chain_scan(self):
+        header = ["ARM64 frozen home stage=mounted sectors=512",
+                  "ARM64 frozen tree entries=3 failed=0",
+                  "ARM64 frozen home stage=restored sectors=512"]
+        reads = ["ARM64 frozen home stage=before sectors=512",
+                 "ARM64 frozen home stage=after sectors=512"]
+        text = "\n".join(header + reads + reads[:1] + ["ARM64 frozen home stage=after sectors=380512"])
+        self.assertEqual(probe["frozen_metrics"](text),
+                         dict(boot_metadata_sectors=512, restore_sectors=0,
+                              missing_file_sectors=0, probe_sectors=380000))
+        for a, b in (("mounted sectors=512", "mounted sectors=511"),
+                     ("restored sectors=512", "restored sectors=513"),
+                     ("after sectors=512", "after sectors=799"),
+                     ("380512", "1024"), ("failed=0", "failed=1"),
+                     ("failed=0", "failed=0\nARM64 OrbitaFS batch=1"),
+                     ("before", "after"), ("512", "-2")):
+            with self.subTest(change=a), self.assertRaises(RuntimeError):
+                probe["frozen_metrics"](text.replace(a, b))
+        with self.assertRaises(RuntimeError):
+            probe["frozen_metrics"](text + "\n" + text)
+
     def test_unverified_input_does_not_seed_a_guest(self):
         with tempfile.TemporaryDirectory() as name:
             src = Path(name) / "short.apk"

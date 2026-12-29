@@ -252,7 +252,13 @@ impl SystemPort for Services {
             return self.exec_at(cwd, line);
         }
         let uid = self.local.env.login_uid().unwrap_or(1000);
+        if let Some(storage) = &self.storage {
+            storage.probe_disk("before");
+        }
         let (status, report) = orbita_apk::storage::probe_command(&mut self.local.fs, uid, cwd, line);
+        if let Some(storage) = &self.storage {
+            storage.probe_disk("after");
+        }
         self.local.env.set_last_status(status);
         let lines: Vec<String> = report.lines().map(String::from).collect();
         for row in &lines { log!("{row}"); }

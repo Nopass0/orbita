@@ -45,7 +45,7 @@ impl OrbitaDiskFs {
             core::cmp::Ordering::Greater => return Err(ReadFileError::TooLarge),
             core::cmp::Ordering::Equal => {}
         }
-        self.scan_chain::<true, _>(device, inode, digest).map_err(|error| match error {
+        self.scan_chain::<true, _>(device, inode, digest, None).map_err(|error| match error {
             ChainError::Allocation => ReadFileError::TooLarge,
             ChainError::Invalid | ChainError::Storage => ReadFileError::Incomplete,
         })
@@ -59,11 +59,23 @@ impl OrbitaDiskFs {
         device: &mut D,
         inode: &Inode,
     ) -> Result<Vec<u8>, ChainError> {
-        self.scan_chain::<false, _>(device, inode, &mut |_| {}).map(|(bytes, _)| bytes)
+        self.scan_chain::<false, _>(device, inode, &mut |_| {}, None).map(|(bytes, _)| bytes)
+    }
+
+    // ORBFS1 keeps the successor in each payload sector. A frozen file can
+    // retain only the checked addresses and copy its first requested range
+    // during the same scan. Never publish the map until the final link is 0.
+    pub(super) fn index_range<D: SectorDevice>(
+        &self, device: &mut D, inode: &Inode, offset: usize, dst: &mut [u8],
+    ) -> Result<Vec<u32>, ChainError> {
+        let mut map = Vec::new();
+        self.scan_chain::<false, _>(device, inode, &mut |_| {}, Some((&mut map, offset, dst)))?;
+        Ok(map)
     }
 
     fn scan_chain<const OBSERVE: bool, D: SectorDevice>(
         &self, device: &mut D, inode: &Inode, digest: &mut dyn FnMut(&[u8]),
+        mut range: Option<(&mut Vec<u32>, usize, &mut [u8])>,
     ) -> Result<(Vec<u8>, ScanCounts), ChainError> {
         let mut counts = ScanCounts::default();
         let mut observed = 0;
@@ -79,8 +91,14 @@ impl OrbitaDiskFs {
                 && !self.names.has_block(block)
         };
         let mut out = Vec::new();
-        out.try_reserve_exact(length)
-            .map_err(|_| ChainError::Allocation)?;
+        if let Some((map, offset, dst)) = &mut range {
+            if offset.checked_add(dst.len()).is_none_or(|end| end > length) {
+                return Err(ChainError::Invalid);
+            }
+            map.try_reserve_exact(blocks).map_err(|_| ChainError::Allocation)?;
+        } else {
+            out.try_reserve_exact(length).map_err(|_| ChainError::Allocation)?;
+        }
         let mut sector = [0u8; SECTOR];
         let mut scratch = Vec::new();
         let run = if OBSERVE { device.preferred_read_sectors().clamp(1, 512) } else { RUN };
@@ -94,11 +112,12 @@ impl OrbitaDiskFs {
         let mut max = buf.len() / SECTOR;
         let mut window = max;
         let mut block = inode.first_block;
-        while out.len() < length {
+        let mut done = 0;
+        while done < length {
             if !allocated(block) {
                 return Err(ChainError::Invalid);
             }
-            let cap = window.min((length - out.len()).div_ceil(BLOCK_PAYLOAD));
+            let cap = window.min((length - done).div_ceil(BLOCK_PAYLOAD));
             let mut count = 1;
             while count < cap && block.checked_add(count as u32).is_some_and(allocated) {
                 count += 1;
@@ -144,8 +163,19 @@ impl OrbitaDiskFs {
             for data in buf[..count * SECTOR].as_chunks::<SECTOR>().0 {
                 let next = u32::try_from(u64::from_le_bytes(data[..8].try_into().unwrap()))
                     .map_err(|_| ChainError::Invalid)?;
-                let take = BLOCK_PAYLOAD.min(length - out.len());
-                out.extend_from_slice(&data[8..8 + take]);
+                let take = BLOCK_PAYLOAD.min(length - done);
+                if let Some((map, offset, dst)) = &mut range {
+                    map.push(block);
+                    let start = (*offset).max(done);
+                    let end = (*offset + dst.len()).min(done + take);
+                    if start < end {
+                        dst[start - *offset..end - *offset]
+                            .copy_from_slice(&data[8 + (start - done)..8 + (end - done)]);
+                    }
+                } else {
+                    out.extend_from_slice(&data[8..8 + take]);
+                }
+                done += take;
                 let sequential = block.checked_add(1) == Some(next);
                 block = next;
                 if !sequential {

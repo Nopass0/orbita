@@ -144,7 +144,7 @@ def probe_site(phone, server, root):
 
 
 @contextlib.contextmanager
-def boot(args, root, name, server=None, devices=(), *, rng=True):
+def boot(args, root, name, server=None, devices=(), *, rng=True, readonly=False):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     log = root / "serial.log"
@@ -155,7 +155,7 @@ def boot(args, root, name, server=None, devices=(), *, rng=True):
         "-kernel", str(args.image.resolve(strict=True)),
         "-display", "none", "-device", "virtio-gpu-device,xres=480,yres=1040",
         "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
-        "-drive", "if=none,file=phone.img,format=raw,id=phone",
+        "-drive", "if=none,file=phone.img,format=raw,id=phone" + (",readonly=on" if readonly else ""),
         "-device", "virtio-blk-device,drive=phone",
         *(["-device", "virtio-rng-device"] if rng else []),
         "-nic", "none", "-serial", "file:serial.log", "-monitor", "none", "-qmp", "stdio",

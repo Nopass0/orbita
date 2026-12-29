@@ -81,10 +81,8 @@ impl OrbitaDiskFs {
         roots: &'static [&'static str],
         include: fn(&str) -> bool,
     ) -> MirrorReport {
-        let mut result = MirrorReport::default();
         if self.mirror.is_some() || ram.has_home_view() {
-            result.failed = 1;
-            return result;
+            return MirrorReport { failed: 1, ..MirrorReport::default() };
         }
         let mut mirror = Box::new(Mirror {
             instance: ram.mirror_stamp().0,
@@ -96,6 +94,27 @@ impl OrbitaDiskFs {
             active: None,
             failed: false,
         });
+        let result = self.restore_tree(ram, roots, include, Some(&mut mirror),
+            |ram, parent, name, inode, mode| {
+                let limit = ram.space_stats().free_bytes().min(usize::MAX as u64) as usize;
+                let bytes = self.read_inode_checked(device, inode, limit).ok()?;
+                ram.mirror_file(parent, name, bytes.into(), mode).ok()
+            });
+        self.mirror = Some(mirror);
+        result
+    }
+
+    // One literal directory traversal for writable restores and immutable
+    // snapshots. A read-only source must never create write-back receipts.
+    pub(super) fn restore_tree(
+        &self,
+        ram: &mut MemoryVolume,
+        roots: &[&str],
+        include: fn(&str) -> bool,
+        mut ledger: Option<&mut Mirror>,
+        mut file: impl FnMut(&mut MemoryVolume, InodeId, &str, &Inode, Option<u16>) -> Option<InodeMetadata>,
+    ) -> MirrorReport {
+        let mut result = MirrorReport::default();
         let mut children = BTreeMap::<usize, Vec<usize>>::new();
         for (slot, inode) in self.inodes.iter().enumerate().skip(1) {
             if inode.valid != 0 && inode.parent as usize != slot {
@@ -121,7 +140,9 @@ impl OrbitaDiskFs {
                 }
                 if !seen.insert(path.clone()) {
                     // An ambiguous directory entry must remain disk-owned.
-                    mirror.confirmed.remove(&path);
+                    if let Some(mirror) = ledger.as_deref_mut() {
+                        mirror.confirmed.remove(&path);
+                    }
                     result.failed += 1;
                     continue;
                 }
@@ -138,27 +159,21 @@ impl OrbitaDiskFs {
                     parents.push((slot, path.clone(), writable, folder));
                     Node::Dir
                 } else {
-                    let limit = ram.space_stats().free_bytes().min(usize::MAX as u64) as usize;
-                    let Ok(bytes) = self.read_inode_checked(device, inode, limit) else {
-                        result.failed += 1;
-                        continue;
-                    };
                     // Preserve exact UTF-8 entry names. The shell path
                     // parser trims components and can select another file.
                     let mode = inode.home_mode.filter(|_| writable && path.starts_with("/home/"));
-                    let Ok(meta) = ram.mirror_file(ram_parent, &name, bytes.into(), mode) else {
+                    let Some(meta) = file(ram, ram_parent, &name, inode, mode) else {
                         result.failed += 1;
                         continue;
                     };
                     Node::File(meta.inode, meta.generation)
                 };
-                if writable {
+                if writable && let Some(mirror) = ledger.as_deref_mut() {
                     mirror.remember(self, path, restored, slot);
                 }
                 result.saved += 1;
             }
         }
-        self.mirror = Some(mirror);
         result
     }
 
