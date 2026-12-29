@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.orbita.application" android:versionCode="1" android:versionName="1.0">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-    <application android:allowBackup="false" android:name=".JournalApplication" android:label="Launch journal">
+    package="dev.orbita.application" android:versionCode="2" android:versionName="1.1">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:name=".JournalApplication"
+        android:appComponentFactory=".JournalFactory" android:label="Launch journal">
         <activity android:name=".StartActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

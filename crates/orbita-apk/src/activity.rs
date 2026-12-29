@@ -32,6 +32,7 @@ mod download;
 pub use download::Download;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
+mod factory;
 pub(crate) mod files;
 mod input;
 mod instances;
@@ -349,6 +350,9 @@ impl Activity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 enum Value {
+    // Opaque identities scoped to the verified package's startup.
+    Factory,
+    PackageLoader,
     This,
     Application,
     // Opaque Context passed to Application.attachBaseContext only.
@@ -556,6 +560,7 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    factory: Option<factory::Phase>,
     groups: collections::Groups,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
@@ -658,6 +663,8 @@ impl Budget {
 }
 
 struct Frame {
+    // Only AppComponentFactory's checked framework call sets this.
+    component: Option<crate::dex::Component>,
     member: Option<instances::Invocation>,
     // Suppress listener re-entry only for the same CompoundButton, as
     // Android does when a callback calls setChecked on its own button.
@@ -681,6 +688,7 @@ impl Frame {
         }
         Ok(Self {
             method,
+            component: None,
             broadcasting: None,
             ip: 0,
             member: None,
@@ -1397,6 +1405,9 @@ impl State {
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
+                Op::ComponentCast(reg, kind) => {
+                    self.check_component(p, frame, kind, frame.get(reg)?)?;
+                }
                 Op::StringCast(reg) => {
                     if !frame.get(reg)?.matches(Field::String) {
                         return Err(Bad);
@@ -1731,6 +1742,9 @@ impl State {
                             frame.result = Some(self.keep_text(&text, &mut budget.live)?);
                             None
                         }
+                        Call::FactoryInit | Call::FactorySuper(_) | Call::FactoryHelper(_) => {
+                            self.factory_call(p, frame, target, params)?
+                        }
                         Call::AppInit | Call::AppAttach | Call::AppCreate => {
                             let app = p.application.as_ref().ok_or(Bad)?;
                             let valid = if target == Call::AppAttach {
@@ -1970,6 +1984,14 @@ impl State {
                         Op::Return(r) => r.map(|r| frame.get(r)).transpose()?,
                         Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),
                         _ => return Err(Bad),
+                    };
+                    let value = if let Some(kind) = frame.component {
+                        if value.is_some() || self.constructor(p, kind)? != Some(frame.method) {
+                            return Err(Bad);
+                        }
+                        Some(self.component_created(kind)?)
+                    } else {
+                        value
                     };
                     if let Some(member) = frame.member {
                         self.finish_instance(member, value)?;

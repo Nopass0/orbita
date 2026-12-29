@@ -1,0 +1,379 @@
+//! A package owns one field-free factory. Its framework parent resolves
+//! the exact verified constructor and hands the reference back only after
+//! its return. No DEX register carries a class loader or host pointer.
+use super::*;
+use crate::dex::Component;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    Cold,
+    Ready,
+    Enter(Component),
+    Building(Component),
+    Returned(Component),
+}
+
+impl Component {
+    fn callback(self, p: &Program) -> Result<Option<usize>> {
+        Ok(match self {
+            Self::Application => p.factory.as_ref().and_then(|f| f.application),
+            Self::Activity => p.factory.as_ref().and_then(|f| f.activity),
+            _ => return Err(Error::Framework),
+        })
+    }
+
+    fn receiver(self) -> Result<Value> {
+        match self {
+            Self::Activity => Ok(Value::This),
+            Self::Application => Ok(Value::Application),
+            _ => Err(Error::Framework),
+        }
+    }
+}
+
+impl State {
+    pub(super) fn constructor(&self, p: &Program, kind: Component) -> Result<Option<usize>> {
+        match kind {
+            Component::Application => Ok(p.application.as_ref().map(|a| a.init)),
+            Component::Activity
+                if p.screens
+                    .get(&self.intent.target)
+                    .is_some_and(|s| s.init == self.screen.init) =>
+            {
+                Ok(Some(self.screen.init))
+            }
+            _ => Err(Bad),
+        }
+    }
+
+    fn class_name(&self, p: &Program, kind: Component) -> Result<Value> {
+        let class = self.class_of(p, kind.receiver()?)?;
+        class.name(p)?;
+        Ok(Value::ClassName(class))
+    }
+
+    pub(super) fn instantiate(
+        &mut self,
+        p: &Program,
+        kind: Component,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        if self.attached
+            || self.initialized
+            || self.created
+            || self.factory != p.factory.as_ref().map(|_| Phase::Ready)
+        {
+            return Err(Bad);
+        }
+        let receiver = kind.receiver()?;
+        let Some(id) = kind.callback(p)? else {
+            // No override. Use the inherited framework operation directly.
+            if let Some(init) = self.constructor(p, kind)? {
+                let first = Frame::new(p, init, &[receiver])?;
+                if self.run(p, first, budget)?.is_some() {
+                    return Err(Bad);
+                }
+            }
+            return Ok(());
+        };
+        let args = [
+            Value::Factory,
+            Value::PackageLoader,
+            self.class_name(p, kind)?,
+            Value::CurrentIntent,
+        ];
+        let n = if kind == Component::Activity { 4 } else { 3 };
+        self.factory = Some(Phase::Enter(kind));
+        let frame = Frame::new(p, id, &args[..n])?;
+        if self.run(p, frame, budget)? != Some(receiver)
+            || self.factory != Some(Phase::Returned(kind))
+        {
+            return Err(Bad);
+        }
+        self.factory = Some(Phase::Ready);
+        Ok(())
+    }
+
+    pub(super) fn factory_call(
+        &mut self,
+        p: &Program,
+        frame: &mut Frame,
+        target: Call,
+        args: &[Value],
+    ) -> Result<Option<Frame>> {
+        let factory = p.factory.as_ref().ok_or(Bad)?;
+        match target {
+            Call::FactoryInit
+                if self.factory == Some(Phase::Cold)
+                    && frame.method == factory.init
+                    && frame.ip == 1
+                    && args == [Value::Factory] =>
+            {
+                self.factory = Some(Phase::Ready);
+                Ok(None)
+            }
+            Call::FactorySuper(kind)
+                if self.factory == Some(Phase::Enter(kind))
+                    && kind.callback(p)? == Some(frame.method)
+                    && frame.ip == 1 =>
+            {
+                let [Value::Factory, Value::PackageLoader, name, tail @ ..] = args else {
+                    return Err(Bad);
+                };
+                if *name != self.class_name(p, kind)?
+                    || if kind == Component::Activity {
+                        tail != [Value::CurrentIntent]
+                    } else {
+                        !tail.is_empty()
+                    }
+                {
+                    return Err(Bad);
+                }
+                self.factory = Some(Phase::Building(kind));
+                if let Some(init) = self.constructor(p, kind)? {
+                    let mut next = Frame::new(p, init, &[kind.receiver()?])?;
+                    next.component = Some(kind);
+                    Ok(Some(next))
+                } else {
+                    // The platform owns the default android.app.Application.
+                    frame.result = Some(self.component_created(kind)?);
+                    Ok(None)
+                }
+            }
+            Call::FactoryHelper(id) if factory.helper == Some(id) && frame.ip == 3 => {
+                let Some(Phase::Returned(kind)) = self.factory else {
+                    return Err(Bad);
+                };
+                if kind.callback(p)? != Some(frame.method) || args != [kind.receiver()?] {
+                    return Err(Bad);
+                }
+                Ok(Some(Frame::new(p, id, args)?))
+            }
+            _ => Err(Bad),
+        }
+    }
+
+    pub(super) fn component_created(&mut self, kind: Component) -> Result<Value> {
+        if self.factory != Some(Phase::Building(kind))
+            || self.attached
+            || self.created
+            || self.initialized != (kind == Component::Activity)
+        {
+            return Err(Bad);
+        }
+        let result = kind.receiver()?;
+        self.factory = Some(Phase::Returned(kind));
+        Ok(result)
+    }
+
+    pub(super) fn check_component(
+        &self,
+        p: &Program,
+        frame: &Frame,
+        kind: Component,
+        value: Value,
+    ) -> Result<()> {
+        if self.factory != Some(Phase::Returned(kind))
+            || frame.ip != 5
+            || kind.callback(p)? != Some(frame.method)
+            || kind.receiver()? != value
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> Activity {
+        crate::Package::inspect(include_bytes!("../../tests/application/Application.apk").to_vec())
+            .unwrap()
+            .launch()
+            .unwrap()
+    }
+
+    fn before_start(app: &Activity) -> State {
+        let mut s = app.state.clone();
+        s.initialized = false;
+        s.attached = false;
+        s.created = false;
+        s
+    }
+
+    #[test]
+    fn short_factory_and_application_use_one_executor_before_the_two_activity_events() {
+        use core::sync::atomic::Ordering;
+        let mut app = app();
+        let starts = |a: &Activity| {
+            a.program
+                .image
+                .as_ref()
+                .unwrap()
+                .starts
+                .load(Ordering::Relaxed)
+        };
+        assert_eq!(starts(&app), 3);
+        let mut expected = 3;
+        for delta in [3, 1] {
+            app.click(3).unwrap();
+            expected += delta;
+            assert_eq!(starts(&app), expected);
+        }
+    }
+
+    #[test]
+    fn factory_shares_the_native_step_budget_with_the_real_constructor_and_helper() {
+        let app = app();
+        let p = &app.program;
+        for kind in [Component::Application, Component::Activity] {
+            for steps in [8, 9] {
+                let mut state = before_start(&app);
+                let mut budget = Budget::new(&state).unwrap();
+                budget.steps = steps;
+                let result = state.instantiate(p, kind, &mut budget);
+                assert_eq!(budget.steps, 0);
+                if steps == 8 {
+                    assert_eq!(result, Err(Error::Budget));
+                } else {
+                    result.unwrap();
+                    assert_eq!(state.initialized, kind == Component::Activity);
+                    assert_eq!(state.factory, Some(Phase::Ready));
+                }
+            }
+        }
+        let s = before_start(&app);
+        let mut budget = Budget::new(&s).unwrap();
+        assert_eq!(
+            s.clone().instantiate(p, Component::Service, &mut budget),
+            Err(Error::Framework)
+        );
+    }
+
+    #[test]
+    fn default_application_and_inherited_factory_callbacks_have_distinct_costs() {
+        let mut plain = app();
+        let mut state = before_start(&plain);
+        // Exercise the framework defaults in isolation. No unverified class
+        // or string can supply an alternative to the installed launcher.
+        plain.program.application = None;
+        assert_eq!(
+            state.class_name(&plain.program, Component::Application),
+            Ok(Value::ClassName(ClassId::FrameworkApplication))
+        );
+        let mut b = Budget::new(&state).unwrap();
+        state
+            .instantiate(&plain.program, Component::Application, &mut b)
+            .unwrap();
+        assert_eq!(STEPS - b.steps, 7);
+        let mut app = app();
+        let mut state = before_start(&app);
+        let factory = app.program.factory.as_mut().unwrap();
+        factory.application = None;
+        factory.activity = None;
+        for kind in [Component::Application, Component::Activity] {
+            let mut b = Budget::new(&state).unwrap();
+            state.instantiate(&app.program, kind, &mut b).unwrap();
+            assert_eq!(STEPS - b.steps, 2);
+        }
+        assert!(state.initialized);
+    }
+
+    #[test]
+    fn factory_checks_the_current_intent_class_loader_and_typed_return() {
+        use Value::*;
+        let app = app();
+        let p = &app.program;
+        let f = p.factory.as_ref().unwrap();
+        let mut s = before_start(&app);
+        let k = Component::Activity;
+        s.factory = Some(Phase::Enter(k));
+        let name = ClassName(ClassId::Activity(p.entry));
+        let args = [Factory, PackageLoader, name, CurrentIntent];
+        let mut frame = Frame::new(p, f.activity.unwrap(), &args).unwrap();
+        frame.ip = 1;
+        let other = *p.screens.keys().find(|&&id| id != p.entry).unwrap();
+        for (slot, value) in [
+            (0, This),
+            (1, Application),
+            (2, ClassName(ClassId::Activity(other))),
+            (2, ClassName(ClassId::Application)),
+            (3, Intent(0)),
+            (3, Int(0)),
+        ] {
+            let mut wrong = args;
+            wrong[slot] = value;
+            assert!(
+                s.factory_call(p, &mut frame, Call::FactorySuper(k), &wrong)
+                    .is_err()
+            );
+            assert_eq!(s.factory, Some(Phase::Enter(k)));
+        }
+        let next = s
+            .factory_call(p, &mut frame, Call::FactorySuper(k), &args)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.method, p.screens[&p.entry].init);
+        assert_eq!(next.component, Some(k));
+        assert!(
+            s.factory_call(p, &mut frame, Call::FactorySuper(k), &args)
+                .is_err()
+        );
+        assert_eq!(s.component_created(k), Err(Bad));
+        s.initialized = true;
+        assert_eq!(s.component_created(k), Ok(This));
+        frame.ip = 5;
+        assert_eq!(s.check_component(p, &frame, k, This), Ok(()));
+        assert_eq!(s.check_component(p, &frame, k, Application), Err(Bad));
+        assert_eq!(
+            s.check_component(p, &frame, Component::Application, This),
+            Err(Bad)
+        );
+    }
+
+    #[test]
+    fn nested_intents_run_the_activity_factory_only_and_abort_transactionally() {
+        let mut app = app();
+        let f = app.program.factory.as_ref().unwrap();
+        for id in [f.init, f.application.unwrap()] {
+            app.program.methods[id].as_mut().unwrap().ops.clear();
+        }
+        app.click(3).unwrap();
+        assert_eq!(app.views()[0].text, "Second screen");
+        app.click(3).unwrap();
+        let f = app.program.factory.as_ref().unwrap();
+        app.program.methods[f.activity.unwrap()]
+            .as_mut()
+            .unwrap()
+            .ops
+            .clear();
+        assert!(app.click(3).is_err());
+        assert_eq!(app.depth(), 1);
+        assert_eq!(app.views()[0].text, "Application launches");
+        assert_eq!(app.views()[2].text, "1");
+    }
+
+    #[test]
+    fn cold_start_never_skips_a_declared_method_or_retries_the_default() {
+        for i in 0..6 {
+            let mut package = crate::Package::inspect(
+                include_bytes!("../../tests/application/Application.apk").to_vec(),
+            )
+            .unwrap();
+            let p = package.program.as_mut().unwrap();
+            let f = p.factory.as_ref().unwrap();
+            let id = [
+                f.init,
+                f.application.unwrap(),
+                f.helper.unwrap(),
+                p.application.as_ref().unwrap().init,
+                f.activity.unwrap(),
+                p.screens[&p.entry].init,
+            ][i];
+            p.methods[id].as_mut().unwrap().ops.clear();
+            assert!(package.launch().is_err(), "method {id}");
+        }
+    }
+}

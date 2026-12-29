@@ -48,6 +48,36 @@ fn application_manifest_must_match_the_checked_dex_subclass() {
     assert!(matches!(info.load(&zip), Err(Error::Framework)));
 }
 
+#[test]
+fn missing_or_foreign_factory_and_unavailable_providers_fail_before_launch() {
+    let zip = Archive::open(APK).unwrap();
+    let (info, _) = Info::read(&zip).unwrap();
+    assert!(
+        info.components
+            .iter()
+            .any(|(kind, name)| *kind == "AppComponentFactory"
+                && name == "dev.orbita.application.JournalFactory")
+    );
+    let mut bare = info.clone();
+    bare.components.retain(|(k, _)| *k != "AppComponentFactory");
+    assert!(bare.load(&zip).is_err());
+    for owner in [
+        "dev.orbita.application.StartActivity",
+        "dev.orbita.application.Missing",
+        "dev.orbita.application.JournalApplication",
+        "android.app.AppComponentFactory",
+    ] {
+        let mut wrong = bare.clone();
+        wrong.components.push(("AppComponentFactory", owner.into()));
+        assert!(wrong.load(&zip).is_err());
+    }
+    let mut provider = info;
+    provider
+        .components
+        .push(("Provider", "dev.orbita.application.Bootstrap".into()));
+    assert!(matches!(provider.load(&zip), Err(Error::Framework)));
+}
+
 const LAUNCH_BASE: &[u8] = include_bytes!("../../tests/launchbase/LaunchBase.apk");
 
 #[test]

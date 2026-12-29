@@ -72,7 +72,13 @@ fn java_dex_symbols_are_a_separate_exact_scope() {
 fn entry_method_report_checks_all_dex_files_without_launching_the_apk() {
     let app = include_bytes!("../../tests/application/Application.apk");
     let report = AndroidApi::lifecycle(app).unwrap().join("\n");
-    assert!(report.starts_with("Application Ldev/orbita/application/JournalApplication;"));
+    assert!(report.starts_with("AppComponentFactory Ldev/orbita/application/JournalFactory;"));
+    for method in ["<init>", "instantiateApplication", "instantiateActivity"] {
+        assert!(report.contains(&format!(
+            "known signature Landroid/app/AppComponentFactory;->{method}("
+        )));
+    }
+    assert!(report.contains("Application Ldev/orbita/application/JournalApplication;"));
     assert!(report.contains("known signature Landroid/app/Application;-><init>()V"));
     assert!(report.contains("known signature Landroid/app/Application;->onCreate()V"));
     assert!(report.contains("Activity Ldev/orbita/application/StartActivity;"));

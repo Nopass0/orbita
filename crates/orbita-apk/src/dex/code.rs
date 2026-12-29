@@ -201,6 +201,8 @@ impl Compiler<'_> {
                         Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
                         Op::BitmapCast(a()?)
+                    } else if let Some(kind) = Component::from_class(target) {
+                        Op::ComponentCast(a()?, kind)
                     } else {
                         Op::Cast(
                             a()?,
@@ -543,6 +545,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
+                        Call::FactoryInit => !matches!(code, 0x70 | 0x76),
+                        Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)

@@ -130,7 +130,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "launchcount":
             classes.extend((source / "CountApplication.java", source / "Ledger.java"))
         if example == "application":
-            classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
+            classes.extend((source / "JournalApplication.java", source / "NextActivity.java",
+                            source / "JournalFactory.java"))
         if example == "envelope":
             classes.append(source / "NoteActivity.java")
         if example == "pin":
@@ -326,7 +327,7 @@ if __name__ == "__main__":
     samples.add_argument("--queue", action="store_const", dest="example", const="queue",
                          help="compile Java List and AtomicReference checkpoints")
     samples.add_argument("--application", action="store_const", dest="example", const="application",
-                         help="compile an Application and two Activities sharing private data")
+                         help="compile AppComponentFactory, Application and two Activities (SDK 28+)")
     samples.add_argument("--bytes", action="store_const", dest="example", const="bytes",
                          help="compile the UTF-8 and byte-array file example")
     samples.add_argument("--pocket", action="store_const", dest="example", const="pocket",

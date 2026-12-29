@@ -6,7 +6,7 @@ const ROWS: usize = 16;
 const PREFIX: usize = 12;
 
 impl AndroidApi {
-    /// Identify the declared Application and selected Activity methods,
+    /// Identify the factory, Application and selected Activity methods,
     /// including a launcherless plain-text SEND receiver. Show only a short
     /// straight-line prefix. A known signature is only a resolver match.
     /// APK admission, callbacks and JNI are separate.
@@ -14,8 +14,10 @@ impl AndroidApi {
         let index = orbita_zip::Index::open(bytes)?;
         let (info, _) = crate::Info::indexed_manifest(&index)?;
         let mut entries = Vec::new();
-        if let Some((_, app)) = info.components.iter().find(|(k, _)| *k == "Application") {
-            entries.push(Entry::new("Application", app));
+        for tag in ["AppComponentFactory", "Application"] {
+            if let Some((_, name)) = info.components.iter().find(|(k, _)| *k == tag) {
+                entries.push(Entry::new(tag, name));
+            }
         }
         if let Some(class) = info.entry_activity() {
             entries.push(Entry::new("Activity", class));
@@ -132,23 +134,35 @@ impl Entry {
                 let name = symbols.symbol(d.word(row + 4)?)?;
                 if !matches!(
                     name.as_str(),
-                    "<clinit>" | "<init>" | "attachBaseContext" | "onCreate"
+                    "<clinit>"
+                        | "<init>"
+                        | "attachBaseContext"
+                        | "onCreate"
+                        | "instantiateApplication"
+                        | "instantiateActivity"
+                        | "instantiateProvider"
+                        | "instantiateReceiver"
+                        | "instantiateService"
                 ) {
                     continue;
                 }
                 let (_, proto) = symbols.signature(row)?;
+                let factory =
+                    self.kind == "AppComponentFactory" && factory_import(&name, &proto).is_ok();
                 let signature = proto.descriptor;
-                if !matches!(
-                    (self.kind, name.as_str(), signature.as_str()),
-                    (_, "<clinit>" | "<init>", "()V")
-                        | ("Application", "onCreate", "()V")
-                        | (
-                            "Application",
-                            "attachBaseContext",
-                            "(Landroid/content/Context;)V"
-                        )
-                        | ("Activity", "onCreate", BUNDLE)
-                ) {
+                if !factory
+                    && !matches!(
+                        (self.kind, name.as_str(), signature.as_str()),
+                        (_, "<clinit>" | "<init>", "()V")
+                            | ("Application", "onCreate", "()V")
+                            | (
+                                "Application",
+                                "attachBaseContext",
+                                "(Landroid/content/Context;)V"
+                            )
+                            | ("Activity", "onCreate", BUNDLE)
+                    )
+                {
                     continue;
                 }
                 if self.lines.len() > ROWS * (PREFIX + 2) {

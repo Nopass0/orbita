@@ -301,6 +301,13 @@ impl State {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
             groups: Default::default(),
+            factory: p.factory.as_ref().map(|_| {
+                if running.is_none() {
+                    factory::Phase::Cold
+                } else {
+                    factory::Phase::Ready
+                }
+            }),
             instances: Vec::new(),
             listener_owner: (!p.listeners.is_empty()).then(|| Arc::new(())),
             web: Default::default(),
@@ -329,23 +336,38 @@ impl State {
         };
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
-        if running.is_none()
-            && let Some(app) = &p.application
-        {
+        if running.is_none() && (p.factory.is_some() || p.application.is_some()) {
             let mut budget = Budget::new(&state)?;
-            let init = Frame::new(p, app.init, &[Value::Application])?;
-            state.run(p, init, &mut budget)?;
-            for (handler, args) in [
-                (app.attach, &[Value::Application, Value::BaseContext][..]),
-                (app.create, &[Value::Application][..]),
-            ] {
-                if let Some(id) = handler {
-                    budget = budget.next_application_phase(&state, app.steps)?;
-                    state.run(p, Frame::new(p, id, args)?, &mut budget)?;
+            if let Some(factory) = &p.factory {
+                let frame = Frame::new(p, factory.init, &[Value::Factory])?;
+                if state.run(p, frame, &mut budget)?.is_some()
+                    || state.factory != Some(factory::Phase::Ready)
+                {
+                    return Err(Bad);
+                }
+                budget = budget.next_application_phase(
+                    &state,
+                    p.application.as_ref().map_or(0, |app| app.steps),
+                )?;
+            }
+            state.instantiate(p, crate::dex::Component::Application, &mut budget)?;
+            if let Some(app) = &p.application {
+                for (handler, args) in [
+                    (app.attach, &[Value::Application, Value::BaseContext][..]),
+                    (app.create, &[Value::Application][..]),
+                ] {
+                    if let Some(id) = handler {
+                        budget = budget.next_application_phase(&state, app.steps)?;
+                        state.run(p, Frame::new(p, id, args)?, &mut budget)?;
+                    }
                 }
             }
         }
-        state.event(p, screen.init, &[Value::This])?;
+        state.instantiate(
+            p,
+            crate::dex::Component::Activity,
+            &mut Budget::new(&state)?,
+        )?;
         // Android attaches the Application after construction and before
         // entering onCreate, even if onCreate has not called super yet.
         if !state.initialized {

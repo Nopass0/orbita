@@ -613,3 +613,7 @@ mod instance_tests;
 #[cfg(all(test, any(unix, windows)))]
 #[path = "document_tests.rs"]
 mod document_tests;
+
+#[cfg(all(test, any(unix, windows)))]
+#[path = "factory_tests.rs"]
+mod factory_tests;

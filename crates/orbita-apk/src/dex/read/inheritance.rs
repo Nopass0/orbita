@@ -58,13 +58,14 @@ pub(super) struct Hierarchy<'a> {
     pub declared: BTreeSet<String>,
     pub bases: BTreeMap<&'a str, BaseAccess>,
     pub instances: BTreeMap<&'a str, u8>,
+    pub factory: Option<&'a str>,
     pub application: application::Chain<'a>,
 }
 
 impl<'a> Hierarchy<'a> {
     #[cfg(test)]
     pub fn read(units: &'a [Tables<'_>], launcher: &str, activities: &[String]) -> Result<Self> {
-        Self::package(units, launcher, activities, None)
+        Self::package(units, launcher, activities, None, None)
     }
 
     pub fn package(
@@ -72,6 +73,7 @@ impl<'a> Hierarchy<'a> {
         launcher: &str,
         activities: &[String],
         application: Option<&str>,
+        factory: Option<&str>,
     ) -> Result<Self> {
         let descriptor = |name: &str| format!("L{};", name.replace('.', "/"));
         let mut tree = Self {
@@ -79,6 +81,7 @@ impl<'a> Hierarchy<'a> {
             declared: activities.iter().map(|s| descriptor(s)).collect(),
             bases: BTreeMap::new(),
             instances: BTreeMap::new(),
+            factory: None,
             application: application::Chain::default(),
         };
         let mut edges = BTreeMap::new();
@@ -114,6 +117,23 @@ impl<'a> Hierarchy<'a> {
         }
         if let Some(name) = application {
             tree.application = application::Chain::read(&edges, &tree, &descriptor(name))?;
+        }
+        if let Some(name) = factory {
+            let (&owner, &parent) = edges
+                .get_key_value(descriptor(name).as_str())
+                .ok_or(Error::Framework)?;
+            if !valid_base(owner)
+                || parent != FACTORY
+                || edges.contains_key(FACTORY)
+                || owner == tree.launcher
+                || tree.declared.contains(owner)
+                || tree.application.contains(owner)
+                || tree.bases.contains_key(owner)
+                || tree.instances.contains_key(owner)
+            {
+                return Err(Error::Framework);
+            }
+            tree.factory = Some(owner);
         }
         Ok(tree)
     }

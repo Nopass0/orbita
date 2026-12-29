@@ -537,7 +537,12 @@ impl Info {
             remaining -= bytes.len();
             files.push(bytes);
         }
-        let mut program = dex::Program::parse_package(
+        // Providers may run even before Application.onCreate. A manifest
+        // declaring one cannot silently start without its initialization.
+        if self.components.iter().any(|(kind, _)| *kind == "Provider") {
+            return Err(Error::Framework);
+        }
+        let mut program = dex::Program::parse_manifest(
             files,
             class,
             &self.activities,
@@ -546,6 +551,10 @@ impl Info {
             self.components
                 .iter()
                 .find(|(kind, _)| *kind == "Application")
+                .map(|(_, name)| name.as_str()),
+            self.components
+                .iter()
+                .find(|(kind, _)| *kind == "AppComponentFactory")
                 .map(|(_, name)| name.as_str()),
         )?;
         program.browser_callback = self.browser_callback.clone();

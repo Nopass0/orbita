@@ -99,6 +99,7 @@ mod tests {
             regs,
             ip: 0,
             result: Some(Value::Int(17)),
+            component: None,
             broadcasting: None,
             member: None,
             caught_exception: false,

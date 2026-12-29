@@ -34,6 +34,7 @@ pub(crate) use preferences::Access;
 mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
+pub(crate) use read::Component;
 pub(crate) use read::SECTIONS;
 pub use read::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
 mod web;
@@ -247,6 +248,9 @@ pub(super) enum Call {
     ObjectInit,
     GetClass,
     ClassName,
+    FactoryInit,
+    FactorySuper(Component),
+    FactoryHelper(usize),
     AppInit,
     AppAttach,
     AppCreate,
@@ -387,6 +391,7 @@ pub(super) enum Op {
         init: usize,
     },
     NewBuilder(u8),
+    ComponentCast(u8, Component),
     Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
@@ -564,12 +569,13 @@ pub(super) struct Program {
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
     pub entry: usize,
+    pub factory: Option<read::Factory>,
     pub application: Option<read::Application>,
     // Keyed by the unique constructor index of the owning Activity.
     pub xml_clicks:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<String, usize>>,
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
-    // At most eight names. Only a Class.getName import needs the table.
+    // At most eight names, needed by Class.getName and instantiateActivity.
     pub screen_names: Option<alloc::collections::BTreeMap<usize, String>>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
@@ -623,6 +629,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if owner == read::FACTORY {
+            return read::factory_import(name, p);
+        }
         if let Some(target) = spans::resolve(owner, name, p) {
             return Ok(target);
         }

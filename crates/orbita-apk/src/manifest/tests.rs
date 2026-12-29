@@ -350,3 +350,33 @@ fn one_explicit_exported_launcher_must_contain_the_entire_exact_view_filter() {
         );
     }
 }
+
+#[test]
+fn factory_names_are_qualified_and_only_explicitly_disabled_providers_are_inert() {
+    let mut c = context(&[("appComponentFactory", ".Local")]);
+    assert_eq!(
+        c.info.components[0],
+        ("AppComponentFactory", "dev.local.Local".into())
+    );
+    for (name, enabled) in [
+        ("One", Value::Integer(0)),
+        ("Two", Value::String("false")),
+        ("Three", Value::Reference(0x7f010001)),
+        ("Four", Value::Integer(1)),
+    ] {
+        let mut a = attrs(&[("name", name)]);
+        a.0.insert("enabled", enabled);
+        c.enter("application", "provider", a, 2).unwrap();
+        c.leave("provider", 2);
+    }
+    assert_eq!(c.info.components[1].0, "Disabled provider");
+    assert_eq!(c.info.components[2].0, "Disabled provider");
+    assert_eq!(c.info.components[3].0, "Provider");
+    assert_eq!(c.info.components[4].0, "Provider");
+    let mut c = Context::default();
+    c.enter("", "manifest", attrs(&[("package", "dev.local")]), 0)
+        .unwrap();
+    let mut a = attrs(&[]);
+    a.0.insert("appComponentFactory", Value::Reference(0x7f010001));
+    assert_eq!(c.enter("manifest", "application", a, 1), Err(Bad));
+}

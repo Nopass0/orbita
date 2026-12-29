@@ -113,6 +113,10 @@ impl Visitor for Context {
                     let name = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
                     info.components.push(("Application", name));
                 }
+                if attrs.0.contains_key("appComponentFactory") {
+                    let name = qualified(&info.id, attrs.text("appComponentFactory").ok_or(Bad)?)?;
+                    info.components.push(("AppComponentFactory", name));
+                }
             }
             (_, _, "application") => return Err(Bad),
             (2, "application", "service" | "provider" | "receiver") => {
@@ -121,6 +125,16 @@ impl Visitor for Context {
                 }
                 let kind = match tag {
                     "service" => "Service",
+                    // Only an explicit false can rule out startup. An
+                    // unresolved resource is not proof of a disabled provider.
+                    "provider"
+                        if matches!(
+                            attrs.0.get("enabled"),
+                            Some(Value::Integer(0) | Value::String("false" | "0"))
+                        ) =>
+                    {
+                        "Disabled provider"
+                    }
                     "provider" => "Provider",
                     _ => "Receiver",
                 };

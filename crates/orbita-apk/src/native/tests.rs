@@ -766,6 +766,75 @@ fn inherited_on_create_links_the_same_native_event_budgets_on_both_targets() {
 }
 
 #[test]
+fn component_factory_and_real_constructors_are_native_on_both_targets() {
+    use crate::dex::{Call, Component};
+    let source = include_bytes!("../../tests/application/Application.apk");
+    let pkg = crate::Package::inspect(source.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let t = inherited_services(p);
+    let f = p.factory.as_ref().unwrap();
+    let h = f.helper.unwrap();
+    assert_eq!(t[f.init], [true; 2]);
+    assert_eq!(t[h], [true]);
+    for (id, kind) in [
+        (f.application.unwrap(), Component::Application),
+        (f.activity.unwrap(), Component::Activity),
+    ] {
+        let body = &p.methods[id].as_ref().unwrap().ops;
+        assert!(matches!(body.as_slice(), [
+            Op::Invoke { target: Call::FactorySuper(actual), .. }, Op::Result(_),
+            Op::Invoke { target: Call::FactoryHelper(slot), .. }, Op::Result(_),
+            Op::ComponentCast(_, cast), Op::Return(Some(_))
+        ] if *actual == kind && *cast == kind && *slot == h));
+        assert_eq!(t[id], [true; 6]);
+    }
+    let app = p.application.as_ref().unwrap();
+    let count = |slots: &[usize]| {
+        let mut calls = 0;
+        let mut steps = 0;
+        for &slot in slots {
+            calls += t[slot].iter().filter(|&&v| v).count();
+            steps += t[slot].len();
+            assert!(
+                !p.methods[slot]
+                    .as_ref()
+                    .unwrap()
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::If { .. } | Op::Case { .. } | Op::Goto(..)))
+            );
+        }
+        (calls, steps)
+    };
+    let cold = count(&[
+        f.init,
+        f.application.unwrap(),
+        app.init,
+        h,
+        app.create.unwrap(),
+    ]);
+    assert_eq!(app.steps, cold.1);
+    let first = &p.screens[&p.entry];
+    let second = p.screens.iter().find(|(id, _)| **id != p.entry).unwrap().1;
+    let mut events = alloc::vec![cold];
+    for s in [first, second] {
+        events.push(count(&[f.activity.unwrap(), s.init, h]));
+        events.push(count(&[s.create]));
+        events.push(count(&[s.click.unwrap()]));
+    }
+    assert_eq!(
+        events,
+        [(31, 33), (9, 9), (37, 39), (5, 5), (9, 9), (37, 39), (2, 2)]
+    );
+    assert_eq!(t[app.init], [true; 2]);
+    assert_eq!(p.screens.len(), 2);
+    for s in p.screens.values() {
+        assert_eq!(t[s.init], [true; 2]);
+    }
+}
+
+#[test]
 fn inherited_application_links_both_native_images_before_activity_creation() {
     let source = include_bytes!("../../tests/launchbase/LaunchBase.apk");
     let package = crate::Package::inspect(source.to_vec()).unwrap();
