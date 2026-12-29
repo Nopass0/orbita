@@ -16,8 +16,24 @@ struct Span {
     data: Range<usize>,
 }
 
+enum Version {
+    Resident(Arc<Vec<u8>>),
+    #[cfg(feature = "source-desktop-disk")]
+    File(Arc<dyn orbita_fs::FileSource>),
+}
+
+impl Version {
+    fn resident(&self) -> Result<&Arc<Vec<u8>>, &'static str> {
+        match self {
+            Self::Resident(version) => Ok(version),
+            #[cfg(feature = "source-desktop-disk")]
+            Self::File(_) => Err(INVALID),
+        }
+    }
+}
+
 pub(in crate::runtime) struct Main {
-    version: Arc<Vec<u8>>,
+    version: Version,
     spans: Vec<Span>,
     size: u64,
     origin: u64,
@@ -55,7 +71,7 @@ impl Main {
             });
         }
         Ok(Self {
-            version, spans, size, origin, entry: program.entry(), auxiliary,
+            version: Version::Resident(version), spans, size, origin, entry: program.entry(), auxiliary,
             #[cfg(feature = "source-desktop-pages")]
             deferred: false,
         })
@@ -67,8 +83,11 @@ impl Main {
             let spans = self.spans.iter().map(|s| {
                 (s.offset, s.size, s.rights, s.skip, s.data.clone())
             });
-            let base = vm.map_desktop(self.size, self.version.clone(), spans)
-                .map_err(|_| "desktop mapping failed")?;
+            let base = match &self.version {
+                Version::Resident(version) => vm.map_desktop(self.size, version.clone(), spans),
+                #[cfg(feature = "source-desktop-disk")]
+                Version::File(file) => vm.map_desktop_file(self.size, file.clone(), spans),
+            }.map_err(|_| "desktop mapping failed")?;
             let (phdr, phnum) = self.auxiliary;
             return Ok(Loaded {
                 base, entry: base + (self.entry - self.origin),
@@ -81,7 +100,7 @@ impl Main {
         map(vm, self.size, self.origin, self.entry, self.auxiliary, |vm, base| {
             let mut scratch = Vec::new();
             for span in &self.spans {
-                let bytes = self.version.get(span.data.clone()).ok_or(INVALID)?;
+                let bytes = self.version.resident()?.get(span.data.clone()).ok_or(INVALID)?;
                 commit(vm, base + span.offset, span.size, span.rights, span.skip, bytes, &mut scratch)?;
             }
             Ok(())
@@ -165,6 +184,40 @@ impl SourceWindow {
         Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
     }
 
+    /// Consume a checked reader reply tied to an immutable disk handle.
+    /// Only the initialized offsets, handle and system volume cross the queue.
+    #[cfg(feature = "source-desktop-disk")]
+    pub fn application_file(
+        image: orbita_compat::native::image::source::DiskImage,
+        path: &str, system: crate::DesktopSystem,
+    ) -> Result<Self, &'static str> {
+        let name = path.rsplit('/').next().ok_or(INVALID)?;
+        if !delivery_name(name) || name.to_ascii_lowercase().ends_with(".orbimg") {
+            return Err(INVALID);
+        }
+        let mut spans = Vec::new();
+        spans.try_reserve_exact(image.spans().len()).map_err(|_| INVALID)?;
+        for (offset, size, rights, skip, data) in image.spans() {
+            spans.push(Span { offset, size, rights, skip, data });
+        }
+        let last = spans.last().ok_or(INVALID)?;
+        let size = last.offset.checked_add(last.size).ok_or(INVALID)?;
+        let main = Main {
+            version: Version::File(image.source().clone()), spans, size,
+            origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
+        };
+        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
+    }
+
+    /// Check the queued disk identity without materializing the file.
+    #[cfg(feature = "source-desktop-disk")]
+    pub fn disk_source(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
+        match &self.main.version {
+            Version::File(file) => Some(file),
+            Version::Resident(_) => None,
+        }
+    }
+
     /// The large program's system volume is also checked at dispatch.
     #[cfg(feature = "source-desktop")]
     pub fn application_system(&self) -> Option<&Arc<Vec<u8>>> {
@@ -180,8 +233,15 @@ impl SourceWindow {
     }
 
     /// Reauthorize this exact immutable file when the desktop job starts.
+    #[cfg(not(feature = "source-desktop-disk"))]
     pub fn version(&self) -> Arc<Vec<u8>> {
-        self.main.version.clone()
+        let Version::Resident(bytes) = &self.main.version;
+        bytes.clone()
+    }
+
+    /// The original buffer if the source is resident. This cannot read a disk.
+    pub fn resident_version(&self) -> Result<&Arc<Vec<u8>>, &'static str> {
+        self.main.version.resident()
     }
 
     /// Total verified system payload, including transitive dependencies.
@@ -206,9 +266,13 @@ impl SourceWindow {
     pub(in crate::runtime) fn into_parts(self) -> Result<(Store, String, Main), &'static str> {
         let path = format!("/usr/bin/{}", self.name);
         let fs = match self.system {
-            Libraries::Client(system) => system.mount(&path, self.main.version.clone()),
+            Libraries::Client(system) => system.mount(&path, self.main.version.resident()?.clone()),
             #[cfg(feature = "source-desktop")]
-            Libraries::Desktop(system) => system.mount(&path, self.main.version.clone())?,
+            Libraries::Desktop(system) => match &self.main.version {
+                Version::Resident(bytes) => system.mount(&path, bytes.clone())?,
+                #[cfg(feature = "source-desktop-disk")]
+                Version::File(source) => system.mount_file(&path, source.clone())?,
+            },
         };
         Ok((fs, path, self.main))
     }
@@ -276,7 +340,7 @@ mod tests {
             Span { offset: 4 * PAGE, size: PAGE, rights: 3, skip: 0, data: p * 3..p * 4 },
         ];
         let main = Main {
-            version, size: 5 * PAGE, origin: 0, entry: 0x200, auxiliary: (64, 7),
+            version: Version::Resident(version), size: 5 * PAGE, origin: 0, entry: 0x200, auxiliary: (64, 7),
             spans, deferred: true,
         };
         let mut vm = Memory::default();
@@ -301,14 +365,14 @@ mod tests {
         let mut queued = None;
         submit(original.clone(), 0x2001, |main| queued = Some(Main::own(main).unwrap()));
         let mut main = queued.unwrap();
-        assert!(Arc::ptr_eq(&main.version, &original));
+        assert!(Arc::ptr_eq(main.version.resident().unwrap(), &original));
         Arc::make_mut(&mut original).fill(0xc3);
-        assert_eq!(main.version[0x1011], 0x48);
+        assert_eq!(main.version.resident().unwrap()[0x1011], 0x48);
         let mut m = Memory::default();
         let expected = m.allocate(main.size, 2 << 20, 0).unwrap();
         m.release(expected, main.size).unwrap();
         let valid = main.spans[2].data.clone();
-        main.spans[2].data = 0..main.version.len() + 1;
+        main.spans[2].data = 0..main.version.resident().unwrap().len() + 1;
         assert!(main.install(&mut m).is_err());
         assert!(m.read(expected, 1).is_err());
         main.spans[2].data = valid;
@@ -326,7 +390,7 @@ mod tests {
         let data = expected + 0x51d0;
         assert!(!m.executable_at(data));
         m.write(data, &[0]).unwrap();
-        assert_eq!(main.version[0x31d0], 0x48);
+        assert_eq!(main.version.resident().unwrap()[0x31d0], 0x48);
         assert_eq!(m.read(expected + 0x6ff1, 128).unwrap(), [0; 128]);
         m.release(expected, main.size).unwrap();
         assert!(m.read(loaded.entry, 1).is_err());

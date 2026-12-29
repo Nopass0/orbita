@@ -226,6 +226,20 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         crate::abi::foreign::command(version, startup, args, stdin, home)
     }
 
+    #[cfg(feature = "test-source-desktop-disk")]
+    fn start_mounted_window(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
+        path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String],
+        folder: Option<orbita_fs::DesktopGrant>,
+    ) -> Result<(i32, String), String> {
+        if self.background != Some(true) {
+            return Err("Wayland requires a desktop background job".into());
+        }
+        let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+        let pid = crate::abi::linux_window::start_mounted(path, source, args, uid, fs, folder)?;
+        Ok((0, format!("wayland started pid={pid}")))
+    }
+
     #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     fn start_source_window(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,

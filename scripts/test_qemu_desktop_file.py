@@ -1,5 +1,6 @@
 """Offline validation of the cold desktop test. No third-party binaries required."""
 from pathlib import Path
+from types import SimpleNamespace
 import hashlib
 import runpy
 import tempfile
@@ -27,6 +28,18 @@ linux: Wayland first elapsed_ms=500 calls=70 timers=2 enosys=0 clients=1 protoco
 desktop: native window opened wayland pid=2 mount_ms=502
 linux: Wayland view updated after pointer input
 """
+
+
+FIXTURE = "desktop-disk: fixture=tcg port=1 sectors=688128\n"
+BEGIN = ("desktop-disk: stage=begin time_us=11000 metadata_commands=0 metadata_sectors=0 commands=0 "
+         "sectors=0 reads=0 bytes=0 extents=0 errors=0 wait_ns=0 clock_ok=1\n")
+CHECKED = ("desktop-disk: stage=checked time_us=12600 metadata_commands=12 metadata_sectors=344 "
+           "commands=14 sectors=19 reads=9 bytes=4789 extents=1 errors=0 wait_ns=900000 clock_ok=1\n")
+FIRST = ("desktop-disk: stage=first time_us=521910 metadata_commands=12 metadata_sectors=344 "
+         "commands=15 sectors=27 reads=10 bytes=8885 extents=1 errors=0 wait_ns=2000000 clock_ok=1\n")
+RANGES = (BOOT + FIXTURE + BEGIN + TRACE[TRACE.index("native: Linux "):]
+          .replace("packages: acquisition bytes=51363840", CHECKED + "packages: acquisition bytes=51363840")
+          .replace("linux: Wayland view presented", FIRST + "linux: Wayland view presented"))
 
 
 class DesktopLaunch(unittest.TestCase):
@@ -64,6 +77,53 @@ class DesktopLaunch(unittest.TestCase):
         for delta in [0, .01, 1.01, float("nan")]:
             with self.assertRaises(ValueError):
                 summarize(TRACE, delta)
+
+    def test_disk_counts_the_read_gate_before_one_visible_frame(self):
+        summarize = API["summarize"]
+        result = summarize(RANGES, .30, disk=True)
+        self.assertEqual(result["disk"]["checked"]["bytes"], 4789)
+        self.assertEqual(result["disk"]["first"]["bytes"], 8885)
+        self.assertEqual(result["acquisition_to_frame_us"], 521910 - 11000)
+        self.assertNotIn("source_read_us", result)
+        with self.assertRaises(ValueError):
+            summarize(RANGES, .30)
+        for sample in (TRACE, RANGES + FIRST, RANGES + CHECKED, RANGES + FIXTURE,
+                       RANGES.replace(CHECKED, "") + CHECKED, RANGES.replace(BEGIN, "") + BEGIN,
+                       RANGES.replace(FIRST, "") + FIRST, RANGES.replace(FIXTURE, ""),
+                       RANGES + "packages: read on demand bytes=279234536 cluster=5\n",
+                       RANGES + "packages: acquisition bytes=279234536 cluster=5\n"):
+            with self.assertRaises(ValueError):
+                summarize(sample, .30, disk=True)
+        for old, new in (("time_us=11000", "time_us=10000"), ("time_us=12600", "time_us=12500"),
+                         ("bytes=0 extents", "bytes=1 extents"), ("reads=9", "reads=10"),
+                         ("bytes=4789", "bytes=4788"), ("bytes=8885", "bytes=4789"),
+                         ("bytes=8885", "bytes=279234536"), ("reads=10", "reads=8"),
+                         ("sectors=27", "sectors=12"), ("sectors=27", "sectors=545400"),
+                         ("commands=15", "commands=14"), ("reads=10", "reads=9"),
+                         ("wait_ns=2000000", "wait_ns=0"), ("clock_ok=1", "clock_ok=0"),
+                         ("errors=0 wait_ns", "errors=1 wait_ns"), ("fixture=tcg", "fixture=other"),
+                         ("metadata_sectors=344 commands=15", "metadata_sectors=343 commands=15"),
+                         ("wait_ns=2000000", "wait_ns=9999999999")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                summarize(RANGES.replace(old, new), .30, disk=True)
+        API["session_start"](BOOT + FIXTURE)
+        with self.assertRaises(ValueError):
+            API["session_start"](BOOT + FIXTURE + BEGIN)
+
+    def test_device_counters_require_one_read_only_program_disk(self):
+        def stats(*rows):
+            def call(name):
+                self.assertEqual(name, "query-blockstats")
+                return rows
+            return API["media_stats"](SimpleNamespace(call=call))
+        good = {"device": "pkg", "stats": dict(rd_bytes=512, wr_bytes=0, wr_operations=0)}
+        boot = {"device": "boot", "stats": dict(rd_bytes=65536, wr_bytes=512, wr_operations=1)}
+        self.assertEqual(stats(good, boot), 512)
+        for rows in ([], [boot], [good, good], [dict(boot, device="pkg")],
+                     [dict(good, stats=dict(good["stats"], wr_operations=1))],
+                     [dict(good, stats=dict(good["stats"], wr_bytes=512))]):
+            with self.assertRaises(ValueError):
+                stats(*rows)
 
     def test_unexpected_input_never_reaches_the_disk_builder(self):
         with tempfile.TemporaryDirectory() as tmp:

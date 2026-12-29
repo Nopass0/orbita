@@ -5,12 +5,19 @@ use alloc::format;
 use orbita_compat::native::image::source::{MAX_DESKTOP_FILE, mounted_program};
 use orbita_fs::InodePermissions;
 
+#[cfg(feature = "test-source-desktop-disk")]
+mod disk;
+#[cfg(feature = "test-source-desktop-disk")]
+pub(crate) use disk::{DiskCounts, disk_source, report};
+
 pub(crate) const LIBRARIES: &str = "/system/desktop.tar";
 
 impl Packages {
     pub(crate) fn attach_desktop(
         &self, fs: &mut MemoryVolume, fat: &mut FatVolume<'_>,
     ) -> Result<usize, FsError> {
+        #[cfg(feature = "test-source-desktop-disk")]
+        disk::admit(self, fat)?;
         let entries = fat.list_dir("/system").map_err(|_| FsError::NotFound)?;
         let mut systems = entries.iter().filter(|entry| {
             !entry.is_dir && entry.name.eq_ignore_ascii_case("desktop.tar")
@@ -45,6 +52,13 @@ impl Packages {
         if !matches!(fs.stat_path_nofollow(path), Err(FsError::NotFound)) {
             return Err(FsError::PermissionDenied);
         }
+        #[cfg(feature = "test-source-desktop-disk")]
+        if path == disk::PROGRAM {
+            disk::install(self, fs, entry)?;
+        } else {
+            self.attach(fs, path, entry)?;
+        }
+        #[cfg(not(feature = "test-source-desktop-disk"))]
         self.attach(fs, path, entry)?;
         fs.set_owner_path(path, 0, 0)?;
         fs.set_permissions_path(path, InodePermissions(mode))

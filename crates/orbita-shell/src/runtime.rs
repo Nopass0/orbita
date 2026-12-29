@@ -335,6 +335,16 @@ pub trait ShellHost {
         Err("bg: source window unavailable".into())
     }
 
+    /// Deliver only a validated, immutable range source. The host must
+    /// verify the boot volume identity before any reads and again on entry.
+    #[cfg(feature = "source-desktop-disk")]
+    fn start_mounted_window(
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
+        _source: Arc<dyn orbita_fs::FileSource>, _args: &[String], _folder: Option<orbita_fs::DesktopGrant>,
+    ) -> Result<(i32, String), String> {
+        Err("bg: mounted window unavailable".into())
+    }
+
     /// Select when to read a literal file. The default host completes
     /// admission synchronously. A desktop may instead own the read in a job.
     fn open_window(
@@ -2437,6 +2447,8 @@ mod file_command_tests {
 
     #[derive(Default)]
     struct ManualTestHost {
+        #[cfg(feature = "source-desktop-disk")]
+        mounted: bool,
         telegram: bool,
         images: BTreeMap<String, Vec<u8>>,
         fail: bool,
@@ -2560,7 +2572,53 @@ mod file_command_tests {
         assert!(!host.background);
     }
 
+    #[cfg(feature = "source-desktop-disk")]
+    #[test]
+    fn mounted_range_uses_the_exact_checked_handle_without_reading_or_falling_back() {
+        struct Ranges;
+        impl orbita_fs::FileSource for Ranges {
+            fn load(&self) -> Result<Arc<Vec<u8>>, orbita_fs::FsError> {
+                panic!("the shell must not read the program")
+            }
+            fn range_len(&self) -> Option<usize> { Some(2 << 20) }
+            fn read_at(&self, _: usize, _: &mut [u8]) -> Result<usize, orbita_fs::FsError> {
+                panic!("only the authorized host may read the ranges")
+            }
+        }
+        let mut fs = volume();
+        fs.create_dir_all("/programs").unwrap();
+        fs.create_dir_all("/home/user").unwrap();
+        let path = "/programs/viewer";
+        fs.install_source(path, 2 << 20, Arc::new(Ranges)).unwrap();
+        fs.set_owner_path(path, 0, 0).unwrap();
+        let line = "bg --window /programs/viewer 'one argument'";
+        let mut host = ManualTestHost::default();
+        for mode in [0o444, 0o755] {
+            fs.set_permissions_path(path, orbita_fs::InodePermissions(mode)).unwrap();
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0);
+            assert!(!host.mounted && !host.background);
+        }
+        fs.set_permissions_path(path, orbita_fs::InodePermissions(0o555)).unwrap();
+        let (code, message) = run_with_host(&mut fs, &mut host, line);
+        assert_eq!((code, message.as_str()), (0, "range source"));
+        assert!(host.mounted && host.launched.is_none() && !host.background);
+    }
+
     impl ShellHost for ManualTestHost {
+        #[cfg(feature = "source-desktop-disk")]
+        fn start_mounted_window(
+            &mut self, _: &ShellEnvironment, fs: &mut MemoryVolume, path: &str,
+            source: Arc<dyn orbita_fs::FileSource>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
+        ) -> Result<(i32, String), String> {
+            assert!(self.background && !self.mounted && folder.is_none());
+            assert_eq!(path, "/programs/viewer");
+            assert_eq!(args, ["one argument"]);
+            let exact = orbita_compat::native::image::source::desktop_source(fs, 1000, path).unwrap();
+            assert!(Arc::ptr_eq(&source, &exact));
+            self.mounted = true;
+            Ok((0, "range source".into()))
+        }
+
         #[cfg(feature = "source-window")]
         fn start_source_window(
             &mut self, _: &ShellEnvironment, fs: &mut MemoryVolume,

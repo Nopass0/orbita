@@ -80,7 +80,7 @@ pub(in crate::abi) fn measure_replies<T>(run: impl FnOnce() -> T) -> (T, u64) {
     (value, REPLY_US.swap(u64::MAX, Ordering::Relaxed))
 }
 
-#[cfg(any(feature = "test-v2-stack", feature = "test-v2-root"))]
+#[cfg(any(feature = "test-v2-stack", feature = "test-v2-root", feature = "test-source-desktop-disk"))]
 pub(super) fn stack_bsp() -> bool {
     let bsp = BSP.load(Ordering::Acquire);
     bsp != u32::MAX && smp_ap::apic_id() == bsp && !RUNNING.load(Ordering::Relaxed)
@@ -113,6 +113,8 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         enter,
         #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
         enter_primary: primary::enter,
+        #[cfg(feature = "test-source-desktop-disk")]
+        desktop_disk_owner: library_root,
         #[cfg(feature = "test-demand-stack")]
         stack_owner: primary::stack_owner,
         #[cfg(feature = "parallel-quantum")]
@@ -238,8 +240,12 @@ fn stopped() -> Option<u64> {
 
 /// Only the stopped BSP can access an immutable package on behalf of
 /// the original, validated direct desktop family. Never read from a trap.
-#[cfg(feature = "test-demand-libraries")]
+#[cfg(any(feature = "test-demand-libraries", feature = "test-source-desktop-disk"))]
 pub(in crate::abi) fn library_root() -> Option<u64> {
+    #[cfg(feature = "test-source-desktop-disk")]
+    if syscall::ring3_active() {
+        return None;
+    }
     let root = stopped()?;
     (smp_ap::apic_id() == BSP.load(Ordering::Acquire)
         && !FIXED.load(Ordering::Relaxed)

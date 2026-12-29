@@ -27,6 +27,11 @@ test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
 # Only explicit paths, verified system files, no registered profile or TCP grant.
+# A single, immutable disposable AHCI fixture. No installed or Live boot media.
+test-source-desktop-disk = [
+    "test-source-desktop-pages", "orbita-linux-abi/source-desktop-disk",
+    "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
+]
 test-source-desktop-pages = [
     "test-source-desktop", "command-pages", "orbita-linux-abi/source-desktop-pages",
 ]

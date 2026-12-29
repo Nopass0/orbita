@@ -22,7 +22,8 @@ SYSTEM = (int(SIZE), DIGEST)
 MAIN = "/programs/Telegram"
 LIBRARIES = "/system/desktop.tar"
 STOP = ("PANIC:", "Exception Type", "desktop job wayland exit=", "desktop: load telegram",
-        "linux: Telegram mapped", "source-window: rejected", "desktop-volume: unavailable")
+        "linux: Telegram mapped", "source-window: rejected", "desktop-volume: unavailable",
+        "desktop-disk: refused ", "desktop-disk: failed ", "desktop-disk: stage=refused ")
 
 
 def contents(stream):
@@ -68,13 +69,52 @@ def medium(image, program, system):
 def session_start(before):
     if (before.count("UEFI entry reached") != 1
             or before.count("desktop-volume: programs=1 deferred=true") != 1
+            or "desktop-disk: stage=" in before
             or any(tag in before for tag in (*STOP, "desktop-reader:", "desktop-source:",
                                              "packages: read on demand ", "packages: acquisition ", "native: ", "shell-clock:",
                                              "desktop: load wayland ", "linux: Wayland content "))):
         raise ValueError("a program already ran or the medium was not mounted cold")
 
 
-def summarize(log, changed):
+def disk_counters(one, began, checked, frame):
+    """The shape of the executable and read gate are fixed for this test."""
+    keys = ("time_us", "metadata_commands", "metadata_sectors", "commands", "sectors",
+            "reads", "bytes", "extents", "errors", "wait_ns", "clock_ok")
+    samples = {}
+    for stage, expected in (("begin", began), ("checked", checked), ("first", frame)):
+        marker = f"desktop-disk: stage={stage} "
+        values = one(marker, marker + " ".join(k + r"=(\d+)" for k in keys))
+        row = dict(zip(keys, values, strict=True))
+        if row.pop("time_us") != expected or row["errors"] or row.pop("clock_ok") != 1:
+            raise ValueError("disk record from a different or failed launch")
+        samples[stage] = row
+    early, gate, visible = (samples[key] for key in ("begin", "checked", "first"))
+    if (any(early.values()) or gate["reads"] != 9 or gate["bytes"] != 4789
+            or not gate["extents"] or not gate["metadata_commands"] or gate["commands"] < 9
+            or gate["metadata_sectors"] < gate["metadata_commands"]
+            or any(visible[key] != gate[key] for key in ("extents", "metadata_sectors", "metadata_commands"))
+            or any(visible[key] < gate[key] for key in gate)
+            or any(visible[key] == gate[key] for key in ("commands", "sectors", "reads"))
+            or not gate["bytes"] < visible["bytes"] < PROGRAM[0]
+            or visible["sectors"] * 512 >= PROGRAM[0]
+            or not visible["wait_ns"] <= (frame-began+visible["commands"]+visible["metadata_commands"]) * 1000):
+        raise ValueError("inconsistent program I/O or read the entire executable")
+    for row in (gate, visible):
+        if (row["sectors"] < row["commands"] or row["sectors"] * 512 < row["bytes"]
+                or row["sectors"] > row["commands"] * 128):
+            raise ValueError("bad physical sector accounting")
+    return samples
+
+
+def media_stats(qmp):
+    """QEMU independent device accounting, including all FAT metadata."""
+    rows = [r["stats"] for r in qmp.call("query-blockstats") if r.get("device") == "pkg"]
+    if len(rows) != 1 or rows[0]["wr_bytes"] != 0 or rows[0]["wr_operations"] != 0:
+        raise ValueError("program disk was not kept read-only")
+    return rows[0]["rd_bytes"]
+
+
+def summarize(log, changed, *, disk=False):
     """Require a reader, a checked system and one interactive unregistered window."""
     if (not 0.04 < changed <= 1 or log.count("UEFI entry reached") != 1
             or any(tag in log for tag in STOP)):
@@ -96,7 +136,6 @@ def summarize(log, changed):
         marker = f"packages: acquisition bytes={size} "
         read, finish, start = one(marker, marker + r"cluster=\d+ read_us=(\d+) finish_us=(\d+) begin_us=(\d+)")
         return start, start + read + finish, read, finish
-    start, done, read_us, finish_us = acquisition(PROGRAM[0])
     system, end, _, _ = acquisition(SYSTEM[0])
     one("native: Linux ", r"native: Linux ring3 pid=1 calls=\d+ exit=0 load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0")
     one("desktop: load wayland ", r"desktop: load wayland pid=2 mapping\+image=\d+ms sdk_pages=0")
@@ -110,20 +149,40 @@ def summarize(log, changed):
              "desktop-source: queued", "linux: Wayland mapped ", "linux: Wayland content ",
              "source-window: frame_us=", "linux: Wayland view presented ", "linux: Wayland first ",
              "desktop: native window opened wayland ", "linux: Wayland view updated after pointer input"]
+    if disk:
+        counts = disk_counters(one, began, checked, frame)
+        if (log.count("desktop-disk: stage=") != 3 or log.count("desktop-disk: fixture=") != 1
+                or f"packages: read on demand bytes={PROGRAM[0]} " in log):
+            raise ValueError("mixed a whole-file loader with range measurements")
+        fixture = re.findall(r"^desktop-disk: fixture=(tcg|kvm) port=1 sectors=688128$", log, re.M)
+        if len(fixture) != 1 or log.find("desktop-disk: fixture=") > log.find("desktop-disk: stage="):
+            raise ValueError("missing cold disk fixture")
+        start = done = began
+        source = dict(disk=counts)
+        order[0] = "desktop-disk: stage=begin "
+        order.insert(order.index("desktop-reader:") + 1, "desktop-disk: stage=checked ")
+        order.insert(order.index("source-window: frame_us=") + 1, "desktop-disk: stage=first ")
+    else:
+        if "desktop-disk:" in log:
+            raise ValueError("unexpected disk launch")
+        start, done, read_us, finish_us = acquisition(PROGRAM[0])
+        if read_us == 0:
+            raise ValueError("missing source read")
+        source = dict(source_read_us=read_us, source_finish_us=finish_us)
     places = [log.find(marker) for marker in order]
     stages = [start, done, began, stopped, checked, system, end, loaded, ready, queued, frame]
-    if (not start or not calls or not frames or not read_us or frame <= queued or stages != sorted(stages)
-            or -1 in places or places != sorted(places) or log.count("packages: acquisition ") != 2):
+    if (not start or not calls or not frames or frame <= queued or stages != sorted(stages)
+            or -1 in places or places != sorted(places) or log.count("packages: acquisition ") != (1 if disk else 2)):
         raise ValueError("source window did not reach a verified interactive frame")
     return dict(source_bytes=PROGRAM[0], sha256=PROGRAM[1], system_bytes=SYSTEM[0],
-                source_read_us=read_us, source_finish_us=finish_us, acquisition_to_frame_us=frame-start,
+                **source, acquisition_to_frame_us=frame-start,
                 acquisition_to_queue_us=queued-start, queue_to_frame_us=frame-queued,
                 reader_us=stopped-began, admitted_us=checked-stopped,
                 system_read_us=loaded-checked, system_check_us=ready-loaded, mount_ms=mount,
                 first_calls=calls, first_frames=frames, changed=round(changed, 5), clicks=1, pid=2)
 
 
-def exercise(qmp, out, root, verifier):
+def exercise(qmp, out, root, verifier, *, disk=None):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -131,6 +190,9 @@ def exercise(qmp, out, root, verifier):
     capture("terminal")
     before = serial.read_text(errors="replace")
     session_start(before)
+    disk_before = media_stats(qmp) if disk else 0
+    if disk and f"desktop-disk: fixture={disk} port=1 sectors=688128" not in before.splitlines():
+        raise RuntimeError("immutable test medium missing or used before the command")
     launch = time.monotonic()
     print("requesting first command", MAIN, flush=True)
     command("bg --window " + MAIN)
@@ -141,7 +203,7 @@ def exercise(qmp, out, root, verifier):
             raise RuntimeError("desktop program stopped, see private serial log")
         return text
 
-    pending = ["packages: read on demand ", "desktop-reader:", "desktop-source: reader=",
+    pending = ["desktop-disk: stage=begin " if disk else "packages: read on demand ", "desktop-reader:", "desktop-source: reader=",
                "desktop-source: queued", "linux: Wayland first ", "desktop: native window opened wayland "]
     while time.monotonic() - launch < 1050:
         text = current()
@@ -176,7 +238,15 @@ def exercise(qmp, out, root, verifier):
             break
     else:
         raise TimeoutError("no change after a single click")
-    result = summarize(current(), changed)
+    result = summarize(current(), changed, disk=bool(disk))
+    if disk:
+        total = media_stats(qmp) - disk_before
+        counted = result["disk"]["first"]
+        minimum = (counted["sectors"] + counted["metadata_sectors"]) * 512 + SYSTEM[0]
+        if total < minimum:
+            raise ValueError("more reported sectors than the device actually served")
+        result["device_before_bytes"] = disk_before
+        result["device_through_click_bytes"] = total
     check_media(root / "packages.img")
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_DIRECT_DESKTOP_PASS", json.dumps(result), flush=True)
@@ -186,9 +256,12 @@ def main():
     parser = arguments(__doc__)
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
+    parser.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
     args = parser.parse_args()
     args.pkg = lambda image: medium(image, args.program, args.system)
-    run(args, exercise, network=False, cpus=1, memory_mib=3072)
+    def trial(*values):
+        exercise(*values, disk=args.cpu_accelerator if args.disk else None)
+    run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
 
 
 if __name__ == "__main__":

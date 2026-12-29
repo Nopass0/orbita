@@ -9,6 +9,9 @@ use crate::{
 use alloc::sync::Arc;
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "source-desktop-disk")]
+pub(crate) mod file;
+
 const PIN: (usize, [u8; 32]) = pin(include_bytes!("../../profiles/source-desktop.lock"));
 /// Exact byte length of the system tar, including its zero padding.
 pub const VOLUME_BYTES: usize = PIN.0;

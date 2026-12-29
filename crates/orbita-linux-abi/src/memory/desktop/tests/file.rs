@@ -1,0 +1,113 @@
+use super::*;
+use crate::store::desktop::file::{CHUNK, TEST_ROOT, tests::Synthetic};
+use core::sync::atomic::Ordering;
+
+#[test]
+fn file_maps_only_private_edges_and_shares_the_original_group_on_low_memory_retry() {
+    let raw = Synthetic::new(279_234_536);
+    let mut vm = Memory::default();
+    let base = vm.map_desktop_file(SIZE, raw.clone(), spans().into_iter()).unwrap();
+    assert_eq!(base % ALIGN, 0);
+    assert_eq!(vm.pages.len(), 7);
+    assert_eq!(raw.totals(), (5, (P - 64) + 17 + 29 + (P - 448) + P + 71));
+    assert_eq!(vm.read(base, 64).unwrap(), [0; 64]);
+    assert_eq!(vm.read(base + 64, 4).unwrap(), [1; 4]);
+    assert_eq!(vm.read(base + 81 * PAGE, 448).unwrap(), [0; 448]);
+    assert_eq!(vm.read(base + 81 * PAGE + 448, 4).unwrap(), [81; 4]);
+    assert_eq!(vm.read(base + 83 * PAGE + 71, 4).unwrap(), [0; 4]);
+    assert_eq!(vm.read(base + 84 * PAGE, 4).unwrap(), [0; 4]);
+    for at in [base - PAGE, base + 34 * PAGE, base + 80 * PAGE, base + SIZE] {
+        assert_eq!(vm.read(at, 1), Err(EFAULT));
+        assert!(!vm.fault_primary(at, 20));
+    }
+    let rx = base + 20 * PAGE;
+    let ro = base + 42 * PAGE;
+    assert!(!vm.fault_primary(rx, 6));
+    assert!(!vm.fault_primary(ro, 20));
+    assert_eq!(raw.totals().0, 5);
+    vm.budget = Some(8);
+    let before = raw.totals().1;
+    assert!(vm.fault_primary(rx, 20));
+    assert_eq!(vm.read(rx, 4).unwrap(), [21; 4]);
+    assert_eq!(vm.pages.len(), 8);
+    assert_eq!(raw.totals(), (6, before + CHUNK));
+    assert!(!vm.fault_primary(ro, 20));
+    assert_eq!(raw.totals().0, 6);
+}
+
+#[test]
+fn disk_fork_and_protect_cannot_overwrite_source_or_change_the_parent() {
+    let raw = Synthetic::new(2 << 20);
+    let mut vm = Memory::default();
+    let base = vm.map_desktop_file(SIZE, raw.clone(), spans().into_iter()).unwrap();
+    let ro = base + 42 * PAGE;
+    let rx = base + 12 * PAGE;
+    let mut child = vm.fork(1).unwrap();
+    assert!(!child.fault_primary(rx, 20));
+    vm.exchange(&mut child).unwrap();
+    assert!(vm.protect(rx, PAGE, 7).is_err());
+    vm.protect(ro, PAGE, 3).unwrap();
+    vm.write(ro, b"C").unwrap();
+    assert!(!vm.executable_at(ro));
+    vm.exchange(&mut child).unwrap();
+    assert!(vm.fault_primary(ro, 4));
+    assert_eq!(vm.read(ro, 1).unwrap(), [43]);
+    assert!(vm.write(ro, b"P").is_err());
+    assert!(!vm.executable_at(ro));
+    assert!(vm.fault_primary(rx, 20));
+}
+
+#[test]
+fn partial_disk_or_wrong_root_never_publishes_a_mapping_or_a_missing_leaf() {
+    for n in 1..=5 {
+        let raw = Synthetic::new(1 << 20);
+        raw.fail.store(n, Ordering::Relaxed);
+        let mut vm = Memory::default();
+        let old = vm.allocate(PAGE, PAGE, 3).unwrap();
+        vm.write(old, b"keep").unwrap();
+        assert!(vm.map_desktop_file(SIZE, raw.clone(), spans().into_iter()).is_err());
+        assert_eq!(raw.totals().0, n);
+        assert!(!vm.has_primary());
+        assert_eq!((vm.pages.len(), vm.areas.len()), (1, 1));
+        assert_eq!(vm.read(old, 4).unwrap(), b"keep");
+        assert_eq!(Arc::strong_count(&raw), 1);
+    }
+    for mode in 0..3 {
+        let raw = Synthetic::new(1 << 20);
+        let mut vm = Memory::default();
+        let base = vm.map_desktop_file(SIZE, raw.clone(), spans().into_iter()).unwrap();
+        match mode {
+            0 => raw.short.store(6, Ordering::Relaxed),
+            1 => raw.switch.store(6, Ordering::Relaxed),
+            _ => TEST_ROOT.set(None),
+        }
+        let at = base + 20 * PAGE;
+        assert!(!vm.fault_primary(at, 20));
+        assert!(!vm.executable_at(at));
+        TEST_ROOT.set(Some(4096));
+        assert!(!vm.fault_primary(at, 20));
+        assert_eq!(vm.pages.len(), 7);
+        assert_eq!(raw.totals().0, if mode == 2 { 5 } else { 6 });
+    }
+}
+
+#[test]
+fn long_writable_segment_streams_without_touching_full_rx_or_read_only_pages() {
+    let raw = Synthetic::new(279_234_536);
+    let mut vm = Memory::default();
+    const RX: usize = 240 << 20;
+    const R: usize = 20 << 20;
+    const RW: usize = 3 * CHUNK + 135;
+    let start = RX + R;
+    let size = (start + 4 * CHUNK) as u64;
+    let rows = [
+        (0, RX as u64, 5, 64, 64..RX),
+        (RX as u64, R as u64, 1, 0, RX..start),
+        (start as u64, (4 * CHUNK) as u64, 3, 0, start..start + RW),
+    ];
+    let base = vm.map_desktop_file(size, raw.clone(), rows.into_iter()).unwrap();
+    assert_eq!(raw.totals(), (5, P - 64 + RW));
+    assert_eq!(vm.pages.len(), 1 + 4 * CHUNK / P);
+    assert_eq!(vm.read(base + start as u64 + RW as u64, 4).unwrap(), [0; 4]);
+    assert_eq!(vm.read(base + size - 1, 1).unwrap(), [0]);
+}

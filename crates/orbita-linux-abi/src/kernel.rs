@@ -193,6 +193,10 @@ pub struct Services {
         FaultRanges,
         &mut dyn FnMut(u64, u64) -> PrimaryFault,
     ) -> Option<Entry>,
+    /// The original, stopped direct desktop root on the owning BSP.
+    /// Return None during guest execution, interrupt handling or a switch.
+    #[cfg(all(feature = "source-desktop-disk", not(target_os = "orbita")))]
+    pub desktop_disk_owner: fn() -> Option<u64>,
     /// May this stopped PIE root enter through the page-fault gate?
     #[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
     pub stack_owner: fn() -> bool,

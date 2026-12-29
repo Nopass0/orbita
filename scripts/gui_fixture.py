@@ -135,7 +135,7 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
-        desktop_mode=None, pass_fds=(), memory_mib=768):
+        desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False):
     # A smaller single-head firmware framebuffer for test-kit guests. Other
     # scenarios keep exactly their previous 1920x1080 / 768 MiB parameters.
     if pass_fds and (reboot or os.name != "posix"):
@@ -211,7 +211,10 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             *cpu_args(getattr(args, "cpu_accelerator", "tcg")), "-smp", str(cpus), "-m", str(ram),
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
-            "-drive", "file=packages.img,format=raw,if=none,id=pkg",
+            # IDE disks cannot be attached as a read-only block node.
+            # The disposable overlay protects the host image. The caller
+            # also checks the guest device's write counters over QMP.
+            "-drive", "file=packages.img,format=raw,if=none,id=pkg" + (",snapshot=on" if private_medium else ""),
             "-device", "ide-hd,drive=pkg,bus=orbita_ahci.1",
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",

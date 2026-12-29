@@ -183,7 +183,7 @@ fn invalid_span_plans_fail_before_reserving_virtual_or_physical_pages() {
 fn hardware_visitor_borrows_only_initialized_pages_from_the_original_version() {
     let file = source();
     let snapshot = Snapshot {
-        source: file.clone(),
+        source: Version::Resident(file.clone()),
         extents: vec![Extent { pages: P..4 * P, start: 5 * P, rights: 1 }],
     };
     let range = 2 * P..4 * P;
@@ -223,3 +223,6 @@ fn a_large_unconverted_source_keeps_its_full_read_only_pages_uncommitted() {
     assert_eq!(vm.read(base + 6 * MIB, 4).unwrap(), [0x5a; 4]);
     assert_eq!(vm.resident_kib(), 20);
 }
+
+#[cfg(feature = "source-desktop-disk")]
+mod file;

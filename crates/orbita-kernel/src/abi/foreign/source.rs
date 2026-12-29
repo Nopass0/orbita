@@ -22,6 +22,8 @@ pub(super) enum Input {
     Command(Arc<Vec<u8>>),
     #[cfg(feature = "test-source-desktop")]
     Desktop(Arc<Vec<u8>>),
+    #[cfg(feature = "test-source-desktop-disk")]
+    Disk(Arc<dyn orbita_fs::FileSource>),
 }
 
 #[cfg(feature = "test-source-desktop")]

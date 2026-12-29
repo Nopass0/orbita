@@ -1,11 +1,16 @@
 //! Map an admitted desktop PIE from its original immutable version.
 //! Full RX and R pages use the stopped root's existing primary fault
-//! channel. No path lookup or disk access is possible during a fault.
+//! channel. Never look up a path or issue I/O from a trap.
 use super::{EFAULT, EINVAL, ENOMEM, Memory, PAGE, Result, down};
 use crate::store::pending::{Member, Reader};
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::ops::Range;
 use orbita_compat::native::image::source::MAX_DESKTOP_FILE;
+
+#[cfg(feature = "source-desktop-disk")]
+mod file;
+#[cfg(feature = "source-desktop-disk")]
+use crate::store::desktop::file::DesktopFile;
 
 const ALIGN: u64 = 2 << 20;
 const MAX_SPAN: u64 = 512 << 20;
@@ -17,8 +22,25 @@ struct Extent {
     rights: u32,
 }
 
+#[derive(Clone)]
+enum Version {
+    Resident(Arc<Vec<u8>>),
+    #[cfg(feature = "source-desktop-disk")]
+    File(Rc<DesktopFile>),
+}
+
+impl Version {
+    fn len(&self) -> usize {
+        match self {
+            Self::Resident(bytes) => bytes.len(),
+            #[cfg(feature = "source-desktop-disk")]
+            Self::File(file) => file.len(),
+        }
+    }
+}
+
 struct Snapshot {
-    source: Arc<Vec<u8>>,
+    source: Version,
     extents: Vec<Extent>,
 }
 
@@ -27,19 +49,32 @@ impl Snapshot {
         self.extents.iter().find(|e| e.pages.contains(&offset))
     }
 
-    fn bytes(&self, range: Range<usize>) -> Result<&[u8]> {
+    fn interval(&self, range: Range<usize>) -> Result<Range<usize>> {
         let e = self.extent(range.start).ok_or(EFAULT)?;
         if range.is_empty() || range.end > e.pages.end {
             return Err(EFAULT);
         }
         let start = e.start.checked_add(range.start - e.pages.start).ok_or(EFAULT)?;
-        self.source.get(start..start.checked_add(range.len()).ok_or(EFAULT)?).ok_or(EFAULT)
+        let end = start.checked_add(range.len()).filter(|&n| n <= self.source.len()).ok_or(EFAULT)?;
+        Ok(start..end)
     }
 }
 
 impl Reader for Snapshot {
     fn failed(&self) -> bool {
-        false
+        match &self.source {
+            Version::Resident(_) => false,
+            #[cfg(feature = "source-desktop-disk")]
+            Version::File(file) => file.failed(),
+        }
+    }
+
+    #[cfg(feature = "source-desktop-disk")]
+    fn authorized(&self) -> bool {
+        match &self.source {
+            Version::Resident(_) => true,
+            Version::File(file) => file.authorized(),
+        }
     }
 
     fn primary_block(&self, _: &str, offset: usize) -> Option<Range<usize>> {
@@ -47,15 +82,19 @@ impl Reader for Snapshot {
     }
 
     // publish_primary() clips the cluster to one PT and the present VMA.
-    // The publisher receives the original allocation, including on retry
-    // of a single leaf when the larger physical allocation is unavailable.
+    // ENOMEM on a group retries one leaf using the same bytes.
     fn visit_primary(
         &self,
         _: &str,
         range: Range<usize>,
         install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
-        install(self.bytes(range)?).map(Some)
+        let span = self.interval(range)?;
+        match &self.source {
+            Version::Resident(bytes) => install(&bytes[span]).map(Some),
+            #[cfg(feature = "source-desktop-disk")]
+            Version::File(file) => file.visit(span, 0, install).map(Some),
+        }
     }
 
     // Only a logical kernel copyin or explicit single-page population
@@ -64,7 +103,12 @@ impl Reader for Snapshot {
         if rights.is_some() {
             return Err(EFAULT);
         }
-        let data = self.bytes(range)?;
+        let span = self.interval(range)?;
+        let data = match &self.source {
+            Version::Resident(bytes) => &bytes[span],
+            #[cfg(feature = "source-desktop-disk")]
+            Version::File(file) => return file.copy(span).map(Some),
+        };
         let mut out = Vec::new();
         out.try_reserve_exact(data.len()).map_err(|_| ENOMEM)?;
         out.extend_from_slice(data);
@@ -130,13 +174,13 @@ impl Memory {
         version: Arc<Vec<u8>>,
         spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
     ) -> core::result::Result<u64, u64> {
-        self.map_desktop_checked(size, version, spans).map_err(|errno| errno as u64)
+        self.map_desktop_checked(size, Version::Resident(version), spans).map_err(|errno| errno as u64)
     }
 
     fn map_desktop_checked(
         &mut self,
         size: u64,
-        version: Arc<Vec<u8>>,
+        version: Version,
         spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
     ) -> Result<u64> {
         if size == 0 || size > MAX_SPAN || !size.is_multiple_of(PAGE)
@@ -194,7 +238,11 @@ impl Memory {
             }
             let mut scratch = Vec::new();
             for segment in segments {
-                segment.commit(self, base, &version, &mut scratch)?;
+                match &version {
+                    Version::Resident(bytes) => segment.commit(self, base, bytes, &mut scratch)?,
+                    #[cfg(feature = "source-desktop-disk")]
+                    Version::File(file) => segment.commit_file(self, base, file)?,
+                }
             }
             self.release(start, ALIGN - PAGE)?;
             Ok(base)

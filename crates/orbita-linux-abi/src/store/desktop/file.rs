@@ -1,0 +1,176 @@
+//! One stopped desktop family's read-only handle to the admitted main.
+//! Guest file I/O uses physical file offsets. Executable VMAs use their
+//! already validated span translations, including the 64-byte exclusion.
+use super::{BAD, DesktopSystem, Store, delivery_name};
+use crate::{memory::Result, store::pending::{Member, Reader}};
+use alloc::{rc::Rc, sync::Arc, vec::Vec};
+use core::{cell::Cell, ops::Range};
+use orbita_compat::native::image::source::MAX_DESKTOP_FILE;
+use orbita_fs::FileSource;
+
+pub(crate) const CHUNK: usize = 64 << 10;
+const MAX_COPY: usize = 1 << 20;
+const IO: i32 = 5;
+const NO_MEMORY: i32 = 12;
+
+#[cfg(all(test, not(target_os = "uefi")))]
+std::thread_local! {
+    pub(crate) static TEST_ROOT: Cell<Option<u64>> = const { Cell::new(Some(4096)) };
+}
+
+fn owner() -> Option<u64> {
+    #[cfg(all(test, not(target_os = "uefi")))]
+    return TEST_ROOT.get();
+    #[cfg(not(all(test, not(target_os = "uefi"))))]
+    (crate::kernel::services()?.desktop_disk_owner)()
+}
+
+pub(crate) struct DesktopFile {
+    source: Arc<dyn FileSource>,
+    root: u64,
+    len: usize,
+    failed: Cell<bool>,
+    scratch: Cell<Vec<u8>>,
+}
+
+impl DesktopFile {
+    pub(crate) fn open(source: Arc<dyn FileSource>) -> Result<Self> {
+        let root = owner().filter(|r| *r != 0).ok_or(IO)?;
+        let len = source.range_len().filter(|n| (1 << 20..=MAX_DESKTOP_FILE).contains(n)).ok_or(22)?;
+        Ok(Self { source, root, len, failed: Cell::new(false), scratch: Cell::default() })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    // Release all borrows before the source can issue a sector read.
+    // Check the exact same stopped root and version on both sides.
+    fn read(&self, mut offset: usize, mut out: &mut [u8]) -> Result<()> {
+        if offset.checked_add(out.len()).is_none_or(|end| end > self.len) || !self.authorized() {
+            return Err(IO);
+        }
+        while !out.is_empty() {
+            // Keep subsequent chunks sector aligned even after an unaligned
+            // pread. Full 64 KiB groups fit a single ordinary DMA window.
+            let n = out.len().min(CHUNK - offset % 512);
+            let (chunk, rest) = out.split_at_mut(n);
+            let result = self.source.read_at(offset, chunk);
+            if !self.authorized() || result != Ok(n) {
+                self.failed.set(true);
+                return Err(IO);
+            }
+            offset += n;
+            out = rest;
+        }
+        Ok(())
+    }
+
+    // One reusable scratch buffer per primary, never a segment-sized copy.
+    // The callback sees the complete range only after a successful read.
+    pub(crate) fn visit<T>(
+        &self, span: Range<usize>, prefix: usize, install: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        if span.is_empty() || prefix >= 4096 || span.len() > CHUNK - prefix {
+            return Err(IO);
+        }
+        let mut bytes = self.scratch.take();
+        if bytes.is_empty() {
+            bytes.try_reserve_exact(CHUNK).map_err(|_| NO_MEMORY)?;
+            bytes.resize(CHUNK, 0);
+        }
+        let n = span.len() + prefix;
+        bytes[..prefix].fill(0);
+        let result = self.read(span.start, &mut bytes[prefix..n]).and_then(|()| install(&bytes[..n]));
+        self.scratch.set(bytes);
+        result
+    }
+
+    // read/pread and logical copyin are capped like the ABI's MAX_IO.
+    pub(crate) fn copy(&self, range: Range<usize>) -> Result<Vec<u8>> {
+        if range.start > range.end || range.end > self.len || range.len() > MAX_COPY {
+            return Err(IO);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(range.len()).map_err(|_| NO_MEMORY)?;
+        out.resize(range.len(), 0);
+        self.read(range.start, &mut out)?;
+        Ok(out)
+    }
+}
+
+impl Reader for DesktopFile {
+    fn io_usage(&self) -> Option<(u64, u64)> {
+        // File and image reads use the very same source. Retain charges
+        // for completed commands even on an eventual publication failure.
+        if self.source.range_len() != Some(self.len) {
+            return None;
+        }
+        self.source.range_usage()
+    }
+
+    fn failed(&self) -> bool {
+        if self.source.range_failed() || self.source.range_len() != Some(self.len) {
+            self.failed.set(true);
+        }
+        self.failed.get()
+    }
+
+    fn authorized(&self) -> bool {
+        if owner() == Some(self.root) && !self.failed() {
+            return true;
+        }
+        self.failed.set(true);
+        false
+    }
+
+    fn allows_full(&self) -> bool {
+        false
+    }
+
+    fn load(&self, _: &str, range: Range<usize>, rights: Option<u32>) -> Result<Option<Vec<u8>>> {
+        // Only the admitted main plan can create mappings. A descriptor,
+        // including /proc/self/exe, confers no independent mmap permission.
+        if rights.is_some() {
+            return Err(13);
+        }
+        self.copy(range).map(Some)
+    }
+}
+
+impl DesktopSystem {
+    /// Publish this version for stat, read and pread in the private tree.
+    /// The interpreter remains the only executable command object.
+    pub(crate) fn mount_file(
+        self, path: &str, main: Arc<dyn FileSource>,
+    ) -> core::result::Result<Store, &'static str> {
+        if !path.strip_prefix("/usr/bin/").is_some_and(delivery_name) {
+            return Err(BAD);
+        }
+        let file = Rc::new(DesktopFile::open(main).map_err(|_| BAD)?);
+        let mut store = self.into_store()?;
+        store.attach_desktop_file(path, file)?;
+        Ok(store)
+    }
+}
+
+impl Store {
+    fn attach_desktop_file(
+        &mut self, path: &str, file: Rc<DesktopFile>,
+    ) -> core::result::Result<(), &'static str> {
+        if self.dirs.contains(path) || self.has_file(path) || self.links.contains_key(path)
+            || self.pending.owner.is_some() || !file.authorized()
+        {
+            return Err(BAD);
+        }
+        self.mkdir_all("/usr/bin");
+        let member = Rc::new(Member::new(path.into(), file.len(), file.clone()));
+        self.pending.files.insert(path.into(), member);
+        self.pending.owner = Some(file);
+        self.modes.insert(path.into(), 0o555);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

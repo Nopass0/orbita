@@ -299,7 +299,11 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 собираются отдельно. Процесс открывает окно и реагирует на щелчок
 без предварительной конвертации клиента. Сеть в этом тесте отключена.
 
-[![Исходный Telegram Desktop в Orbita](docs/media/orbita-dec29-direct-welcome.webp)](docs/screenshots.md#dec29-direct)
+В [тесте чтения по запросу](docs/native-compatibility.md#первое-окно-с-чтением-программы-по-запросу)
+до первого кадра ядро запросило 100,47 МБ из файла в 279,23 МБ.
+Для опыта использован неизменяемый диск стенда.
+
+[![Telegram Desktop с чтением по запросу](docs/media/orbita-dec29-disk-welcome.webp)](docs/screenshots.md#dec29-disk)
 
 [Telegram Desktop 7.5.4](docs/screenshots.md#dec27-telegram-menu)
 открывается из меню приложений и командой `bg telegram` на

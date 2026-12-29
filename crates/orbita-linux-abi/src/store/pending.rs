@@ -23,6 +23,10 @@ pub(crate) trait Reader {
     // In-memory snapshots never wait for storage.
     fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
     fn failed(&self) -> bool;
+    // The original desktop executable is a range-only file. Never flatten
+    // it during exec, shared mappings, link promotion or fallback reads.
+    #[cfg(all(feature = "source-desktop-disk", not(target_os = "orbita")))]
+    fn allows_full(&self) -> bool { true }
     #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
     fn finish_window(&self) -> bool { false }
     // Only an explicit authenticated provider may exceed the ordinary 16-page group.
@@ -96,6 +100,10 @@ impl Member {
     }
 
     pub(crate) fn full(&self) -> Result<Bytes> {
+        #[cfg(all(feature = "source-desktop-disk", not(target_os = "orbita")))]
+        if !self.reader.allows_full() {
+            return Err(13);
+        }
         if !self.reader.authorized() {
             return Err(5);
         }

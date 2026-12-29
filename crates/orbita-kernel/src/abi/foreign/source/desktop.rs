@@ -23,18 +23,24 @@ fn volume(fs: &MemoryVolume) -> Result<Arc<Vec<u8>>, String> {
 pub(crate) fn recheck(
     fs: &mut MemoryVolume, uid: u32, path: &str, program: &SourceWindow, system: &Arc<Vec<u8>>,
 ) -> Result<(), String> {
-    source::authorize_desktop(fs, uid, path, &program.version()).map_err(|_| DENIED)?;
+    #[cfg(feature = "test-source-desktop-disk")]
+    if let Some(file) = program.disk_source() {
+        check_file(fs, uid, path, file)?;
+        if !Arc::ptr_eq(&volume(fs)?, system) {
+            return Err(DENIED.into());
+        }
+        return Ok(());
+    }
+    source::authorize_desktop(fs, uid, path, program.resident_version()?).map_err(|_| DENIED)?;
     if !Arc::ptr_eq(&volume(fs)?, system) {
         return Err(DENIED.into());
     }
     Ok(())
 }
 
-pub(crate) fn open(
-    fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<Vec<u8>>,
-) -> Result<SourceWindow, String> {
-    let began = micros();
-    source::authorize_desktop(fs, uid, path, &version).map_err(|_| DENIED)?;
+fn read_plan(
+    uid: u32, input: Input, size: usize, began: u64,
+) -> Result<(u32, i32, orbita_compat::native::Console), String> {
     let reader = image::read(CODE).map_err(|_| DENIED)?;
     #[cfg(feature = "test-source-high-page")]
     let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
@@ -44,7 +50,7 @@ pub(crate) fn open(
     let mut stack = [0; 2];
     let mut records = LaunchRecords::default();
     let (status, console) = execute(
-        &reader, startup, Origin::Reader(Input::Desktop(version.clone()), &mut stack),
+        &reader, startup, Origin::Reader(input, &mut stack),
         None, None, Some(&mut records),
     )?.ok_or(DENIED)?;
     let extra = console.source_extra_bytes();
@@ -52,8 +58,63 @@ pub(crate) fn open(
     records.flush();
     log_record_fmt(format_args!(
         "desktop-reader: pid={pid} status={status} bytes={} metadata={extra} begin_us={began} stopped_us={stopped}",
-        version.len(),
+        size,
     ));
+    Ok((pid, status, console))
+}
+
+#[cfg(feature = "test-source-desktop-disk")]
+fn check_file(
+    fs: &mut MemoryVolume, uid: u32, path: &str, source: &Arc<dyn orbita_fs::FileSource>,
+) -> Result<(), String> {
+    let current = source::desktop_source(fs, uid, path).map_err(|_| DENIED)?;
+    let boot = crate::boot::packages::desktop::disk_source(fs, path).map_err(|_| DENIED)?;
+    if !Arc::ptr_eq(source, &boot) || !Arc::ptr_eq(&boot, &current) || source.range_failed() {
+        return Err(DENIED.into());
+    }
+    Ok(())
+}
+
+/// The boot disk holds only this version. No prior full-file read, plan
+/// cache, path reopening or registered application is permitted here.
+#[cfg(feature = "test-source-desktop-disk")]
+pub(crate) fn open_file(
+    fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<dyn orbita_fs::FileSource>,
+) -> Result<SourceWindow, String> {
+    let began = micros();
+    check_file(fs, uid, path, &version)?;
+    let size = version.range_len().ok_or(DENIED)?;
+    crate::boot::packages::desktop::report("begin", began);
+    let (pid, status, console) = read_plan(uid, Input::Disk(version.clone()), size, began)?;
+    let (image, prefix) = console.desktop_disk_launch(status).map_err(|_| {
+        crate::boot::packages::desktop::report("refused", micros());
+        DENIED
+    })?;
+    if !Arc::ptr_eq(image.source(), &version) {
+        return Err(DENIED.into());
+    }
+    check_file(fs, uid, path, &version)?;
+    let imports = image.imports();
+    let regions = image.spans().len();
+    let checked = micros();
+    crate::boot::packages::desktop::report("checked", checked);
+    let data = volume(fs)?;
+    let loaded = micros();
+    let system = DesktopSystem::new(data)?;
+    let program = SourceWindow::application_file(image, path, system)?;
+    log_record_fmt(format_args!(
+        "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
+        program.system_bytes(), micros(),
+    ));
+    Ok(program)
+}
+
+pub(crate) fn open(
+    fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<Vec<u8>>,
+) -> Result<SourceWindow, String> {
+    let began = micros();
+    source::authorize_desktop(fs, uid, path, &version).map_err(|_| DENIED)?;
+    let (pid, status, console) = read_plan(uid, Input::Desktop(version.clone()), version.len(), began)?;
     console.desktop_launch(status, |image, prefix| {
         if !Arc::ptr_eq(&image.version(), &version) {
             return Err(String::from(DENIED));

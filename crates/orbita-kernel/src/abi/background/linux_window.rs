@@ -7,6 +7,8 @@ mod file;
 mod source;
 #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
 pub(crate) use source::start_source;
+#[cfg(feature = "test-source-desktop-disk")]
+pub(crate) use source::start_mounted;
 #[cfg(feature = "test-kit")]
 mod launch;
 mod delivery;
@@ -945,9 +947,12 @@ impl Session {
                     if let Source::Window(file::Window::Source { .. }, ..) = &self.source {
                         // Accepted client pixels. Never a placeholder or the
                         // moment the job happened to enter the queue.
+                        let accepted = crate::abi::foreign::source::micros();
                         orbita_platform::log_record_fmt(format_args!(
-                            "source-window: frame_us={}", crate::abi::foreign::source::micros(),
+                            "source-window: frame_us={accepted}",
                         ));
+                        #[cfg(feature = "test-source-desktop-disk")]
+                        crate::boot::packages::desktop::report("first", accepted);
                     }
                     #[cfg(feature = "test-kit")]
                     if self.source.prepared_telegram() {

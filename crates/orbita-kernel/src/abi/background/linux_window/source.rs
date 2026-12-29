@@ -1,4 +1,4 @@
-//! A private source admission retains no disk handle or live login borrow.
+//! A private admission retains only its immutable input and the checked system.
 //! The authenticated reader has already exited when the job is queued.
 use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window, queue_window};
 use crate::abi::foreign::source::launch;
@@ -31,10 +31,33 @@ impl Pending {
             )?;
             return Ok(self.program);
         }
-        authorize(fs, self.uid, &self.path, &self.program.version())
+        authorize(fs, self.uid, &self.path, self.program.resident_version()?)
             .map_err(|_| "source window permission revoked")?;
         Ok(self.program)
     }
+}
+
+#[cfg(feature = "test-source-desktop-disk")]
+pub(crate) fn start_mounted(
+    path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String], uid: u32,
+    fs: &mut MemoryVolume, grant: Option<DesktopGrant>,
+) -> Result<u32, String> {
+    let program = crate::abi::foreign::source::desktop::open_file(fs, uid, path, source)?;
+    queue_desktop(path, program, args, uid, fs, grant)
+}
+
+#[cfg(feature = "test-source-desktop")]
+fn queue_desktop(
+    path: &str, program: SourceWindow, args: &[String], uid: u32, fs: &mut MemoryVolume,
+    grant: Option<DesktopGrant>,
+) -> Result<u32, String> {
+    let window = Window::Source {
+        name: program.name().into(),
+        pending: Some(Box::new(Pending { uid, path: path.into(), program })),
+    };
+    let pid = queue_window(window, args, uid, fs, grant)?;
+    log_record_fmt(format_args!("desktop-source: queued pid={pid} time_us={}", micros()));
+    Ok(pid)
 }
 
 pub(crate) fn start_source(
@@ -52,13 +75,7 @@ pub(crate) fn start_source(
         || orbita_compat::native::image::source::mounted_program(path)
     {
         let program = crate::abi::foreign::source::desktop::open(fs, uid, path, version)?;
-        let window = Window::Source {
-            name: program.name().into(),
-            pending: Some(Box::new(Pending { uid, path: path.into(), program })),
-        };
-        let pid = queue_window(window, args, uid, fs, grant)?;
-        log_record_fmt(format_args!("desktop-source: queued pid={pid} time_us={}", micros()));
-        return Ok(pid);
+        return queue_desktop(path, program, args, uid, fs, grant);
     }
     // The clock and reader markers use the same clock as the first actual
     // snapshot. Charges for module verification and queueing stay separate.
