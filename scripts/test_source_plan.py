@@ -46,6 +46,22 @@ class Embedded(unittest.TestCase):
         self.assertEqual(sha256(image).digest(), pinned)
 
 
+class OwnerMode(unittest.TestCase):
+    def test_only_the_granted_reader_and_process_may_run(self):
+        before = "Orbita OS: UEFI entry reached\n"
+        process = TRACE.replace("pid=2 ", "pid=1 ").replace("pid=3 ", "pid=2 ")
+        during = before + process
+        after = during + "shell: denied\n"
+        check = DRIVER["check_permissions"]
+        check(before, during, after)
+        for values in [(before, during, after + process), (before, during, after + before),
+                       (before + process, during, after), (before, during, after + "PANIC: x"),
+                       (before, before + TRACE, before + TRACE), (before, before, before),
+                       (before, during, before), ("different", during, after)]:
+            with self.subTest(case=values), self.assertRaises(ValueError):
+                check(*values)
+
+
 class Counters(unittest.TestCase):
     def test_pie_needs_one_positional_read_in_the_correct_reader(self):
         case = DRIVER["FileCommand"]("pie", SOURCE.read_bytes(), b"", DRIVER["OUTPUT"], 4, 4, 3, 416)

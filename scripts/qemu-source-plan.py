@@ -172,7 +172,18 @@ def inspect(pkg, *, embedded=False):
                 raise ValueError("wrong test package")
 
 
-def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False):
+def check_permissions(before, granted, revoked):
+    """Only the reader and target may run, between grant and revocation."""
+    if (not granted.startswith(before) or not revoked.startswith(granted)
+            or revoked.count("UEFI entry reached") != 1 or "native: " in before
+            or "native: " in revoked[len(granted):] or "PANIC:" in revoked or "Exception Type" in revoked):
+        raise ValueError("unexpected executable outside the permission grant")
+    entries = re.findall(r"^native: Linux ring3 pid=(\d+) ", granted, re.M)
+    if entries != ["1", "2"]:
+        raise ValueError("expected the reader and the command only")
+
+
+def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False, chmod=False):
     """Prove an ordinary home file is inert, then grant owner execute permission."""
     from gui_fixture import actions, gui
     serial = root / "serial.log"
@@ -213,20 +224,25 @@ def authorize(qmp, out, root, verifier, *, check_renamed, first_command=False):
     capture("refused")
     # Fixture setup only. This executable issues chmod(0700) and exit.
     # It never opens or stages the input and is identical in both runs.
-    command("/pkg/fixture-mode.orbimg")
+    command("chmod 700 old" if chmod else "/pkg/fixture-mode.orbimg")
     command("echo $? > grant")
     if persisted("grant").strip() != b"0":
         raise ValueError("failed to set owner mode on the test file")
     before = serial.read_text(errors="replace")
-    if not re.search(r"^native: Linux ring3 pid=\d+ calls=2 exit=0 ", before, re.M):
+    if chmod:
+        if "native: " in before:
+            raise ValueError("chmod must not launch a helper")
+        capture("allowed")
+    elif not re.search(r"^native: Linux ring3 pid=\d+ calls=2 exit=0 ", before, re.M):
         raise ValueError("missing mode-setting command")
     return command, capture, persisted, serial, before
 
 
 def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
-             embedded=False, file_command=None, reader_profile="baseline", first_command=False):
+             embedded=False, file_command=None, reader_profile="baseline", first_command=False, chmod=False):
     command, capture, persisted, serial, before = authorize(
-        qmp, out, root, verifier, check_renamed=not copy and file_command is None, first_command=first_command)
+        qmp, out, root, verifier, check_renamed=not copy and file_command is None,
+        first_command=first_command, chmod=chmod)
 
     def measured(before, **extra):
         log = serial.read_text(errors="replace")
@@ -282,6 +298,20 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         persisted("old", FIXTURE.read_bytes())
         persisted("renamed.orbimg", FIXTURE.read_bytes())
         result, _ = measured(before)
+    if chmod:
+        granted = serial.read_text(errors="replace")
+        command("chmod 600 old")
+        command("echo $? > revoke")
+        if persisted("revoke").strip() != b"0":
+            raise ValueError("chmod 600 failed")
+        command("./old orbita")
+        command("echo $? > denied")
+        if persisted("denied").strip() != b"1":
+            raise ValueError("execute permission survived revocation")
+        persisted("old", FIXTURE.read_bytes())
+        check_permissions(before, granted, serial.read_text(errors="replace"))
+        capture("revoked")
+        result["owner_grant_revoked"] = True
     if first_command:
         from source_measure import measure
         result["first_command"] = True
@@ -296,6 +326,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--control", action="store_true", help="run the matching v2 control")
     mode.add_argument("--copy", action="store_true", help="copy a binary home file using an unaligned static command")
+    mode.add_argument("--chmod", action="store_true",
+                      help="grant and revoke execute with the shell builtin, without a helper")
     parser.add_argument("--first-command", action="store_true",
                         help="boot with persisted owner permissions and run no prior shell command")
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
@@ -303,6 +335,8 @@ if __name__ == "__main__":
                         help="verify the reader-free package and, except in the control, require the built-in reader")
     reader_arguments(parser)
     args = parser.parse_args()
+    if args.first_command and args.chmod:
+        parser.error("a permission change cannot precede a first-command trial")
     if args.first_command and args.copy:
         parser.error("the copy trial checks permission denial before execution")
     if args.control and (args.require_compact_stack or args.reader_profile != "baseline"):
@@ -316,6 +350,7 @@ if __name__ == "__main__":
             copy = tools["copy_fixture"](temp)
             seed = "seed-source-copy=" + str(Path(temp).resolve())
         run(args, lambda *a: exercise(*a, control=args.control, copy=copy, first_command=args.first_command,
+                                      chmod=args.chmod,
                                       require_compact_stack=args.require_compact_stack,
                                       reader_profile=args.reader_profile,
                                       embedded=args.embedded and not args.control), cpus=1, seed=seed)

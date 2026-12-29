@@ -1,4 +1,5 @@
 mod accounts;
+mod permissions;
 mod vpn;
 pub use vpn::VpnCommand;
 mod android;
@@ -623,6 +624,7 @@ impl ShellRuntime {
             "ls" => command_ls(env, fs, args.first().map(String::as_str).unwrap_or(".")),
             "lsroot" => command_ls(env, fs, "/"),
             "cat" => command_cat(env, fs, &args, input),
+            "chmod" => permissions::command(env, fs, &args),
             "touch" => command_touch(env, fs, &args),
             "mkdir" => command_mkdir(env, fs, &args),
             "write" => command_write(env, fs, &args, input, false),
@@ -1461,7 +1463,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
         "ui", "icon", "icons", "glass", "center", "developer", "sensors", "module",
-        "help", "table", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
+        "help", "table", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "chmod", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",

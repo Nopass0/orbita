@@ -34,6 +34,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("write FILE TEXT", "Записать заново", "Replace contents"),
         ("append FILE TEXT", "Дописать", "Append text"),
         ("rm FILE", "Удалить файл", "Remove file"),
+        ("chmod MODE FILE", "Права файла", "Set file permissions"),
         ("echo TEXT", "Вывести текст", "Print text"),
         ("motd", "Приветствие", "Message of the day"),
         ("df", "Место на диске", "Disk usage"),
