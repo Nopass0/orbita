@@ -57,7 +57,7 @@ impl ConfigurationRead {
 
 impl SetupPacket {
     /// Request the highest logical unit on an already selected BOT interface.
-    #[cfg(feature = "test-source-desktop-usb")]
+    #[cfg(any(feature = "protected-usb", feature = "test-source-desktop-usb"))]
     pub const fn storage_max_lun(interface: u8) -> Self {
         Self::new(0xa1, 0xfe, 0, interface as u16, 1)
     }

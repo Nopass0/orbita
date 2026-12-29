@@ -20,17 +20,17 @@ const DENIED: &str = "run: executable or user-mode reader unavailable";
 /// Its profile is selected by the launcher before the ring transition.
 pub(super) enum Input {
     Command(Arc<Vec<u8>>),
-    #[cfg(feature = "test-source-desktop")]
+    #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
     Desktop(Arc<Vec<u8>>),
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     Disk(Arc<dyn orbita_fs::FileSource>),
 }
 
-#[cfg(feature = "test-source-desktop")]
+#[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 pub(crate) mod desktop;
 
 /// Sample the same guest clock at shell dispatch and at user entry.
-#[cfg(feature = "test-source-plan")]
+#[cfg(any(feature = "test-source-plan", feature = "desktop-usb-files"))]
 pub(crate) fn micros() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }

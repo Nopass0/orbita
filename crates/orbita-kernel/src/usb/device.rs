@@ -396,7 +396,7 @@ impl Device {
         );
         if len != 0 {
             self.data.clear();
-            #[cfg(feature = "test-source-desktop-usb")]
+            #[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
             guard_lun_response(setup, &self.data);
             self.control
                 .push(self.data.address, u32::from(len), 3 << 10 | 1 << 16);
@@ -859,7 +859,7 @@ impl Device {
     }
 
     pub fn detach(mut self, host: &mut Host, input: &mut Input) -> bool {
-        #[cfg(feature = "test-source-desktop-usb")]
+        #[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
         if self.disk.is_some() {
             crate::live::session::readonly::retire();
         }
@@ -888,7 +888,7 @@ impl Device {
         !host.failed && host.status(self.port) & ((1 << 17) | 3) == 3
     }
 
-    #[cfg(feature = "test-source-desktop-usb")]
+    #[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
     pub(super) fn single_lun(&mut self, host: &mut Host, interface: u8) -> Result<()> {
         self.check_storage(host)?;
         let reply = self.request(host, SetupPacket::storage_max_lun(interface))?;
@@ -899,7 +899,7 @@ impl Device {
     }
 
     fn retire_storage(&mut self) {
-        #[cfg(feature = "test-source-desktop-usb")]
+        #[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
         crate::live::session::readonly::retire();
         for pipe in self
             .pipes
@@ -1105,14 +1105,14 @@ impl Device {
 // EP0 reports completion of the status TRB. An empty data stage can still
 // leave a successful status, and a cleared byte would claim LUN zero.
 // For this exact one-byte request require DMA to overwrite a forbidden LUN.
-#[cfg(feature = "test-source-desktop-usb")]
+#[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
 fn guard_lun_response(setup: SetupPacket, data: &Dma) {
     if setup == SetupPacket::storage_max_lun(setup.to_bytes()[4]) {
         data.copy_in(&[0xff]);
     }
 }
 
-#[cfg(all(test, feature = "test-source-desktop-usb"))]
+#[cfg(all(test, any(feature = "test-source-desktop-usb", feature = "desktop-usb-files")))]
 #[test]
 fn a_short_get_max_lun_cannot_confirm_single_disk() {
     let data = Dma::new(4096, true).unwrap();

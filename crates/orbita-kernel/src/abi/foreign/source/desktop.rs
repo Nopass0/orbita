@@ -2,9 +2,9 @@
 //! Only the authenticated reader and the selected application's private
 //! process may inspect its bytes. Neither process inherits an SDK capability.
 use super::{Arc, Input, LaunchRecords, MemoryVolume, Origin, Startup, String, Vec, execute, image, micros, source};
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 use crate::boot::packages::desktop::LIBRARIES;
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 use orbita_linux_abi::VOLUME_BYTES;
 use orbita_linux_abi::{DesktopSystem, runtime::console::linked::SourceWindow};
 use orbita_platform::log_record_fmt;
@@ -13,7 +13,7 @@ const READER: &str = "/sys/desktop-reader.orbimg";
 static CODE: &[u8; 3300] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-reader.orbimg"));
 const DENIED: &str = "bg: desktop program or libraries unavailable";
 
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 fn volume(fs: &MemoryVolume) -> Result<Arc<Vec<u8>>, String> {
     let meta = fs.metadata_literal_file(LIBRARIES).map_err(|_| DENIED)?;
     if meta.uid != 0 || meta.gid != 0 || meta.permissions.0 != 0o444
@@ -24,7 +24,7 @@ fn volume(fs: &MemoryVolume) -> Result<Arc<Vec<u8>>, String> {
     fs.file_source(LIBRARIES).and_then(|handle| handle.load()).map_err(|_| DENIED.into())
 }
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 fn indexed(
     fs: &MemoryVolume,
 ) -> Result<(Arc<dyn orbita_fs::FileSource>, Arc<Vec<u8>>), String> {
@@ -37,14 +37,14 @@ fn indexed(
 }
 
 fn libraries(fs: &MemoryVolume) -> Result<(DesktopSystem, u64), String> {
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     {
         let (archive, data) = indexed(fs)?;
         let loaded = micros();
         let system = orbita_linux_abi::DesktopArchive::new(archive, data)?;
         Ok((system.into(), loaded))
     }
-    #[cfg(not(feature = "source-desktop-index"))]
+    #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
     {
         let data = volume(fs)?;
         let loaded = micros();
@@ -55,7 +55,7 @@ fn libraries(fs: &MemoryVolume) -> Result<(DesktopSystem, u64), String> {
 fn same_system(
     fs: &MemoryVolume, _program: &SourceWindow, system: &Arc<Vec<u8>>,
 ) -> Result<(), String> {
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     {
         let (archive, index) = indexed(fs)?;
         if !Arc::ptr_eq(&archive, _program.application_archive().ok_or(DENIED)?)
@@ -64,7 +64,7 @@ fn same_system(
             return Err(DENIED.into());
         }
     }
-    #[cfg(not(feature = "source-desktop-index"))]
+    #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
     if !Arc::ptr_eq(&volume(fs)?, system) {
         return Err(DENIED.into());
     }
@@ -73,18 +73,18 @@ fn same_system(
 
 #[cfg(feature = "test-source-desktop-volume")]
 fn report_volume(_program: &SourceWindow, _reused: bool) {
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     if let Some(index) = _program.application_system() {
         log_record_fmt(format_args!("desktop-volume: verified_index={}", index.len()));
     }
-    #[cfg(all(feature = "test-source-desktop-volume", not(feature = "source-desktop-index")))]
+    #[cfg(all(feature = "test-source-desktop-volume", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
     log_record_fmt(format_args!("desktop-volume: verified_transfer={_reused}"));
 }
 
 pub(crate) fn recheck(
     fs: &mut MemoryVolume, uid: u32, path: &str, program: &SourceWindow, system: &Arc<Vec<u8>>,
 ) -> Result<(), String> {
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     if let Some(file) = program.disk_source() {
         check_file(fs, uid, path, file)?;
         return same_system(fs, program, system);
@@ -111,14 +111,16 @@ fn read_plan(
     let extra = console.source_extra_bytes();
     let stopped = micros();
     records.flush();
-    log_record_fmt(format_args!(
-        "desktop-reader: pid={pid} status={status} bytes={} metadata={extra} begin_us={began} stopped_us={stopped}",
-        size,
-    ));
+    if cfg!(feature = "test-kit") {
+        log_record_fmt(format_args!(
+            "desktop-reader: pid={pid} status={status} bytes={} metadata={extra} begin_us={began} stopped_us={stopped}",
+            size,
+        ));
+    }
     Ok((pid, status, console))
 }
 
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 fn check_file(
     fs: &mut MemoryVolume, uid: u32, path: &str, source: &Arc<dyn orbita_fs::FileSource>,
 ) -> Result<(), String> {
@@ -132,7 +134,7 @@ fn check_file(
 
 /// The boot disk holds only this version. No prior full-file read, plan
 /// cache, path reopening or registered application is permitted here.
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 pub(crate) fn open_file(
     fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<dyn orbita_fs::FileSource>,
 ) -> Result<SourceWindow, String> {
@@ -158,10 +160,12 @@ pub(crate) fn open_file(
     #[cfg(feature = "test-source-desktop-volume")]
     let reused = system.reused_transfer();
     let program = SourceWindow::application_file(image, path, system)?;
-    log_record_fmt(format_args!(
-        "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
-        program.system_bytes(), micros(),
-    ));
+    if cfg!(feature = "test-kit") {
+        log_record_fmt(format_args!(
+            "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
+            program.system_bytes(), micros(),
+        ));
+    }
     #[cfg(feature = "test-source-desktop-volume")]
     report_volume(&program, reused);
     Ok(program)
@@ -185,10 +189,12 @@ pub(crate) fn open(
         #[cfg(feature = "test-source-desktop-volume")]
         let reused = system.reused_transfer();
         let program = SourceWindow::application(image, path, system)?;
-        log_record_fmt(format_args!(
-            "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
-            program.system_bytes(), micros(),
-        ));
+        if cfg!(feature = "test-kit") {
+            log_record_fmt(format_args!(
+                "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
+                program.system_bytes(), micros(),
+            ));
+        }
         #[cfg(feature = "test-source-desktop-volume")]
         report_volume(&program, reused);
         Ok(program)

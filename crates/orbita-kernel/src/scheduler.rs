@@ -29,9 +29,9 @@ const MAX_PROCESSES: usize = 16;
 mod heap;
 #[cfg(feature = "test-sparse-tlb")]
 pub(crate) use heap::fresh_tlb;
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::prepare_private_output;
-#[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "test-fork-profile", feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use heap::fork_activity;
 #[cfg(feature = "test-v2-commit-profile")]
 pub(crate) use heap::{ConsoleSeal, commit_console_data};
@@ -119,7 +119,7 @@ pub(crate) fn available_frames() -> u64 {
         .saturating_sub(PARKED_COPIES.load(Ordering::Relaxed) as u64);
     // Sparse reservations include dormant families as well as this BSP's
     // active one. These frames must remain available for first writers.
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
     let free = free.saturating_sub(orbita_mm::paging::sparse::pending_writes() as u64);
     free
 }
@@ -449,7 +449,7 @@ fn free_frame(frame: u64) {
 
 /// Recover protection faults on user pages, including kernel copyout.
 pub(crate) extern "win64" fn page_fault(address: u64, error: u64) -> bool {
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
     if error == 7 && (orbita_mm::paging::sparse::BASE..orbita_mm::paging::sparse::END).contains(&address) {
         let root = orbita_arch_x86_64::cpu::read_cr3();
         return crate::abi::foreign::private_fault_owner(root)

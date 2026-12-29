@@ -1,0 +1,319 @@
+"""Offline tests for the protected USB release check."""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+
+API = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
+BOOT = """Orbita OS: UEFI entry reached
+usb: protected BOT capacity=921600 partition=2048 sectors=917504 lun=0 fixed=true wp=true
+desktop-volume: programs=1 deferred=true
+"""
+OPEN = """desktop: load wayland pid=2 mapping+image=8ms sdk_pages=0
+desktop: native window opened wayland pid=2 mount_ms=4
+"""
+
+
+class ReleaseLaunchTests(unittest.TestCase):
+    def test_input_waits_for_each_folder_to_be_drawn(self):
+        frame = bytearray(b"\x1f" * (1920 * 1080 * 3))
+        shot = (1920, 1080, frame)
+        ready = API["folder_ready"]
+        self.assertFalse(ready(shot, "home"))
+        self.assertFalse(ready(shot, "programs"))
+
+        def fill(x, rgb):
+            for y in range(311, 346):
+                i = (1920 * y + x - 16) * 3
+                frame[i:i+96] = bytes(rgb) * 32
+
+        fill(760, (49, 58, 77))
+        self.assertTrue(ready(shot, "programs"))
+        self.assertFalse(ready(shot, "home"))
+        for x in (760, 889):
+            fill(x, (32, 144, 242))
+        self.assertFalse(ready(shot, "programs"))
+        self.assertTrue(ready(shot, "home"))
+        with self.assertRaises(ValueError):
+            ready(shot, "other")
+        with self.assertRaises(ValueError):
+            ready((1920, 1080, b""), "home")
+        capture = Mock(side_effect=[(1920, 1080, bytes(len(frame))), shot])
+        API["wait_folder"](capture, "home")
+        self.assertEqual(capture.call_count, 2)
+
+    def test_folder_timeout_cannot_activate_a_stale_desktop(self):
+        wait = API["wait_folder"]
+        with patch.dict(wait.__globals__, folder_ready=Mock(return_value=False),
+                        time=Mock(monotonic=Mock(side_effect=[1, 47]))):
+            with self.assertRaises(TimeoutError):
+                wait(Mock(), "programs")
+
+    def test_one_real_job_and_screen_change(self):
+        data = API["result"](BOOT, BOOT + OPEN, .23, 4048)
+        self.assertEqual(data["pid"], 2)
+        self.assertEqual(data["device_writes"], 0)
+        self.assertEqual(data["device_reads_after_selection_bytes"], 4048)
+        self.assertEqual(data["program"], "/programs/Telegram")
+        self.assertFalse(data["network"])
+
+    def test_rejects_early_launch_test_shell_and_unprotected_device(self):
+        for bad in (BOOT.replace("wp=true", "wp=false"), BOOT.replace("fixed=true", "fixed=false"),
+                    BOOT.replace("programs=1", "programs=2"), BOOT + BOOT, BOOT + OPEN,
+                    BOOT + "desktop: builtin terminal opened window=1",
+                    BOOT + "native: Linux ring3 pid=1", BOOT + "desktop-reader: pid=1"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                API["result"](bad, bad + OPEN, .23, 4048)
+
+    def test_rejects_wrong_order_pid_second_job_exit_and_missing_evidence(self):
+        for change in (OPEN.replace("pid=2 mount", "pid=3 mount"),
+                       OPEN.replace("sdk_pages=0", "sdk_pages=9"), OPEN + OPEN, "",
+                       OPEN + "desktop job wayland exit=0", OPEN + "PANIC: aborted",
+                       OPEN + "desktop: load telegram", "\n".join(reversed(OPEN.splitlines()))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                API["result"](BOOT, BOOT + change, .23, 4048)
+        for changed, reads in ((.04, 4048), (.5, 0), (float("nan"), 4048), (1.02, 4048)):
+            with self.assertRaises(ValueError):
+                API["result"](BOOT, BOOT + OPEN, changed, reads)
+
+    def test_requires_no_writes_to_program_disk(self):
+        stats = dict(wr_bytes=0, wr_operations=0, rd_bytes=100)
+        for field in ("wr_bytes", "wr_operations"):
+            qmp = Mock()
+            qmp.call.return_value = [dict(device="pkg", stats={**stats, field: 1})]
+            with self.assertRaises(ValueError):
+                API["CLIENT"]["media_stats"](qmp)
+
+
+class ReleasePairTests(unittest.TestCase):
+    def test_run_requires_selected_first_tile_primary_shape_play_glyph_and_label(self):
+        frame = bytearray(1920*1080*3)
+        def paint(x, y, color):
+            i = 3 * (1920*y + x)
+            frame[i:i+3] = color
+        blue, white = bytes((35, 98, 229)), bytes([255])*3
+        shot = 1920, 1080, frame
+        for y in range(290, 397):
+            for x in (715, 805):
+                paint(x, y, bytes((32, 48, 81)))
+        target = API["run_target"]
+        with self.assertRaises(ValueError):
+            target(shot)
+        for y in range(682, 720):
+            for x in range(1114, 1314):
+                paint(x, y, blue)
+        for y in range(695, 707):
+            for x in range(1171, 1171 + 2*min(y-694, 707-y) - 1):
+                paint(x, y, white)
+        with self.assertRaises(ValueError):
+            target(shot)
+        for x in range(1200, 1250):
+            paint(x, 702, white)
+        self.assertEqual(target(shot), (1214, 701))
+        with patch.dict(API["FILES"], selected_tile=Mock(return_value=(1018, 589))):
+            with self.assertRaises(ValueError):
+                target(shot)
+        # A normal blue Open button with text but no Play icon is ineligible.
+        for y in range(695, 707):
+            for x in range(1171, 1184):
+                paint(x, y, blue)
+        with self.assertRaises(ValueError):
+            target(shot)
+
+    def test_single_run_press_and_host_interval_include_the_hold(self):
+        qmp, serial = Mock(), Mock()
+        serial.read_text.return_value = BOOT
+        clock = Mock(monotonic_ns=Mock(side_effect=[10, 17]))
+        press = API["press_run"]
+        with patch.dict(press.__globals__, move_pointer=Mock(), time=clock):
+            self.assertEqual(press(qmp, (1214, 701), serial, BOOT), (10, 17))
+        clock.sleep.assert_called_once_with(.18)
+        self.assertEqual([c.kwargs["events"][0]["data"]["down"] for c in qmp.call.call_args_list],
+                         [True, False])
+        row = API["observed"](10, 20, 30, 40, 50, 60, 70, released=17)
+        self.assertEqual(row["run_hold"], 7)
+        self.assertEqual(row["press_to_welcome"], 20)
+        self.assertEqual(row["run_release_to_welcome"], 13)
+        with self.assertRaises(ValueError):
+            API["observed"](10, 20, 30, 40, 50, 60, 70, released=21)
+
+    def test_activation_begins_before_first_press_and_rechecks_after_hover(self):
+        qmp, serial, events = Mock(), Mock(), []
+        serial.read_text.return_value = BOOT
+        def send(cmd, **kwargs):
+            self.assertEqual(cmd, "input-send-event")
+            events.append(kwargs["events"][0]["data"]["down"])
+        qmp.call.side_effect = send
+        def stamp():
+            self.assertEqual(events, [])
+            return 80
+        function = API["activate"]
+        with patch.dict(function.__globals__, move_pointer=Mock(), time=Mock(monotonic_ns=stamp)):
+            self.assertEqual(function(qmp, (8, 9), serial, BOOT), 80)
+            self.assertEqual(events, [True, False, True, False])
+            serial.read_text.return_value += OPEN
+            with self.assertRaises(ValueError):
+                function(qmp, (8, 9), serial, BOOT)
+            self.assertEqual(len(events), 4)
+
+    def test_clock_order_and_distinct_input_intervals(self):
+        points = [30, 50, 90, 120, 150, 500, 590]
+        self.assertEqual(API["observed"](*points), dict(press_to_window_log=20,
+                         press_to_welcome=60, press_to_stable_welcome=90,
+                         button_press_to_login=440, button_release_to_login=90))
+        for idx in range(len(points)):
+            bad = points.copy()
+            bad[idx] = points[idx-1] if idx else 0
+            with self.assertRaises(ValueError):
+                API["observed"](*bad)
+
+    def test_reads_back_the_kernel_and_original_program_once(self):
+        build, client = API["BUILD"], API["CLIENT"]
+        args = SimpleNamespace(efi="kernel", system="volume", index="index",
+                               program="Telegram", sample="first-gdtr", run_button=False)
+        disk = {build["LOADER"]: dict(sha256="a"*64), build["DIRECTORY"]: {},
+                client["MAIN"]: dict(bytes=client["PROGRAM"][0], sha256=client["PROGRAM"][1])}
+        with patch.dict(build, build=Mock(return_value=dict(files=disk))), \
+                patch.dict(API["boot_trial"].__globals__, exercise=Mock()) as env:
+            scenario = API["boot_trial"](args)
+            args.pkg("disk")
+            scenario(1, 2, 3, 4)
+            env["exercise"].assert_called_once_with(1, 2, 3, 4, sample=("first-gdtr", "a"*64),
+                                                     run_button=False, full_system=False)
+            with self.assertRaises(ValueError):
+                args.pkg("disk")
+            args.index = None
+            scenario = API["boot_trial"](args)
+            with self.assertRaisesRegex(ValueError, "system profile"):
+                args.pkg("disk")
+            del disk[build["DIRECTORY"]]
+            args.pkg("disk")
+            scenario(1, 2, 3, 4)
+            env["exercise"].assert_called_with(1, 2, 3, 4, sample=("first-gdtr", "a"*64),
+                                                run_button=False, full_system=True)
+            disk[client["MAIN"]]["sha256"] = "1"*64
+            API["boot_trial"](args)
+            with self.assertRaises(ValueError):
+                args.pkg("disk")
+
+    def test_first_pair_discards_different_buttons_and_stops_on_one_click(self):
+        exercise = API["exercise"]
+        button = (900, 620, 231)
+        logfile = Mock()
+        logfile.read_text.return_value = BOOT + OPEN
+        root = MagicMock()
+        root.__truediv__.return_value = logfile
+        # Model one transient button before the two matching samples.
+        captures = Mock(side_effect=[1, 2, 3, 4, 5, 6, 7])
+        telegram = Mock()
+        telegram.welcome_button.side_effect = [button, (850, 610, 221), button, button]
+        telegram.transition.side_effect = [.02, .31]
+        telegram.past_header.side_effect = [False, True]
+        def click(qmp, x, y, *, before_release):
+            before_release()
+            return 100, 110
+        telegram.click_edges.side_effect = click
+        with TemporaryDirectory() as temp, patch.dict(exercise.__globals__,
+                actions=Mock(return_value=(None, None, captures, None)),
+                select=Mock(return_value=(BOOT, (700, 800))), activate=Mock(return_value=10),
+                tg=telegram, desktop_usb=Mock(), time=Mock(monotonic=Mock(return_value=1),
+                monotonic_ns=Mock(side_effect=[20, 30, 40, 50, 60, 120, 130])),
+                CLIENT={**API["CLIENT"], "media_stats": Mock(side_effect=[20, 220]), "check_media": Mock()}):
+            with patch("builtins.print"):
+                exercise(None, Path(temp), root, None, sample=("first-base", "a"*64))
+            record = json.loads((Path(temp) / "results.json").read_text())
+        self.assertEqual(record["host_observed_ns"]["press_to_welcome"], 40)
+        self.assertEqual(record["host_observed_ns"]["press_to_stable_welcome"], 50)
+        self.assertEqual(record["host_observed_ns"]["button_release_to_login"], 20)
+        self.assertEqual([call.args[0] for call in captures.call_args_list],
+                         ["first", "welcome", "first", "welcome", "pressed", "after-click", "after-click"])
+        self.assertTrue(all(c.kwargs["settle"] is False for c in captures.call_args_list))
+        telegram.click_edges.assert_called_once()
+
+    def test_review_requires_real_selection_welcome_and_transition(self):
+        function = API["review_frames"]
+        frames = {f"desktop-{s}.ppm": (1920, 1080, s) for s in ("selected", "first", "welcome", "pressed", "after-click")}
+        reader = lambda p: frames[p.name]
+        button = (900, 620, 231)
+        with patch.dict(function.__globals__, FILES=dict(selected_tile=Mock()),
+                        gui=dict(read_ppm=reader), tg=Mock()) as env:
+            tg = env["tg"]
+            tg.welcome_button.return_value = button
+            tg.transition.return_value = .331
+            tg.past_header.side_effect = lambda frame, button: frame[2] == "after-click"
+            function(Path("."), .331)
+            with self.assertRaises(ValueError):
+                function(Path("."), .332)
+            tg.welcome_button.side_effect = [button, None]
+            with self.assertRaises(ValueError):
+                function(Path("."), .331)
+            tg.welcome_button.side_effect = None
+            frames["desktop-pressed.ppm"] = frames["desktop-after-click.ppm"]
+            with self.assertRaises(ValueError):
+                function(Path("."), .331)
+
+    def test_compare_rejects_reuse_unmatched_launches_and_bad_timings(self):
+        compare = API["compare"]
+        with TemporaryDirectory() as temp, patch.dict(compare.__globals__, review_frames=Mock()):
+            root = Path(temp)
+            for policy, elapsed in (("base", 100), ("gdtr-cow", 70)):
+                (root / policy).write_bytes(policy.encode())
+                for rank in API["RANKS"]:
+                    record = API["result"](BOOT, BOOT + OPEN, .31, 100)
+                    folder = root / f"{rank}-{policy}"
+                    folder.mkdir()
+                    record.update(sample=folder.name, efi_sha256=hashlib.sha256(policy.encode()).hexdigest(),
+                                  host_observed_ns=API["observed"](1, 20, elapsed, 120, 150, 500, 590))
+                    path = folder / "results.json"
+                    path.write_text(json.dumps(record))
+            args = root, "gdtr-cow", root / "base", root / "gdtr-cow"
+            summary = compare(*args)
+            self.assertEqual(summary["paired_median_ns"]["press_to_welcome"], -30)
+            with self.assertRaises(ValueError):
+                compare(*args, run_button=True)
+            with self.assertRaises(ValueError):
+                compare(*args[:3], root / "base")
+            for changes in (dict(sample="first-gdtr-cow"), dict(efi_sha256="b"*64), dict(device_writes=1),
+                            dict(network=True), dict(sha256="c"*64), dict(welcome_clicks=2),
+                            dict(host_observed_ns={**record["host_observed_ns"], "button_release_to_login":0})):
+                path.write_text(json.dumps({**record, **changes}))
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    compare(*args)
+
+
+    def test_compare_run_buttons_rejects_a_hidden_hold_or_a_mixed_gesture(self):
+        compare = API["compare"]
+        with TemporaryDirectory() as temp, patch.dict(compare.__globals__, review_frames=Mock()):
+            root = Path(temp)
+            for policy in ("base", "cow"):
+                (root / policy).write_bytes(policy.encode())
+                for rank in API["RANKS"]:
+                    record = API["result"](BOOT, BOOT + OPEN, .31, 100, run_button=True, full_system=True)
+                    folder = root / f"{rank}-{policy}"
+                    folder.mkdir()
+                    record.update(sample=folder.name, efi_sha256=hashlib.sha256(policy.encode()).hexdigest(),
+                                  host_observed_ns=API["observed"](1, 20, 70, 120, 150, 500, 590, released=11))
+                    path = folder / "results.json"
+                    path.write_text(json.dumps(record))
+            args = root, "cow", root / "base", root / "cow"
+            with self.assertRaises(ValueError):
+                compare(*args, run_button=True)
+            summary = compare(*args, run_button=True, full_system=True)
+            self.assertIs(summary["system_index"], False)
+            self.assertEqual(summary["gesture"], "run")
+            self.assertEqual(summary["host_median_ns"]["base"]["run_hold"], 10)
+            self.assertEqual(summary["host_median_ns"]["base"]["run_release_to_welcome"], 59)
+            for changes in (dict(double_clicks=1), dict(run_clicks=0), dict(system_index=True),
+                            dict(host_observed_ns={**record["host_observed_ns"], "run_hold": 3})):
+                path.write_text(json.dumps({**record, **changes}))
+                with self.assertRaises(ValueError):
+                    compare(*args, run_button=True, full_system=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

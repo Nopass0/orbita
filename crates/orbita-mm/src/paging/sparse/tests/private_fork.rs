@@ -543,3 +543,55 @@ fn private_reservations_cross_two_physical_banks_beside_an_immutable_alias() {
     assert_eq!((a.extra(), a.pending_writes()), (1, 0));
     assert_eq!(phys(&ram, CHILD, BASE), 126 * PAGE);
 }
+
+#[test]
+fn copyout_second_page_oom_allows_retry_without_changing_either_process_bytes() {
+    let (mut ram, mut a) = setup();
+    fork(&mut ram, &mut a);
+    let old = (ram.0[8], ram.0[9]);
+    // Prepare a two-byte write straddling two shared pages. As in the
+    // kernel, neither byte is written until *both* pages are writable.
+    let edge = BASE + PAGE - 1;
+    assert_eq!(
+        a.resolve_write(&mut ram, CHILD, edge, 7, live, || Some(13 * PAGE)),
+        Some(true)
+    );
+    assert_eq!(
+        a.resolve_write(&mut ram, CHILD, edge + 1, 7, live, || None),
+        None
+    );
+    assert_eq!((a.extra(), a.pending_writes()), (1, 1));
+    assert!(!writable(&ram, CHILD, edge, 2));
+    assert!(!writable(&ram, ROOT, edge, 1));
+    assert_eq!(ram.0[13], old.0);
+    assert_eq!((ram.0[8], ram.0[9]), old);
+    assert_eq!(phys(&ram, CHILD, edge + 1), TWO);
+    // Revoke access while the caller is stopped. Retrying must see the new
+    // permissions even though the first leaf has already been detached.
+    protect(&mut ram, CHILD, BASE + PAGE, PAGE, Protection::isolated(0)).unwrap();
+    assert_eq!(
+        a.resolve_write(&mut ram, CHILD, edge + 1, 7, live, || panic!()),
+        None
+    );
+    assert!(!readable(&ram, CHILD, edge, 2));
+    assert_eq!((a.extra(), a.pending_writes()), (1, 1));
+    protect(&mut ram, CHILD, BASE + PAGE, PAGE, rw()).unwrap();
+    assert_eq!(
+        a.resolve_write(&mut ram, CHILD, edge + 1, 7, live, || Some(14 * PAGE)),
+        Some(true)
+    );
+    assert_eq!((a.extra(), a.pending_writes()), (0, 0));
+    assert!(writable(&ram, CHILD, edge, 2));
+    assert_eq!(ram.0[14], old.1);
+    ram.0[13][ENTRIES - 1] ^= 0xff00_0000_0000_0000;
+    ram.0[14][0] ^= 0xff;
+    for at in [edge, edge + 1] {
+        assert!(!executable(&ram, CHILD, at));
+        assert_eq!(
+            a.resolve_write(&mut ram, ROOT, at, 7, live, || panic!()),
+            Some(false)
+        );
+        assert!(!executable(&ram, ROOT, at));
+    }
+    assert_eq!((ram.0[8], ram.0[9]), old);
+}

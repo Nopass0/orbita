@@ -83,7 +83,7 @@ pub(in crate::abi) fn measure_replies<T>(run: impl FnOnce() -> T) -> (T, u64) {
     (value, REPLY_US.swap(u64::MAX, Ordering::Relaxed))
 }
 
-#[cfg(any(feature = "test-v2-stack", feature = "test-v2-root", feature = "test-source-desktop-disk"))]
+#[cfg(any(feature = "test-v2-stack", feature = "test-v2-root", any(feature = "test-source-desktop-disk", feature = "desktop-usb-files")))]
 pub(super) fn stack_bsp() -> bool {
     let bsp = BSP.load(Ordering::Acquire);
     bsp != u32::MAX && smp_ap::apic_id() == bsp && !RUNNING.load(Ordering::Relaxed)
@@ -141,7 +141,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         enter,
         #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
         enter_primary: primary::enter,
-        #[cfg(feature = "test-source-desktop-disk")]
+        #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         desktop_disk_owner: library_root,
         #[cfg(feature = "test-demand-stack")]
         stack_owner: primary::stack_owner,
@@ -248,7 +248,7 @@ impl Drop for Slice {
 
 // Fault recovery is voluntary only for this BSP's direct user entry.
 // Neither a sibling processor nor a kernel copyout may enter this path.
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) fn private_fault_owner(root: u64) -> bool {
     root != 0 && RUNNING.load(Ordering::Relaxed)
         && OWNER.load(Ordering::Relaxed) == root
@@ -268,9 +268,9 @@ fn stopped() -> Option<u64> {
 
 /// Only the stopped BSP can access an immutable package on behalf of
 /// the original, validated direct desktop family. Never read from a trap.
-#[cfg(any(feature = "test-demand-libraries", feature = "test-source-desktop-disk"))]
+#[cfg(any(feature = "test-demand-libraries", any(feature = "test-source-desktop-disk", feature = "desktop-usb-files")))]
 pub(in crate::abi) fn library_root() -> Option<u64> {
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     if syscall::ring3_active() {
         return None;
     }
@@ -338,7 +338,7 @@ fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
 fn map_program(mapping: kernel::ProgramMapping, len: u64, prot: u32) -> bool {
     // Only direct desktop roots have a private write fault handler.
     // Console roots keep the ordinary copy with its own budget checks.
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
     if let kernel::ProgramMapping::PrivateFork { slot, at } = &mapping
         && stopped().is_some_and(|root| !scheduler::direct_context(root))
     {
@@ -385,7 +385,7 @@ fn prepare_write(mem: &CloneFrames, root: u64, at: u64, len: u64) -> bool {
     if sparse::writable(mem, root, at, len) {
         return true;
     }
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
     if smp_ap::apic_id() == BSP.load(Ordering::Acquire) {
         return scheduler::prepare_private_output(root, at, len).is_some();
     }

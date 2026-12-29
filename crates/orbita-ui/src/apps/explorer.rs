@@ -224,7 +224,8 @@ impl ExplorerApp {
         self.source = None;
         if !cx.ui.touch && self.picked.len() == 1
             && let Some(item) = self.selected.and_then(|index| self.entries.get(index))
-            && !item.is_dir && !item.name.contains('.')
+            && !item.is_dir
+            && (!item.name.contains('.') || (cfg!(feature = "source-desktop-disk") && self.path == "/programs"))
         {
             self.source = cx.sys.pick_source_window(&join_path(&self.path, &item.name));
         }

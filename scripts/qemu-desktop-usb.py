@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Boot the production desktop USB profile and open the original Telegram in Files.
+
+The only disk is the fixed write-protected USB device. No guest-side test
+command is required. Welcome and login are verified using the displayed pixels.
+"""
+import json
+from statistics import median
+from pathlib import Path
+import re
+import runpy
+import time
+
+import desktop_usb
+import elf_telegram as tg
+from gui_fixture import actions, arguments, gui, move_pointer, run, touch
+
+
+def sibling(name):
+    return runpy.run_path(str(Path(__file__).with_name(name)))
+
+
+FILES = sibling("qemu-source-window.py")
+CLIENT = sibling("qemu-desktop-file.py")
+BUILD = sibling("make-desktop-usb.py")
+LOAD = "desktop: load wayland "
+WINDOW = "desktop: native window opened wayland "
+STOP = CLIENT["STOP"] + (
+    "desktop: builtin terminal", "desktop: files source ", "desktop-disk: stage=",
+    "desktop-archive: stage=", "source-window:", "source-reader:", "desktop-reader:",
+    "desktop-source:", "packages: read on demand ", "shell-clock:", "compat offloaded",
+    "native: Linux", "linux: Wayland ", "desktop-usb: refused",
+)
+
+
+def boot_state(text):
+    desktop_usb.require_protected(text)
+    if text.count("UEFI entry reached") != 1 or any(mark in text for mark in STOP):
+        raise ValueError("not a clean desktop USB release boot")
+
+
+def cold(text):
+    boot_state(text)
+    if LOAD in text or WINDOW in text:
+        raise ValueError("program ran before activation in Files")
+
+
+def result(before, after, changed, reads, *, run_button=False, full_system=False):
+    """Correlate the release admission and window, independent of test logging."""
+    cold(before)
+    boot_state(after)
+    if (not after.startswith(before) or not .04 < changed <= 1
+            or not isinstance(reads, int) or reads <= 0):
+        raise ValueError("missing display transition or read-only disk activity")
+    rows = [line for line in after.splitlines() if line.startswith((LOAD, WINDOW))]
+    if len(rows) != 2 or after.count(LOAD) != 1 or after.count(WINDOW) != 1:
+        raise ValueError("expected a single launch")
+    admitted = re.fullmatch(LOAD + r"pid=([1-9]\d*) mapping\+image=\d+ms sdk_pages=0", rows[0])
+    if not admitted:
+        raise ValueError("missing native desktop admission")
+    pid = int(admitted[1])
+    if not re.fullmatch(WINDOW + rf"pid={pid} mount_ms=\d+", rows[1]):
+        raise ValueError("window does not belong to the launched program")
+    return dict(program=CLIENT["MAIN"], sha256=CLIENT["PROGRAM"][1], pid=pid,
+                launched_from="files", double_clicks=int(not run_button), run_clicks=int(run_button),
+                welcome_clicks=1, network=False, system_index=not full_system,
+                device_reads_after_selection_bytes=reads, device_writes=0,
+                changed_fraction=round(changed, 5))
+
+
+def run_target(frame):
+    """Require the active 200x38 primary action and its white Play triangle.
+
+    The right pane can also offer a normal Open action. A selected tile or
+    a blue rectangle alone must never authorize this click.
+    """
+    x, y = FILES["selected_tile"](frame)
+    if x != 760 or abs(y - 344) > 8:
+        raise ValueError("expected the only program in the first tile")
+    width, _, pixels = frame
+
+    def rgb(x, y):
+        i = 3 * (y * width + x)
+        return pixels[i:i+3]
+
+    def blue(x, y):
+        r, g, b = rgb(x, y)
+        return 15 <= r <= 70 and 70 <= g <= 135 and b >= 185 and b - g > 70
+
+    def white(x, y):
+        return min(rgb(x, y)) > 210
+
+    # The fixture uses the standard 1080p viewport and initial Files layout.
+    for x in (1136, 1292):
+        if (not all(blue(x, y) for y in (683, 701, 718))
+                or blue(x, 679) or blue(x, 722)):
+            raise ValueError("missing Files primary action")
+    widths = (1, 3, 5, 6, 8, 10, 10, 8, 6, 5, 3, 1)
+    starts = [x for x in range(1150, 1208) if all(
+        blue(x-2, y) and white(x, y) and white(x+n-1, y) and blue(x+n+2, y)
+        for y, n in enumerate(widths, 695))]
+    if len(starts) != 1 or sum(white(x, y) for x in range(starts[0]+15, 1290)
+                               for y in range(694, 709)) < 18:
+        raise ValueError("missing Files Run glyph or label")
+    return 1214, 701
+
+
+def folder_ready(frame, name):
+    """Recognize populated tiles of the fixed dark desktop fixture, before filtering."""
+    width, height, rgb = frame
+    if (width, height) != (1920, 1080) or len(rgb) != width * height * 3:
+        raise ValueError("unexpected release desktop dimensions")
+    if name not in ("home", "programs"):
+        raise ValueError("unknown release folder")
+    # The stock home view has two adjacent blue folder icons. Only the first
+    # tile is occupied in /programs. Check the background as well to reject
+    # both the empty desktop and an opening animation.
+    def icon(x):
+        filled = blue = 0
+        for y in range(316, 340, 3):
+            for col in range(x - 14, x + 14, 3):
+                i = 3 * (width * y + col)
+                r, g, b = rgb[i:i+3]
+                filled += b > r + 12 and b > 48
+                blue += b > 165 and g > r + 36 and b > g + 24
+        return filled, blue
+
+    for x in (730, 800, 848, 926):
+        for y in (292, 394):
+            i = 3 * (width * y + x)
+            if not all(25 <= c <= 37 for c in rgb[i:i+3]):
+                return False
+    one, two = icon(760), icon(889)
+    if name == "home":
+        return one[1] >= 32 and two[1] >= 32
+    return one[0] >= 26 and one[1] < 16 and two[0] == 0
+
+
+def wait_folder(capture, name):
+    """Do not send the next shortcut to a window with queued input."""
+    deadline = time.monotonic() + 45
+    while True:
+        if folder_ready(capture(name), name):
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Files did not display {name} before activation")
+
+
+def select(qmp, serial, key, capture, *, run_button=False):
+    gui["wait_ready"](serial, "software", 180)
+    move_pointer(qmp, 1770, 120)
+    key("ctrl", "shift", "n")
+    wait_folder(capture, "home")
+    key("ctrl", "l")
+    key("ctrl", "a")
+    for index, c in enumerate("/programs", start=1):
+        key("slash" if c == "/" else c)
+        if index % 3 == 0:
+            gui["wait_for_gui_cycles"](serial, 1)
+    key("ret")
+    wait_folder(capture, "programs")
+    key("ctrl", "f")
+    key("ctrl", "a")
+    for index, c in enumerate("telegram", start=1):
+        key(c)
+        if index % 3 == 0:
+            gui["wait_for_gui_cycles"](serial, 1)
+    # The literal filter already selects its sole result and resolves the
+    # permitted action. Do not click the application before the measurement.
+    frame = capture("selected")
+    target = run_target(frame) if run_button else FILES["selected_tile"](frame)
+    before = serial.read_text(errors="replace")
+    cold(before)
+    return before, target
+
+
+RANKS = ("first", "second", "third")
+POLICIES = ("base", "cow", "gdtr", "gdtr-cow")
+FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
+          "button_press_to_login", "button_release_to_login")
+
+
+def hover(qmp, target, serial, before):
+    move_pointer(qmp, *target)
+    latest = serial.read_text(errors="replace")
+    cold(latest)
+    if not latest.startswith(before):
+        raise ValueError("release session changed during selection")
+
+
+def press_run(qmp, target, serial, before):
+    """Measure from button down. Include and report the deliberate hold."""
+    hover(qmp, target, serial, before)
+    start = time.monotonic_ns()
+    qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=True))])
+    time.sleep(.18)
+    released = time.monotonic_ns()
+    qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=False))])
+    return start, released
+
+
+def activate(qmp, target, serial, before):
+    """Match gui_fixture.touch(twice=True), starting at the first request."""
+    hover(qmp, target, serial, before)
+    start = time.monotonic_ns()
+    for down in (True, False, True, False):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+    return start
+
+
+def observed(start, opened, first, stable, down, up, login, *, released=None):
+    """Upper bounds from the host clock, including QMP and capture latency."""
+    if not 0 < start < opened < first < stable < down < up < login:
+        raise ValueError("invalid input or screenshot order")
+    report = dict(zip(FIELDS, (opened-start, first-start, stable-start, login-down, login-up), strict=True))
+    if released is not None:
+        if not start < released < opened:
+            raise ValueError("invalid Files release order")
+        report.update(run_hold=released-start, run_release_to_welcome=first-released)
+    return report
+
+
+def review_frames(folder, changed, *, run_button=False):
+    """Independently check the captured selection, welcome pair and transition."""
+    def shot(label):
+        frame = gui["read_ppm"](folder / f"desktop-{label}.ppm")
+        if frame[:2] != (1920, 1080):
+            raise ValueError("unexpected release display size")
+        return frame
+
+    (run_target if run_button else FILES["selected_tile"])(shot("selected"))
+    button = tg.welcome_button(shot("first"))
+    welcome = shot("welcome")
+    if button is None or tg.welcome_button(welcome) != button or tg.past_header(shot("pressed"), button):
+        raise ValueError("inconsistent welcome evidence")
+    after = shot("after-click")
+    if not tg.past_header(after, button) or round(tg.transition(welcome, after, button), 5) != changed:
+        raise ValueError("inconsistent login evidence")
+
+
+def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False):
+    """Only compare three fresh, matched pairs from these two kernel builds."""
+    if variant not in POLICIES[1:]:
+        raise ValueError("unknown release variant")
+    hashes = {p: BUILD["identify"](efi, BUILD["file_size"](efi))[1]
+              for p, efi in (("base", control_efi), (variant, trial_efi))}
+    if len(set(hashes.values())) != 2:
+        raise ValueError("comparison requires different release kernels")
+    fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
+    expected_index = not full_system
+    samples = {}
+    for policy, digest in hashes.items():
+        rows = []
+        for rank in RANKS:
+            sample = f"{rank}-{policy}"
+            folder = out / sample
+            data = json.loads((folder / "results.json").read_text())
+            if (data["sample"] != sample or data["efi_sha256"] != digest
+                    or data["program"] != CLIENT["MAIN"] or data["sha256"] != CLIENT["PROGRAM"][1]
+                    or data["launched_from"] != "files" or data["network"] is not False
+                    or data["double_clicks"] != int(not run_button) or data["run_clicks"] != int(run_button)
+                    or data["welcome_clicks"] != 1 or data["system_index"] is not expected_index
+                    or data["device_writes"] != 0 or data["device_reads_after_selection_bytes"] <= 0
+                    or not .04 < data["changed_fraction"] <= 1):
+                raise ValueError("unmatched release sample")
+            review_frames(folder, data["changed_fraction"], run_button=run_button)
+            row = data["host_observed_ns"]
+            if (set(row) != set(fields) or any(type(n) is not int or n <= 0 for n in row.values())
+                    or not row[FIELDS[0]] < row[FIELDS[1]] < row[FIELDS[2]]
+                    or row[FIELDS[3]] <= row[FIELDS[4]]):
+                raise ValueError("invalid release timings")
+            if run_button and (row["run_hold"] >= row["press_to_window_log"] or
+                               row["run_release_to_welcome"] + row["run_hold"] != row["press_to_welcome"]):
+                raise ValueError("mismatched Run press and release times")
+            rows.append(row)
+        samples[policy] = rows
+    medians = {p: {f: median(r[f] for r in rows) for f in fields} for p, rows in samples.items()}
+    changes = [{f: b[f] - a[f] for f in fields}
+               for a, b in zip(samples["base"], samples[variant], strict=True)]
+    return dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
+                gesture="run" if run_button else "double", system_index=not full_system,
+                paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
+
+
+def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False):
+    serial = root / "serial.log"
+    timed = sample is not None or run_button
+    key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
+    before, target = select(qmp, serial, key, capture, run_button=run_button)
+    baseline = CLIENT["media_stats"](qmp)
+    released = None
+    if run_button:
+        start, released = press_run(qmp, target, serial, before)
+    elif timed:
+        start = activate(qmp, target, serial, before)
+    else:
+        touch(qmp, *target, twice=True)
+    print("activated original file", CLIENT["MAIN"], flush=True)
+
+    def current():
+        log = serial.read_text(errors="replace")
+        boot_state(log)
+        if not log.startswith(before):
+            raise RuntimeError("release session changed")
+        return log
+
+    deadline = time.monotonic() + 1100
+    while WINDOW not in current():
+        if time.monotonic() > deadline:
+            raise TimeoutError("no native window")
+        time.sleep(.01 if timed else .4)
+    if timed:
+        opened = time.monotonic_ns()
+    print("observed native window", flush=True)
+    previous = None
+    deadline = time.monotonic() + 200
+    while time.monotonic() < deadline:
+        current()
+        frame = capture("first" if previous is None else "welcome", settle=not timed)
+        if timed:
+            stamp = time.monotonic_ns()
+        button = tg.welcome_button(frame)
+        if button is not None and button == previous:
+            break
+        if timed:
+            if previous is not None:
+                # A different button invalidates the first screenshot as well.
+                previous = None
+                continue
+            first = stamp
+        previous = button
+    else:
+        raise TimeoutError("no stable welcome button")
+    if timed:
+        def verify_held():
+            if tg.past_header(capture("pressed", settle=False), button):
+                raise ValueError("login visible before release")
+
+        down, up = tg.click_edges(qmp, *button[:2], before_release=verify_held)
+    else:
+        tg.welcome_input(qmp, *button[:2], quick=False)
+    deadline = time.monotonic() + 200
+    while time.monotonic() < deadline:
+        current()
+        after = capture("after-click", settle=not timed)
+        if timed:
+            login = time.monotonic_ns()
+        changed = tg.transition(frame, after, button)
+        if changed > .04 and tg.past_header(after, button):
+            break
+    else:
+        raise TimeoutError("no transition to login after one click")
+    reads = CLIENT["media_stats"](qmp) - baseline
+    report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system)
+    if sample is not None:
+        name, digest = sample
+        report.update(sample=name, efi_sha256=digest)
+    if timed:
+        report["host_observed_ns"] = observed(start, opened, first, stamp, down, up, login,
+                                              released=released)
+    volume = desktop_usb.partition(root / "packages.img")
+    CLIENT["check_media"](volume, indexed=not full_system)
+    if full_system:
+        BUILD["require_archive_only"](volume)
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("DESKTOP_USB_FILES_PASS", json.dumps(report), flush=True)
+
+
+def boot_trial(args):
+    # Bind the sample to the program and EFI verified on FAT readback.
+    # No guest-supplied label or filename reaches the report.
+    loaded = {}
+
+    def media(path):
+        if loaded:
+            raise ValueError("one USB boot per sample")
+        data = BUILD["build"](path, args.efi, args.system, args.index, [args.program])
+        files = data["files"]
+        if files[CLIENT["MAIN"]] != dict(zip(("bytes", "sha256"), CLIENT["PROGRAM"], strict=True)):
+            raise ValueError("different program on launch medium")
+        if (BUILD["DIRECTORY"] in files) != (args.index is not None):
+            raise ValueError("different system profile on launch medium")
+        loaded.update(files)
+
+    def trial(qmp, out, root, verifier):
+        digest = loaded[BUILD["LOADER"]]["sha256"]
+        exercise(qmp, out, root, verifier, sample=(args.sample, digest),
+                 run_button=args.run_button, full_system=args.index is None)
+
+    args.pkg = media
+    return trial
+
+
+def main():
+    parser = arguments(__doc__)
+    parser.add_argument("--program", required=True, type=Path)
+    parser.add_argument("--system", required=True, type=Path)
+    BUILD["system_mode"](parser)
+    parser.add_argument("--run-button", action="store_true",
+                        help="require the visible Run action and click it once instead of the tile")
+    parser.add_argument("--sample", choices=[f"{r}-{p}" for r in RANKS for p in POLICIES],
+                        help="time one matched release boot on KVM from the host")
+    args = parser.parse_args()
+    if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample):
+        parser.error("--sample requires KVM and a matching fresh output directory")
+    if args.program.name != "Telegram":
+        parser.error("use the original filename Telegram")
+    CLIENT["validate"](args.program, CLIENT["PROGRAM"])
+    args.pkg = lambda path: BUILD["build"](path, args.efi, args.system, args.index, [args.program])
+    if args.sample:
+        scenario = boot_trial(args)
+    else:
+        def scenario(qmp, out, root, verifier):
+            exercise(qmp, out, root, verifier, run_button=args.run_button, full_system=args.index is None)
+    run(args, scenario, network=False, cpus=1, memory_mib=3072, usb_boot=True)
+
+
+if __name__ == "__main__":
+    main()

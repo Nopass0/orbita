@@ -24,7 +24,7 @@ impl Pending {
     ) -> Result<SourceWindow, String> {
         // Between queueing and the first root switch the owner may have
         // revoked execute permission, renamed or replaced the original.
-        #[cfg(feature = "test-source-desktop")]
+        #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
         if let Some(system) = self.program.application_system() {
             crate::abi::foreign::source::desktop::recheck(
                 fs, self.uid, &self.path, &self.program, system,
@@ -37,7 +37,7 @@ impl Pending {
     }
 }
 
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 pub(crate) fn start_mounted(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String], uid: u32,
     fs: &mut MemoryVolume, grant: Option<DesktopGrant>,
@@ -46,7 +46,7 @@ pub(crate) fn start_mounted(
     queue_desktop(path, program, args, uid, fs, grant)
 }
 
-#[cfg(feature = "test-source-desktop")]
+#[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 fn queue_desktop(
     path: &str, program: SourceWindow, args: &[String], uid: u32, fs: &mut MemoryVolume,
     grant: Option<DesktopGrant>,
@@ -56,6 +56,7 @@ fn queue_desktop(
         pending: Some(Box::new(Pending { uid, path: path.into(), program })),
     };
     let pid = queue_window(window, args, uid, fs, grant)?;
+    #[cfg(feature = "test-source-window")]
     log_record_fmt(format_args!("desktop-source: queued pid={pid} time_us={}", micros()));
     Ok(pid)
 }
@@ -70,7 +71,7 @@ pub(crate) fn start_source(
     (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
     grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
-    #[cfg(feature = "test-source-desktop")]
+    #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
     if version.len() > orbita_compat::MAX_FILE
         || orbita_compat::native::image::source::mounted_program(path)
     {

@@ -11,7 +11,8 @@ desktop-breakpoint = ["orbita-arch-x86_64/desktop-breakpoint"]
 # Require a single DMA for an already requested contiguous archive span.
 archive-batch = []
 # Strictly read-only, fixed-medium BOT admission for a selected boot device.
-test-source-desktop-usb = []
+protected-usb = []
+test-source-desktop-usb = ["protected-usb"]
 # Transfer completed AHCI pairs with an independently reserved replacement.
 paired-buffer = []
 bluetooth-lab = ["orbita-mobile/bluetooth-lab"]

@@ -7,7 +7,7 @@ mod file;
 mod source;
 #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
 pub(crate) use source::start_source;
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 pub(crate) use source::start_mounted;
 #[cfg(feature = "test-kit")]
 mod launch;
@@ -591,7 +591,7 @@ impl Session {
                 }
             }
         }
-        #[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+        #[cfg(all(feature = "test-fork-profile", feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
         if matches!(phase, "first" | "stop") {
             if let Some([pages, uc, up, kc, kp]) = crate::scheduler::fork_activity() {
                 report.line(format_args!(
@@ -620,7 +620,7 @@ impl Session {
         {
             #[cfg(feature = "test-fork-profile")]
             {
-                let cow = cfg!(all(feature = "test-private-fork", not(feature = "parallel-quantum")));
+                let cow = cfg!(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")));
                 report.line(format_args!(
                     "linux: {label} fork memory first cow={} attempts={} completed={} us={} {}",
                     u8::from(cow), profile.fork_attempts, profile.forks,
@@ -1012,7 +1012,7 @@ impl Session {
                         orbita_platform::log_record_fmt(format_args!(
                             "source-window: frame_us={accepted}",
                         ));
-                        #[cfg(feature = "test-source-desktop-disk")]
+                        #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
                         crate::boot::packages::desktop::report("first", accepted, _name);
                     }
                     #[cfg(feature = "test-kit")]

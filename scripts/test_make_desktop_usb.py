@@ -1,8 +1,12 @@
 """Offline checks for publication of an ordinary executable USB image."""
+import argparse
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
 import hashlib
 import runpy
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -46,6 +50,54 @@ class DesktopUsbTests(unittest.TestCase):
                      "file name", "a:b", "a\\b", "программа", "x" * 249):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 API["program_path"](Path(name))
+
+    def test_explicit_full_system_does_not_need_an_index_or_its_lock(self):
+        self.index.unlink()
+        (self.root / "source-desktop-index.lock").unlink()
+        values = (self.efi, self.system, None, [self.program])
+        files, expected = API["plan"](*values)
+        self.assertEqual([name for _, name in files], [API["VOLUME"], "/programs/MyProgram"])
+        self.assertNotIn(API["DIRECTORY"], expected)
+        # A missing requested index never silently selects full mode.
+        with self.assertRaises(FileNotFoundError):
+            API["plan"](self.efi, self.system, self.index, [self.program])
+        self.program.write_bytes(b"short")
+        with self.assertRaisesRegex(ValueError, "1 to 320"):
+            API["plan"](*values)
+        self.program.write_bytes(bytes(MIB))
+        self.system.write_bytes(b"Archive")
+        with self.assertRaisesRegex(ValueError, "pinned content"):
+            API["plan"](*values)
+
+    def test_archive_only_rejects_missing_extra_or_unreadable_directory_entries(self):
+        check = API["require_archive_only"]
+        for listing in (b"", b"::/system/desktop.idx\n", b"::/system/desktop.tar\n::/system/desktop.idx\n",
+                        b"::/system/desktop.tar\n::/system/DESKTOP.TAR\n"):
+            with patch.object(subprocess, "check_output", return_value=listing), self.assertRaises(ValueError):
+                check("disk")
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "mdir")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            check("disk")
+
+    def test_choose_exactly_one_system_profile(self):
+        parser = argparse.ArgumentParser()
+        API["system_mode"](parser)
+        self.assertIsNone(parser.parse_args(["--full-system"]).index)
+        self.assertEqual(parser.parse_args(["--index", str(self.index)]).index, self.index)
+        for args in ([], ["--index", str(self.index), "--full-system"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(args)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mdir", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_full_system_publishes_only_the_checked_tar_on_real_fat(self):
+        self.index.unlink()
+        (self.root / "source-desktop-index.lock").unlink()
+        result = BUILD(self.out, self.efi, self.system, None, [self.program])
+        self.assertEqual(set(result["files"]), {API["LOADER"], API["VOLUME"], "/programs/MyProgram"})
+        API["require_archive_only"](desktop_usb.partition(self.out))
+        for path, name in [(self.program, "/programs/MyProgram"), (self.system, API["VOLUME"])]:
+            self.assertEqual(API["readback"](self.out, name), API["identify"](path, path.stat().st_size))
 
     def test_no_empty_catalog_alias_special_file_or_bad_sizes(self):
         with self.assertRaises(ValueError):

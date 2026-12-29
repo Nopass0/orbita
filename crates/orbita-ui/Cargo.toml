@@ -18,6 +18,7 @@ test-kit = []
 # Explicit user gestures on literal home executables. No loader at listing time.
 source-window = ["system", "orbita-compat/source-plan"]
 source-desktop = ["source-window", "orbita-compat/source-desktop"]
+source-desktop-disk = ["source-desktop", "orbita-compat/source-desktop-disk"]
 # Готовая реализация SystemPort поверх orbita-shell + orbita-fs
 # (терминал и проводник работают с настоящим shell'ом ОС).
 system = ["orbita-apk/storage", "orbita-jvm/storage", "orbita-compat/storage", "dep:orbita-shell", "dep:orbita-fs"]

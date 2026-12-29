@@ -5,6 +5,7 @@ use super::*;
 // Keep diagnostic counters out of the default kernel. The hot path never
 // allocates or prints. Report once per family on final teardown. Counts
 // include successful ranges rolled back after a subsequent fork failure.
+#[cfg(any(feature = "test-private-fork", feature = "test-fork-profile"))]
 #[derive(Default)]
 pub(super) struct Stats {
     pub(super) pages: u64,
@@ -14,6 +15,7 @@ pub(super) struct Stats {
     kernel_promote: u64,
 }
 
+#[cfg(feature = "test-private-fork")]
 impl Stats {
     pub(super) fn report(&self) {
         if self.pages != 0 {
@@ -90,7 +92,9 @@ pub(in crate::scheduler) fn private_fault(root: u64, address: u64, error: u64) -
     let mut guard = SCHEDULER.try_lock()?;
     let sched = guard.as_mut()?;
     let heap = family(sched, root)?;
-    if resolve(heap, root, address, error)? {
+    let _copied = resolve(heap, root, address, error)?;
+    #[cfg(any(feature = "test-private-fork", feature = "test-fork-profile"))]
+    if _copied {
         heap.fork_stats.user_copy += 1;
     } else {
         heap.fork_stats.user_promote += 1;
@@ -112,7 +116,9 @@ pub(crate) fn prepare_private_output(root: u64, at: u64, len: u64) -> Option<()>
     // every chunk. Never depend on #PF retry or supervisor CR0.WP.
     while ptr < end {
         if !sparse::writable(&mem, root, ptr, 1) {
-            if resolve(heap, root, ptr, 7)? {
+            let _copied = resolve(heap, root, ptr, 7)?;
+            #[cfg(any(feature = "test-private-fork", feature = "test-fork-profile"))]
+            if _copied {
                 heap.fork_stats.kernel_copy += 1;
             } else {
                 heap.fork_stats.kernel_promote += 1;

@@ -10,6 +10,11 @@ on:
         description: Reuse the verified system allocation for this launch
         type: boolean
         default: false
+      release_pair:
+        description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
+        type: choice
+        options: [disabled, gdtr, cow, gdtr-cow]
+        default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
         type: boolean
@@ -53,6 +58,7 @@ jobs:
       RESPONSE: ${{ inputs.response }}
       OWNER: ${{ inputs.owner }}
       FORK_PAIR: ${{ inputs.fork_pair }}
+      RELEASE_PAIR: ${{ inputs.release_pair }}
       SCHEDULER_PAIR: ${{ inputs.scheduler_pair }}
       ARCHIVE_PAIR: ${{ inputs.archive_pair }}
       INDEX_PAIR: ${{ inputs.index_pair }}
@@ -74,6 +80,17 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
+          case "$RELEASE_PAIR" in
+            disabled) ;;
+            gdtr|cow|gdtr-cow)
+              if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
+                echo "The release comparison requires protected USB, disk and no test options" >&2
+                exit 2
+              fi
+              PYTHONPATH=scripts python3 -B -m unittest test_qemu_desktop_usb
+              ;;
+            *) exit 2 ;;
+          esac
           if [[ "$SCHEDULER_PAIR" == true && ("$DISK" != true || "$USB" == true || "$VERIFIED" != true || "$OWNER" != compact || "$RESPONSE" != true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true) ]]; then
             echo "Worker comparison requires AHCI, verified transfer, compact owner and response only" >&2
             exit 2
@@ -99,9 +116,20 @@ jobs:
         run: |
           mkdir -p target
           packages="$PWD/target/source-desktop-live.img"
-          python3 -B scripts/build-source-plan.py --fixture --embedded "$packages"
+          if [[ "$RELEASE_PAIR" == disabled ]]; then
+            python3 -B scripts/build-source-plan.py --fixture --embedded "$packages"
+          else
+            # One real non-autorun app. Neither measured program nor test helper.
+            cargo run --release --locked -p orbita-build -- pack apps/paint
+            target/release/orbita-build verify target/orbita-pkg/paint.orbpkg
+            mkfs.fat -C -F16 -s 2 -n ORBITA --invariant "$packages" 8192
+            mmd -i "$packages" ::/pkg
+            mcopy -i "$packages" target/orbita-pkg/paint.orbpkg ::/pkg
+            mcopy -i "$packages" ::/pkg/paint.orbpkg - | cmp - target/orbita-pkg/paint.orbpkg
+          fi
           echo "ORBITA_LIVE_PACKAGES=$packages" >> "$GITHUB_ENV"
       - name: Build the kernel with a pinned reader in user mode
+        if: ${{ inputs.release_pair == 'disabled' }}
         run: |
           features=v8-browser,desktop-screenshots,package-pipeline
           features+=,test-source-direct-root,test-source-high-page
@@ -134,9 +162,9 @@ jobs:
           if [[ "$OWNER" == gdtr-pair ]]; then build_trial gdtr "$features,test-source-owner-gdtr"; fi
           if [[ "$INDEX_PAIR" == true ]]; then build_trial index "$features,source-desktop-index"; fi
           if [[ "$FORK_PAIR" == true ]]; then build_trial cow "$features,test-private-fork"; fi
-          cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
       - name: Build the system volume without downloading an application
         run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
           mkdir -p target/orbita-rtld
           docker run --rm --workdir /orbita \
             -v "$PWD/scripts:/orbita/scripts:ro" \
@@ -181,6 +209,35 @@ jobs:
             cargo test --locked -p orbita-linux-abi --lib --features "$abi" -- \
               runtime::unix::receipt runtime::wayland::tests::damage
           fi
+      - name: Build ordinary desktop USB kernels with identical pinned system files
+        if: ${{ inputs.release_pair != 'disabled' }}
+        run: |
+          export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
+          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
+          case "$RELEASE_PAIR" in
+            gdtr) extra=desktop-owner-gdtr ;;
+            cow) extra=desktop-private-fork ;;
+            gdtr-cow) extra=desktop-owner-gdtr,desktop-private-fork ;;
+            *) exit 2 ;;
+          esac
+          build_release() {
+            echo "release features $2"
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$2"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
+          }
+          build_release base "$features"
+          build_release "$RELEASE_PAIR" "$features,$extra"
+          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" <<'PYTHON'
+          from pathlib import Path
+          import runpy, sys
+          live = runpy.run_path("scripts/make-live-usb.py")
+          images = [Path(f"target/desktop-{name}.efi").read_bytes() for name in ("base", sys.argv[1])]
+          for image in images:
+              live["verify_loader"](image)
+              print("verified live EFI bytes", len(image))
+          if images[0] == images[1]:
+              raise ValueError("identical release kernels")
+          PYTHON
       - name: Verify and copy the unmodified release executable
         run: |
           python3 -B - <<'PY'
@@ -201,7 +258,39 @@ jobs:
               else:
                   raise ValueError("missing Telegram executable")
           PY
+      - name: Compare six fresh production USB boots from Files
+        if: ${{ inputs.release_pair != 'disabled' }}
+        run: |
+          mkdir target/source-proof
+          boot_release() {
+            local sample="$1-$2"
+            bash scripts/qemu-ci-cpu.sh kvm
+            python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
+              --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \
+              --out "target/source-proof/$sample" --sample "$sample"
+          }
+          for rank in first second third; do
+            if [[ "$rank" == second ]]; then
+              boot_release "$rank" "$RELEASE_PAIR"
+              boot_release "$rank" base
+            else
+              boot_release "$rank" base
+              boot_release "$rank" "$RELEASE_PAIR"
+            fi
+          done
+          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" <<'PYTHON'
+          from pathlib import Path
+          import json, runpy, sys
+          pair = runpy.run_path("scripts/qemu-desktop-usb.py")
+          out, variant = Path("target/source-proof"), sys.argv[1]
+          summary = pair["compare"](out, variant, Path("target/desktop-base.efi"),
+                                    Path(f"target/desktop-{variant}.efi"), run_button=True, full_system=True)
+          (out / "summary").mkdir()
+          (out / "summary/results.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("KVM host observations including display capture latency", summary)
+          PYTHON
       - name: Open the release and click once on each new system
+        if: ${{ inputs.release_pair == 'disabled' }}
         run: |
           mkdir target/source-proof
           args=()

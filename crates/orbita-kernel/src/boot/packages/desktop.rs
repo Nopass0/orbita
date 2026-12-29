@@ -1,36 +1,36 @@
 //! Optional read-only program medium. Mount metadata alone, without opening
 //! an executable or a library. Nothing on this medium participates in autorun.
-#[cfg(not(feature = "test-source-desktop-usb"))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files")))]
 use super::{FatDirEntry, FatVolume, FsError, MemoryVolume, Packages};
-#[cfg(not(any(feature = "test-source-desktop-usb", feature = "source-desktop-index")))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files", feature = "source-desktop-index")))]
 use alloc::format;
-#[cfg(any(feature = "test-source-desktop-usb", not(feature = "source-desktop-index")))]
+#[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files", not(feature = "source-desktop-index")))]
 use orbita_compat::native::image::source::{MAX_DESKTOP_FILE, mounted_program};
-#[cfg(not(any(feature = "test-source-desktop-usb", feature = "source-desktop-index")))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files", feature = "source-desktop-index")))]
 use orbita_fs::InodePermissions;
 
-#[cfg(feature = "test-source-desktop-usb")]
+#[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
 mod usb;
-#[cfg(feature = "test-source-desktop-usb")]
+#[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
 pub(crate) use usb::{attach, disk_source, report};
 
-#[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
+#[cfg(all(feature = "test-source-desktop-disk", not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 mod disk;
-#[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
+#[cfg(all(feature = "test-source-desktop-disk", not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 pub(crate) use disk::{DiskCounts, disk_source, report};
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 mod index;
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 pub(crate) const INDEX: &str = "/system/desktop.idx";
-#[cfg(all(feature = "source-desktop-index", feature = "test-source-desktop-usb"))]
+#[cfg(any(feature = "desktop-usb-index", all(feature = "source-desktop-index", any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 pub(crate) use usb::system_files;
-#[cfg(all(feature = "source-desktop-index", not(feature = "test-source-desktop-usb")))]
+#[cfg(all(feature = "source-desktop-index", not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 pub(crate) use disk::system_files;
 
 pub(crate) const LIBRARIES: &str = "/system/desktop.tar";
 
-#[cfg(not(feature = "test-source-desktop-usb"))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files")))]
 impl Packages {
     #[cfg(feature = "source-desktop-index")]
     pub(crate) fn attach_desktop(
@@ -44,7 +44,7 @@ impl Packages {
     pub(crate) fn attach_desktop(
         &self, fs: &mut MemoryVolume, fat: &mut FatVolume<'_>,
     ) -> Result<usize, FsError> {
-        #[cfg(feature = "test-source-desktop-disk")]
+        #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         disk::admit(self, fat)?;
         let entries = fat.list_dir("/system").map_err(|_| FsError::NotFound)?;
         let mut systems = entries.iter().filter(|entry| {
@@ -81,13 +81,13 @@ impl Packages {
         if !matches!(fs.stat_path_nofollow(path), Err(FsError::NotFound)) {
             return Err(FsError::PermissionDenied);
         }
-        #[cfg(feature = "test-source-desktop-disk")]
+        #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         if path == disk::PROGRAM {
             disk::install(self, fs, entry)?;
         } else {
             self.attach(fs, path, entry)?;
         }
-        #[cfg(not(feature = "test-source-desktop-disk"))]
+        #[cfg(not(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files")))]
         self.attach(fs, path, entry)?;
         fs.set_owner_path(path, 0, 0)?;
         fs.set_permissions_path(path, InodePermissions(mode))

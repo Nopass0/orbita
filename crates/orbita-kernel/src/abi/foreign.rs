@@ -5,10 +5,10 @@ pub(crate) mod android;
 #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
 pub(crate) mod source;
 pub(super) mod desktop;
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use desktop::private_fault_owner;
 mod dialog;
-#[cfg(feature = "test-source-desktop-disk")]
+#[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 mod source_io;
 #[cfg(feature = "test-v2-root")]
 mod v2_root;
@@ -451,7 +451,7 @@ pub(super) fn dispatch(number: u64) -> bool {
         }),
         Platform::Windows => process.console.desktop_call(frame.rax, frame.rip, frame.r10),
     };
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     let file = file || process.console.desktop_disk_request(frame.rax);
     if file {
         // The borrowed volume lives only on execute's suspended owner stack.
@@ -1264,9 +1264,9 @@ fn execute(
     let compact = if let Origin::Reader(input, sizes) = &mut origin {
         match input {
             source::Input::Command(bytes) => console.bind_source(bytes.clone()),
-            #[cfg(feature = "test-source-desktop")]
+            #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
             source::Input::Desktop(bytes) => console.bind_desktop_source(bytes.clone()),
-            #[cfg(feature = "test-source-desktop-disk")]
+            #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
             source::Input::Disk(file) => console.bind_desktop_disk(file.clone()),
         }.map_err(|_| "run: invalid reader input")?;
         let (space, bytes) = program.reader_address_space(&stack)
@@ -1434,7 +1434,7 @@ fn execute(
     let parent_active = syscall::ring3_active();
     #[cfg(feature = "test-v2-stack")]
     let ticket = state.memory.stack_pages.as_ref().map(|_| v2_stack::arm(root)).transpose()?;
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     let range_reader = state.console.desktop_disk_request(0);
     *PROCESS.lock() = Some(state);
     ACTIVE.store(true, Ordering::Relaxed);
@@ -1472,7 +1472,7 @@ fn execute(
             break result;
         }
         FILE_REQUEST.store(false, Ordering::Relaxed);
-        #[cfg(feature = "test-source-desktop-disk")]
+        #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         if range_reader {
             if let Err(status) = source_io::serve(root) {
                 break status;

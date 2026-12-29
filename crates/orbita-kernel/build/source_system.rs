@@ -38,27 +38,88 @@ fn members(bytes: &[u8]) -> Option<[&[u8]; 4]> {
     modules.next().is_none().then_some(parts)
 }
 
+// A production USB build may already have the canonical archive of
+// desktop system libraries. Bind the entire archive to the existing lock
+// before using offsets. No tape headers, paths or code are interpreted.
+#[cfg(feature = "desktop-usb-files")]
+const ARCHIVE_SIZE: usize = 51_363_840;
+#[cfg(feature = "desktop-usb-files")]
+const ARCHIVE_LOCK: &str = include_str!("../../orbita-linux-abi/profiles/source-desktop.lock");
+#[cfg(feature = "desktop-usb-files")]
+const SLOTS: [usize; 4] = [9_379_328, 15_019_520, 20_651_520, 44_765_184];
+
+#[cfg(feature = "desktop-usb-files")]
+fn archive_slots(bytes: &mut [u8]) -> Option<[&[u8]; 4]> {
+    // source_module reserves the stock slot for the same linker. Only
+    // the checked zero padding and the native v3 size field differ. The
+    // extracted module must match the original donor's digest exactly.
+    const LINKER_SLOT: usize = 225_672;
+    const LINKER_HASH: &str = "1a2ed8bc27a47595bbef52291de4154a03905609d07647c4a64580517724f2f0";
+    let linker = bytes.get_mut(SLOTS[0]..SLOTS[0] + LINKER_SLOT)?;
+    let size = FILES[0].2;
+    if !linker.starts_with(b"ORBIMG\x03\x01")
+        || linker.get(36..40)? != (LINKER_SLOT as u32).to_le_bytes()
+        || linker.get(size..)?.iter().any(|&v| v != 0)
+        || format!("{:x}", Sha256::digest(&*linker)) != LINKER_HASH
+    {
+        return None;
+    }
+    linker.get_mut(36..40)?.copy_from_slice(&(size as u32).to_le_bytes());
+    let mut parts: [&[u8]; 4] = [&[]; 4];
+    for ((offset, (_, _, len, digest)), part) in SLOTS.into_iter().zip(FILES).zip(&mut parts) {
+        let data = bytes.get(offset..offset + len)?;
+        if format!("{:x}", Sha256::digest(data)) != digest {
+            return None;
+        }
+        *part = data;
+    }
+    Some(parts)
+}
+
+fn selected(bytes: &mut [u8]) -> Option<[&[u8]; 4]> {
+    #[cfg(feature = "desktop-usb-files")]
+    if bytes.len() == ARCHIVE_SIZE {
+        let id = format!("{} {:x}", bytes.len(), Sha256::digest(&*bytes));
+        if id != ARCHIVE_LOCK.trim() {
+            return None;
+        }
+        return archive_slots(bytes);
+    }
+    members(bytes)
+}
+
+fn permitted_size(size: usize) -> bool {
+    #[cfg(feature = "desktop-usb-files")]
+    if size == ARCHIVE_SIZE {
+        return true;
+    }
+    size == SIZE
+}
+
 fn input(path: &Path) -> Option<Vec<u8>> {
     if !path.is_absolute() || path.to_str()?.contains(['\r', '\n']) {
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() != SIZE as u64 {
+    let size = usize::try_from(meta.len()).ok()?;
+    if !meta.is_file() || !permitted_size(size) {
         return None;
     }
-    let mut bytes = Vec::with_capacity(SIZE + 1);
-    fs::File::open(path).ok()?.take((SIZE + 1) as u64).read_to_end(&mut bytes).ok()?;
-    (bytes.len() == SIZE).then_some(bytes)
+    let mut bytes = Vec::with_capacity(size + 1);
+    fs::File::open(path).ok()?.take((size + 1) as u64).read_to_end(&mut bytes).ok()?;
+    (bytes.len() == size).then_some(bytes)
 }
 
 pub(super) fn stage(out: &Path) {
     println!("cargo:rerun-if-changed=build/source_system.rs");
+    #[cfg(feature = "desktop-usb-files")]
+    println!("cargo:rerun-if-changed=../orbita-linux-abi/profiles/source-desktop.lock");
     println!("cargo:rerun-if-env-changed=ORBITA_SOURCE_SYSTEM");
     let path = env::var_os("ORBITA_SOURCE_SYSTEM").map(PathBuf::from)
         .expect("desktop-source-window needs ORBITA_SOURCE_SYSTEM pointing to the reviewed local desktop package");
-    let bytes = input(&path).expect("expected an absolute ordinary file of the pinned desktop package length");
+    let mut bytes = input(&path).expect("expected an absolute ordinary file of the pinned desktop package length");
     println!("cargo:rerun-if-changed={}", path.display());
-    let parts = members(&bytes).expect("invalid desktop package or unrecognized system library");
+    let parts = selected(&mut bytes).expect("invalid desktop package or unrecognized system library");
     for ((_, output, _, _), data) in FILES.into_iter().zip(parts) {
         fs::write(out.join(output), data).expect("stage private desktop library");
     }
@@ -73,8 +134,42 @@ mod tests {
         for path in ["", "relative", "weston-simple-damage.orbimg", "/"] {
             assert!(input(Path::new(path)).is_none());
         }
-        assert!(members(&[]).is_none());
+        assert!(permitted_size(SIZE));
+        assert_eq!(permitted_size(51_363_840), cfg!(feature = "desktop-usb-files"));
+        for n in [SIZE - 1, SIZE + 1, 51_363_839, 51_363_841, usize::MAX] {
+            assert!(!permitted_size(n));
+        }
+        assert!(selected(&mut []).is_none());
         assert!(members(&vec![0; SIZE]).is_none());
+    }
+
+    #[cfg(feature = "desktop-usb-files")]
+    #[test]
+    #[ignore = "requires the reviewed full ORBITA_SOURCE_ARCHIVE and the Weston donor"]
+    fn only_the_pinned_archive_can_supply_the_same_four_components() {
+        let donor = PathBuf::from(env::var_os("ORBITA_SOURCE_SYSTEM").unwrap());
+        let archive = PathBuf::from(env::var_os("ORBITA_SOURCE_ARCHIVE").unwrap());
+        let original = input(&donor).unwrap();
+        let mut bytes = input(&archive).unwrap();
+        assert_eq!(bytes.len(), ARCHIVE_SIZE);
+        for offset in [0, ARCHIVE_SIZE - 1] {
+            bytes[offset] ^= 1;
+            assert!(selected(&mut bytes).is_none());
+            bytes[offset] ^= 1;
+        }
+        // Test the independent slot checks in addition to the archive hash.
+        let field = SLOTS[0] + 36;
+        for offset in [field, SLOTS[0] + 225_575, SLOTS[0] + 225_576, SLOTS[1], SLOTS[2], SLOTS[3]] {
+            bytes[offset] ^= 1;
+            assert!(archive_slots(&mut bytes).is_none());
+            bytes[offset] ^= 1;
+            bytes[field..field + 4].copy_from_slice(&225_672u32.to_le_bytes());
+        }
+        assert!(selected(&mut bytes[..ARCHIVE_SIZE - 1]).is_none());
+        let actual = selected(&mut bytes).unwrap();
+        for (a, b) in actual.into_iter().zip(members(&original).unwrap()) {
+            assert!(a == b);
+        }
     }
 
     #[test]

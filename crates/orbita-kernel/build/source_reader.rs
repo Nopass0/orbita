@@ -5,11 +5,11 @@ use std::path::Path;
 
 #[path = "../../orbita-compat/src/native/image/source/pin.rs"]
 mod pin;
-#[cfg(feature = "test-source-desktop")]
+#[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 #[path = "../../orbita-compat/src/native/image/source/desktop_pin.rs"]
 mod desktop_pin;
 
-#[cfg(feature = "test-source-desktop")]
+#[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
@@ -53,7 +53,7 @@ pub(super) fn stage(out: &Path) {
     ] {
         println!("cargo:rerun-if-changed={file}");
     }
-    #[cfg(feature = "test-source-desktop")]
+    #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
     {
         println!("cargo:rerun-if-changed=../orbita-compat/src/native/image/source/desktop_pin.rs");
         println!("cargo:rerun-if-changed=../../scripts/fixtures/source-command/desktop-reader.orbimg.hex");
@@ -69,7 +69,7 @@ pub(super) fn stage(out: &Path) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "test-source-desktop")]
+    #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
     #[test]
     fn desktop_reader_cannot_be_swapped_for_a_command_reader() {
         let id = desktop_pin::DESKTOP_READER_DIGEST;

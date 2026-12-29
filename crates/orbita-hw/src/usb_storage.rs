@@ -209,9 +209,9 @@ enum Phase<'a> {
     Stream(usize),
     Out(&'a [u8]),
 }
-#[cfg(feature = "test-source-desktop-usb")]
+#[cfg(any(feature = "protected-usb", feature = "test-source-desktop-usb"))]
 mod fixed;
-#[cfg(feature = "test-source-desktop-usb")]
+#[cfg(any(feature = "protected-usb", feature = "test-source-desktop-usb"))]
 pub use fixed::ReadOnlyDisk;
 
 /// A BOT connection to a block device with 512-byte logical sectors.

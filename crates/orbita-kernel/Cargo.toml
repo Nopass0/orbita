@@ -14,6 +14,20 @@ desktop-source-window = [
     "orbita-linux-abi/source-system", "orbita-shell/source-window",
     "orbita-compat/source-window", "orbita-ui/source-window", "dep:sha2",
 ]
+# One protected FAT32 boot volume. No diagnostic kit, bundled client,
+# secondary program drive or autorun. Small home clients keep the embedded
+# source system. Verify system libraries once, during the sequential USB
+# transfer requested by the selected program. Read its code on demand.
+desktop-usb-files = [
+    "desktop-source-window", "live-usb", "command-pages",
+    "orbita-hw/protected-usb", "orbita-linux-abi/source-desktop-volume",
+    "orbita-linux-abi/source-desktop-disk",
+    "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
+    "orbita-ui/source-desktop-disk",
+]
+# Optional low-memory profile. Verify each requested library page against
+# the authenticated index on the same write-protected partition.
+desktop-usb-index = ["desktop-usb-files", "orbita-linux-abi/source-desktop-index"]
 # Fixed x64 source commands via a one-shot user-mode decoder.
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # Complete direct Linux console launches before transmitting ordinary diagnostics.
@@ -51,6 +65,7 @@ test-source-desktop-usb = [
 test-source-desktop-disk = [
     "test-source-desktop-pages", "orbita-linux-abi/source-desktop-disk",
     "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
+    "orbita-ui/source-desktop-disk",
 ]
 test-source-desktop-pages = [
     "test-source-desktop", "command-pages", "orbita-linux-abi/source-desktop-pages",
@@ -71,8 +86,10 @@ test-single-read = ["test-kit"]
 test-paired-buffer = ["test-kit", "orbita-hw/paired-buffer", "orbita-linux-abi/paired-buffer"]
 # Allow the wider DMA window with extra helpers in explicit experiments.
 test-shared-read = ["test-kit"]
-# Copy private writable anonymous pages at first write, test profiles only.
-test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
+# Opt-in direct BSP fork. No test kit, launch counters or serial reporting.
+desktop-private-fork = ["orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
+# The same page handling with per-family teardown diagnostics for test runs.
+test-private-fork = ["test-kit", "desktop-private-fork"]
 # Observe both sides of a cold comparison without changing fork policy.
 test-fork-profile = ["test-kit", "orbita-linux-abi/fork-profile"]
 # Time one drained pointer release through a real, accepted source-window snapshot.
@@ -125,10 +142,13 @@ test-demand-sector = ["test-demand-reuse", "test-demand-window512", "test-demand
 test-page-gdtr = ["test-demand-stack", "orbita-arch-x86_64/page-gdtr"]
 # Sparse checked v5 commands, independent of the Telegram medium and its test profile.
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
+# Only changes the stopped owner check if command-pages is already
+# selected. Does not enable a fault handler, new file source or diagnostics.
+desktop-owner-gdtr = ["orbita-arch-x86_64/owner-gdtr"]
 # Paired, aggregate stopped-owner costs in the same sparse window profile.
 test-owner-profile = ["test-kit", "command-pages"]
 # Compare CPUID and the published BSP GDT without changing stack handling.
-test-source-owner-gdtr = ["test-owner-profile", "orbita-arch-x86_64/owner-gdtr"]
+test-source-owner-gdtr = ["test-owner-profile", "desktop-owner-gdtr"]
 # Cold source window experiment, independent of owner and storage choices.
 test-source-slice = ["test-owner-profile", "orbita-linux-abi/repeat-profile"]
 test-source-repeat = ["test-source-slice", "orbita-linux-abi/repeat-handoff"]

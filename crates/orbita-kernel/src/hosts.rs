@@ -251,7 +251,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         crate::abi::foreign::command(version, startup, args, stdin, home)
     }
 
-    #[cfg(feature = "test-source-desktop-disk")]
+    #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
     fn start_mounted_window(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String],

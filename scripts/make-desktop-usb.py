@@ -2,7 +2,7 @@
 """Assemble one bootable, write-protected desktop medium from ordinary files.
 
 No application is run or translated. Only a new disk image is published, after
-re-reading the loader, every program and both system files from the FAT volume.
+re-reading the loader, every program and the selected system files from the FAT volume.
 Arrange hardware write protection before booting the resulting medium.
 """
 import argparse
@@ -67,9 +67,12 @@ def program_path(source):
 def plan(loader, system, index, programs):
     if not programs:
         raise ValueError("at least one executable is required")
-    locks = {VOLUME: pinned("source-desktop.lock"),
-             DIRECTORY: pinned("source-desktop-index.lock")}
-    entries = [(loader, LOADER), (system, VOLUME), (index, DIRECTORY)]
+    locks = {VOLUME: pinned("source-desktop.lock")}
+    entries = [(loader, LOADER), (system, VOLUME)]
+    if index is not None:
+        locks[DIRECTORY] = pinned("source-desktop-index.lock")
+        entries.append((index, DIRECTORY))
+    first_program = len(entries)
     seen = set()
     for source in programs:
         target = program_path(source)
@@ -80,7 +83,7 @@ def plan(loader, system, index, programs):
     sizes = {target: file_size(source) for source, target in entries}
     if any(sizes[name] != pin[0] for name, pin in locks.items()):
         raise ValueError("system file size does not match this Orbita build")
-    if any(not MIB <= sizes[target] <= 320 * MIB for _, target in entries[3:]):
+    if any(not MIB <= sizes[target] <= 320 * MIB for _, target in entries[first_program:]):
         raise ValueError("desktop executables must each be 1 to 320 MiB")
     # Reject impossible sets before formatting anything. mkfs/mcopy still
     # enforce the true allocation limits including both FATs and directories.
@@ -104,6 +107,13 @@ def readback(image, name):
     return result
 
 
+def require_archive_only(volume):
+    # mdir -a also lists hidden entries. A command error cannot prove absence.
+    listing = subprocess.check_output(["mdir", "-a", "-b", "-i", volume, "::/system/"], timeout=20)
+    if listing.lower().splitlines() != [("::" + VOLUME).encode("ascii")]:
+        raise ValueError("expected only the full system archive")
+
+
 def build(output, loader, system, index, programs):
     # Resolve only the parent. Never follow a link or open a device at output.
     parent = output.parent.resolve(strict=True)
@@ -119,6 +129,8 @@ def build(output, loader, system, index, programs):
         for name, pin in expected.items():
             if readback(image, name) != pin:
                 raise ValueError(f"FAT readback mismatch for {name}")
+        if index is None:
+            require_archive_only(desktop_usb.partition(image))
         with image.open("rb") as stream:
             length, digest = fingerprint(stream)
         if length != desktop_usb.CAPACITY * 512:
@@ -130,11 +142,18 @@ def build(output, loader, system, index, programs):
                 files={name: dict(bytes=size, sha256=sha) for name, (size, sha) in expected.items()})
 
 
+def system_mode(parser):
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--full-system", action="store_true",
+                      help="use only the archive with desktop-usb-files (without desktop-usb-index)")
+    mode.add_argument("--index", type=Path, help="include the pinned system page index")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--efi", required=True, type=Path, help="desktop-usb-files UEFI loader")
     parser.add_argument("--system", required=True, type=Path, help="pinned shared system tar")
-    parser.add_argument("--index", required=True, type=Path, help="pinned shared page index")
+    system_mode(parser)
     parser.add_argument("--program", required=True, action="append", type=Path,
                         help="original Linux executable, repeat to add another")
     parser.add_argument("--out", required=True, type=Path, help="path to a new image file")

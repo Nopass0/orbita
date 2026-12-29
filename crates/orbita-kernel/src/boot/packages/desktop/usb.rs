@@ -15,7 +15,7 @@ use orbita_fs::{
         frozen::{FatReadFile, FatReadMount},
     },
 };
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 use orbita_linux_abi::DesktopTransfer;
 use orbita_linux_abi::VOLUME_BYTES;
 use orbita_platform::log_record_fmt;
@@ -24,20 +24,20 @@ use spin::Once;
 type Source = FatReadFile<Partition>;
 type Mount = FatReadMount<Partition>;
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 use super::{INDEX, index::System};
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 use orbita_linux_abi::ARCHIVE_INDEX_BYTES;
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 type System = Weak<dyn FileSource>;
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 struct Metadata {
     file: Source,
     cluster: u32,
 }
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 impl FileSource for Metadata {
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
         if self.file.range_failed() || self.file.range_len() != Some(ARCHIVE_INDEX_BYTES) {
@@ -64,13 +64,17 @@ impl FileSource for Metadata {
         }
         let loaded = crate::abi::foreign::source::micros();
         let cluster = self.cluster;
-        log_record_fmt(format_args!(
-            "packages: acquisition bytes={ARCHIVE_INDEX_BYTES} cluster={cluster} read_us={} finish_us=0 begin_us={start}",
-            loaded.saturating_sub(start),
-        ));
-        log_record_fmt(format_args!(
-            "packages: read on demand bytes={ARCHIVE_INDEX_BYTES} cluster={cluster}"
-        ));
+        if cfg!(feature = "test-kit") {
+            log_record_fmt(format_args!(
+                "packages: acquisition bytes={ARCHIVE_INDEX_BYTES} cluster={cluster} read_us={} finish_us=0 begin_us={start}",
+                loaded.saturating_sub(start),
+            ));
+        }
+        if cfg!(feature = "test-kit") {
+            log_record_fmt(format_args!(
+                "packages: read on demand bytes={ARCHIVE_INDEX_BYTES} cluster={cluster}"
+            ));
+        }
         Ok(Arc::new(bytes))
     }
 
@@ -79,7 +83,7 @@ impl FileSource for Metadata {
     }
 }
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 fn register_system(
     fs: &mut MemoryVolume,
     mount: &Mount,
@@ -118,7 +122,7 @@ fn register_system(
     }
 }
 
-#[cfg(feature = "source-desktop-index")]
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 pub(crate) fn system_files(
     fs: &MemoryVolume,
 ) -> Result<(Arc<dyn FileSource>, Arc<dyn FileSource>), FsError> {
@@ -138,42 +142,48 @@ struct Catalog {
 
 static CATALOG: Once<Catalog> = Once::new();
 
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 struct Libraries {
     mount: Mount,
     entry: FatDirEntry,
     digest: Once<[u8; 32]>,
 }
 
-#[cfg(not(feature = "source-desktop-index"))]
+#[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
 impl FileSource for Libraries {
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
         if crate::ALLOCATOR.stats().free_bytes < VOLUME_BYTES + (8 << 20) {
             return Err(FsError::NoSpace);
         }
+        #[cfg(feature = "test-kit")]
         let start = crate::abi::foreign::source::micros();
         let pending = self
             .mount
             .with_volume(|fat| DesktopTransfer::read(fat, &self.entry))?;
+        #[cfg(feature = "test-kit")]
         let loaded = crate::abi::foreign::source::micros();
+        #[cfg(feature = "test-kit")]
         let callback = pending.callback_bytes();
         let bytes = pending.finish(&self.digest)?;
         if !self.mount.is_live() {
             return Err(FsError::InvalidHandle);
         }
-        let now = crate::abi::foreign::source::micros();
-        let cluster = self.entry.first_cluster;
-        log_record_fmt(format_args!(
-            "packages: pipeline bytes={VOLUME_BYTES} cluster={cluster} callback_bytes={callback}"
-        ));
-        log_record_fmt(format_args!(
-            "packages: acquisition bytes={VOLUME_BYTES} cluster={cluster} read_us={} finish_us={} begin_us={start}",
-            loaded.saturating_sub(start),
-            now.saturating_sub(loaded),
-        ));
-        log_record_fmt(format_args!(
-            "packages: read on demand bytes={VOLUME_BYTES} cluster={cluster}"
-        ));
+        #[cfg(feature = "test-kit")]
+        {
+            let now = crate::abi::foreign::source::micros();
+            let cluster = self.entry.first_cluster;
+            log_record_fmt(format_args!(
+                "packages: pipeline bytes={VOLUME_BYTES} cluster={cluster} callback_bytes={callback}"
+            ));
+            log_record_fmt(format_args!(
+                "packages: acquisition bytes={VOLUME_BYTES} cluster={cluster} read_us={} finish_us={} begin_us={start}",
+                loaded.saturating_sub(start),
+                now.saturating_sub(loaded),
+            ));
+            log_record_fmt(format_args!(
+                "packages: read on demand bytes={VOLUME_BYTES} cluster={cluster}"
+            ));
+        }
         Ok(bytes)
     }
 
@@ -260,9 +270,9 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     entries
         .try_reserve_exact(programs.len())
         .map_err(|_| FsError::NoSpace)?;
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     let system = register_system(fs, mount, entry)?;
-    #[cfg(not(feature = "source-desktop-index"))]
+    #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
     let system = install(
         fs,
         LIBRARIES,
@@ -293,7 +303,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
-        #[cfg(feature = "source-desktop-index")]
+        #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
         let _ = fs.remove_path(INDEX);
         let _ = fs.remove_path(LIBRARIES);
         return Err(e);
@@ -328,9 +338,9 @@ pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileS
         .find(|entry| entry.path == path)
         .ok_or(FsError::PermissionDenied)?;
     let source = fs.file_source(path)?;
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     system_files(fs)?;
-    #[cfg(not(feature = "source-desktop-index"))]
+    #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
     {
         let system = fs.file_source(LIBRARIES)?;
         if !catalog.system.ptr_eq(&Arc::downgrade(&system)) || system.range_failed() {
@@ -345,6 +355,9 @@ pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileS
 
 /// Read the counters of the selected file only. No device work here.
 pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
+    if cfg!(all(feature = "desktop-usb-files", not(feature = "test-kit"))) {
+        return;
+    }
     let Some(c) = CATALOG
         .get()
         .and_then(|catalog| {
@@ -371,7 +384,7 @@ pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
         c.wait_ns,
         u8::from(c.clock_ok),
     ));
-    #[cfg(feature = "source-desktop-index")]
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     if let Some(catalog) = CATALOG.get() {
         catalog.system.report(stage, time);
     }

@@ -372,6 +372,13 @@ impl SystemPort for KernelPort {
             // disk and RAM volume are disjoint and borrowed for this call.
             let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
             let fs = unsafe { &mut *self.k.fs };
+            #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
+            if selection.mounted() {
+                let handle = selection.resolve_mounted(fs, uid, path)?;
+                let grant = folder.map(|f| f.grant(fs, uid)).transpose()?;
+                return crate::abi::linux_window::start_mounted(path, handle, &[], uid, fs, grant)
+                    .map_err(|_| Failure::Unavailable);
+            }
             let version = selection.resolve(fs, uid, path)?;
             let grant = folder.map(|folder| folder.grant(fs, uid)).transpose()?;
             #[cfg(not(feature = "desktop-source-window"))]

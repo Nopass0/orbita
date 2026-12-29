@@ -31,6 +31,12 @@ pub enum Failure {
     Unavailable,
 }
 
+enum Version {
+    Resident(Weak<Vec<u8>>),
+    #[cfg(feature = "source-desktop-disk")]
+    Mounted(Weak<dyn orbita_fs::FileSource>),
+}
+
 /// Not a grant. Only a matching, freshly authorized version may go to the
 /// ordinary source loader. No desktop-wide file lookup during list or hover.
 pub struct Selection {
@@ -38,14 +44,27 @@ pub struct Selection {
     uid: u32,
     epoch: (usize, u64),
     inode: InodeId,
-    version: Option<Weak<Vec<u8>>>,
+    version: Option<Version>,
     pub(crate) failure: Option<Failure>,
 }
 
 impl Selection {
-    /// Select only a literal, readable, local file. The four-byte signature
-    /// routes the gesture. Only the isolated reader interprets the source.
+    /// Select a literal file. Use metadata alone on the program volume.
+    /// Only an explicit activation can send the file to the isolated reader.
     pub fn capture(fs: &mut MemoryVolume, uid: u32, path: &str) -> Option<Self> {
+        #[cfg(feature = "source-desktop-disk")]
+        if source::mounted_program(path) {
+            let file = source::desktop_source(fs, uid, path).ok()?;
+            let meta = fs.metadata_literal_file(path).ok()?;
+            return Some(Self {
+                path: path.into(),
+                uid,
+                epoch: fs.desktop_epoch(),
+                inode: meta.inode,
+                version: Some(Version::Mounted(Arc::downgrade(&file))),
+                failure: None,
+            });
+        }
         let name = path.strip_prefix("/home/user/")?.rsplit('/').next()?;
         if name.contains('.') || !delivery_name(name) {
             return None;
@@ -70,7 +89,7 @@ impl Selection {
         }
         let version = authorize(fs, uid, path, &bytes)
             .ok()
-            .map(|()| Arc::downgrade(&bytes));
+            .map(|()| Version::Resident(Arc::downgrade(&bytes)));
         Some(Self {
             path: path.into(),
             uid,
@@ -91,6 +110,39 @@ impl Selection {
         self.version.is_some()
     }
 
+    fn same_object(&self, fs: &MemoryVolume, uid: u32, path: &str) -> Result<(), Failure> {
+        if !self.matches(path) || self.uid != uid || self.epoch != fs.desktop_epoch()
+            || fs.metadata_literal_file(path).map(|m| m.inode) != Ok(self.inode)
+        {
+            return Err(Failure::Changed);
+        }
+        Ok(())
+    }
+
+    /// True only for a checked, deferred program from the boot volume.
+    #[cfg(feature = "source-desktop-disk")]
+    pub fn mounted(&self) -> bool {
+        matches!(self.version, Some(Version::Mounted(_)))
+    }
+
+    /// Recheck this particular file before handing the handle to the boot
+    /// catalog. Boot must also recognize that handle, including on dispatch.
+    #[cfg(feature = "source-desktop-disk")]
+    pub fn resolve_mounted(
+        &self, fs: &mut MemoryVolume, uid: u32, path: &str,
+    ) -> Result<Arc<dyn orbita_fs::FileSource>, Failure> {
+        self.same_object(fs, uid, path)?;
+        let Some(Version::Mounted(version)) = &self.version else {
+            return Err(Failure::Access);
+        };
+        let selected = version.upgrade().ok_or(Failure::Changed)?;
+        let active = source::desktop_source(fs, uid, path).map_err(|_| Failure::Access)?;
+        if !Arc::ptr_eq(&selected, &active) {
+            return Err(Failure::Changed);
+        }
+        Ok(active)
+    }
+
     /// Recheck the first-click selection on every activation. Replacement bytes do
     /// not count as the selected version, even at the original path.
     pub fn resolve(
@@ -99,18 +151,12 @@ impl Selection {
         uid: u32,
         path: &str,
     ) -> Result<Arc<Vec<u8>>, Failure> {
-        if !self.matches(path) || self.uid != uid || self.epoch != fs.desktop_epoch() {
-            return Err(Failure::Changed);
-        }
-        let selected = self
-            .version
-            .as_ref()
-            .ok_or(Failure::Access)?
-            .upgrade()
-            .ok_or(Failure::Changed)?;
-        if fs.metadata_literal_file(path).map(|m| m.inode) != Ok(self.inode)
-            || !matches!(fs.file_source(path), Err(FsError::Unsupported))
-        {
+        self.same_object(fs, uid, path)?;
+        let Some(Version::Resident(version)) = &self.version else {
+            return Err(Failure::Access);
+        };
+        let selected = version.upgrade().ok_or(Failure::Changed)?;
+        if !matches!(fs.file_source(path), Err(FsError::Unsupported)) {
             return Err(Failure::Changed);
         }
         let active = fs.file_version(path).map_err(|_| Failure::Changed)?;
@@ -161,6 +207,86 @@ mod tests {
         assert!(Arc::ptr_eq(&selected.resolve(&mut fs, 1000, path).unwrap(), &version));
         fs.set_permissions_path(path, InodePermissions(0o600)).unwrap();
         assert_eq!(selected.resolve(&mut fs, 1000, path).err(), Some(Failure::Access));
+    }
+
+    #[cfg(feature = "source-desktop-disk")]
+    mod mounted {
+        use super::*;
+        use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+        const PROGRAM: &str = "/programs/Telegram";
+        const SIZE: usize = 1 << 20;
+
+        #[derive(Default)]
+        struct File(AtomicBool);
+
+        impl FileSource for File {
+            fn range_len(&self) -> Option<usize> {
+                Some(SIZE)
+            }
+            fn range_failed(&self) -> bool {
+                self.0.load(SeqCst)
+            }
+            fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+                panic!("opening a menu must not fetch a program")
+            }
+            fn read_at(&self, _: usize, _: &mut [u8]) -> Result<usize, FsError> {
+                panic!("selection and activation only pass handles")
+            }
+        }
+
+        fn install(fs: &mut MemoryVolume, source: Arc<File>) {
+            fs.create_dir_all("/programs").unwrap();
+            fs.install_source(PROGRAM, SIZE, source).unwrap();
+            fs.set_owner_path(PROGRAM, 0, 0).unwrap();
+            fs.set_permissions_path(PROGRAM, InodePermissions(0o555)).unwrap();
+        }
+
+        #[test]
+        fn selecting_and_confirming_a_mounted_file_never_reads_it() {
+            let mut fs = fixture();
+            let file = Arc::new(File::default());
+            install(&mut fs, file.clone());
+            let checked = fs.file_source(PROGRAM).unwrap();
+            let refs = Arc::strong_count(&checked);
+            let choice = Selection::capture(&mut fs, 1000, PROGRAM).unwrap();
+            assert!(choice.permitted() && choice.mounted());
+            assert_eq!(Arc::strong_count(&checked), refs);
+            assert_eq!(choice.resolve(&mut fs, 1000, PROGRAM).err(), Some(Failure::Access));
+            let active = choice.resolve_mounted(&mut fs, 1000, PROGRAM).unwrap();
+            assert!(Arc::ptr_eq(&active, &checked));
+            for (who, path) in [(1000, "/programs/Other"), (1001, PROGRAM), (0, PROGRAM)] {
+                assert_eq!(choice.resolve_mounted(&mut fs, who, path).err(), Some(Failure::Changed));
+            }
+            fs.set_permissions_path(PROGRAM, InodePermissions(0o444)).unwrap();
+            assert_eq!(choice.resolve_mounted(&mut fs, 1000, PROGRAM).err(), Some(Failure::Access));
+            assert!(Selection::capture(&mut fs, 1000, PROGRAM).is_none());
+            fs.set_permissions_path(PROGRAM, InodePermissions(0o555)).unwrap();
+            file.0.store(true, SeqCst);
+            assert_eq!(choice.resolve_mounted(&mut fs, 1000, PROGRAM).err(), Some(Failure::Access));
+            assert!(Selection::capture(&mut fs, 1000, PROGRAM).is_none());
+        }
+
+        #[test]
+        fn a_mounted_selection_cannot_move_with_a_name_or_login() {
+            let mut fs = fixture();
+            let file = Arc::new(File::default());
+            install(&mut fs, file.clone());
+            let saved = fs.file_source(PROGRAM).unwrap();
+            let choice = Selection::capture(&mut fs, 1000, PROGRAM).unwrap();
+            install(&mut fs, file);
+            assert_eq!(choice.resolve_mounted(&mut fs, 1000, PROGRAM).err(), Some(Failure::Changed));
+            drop(saved);
+            let choice = Selection::capture(&mut fs, 1000, PROGRAM).unwrap();
+            fs.create_symlink_path("/programs/Alias", PROGRAM).unwrap();
+            for bad in ["/programs/Alias", "/programs/../programs/Telegram", "/programs/Telegram.orbimg"] {
+                assert!(Selection::capture(&mut fs, 1000, bad).is_none());
+            }
+            assert!(!pick(&mut fs).mounted());
+            assert_eq!(pick(&mut fs).resolve_mounted(&mut fs, 1000, FILE).err(), Some(Failure::Access));
+            fs.select_desktop_home(1000, [0; 16], false).unwrap();
+            assert_eq!(choice.resolve_mounted(&mut fs, 1000, PROGRAM).err(), Some(Failure::Changed));
+        }
     }
 
     fn pick(fs: &mut MemoryVolume) -> Selection {

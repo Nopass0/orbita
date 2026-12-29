@@ -42,7 +42,8 @@ pub(super) struct PrivateHeap {
     // Counts *additional* references across every root in the family.
     // A parked root can be discarded before or after its original owner.
     aliases: Arc<Mutex<sparse::Aliases>>,
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum"),
+        any(feature = "test-private-fork", feature = "test-fork-profile")))]
     fork_stats: private::Stats,
     parked: orbita_mm::paging::parked::Slots<Parked, { orbita_abi::context::PARKED_SPACES }>,
     fixed: Option<fixed::Overlay>,
@@ -96,13 +97,13 @@ pub(crate) fn seal_script_image(root: u64) -> Option<()> {
     heap.script_image.seal()
 }
 
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 mod private;
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(super) use private::private_fault;
-#[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use private::prepare_private_output;
-#[cfg(all(feature = "test-fork-profile", feature = "test-private-fork", not(feature = "parallel-quantum")))]
+#[cfg(all(feature = "test-fork-profile", feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use private::fork_activity;
 
 // A parked root has only sparse runtime slots. Its fixed overlay targets
@@ -578,7 +579,7 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
         ProgramMapping::Exec { slot, source, target } => (slot, Some(source), target, false),
     };
     if deferred {
-        if !cfg!(all(feature = "test-private-fork", not(feature = "parallel-quantum")))
+        if !cfg!(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))
             || !matches!(prot, 2 | 3) || !direct_context(root)
         {
             return None;
@@ -624,7 +625,7 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
             return None;
         }
         with_fresh_frames(tables, |fresh| {
-            #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+            #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
             if deferred {
                 return heap.aliases.lock().fork_private(
                     &mut mem, root, to, target, len, fresh, orbita_mm::persistent_frame_owned,
@@ -648,7 +649,8 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     if pending.is_some() {
         *slot = pending;
     }
-    #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
+    #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum"),
+        any(feature = "test-private-fork", feature = "test-fork-profile")))]
     if deferred {
         heap.fork_stats.pages += len / PAGE_SIZE as u64;
     }

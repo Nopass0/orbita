@@ -159,7 +159,7 @@ impl ReadPartition for Partition {
     }
 
     fn now_ns(&self) -> Option<u64> {
-        let time = crate::gui::between::now_ns();
+        let time = (crate::gui::now_s() * 1_000_000_000.) as u64;
         (time != 0).then_some(time)
     }
 }
