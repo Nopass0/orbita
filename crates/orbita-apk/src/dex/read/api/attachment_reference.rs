@@ -1,0 +1,263 @@
+//! Host-only method-shape report. No loader, permissions or native targets.
+//! Its caller checks the SDK signature independently. The digest binds the
+//! report to that download without making any trust decision in Orbita.
+use super::*;
+use alloc::format;
+use sha2::{Digest, Sha256};
+
+const NAME: &str = "attachBaseContext";
+const SIGNATURE: &str = "(Landroid/content/Context;)V";
+
+impl AndroidApi {
+    /// Classify the declared Application's Context hook in a fixed APK
+    /// snapshot for external diagnostics. A matching SHA-256 is required,
+    /// but is not a signature. No package bytes or names reach the output.
+    /// This cannot admit, install or launch the package.
+    pub fn attachment_reference(bytes: &[u8], expected: &[u8; 32]) -> Result<String> {
+        if bytes.len() > orbita_zip::MAX_MANIFEST_REPORT {
+            return Err(Error::Limit);
+        }
+        if Sha256::digest(bytes)[..] != expected[..] {
+            return Err(Error::Changed);
+        }
+        let (manifest, modules, _) = orbita_zip::AndroidModules::open(bytes.len(), |at, out| {
+            out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+            Some(out.len())
+        })?;
+        let info = crate::Info::manifest(&manifest)?;
+        let mut parts = Vec::new();
+        // The host may keep the bounded DEX set (at most 64 MiB). Read
+        // and decompress each member exactly once, in canonical order.
+        modules.scan::<Error>(|number, data, _| {
+            if number != parts.len() + 1 {
+                return Err(Error::Multidex);
+            }
+            parts.push(data.to_vec());
+            Ok(())
+        })?;
+        let index = DexIndex::build(parts.len(), TOTAL_BYTES, |n, _| {
+            Ok(Cow::Borrowed(parts[n - 1].as_slice()))
+        })?;
+        let owner = info
+            .components
+            .iter()
+            .find(|(kind, _)| *kind == "Application");
+        let mut report = Shape::default();
+        if [APPLICATION, CONTEXT, "Landroid/content/ContextWrapper;"]
+            .iter()
+            .any(|name| index.find(name).is_some())
+        {
+            return Err(Bad);
+        }
+        if let Some((_, name)) = owner {
+            let owner = format!("L{};", name.replace('.', "/"));
+            let path = index.lineage(&owner)?;
+            let (parent, local) = path.split_last().ok_or(Error::Framework)?;
+            if parent != APPLICATION || local.is_empty() {
+                return Err(Error::Framework);
+            }
+            for name in local {
+                let class = index.class(name)?.ok_or(Bad)?;
+                if let Some(method) = class.method("onCreate", "()V")
+                    && report.create_file == 0
+                {
+                    report.create_file = class.file;
+                    report.create_units = method.code_units;
+                }
+                let Some(method) = class.method(NAME, SIGNATURE) else {
+                    continue;
+                };
+                if report.file != 0 {
+                    // A local super chain needs a separate call graph.
+                    report.kind = Some("other");
+                    continue;
+                }
+                report.file = class.file;
+                report.units = method.code_units;
+                report.kind = Some(
+                    if class.parent.as_deref() == Some(APPLICATION)
+                        && !method.direct
+                        && matches!(method.access, 1 | 4)
+                        && let Some(offset) = method.code_offset
+                    {
+                        shape(
+                            &index,
+                            &File(&index.parts[class.file - 1]),
+                            offset,
+                            method.code_units,
+                        )?
+                    } else {
+                        "other"
+                    },
+                );
+            }
+        }
+        Ok(format!(
+            "Static APK reference only: min={} dex={} attach={} file={} units={} create_file={} create_units={}",
+            info.min_sdk.unwrap_or(0),
+            parts.len(),
+            report.kind.unwrap_or("inherited"),
+            report.file,
+            report.units,
+            report.create_file,
+            report.create_units,
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Shape {
+    kind: Option<&'static str>,
+    file: usize,
+    units: usize,
+    create_file: usize,
+    create_units: usize,
+}
+
+// Check the actual receiver, argument and method_id. No class or method
+// name anywhere else in the ZIP can select a positive result.
+fn shape(index: &DexIndex<'_>, d: &File<'_>, code: usize, units: usize) -> Result<&'static str> {
+    if !matches!(units, 4 | 7)
+        || d.u16(code + 2)? != 2
+        || d.u16(code + 4)? < 2
+        || d.u16(code + 6)? != 0
+        || d.u16(code + 16 + 2 * (units - 1))? != 0x000e
+    {
+        return Ok("other");
+    }
+    let registers = d.u16(code)?;
+    let this = registers.checked_sub(2).ok_or(Bad)?;
+    let base = this + 1;
+    let op = d.u16(code + 16)?;
+    let args = d.u16(code + 20)?;
+    if !((op == 0x206f && base <= 15 && args == (this | (base << 4)))
+        || (op == 0x0275 && args == this))
+    {
+        return Ok("other");
+    }
+    let mut work = TEXT;
+    let mut symbols = Symbols::checked(d, &mut work)?;
+    let row = symbols.methods.at(d.u16(code + 18)?)?;
+    let (name, proto) = symbols.signature(row)?;
+    if symbols.ty(d.u16(row)?)? != APPLICATION || name != NAME || proto.descriptor != SIGNATURE {
+        return Ok("other");
+    }
+    if units == 4 {
+        return Ok("super_only");
+    }
+    let call = d.u16(code + 22)?;
+    let arg = d.u16(code + 26)?;
+    // Both this Application (p0) and the supplied base Context (p1)
+    // can be passed to the installer. Preserve the distinction.
+    if !(call == 0x0177 || (call == 0x1071 && arg <= 15)) || (arg != this && arg != base) {
+        return Ok("other");
+    }
+    let row = symbols.methods.at(d.u16(code + 24)?)?;
+    let (name, proto) = symbols.signature(row)?;
+    let owner = symbols.ty(d.u16(row)?)?;
+    if name != "install" || proto.descriptor != SIGNATURE {
+        return Ok("other");
+    }
+    let library = match (owner.as_str(), arg == this) {
+        ("Landroidx/multidex/MultiDex;", true) => "super_androidx_self",
+        ("Landroidx/multidex/MultiDex;", false) => "super_androidx_context",
+        ("Landroid/support/multidex/MultiDex;", true) => "super_support_self",
+        ("Landroid/support/multidex/MultiDex;", false) => "super_support_context",
+        _ => return Ok("other"),
+    };
+    let Some(class) = index.class(&owner)? else {
+        return Ok("other");
+    };
+    if !class
+        .method("install", SIGNATURE)
+        .is_some_and(|m| m.direct && m.access & 0x0f == 9 && m.code_offset.is_some())
+    {
+        return Ok("other");
+    }
+    Ok(library)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COUNT: &[u8] = include_bytes!("../../../../tests/launchcount/LaunchCount.apk");
+    const APP: &[u8] = include_bytes!("../../../../tests/application/Application.apk");
+    fn read(bytes: &[u8]) -> Result<String> {
+        AndroidApi::attachment_reference(bytes, &Sha256::digest(bytes).into())
+    }
+
+    #[test]
+    fn attachment_reference_uses_manifest_inheritance_and_excludes_other_context_helpers() {
+        assert_eq!(
+            read(APP).unwrap(),
+            "Static APK reference only: min=28 dex=1 attach=inherited file=0 units=0 create_file=1 create_units=52"
+        );
+        // Ledger.open(this) is also a static call in a seven-unit method.
+        // Only the real AndroidX or legacy MultiDex reference can match.
+        assert_eq!(
+            read(COUNT).unwrap(),
+            "Static APK reference only: min=26 dex=2 attach=other file=1 units=7 create_file=1 create_units=11"
+        );
+        assert_eq!(
+            AndroidApi::attachment_reference(APP, &[0; 32]),
+            Err(Error::Changed)
+        );
+        assert!(read(&APP[..APP.len() - 10]).is_err());
+    }
+
+    #[test]
+    fn attachment_reference_super_only_checks_exact_owner_receiver_and_return() {
+        let index = DexIndex::inspect(COUNT).unwrap();
+        let class = index
+            .class("Ldev/orbita/launchcount/CountApplication;")
+            .unwrap()
+            .unwrap();
+        let original = class.method(NAME, SIGNATURE).unwrap().code_offset.unwrap();
+        let table = &index.parts[0];
+        // Reuse the intact method table and append a separate synthetic
+        // four-unit code item. Never alter, sign, install or execute the APK.
+        let check = |ops: [u16; 4], tries: u16| {
+            let mut test = table.to_vec();
+            let at = test.len();
+            for v in [2, 2, 2, tries, 0, 0, 4, 0].into_iter().chain(ops) {
+                test.extend_from_slice(&v.to_le_bytes());
+            }
+            shape(&index, &File(&test), at, 4)
+        };
+        let id = File(table).u16(original + 18).unwrap() as u16;
+        for ops in [[0x206f, id, 0x10, 0x0e], [0x0275, id, 0, 0x0e]] {
+            assert_eq!(check(ops, 0), Ok("super_only"));
+            assert_eq!(check(ops, 1), Ok("other"));
+        }
+        for ops in [
+            [0x206f, id, 0x01, 0x0e],
+            [0x206f, id, 0x10, 0x0f],
+            [0x206e, id, 0x10, 0x0e],
+            [
+                0x206f,
+                class.method("onCreate", "()V").unwrap().id,
+                0x10,
+                0x0e,
+            ],
+            [0x0275, id, 1, 0x0e],
+        ] {
+            assert_eq!(check(ops, 0), Ok("other"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the original ORBITA_TELEGRAM_FOSS_APK"]
+    fn attachment_reference_recognizes_the_real_androidx_call_without_execution() {
+        extern crate std;
+        let bytes = std::fs::read(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
+        let sha = Sha256::digest(&bytes);
+        assert_eq!(
+            format!("{sha:x}"),
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        let text = AndroidApi::attachment_reference(&bytes, &sha.into()).unwrap();
+        std::println!("{text}");
+        assert!(text.contains(" dex=6 attach=super_androidx_self file=1 units=7 create_file=1 "));
+    }
+}

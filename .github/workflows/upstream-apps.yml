@@ -54,7 +54,7 @@ jobs:
               fi
             done
             test -n "$signer"
-            extra+=(--apksigner "$signer")
+            extra+=(--apksigner "$signer" --attachment-reference)
           fi
           python3 -B scripts/upstream_apps.py "$VENDOR" --report "$RUNNER_TEMP/$VENDOR.json" "${extra[@]}"
       - name: Retain only the static report

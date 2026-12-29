@@ -158,10 +158,23 @@ fn constructors_at(file: &mut (impl Read + Seek), size: usize) -> Result<String,
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--manifest-at | --constructors-at | --check-startup-at | --check-modules-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--attachment-reference SHA256 | --manifest-at | --constructors-at | --check-startup-at | --check-modules-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
+    let attachment = if first == "--attachment-reference" {
+        let text = args.next().ok_or(usage)?.into_string().map_err(|_| usage)?;
+        if text.len() != 64 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(usage.into());
+        }
+        let mut digest = [0u8; 32];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| usage)?;
+        }
+        Some(digest)
+    } else {
+        None
+    };
     let signature = first == "--signature-at";
     let constructors = first == "--constructors-at";
     let startup = first == "--check-startup-at";
@@ -175,7 +188,8 @@ fn main() -> Result<(), String> {
     } else {
         None
     };
-    let api = java || lifecycle || class.is_some() || first == "--android-api";
+    let api =
+        attachment.is_some() || java || lifecycle || class.is_some() || first == "--android-api";
     let path = PathBuf::from(if manifest || ranged || review || api || checksum {
         args.next().ok_or(usage)?
     } else {
@@ -190,7 +204,7 @@ fn main() -> Result<(), String> {
         256 * 1024
     } else if constructors {
         orbita_zip::MAX_INDEX
-    } else if ranged {
+    } else if ranged || attachment.is_some() {
         MAX_MANIFEST_REPORT
     } else if review {
         orbita_apk::MAX_APK
@@ -200,8 +214,8 @@ fn main() -> Result<(), String> {
     if !stat.is_file() || stat.len() > limit as u64 {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
-        } else if ranged && !constructors {
-            "select a local APK of at most 512 MiB for range inspection"
+        } else if (ranged && !constructors) || attachment.is_some() {
+            "select a local APK of at most 512 MiB for inspection"
         } else if review {
             "select a local APK of at most 8 MiB"
         } else {
@@ -238,6 +252,13 @@ fn main() -> Result<(), String> {
     #[cfg(not(any(unix, windows)))]
     if api {
         return Err("Android API inspection requires a Unix or Windows host".into());
+    }
+    #[cfg(any(unix, windows))]
+    if let Some(digest) = attachment {
+        let report = orbita_apk::AndroidApi::attachment_reference(&data, &digest)
+            .map_err(|e| e.describe(false))?;
+        println!("{report}");
+        return Ok(());
     }
     #[cfg(any(unix, windows))]
     if let Some(owner) = class {

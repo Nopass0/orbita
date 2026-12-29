@@ -442,7 +442,30 @@ def android_reference(path, apksigner, inspected):
     return summary
 
 
-def inspect(app, report, reader, cache=None, output=None, builder=None, apksigner=None):
+def android_attachment(path, reader, digest, files):
+    """Fixed vocabulary only. This static reference grants no permissions."""
+    result = subprocess.run([reader, "--attachment-reference", digest, path],
+                            capture_output=True, text=True, timeout=120, check=False)
+    match = re.fullmatch(
+        r"Static APK reference only: min=(\d{1,10}) dex=(\d{1,2}) "
+        r"attach=(inherited|other|super_only|super_(?:androidx|support)_(?:self|context)) "
+        r"file=(\d{1,2}) units=(\d{1,8}) create_file=(\d{1,2}) create_units=(\d{1,8})\n",
+        result.stdout, re.ASCII)
+    if result.returncode or result.stderr or not match:
+        raise ValueError("unexpected Android attachment reference")
+    minimum, count, body, slot, units, create, size = match.groups()
+    minimum, count, slot, units, create, size = map(int, (minimum, count, slot, units, create, size))
+    if (minimum >= 1 << 32 or not 1 <= count == files <= 32 or max(slot, create) > count
+            or (not slot) != (body == "inherited") or not slot and units or not create and size
+            or max(units, size) > 8 << 20
+            or body.startswith("super_") and units != (4 if body == "super_only" else 7)):
+        raise ValueError("inconsistent Android attachment reference")
+    return dict(min_sdk=minimum or None, dex_files=count, hook=body, hook_dex=slot or None,
+                hook_units=units, on_create_dex=create or None, on_create_units=size)
+
+
+def inspect(app, report, reader, cache=None, output=None, builder=None, apksigner=None,
+            attachment_reference=False):
     url, hosts, package = OFFICIAL[app]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -476,10 +499,18 @@ def inspect(app, report, reader, cache=None, output=None, builder=None, apksigne
             # Keep Orbita's result even if an unavailable SDK or an unexpected
             # tool report causes this diagnostic job to fail.
             report["inspection"] = inspected
-            inspected["android_sdk"] = android_reference(path, apksigner, inspected)
+            sdk = inspected["android_sdk"] = android_reference(path, apksigner, inspected)
+            attachment = None
+            if (attachment_reference and sdk.get("status") == "verified" and sdk.get("v2")
+                    and (not inspected["signature_verified"] or sdk.get("certificate_match"))):
+                # The host reader checks SHA-256 of its private snapshot before
+                # inspecting any DEX. Keep its report outside Orbita's verdict.
+                attachment = android_attachment(path, reader, result["sha256"], inspected["dex_files"])
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != result["sha256"]:
                     raise ValueError("APK changed during reference verification")
+            if attachment is not None:
+                inspected["attachment_reference"] = attachment
         return inspected
 
 
@@ -492,6 +523,8 @@ def main(argv=None):
     parser.add_argument("--reader", type=Path, default=Path("target/release/examples/inspect-apk"))
     parser.add_argument("--apksigner", type=Path,
                         help="absolute path to Android SDK apksigner for independent verification")
+    parser.add_argument("--attachment-reference", action="store_true",
+                        help="inspect the manifest Application hook after Android SDK v2 verification")
     parser.add_argument("--libraries", type=Path, help="folder for pinned amd64 desktop libraries")
     parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg or discord.orbimg for a private test disk")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
@@ -500,6 +533,8 @@ def main(argv=None):
         parser.error("--probe-index requires yandex and --output")
     if args.apksigner is not None and (args.app != "telegram-android" or not args.apksigner.is_absolute()):
         parser.error("--apksigner requires telegram-android and an absolute path")
+    if args.attachment_reference and args.apksigner is None:
+        parser.error("--attachment-reference requires --apksigner")
     if args.libraries and args.app not in ("yandex", "discord"):
         parser.error("--libraries requires yandex or discord")
     if args.output and (args.app not in ("yandex", "discord") or not args.libraries):
@@ -507,7 +542,7 @@ def main(argv=None):
     report = dict(app=args.app, launched=False)
     try:
         report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output,
-                                       args.builder, args.apksigner)
+                                       args.builder, args.apksigner, args.attachment_reference)
         if args.app == "telegram-android" and not report["inspection"].get("signature_verified"):
             raise ValueError("APK v2 signature was not accepted")
         if args.apksigner is not None:

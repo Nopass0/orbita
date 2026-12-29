@@ -112,3 +112,90 @@ Signer #1 key size (bits): 2048
         for app, tool in (("yandex", str(self.signer)), ("telegram-android", "apksigner")):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 apps.main([app, "--report", "unused", "--apksigner", tool])
+
+
+class AttachmentReference(unittest.TestCase):
+    line = ("Static APK reference only: min=23 dex=4 attach=super_only file=1 "
+            "units=4 create_file=2 create_units=32\n")
+    digest = sha256(b"snapshot").hexdigest()
+
+    def parse(self, line, **kwargs):
+        result = SimpleNamespace(stdout=line, stderr=kwargs.get("stderr", ""),
+                                 returncode=kwargs.get("returncode", 0))
+        with patch.object(apps.subprocess, "run", return_value=result) as run:
+            value = apps.android_attachment(Reference.apk, "reader", self.digest, 4)
+        self.assertEqual(run.call_args.args[0],
+                         ["reader", "--attachment-reference", self.digest, Reference.apk])
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
+        return value
+
+    def test_both_multidex_libraries_and_argument_origins_are_distinct(self):
+        self.assertEqual(self.parse(self.line), dict(min_sdk=23, dex_files=4, hook="super_only",
+                         hook_dex=1, hook_units=4, on_create_dex=2, on_create_units=32))
+        for name in ("androidx", "support"):
+            for arg in ("self", "context"):
+                tag = f"super_{name}_{arg}"
+                line = self.line.replace("super_only", tag).replace("units=4", "units=7")
+                self.assertEqual(self.parse(line)["hook"], tag)
+        inherited = self.line.replace("super_only file=1 units=4", "inherited file=0 units=0")
+        self.assertIsNone(self.parse(inherited)["hook_dex"])
+
+    def test_no_ambiguous_output_untrusted_strings_or_impossible_code_spans(self):
+        for bad in ["", self.line * 2, self.line.replace("file=1", "file=0"),
+                    self.line.replace("dex=4", "dex=2"), self.line.replace("file=2", "file=5"),
+                    self.line.replace("min=23", "min=4294967296"), self.line.replace("units=4", "units=7"),
+                    self.line.replace("super_only", "private"), self.line.rstrip("\n"),
+                    self.line.replace("super_only", "inherited"), self.line.replace("units=32", "units=9000000")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.parse(bad)
+        for extra in (dict(stderr="private"), dict(returncode=1)):
+            with self.assertRaises(ValueError):
+                self.parse(self.line, **extra)
+
+    def run_job(self, *, local, sdk, changed=False):
+        with TemporaryDirectory() as temp:
+            report = Path(temp) / "report.json"
+
+            def download(_, __, path, ___):
+                path.write_bytes(b"snapshot")
+                return {"sha256": self.digest}
+
+            def inspect(args, **kwargs):
+                self.assertEqual(args[1:3], ["--attachment-reference", self.digest])
+                if changed:
+                    args[-1].write_bytes(b"changed")
+                return SimpleNamespace(stdout=self.line, stderr="", returncode=0)
+
+            with patch.object(apps, "download", side_effect=download), \
+                    patch.object(apps, "android", return_value={"status": "manifest_only", "dex_files": 4}), \
+                    patch.object(apps, "verify_android", return_value={"signature_verified": local}), \
+                    patch.object(apps, "android_reference", return_value=sdk), \
+                    patch.object(apps.subprocess, "run", side_effect=inspect) as call:
+                code = apps.main(["telegram-android", "--report", str(report), "--apksigner",
+                                  str(Reference.signer), "--attachment-reference"])
+            data = json.loads(report.read_text())
+            self.assertFalse(data["launched"])
+            return code, data, call.call_count
+
+    def test_sdk_only_reference_never_overrides_orbita_rejection(self):
+        sdk = dict(status="verified", v2=True, algorithm="RSA", bits=1024)
+        code, data, calls = self.run_job(local=False, sdk=sdk)
+        self.assertEqual((code, calls), (1, 1))
+        self.assertEqual(data["reason"], "APK v2 signature was not accepted")
+        self.assertEqual(data["inspection"]["attachment_reference"]["hook"], "super_only")
+        self.assertEqual(data["inspection"]["status"], "manifest_only")
+        self.assertIs(data["inspection"]["signature_verified"], False)
+        self.assertNotIn("certificate_sha256", data["inspection"])
+        code, data, calls = self.run_job(local=True, sdk=dict(sdk, certificate_match=True))
+        self.assertEqual((code, calls), (0, 1))
+        self.assertEqual(data["inspection"]["status"], "verified_v2")
+
+    def test_sdk_failure_mismatch_or_changed_input_cannot_publish_a_hook(self):
+        ok = dict(status="verified", v2=True, certificate_match=True)
+        for sdk, changed in [(dict(ok, v2=False), False), (dict(ok, certificate_match=False), False),
+                             (dict(status="not_verified"), False), (ok, True)]:
+            code, data, calls = self.run_job(local=True, sdk=sdk, changed=changed)
+            self.assertEqual((code, calls), (1, int(changed)))
+            self.assertNotIn("attachment_reference", data["inspection"])
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+            apps.main(["telegram-android", "--report", "unused", "--attachment-reference"])

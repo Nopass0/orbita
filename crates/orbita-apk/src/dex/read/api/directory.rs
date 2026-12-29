@@ -3,6 +3,9 @@
 use super::*;
 use alloc::borrow::Cow;
 
+#[cfg(any(unix, windows))]
+#[path = "attachment_reference.rs"]
+mod attachment_reference;
 #[path = "constructors.rs"]
 mod constructors;
 pub use constructors::{ActivityLinks, ConstructorLink, InitialField};
