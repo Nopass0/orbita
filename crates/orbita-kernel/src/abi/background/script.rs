@@ -223,7 +223,10 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
     } else {
         ScriptQuota::default()
     };
-    let startup = unprivileged([]).ok()?;
+    // Only the independently admitted, wide document channel has this
+    // growth margin. Never inherit settings from the page or desktop.
+    let wide = !fixture && limit > nr::SCRIPT_REQUEST_LIMIT;
+    let startup = worker_startup([], wide).ok()?;
     let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
     // A native worker owns a complete private root. Desktop job and
     // memory accounting therefore apply independently to every tab.
@@ -250,7 +253,15 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
 }
 
 fn unprivileged<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Startup, &'static str> {
-    let mut startup = Startup::new("/pkg/v8-engine.orbimg", args, [])?.with_identity(65534, 65534);
+    worker_startup(args, false)
+}
+
+fn worker_startup<'a>(
+    args: impl IntoIterator<Item = &'a str>,
+    wide: bool,
+) -> Result<Startup, &'static str> {
+    let env = wide.then_some(("ORBITA_V8_DOCUMENT_HEAP", "96"));
+    let mut startup = Startup::new("/pkg/v8-engine.orbimg", args, env)?.with_identity(65534, 65534);
     startup.capabilities = 0;
     startup.effective_capabilities = 0;
     startup.inheritable_capabilities = 0;

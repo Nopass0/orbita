@@ -396,7 +396,17 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     orbita::failure::configure(params, argc);
 #endif
     params.array_buffer_allocator = &buffers;
-    params.constraints.set_max_old_generation_size_in_bytes(32u << 20);
+    // A ceiling, never a preallocation. The kernel selects this profile
+    // after checking physical and kernel heap headroom for large scripts.
+    // Old kernels, compact workers, CLI and SDK clients keep the same limit.
+    size_t old_mib = 32;
+#if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
+    if (argc == 1) {
+        const char *profile = std::getenv("ORBITA_V8_DOCUMENT_HEAP");
+        if (profile && std::strcmp(profile, "96") == 0) old_mib = 96;
+    }
+#endif
+    params.constraints.set_max_old_generation_size_in_bytes(old_mib << 20);
     params.constraints.set_max_young_generation_size_in_bytes(2u << 20);
     auto *vm = v8::Isolate::New(params);
     if (!vm) return 2;
