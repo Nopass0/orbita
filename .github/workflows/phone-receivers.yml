@@ -1,0 +1,108 @@
+name: Published APKs on offline Orbita Phone
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Phone architecture
+        type: choice
+        options: [arm64, x86_64, both]
+        default: arm64
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64","x86_64"]' || inputs.arch == 'x86_64' && '["x86_64"]' || '["arm64"]') }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src, llvm-tools-preview
+      - name: Install test tools
+        run: |
+          case "$ARCH" in
+            x86_64) packages=(qemu-system-x86 ovmf acl dosfstools mtools) ;;
+            arm64) packages=(qemu-system-arm) ;;
+            *) exit 2 ;;
+          esac
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            python3-pil python3-yaml openjdk-21-jdk-headless "${packages[@]}"
+          if [[ "$ARCH" = x86_64 ]]; then bash scripts/qemu-ci-cpu.sh kvm; fi
+      - name: Fetch exact published releases and Android verifier on the host
+        run: /usr/bin/python3 -B scripts/phone_receivers_ci.py fetch target/phone-receiver-inputs
+      - name: Check release signatures, fresh OrbitaFS volumes and evidence filters
+        run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          ulimit -c 0
+          export PHONE_TEST_VERIFIER=target/release/examples/gui_workflow_disk
+          export PHONE_RECEIVER_INPUTS=target/phone-receiver-inputs
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_phone_receivers
+      - name: Build the x86-64 UEFI phone and empty delivery disk
+        if: matrix.arch == 'x86_64'
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo kernel --locked --no-default-features --features v8-browser,phone,test-android-bootstrap
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
+          mkfs.fat -C -F 16 -s 2 --invariant target/phone-pkg.img 16384
+          mmd -i target/phone-pkg.img ::/pkg
+          fsck.fat -n target/phone-pkg.img
+      - name: Build the AArch64 Image for the virt board
+        if: matrix.arch == 'arm64'
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo handset --locked --features test-android-bootstrap
+          objcopy="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-objcopy"
+          "$objcopy" -O binary target/aarch64-unknown-none/release/orbita-handset target/orbita-phone-arm64.Image
+          python3 -B scripts/check_firmware_sources.py --graph phone target/orbita-phone-arm64.Image
+          python3 -B - <<'PY'
+          from pathlib import Path
+          data = Path("target/orbita-phone-arm64.Image").read_bytes()
+          if data[56:60] != b"ARM\x64" or b"ARM64 APK EL0 ready" not in data:
+              raise SystemExit("Expected the ARM64 Phone Image with APK isolation")
+          PY
+      - name: Install, reboot and exercise each recipient without a guest NIC
+        id: guests
+        run: |
+          if [[ "$ARCH" == x86_64 ]]; then
+            # The hosted runner may recreate /dev/kvm after the last
+            # descriptor closes. Check it at each boot, including reopens.
+            QEMU_BIN=$(mktemp "$RUNNER_TEMP/orbita-kvm.XXXXXXXX")
+            export QEMU_BIN
+            cat > "$QEMU_BIN" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/qemu-ci-cpu.sh" kvm >/dev/null
+          exec /usr/bin/qemu-system-x86_64 "$@"
+          SH
+            chmod 700 "$QEMU_BIN"
+          fi
+          /usr/bin/python3 -B scripts/phone_receivers_ci.py "$ARCH" target/phone-receiver-inputs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && (steps.guests.outcome == 'success' || steps.guests.outcome == 'failure') }}
+        with:
+          name: phone-receivers-${{ matrix.arch }}
+          path: |
+            target/phone-receivers-${{ matrix.arch }}/*/report.json
+            target/phone-receivers-${{ matrix.arch }}/*/*.png
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

@@ -149,12 +149,24 @@ fn main() {
         }
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
             || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=")
+            || action.starts_with("seed-sview-apk=") || action.starts_with("seed-copytext-apk=")
             || action.starts_with("seed-android-prologue=") => {
             // Verified by the pinned release fixtures. Copy only onto a new
             // disposable volume. No APK code runs on the host.
             let telegram = action.starts_with("seed-telegram-x=");
             let prologue = action.starts_with("seed-android-prologue=");
-            let (file, sizes) = if prologue {
+            let receiver = if action.starts_with("seed-sview-apk=") {
+                Some(("/home/user/Загрузки/sViewURL.apk", 20_814,
+                      "a68501fd8a7fef120bc2b6dc122f0bb8eb7924679ed1b12a45b1547cf85b8950"))
+            } else if action.starts_with("seed-copytext-apk=") {
+                Some(("/home/user/Загрузки/CopyText.apk", 10_128,
+                      "6c17dc2eb92878710c265912429c0eec38cba0e45d3e06375cdfc95fbd3b41c8"))
+            } else {
+                None
+            };
+            let (file, sizes) = if let Some((file, size, _)) = receiver {
+                (file, size..=size)
+            } else if prologue {
                 ("/home/user/probe.apk", 1..=128 * 1024 * 1024)
             } else if telegram {
                 ("/home/user/Загрузки/Telegram-X.apk", 47_891_189..=47_891_189)
@@ -170,6 +182,10 @@ fn main() {
             let mut bytes = Vec::new();
             File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
             assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
+            if let Some((_, _, expected)) = receiver {
+                use sha2::{Digest, Sha256};
+                assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected);
+            }
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             let blocks: u32 = if prologue { 192 * 2048 } else if telegram { 96 * 2048 } else { 32 * 2048 };
             image.0.set_len(u64::from(blocks) * SECTOR as u64).unwrap();
