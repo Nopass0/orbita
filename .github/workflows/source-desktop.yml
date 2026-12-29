@@ -58,7 +58,7 @@ jobs:
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
-            test_source_desktop_volume test_source_desktop_index test_desktop_source
+            test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           if [[ "$INDEX_PAIR" == true && ("$DISK" != true || "$FORK_PAIR" == true) ]]; then
             echo "The archive comparison requires range reads and a single fork policy" >&2
             exit 2
@@ -67,6 +67,13 @@ jobs:
             echo "USB requires disk range reads" >&2
             exit 2
           fi
+      - name: Prepare the embedded package volume for the USB test loader
+        if: ${{ inputs.usb }}
+        run: |
+          mkdir -p target
+          packages="$PWD/target/source-desktop-live.img"
+          python3 -B scripts/build-source-plan.py --fixture --embedded "$packages"
+          echo "ORBITA_LIVE_PACKAGES=$packages" >> "$GITHUB_ENV"
       - name: Build the kernel with a pinned reader in user mode
         run: |
           features=v8-browser,desktop-screenshots,package-pipeline
