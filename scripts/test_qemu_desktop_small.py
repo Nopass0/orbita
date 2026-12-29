@@ -145,6 +145,24 @@ class SmallRelease(unittest.TestCase):
                         args.pkg(root / "disk")
                     loader.write_bytes(b"efi")
 
+    def test_close_requires_files_to_reappear_through_the_animated_region(self):
+        restored = API["restored"]
+        center = (926, 550)
+        reference = (1920, 1080, bytes(1920 * 1080 * 3))
+        self.assertTrue(restored(reference, reference, center))
+        for closing in (frame(40), frame(40, rings=False)):
+            self.assertFalse(restored(reference, closing, center))
+        overlay = bytearray(reference[2])
+        overlay[(550 * 1920 + 926) * 3] = 1
+        self.assertFalse(restored(reference, (1920, 1080, overlay), center))
+        overlay[(550 * 1920 + 926) * 3] = 0
+        overlay[0] = 255
+        self.assertTrue(restored(reference, (1920, 1080, overlay), center))
+        with self.assertRaises(ValueError):
+            restored((1920, 1080, b""), reference, center)
+        with self.assertRaises(ValueError):
+            restored(reference, reference, (5, 5))
+
     def test_one_run_and_one_escape_with_a_fresh_readback(self):
         exercise = API["exercise"]
         with TemporaryDirectory() as temp:
@@ -165,14 +183,20 @@ class SmallRelease(unittest.TestCase):
             qmp.call.side_effect = esc
             key = Mock(side_effect=AssertionError("ordinary key helper adds 160 ms"))
             press_run = Mock(side_effect=press)
-            capture = Mock(side_effect=["first", "stable", "moving", "closing", "closed"])
+            def select(qmp, serial, key, observe, **kw):
+                observe("selected")
+                return BOOT, (1214, 701)
+
+            capture = Mock(side_effect=["files", "first", "stable", "moving", "closing", "closed"])
+            restored = Mock(side_effect=[False, True])
             run = Mock(return_value=(key, None, capture, None))
             path = PurePosixPath("/programs/shm")
             pins = {str(path): API["PROGRAM"], BUILD["LOADER"]: (3, "efi")}
             readback = Mock(side_effect=lambda _, name: pins[name])
-            with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 553), (930, 551), (930, 551), None]),
+            with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 553), (930, 551)]),
+                            restored=restored,
                             motion=Mock(return_value=.85)), patch.dict(
-                    USB, press_run=press_run, select=Mock(return_value=(BOOT, (1214, 701)))), patch.dict(
+                    USB, press_run=press_run, select=select), patch.dict(
                     DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4), (65536, 5)])), patch.dict(
                     BUILD, readback=readback, require_archive_only=Mock()):
                 exercise(qmp, root, root, None, path=path, pins=pins)
@@ -180,8 +204,10 @@ class SmallRelease(unittest.TestCase):
             key.assert_not_called()
             self.assertEqual(qmp.call.call_count, 1)
             self.assertEqual(capture.call_args_list,
-                             [call("first", settle=False), call("stable"), call("moving"),
+                             [call("selected"), call("first", settle=False), call("stable"), call("moving"),
                               call("closed", settle=False), call("closed", settle=False)])
+            self.assertEqual(restored.call_args_list,
+                             [call("files", name, (930, 551)) for name in ("closing", "closed")])
             self.assertEqual([e.args[1] for e in readback.call_args_list], list(pins))
             report = json.loads((root / "results.json").read_text())
             self.assertEqual(report["program"], str(path))

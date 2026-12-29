@@ -66,6 +66,32 @@ def window(frame):
     return None
 
 
+def restored(selected, closed, center):
+    """Require the same Files pixels under the animated disk, even during fade-out."""
+    if window(closed) is not None:
+        return False
+    w, h, rgb = closed
+    cx, cy = center
+    if (selected[:2] != (w, h) or len(selected[2]) != len(rgb)
+            or not 480 <= cx <= w-480 or not 300 <= cy <= h-300):
+        raise ValueError("invalid Files reference or Weston coordinates")
+    # At this fixed position the underlying Files pane does not contain
+    # the pointer, text caret, clock or Run hover. No color tolerance: a
+    # translucent client can be just one channel value off the original.
+    for y in range(cy - 160, cy + 160):
+        i = (y * w + cx - 160) * 3
+        if selected[2][i:i+960] != rgb[i:i+960]:
+            return False
+    # A fading solid fill could already match the middle. Check both
+    # vertical edges of the former rim outside Files, away from controls.
+    for x in (cx - 470, cx + 470):
+        for y in range(cy - 64, cy + 64, 8):
+            i = (y * w + x) * 3
+            if selected[2][i:i+3] != rgb[i:i+3]:
+                return False
+    return True
+
+
 def motion(first, later, center):
     """Ignore the title bar, pointer and all changes outside the animated disk."""
     if center is None or window(later) != center:
@@ -123,7 +149,18 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     checked = {} if sample is None else {"sectors": sectors}
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "small")
-    before, target = USB["select"](qmp, serial, key, capture, name=path.name, run_button=True, **checked)
+    selected = None
+
+    def remember(name, **kwargs):
+        nonlocal selected
+        frame = capture(name, **kwargs)
+        if name == "selected":
+            selected = frame
+        return frame
+
+    before, target = USB["select"](qmp, serial, key, remember, name=path.name, run_button=True, **checked)
+    if selected is None:
+        raise ValueError("missing Files reference before Run")
     baseline = DISK["media_stats"](qmp, operations=True)
     start, released = USB["press_run"](qmp, target, serial, before, **checked)
     print("pressed Files Run", path, flush=True)
@@ -167,7 +204,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     while time.monotonic() < deadline:
         closed = capture("closed", settle=False)
         gone = time.monotonic_ns()
-        if window(closed) is None:
+        if restored(selected, closed, center):
             break
     else:
         raise TimeoutError("window remained visible after exit")
