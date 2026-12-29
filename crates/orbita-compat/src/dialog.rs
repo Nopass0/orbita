@@ -208,22 +208,25 @@ impl Task {
         if self.window.is_some() || self.stdin.is_some() || self.selected.is_some() {
             return Err(Error::Service);
         }
-        let info = self.inspect()?;
-        if !info.requires_window() {
-            return Err(Error::Service);
-        }
+        // This check selects the interaction type only. The native loader
+        // still validates every segment, import and permission at launch.
+        let imports = match self.signal.reviewed_dialog {
+            Some(imports) => imports,
+            None => super::DialogImports::checked(&self.inspect()?).ok_or(Error::Service)?,
+        };
         if let Some((name, data)) = document {
-            if !info.accepts_window_document() || Arc::ptr_eq(&self.source, &data) {
+            if imports != super::DialogImports::Document || Arc::ptr_eq(&self.source, &data) {
                 return Err(Error::Service);
             }
-            if !super::input_name(name) || !plain_line(name) {
+            if !super::input_name(name)
+                || !plain_line(name)
+                || !super::valid_args(&self.argv[1..], Some(name))
+            {
                 return Err(Error::Arguments);
             }
-            let mut args = self.argv[1..].to_vec();
-            args.insert(0, String::from(name));
-            // Reuse the normal argv validation, retaining the original
-            // cancellation identity rather than creating another invocation.
-            self.argv = self.with_arguments(&args)?.argv;
+            // Usually the UI has just bound fresh arguments. Reuse them
+            // without an extra cancellation token or temporary invocation.
+            Arc::make_mut(&mut self.argv).insert(1, String::from(name));
             self.selected = Some(Arc::new(super::Selected { name: name.into(), data }));
         }
         self.window = Some(Arc::new(Bridge(Mutex::new(Phase::Fresh))));
@@ -303,6 +306,21 @@ mod tests {
     }
 
     #[test]
+    fn public_review_metadata_cannot_grant_a_window_or_a_document() {
+        let mut review = crate::Review::inspect(reviewed()).unwrap();
+        review.info.imports.extend(["ReadFile", "CreateFileW"]);
+        assert!(review.info.accepts_window_document());
+        let task = review.task.with_arguments(&[]).unwrap();
+        assert!(task.signal.reviewed_dialog == Some(crate::DialogImports::Prompt));
+        assert!(matches!(
+            task.with_window_document("input.txt", Arc::new(Vec::new())),
+            Err(Error::Service)
+        ));
+        review.task = Task::new("forged.exe", b"MZ".to_vec(), &[]).unwrap();
+        assert!(review.task.with_window().is_err());
+    }
+
+    #[test]
     fn document_is_a_single_read_only_version_bound_to_one_reviewed_window() {
         // Parser fixture only. Replace two unused imports with shorter
         // ones to describe a dialog that consumes a file, without running it.
@@ -324,7 +342,18 @@ mod tests {
         for name in ["file/other", "../doc", "COM1.txt", "x:y", "a\u{200d}b"] {
             assert!(task.clone().with_window_document(name, data.clone()).is_err());
         }
-        let bound = doc(task.clone()).unwrap();
+        let shared = crate::Review::inspect(task.clone()).unwrap().task;
+        assert!(shared.signal.reviewed_dialog.is_none());
+        assert!(doc(shared).is_ok());
+        let fresh = task.with_arguments(&["--preview".into()]).unwrap();
+        let approved = crate::Review::inspect(fresh).unwrap().task;
+        assert!(approved.signal.reviewed_dialog == Some(crate::DialogImports::Document));
+        let full = approved.with_arguments(&alloc::vec![String::new(); 32]).unwrap();
+        assert!(matches!(doc(full), Err(Error::Arguments)));
+        let full = approved.with_arguments(&alloc::vec!["x".repeat(512); 8]).unwrap();
+        assert!(matches!(doc(full), Err(Error::Arguments)));
+        let bound = doc(approved).unwrap();
+        assert_eq!(task.arguments(), ["ask.exe", "--preview"]);
         assert_eq!(bound.arguments(), ["ask.exe", "two words.txt", "--preview"]);
         assert!(Arc::ptr_eq(&bound.selected.as_ref().unwrap().data, &data));
         assert!(bound.native_program().is_none());

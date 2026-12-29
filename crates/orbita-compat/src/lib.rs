@@ -29,8 +29,15 @@ pub struct Review {
 }
 impl Review {
     /// Inspect an immutable task without granting permission to save it.
-    pub fn inspect(task: Task) -> Result<Self> {
+    pub fn inspect(mut task: Task) -> Result<Self> {
         let info = task.inspect()?;
+        // Store only facts derived from this exact immutable source. Public
+        // review fields can change without authorizing a different program.
+        // If another owner already holds a signal, leave it untouched.
+        // Binding can always validate the bytes again on that path.
+        if let Some(state) = Arc::get_mut(&mut task.signal) {
+            state.reviewed_dialog = DialogImports::checked(&info);
+        }
         Ok(Self {
             task,
             info,
@@ -383,19 +390,60 @@ impl Output {
 
 /// Signal shared by the foreground terminal and its isolated worker.
 #[derive(Clone)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation(Arc<InvocationState>);
 impl Cancellation {
     /// Ask a worker to stop at the next checkpoint.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release)
+        self.0.cancelled.store(true, Ordering::Release)
     }
+}
+
+// One existing allocation per invocation. Only the cancellation flag can
+// change once another owner holds a reference to this state.
+#[derive(Default)]
+struct InvocationState {
+    cancelled: AtomicBool,
+    reviewed_dialog: Option<DialogImports>,
+}
+
+impl InvocationState {
     fn check(&self) -> Result<()> {
-        if self.0.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire) {
             Err(Error::Cancelled)
         } else {
             Ok(())
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogImports {
+    Prompt,
+    Document,
+}
+
+impl DialogImports {
+    fn checked(info: &Info) -> Option<Self> {
+        if info.accepts_window_document() {
+            Some(Self::Document)
+        } else {
+            info.requires_window().then_some(Self::Prompt)
+        }
+    }
+}
+
+fn valid_args(args: &[String], document: Option<&str>) -> bool {
+    if args.len() + usize::from(document.is_some()) > 32 {
+        return false;
+    }
+    let mut total = 0;
+    for arg in args.iter().map(String::as_str).chain(document) {
+        if arg.len() > 512 || !plain(arg) {
+            return false;
+        }
+        total += arg.len();
+    }
+    total <= 4096
 }
 
 struct Selected {
@@ -411,7 +459,7 @@ pub struct Task {
     argv: Arc<Vec<String>>,
     stdin: Option<Arc<Vec<u8>>>,
     selected: Option<Arc<Selected>>,
-    signal: Cancellation,
+    signal: Arc<InvocationState>,
     window: Option<Arc<dialog::Bridge>>,
 }
 
@@ -433,6 +481,13 @@ impl Task {
         let mut next =
             Self::from_snapshot(self.name(), self.source.clone(), self.stdin.clone(), args)?;
         next.selected = self.selected.clone();
+        // The bytes are identical. Preserve validated imports while
+        // keeping the cancellation flag private to this new invocation.
+        if let Some(imports) = self.signal.reviewed_dialog
+            && let Some(state) = Arc::get_mut(&mut next.signal)
+        {
+            state.reviewed_dialog = Some(imports);
+        }
         Ok(next)
     }
 
@@ -449,9 +504,7 @@ impl Task {
             || matches!(name, "" | "." | "..")
             || name.contains(['/', '\\'])
             || !plain(name)
-            || args.len() > 32
-            || args.iter().any(|s| s.len() > 512 || !plain(s))
-            || args.iter().map(String::len).sum::<usize>() > 4096
+            || !valid_args(args, None)
         {
             return Err(Error::Arguments);
         }
@@ -464,7 +517,7 @@ impl Task {
             stdin,
             selected: None,
             window: None,
-            signal: Cancellation(Arc::new(AtomicBool::new(false))),
+            signal: Arc::new(InvocationState::default()),
         })
     }
     /// Attach an explicitly selected stream, never an OS file, path or handle.
@@ -524,7 +577,7 @@ impl Task {
     }
     /// A cancellation handle independent of worker ownership.
     pub fn cancellation(&self) -> Cancellation {
-        self.signal.clone()
+        Cancellation(self.signal.clone())
     }
     /// Consume one explicit request with the background execution budget.
     pub fn run(self) -> Result<Output> {
