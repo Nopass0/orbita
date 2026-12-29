@@ -34,9 +34,9 @@ pub(crate) use preferences::Access;
 mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
-pub(crate) use read::Component;
 pub(crate) use read::SECTIONS;
 pub use read::{ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField};
+pub(crate) use read::{Component, Startup};
 mod web;
 pub(crate) use web::WebCall;
 mod spans;
@@ -249,6 +249,8 @@ pub(super) enum Call {
     GetClass,
     ClassName,
     FactoryInit,
+    ProviderInit,
+    ProviderContext,
     FactorySuper(Component),
     FactoryHelper(usize),
     AppInit,
@@ -355,6 +357,7 @@ pub(super) enum Unary {
 pub(super) enum ClassId {
     Activity(usize),
     Application,
+    Provider,
     FrameworkApplication,
     Class,
     String,
@@ -570,6 +573,7 @@ pub(super) struct Program {
     pub methods: Vec<Option<Method>>,
     pub entry: usize,
     pub factory: Option<read::Factory>,
+    pub provider: Option<read::Provider>,
     pub application: Option<read::Application>,
     // Keyed by the unique constructor index of the owning Activity.
     pub xml_clicks:
@@ -629,6 +633,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if owner == read::PROVIDER {
+            return read::provider_import(name, p);
+        }
         if owner == read::FACTORY {
             return read::factory_import(name, p);
         }

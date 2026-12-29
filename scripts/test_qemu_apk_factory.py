@@ -39,7 +39,8 @@ class FactoryTests(unittest.TestCase):
         check, rows = factory["events"], factory["EVENTS"]
         for arm in (False, True):
             self.assertEqual(len(check(serial(arm, rows), arm)), 7)
-            for invalid in [rows[1:], ((22, 24),) + rows[1:], rows[:1] + ((2, 2),) + rows[2:],
+            for invalid in [rows[1:], ((22, 24),) + rows[1:], ((31, 33),) + rows[1:],
+                            rows[:1] + ((2, 2),) + rows[2:],
                             rows[:4] + ((2, 2),) + rows[5:], rows[:4] + rows[:1] + rows[4:],
                             rows[:-1], rows + rows[-1:]]:
                 with self.assertRaises((RuntimeError, ValueError)):

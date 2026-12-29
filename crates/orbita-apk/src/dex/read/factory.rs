@@ -71,12 +71,13 @@ pub(in crate::dex) fn factory_import(name: &str, proto: &Proto) -> Result<Target
     })
 }
 
-// Only the two supported component types have a runtime entry. Resolving
+// Only the supported component types have a runtime entry. Resolving
 // another callback never causes the corresponding component to be started.
 pub(crate) struct Factory {
     pub init: usize,
     pub application: Option<usize>,
     pub activity: Option<usize>,
+    pub provider: Option<usize>,
     pub helper: Option<usize>,
 }
 
@@ -166,6 +167,7 @@ impl Definition {
             init: find(Role::Init).ok_or(Error::Framework)?,
             application: find(Role::Override(Component::Application)),
             activity: find(Role::Override(Component::Activity)),
+            provider: find(Role::Override(Component::Provider)),
             helper: find(Role::Helper),
         })
     }
@@ -305,9 +307,78 @@ mod tests {
             &["dev.orbita.application.NextActivity".into()],
             &[],
             "dev.orbita.application",
-            Some(APP),
-            Some(OWNER),
+            Startup {
+                application: Some(APP),
+                factory: Some(OWNER),
+                provider: Some("dev.orbita.application.JournalProvider"),
+            },
         )
+    }
+
+    #[test]
+    fn provider_needs_a_real_private_initializer_and_six_typed_overrides() {
+        let bytes = dex();
+        let unit = Tables::read(&bytes, &mut link::Budget::default()).unwrap();
+        let d = &unit.d;
+        let def = d
+            .section(96, 32, classes::MAX_CLASSES)
+            .unwrap()
+            .find(|&at| {
+                unit.class(d.word(at).unwrap()).unwrap()
+                    == "Ldev/orbita/application/JournalProvider;"
+            })
+            .unwrap();
+        let mut bodies = BTreeMap::new();
+        let definition = provider::Definition::read(&unit, def, &mut bodies).unwrap();
+        let binding = definition.bind(&unit, 0).unwrap();
+        let ctor = bodies[&binding.init].code;
+        let create = bodies[&binding.create].code;
+        let query = bodies
+            .iter()
+            .find_map(|(&i, b)| (unit.strings[unit.methods[i].name] == "query").then_some(b.code))
+            .unwrap();
+        assert_eq!(d.word(create + 12).unwrap(), 30);
+        assert_eq!(d.u16(query + 2).unwrap(), 6);
+        assert!(parse(bytes.clone()).is_ok());
+        let at = create + 16;
+        // No grant, registration, or provider lookup can be inferred from
+        // an erased return, a wrong receiver, or an arbitrary Context.
+        for (where_, value) in [
+            (def + 4, 0x401),
+            (def + 12, 4),
+            (def + 28, 4),
+            (ctor + 16, 0x106e),
+            (ctor + 20, 1),
+            (query + 2, 5),
+            (query + 16, 0x1112),
+            (query + 18, 0x010f),
+            (create + 6, 1),
+            (at, 0x1070),
+            (at + 4, 0),
+            (at + 6, 0x000a),
+            (at + 12, 0x1212),
+            (at + 14, 0x3072),
+            (at + 18, 0x2101),
+            (at + 22, 0x106e),
+            (at + 24, binding.create),
+            (at + 34, 0x1072),
+            (at + 40, 0x000a),
+            (at + 56, 0x2012),
+            (at + 58, 0x0011),
+        ] {
+            let mut bad = bytes.clone();
+            let change = u16::try_from(value).unwrap().to_le_bytes();
+            assert_ne!(bad[where_..where_ + 2], change);
+            bad[where_..where_ + 2].copy_from_slice(&change);
+            assert!(parse(bad).is_err(), "accepted {value:#x} at {where_:#x}");
+        }
+        for id in [binding.init, binding.create] {
+            let p = parse(bytes.clone()).unwrap();
+            let m = p.methods[id].as_ref().unwrap();
+            assert!(
+                provider::validate(None, id, usize::from(m.registers), &[], &m.ops, false).is_err()
+            );
+        }
     }
 
     #[test]

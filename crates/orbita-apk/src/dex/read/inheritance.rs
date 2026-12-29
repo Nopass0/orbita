@@ -59,21 +59,21 @@ pub(super) struct Hierarchy<'a> {
     pub bases: BTreeMap<&'a str, BaseAccess>,
     pub instances: BTreeMap<&'a str, u8>,
     pub factory: Option<&'a str>,
+    pub provider: Option<&'a str>,
     pub application: application::Chain<'a>,
 }
 
 impl<'a> Hierarchy<'a> {
     #[cfg(test)]
     pub fn read(units: &'a [Tables<'_>], launcher: &str, activities: &[String]) -> Result<Self> {
-        Self::package(units, launcher, activities, None, None)
+        Self::package(units, launcher, activities, Startup::default())
     }
 
     pub fn package(
         units: &'a [Tables<'_>],
         launcher: &str,
         activities: &[String],
-        application: Option<&str>,
-        factory: Option<&str>,
+        startup: Startup<'_>,
     ) -> Result<Self> {
         let descriptor = |name: &str| format!("L{};", name.replace('.', "/"));
         let mut tree = Self {
@@ -82,6 +82,7 @@ impl<'a> Hierarchy<'a> {
             bases: BTreeMap::new(),
             instances: BTreeMap::new(),
             factory: None,
+            provider: None,
             application: application::Chain::default(),
         };
         let mut edges = BTreeMap::new();
@@ -115,16 +116,17 @@ impl<'a> Hierarchy<'a> {
                 tree.connect(name, &edges)?;
             }
         }
-        if let Some(name) = application {
+        if let Some(name) = startup.application {
             tree.application = application::Chain::read(&edges, &tree, &descriptor(name))?;
         }
-        if let Some(name) = factory {
+        for (name, required) in [(startup.factory, FACTORY), (startup.provider, PROVIDER)] {
+            let Some(name) = name else { continue };
             let (&owner, &parent) = edges
                 .get_key_value(descriptor(name).as_str())
                 .ok_or(Error::Framework)?;
             if !valid_base(owner)
-                || parent != FACTORY
-                || edges.contains_key(FACTORY)
+                || parent != required
+                || edges.contains_key(required)
                 || owner == tree.launcher
                 || tree.declared.contains(owner)
                 || tree.application.contains(owner)
@@ -133,7 +135,11 @@ impl<'a> Hierarchy<'a> {
             {
                 return Err(Error::Framework);
             }
-            tree.factory = Some(owner);
+            if required == FACTORY {
+                tree.factory = Some(owner);
+            } else {
+                tree.provider = Some(owner);
+            }
         }
         Ok(tree)
     }

@@ -71,6 +71,26 @@ fn missing_or_foreign_factory_and_unavailable_providers_fail_before_launch() {
         wrong.components.push(("AppComponentFactory", owner.into()));
         assert!(wrong.load(&zip).is_err());
     }
+    let (owner, authority) = info.private_provider.as_ref().unwrap();
+    assert_eq!(owner, "dev.orbita.application.JournalProvider");
+    assert_eq!(authority, "dev.orbita.application.journal");
+    let mut missing = info.clone();
+    missing.private_provider = None;
+    assert!(matches!(missing.load(&zip), Err(Error::Framework)));
+    missing.components.retain(|(kind, _)| *kind != "Provider");
+    assert!(missing.load(&zip).is_err());
+    for wrong in [
+        "dev.orbita.application.JournalApplication",
+        "dev.orbita.application.JournalFactory",
+        "dev.orbita.application.StartActivity",
+        "dev.orbita.application.Foreign",
+        "android.content.ContentProvider",
+    ] {
+        let mut other = missing.clone();
+        other.private_provider = Some((wrong.into(), authority.clone()));
+        other.components.push(("Provider", wrong.into()));
+        assert!(other.load(&zip).is_err());
+    }
     let mut provider = info;
     provider
         .components

@@ -13,10 +13,19 @@ pub(super) enum Phase {
     Returned(Component),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProviderPhase {
+    Pending,
+    Constructed,
+    Attached,
+    Ready,
+}
+
 impl Component {
     fn callback(self, p: &Program) -> Result<Option<usize>> {
         Ok(match self {
             Self::Application => p.factory.as_ref().and_then(|f| f.application),
+            Self::Provider => p.factory.as_ref().and_then(|f| f.provider),
             Self::Activity => p.factory.as_ref().and_then(|f| f.activity),
             _ => return Err(Error::Framework),
         })
@@ -26,6 +35,7 @@ impl Component {
         match self {
             Self::Activity => Ok(Value::This),
             Self::Application => Ok(Value::Application),
+            Self::Provider => Ok(Value::Provider),
             _ => Err(Error::Framework),
         }
     }
@@ -35,6 +45,7 @@ impl State {
     pub(super) fn constructor(&self, p: &Program, kind: Component) -> Result<Option<usize>> {
         match kind {
             Component::Application => Ok(p.application.as_ref().map(|a| a.init)),
+            Component::Provider => Ok(Some(p.provider.as_ref().ok_or(Bad)?.init)),
             Component::Activity
                 if p.screens
                     .get(&self.intent.target)
@@ -62,6 +73,7 @@ impl State {
             || self.initialized
             || self.created
             || self.factory != p.factory.as_ref().map(|_| Phase::Ready)
+            || (kind == Component::Provider && self.provider != Some(ProviderPhase::Pending))
         {
             return Err(Bad);
         }
@@ -91,6 +103,61 @@ impl State {
             return Err(Bad);
         }
         self.factory = Some(Phase::Ready);
+        Ok(())
+    }
+
+    // attachInfo inherits the framework implementation: establish the
+    // Application context after successful construction, then enter the
+    // verified callback exactly once. No IPC endpoint or URI is published.
+    pub(super) fn start_provider(
+        &mut self,
+        p: &Program,
+        budget: Budget,
+        steps: usize,
+    ) -> Result<Budget> {
+        let provider = p.provider.as_ref().ok_or(Bad)?;
+        if self.provider != Some(ProviderPhase::Pending) {
+            return Err(Bad);
+        }
+        let mut budget = budget.next_application_phase(self, steps)?;
+        self.instantiate(p, Component::Provider, &mut budget)?;
+        if self.provider != Some(ProviderPhase::Constructed) {
+            return Err(Bad);
+        }
+        self.provider = Some(ProviderPhase::Attached);
+        let mut budget = budget.next_application_phase(self, steps)?;
+        let callback = Frame::new(p, provider.create, &[Value::Provider])?;
+        if self.run(p, callback, &mut budget)? != Some(Value::Int(1)) {
+            return Err(Bad);
+        }
+        self.provider = Some(ProviderPhase::Ready);
+        Ok(budget)
+    }
+
+    pub(super) fn provider_call(
+        &mut self,
+        p: &Program,
+        frame: &mut Frame,
+        target: Call,
+        args: &[Value],
+    ) -> Result<()> {
+        let provider = p.provider.as_ref().ok_or(Bad)?;
+        if self.initialized || self.attached || self.created || args != [Value::Provider] {
+            return Err(Bad);
+        }
+        match (target, self.provider) {
+            (Call::ProviderInit, Some(ProviderPhase::Pending))
+                if frame.method == provider.init && frame.ip == 1 =>
+            {
+                self.provider = Some(ProviderPhase::Constructed)
+            }
+            (Call::ProviderContext, Some(ProviderPhase::Attached))
+                if frame.method == provider.create =>
+            {
+                frame.result = Some(Value::Application)
+            }
+            _ => return Err(Bad),
+        }
         Ok(())
     }
 
@@ -337,7 +404,14 @@ mod tests {
     fn nested_intents_run_the_activity_factory_only_and_abort_transactionally() {
         let mut app = app();
         let f = app.program.factory.as_ref().unwrap();
-        for id in [f.init, f.application.unwrap()] {
+        let provider = app.program.provider.as_ref().unwrap();
+        for id in [
+            f.init,
+            f.application.unwrap(),
+            f.provider.unwrap(),
+            provider.init,
+            provider.create,
+        ] {
             app.program.methods[id].as_mut().unwrap().ops.clear();
         }
         app.click(3).unwrap();
@@ -356,8 +430,77 @@ mod tests {
     }
 
     #[test]
+    fn provider_callbacks_cannot_escape_the_cold_start_or_reset_its_budget() {
+        let app = app();
+        let p = &app.program;
+        let provider = p.provider.as_ref().unwrap();
+        let state = || {
+            let mut s = before_start(&app);
+            s.provider = Some(ProviderPhase::Pending);
+            s
+        };
+        let mut s = state();
+        let mut frame = Frame::new(p, provider.create, &[Value::Provider]).unwrap();
+        for phase in [
+            None,
+            Some(ProviderPhase::Pending),
+            Some(ProviderPhase::Constructed),
+            Some(ProviderPhase::Ready),
+        ] {
+            s.provider = phase;
+            assert!(
+                s.provider_call(p, &mut frame, Call::ProviderContext, &[Value::Provider])
+                    .is_err()
+            );
+        }
+        s.provider = Some(ProviderPhase::Attached);
+        assert!(
+            s.provider_call(p, &mut frame, Call::ProviderContext, &[Value::Application])
+                .is_err()
+        );
+        assert!(
+            s.provider_call(p, &mut frame, Call::ProviderContext, &[Value::This])
+                .is_err()
+        );
+        s.provider_call(p, &mut frame, Call::ProviderContext, &[Value::Provider])
+            .unwrap();
+        assert_eq!(frame.result, Some(Value::Application));
+        for fuel in [24, 25] {
+            let mut s = state();
+            let mut b = Budget::new(&s).unwrap();
+            b.steps = fuel;
+            let result = s.start_provider(p, b, p.application.as_ref().unwrap().steps);
+            if fuel == 24 {
+                assert!(matches!(result, Err(Error::Budget)));
+            } else {
+                let b = result.unwrap();
+                assert_eq!(b.steps, 0);
+                assert_eq!(s.provider, Some(ProviderPhase::Ready));
+                assert!(s.start_provider(p, Budget::new(&s).unwrap(), 0).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn provider_failure_after_apply_does_not_publish_a_screen_or_private_record() {
+        let mut package = crate::Package::inspect(
+            include_bytes!("../../tests/application/Application.apk").to_vec(),
+        )
+        .unwrap();
+        let p = package.program.as_mut().unwrap();
+        let id = p.provider.as_ref().unwrap().create;
+        let body = &mut p.methods[id].as_mut().unwrap().ops;
+        let [.., Op::Const(_, value), Op::Return(Some(_))] = body.as_mut_slice() else {
+            panic!()
+        };
+        assert_eq!(*value, 1);
+        *value = 0;
+        assert!(matches!(package.launch(), Err(Error::State)));
+    }
+
+    #[test]
     fn cold_start_never_skips_a_declared_method_or_retries_the_default() {
-        for i in 0..6 {
+        for i in 0..9 {
             let mut package = crate::Package::inspect(
                 include_bytes!("../../tests/application/Application.apk").to_vec(),
             )
@@ -369,6 +512,9 @@ mod tests {
                 f.application.unwrap(),
                 f.helper.unwrap(),
                 p.application.as_ref().unwrap().init,
+                f.provider.unwrap(),
+                p.provider.as_ref().unwrap().init,
+                p.provider.as_ref().unwrap().create,
                 f.activity.unwrap(),
                 p.screens[&p.entry].init,
             ][i];

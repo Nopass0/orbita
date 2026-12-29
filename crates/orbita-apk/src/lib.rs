@@ -288,6 +288,9 @@ pub struct Info {
     /// Declarative manifest requirements outside the Activity runtime.
     /// Each component kind comes from a fixed allowlist of framework names.
     pub components: Vec<(&'static str, String)>,
+    /// One eligible process-private provider (class, authority). This is
+    /// declarative metadata. It never grants a URI, IPC or filesystem access.
+    pub private_provider: Option<(String, String)>,
     /// Optional app icon resource referenced by the launcher or application.
     /// Only local static PNG entries are eligible for menu presentation.
     pub icon: Option<u32>,
@@ -539,23 +542,36 @@ impl Info {
         }
         // Providers may run even before Application.onCreate. A manifest
         // declaring one cannot silently start without its initialization.
-        if self.components.iter().any(|(kind, _)| *kind == "Provider") {
-            return Err(Error::Framework);
-        }
+        let mut providers = self
+            .components
+            .iter()
+            .filter(|(kind, _)| *kind == "Provider");
+        let provider = match (providers.next(), providers.next(), &self.private_provider) {
+            (None, None, None) => None,
+            (Some((_, owner)), None, Some((checked, _))) if owner == checked => {
+                Some(owner.as_str())
+            }
+            _ => return Err(Error::Framework),
+        };
         let mut program = dex::Program::parse_manifest(
             files,
             class,
             &self.activities,
             &self.activity_changes,
             &self.id,
-            self.components
-                .iter()
-                .find(|(kind, _)| *kind == "Application")
-                .map(|(_, name)| name.as_str()),
-            self.components
-                .iter()
-                .find(|(kind, _)| *kind == "AppComponentFactory")
-                .map(|(_, name)| name.as_str()),
+            dex::Startup {
+                application: self
+                    .components
+                    .iter()
+                    .find(|(kind, _)| *kind == "Application")
+                    .map(|(_, name)| name.as_str()),
+                factory: self
+                    .components
+                    .iter()
+                    .find(|(kind, _)| *kind == "AppComponentFactory")
+                    .map(|(_, name)| name.as_str()),
+                provider,
+            },
         )?;
         program.browser_callback = self.browser_callback.clone();
         program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;

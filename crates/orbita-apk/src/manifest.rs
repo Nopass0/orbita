@@ -16,6 +16,8 @@ struct Context {
     application: bool,
     disabled: bool,
     protected: bool,
+    local_process: bool,
+    seen_provider: bool,
     declared: BTreeSet<String>,
     exported: BTreeSet<String>,
     legacy_text: BTreeSet<String>,
@@ -45,6 +47,27 @@ fn qualified(id: &str, name: &str) -> Result<String> {
     } else {
         String::from(name)
     })
+}
+
+// Only an explicitly private, package-owned authority with the inherited
+// local process is eligible. A reference, nested rule or service attribute
+// must not be inferred as a harmless default from an unresolved value.
+fn private_authority<'a>(attrs: &Attrs<'a>, package: &str) -> Option<&'a str> {
+    if !attrs.yes("enabled")
+        || !matches!(
+            attrs.0.get("exported"),
+            Some(Value::Integer(0) | Value::String("false" | "0"))
+        )
+        || attrs
+            .0
+            .keys()
+            .any(|k| !matches!(*k, "name" | "authorities" | "enabled" | "exported"))
+    {
+        return None;
+    }
+    let authority = attrs.text("authorities")?;
+    let suffix = authority.strip_prefix(package)?.strip_prefix('.')?;
+    (authority.len() <= 220 && suffix.split('.').all(segment)).then_some(authority)
 }
 
 impl Visitor for Context {
@@ -95,6 +118,11 @@ impl Visitor for Context {
                 self.application = true;
                 self.disabled = !attrs.yes("enabled");
                 self.protected = attrs.0.contains_key("permission");
+                self.local_process = !self.disabled
+                    && !self.protected
+                    && !["process", "directBootAware", "isolatedProcess"]
+                        .iter()
+                        .any(|name| attrs.0.contains_key(*name));
                 if let Some(Value::Reference(id)) = attrs.0.get("icon") {
                     info.icon = Some(*id);
                 }
@@ -139,7 +167,24 @@ impl Visitor for Context {
                     _ => "Receiver",
                 };
                 let name = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
+                if kind == "Provider" {
+                    info.private_provider = if self.local_process && !self.seen_provider {
+                        private_authority(&attrs, &info.id)
+                            .map(|authority| (name.clone(), String::from(authority)))
+                    } else {
+                        None
+                    };
+                    self.seen_provider = true;
+                }
                 info.components.push((kind, name));
+            }
+            (3, "provider", _)
+                if info
+                    .components
+                    .last()
+                    .is_some_and(|(kind, _)| *kind == "Provider") =>
+            {
+                info.private_provider = None;
             }
             (2, "application", "activity" | "activity-alias") => {
                 self.activity = None;

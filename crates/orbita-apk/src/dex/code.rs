@@ -545,7 +545,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
-                        Call::FactoryInit => !matches!(code, 0x70 | 0x76),
+                        Call::FactoryInit | Call::ProviderInit => !matches!(code, 0x70 | 0x76),
+                        Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,

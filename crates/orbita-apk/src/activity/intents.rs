@@ -246,7 +246,7 @@ impl Budget {
     // A short Application bootstrap shares one protected execution root
     // and one decreasing step count. Other resources and opaque handles
     // are local to each callback, including its editors and string slots.
-    fn next_application_phase(self, state: &State, steps: usize) -> Result<Self> {
+    pub(super) fn next_application_phase(self, state: &State, steps: usize) -> Result<Self> {
         if steps > STEPS {
             // Preserve the per-callback limits of longer programs. Release
             // the old address space before the next phase can acquire one.
@@ -301,6 +301,13 @@ impl State {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
             groups: Default::default(),
+            provider: p.provider.as_ref().map(|_| {
+                if running.is_none() {
+                    factory::ProviderPhase::Pending
+                } else {
+                    factory::ProviderPhase::Ready
+                }
+            }),
             factory: p.factory.as_ref().map(|_| {
                 if running.is_none() {
                     factory::Phase::Cold
@@ -336,7 +343,9 @@ impl State {
         };
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
-        if running.is_none() && (p.factory.is_some() || p.application.is_some()) {
+        if running.is_none()
+            && (p.factory.is_some() || p.application.is_some() || p.provider.is_some())
+        {
             let mut budget = Budget::new(&state)?;
             if let Some(factory) = &p.factory {
                 let frame = Frame::new(p, factory.init, &[Value::Factory])?;
@@ -351,16 +360,19 @@ impl State {
                 )?;
             }
             state.instantiate(p, crate::dex::Component::Application, &mut budget)?;
-            if let Some(app) = &p.application {
-                for (handler, args) in [
-                    (app.attach, &[Value::Application, Value::BaseContext][..]),
-                    (app.create, &[Value::Application][..]),
-                ] {
-                    if let Some(id) = handler {
-                        budget = budget.next_application_phase(&state, app.steps)?;
-                        state.run(p, Frame::new(p, id, args)?, &mut budget)?;
-                    }
-                }
+            let steps = p.application.as_ref().map_or(0, |app| app.steps);
+            if let Some(id) = p.application.as_ref().and_then(|app| app.attach) {
+                budget = budget.next_application_phase(&state, steps)?;
+                let frame = Frame::new(p, id, &[Value::Application, Value::BaseContext])?;
+                state.run(p, frame, &mut budget)?;
+            }
+            if p.provider.is_some() {
+                budget = state.start_provider(p, budget, steps)?;
+            }
+            if let Some(id) = p.application.as_ref().and_then(|app| app.create) {
+                budget = budget.next_application_phase(&state, steps)?;
+                let frame = Frame::new(p, id, &[Value::Application])?;
+                state.run(p, frame, &mut budget)?;
             }
         }
         state.instantiate(

@@ -131,7 +131,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.extend((source / "CountApplication.java", source / "Ledger.java"))
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java",
-                            source / "JournalFactory.java"))
+                            source / "JournalFactory.java", source / "JournalProvider.java"))
         if example == "envelope":
             classes.append(source / "NoteActivity.java")
         if example == "pin":

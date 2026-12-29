@@ -779,6 +779,7 @@ fn component_factory_and_real_constructors_are_native_on_both_targets() {
     assert_eq!(t[h], [true]);
     for (id, kind) in [
         (f.application.unwrap(), Component::Application),
+        (f.provider.unwrap(), Component::Provider),
         (f.activity.unwrap(), Component::Activity),
     ] {
         let body = &p.methods[id].as_ref().unwrap().ops;
@@ -812,6 +813,10 @@ fn component_factory_and_real_constructors_are_native_on_both_targets() {
         f.application.unwrap(),
         app.init,
         h,
+        f.provider.unwrap(),
+        p.provider.as_ref().unwrap().init,
+        h,
+        p.provider.as_ref().unwrap().create,
         app.create.unwrap(),
     ]);
     assert_eq!(app.steps, cold.1);
@@ -825,7 +830,7 @@ fn component_factory_and_real_constructors_are_native_on_both_targets() {
     }
     assert_eq!(
         events,
-        [(31, 33), (9, 9), (37, 39), (5, 5), (9, 9), (37, 39), (2, 2)]
+        [(58, 62), (9, 9), (37, 39), (5, 5), (9, 9), (37, 39), (2, 2)]
     );
     assert_eq!(t[app.init], [true; 2]);
     assert_eq!(p.screens.len(), 2);

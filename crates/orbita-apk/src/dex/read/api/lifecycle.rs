@@ -6,7 +6,7 @@ const ROWS: usize = 16;
 const PREFIX: usize = 12;
 
 impl AndroidApi {
-    /// Identify the factory, Application and selected Activity methods,
+    /// Identify the factory, Application, eligible private provider and selected Activity methods,
     /// including a launcherless plain-text SEND receiver. Show only a short
     /// straight-line prefix. A known signature is only a resolver match.
     /// APK admission, callbacks and JNI are separate.
@@ -18,6 +18,9 @@ impl AndroidApi {
             if let Some((_, name)) = info.components.iter().find(|(k, _)| *k == tag) {
                 entries.push(Entry::new(tag, name));
             }
+        }
+        if let Some((provider, _)) = &info.private_provider {
+            entries.push(Entry::new("Provider", provider));
         }
         if let Some(class) = info.entry_activity() {
             entries.push(Entry::new("Activity", class));
@@ -155,6 +158,7 @@ impl Entry {
                         (self.kind, name.as_str(), signature.as_str()),
                         (_, "<clinit>" | "<init>", "()V")
                             | ("Application", "onCreate", "()V")
+                            | ("Provider", "onCreate", "()Z")
                             | (
                                 "Application",
                                 "attachBaseContext",

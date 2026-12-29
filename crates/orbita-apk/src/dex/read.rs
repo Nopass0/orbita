@@ -8,6 +8,9 @@ pub(crate) use application::Application;
 mod factory;
 pub(crate) use factory::{Component, Factory};
 pub(super) use factory::{FACTORY, factory_import};
+mod provider;
+pub(crate) use provider::Provider;
+pub(super) use provider::{PROVIDER, provider_import};
 mod classes;
 pub(super) mod fields;
 mod inheritance;
@@ -186,6 +189,13 @@ struct Tables<'a> {
     methods: Vec<Ref>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Startup<'a> {
+    pub application: Option<&'a str>,
+    pub factory: Option<&'a str>,
+    pub provider: Option<&'a str>,
+}
+
 impl Program {
     #[cfg(test)]
     pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
@@ -207,8 +217,10 @@ impl Program {
             activities,
             changes,
             package,
-            application,
-            None,
+            Startup {
+                application,
+                ..Default::default()
+            },
         )
     }
 
@@ -218,8 +230,7 @@ impl Program {
         activities: &[String],
         changes: &[u32],
         package: &str,
-        application: Option<&str>,
-        factory: Option<&str>,
+        startup: Startup<'_>,
     ) -> Result<Self> {
         if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
             return Err(Error::Multidex);
@@ -235,8 +246,12 @@ impl Program {
         }
         // A superclass can be declared in a later file. Check all local
         // tables before looking up its descriptor anywhere in the package.
-        let hierarchy =
-            inheritance::Hierarchy::package(&tables, launcher, activities, application, factory)?;
+        let hierarchy = inheritance::Hierarchy::package(&tables, launcher, activities, startup)?;
+        let Startup {
+            application,
+            factory,
+            provider,
+        } = startup;
         let mut links = link::Links::default();
         for unit in &tables {
             let syms = classes::read(unit, &hierarchy, package)?;
@@ -261,6 +276,7 @@ impl Program {
             arrays: Vec::new(),
             entry: usize::MAX,
             factory: None,
+            provider: None,
             application: None,
             screens: BTreeMap::new(),
             screen_names: None,
@@ -290,24 +306,37 @@ impl Program {
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
             return Err(Error::Framework);
         }
-        if factory.is_some() != out.factory.is_some() {
+        if factory.is_some() != out.factory.is_some()
+            || provider != out.provider.as_ref().map(|p| p.name.as_str())
+        {
             return Err(Error::Framework);
         }
         // Include the whole factory prologue in the short bootstrap's
         // shared fuel bound. No helper may be counted once and called twice.
-        if let (Some(app), Some(factory)) = (&mut out.application, &out.factory) {
+        if let Some(app) = &mut out.application {
             let method = |id: usize| out.methods.get(id).and_then(Option::as_ref).ok_or(Bad);
-            app.steps += method(factory.init)?.ops.len();
-            if let Some(id) = factory.application {
-                let body = method(id)?;
-                app.steps += body.ops.len();
-                for op in &body.ops {
-                    if let Op::Invoke {
-                        target: Call::FactoryHelper(id),
-                        ..
-                    } = op
-                    {
-                        app.steps += method(*id)?.ops.len();
+            if let Some(provider) = &out.provider {
+                app.steps += method(provider.init)?.ops.len() + method(provider.create)?.ops.len();
+            }
+            if let Some(factory) = &out.factory {
+                app.steps += method(factory.init)?.ops.len();
+                for id in [
+                    factory.application,
+                    out.provider.as_ref().and(factory.provider),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let body = method(id)?;
+                    app.steps += body.ops.len();
+                    for op in &body.ops {
+                        if let Op::Invoke {
+                            target: Call::FactoryHelper(id),
+                            ..
+                        } = op
+                        {
+                            app.steps += method(*id)?.ops.len();
+                        }
                     }
                 }
             }
@@ -480,6 +509,7 @@ impl<'a> Tables<'a> {
         let classes::Symbols {
             lineage,
             factory,
+            provider,
             owner,
             client,
             listeners,
@@ -504,6 +534,14 @@ impl<'a> Tables<'a> {
         let method_base = out.methods.len();
         if let Some(definition) = &factory
             && out.factory.replace(definition.bind(method_base)?).is_some()
+        {
+            return Err(Error::Framework);
+        }
+        if let Some(definition) = &provider
+            && out
+                .provider
+                .replace(definition.bind(self, method_base)?)
+                .is_some()
         {
             return Err(Error::Framework);
         }
@@ -536,6 +574,12 @@ impl<'a> Tables<'a> {
                 && m.class == definition.owner
             {
                 targets.push(definition.target(i, method_base)?);
+                continue;
+            }
+            if let Some(definition) = &provider
+                && m.class == definition.owner
+            {
+                targets.push(definition.target(i, name, proto)?);
                 continue;
             }
             if app.contains(owner_name) {
@@ -931,6 +975,7 @@ impl<'a> Tables<'a> {
             lineage.validate(self, links, i, code, registers, &ops)?;
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
+            provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
             bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;

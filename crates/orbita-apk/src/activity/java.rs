@@ -11,6 +11,7 @@ impl ClassId {
                 .and_then(|names| names.get(&index))
                 .ok_or(Bad)?,
             Self::Application => &program.application.as_ref().ok_or(Bad)?.name,
+            Self::Provider => &program.provider.as_ref().ok_or(Bad)?.name,
             Self::FrameworkApplication => "android.app.Application",
             Self::String => "java.lang.String",
             Self::Integer => "java.lang.Integer",
@@ -29,6 +30,8 @@ impl State {
                 }
                 Ok(ClassId::Activity(target))
             }
+            Value::Provider if p.provider.is_some() => Ok(ClassId::Provider),
+            Value::Class(ClassId::Provider) if p.provider.is_none() => Err(Bad),
             Value::Application if p.application.is_some() => Ok(ClassId::Application),
             Value::Application => Ok(ClassId::FrameworkApplication),
             Value::Class(ClassId::Activity(id)) if !p.screens.contains_key(&id) => Err(Bad),

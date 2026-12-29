@@ -9,6 +9,7 @@ pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
     pub factory: Option<factory::Definition>,
+    pub provider: Option<provider::Definition>,
     pub lineage: inheritance::Lineage,
     pub owner: usize,
     pub client: Option<usize>,
@@ -190,6 +191,7 @@ pub(super) fn read(
     let resources = format!("L{}/R", application_id.replace('.', "/"));
     let mut symbols = Symbols {
         factory: None,
+        provider: None,
         lineage: inheritance::Lineage::default(),
         owner: usize::MAX,
         client: None,
@@ -225,6 +227,10 @@ pub(super) fn read(
         let name = class(owner)?;
         let parent_id = d.word(def + 8)?;
         let parent = class(parent_id)?;
+        if Some(name) == hierarchy.provider {
+            symbols.provider = Some(provider::Definition::read(unit, def, &mut symbols.bodies)?);
+            continue;
+        }
         if Some(name) == hierarchy.factory {
             symbols.factory = Some(factory::Definition::read(unit, def, &mut symbols.bodies)?);
             continue;

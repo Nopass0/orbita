@@ -1,0 +1,298 @@
+//! Field-free process-private ContentProvider. Its constructor and onCreate
+//! are cold-start entry points. All abstract methods have to be present,
+//! typed, compiled and inert. No URI authority can be called externally.
+use super::*;
+
+pub(in crate::dex) const PROVIDER: &str = "Landroid/content/ContentProvider;";
+
+pub(in crate::dex) fn provider_import(name: &str, p: &Proto) -> Result<Target> {
+    let call = match (name, p.descriptor.as_str(), p.count) {
+        ("<init>", "()V", 0) => Call::ProviderInit,
+        ("getContext", "()Landroid/content/Context;", 0) => Call::ProviderContext,
+        _ => return Err(Error::Framework),
+    };
+    Ok(Target {
+        call,
+        argc: 1,
+        is_static: false,
+        returns: call == Call::ProviderContext,
+    })
+}
+
+pub(crate) struct Provider {
+    pub name: String,
+    pub init: usize,
+    pub create: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Init,
+    Create,
+    Query,
+    Type,
+    Insert,
+    Delete,
+    Update,
+}
+
+impl Role {
+    fn parse(direct: bool, access: usize, name: &str, proto: &Proto) -> Result<Self> {
+        let role = match (direct, access, name, proto.descriptor.as_str()) {
+            (true, 0x10001, "<init>", "()V") => Self::Init,
+            (false, 1 | 0x11, "onCreate", "()Z") => Self::Create,
+            (
+                false,
+                1 | 0x11,
+                "query",
+                "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+            ) => Self::Query,
+            (false, 1 | 0x11, "getType", "(Landroid/net/Uri;)Ljava/lang/String;") => Self::Type,
+            (
+                false,
+                1 | 0x11,
+                "insert",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+            ) => Self::Insert,
+            (
+                false,
+                1 | 0x11,
+                "delete",
+                "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+            ) => Self::Delete,
+            (
+                false,
+                1 | 0x11,
+                "update",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+            ) => Self::Update,
+            _ => return Err(Error::Framework),
+        };
+        let count = match role {
+            Self::Init | Self::Create => 0,
+            Self::Type => 1,
+            Self::Insert => 2,
+            Self::Delete => 3,
+            Self::Update => 4,
+            Self::Query => 5,
+        };
+        if proto.count != count {
+            return Err(Bad);
+        }
+        Ok(role)
+    }
+}
+
+pub(super) struct Definition {
+    pub owner: usize,
+    roles: BTreeMap<usize, Role>,
+}
+
+impl Definition {
+    pub fn read(unit: &Tables<'_>, at: usize, bodies: &mut BTreeMap<usize, Body>) -> Result<Self> {
+        let d = &unit.d;
+        let owner = d.word(at)?;
+        if !inheritance::valid_base(unit.class(owner)?)
+            || !matches!(d.word(at + 4)?, 1 | 0x11)
+            || unit.class(d.word(at + 8)?)? != PROVIDER
+            || d.word(at + 12)? != 0
+            || d.word(at + 28)? != 0
+        {
+            return Err(Error::Framework);
+        }
+        let mut p = d.data(d.word(at + 24)?, 1)?;
+        // No state, static initializer, interfaces, inherited overrides,
+        // native code or helpers outside this closed set of seven bodies.
+        if d.leb(&mut p)? != 0 || d.leb(&mut p)? != 0 || d.leb(&mut p)? != 1 || d.leb(&mut p)? != 6
+        {
+            return Err(Error::Framework);
+        }
+        let mut roles = BTreeMap::new();
+        for (direct, count) in [(true, 1), (false, 6)] {
+            let mut id = 0usize;
+            for _ in 0..count {
+                id = id.checked_add(d.leb(&mut p)?).ok_or(Bad)?;
+                let access = d.leb(&mut p)?;
+                let code = d.data(d.leb(&mut p)?, 4)?;
+                let m = unit.methods.get(id).ok_or(Bad)?;
+                if m.class != owner || d.u16(code + 6)? != 0 {
+                    return Err(Error::Framework);
+                }
+                let role = Role::parse(
+                    direct,
+                    access,
+                    unit.strings.get(m.name).ok_or(Bad)?,
+                    unit.protos.get(m.signature).ok_or(Bad)?,
+                )?;
+                if roles.values().any(|&r| r == role)
+                    || roles.insert(id, role).is_some()
+                    || bodies
+                        .insert(
+                            id,
+                            Body {
+                                code,
+                                access,
+                                bootstrap: None,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err(Error::Framework);
+                }
+            }
+        }
+        Ok(Self { owner, roles })
+    }
+
+    pub fn bind(&self, unit: &Tables<'_>, base: usize) -> Result<Provider> {
+        let descriptor = unit.class(self.owner)?;
+        let name = descriptor[1..descriptor.len() - 1].replace('/', ".");
+        let find = |role| {
+            self.roles
+                .iter()
+                .find_map(|(&id, &r)| (r == role).then_some(base + id))
+                .ok_or(Error::Framework)
+        };
+        Ok(Provider {
+            name,
+            init: find(Role::Init)?,
+            create: find(Role::Create)?,
+        })
+    }
+    pub fn target(&self, id: usize, name: &str, p: &Proto) -> Result<Target> {
+        if let Some(role) = self.roles.get(&id) {
+            return Ok(Target {
+                call: Call::Initializer,
+                argc: p.count + 1,
+                is_static: false,
+                returns: *role != Role::Init,
+            });
+        }
+        // javac may name the local owner of an inherited final method.
+        if name != "getContext" {
+            return Err(Error::Framework);
+        }
+        provider_import(name, p)
+    }
+}
+
+pub(super) fn validate(
+    definition: Option<&Definition>,
+    id: usize,
+    registers: usize,
+    code: &[u8],
+    ops: &[Op],
+    guarded: bool,
+) -> Result<()> {
+    let Some(role) = definition.and_then(|d| d.roles.get(&id)).copied() else {
+        return if ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Invoke {
+                    target: Call::ProviderInit | Call::ProviderContext,
+                    ..
+                }
+            )
+        }) {
+            Err(Error::Framework)
+        } else {
+            Ok(())
+        };
+    };
+    if guarded {
+        return Err(Error::Framework);
+    }
+    let valid = match (role, ops) {
+        (
+            Role::Init,
+            [
+                Op::Invoke {
+                    target: Call::ProviderInit,
+                    argc: 1,
+                    args,
+                },
+                Op::Return(None),
+            ],
+        ) => code.len() == 8 && inheritance::super_arguments(code[0], registers, 1, &args[..1]),
+        (Role::Create, [body @ .., Op::Const(dst, 0 | 1), Op::Return(Some(out))]) if dst == out => {
+            code.len() >= 4
+                && code[code.len() - 4] == 0x12
+                && code[code.len() - 2] == 0x0f
+                && bootstrap(registers, &code[..code.len() - 4], body)?
+        }
+        (Role::Type | Role::Query | Role::Insert, [Op::Const(dst, 0), Op::Return(Some(out))]) => {
+            dst == out && code.len() == 4 && code[0] == 0x12 && code[2] == 0x11
+        }
+        (Role::Delete | Role::Update, [Op::Const(dst, 0), Op::Return(Some(out))]) => {
+            dst == out && code.len() == 4 && code[0] == 0x12 && code[2] == 0x0f
+        }
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err(Error::Framework) }
+}
+
+// Straight-line startup only. Keep object and integer roles separate even
+// where decoded DEX operations share the same one-word representation.
+fn bootstrap(registers: usize, code: &[u8], ops: &[Op]) -> Result<bool> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Unknown,
+        This,
+        Context,
+        Text,
+        Private,
+        Preferences,
+        Editor,
+    }
+    use Kind::*;
+    let mut kinds = [Unknown; MAX_REGISTERS];
+    *kinds
+        .get_mut(registers.checked_sub(1).ok_or(Bad)?)
+        .ok_or(Bad)? = This;
+    let mut pending = Unknown;
+    let mut pc = 0;
+    for &op in ops {
+        let opcode = *code.get(pc).ok_or(Bad)?;
+        let prior = core::mem::replace(&mut pending, Unknown);
+        pc += match op {
+            Op::Const(dst, 0) if opcode == 0x12 => {
+                kinds[usize::from(dst)] = Private;
+                2
+            }
+            Op::Label(dst, _) if matches!(opcode, 0x1a | 0x1b) => {
+                kinds[usize::from(dst)] = Text;
+                if opcode == 0x1a { 4 } else { 6 }
+            }
+            Op::Result(dst) if prior != Unknown && opcode == 0x0c => {
+                kinds[usize::from(dst)] = prior;
+                2
+            }
+            Op::Invoke { target, argc, args } => {
+                let [a, b, c, ..] =
+                    args.map(|r| kinds.get(usize::from(r)).copied().unwrap_or(Unknown));
+                let virtual_call = matches!(opcode, 0x6e | 0x74);
+                let interface = matches!(opcode, 0x72 | 0x78);
+                pending = match (target, argc, a) {
+                    (Call::ProviderContext, 1, This) if virtual_call => Context,
+                    (Call::GetPackageName, 1, Context) if virtual_call => Text,
+                    (Call::Preferences(Access::Open), 3, Context)
+                        if virtual_call && b == Text && c == Private =>
+                    {
+                        Preferences
+                    }
+                    (Call::Preferences(Access::Edit), 1, Preferences) if interface => Editor,
+                    (Call::Preferences(Access::PutText), 3, Editor)
+                        if interface && b == Text && c == Text =>
+                    {
+                        Editor
+                    }
+                    (Call::Preferences(Access::Apply), 1, Editor) if interface => Unknown,
+                    _ => return Ok(false),
+                };
+                6
+            }
+            _ => return Ok(false),
+        };
+    }
+    Ok(pc == code.len())
+}

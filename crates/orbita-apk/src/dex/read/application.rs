@@ -782,8 +782,16 @@ mod tests {
         let units = files
             .each_ref()
             .map(|b| Tables::read(b, &mut budget).unwrap());
-        let mut tree =
-            inheritance::Hierarchy::package(&units, LAUNCHER, &[], Some(ENTRY), None).unwrap();
+        let mut tree = inheritance::Hierarchy::package(
+            &units,
+            LAUNCHER,
+            &[],
+            Startup {
+                application: Some(ENTRY),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let unit = &units[1];
         let syms = classes::read(unit, &tree, "dev.orbita.launchbase").unwrap();
         let on_create = |owner: &str| {

@@ -115,9 +115,14 @@ impl<'a> Links<'a> {
         // referenced method is static. Only a checked Intent may open it.
         for (&index, body) in &symbols.bodies {
             let m = &unit.methods[index];
-            // No factory method, including its identity helper, is a
-            // general helper or an external DEX call target.
-            if symbols.factory.as_ref().is_some_and(|f| m.class == f.owner) {
+            // No factory or provider method is a general helper
+            // or an external DEX call target.
+            if symbols.factory.as_ref().is_some_and(|f| m.class == f.owner)
+                || symbols
+                    .provider
+                    .as_ref()
+                    .is_some_and(|p| m.class == p.owner)
+            {
                 continue;
             }
             let method = unit.strings[m.name].as_str();

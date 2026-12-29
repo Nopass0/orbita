@@ -380,3 +380,71 @@ fn factory_names_are_qualified_and_only_explicitly_disabled_providers_are_inert(
     a.0.insert("appComponentFactory", Value::Reference(0x7f010001));
     assert_eq!(c.enter("manifest", "application", a, 1), Err(Bad));
 }
+
+#[test]
+fn only_one_explicit_local_provider_without_grants_or_rules_is_eligible() {
+    let provider = || {
+        attrs(&[
+            ("name", ".Sync"),
+            ("authorities", "dev.local.sync.provider"),
+            ("exported", "false"),
+        ])
+    };
+    let mut c = context(&[]);
+    c.enter("application", "provider", provider(), 2).unwrap();
+    assert_eq!(
+        c.info.private_provider,
+        Some(("dev.local.Sync".into(), "dev.local.sync.provider".into()))
+    );
+    c.enter("provider", "path-permission", attrs(&[]), 3)
+        .unwrap();
+    assert_eq!(c.info.private_provider, None);
+    let mut c = context(&[]);
+    for _ in 0..2 {
+        c.enter("application", "provider", provider(), 2).unwrap();
+        c.leave("provider", 2);
+    }
+    assert_eq!(c.info.private_provider, None);
+    for (name, value) in [
+        ("authorities", "dev.local"),
+        ("authorities", "dev.local.other;dev.local.second"),
+        ("authorities", "dev.locale.spoof"),
+        ("authorities", "dev.local../other"),
+        ("authorities", "dev.local..missing"),
+        ("authorities", "other.local.sync"),
+        ("exported", "true"),
+        ("grantUriPermissions", "true"),
+        ("readPermission", "dev.local.SECRET"),
+        ("writePermission", "dev.local.SECRET"),
+        ("permission", "dev.local.SECRET"),
+        ("process", ":remote"),
+        ("directBootAware", "true"),
+        ("multiprocess", "true"),
+        ("initOrder", "1"),
+    ] {
+        let mut a = provider();
+        a.0.insert(name, Value::String(value));
+        let mut c = context(&[]);
+        c.enter("application", "provider", a, 2).unwrap();
+        assert_eq!(c.info.private_provider, None, "{name} {value}");
+        assert_eq!(c.info.components[0].0, "Provider");
+    }
+    for name in ["enabled", "exported", "authorities"] {
+        let mut a = provider();
+        a.0.insert(name, Value::Reference(0x7f010000));
+        assert!(private_authority(&a, "dev.local").is_none());
+    }
+    let mut a = provider();
+    a.0.remove("exported");
+    assert!(private_authority(&a, "dev.local").is_none());
+    for app in [
+        ("enabled", "false"),
+        ("permission", "dev.local.S"),
+        ("process", ":remote"),
+        ("directBootAware", "true"),
+    ] {
+        let mut c = context(&[app]);
+        c.enter("application", "provider", provider(), 2).unwrap();
+        assert!(c.info.private_provider.is_none());
+    }
+}

@@ -20,9 +20,9 @@ APK = HERE.parent / "crates/orbita-apk/tests/application/Application.apk"
 SOURCE = "/home/user/Загрузки/Application.apk"
 SAVED = "/home/user/Android/dev.orbita.application.apk"
 STATE = devices["JOURNAL"]
-# Factory and Application in one root. The two other triples each cover a
-# factory call plus constructor, onCreate and onClick in that order.
-EVENTS = ((31, 33), (9, 9), (37, 39), (5, 5), (9, 9), (37, 39), (2, 2))
+# Factory, Application and the private provider share one cold start. Each
+# Activity then uses its own factory call, onCreate and onClick events.
+EVENTS = ((58, 62), (9, 9), (37, 39), (5, 5), (9, 9), (37, 39), (2, 2))
 
 
 def events(text, arm):

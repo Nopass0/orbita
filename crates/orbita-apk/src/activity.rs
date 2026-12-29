@@ -352,6 +352,7 @@ impl Activity {
 enum Value {
     // Opaque identities scoped to the verified package's startup.
     Factory,
+    Provider,
     PackageLoader,
     This,
     Application,
@@ -561,6 +562,7 @@ impl Object {
 #[derive(Clone)]
 struct State {
     factory: Option<factory::Phase>,
+    provider: Option<factory::ProviderPhase>,
     groups: collections::Groups,
     instances: Vec<instances::Instance>,
     listener_owner: Option<Arc<()>>,
@@ -1744,6 +1746,10 @@ impl State {
                         }
                         Call::FactoryInit | Call::FactorySuper(_) | Call::FactoryHelper(_) => {
                             self.factory_call(p, frame, target, params)?
+                        }
+                        Call::ProviderInit | Call::ProviderContext => {
+                            self.provider_call(p, frame, target, params)?;
+                            None
                         }
                         Call::AppInit | Call::AppAttach | Call::AppCreate => {
                             let app = p.application.as_ref().ok_or(Bad)?;

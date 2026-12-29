@@ -10,7 +10,8 @@ public final class JournalApplication extends Application {
         SharedPreferences journal = getApplicationContext()
                 .getSharedPreferences("journal", MODE_PRIVATE);
         int count = journal.getInt("launches", 0);
+        String owner = journal.getString("prepared_by", "missing provider");
         journal.edit().putInt("launches", count + 1)
-                .putString("owner", getPackageName()).apply();
+                .putString("owner", owner).remove("prepared_by").apply();
     }
 }

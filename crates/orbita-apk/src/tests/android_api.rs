@@ -73,7 +73,12 @@ fn entry_method_report_checks_all_dex_files_without_launching_the_apk() {
     let app = include_bytes!("../../tests/application/Application.apk");
     let report = AndroidApi::lifecycle(app).unwrap().join("\n");
     assert!(report.starts_with("AppComponentFactory Ldev/orbita/application/JournalFactory;"));
-    for method in ["<init>", "instantiateApplication", "instantiateActivity"] {
+    for method in [
+        "<init>",
+        "instantiateApplication",
+        "instantiateProvider",
+        "instantiateActivity",
+    ] {
         assert!(report.contains(&format!(
             "known signature Landroid/app/AppComponentFactory;->{method}("
         )));
@@ -81,6 +86,9 @@ fn entry_method_report_checks_all_dex_files_without_launching_the_apk() {
     assert!(report.contains("Application Ldev/orbita/application/JournalApplication;"));
     assert!(report.contains("known signature Landroid/app/Application;-><init>()V"));
     assert!(report.contains("known signature Landroid/app/Application;->onCreate()V"));
+    assert!(report.contains("Provider Ldev/orbita/application/JournalProvider;"));
+    assert!(report.contains("known signature Landroid/content/ContentProvider;-><init>()V"));
+    assert!(report.contains("onCreate()Z"));
     assert!(report.contains("Activity Ldev/orbita/application/StartActivity;"));
     assert!(!report.contains("Application launches"));
     assert!(!report.contains("NextActivity"));
