@@ -7,6 +7,8 @@ use alloc::{format, rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{cell::{Cell, OnceCell}, ops::Range};
 use orbita_fs::{AccessRequest, FileSource, InodeId, MemoryVolume};
 
+#[cfg(feature = "source-resource-stats")]
+mod stats;
 #[cfg(feature = "source-tools")]
 pub(crate) mod tools;
 #[cfg(feature = "source-tools")]
@@ -187,6 +189,8 @@ impl Plan {
                 header: OnceCell::new(),
                 #[cfg(feature = "source-outcome")]
                 counts: Cell::new([0; 3]),
+                #[cfg(feature = "source-resource-stats")]
+                maps: Cell::default(),
             });
             let member = Member::new(path.into(), input.len, reader.clone());
             store.pending.files.insert(path.into(), Rc::new(member));
@@ -214,6 +218,8 @@ struct Data {
     // and map requests. The admission probe above is not a client read.
     #[cfg(feature = "source-outcome")]
     counts: Cell<[u64; 3]>,
+    #[cfg(feature = "source-resource-stats")]
+    maps: Cell<stats::Maps>,
 }
 
 impl Data {
@@ -260,6 +266,10 @@ impl Reader for Data {
             out[..cached].copy_from_slice(&header[range.start..range.start + cached]);
         }
         self.file.read(range.start + cached, &mut out[cached..])?;
+        #[cfg(feature = "source-resource-stats")]
+        if rights == Some(1) && !range.is_empty() {
+            self.mapping(range.len(), range.len() - cached);
+        }
         #[cfg(feature = "source-outcome")]
         if !range.is_empty() {
             self.count(if rights.is_some() { 2 } else { 1 }, range.len() as u64);

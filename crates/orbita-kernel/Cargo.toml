@@ -32,6 +32,10 @@ desktop-usb-fast = [
 ]
 # Optional read-only, non-executable data next to each explicitly chosen program.
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
+# Observe first and repeated data mappings before the first accepted frame.
+desktop-usb-resource-stats = [
+    "desktop-usb-outcome", "desktop-usb-resources", "orbita-linux-abi/source-resource-stats",
+]
 # One explicitly pinned, independently verified subordinate program.
 desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tools"]
 # Independently pinned, range-verified browser and its sole crash reporter.

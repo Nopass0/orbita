@@ -37,6 +37,8 @@ source-desktop-extra = ["source-desktop-index", "orbita-compat/source-desktop-ex
 archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
 # Optional immutable siblings of one explicitly selected USB program.
 source-resources = ["source-desktop-disk"]
+# Measure complete and partial data mappings, without retaining any new bytes.
+source-resource-stats = ["source-resources", "source-outcome"]
 # An executable may have a separately admitted, immutable child. Data remains non-executable.
 source-tools = ["source-resources", "source-system", "orbita-compat/source-desktop-tool"]
 # An explicitly paired disk-backed browser and one verified reporting helper.

@@ -15,6 +15,7 @@ import time
 import desktop_browser
 import desktop_browser_page
 import desktop_child_report
+import desktop_resource_counts
 import desktop_release as release
 import desktop_reuse as reuse
 import desktop_reuse_pair as paired
@@ -234,6 +235,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["keyboard"] = desktop_browser_page.keyboard(before, after, job)
         report["child_history"] = desktop_child_report.read(before, after, job)
         report.update(page=page.report, result=result, navigation_confirmed=result == "offline_page_rendered")
+    counts = desktop_resource_counts.parse(before, after, job)
+    if counts is not None:
+        report["resource_counts"] = counts
     if dialog is not None:
         dialog.finish(report, before, after, root / "packages.img")
         result = report["result"]

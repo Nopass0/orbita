@@ -445,6 +445,13 @@ impl<'a> Desktop<'a> {
         [0; 5]
     }
 
+    /// Complete and partial read-only mapping inputs for this source family.
+    /// Counts successful delivery of bytes, not subsequent VM installation.
+    #[cfg(all(feature = "source-resource-stats", not(target_os = "orbita")))]
+    pub fn resource_stats(&self) -> Option<impl core::fmt::Display> {
+        Some(self.machine.fs.resources.as_ref()?.stats())
+    }
+
     /// Numeric categories and recent dispatches for a failed USB launch.
     /// The returned view borrows this stopped process and reads no new user data.
     #[cfg(feature = "source-outcome")]
