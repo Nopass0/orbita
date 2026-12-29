@@ -74,7 +74,7 @@ impl Inspector {
         for index in 0..frames {
             let line = u32::from_le_bytes(input.bytes()?);
             if line == 0
-                || line > orbita_web::WIDE_CLASSIC_SCRIPT_BYTES as u32 + 1
+                || line > orbita_web::LARGE_CLASSIC_SCRIPT_BYTES as u32 + 1
                 || (index == 0 && line > last)
             {
                 return Err(Fault::Message);

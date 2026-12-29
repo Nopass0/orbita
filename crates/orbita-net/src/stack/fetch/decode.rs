@@ -77,7 +77,7 @@ impl Decoder {
     /// must also qualify before a single byte enters the body buffer.
     pub(super) fn browser_script(&mut self, max_bytes: usize) {
         self.script =
-            (max_bytes > BODY).then_some(max_bytes.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES));
+            (max_bytes > BODY).then_some(max_bytes.min(orbita_web::LARGE_CLASSIC_SCRIPT_BYTES));
     }
 
     pub(super) fn script_limit(&self) -> Option<usize> {

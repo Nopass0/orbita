@@ -69,6 +69,14 @@ impl ScriptMemory {
         frames >= LARGE + HEADROOM && heap >= HEAP + (160 << 20)
     }
 
+    /// The extra source capacity can overlap six encoded and decoded
+    /// responses, a 16 MiB history ring and an IPC copy. Require 112 MiB
+    /// of additional free heap above the 8 MiB profile, plus room for the
+    /// worker. This does not reserve or replenish any physical pages.
+    pub fn large_classic(frames: u64, heap: usize) -> bool {
+        cfg!(target_arch = "x86_64") && frames >= 1024 * MIB / PAGE && heap >= 320 << 20
+    }
+
     /// Plan only a validated, import-free Linux PIE. A low fixed image
     /// needs a separate lease, so its original threshold stays in force.
     /// `app_bytes` and `jobs` come from the kernel's desktop configuration.
@@ -168,6 +176,17 @@ impl Compact {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_classics_cannot_replace_the_smaller_memory_profile() {
+        let frames = 1024 * MIB / PAGE;
+        let heap = 320 << 20;
+        assert_eq!(ScriptMemory::large_classic(frames, heap), cfg!(target_arch = "x86_64"));
+        for (f, h) in [(frames - 1, heap), (frames, heap - 1)] {
+            assert!(!ScriptMemory::large_classic(f, h));
+            assert!(ScriptMemory::wide_classic(f, h));
+        }
+    }
+
     #[test]
     fn wide_classics_require_both_heap_and_physical_headroom() {
         let frames = LARGE + HEADROOM;

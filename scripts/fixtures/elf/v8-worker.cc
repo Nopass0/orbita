@@ -87,7 +87,7 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
         }
         if (length > input.size() - offset) return false;
         switch (mode) {
-            case 0: if (length > kClassic) return false; break;
+            case 0: if (length > classic_limit()) return false; break;
 #ifdef ORBITA_V8_STATIC
             case 2: case 6: if (length > kBody) return false; break;
 #endif
@@ -283,7 +283,7 @@ public:
         if (++link.seq == 0) return false;
         link.calls = 0;
         Bytes input;
-        if (!receive(input, link.seq, kBatch, kRequest)) return false;
+        if (!receive(input, link.seq, kBatch, classic_limit() + kBody)) return false;
 #ifdef ORBITA_V8_STATIC
         // The isolate already exists. Count only setup after the first
         // request, never time spent waiting for the next fragment.
@@ -403,7 +403,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 #if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
     if (argc == 1) {
         const char *profile = std::getenv("ORBITA_V8_DOCUMENT_HEAP");
-        if (profile && std::strcmp(profile, "96") == 0) old_mib = 96;
+        if (profile && std::strcmp(profile, "96") == 0) {
+            old_mib = 96;
+            const char *bytes = std::getenv("ORBITA_V8_CLASSIC_MIB");
+            orbita::large_document = bytes && std::strcmp(bytes, "12") == 0;
+        }
     }
 #endif
     params.constraints.set_max_old_generation_size_in_bytes(old_mib << 20);

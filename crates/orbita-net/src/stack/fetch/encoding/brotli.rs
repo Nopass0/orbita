@@ -14,6 +14,12 @@ const PER_RESPONSE: usize = 8 * 1024 * 1024;
 // and previous (at most 4 MiB) buffers coexist. Bound their slack and all
 // other decoder allocations to the same account. Nothing is preallocated.
 const WIDE_SCRIPT: usize = 13 * 1024 * 1024;
+// WBITS 24 can grow its ring from 8 to 16 MiB. Allow exactly one
+// such allocation plus slack in a separate account. Small responses,
+// prior rings, tables and other decoder state still share the old limit.
+const LARGE_SCRIPT: usize = 25 << 20;
+const LARGE_HISTORY: usize = 17 << 20;
+static HISTORY: AtomicUsize = AtomicUsize::new(0);
 const ALL_RESPONSES: usize = 16 * 1024 * 1024;
 static CHARGED: AtomicUsize = AtomicUsize::new(0);
 const MEMORY: &str = "Недостаточно памяти для распаковки Brotli";
@@ -31,9 +37,17 @@ struct Account {
     limit: usize,
 }
 impl Account {
+    fn pool(&self, bytes: usize) -> (&'static AtomicUsize, usize) {
+        if self.limit == LARGE_SCRIPT && bytes > WIDE_SCRIPT {
+            (&HISTORY, LARGE_HISTORY)
+        } else {
+            (&CHARGED, ALL_RESPONSES)
+        }
+    }
     fn reserve(&self, bytes: usize) -> bool {
         if charge(&self.bytes, bytes, self.limit) {
-            if charge(&CHARGED, bytes, ALL_RESPONSES) {
+            let (pool, limit) = self.pool(bytes);
+            if charge(pool, bytes, limit) {
                 return true;
             }
             self.bytes.fetch_sub(bytes, Ordering::Relaxed);
@@ -43,7 +57,7 @@ impl Account {
     }
     fn release(&self, bytes: usize) {
         self.bytes.fetch_sub(bytes, Ordering::Relaxed);
-        CHARGED.fetch_sub(bytes, Ordering::Relaxed);
+        self.pool(bytes).0.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 
@@ -116,7 +130,10 @@ impl Decoder {
         // itself never selects the larger allowance.
         let wide = script.is_some_and(|n| n > orbita_web::CLASSIC_SCRIPT_BYTES)
             && bytes.first().copied().is_some_and(Self::wide_window);
-        Self::with_limit(bytes, if wide { WIDE_SCRIPT } else { PER_RESPONSE })
+        let large = script.is_some_and(|n| n > orbita_web::WIDE_CLASSIC_SCRIPT_BYTES)
+            && bytes.first().is_some_and(|&first| first & 15 == 15);
+        let limit = if large { LARGE_SCRIPT } else if wide { WIDE_SCRIPT } else { PER_RESPONSE };
+        Self::with_limit(bytes, limit)
     }
     fn with_limit(bytes: &[u8], limit: usize) -> Result<Box<Self>, &'static str> {
         // WBITS is the first 1, 4 or 7 bits, least significant first.
@@ -165,13 +182,13 @@ impl Decoder {
             &mut self.total,
             &mut self.state,
         );
-        let limit = output_limit.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES);
+        let limit = output_limit.min(orbita_web::LARGE_CLASSIC_SCRIPT_BYTES);
         if self.account.denied.load(Ordering::Relaxed) {
             // A final block past 8 MiB can request a 16 MiB ring before
             // any bytes are returned. Only diagnose size if the decoder
             // actually read the data-block length and ran out of room
             // growing an unwrapped ring. Otherwise retain the memory error.
-            if self.account.limit == WIDE_SCRIPT
+            if matches!(self.account.limit, WIDE_SCRIPT | LARGE_SCRIPT)
                 && matches!(
                     self.state.error_code,
                     BrotliDecoderErrorCode::BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_1
@@ -276,6 +293,34 @@ mod tests {
         block.fill(0);
         page.advance(&normal[pos..], &mut block, usize::MAX).unwrap();
         assert_eq!(block, [b'a'; 32]);
+    }
+
+    #[test]
+    fn extra_wbits24_ring_is_exclusive_and_released_on_cancellation() {
+        let _budget = super::super::tests::large_brotli_case();
+        let large = Some(orbita_web::LARGE_CLASSIC_SCRIPT_BYTES);
+        // Quality 7, WBITS 24, one final block of twelve MiB of 'a'.
+        let data = [159, 255, 255, 191, 0, 36, 194, 226, 177, 64, 114, 239, 127, 1];
+        let mut older = Decoder::new(&data, Some(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES)).unwrap();
+        let mut block = [0; 16];
+        assert_eq!(older.advance(&data, &mut block, 8 << 20), Err(LARGE));
+        assert_eq!(HISTORY.load(Ordering::Relaxed), 0);
+        drop(older);
+        let mut first = Decoder::new(&data, large).unwrap();
+        let owner = first.account.clone();
+        assert_eq!(HISTORY.load(Ordering::Relaxed), 0);
+        assert_eq!(first.advance(&data, &mut block, 12 << 20).unwrap().1, block.len());
+        assert_eq!(block, [b'a'; 16]);
+        assert!((16 << 20..=LARGE_HISTORY).contains(&HISTORY.load(Ordering::Relaxed)));
+        let mut other = Decoder::new(&data, large).unwrap();
+        assert_eq!(other.advance(&data, &mut block, 12 << 20), Err(MEMORY));
+        drop(other);
+        assert!(CHARGED.load(Ordering::Relaxed) <= ALL_RESPONSES);
+        drop(first);
+        assert_eq!(owner.bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(HISTORY.load(Ordering::Relaxed), 0);
+        let mut next = Decoder::new(&data, large).unwrap();
+        assert!(next.advance(&data, &mut block, 12 << 20).is_ok());
     }
 
     #[test]

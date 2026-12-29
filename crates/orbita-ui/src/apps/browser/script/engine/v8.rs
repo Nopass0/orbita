@@ -10,7 +10,7 @@ mod timing;
 
 use super::{Batch, CallStep, Change, Engine, Fault, Mode, State};
 use crate::apps::browser::{css, resources::canvas, worker::Work};
-use crate::system::{SystemPort, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
+use crate::system::{SystemPort, V8_LARGE_REQUEST_LIMIT, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{str, task::Poll};
 use orbita_js::{BUNDLE_BYTES, CanvasFrame, MESSAGE_BYTES, StyleQuery};
@@ -58,14 +58,17 @@ fn encode(
 ) -> Result<(Vec<u8>, u32), Fault> {
     let options = inspector.as_ref().map(|debug| debug.options());
     let prefix = if options.is_some() { 7 } else { 5 };
-    let capacity = limit.min(V8_REQUEST_LIMIT);
+    let capacity = limit.min(V8_LARGE_REQUEST_LIMIT);
     let (mut size, mut count, mut scripts) = (12 + options.as_ref().map_or(0, Vec::len), 0, 0);
     for step in batch.queue.iter().take(MAX_STEPS) {
         let limit = match step.mode {
             Mode::Browser => 0,
             Mode::Message => MESSAGE_BYTES,
             Mode::Base => URL_LIMIT,
-            Mode::Script if step.bundle && capacity == V8_REQUEST_LIMIT => {
+            Mode::Script if step.bundle && limit == V8_LARGE_REQUEST_LIMIT => {
+                orbita_web::LARGE_CLASSIC_SCRIPT_BYTES
+            }
+            Mode::Script if step.bundle && limit == V8_REQUEST_LIMIT => {
                 orbita_web::WIDE_CLASSIC_SCRIPT_BYTES
             }
             Mode::Script if step.bundle => BUNDLE_BYTES,
@@ -231,7 +234,7 @@ impl Remote {
         }
     }
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
-        if bytes.len() > self.port.request_limit().min(V8_REQUEST_LIMIT) {
+        if bytes.len() > self.port.request_limit().min(V8_LARGE_REQUEST_LIMIT) {
             return Err(Fault::Capacity);
         }
         if !self.port.send(bytes) {
@@ -620,6 +623,26 @@ mod tests {
             frame(2, &mut batch, V8_REQUEST_LIMIT),
             Err(Fault::Capacity)
         ));
+    }
+
+    #[test]
+    fn only_an_explicit_large_frame_carries_one_twelve_mib_classic() {
+        let mut batch = Batch::default();
+        let cap = orbita_web::LARGE_CLASSIC_SCRIPT_BYTES;
+        batch.script(String::new(), " ".repeat(cap), false, true, None);
+        for limit in [V8_REQUEST_LIMIT, V8_LARGE_REQUEST_LIMIT - 1, usize::MAX] {
+            assert!(matches!(frame(1, &mut batch, limit), Err(Fault::Capacity)));
+        }
+        let (data, count) = frame(1, &mut batch, V8_LARGE_REQUEST_LIMIT).unwrap();
+        // The base URL is a separate command even when it is empty.
+        assert_eq!((data.len(), count), (HEADER + 3 + 2 * 5 + cap, 1));
+        assert_eq!(&data[10..12], &2u16.to_le_bytes());
+        for (len, module, bundle) in [(cap + 1, false, true), (MESSAGE_BYTES + 1, true, false),
+                                       (MESSAGE_BYTES + 1, false, false)] {
+            let mut batch = Batch::default();
+            batch.script(String::new(), " ".repeat(len), module, bundle, None);
+            assert!(matches!(frame(1, &mut batch, V8_LARGE_REQUEST_LIMIT), Err(Fault::Capacity)));
+        }
     }
 
     #[test]

@@ -140,7 +140,7 @@ impl Inflating {
     ) -> Result<Self, &'static str> {
         let (limit, large) = script.map_or((LIMIT, LARGE), |n| {
             (
-                n.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES),
+                n.min(orbita_web::LARGE_CLASSIC_SCRIPT_BYTES),
                 super::decode::SCRIPT_LARGE,
             )
         });
@@ -200,7 +200,13 @@ impl Inflating {
             if out.capacity() < at + cap {
                 // The document can have a non-power-of-two budget left.
                 let target = (at + cap).next_power_of_two().min(self.limit);
-                out.try_reserve_exact(target - at).map_err(|_| self.large)?;
+                out.try_reserve_exact(target - at).map_err(|_| {
+                    if self.large == super::decode::SCRIPT_LARGE {
+                        "Недостаточно памяти для ответа HTTP"
+                    } else {
+                        self.large
+                    }
+                })?;
             }
             out.resize(at + cap, 0);
             &mut out[at..]

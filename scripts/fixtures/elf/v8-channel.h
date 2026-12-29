@@ -12,6 +12,7 @@
 #include <unistd.h>
 #ifdef ORBITA_V8_STATIC
 #include <memory>
+#include <new>
 #include "v8-timing.h"
 #endif
 
@@ -28,8 +29,16 @@ __attribute__((used,retain,aligned(16)))
 static const char wide_classic_protocol[] = "OBV1:CLASSIC08MB";
 static_assert(sizeof(wide_classic_protocol) - 1 == 16);
 constexpr size_t kClassic = 8u << 20;
+__attribute__((used,retain,aligned(16)))
+static const char large_classic_protocol[] = "OBV1:CLASSIC12MB";
+static_assert(sizeof(large_classic_protocol) - 1 == 16);
+constexpr size_t kLargeClassic = 12u << 20;
+// Set once from the unprivileged document startup, never by an OBV1 frame.
+inline bool large_document = false;
+inline size_t classic_limit() { return large_document ? kLargeClassic : kClassic; }
 #else
 constexpr size_t kClassic = kBundle;
+inline size_t classic_limit() { return kClassic; }
 #endif
 constexpr size_t kRequest = kClassic + kBody;
 constexpr size_t kHeader = 9;
@@ -71,9 +80,19 @@ inline bool receive(Bytes &data, U32 expected, Byte kind, size_t limit = kLegacy
     // touching the entire allowance on every nested URL/CSS query.
     // Copy only the bytes the kernel actually wrote. No pointer into
     // this scratch area survives a nested callback or a parked read.
-    static Byte scratch[kRequest];
-    static size_t ceiling = kRequest;
+    static Byte normal[kRequest];
+    static size_t ceiling = classic_limit() + kBody;
     limit = std::min(limit, ceiling);
+    Byte *scratch = normal;
+#ifdef ORBITA_V8_STATIC
+    // Do not enlarge the process BSS on compact machines or SDK launches.
+    // One extra buffer only on the document channel that negotiated it.
+    if (limit > kRequest) {
+        static std::unique_ptr<Byte[]> large(new(std::nothrow) Byte[kLargeClassic + kBody]);
+        if (!large) std::_Exit(122);
+        scratch = large.get();
+    }
+#endif
     long n;
     do {
         n = ::syscall(kRead, scratch, limit);
@@ -121,7 +140,7 @@ inline bool receive(Bytes &data, U32 expected, Byte kind, size_t limit = kLegacy
     Byte length[4];
     if (!read_exact(length, 4)) return false;
     const U32 n = number(length);
-    if (n < kHeader || n > std::min(limit, kRequest)) return false;
+    if (n < kHeader || n > std::min(limit, classic_limit() + kBody)) return false;
     data.resize(n);
     return read_exact(data.data(), n) && !std::memcmp(data.data(), "OBV1", 4)
         && number(data.data() + 4) == expected && data[8] == kind;

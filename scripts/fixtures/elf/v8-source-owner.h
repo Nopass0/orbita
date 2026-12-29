@@ -108,7 +108,9 @@ public:
                 }
             }
         }
-        return text(vm, src, len, out, kClassic);
+        // Never extend the external string accounts with the wire limit.
+        // The largest documents use the ordinary checked V8 conversion.
+        return text(vm, src, len, out, classic_limit());
     }
 };
 #endif

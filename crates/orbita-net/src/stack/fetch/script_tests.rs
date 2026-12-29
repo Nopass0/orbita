@@ -38,6 +38,36 @@ fn reused(net: &mut NetworkStack, ticket: u64, peer: usize) {
     assert!(bytes.starts_with(b"GET /app.js HTTP/1.1\r\n"));
 }
 
+#[cfg(feature = "web-timing")]
+#[test]
+fn script_overflow_observer_distinguishes_declarations_from_output() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let mut net = NetworkStack::new();
+    net.set_download_observer(|_, stage, value| {
+        let bit = match stage {
+            "script_wire" if value == CLASSIC_SCRIPT_BYTES => 1,
+            "script_gzip" if value == CLASSIC_SCRIPT_BYTES => 2,
+            "script_inflate" if value == CLASSIC_SCRIPT_BYTES => 4,
+            "script_declared_mib" if value == 5 => 8,
+            "script_declared_mib" if value == 17 => 16,
+            _ if !stage.starts_with("script_") => return,
+            _ => panic!("unexpected script size observation"),
+        };
+        assert_eq!(SEEN.fetch_or(bit, Ordering::Relaxed) & bit, 0);
+    });
+    let listener = net.tcp_listen(8080);
+    let ticket = net.fetch_browser(URL, client(), script(CLASSIC_SCRIPT_BYTES), None).unwrap();
+    let peer = tests::request(&mut net, listener, ticket, "/app.js");
+    send(&mut net, peer,
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 4194305\r\n\r\n");
+    assert!(matches!(net.fetch_poll(ticket), Err(decode::SCRIPT_LARGE)));
+    assert_eq!(SEEN.load(Ordering::Relaxed), 1 | 8);
+    net.script_overflow(ticket, "script_gzip", CLASSIC_SCRIPT_BYTES, Some(usize::MAX));
+    net.script_overflow(ticket, "script_inflate", CLASSIC_SCRIPT_BYTES, None);
+    assert_eq!(SEEN.load(Ordering::Relaxed), 1 | 2 | 4 | 8 | 16);
+}
+
 #[test]
 fn classic_script_uncompressed_size_seen_on_watch_page() {
     let mut net = NetworkStack::new();
@@ -135,6 +165,39 @@ fn idle_reuse_preserves_the_new_script_budget_through_brotli() {
         }
     }
     panic!("decoder did not terminate");
+}
+
+#[test]
+fn larger_classic_requires_a_distinct_browser_request_and_the_same_authority() {
+    for (large, cap) in [
+        (false, orbita_web::WIDE_CLASSIC_SCRIPT_BYTES),
+        (true, orbita_web::LARGE_CLASSIC_SCRIPT_BYTES),
+    ] {
+        let request = || if large {
+            BrowserRequest::LargeClassicScript {
+                document: PAGE,
+                anonymous: false,
+                max_bytes: usize::MAX,
+            }
+        } else {
+            script(usize::MAX)
+        };
+        let mut net = NetworkStack::new();
+        let _ = net.tcp_listen(8080);
+        assert_eq!(net.fetch_typed(URL, None, request(), None), Err(scope::DENIED));
+        assert_eq!(
+            net.fetch_browser(URL, BrowserClient::default(), request(), None),
+            Err(scope::DENIED)
+        );
+        assert_eq!(
+            net.fetch_browser("http://localhost:8090/app.js", client(), request(), None),
+            Err(scope::DENIED)
+        );
+        let ticket = net.fetch_browser(URL, client(), request(), None).unwrap();
+        assert_eq!(net.fetch.jobs[0].decoder.script_limit(), Some(cap));
+        net.fetch_cancel(ticket);
+        assert!(net.fetch.jobs.is_empty());
+    }
 }
 
 #[test]

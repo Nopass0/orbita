@@ -44,11 +44,14 @@ pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Clone, Copy, Default)]
 pub(super) struct ClassicBudget {
     pub(super) wide: bool,
+    pub(super) large: bool,
 }
 
 impl ClassicBudget {
     pub(super) fn source(self) -> usize {
-        if self.wide {
+        if self.wide && self.large {
+            orbita_web::LARGE_CLASSIC_SCRIPT_BYTES
+        } else if self.wide {
             orbita_web::WIDE_CLASSIC_SCRIPT_BYTES
         } else {
             orbita_js::BUNDLE_BYTES
@@ -614,7 +617,7 @@ impl Session {
         initial::queue(&mut batch, &p.doc.tree, &env)?;
         batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
         self.import_count = 0;
-        r.select_script_budget(|| sys.wide_classic_scripts());
+        r.select_script_budget(|| (sys.wide_classic_scripts(), sys.large_classic_scripts()));
         (
             self.errors,
             self.script_count,

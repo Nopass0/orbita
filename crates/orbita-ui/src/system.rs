@@ -256,10 +256,13 @@ pub enum DebugUsb {
     Failed,
 }
 
-/// Largest V8 request including its protocol header. A large classic source
+/// Request ceiling of the existing 8 MiB native document protocol. A large classic source
 /// is sent separately from the document snapshot.
 pub const V8_REQUEST_LIMIT: usize =
     orbita_web::WIDE_CLASSIC_SCRIPT_BYTES + orbita_abi::nr::SCRIPT_REPLY_LIMIT;
+/// Exclusive to a memory-admitted document with both classic protocols.
+pub const V8_LARGE_REQUEST_LIMIT: usize =
+    orbita_web::LARGE_CLASSIC_SCRIPT_BYTES + orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
@@ -344,6 +347,11 @@ pub trait SystemPort {
     /// expand the browser's external classic script allowance. WebViews,
     /// ordinary SDK clients and other engines keep the baseline by default.
     fn wide_classic_scripts(&self) -> bool {
+        false
+    }
+    /// A separate native document grant, valid only with the wide profile.
+    /// SDK ports, WebViews and ordinary engines never opt in by default.
+    fn large_classic_scripts(&self) -> bool {
         false
     }
     /// Reserve an isolated browser worker for this navigation. A port unable
@@ -553,7 +561,8 @@ pub trait SystemPort {
             HttpRequest::Navigate => self.http_start(url),
             HttpRequest::Resource(page) => self.http_resource(url, page),
             HttpRequest::Asset(page, group) => self.http_asset(url, page, group),
-            HttpRequest::ClassicScript { document, anonymous, .. } => {
+            HttpRequest::ClassicScript { document, anonymous, .. }
+            | HttpRequest::LargeClassicScript { document, anonymous, .. } => {
                 if anonymous {
                     self.http_anonymous(url, document)
                 } else {

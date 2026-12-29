@@ -184,6 +184,11 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "v8-runtime")]
+    fn large_classic_scripts(&self) -> bool {
+        crate::abi::script::large_classic()
+    }
+
+    #[cfg(feature = "v8-runtime")]
     fn open_v8(&mut self, group: u64, url: &str, max_source: usize) -> Option<Box<dyn orbita_ui::system::V8Port>> {
         crate::abi::script::open(group, url, max_source)
     }

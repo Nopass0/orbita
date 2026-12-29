@@ -178,14 +178,19 @@ mod tests {
     fn wide_document_shares_fourteen_mib_with_late_chunks_and_preserves_inline_room() {
         const START: &str =
             "<script>0</script><script src='a.js'></script><script src='b.js'></script>";
-        const BEFORE: usize = 6_026_947;
-        const CHUNK: usize = orbita_web::WIDE_CLASSIC_SCRIPT_BYTES;
-        const LAST: usize = (14 << 20) - BEFORE - CHUNK;
-        let mut initial = Document::html(START, true).unwrap();
+        for (before, chunk, large) in [(6_026_947, orbita_web::WIDE_CLASSIC_SCRIPT_BYTES, false),
+                                       (1_636_947, orbita_web::LARGE_CLASSIC_SCRIPT_BYTES, true)] {
+            exercise(START, before, chunk, large);
+        }
+    }
+
+    fn exercise(start: &str, before: usize, chunk: usize, large: bool) {
+        let last = (14 << 20) - before - chunk;
+        let mut initial = Document::html(start, true).unwrap();
         let mut r = Resources::default();
-        r.select_script_budget(|| true);
+        r.select_script_budget(|| (true, large));
         r.scan(&mut initial, PAGE, Default::default());
-        for size in [3_000_000, BEFORE - 3_000_000] {
+        for size in [before / 2, before - before / 2] {
             r.respond_script(&mut initial, "text/javascript", 200, size);
         }
         let page = Page {
@@ -206,19 +211,19 @@ mod tests {
             session.script_bytes,
             session.asynchronous,
         ) = page.scripts(&mut r, &mut Batch::default(), PAGE, None);
-        assert_eq!(session.script_bytes.classic, BEFORE);
+        assert_eq!(session.script_bytes.classic, before);
         assert_eq!(session.script_bytes.ordinary, 1);
         let html = format!(
-            "{START}<script src='c.js'></script><script src='d.js'></script><script src='e.js'></script>"
+            "{start}<script src='c.js'></script><script src='d.js'></script><script src='e.js'></script>"
         );
         let mut doc = Document::html(&html, true).unwrap();
         r.scan(&mut doc, PAGE, Default::default());
         session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 3));
-        for size in [CHUNK, LAST, 1] {
+        for size in [chunk, last, 1] {
             r.respond_script(&mut doc, "application/javascript", 200, size);
         }
         assert_eq!((r.failures, r.scripts.len()), (1, 2));
-        assert_eq!(sources(&mut session, &mut r, &doc), [CHUNK, LAST, 0]);
+        assert_eq!(sources(&mut session, &mut r, &doc), [chunk, last, 0]);
         let bytes = &mut session.script_bytes;
         assert_eq!((bytes.classic, bytes.ordinary), (14 << 20, 1));
         assert!(!bytes.charge(1, true));

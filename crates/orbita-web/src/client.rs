@@ -11,6 +11,10 @@ pub const CLASSIC_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
 /// native worker and sufficient memory. Not a default HTTP or SDK allowance.
 pub const WIDE_CLASSIC_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
 
+/// Maximum for a native document that separately negotiated the largest
+/// source channel. This does not increase the document's cumulative budget.
+pub const LARGE_CLASSIC_SCRIPT_BYTES: usize = 12 * 1024 * 1024;
+
 /// JavaScript MIME type essence from the MIME Sniffing standard.
 /// Neither filenames nor an untyped body authorize script transport or execution.
 pub fn javascript_mime(content_type: &str) -> bool {
@@ -55,6 +59,16 @@ pub enum BrowserRequest<'a> {
         /// Use the anonymous, credential-free cross-origin transport.
         anonymous: bool,
         /// Smaller of the source allowance and the remaining document budget.
+        max_bytes: usize,
+    },
+    /// A classic script for a separately admitted native document. The
+    /// ordinary ClassicScript variant retains its original ceiling.
+    LargeClassicScript {
+        /// Issuing document with a nonzero client id.
+        document: &'a str,
+        /// Apply the same anonymous CORS policy as ClassicScript.
+        anonymous: bool,
+        /// Remaining document allowance, bounded again by the transport.
         max_bytes: usize,
     },
     /// CORS-protected, credential-free cross-origin HTTPS request.

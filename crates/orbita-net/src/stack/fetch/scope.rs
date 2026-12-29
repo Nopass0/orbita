@@ -211,6 +211,7 @@ impl NetworkStack {
             }
         };
         let mut post = None;
+        let large = matches!(request, BrowserRequest::LargeClassicScript { .. });
         let scope = match request {
             BrowserRequest::Navigate => Scope::Navigation,
             BrowserRequest::Resource(doc) => {
@@ -230,7 +231,13 @@ impl NetworkStack {
                 Scope::Asset(group)
             }
             BrowserRequest::Anonymous(doc) => Scope::Anonymous(anonymous(doc)?),
-            BrowserRequest::ClassicScript { document, anonymous, max_bytes } => {
+            BrowserRequest::ClassicScript { document, anonymous, max_bytes }
+            | BrowserRequest::LargeClassicScript { document, anonymous, max_bytes } => {
+                let max_bytes = max_bytes.min(if large {
+                    orbita_web::LARGE_CLASSIC_SCRIPT_BYTES
+                } else {
+                    orbita_web::WIDE_CLASSIC_SCRIPT_BYTES
+                });
                 let group = client.map(|c| c.document).filter(|&n| n != 0).ok_or(DENIED)?;
                 Scope::ClassicScript {
                     group,

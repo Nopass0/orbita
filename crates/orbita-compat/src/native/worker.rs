@@ -7,6 +7,8 @@ use super::{Platform, Program, Region};
 pub struct ScriptProtocols {
     /// Optional 8 MiB external classic sources on the browser channel only.
     pub wide_classic: bool,
+    /// Additional browser-only 12 MiB grant. Requires both classic markers.
+    pub large_classic: bool,
     /// ES module loading through the document broker.
     pub modules: bool,
     /// Interactive source inspection.
@@ -53,6 +55,7 @@ impl ScriptProtocols {
     fn found_all(self) -> bool {
         let Self {
             wide_classic,
+            large_classic,
             modules,
             inspector,
             stepping,
@@ -67,6 +70,7 @@ impl ScriptProtocols {
             client,
         } = self;
         wide_classic
+            && large_classic
             && modules
             && inspector
             && stepping
@@ -90,6 +94,7 @@ impl ScriptProtocols {
                 }
                 match block {
                     b"OBV1:CLASSIC08MB" => protocols.wide_classic = true,
+                    b"OBV1:CLASSIC12MB" => protocols.large_classic = true,
                     b"OBV1:ES-MODULES1" => protocols.modules = true,
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
@@ -109,6 +114,7 @@ impl ScriptProtocols {
                 }
             }
         }
+        protocols.large_classic &= protocols.wide_classic;
         protocols.stepping &= protocols.inspector;
         protocols.globals &= protocols.exception_kinds;
         protocols.clues &= protocols.globals;
@@ -156,6 +162,23 @@ mod tests {
         };
         assert_eq!(scan(&[segment(base, 1), segment(marker, 1)]), new);
         assert_eq!(scan(&[segment(marker, 1), segment(base, 1)]), new);
+    }
+
+    #[test]
+    fn a_large_source_requires_both_read_only_markers_in_the_same_worker() {
+        let previous = b"OBV1:CLASSIC08MB";
+        let extra = b"OBV1:CLASSIC12MB";
+        let scan = ScriptProtocols::scan;
+        assert!(!scan(&[segment(extra, 1)]).large_classic);
+        for invalid in [segment(extra, 3), segment(extra, 5), segment(&extra[..15], 1),
+                        segment(b"xOBV1:CLASSIC12MB", 1)] {
+            let p = scan(&[segment(previous, 1), invalid]);
+            assert!(p.wide_classic && !p.large_classic);
+        }
+        for (first, last) in [(previous, extra), (extra, previous)] {
+            let p = scan(&[segment(first, 1), segment(last, 1)]);
+            assert!(p.wide_classic && p.large_classic);
+        }
     }
 
     #[test]
@@ -256,6 +279,7 @@ mod tests {
                 segment(receiver, 1),
                 segment(misses, flags),
                 segment(b"OBV1:CLASSIC08MB", 1),
+                segment(b"OBV1:CLASSIC12MB", 1),
                 segment(site, 1),
             ]);
             assert_eq!(current.found_all(), flags == 1);

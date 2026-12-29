@@ -5,7 +5,7 @@ use super::*;
 use core::task::Poll;
 use orbita_abi::nr;
 use orbita_compat::native::{ScriptMemory, ScriptProtocols, ScriptQuota};
-use orbita_ui::system::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port, script::Exchange};
+use orbita_ui::system::{V8_LARGE_REQUEST_LIMIT, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port, script::Exchange};
 
 const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
@@ -47,7 +47,9 @@ pub(crate) fn pin(fs: &MemoryVolume) {
                 protocols,
                 memory,
                 bundle: image,
-                source_limit: if protocols.wide_classic {
+                source_limit: if protocols.large_classic {
+                    V8_LARGE_REQUEST_LIMIT - V8_REPLY_LIMIT
+                } else if protocols.wide_classic {
                     V8_REQUEST_LIMIT - V8_REPLY_LIMIT
                 } else {
                     nr::SCRIPT_REQUEST_LIMIT - V8_REPLY_LIMIT
@@ -83,6 +85,18 @@ pub(crate) fn wide_classic() -> bool {
             .is_some_and(|p| p.protocols.wide_classic);
     supported
         && ScriptMemory::wide_classic(
+            crate::scheduler::available_frames(),
+            crate::ALLOCATOR.stats().free_bytes,
+        )
+}
+
+/// Only a native browser with a pinned two-level protocol and the higher
+/// memory margin can request this source budget for a new document.
+pub(crate) fn large_classic() -> bool {
+    let supported = cfg!(feature = "v8-browser")
+        && RUNTIME.lock().as_ref().is_some_and(|p| p.protocols.large_classic);
+    supported
+        && ScriptMemory::large_classic(
             crate::scheduler::available_frames(),
             crate::ALLOCATOR.stats().free_bytes,
         )
@@ -180,7 +194,10 @@ impl Drop for Worker {
 }
 
 pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
-    let fixture = cfg!(feature = "v8-probe") && url == TEST_DOCUMENT;
+    // The legacy probe never authorizes an expanded desktop channel.
+    let fixture = cfg!(feature = "v8-probe")
+        && url == TEST_DOCUMENT
+        && max_source <= V8_REQUEST_LIMIT - V8_REPLY_LIMIT;
     if !fixture && !cfg!(feature = "v8-browser") {
         return None;
     }
@@ -192,8 +209,10 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
         }
         (
             pinned.bundle.clone(),
-            if max_source > nr::SCRIPT_REQUEST_LIMIT - V8_REPLY_LIMIT {
-                pinned.source_limit + V8_REPLY_LIMIT
+            if max_source > V8_REQUEST_LIMIT - V8_REPLY_LIMIT {
+                V8_LARGE_REQUEST_LIMIT
+            } else if max_source > nr::SCRIPT_REQUEST_LIMIT - V8_REPLY_LIMIT {
+                V8_REQUEST_LIMIT
             } else {
                 nr::SCRIPT_REQUEST_LIMIT
             },
@@ -208,7 +227,11 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
         let allowance = memory
             .admit_shared(frames, heap, source.shared_pages())
             .filter(|_| {
-                limit <= nr::SCRIPT_REQUEST_LIMIT || ScriptMemory::wide_classic(frames, heap)
+                if limit > V8_REQUEST_LIMIT {
+                    ScriptMemory::large_classic(frames, heap)
+                } else {
+                    limit <= nr::SCRIPT_REQUEST_LIMIT || ScriptMemory::wide_classic(frames, heap)
+                }
             });
         // Use the same snapshot as the admission check. Never expose the URL.
         #[cfg(feature = "web-online-trace")]
@@ -226,8 +249,13 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
     // Only the independently admitted, wide document channel has this
     // growth margin. Never inherit settings from the page or desktop.
     let wide = !fixture && limit > nr::SCRIPT_REQUEST_LIMIT;
-    let startup = worker_startup([], wide).ok()?;
-    let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
+    let large = wide && limit == V8_LARGE_REQUEST_LIMIT;
+    let startup = worker_startup([], wide, large).ok()?;
+    let channel = Arc::new(Mutex::new(if large {
+        Exchange::large_document(monotonic_ms())
+    } else {
+        Exchange::new(monotonic_ms())
+    }));
     // A native worker owns a complete private root. Desktop job and
     // memory accounting therefore apply independently to every tab.
     let worker = Worker {
@@ -248,19 +276,27 @@ pub(crate) fn open(_group: u64, url: &str, max_source: usize) -> Option<Box<dyn 
         Some(worker),
     )
     .ok()?;
+    #[cfg(feature = "web-online-trace")]
+    orbita_platform::log_line_fmt(format_args!(
+        "web-online: v8-classic {_group} {}",
+        limit - V8_REPLY_LIMIT
+    ));
     orbita_platform::log_line("desktop: v8 worker started");
     Some(Box::new(Browser(channel, limit, protocols)))
 }
 
 fn unprivileged<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Startup, &'static str> {
-    worker_startup(args, false)
+    worker_startup(args, false, false)
 }
 
 fn worker_startup<'a>(
     args: impl IntoIterator<Item = &'a str>,
     wide: bool,
+    large: bool,
 ) -> Result<Startup, &'static str> {
-    let env = wide.then_some(("ORBITA_V8_DOCUMENT_HEAP", "96"));
+    let env = wide.then_some(("ORBITA_V8_DOCUMENT_HEAP", "96"))
+        .into_iter()
+        .chain((wide && large).then_some(("ORBITA_V8_CLASSIC_MIB", "12")));
     let mut startup = Startup::new("/pkg/v8-engine.orbimg", args, env)?.with_identity(65534, 65534);
     startup.capabilities = 0;
     startup.effective_capabilities = 0;
@@ -326,7 +362,7 @@ pub(in crate::abi) fn direct(
     if !EXECUTING.load(Ordering::Relaxed)
         || !RING3_EXEC.load(Ordering::Relaxed)
         || len == 0
-        || len > V8_REQUEST_LIMIT as u64
+        || len > V8_LARGE_REQUEST_LIMIT as u64
     {
         return rejected;
     }

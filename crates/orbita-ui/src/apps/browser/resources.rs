@@ -1654,7 +1654,7 @@ impl Resources {
             }
             let classic = request.classic(doc);
             if classic {
-                self.select_script_budget(|| sys.wide_classic_scripts());
+                self.select_script_budget(|| (sys.wide_classic_scripts(), sys.large_classic_scripts()));
             }
             if self.used >= TOTAL && (!classic || self.classic_page_room() == 0) {
                 #[cfg(feature = "web-timing")]

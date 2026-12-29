@@ -1,6 +1,6 @@
 //! One private, nonblocking exchange per browser document. Owned buffers
 //! cross the two endpoints. Neither ever stores a borrowed user pointer.
-use super::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
+use super::{V8_LARGE_REQUEST_LIMIT, V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
 use alloc::vec::Vec;
 use core::task::Poll;
 
@@ -35,6 +35,7 @@ enum State {
 
 /// A single in-flight request. Use a monotonic millisecond clock at both ends.
 pub struct Exchange {
+    request_limit: usize,
     state: State,
     deadline: Option<u64>,
     startup_until: Option<u64>,
@@ -53,6 +54,7 @@ impl Exchange {
     /// Open a new channel, including a limit on startup with no messages.
     pub fn new(now: u64) -> Self {
         Self {
+            request_limit: V8_REQUEST_LIMIT,
             state: State::Idle,
             deadline: Some(now.saturating_add(BOOT_MS)),
             startup_until: Some(now.saturating_add(BOOT_MS)),
@@ -61,6 +63,12 @@ impl Exchange {
             pausing: false,
             parked_at: None,
         }
+    }
+
+    /// Use only for a separately admitted native document. The normal
+    /// channel retains its old limit even when both workers are present.
+    pub fn large_document(now: u64) -> Self {
+        Self { request_limit: V8_LARGE_REQUEST_LIMIT, ..Self::new(now) }
     }
 
     /// Cancel and discard any outstanding request or reply.
@@ -81,7 +89,7 @@ impl Exchange {
     pub fn send(&mut self, packet: Vec<u8>, now: u64) -> bool {
         if self.closed(now)
             || !matches!(self.state, State::Idle)
-            || !(1..=V8_REQUEST_LIMIT).contains(&packet.len())
+            || !(1..=self.request_limit).contains(&packet.len())
         {
             self.close();
             return false;
@@ -121,7 +129,7 @@ impl Exchange {
 
     /// Returns a request once. A pending result asks the scheduler to park.
     pub fn request(&mut self, capacity: usize, now: u64) -> Poll<Option<Vec<u8>>> {
-        if self.closed(now) || !(1..=V8_REQUEST_LIMIT).contains(&capacity) {
+        if self.closed(now) || !(1..=self.request_limit).contains(&capacity) {
             self.close();
             return Poll::Ready(None);
         }
@@ -345,6 +353,21 @@ mod tests {
         assert!(x.reply(&[1], 2));
         assert!(x.receive(3).is_ready());
         assert!(x.closed(2 + STEP_MS));
+    }
+
+    #[test]
+    fn large_document_grant_is_local_to_the_exchange_and_does_not_expand_replies() {
+        let mut normal = Exchange::new(0);
+        assert_eq!(normal.request(V8_LARGE_REQUEST_LIMIT, 0), Poll::Ready(None));
+        let mut x = Exchange::large_document(0);
+        assert!(x.send(vec![1; V8_LARGE_REQUEST_LIMIT], 1));
+        let Poll::Ready(Some(data)) = x.request(V8_LARGE_REQUEST_LIMIT, 2) else { panic!() };
+        assert_eq!(data.len(), V8_LARGE_REQUEST_LIMIT);
+        assert!(!x.reply(&vec![0; V8_REPLY_LIMIT + 1], 3));
+        assert!(x.closed(3));
+        let mut other = Exchange::large_document(0);
+        assert!(!other.send(vec![1; V8_LARGE_REQUEST_LIMIT + 1], 1));
+        assert!(other.closed(1));
     }
 
     #[test]

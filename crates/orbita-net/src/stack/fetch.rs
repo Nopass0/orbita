@@ -615,6 +615,18 @@ impl NetworkStack {
             .any(|job| job.ticket == ticket && job.decoder.downloading())
     }
 
+    // Record only the local ceiling and an optional coarse band. Header
+    // and gzip lengths are untrusted claims, never counts of decoded bytes.
+    #[cfg(feature = "web-timing")]
+    fn script_overflow(&self, ticket: u64, stage: &'static str, limit: usize, declared: Option<usize>) {
+        if let Some(observe) = self.fetch.observer {
+            observe(ticket, stage, limit);
+            if let Some(bytes) = declared.filter(|&n| n > limit) {
+                observe(ticket, "script_declared_mib", bytes.div_ceil(1 << 20).min(17));
+            }
+        }
+    }
+
     /// Collect a result or advance one ticket. Success and failure both consume the ticket.
     pub fn fetch_poll(&mut self, ticket: u64) -> Result<FetchProgress, &'static str> {
         if let Some(pos) = self
@@ -707,9 +719,19 @@ impl NetworkStack {
                     let raw = core::mem::take(&mut job.decoder.body);
                     let received = raw.len();
                     let total = job.decoder.total;
-                    job.endpoint = Endpoint::Decoding(Inflating::new(
-                        raw, coding, job.decoder.script_limit(),
-                    )?);
+                    let limit = job.decoder.script_limit();
+                    #[cfg(feature = "web-timing")]
+                    let declared = if coding == Coding::Gzip && limit.is_some() {
+                        raw.last_chunk::<4>().map(|n| u32::from_le_bytes(*n) as usize)
+                    } else {
+                        None
+                    };
+                    let stream = Inflating::new(raw, coding, limit);
+                    #[cfg(feature = "web-timing")]
+                    if let Err(decode::SCRIPT_LARGE) = &stream && let Some(limit) = limit {
+                        self.script_overflow(ticket, "script_gzip", limit, declared);
+                    }
+                    job.endpoint = Endpoint::Decoding(stream?);
                     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                     {
                         job.tls = None;
@@ -734,6 +756,15 @@ impl NetworkStack {
                 })
             }
             Err(error) => {
+                #[cfg(feature = "web-timing")]
+                if error == decode::SCRIPT_LARGE && let Some(limit) = job.decoder.script_limit() {
+                    let (stage, declared) = if matches!(job.endpoint, Endpoint::Decoding(_)) {
+                        ("script_inflate", None)
+                    } else {
+                        ("script_wire", job.decoder.total)
+                    };
+                    self.script_overflow(ticket, stage, limit, declared);
+                }
                 self.cancel_job(job);
                 Err(error)
             }

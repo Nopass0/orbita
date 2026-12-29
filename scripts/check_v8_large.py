@@ -2,6 +2,7 @@
 """Exercise the negotiated classic source ceiling in a trusted offline V8 pipe build."""
 import argparse
 import mmap
+import subprocess
 from pathlib import Path
 
 from check_v8_client import batch as sdk_batch, run as sdk_run
@@ -50,9 +51,40 @@ def unicode_source(worker):
     require(run(worker, b"".join(stream)) == expected, "UTF-8 split or source lifetime error")
 
 
+def large_document(worker):
+    cap = 12 << 20
+    profile = {"ORBITA_V8_DOCUMENT_HEAP": "96", "ORBITA_V8_CLASSIC_MIB": "12"}
+
+    def exchange(data, env=profile):
+        p = subprocess.run([worker], input=data, capture_output=True, timeout=30, check=True, env=env)
+        require(not p.stderr, "unexpected native worker diagnostics")
+        return p.stdout
+
+    start = request(1, FLUSH, BOOT) + REPLY
+    expected = LOOKUP + done(1, data=DOM)
+    for word in ("test", "Привет★"):
+        tail = 'globalThis.keep=function(){return "' + word + '"};'
+        source = " " * (cap - len(tail.encode())) + tail
+        # Deliver as a late script, then observe its last bytes in a new frame.
+        late = request(2, FLUSH, [(5, "https://example.test/app.js"), (0, source)])
+        check = request(3, FLUSH, [(0, 'if(keep()!=="' + word + '")throw 1;')])
+        require(exchange(start + late + check) == expected + done(2, data=DOM) + done(3, data=DOM),
+                "late 12 MiB source changed or was truncated")
+
+    for mode, size in ((0, cap + 1), (2, ORDINARY + 1), (6, ORDINARY + 1),
+                       (4, ORDINARY + 1), (5, 2049)):
+        invalid = request(1, FLUSH, BOOT + [(mode, " " * size)])
+        require(not exchange(invalid), f"oversized mode {mode} on large document")
+    invalid = request(1, FLUSH, BOOT + [(0, " " * (CLASSIC + 1))])
+    for env in ({}, {"ORBITA_V8_DOCUMENT_HEAP": "96"}, {"ORBITA_V8_CLASSIC_MIB": "12"},
+                profile | {"ORBITA_V8_CLASSIC_MIB": "120"}):
+        require(not exchange(invalid, env), "missing or invalid memory grant accepted")
+
+
 def check(worker):
     with worker.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(b"OBV1:CLASSIC08MB") % 16 == 0, "missing aligned classic capability")
+        require(image.find(b"OBV1:CLASSIC12MB") % 16 == 0, "missing aligned large classic capability")
 
     # A check in the following command detects truncation of the end of
     # the source. Eight MiB are accepted only on the native classic path.
@@ -62,6 +94,7 @@ def check(worker):
     result = run(worker, request(1, TIMING | FLUSH, steps) + REPLY)
     timed(result, LOOKUP, (1, 1, 2, 2, 0, 0, 1), data=DOM)
 
+    large_document(worker)
     retained_source(worker)
     unicode_source(worker)
     for mode, size in [(0, CLASSIC + 1), (2, ORDINARY + 1), (6, ORDINARY + 1),
@@ -72,7 +105,7 @@ def check(worker):
     oversized = b" " * ((4 << 20) + 1)
     packet = sdk_batch(1, [(1, b"a", oversized), (0, b"b", b"1")])
     require(not sdk_run(worker, packet), "browser-only limit reached SDK client")
-    print("V8_LARGE_CLASSIC_PASS  exact 8 MiB, timing, overflow, modules, DOM, URL and SDK limits")
+    print("V8_LARGE_CLASSIC_PASS  exact 8 and 12 MiB, timing, overflow, modules, DOM, URL and SDK limits")
 
 
 if __name__ == "__main__":

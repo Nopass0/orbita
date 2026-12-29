@@ -51,8 +51,12 @@ fn final_headers_and_a_native_request_are_both_required() {
         script(CLASSIC_SCRIPT_BYTES).feed(fixed(CLASSIC_SCRIPT_BYTES + 1).as_bytes(), false),
         Err(SCRIPT_LARGE)
     );
-    for n in [WIDE_CLASSIC_SCRIPT_BYTES + 1, usize::MAX] {
-        let mut d = script(usize::MAX);
+    for (cap, n) in [
+        (WIDE_CLASSIC_SCRIPT_BYTES, WIDE_CLASSIC_SCRIPT_BYTES + 1),
+        (usize::MAX, orbita_web::LARGE_CLASSIC_SCRIPT_BYTES + 1),
+        (usize::MAX, usize::MAX),
+    ] {
+        let mut d = script(cap);
         assert_eq!(d.feed(fixed(n).as_bytes(), false), Err(SCRIPT_LARGE));
         assert_eq!(d.body.capacity(), 0);
     }
@@ -120,7 +124,7 @@ fn fragmented_chunked_scripts_respect_the_remaining_budget_without_preallocation
 fn decode(wire: Vec<u8>, coding: Coding, limit: usize) -> Result<usize, &'static str> {
     let mut stream = Inflating::new(wire, coding, Some(limit))?;
     let mut out = Vec::new();
-    for _ in 0..600 {
+    for _ in 0..(orbita_web::LARGE_CLASSIC_SCRIPT_BYTES / 16384 + 4) {
         let step = stream.step(&mut out);
         assert!(out.capacity() <= limit);
         if step? {
@@ -219,6 +223,39 @@ fn expanded_output_is_per_response_for_brotli_gzip_and_deflate() {
         assert_eq!(ordinary, Err("После распаковки ответ превышает 4 МиБ"));
     }
     let _budget = large_brotli_case();
+    assert_eq!(decode(over, Coding::Brotli, cap), Err(SCRIPT_LARGE));
+}
+
+#[test]
+fn large_document_preserves_framing_and_all_three_decode_limits() {
+    let cap = orbita_web::LARGE_CLASSIC_SCRIPT_BYTES;
+    let mut d = script(cap);
+    assert_eq!(d.feed(fixed(cap).as_bytes(), false), Ok(false));
+    assert_eq!(d.body.capacity(), 0);
+    let block = [b'a'; 8192];
+    for i in 1..=cap / block.len() {
+        assert_eq!(d.feed(&block, false), Ok(i * block.len() == cap));
+        assert!(d.body.capacity() <= cap);
+    }
+    assert_eq!(d.body.len(), cap);
+    let plain = d.body;
+    for fields in ["Content-Type: text/plain\r\n", "Content-Type: text/javascript\r\nContent-Disposition: attachment\r\n"] {
+        let header = format!("HTTP/1.1 200 OK\r\n{fields}Content-Length: {cap}\r\n\r\n");
+        assert_eq!(script(cap).feed(header.as_bytes(), false), Err(LARGE));
+    }
+    for (coding, wire) in [
+        (Coding::Gzip, packed(&plain)),
+        (Coding::Deflate, compress_to_vec_zlib(&plain, 6)),
+        (Coding::Brotli, vec![159, 255, 255, 191, 0, 36, 194, 226, 177, 64, 114, 239, 127, 1]),
+        (Coding::Brotli, vec![157, 255, 255, 191, 0, 36, 194, 226, 177, 64, 114, 239, 127, 1]),
+    ] {
+        let _budget = (coding == Coding::Brotli).then(large_brotli_case);
+        assert_eq!(decode(wire.clone(), coding, cap), Ok(cap));
+        assert_eq!(decode(wire.clone(), coding, cap - 1), Err(SCRIPT_LARGE));
+        assert_eq!(decode(wire, coding, WIDE_CLASSIC_SCRIPT_BYTES), Err(SCRIPT_LARGE));
+    }
+    let _budget = large_brotli_case();
+    let over = vec![159, 0, 0, 192, 0, 36, 194, 226, 177, 64, 116, 239, 127, 1];
     assert_eq!(decode(over, Coding::Brotli, usize::MAX), Err(SCRIPT_LARGE));
 }
 

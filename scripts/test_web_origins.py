@@ -41,6 +41,29 @@ class OriginTests(TestCase):
                     online()
             run.assert_not_called()
 
+    def test_script_overflow_reports_only_bounded_observations_from_a_failed_ticket(self):
+        error = "web-online: error 9 SCRIPT_SIZE\n"
+        cap = "web-online: timing 9 script_gzip 421 8388608\n"
+        band = "web-online: timing 9 script_declared_mib 422 10\n"
+        log = RESPONSE + cap + band + error
+        self.assertEqual(diagnostics(log, 8)["script_overflows"],
+                         [dict(stage="gzip", limit_bytes=8388608, declared_mib_band=10)])
+        sample = diagnostics(RESPONSE + cap.replace("8388608", "12582912") + error, 8)
+        self.assertEqual(sample["script_overflows"], [dict(stage="gzip", limit_bytes=12582912)])
+        for stage in ("wire", "inflate"):
+            sample = diagnostics(RESPONSE + cap.replace("gzip", stage) + error, 8)
+            self.assertEqual(sample["script_overflows"], [dict(stage=stage, limit_bytes=8388608)])
+        for text in (error, cap, cap + cap + error, cap + error.replace("9", "10"),
+                     cap + error.replace("SCRIPT_SIZE", "HTTP_MEMORY"), cap + band * 2 + error,
+                     cap.replace("gzip", "inflate") + band + error,
+                     cap + band.replace(" 10", " 18") + error, cap + band.replace("422", "420") + error,
+                     cap.replace("8388608", "12582913") + error,
+                     cap.replace("8388608", "99999999") + error,
+                     cap.replace("8388608", "8388608 /private?q=secret") + error):
+            sample = diagnostics(RESPONSE + text, 8)
+            self.assertNotIn("script_overflows", sample)
+            self.assertNotIn("private", repr(sample))
+
     def test_v8_memory_refusal_is_distinct_from_a_previous_worker(self):
         log = (WORKER + PUBLICATION + RESPONSE + "desktop: v8 worker stopped exit=125\n"
                "web-online: v8 memory 120000 60000000 0\n"
@@ -277,6 +300,25 @@ class OriginTests(TestCase):
             sample = diagnostics(start + failure + bad)
             self.assertNotIn("v8_terminal", sample)
             self.assertNotIn("private", repr(sample))
+
+    def test_larger_terminal_needs_an_exact_matching_channel_limit(self):
+        binding = "web-online: v8-group 2 81\n"
+        grant = "web-online: v8-classic 81 12582912\n"
+        failure = "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n"
+        end = "web-online: v8-end 2 81 3 3 2 1 5717377 1 12582912 0 16 1 0 0 0 0 0 0\n"
+        start = WORKER + binding + PUBLICATION + failure
+        sample = diagnostics(start + grant + end)
+        self.assertEqual(sample["v8"]["classic_source_limit"], 12582912)
+        self.assertIn("v8_terminal", sample)
+        for bad in ("", grant * 2, grant.replace("81", "82"), grant.replace("12582912", "12582913"),
+                    grant.rstrip() + " private\n", binding + grant):
+            sample = diagnostics(start + bad + end)
+            self.assertNotIn("v8_terminal", sample)
+            self.assertNotIn("classic_source_limit", sample["v8"])
+            self.assertNotIn("private", repr(sample))
+        self.assertNotIn("v8_terminal", diagnostics(start + grant + end.replace("12582912", "12582913")))
+        small = grant.replace("12582912", "4194304")
+        self.assertNotIn("v8_terminal", diagnostics(start + small + end.replace("12582912", "1")))
 
     def test_v8_stop_fault_categories_are_bounded_and_document_scoped(self):
         page = "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n"

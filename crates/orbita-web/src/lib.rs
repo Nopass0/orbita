@@ -8,7 +8,7 @@ pub mod socket;
 mod client;
 pub use client::{
     BrowserClient, BrowserRequest, CLASSIC_SCRIPT_BYTES, HTTP_BODY_BYTES,
-    WIDE_CLASSIC_SCRIPT_BYTES, javascript_mime,
+    LARGE_CLASSIC_SCRIPT_BYTES, WIDE_CLASSIC_SCRIPT_BYTES, javascript_mime,
 };
 mod cors;
 pub use cors::CorsOrigin;

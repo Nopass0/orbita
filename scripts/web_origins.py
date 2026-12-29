@@ -78,6 +78,43 @@ def transport_counts(calls):
     return groups
 
 
+SCRIPT_BOUND = re.compile(
+    r"web-online: timing ([1-9][0-9]{0,19}) script_(wire|gzip|inflate|declared_mib) "
+    r"([0-9]{1,20}) ([1-9][0-9]{0,7})")
+
+
+def script_overflows(log, calls):
+    """Associate local byte limits with failed tickets, never response text."""
+    records = {}
+    for line in log.splitlines():
+        hit = SCRIPT_BOUND.fullmatch(line)
+        if not hit:
+            continue
+        ticket, stage, stamp, value = hit.groups()
+        ticket, stamp, value = int(ticket), int(stamp), int(value)
+        call = calls.get(ticket, {})
+        if (max(ticket, stamp) >= 1 << 64 or call.get("error") != "SCRIPT_SIZE"
+                or "status" in call or stamp < call.get("start_us", 0)):
+            continue
+        records.setdefault(ticket, []).append((stage, stamp, value))
+    failures = []
+    for rows in records.values():
+        stage, stamp, cap = rows[0]
+        if stage == "declared_mib" or not (2 << 20) < cap <= (12 << 20):
+            continue
+        item = dict(stage=stage, limit_bytes=cap)
+        if len(rows) > 1:
+            key, later, band = rows[1]
+            if (len(rows) != 2 or key != "declared_mib" or later < stamp or stage == "inflate"
+                    or not (cap >> 20) < band <= 17):
+                continue
+            # This unverified header/footer value is rounded up. 17 means
+            # strictly above 16 MiB with no finite upper bound.
+            item["declared_mib_band"] = band
+        failures.append(item)
+    return failures
+
+
 def response_counts(calls):
     """Only aggregate numeric data from completed responses, including HTTP errors."""
     groups = {}
@@ -345,14 +382,31 @@ def worker_sample(log):
     return result
 
 
-def terminal_worker(log, document):
-    """Join one published document to its own last OBV1 exchange, never a prior worker."""
+def worker_group(log, document):
     lines = log.splitlines()
     bindings = [V8_GROUP.fullmatch(line) for line in lines
                 if line.startswith(f"web-online: v8-group {document} ")]
     if len(bindings) != 1 or not bindings[0] or int(bindings[0][2]) >= 1 << 64:
         return None
-    group = bindings[0][2]
+    return bindings[0][2]
+
+
+def classic_source_limit(log, group):
+    """A larger terminal value requires exactly one matching channel grant."""
+    if group is None:
+        return None
+    rows = [line for line in log.splitlines() if line.startswith(f"web-online: v8-classic {group} ")]
+    if len(rows) == 1 and (hit := re.fullmatch(
+            rf"web-online: v8-classic {group} (4194304|8388608|12582912)", rows[0])):
+        return int(hit[1])
+    return None
+
+
+def terminal_worker(log, document):
+    """Join one published document to its own last OBV1 exchange, never a prior worker."""
+    lines = log.splitlines()
+    if (group := worker_group(log, document)) is None:
+        return None
     ends = [m for line in lines if (m := V8_END.fullmatch(line)) and m[2] == group]
     if len(ends) != 1:
         return None
@@ -361,7 +415,8 @@ def terminal_worker(log, document):
     phase, seq, flushes, scripts, largest, late, late_max, errors, service, *calls = values
     if (max(values) > 0xffff_ffff or phase >= len(WIRE_PHASES) or not 1 <= flushes <= seq
             or scripts > 1024 or late > 1024 * (seq - 1) or errors > late
-            or max(largest, late_max) > 8 << 20 or (not scripts and largest)
+            or max(largest, late_max) > (classic_source_limit(log, group) or (8 << 20))
+            or (not scripts and largest)
             or (not late and late_max) or sum(calls) > 256
             or (service == 0 and (any(calls) or phase in (2, 3)))
             or (service != 0 and (not 16 <= service <= 22 or not calls[service - 16]))):
@@ -430,6 +485,8 @@ def diagnostics(log, navigation=None):
     if view["scripts"]:
         script = view["scripts"][-1]
         result["script_sample"] = script
+        if limit := classic_source_limit(log, worker_group(log, script["document"])):
+            result["v8"]["classic_source_limit"] = limit
         if counts := script_breakdown(log, script):
             result["script_breakdown"] = counts
             document = script["document"]
@@ -446,6 +503,8 @@ def diagnostics(log, navigation=None):
                         result["v8_api_clues"] = clues
     if failures := transport_counts(calls):
         result["transport_errors"] = failures
+        if "SCRIPT_SIZE" in failures and (limits := script_overflows(log, calls)):
+            result["script_overflows"] = limits
     if groups := response_counts(calls):
         result["responses"] = groups
     # Only instrumented engines provide phase clocks. An empty profile
@@ -551,7 +610,7 @@ def observe_after_publication(serial, offset, report, seconds):
         after["status"] = "observed"
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
-            "transport_errors", "v8_terminal", "media", "videos") if key in latest}
+            "transport_errors", "script_overflows", "v8_terminal", "media", "videos") if key in latest}
 
 
 def scripts_published(report):

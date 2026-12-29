@@ -94,10 +94,12 @@ impl Resources {
 
     pub(in crate::apps::browser) fn select_script_budget(
         &mut self,
-        enabled: impl FnOnce() -> bool,
+        enabled: impl FnOnce() -> (bool, bool),
     ) {
-        self.script_budget
-            .get_or_insert_with(|| super::ClassicBudget { wide: enabled() });
+        self.script_budget.get_or_insert_with(|| {
+            let (wide, large) = enabled();
+            super::ClassicBudget { wide, large: wide && large }
+        });
     }
 
     pub(in crate::apps::browser) fn script_budget(&self) -> super::ClassicBudget {
@@ -306,6 +308,41 @@ mod tests {
     }
 
     #[test]
+    fn late_large_source_requires_both_grants_and_the_remaining_page_room() {
+        use orbita_web::{BrowserRequest, LARGE_CLASSIC_SCRIPT_BYTES as CAP};
+        const BEFORE: usize = 1_636_947;
+        const PAGE: &str = "https://news.example.org/";
+        for (wide, large, expected) in [(false, true, 4 << 20), (true, false, 8 << 20),
+                                         (true, true, CAP)] {
+            let mut doc = Document::html("<script src='/late.js'></script>", true).unwrap();
+            let mut r = Resources::default();
+            r.select_script_budget(|| (wide, large));
+            r.select_script_budget(|| panic!("a document cannot renegotiate"));
+            r.scan(&mut doc, PAGE, Default::default());
+            r.classic_bytes = BEFORE;
+            r.script_bytes = BEFORE;
+            r.classic_extension = if wide { BEFORE } else { 0 };
+            r.used = 5_532_673 - r.classic_extension;
+            assert_eq!(r.script_room(true), expected);
+            let mut req = r.next_dispatch().unwrap();
+            let action = req.transport(PAGE, &doc, &r, 2);
+            if expected == CAP {
+                assert!(matches!(action, Some(BrowserRequest::LargeClassicScript {
+                    document: PAGE, anonymous: false, max_bytes: CAP,
+                })));
+                r.used = super::super::TOTAL - 3;
+                let room = r.classic_page_room();
+                assert!(room < orbita_web::WIDE_CLASSIC_SCRIPT_BYTES);
+                assert!(matches!(req.transport(PAGE, &doc, &r, 2),
+                    Some(BrowserRequest::ClassicScript {max_bytes, ..}) if max_bytes == room));
+            } else {
+                assert!(matches!(action,
+                    Some(BrowserRequest::ClassicScript {max_bytes, ..}) if max_bytes == expected));
+            }
+        }
+    }
+
+    #[test]
     fn late_request_after_six_million_bytes_requires_a_negotiated_profile() {
         use orbita_web::{BrowserRequest, WIDE_CLASSIC_SCRIPT_BYTES as CAP};
         const PAGE: &str = "https://news.example.org/";
@@ -313,7 +350,7 @@ mod tests {
         let mut doc = Document::html("<script src='/part.js'></script>", true).unwrap();
         for wide in [false, true] {
             let mut r = Resources::default();
-            r.select_script_budget(|| wide);
+            r.select_script_budget(|| (wide, false));
             r.select_script_budget(|| panic!("a document cannot renegotiate its budget"));
             r.scan(&mut doc, PAGE, Default::default());
             r.classic_bytes = BEFORE.min(r.script_budget().reserve());
@@ -367,7 +404,7 @@ mod tests {
             let html = alloc::format!("<script {tag} src='/part.js'></script>");
             let mut doc = Document::html(&html, true).unwrap();
             let mut r = Resources::default();
-            r.select_script_budget(|| true);
+            r.select_script_budget(|| (true, false));
             r.scan(&mut doc, PAGE, Default::default());
             r.used = TOTAL - 1;
             r.classic_extension = (8 << 20) - 1;
