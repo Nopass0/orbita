@@ -13,6 +13,10 @@ mod chooser;
 mod external;
 pub(super) use external::WebScope;
 #[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
+mod logbook_tests;
+#[cfg(test)]
 mod members_tests;
 mod share;
 pub use share::ShareText;

@@ -1446,3 +1446,96 @@ fn signed_members_monitors_and_both_button_outcomes_emit_native_service_sites() 
         assert_eq!(count(id, &[false]), (10, 12));
     }
 }
+
+#[test]
+fn signed_default_preferences_events_use_matching_x86_and_arm_service_sites() {
+    use crate::dex::{Access, Call};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/defaults/Defaults.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let app = p.application.as_ref().unwrap();
+    assert!(app.attach.is_none());
+    let home = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&home.init];
+    let remember = clicks["remember"];
+    let reset = clicks["reset"];
+    for id in [app.create.unwrap(), remember, reset] {
+        let ops = &p.methods[id].as_ref().unwrap().ops;
+        let pc = ops
+            .iter()
+            .position(|op| {
+                matches!(
+                    op,
+                    Op::Invoke {
+                        target: Call::Preferences(Access::DefaultStore),
+                        argc: 1,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(sites[id][pc]);
+        assert!(matches!(ops[pc + 1], Op::Result(_)));
+    }
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(app.create.unwrap(), &[]), (11, 11));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (19, 22));
+    assert_eq!(count(remember, &[]), (18, 19));
+    assert_eq!(count(reset, &[]), (20, 21));
+}
+
+#[test]
+fn signed_logbook_proves_log_sites_and_both_boolean_branches_on_both_targets() {
+    use crate::dex::{Access, Call};
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/logbook/Logbook.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let app = p.application.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&home.init];
+    let record = clicks["record"];
+    for id in [app.create.unwrap(), record] {
+        let ops = &p.methods[id].as_ref().unwrap().ops;
+        let calls: Vec<_> =
+            ops.iter()
+                .enumerate()
+                .filter_map(|(pc, op)| match op {
+                    Op::Invoke {
+                        target:
+                            target @ (Call::DebugLog
+                            | Call::Preferences(Access::PutFlag | Access::Apply)),
+                        ..
+                    } => {
+                        assert!(sites[id][pc]);
+                        Some(*target)
+                    }
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(
+            calls,
+            [
+                Call::DebugLog,
+                Call::Preferences(Access::PutFlag),
+                Call::Preferences(Access::Apply)
+            ]
+        );
+    }
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(app.create.unwrap(), &[]), (13, 14));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[true]), (15, 19));
+    assert_eq!(count(home.create, &[false]), (15, 20));
+    assert_eq!(count(record, &[false]), (15, 19));
+    assert_eq!(count(record, &[true]), (7, 9));
+    assert_eq!(count(clicks["check"], &[true]), (9, 11));
+    assert_eq!(count(clicks["check"], &[false]), (9, 12));
+}

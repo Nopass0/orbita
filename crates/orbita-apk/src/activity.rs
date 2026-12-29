@@ -44,6 +44,7 @@ pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod layout;
 mod list;
 mod listeners;
+mod logging;
 mod meter;
 #[cfg(any(
     test,
@@ -2001,6 +2002,10 @@ impl State {
                                 continue;
                             }
                             frame.result = self.navigate(p, op, params, budget)?;
+                            None
+                        }
+                        Call::DebugLog => {
+                            frame.result = Some(self.debug_message(p, params, budget)?);
                             None
                         }
                         Call::Preferences(op) => {

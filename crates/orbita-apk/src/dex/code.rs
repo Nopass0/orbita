@@ -122,6 +122,18 @@ impl Compiler<'_> {
                                     | Call::ClassName
                                     | Call::GetClassLoader
                                     | Call::LoadClass
+                                    | Call::Preferences(
+                                        Access::Open
+                                            | Access::DefaultStore
+                                            | Access::DefaultName
+                                            | Access::Text
+                                            | Access::Edit
+                                            | Access::PutText
+                                            | Access::PutInt
+                                            | Access::PutFlag
+                                            | Access::Erase
+                                            | Access::Clear
+                                    )
                                     | Call::FilledInts
                                     | Call::File(
                                         FileOp::ContextList | FileOp::List | FileOp::ListFiles
@@ -140,6 +152,8 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
+                            | Call::DebugLog
+                            | Call::Preferences(Access::Int | Access::Flag | Access::Contains)
                             | Call::Group(GroupOp::SetInterface(_) | GroupOp::SetVirtual(_))
                             | Call::File(
                                 FileOp::Rename
@@ -758,6 +772,9 @@ impl Compiler<'_> {
                     } {
                         return Err(Bad);
                     }
+                    if matches!(info.call, Call::Preferences(op) if !op.accepts_invoke(code)) {
+                        return Err(Bad);
+                    }
                     if matches!(info.call, Call::Group(op) if !op.accepts_invoke(code)) {
                         return Err(Bad);
                     }
@@ -1322,6 +1339,144 @@ mod tests {
             (0x1071, 0, 0x0c),
         ] {
             assert!(string(opcode, args, result).is_err());
+        }
+    }
+
+    #[test]
+    fn logbook_and_editor_validate_static_interface_and_result_kinds() {
+        let log = "Landroid/util/Log;";
+        let debug = "(Ljava/lang/String;Ljava/lang/String;)I";
+        let target = |class, name, sig: &str| {
+            Target::framework(
+                class,
+                false,
+                name,
+                &Proto {
+                    descriptor: sig.into(),
+                    count: 2,
+                },
+            )
+        };
+        assert!(target("Ldev/Log;", "d", debug).is_err());
+        assert!(target(log, "d", "(Ljava/lang/String;Ljava/lang/Throwable;)I").is_err());
+        assert!(target(log, "d", "(Ljava/lang/String;Ljava/lang/String;)V").is_err());
+        let invoke = |receiver, opcode, args, result| {
+            decode(
+                &[opcode, 0, args, result, 0x0e],
+                &[],
+                &[Ref {
+                    class: 1,
+                    name: 0,
+                    signature: 0,
+                }],
+                &[receiver],
+            )
+        };
+        let d = target(log, "d", debug).unwrap();
+        assert_eq!(d.call, Call::DebugLog);
+        assert!(d.returns && d.is_static && d.argc == 2);
+        for (op, args) in [(0x2071, 0x10), (0x0277, 0)] {
+            assert!(invoke(d, op, args, 0x020a).is_ok());
+            assert!(invoke(d, op, args, 0x020b).is_err());
+            assert!(invoke(d, op, args, 0x020c).is_err());
+        }
+        for op in [0x206e, 0x2072, 0x2070, 0x1071] {
+            assert!(invoke(d, op, 0, 0x020a).is_err());
+        }
+        let iface = |owner, name, signature: &str, count| {
+            Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: signature.into(),
+                    count,
+                },
+            )
+            .unwrap()
+        };
+        let store = "Landroid/content/SharedPreferences;";
+        let edit = iface(
+            store,
+            "edit",
+            "()Landroid/content/SharedPreferences$Editor;",
+            0,
+        );
+        let has = iface(store, "contains", "(Ljava/lang/String;)Z", 1);
+        for (op, args) in [(0x1072, 0), (0x0178, 0)] {
+            assert!(invoke(edit, op, args, 0x030c).is_ok());
+            assert!(invoke(edit, op, args, 0x030a).is_err());
+        }
+        for (op, args) in [(0x2072, 0x0010), (0x0278, 0)] {
+            assert!(invoke(has, op, args, 0x030a).is_ok());
+            assert!(invoke(has, op, args, 0x030c).is_err());
+        }
+        for op in [0x106e, 0x1070, 0x0174, 0x0176] {
+            assert!(invoke(edit, op, 0, 0x030c).is_err());
+        }
+    }
+
+    #[test]
+    fn default_preferences_require_one_context_static_call_and_reference_result() {
+        let owner = "Landroid/preference/PreferenceManager;";
+        for (name, signature, operation) in [
+            (
+                "getDefaultSharedPreferences",
+                "(Landroid/content/Context;)Landroid/content/SharedPreferences;",
+                Access::DefaultStore,
+            ),
+            (
+                "getDefaultSharedPreferencesName",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                Access::DefaultName,
+            ),
+        ] {
+            let resolve = |class, descriptor: &str| {
+                Target::framework(
+                    class,
+                    false,
+                    name,
+                    &Proto {
+                        descriptor: descriptor.into(),
+                        count: 1,
+                    },
+                )
+            };
+            let target = resolve(owner, signature).unwrap();
+            assert_eq!(target.call, Call::Preferences(operation));
+            assert!(target.is_static && target.returns && target.argc == 1);
+            for wrong in [
+                "Landroidx/preference/PreferenceManager;",
+                "Landroid/content/Context;",
+                "Ldev/PreferenceManager;",
+            ] {
+                assert!(resolve(wrong, signature).is_err());
+            }
+            assert!(resolve(owner, "(Landroid/content/Context;)Ljava/lang/Object;").is_err());
+            let invoke = |op, result| {
+                decode(
+                    &[op, 0, 2, result, 0x0e],
+                    &[],
+                    &[Ref {
+                        class: 1,
+                        name: 0,
+                        signature: 0,
+                    }],
+                    &[target],
+                )
+            };
+            for op in [0x1071, 0x0177] {
+                assert!(matches!(invoke(op,0x010c).unwrap().as_slice(), [
+                    Op::Invoke {target: Call::Preferences(x),argc: 1,args:[2,..]},
+                    Op::Result(1), Op::Return(None)
+                ] if *x == operation));
+                for wrong in [0x010a, 0x010b] {
+                    assert!(invoke(op, wrong).is_err());
+                }
+            }
+            for op in [0x106e, 0x1070, 0x1072, 0x0174, 0x0178, 0x2071, 0x0277] {
+                assert!(invoke(op, 0x010c).is_err());
+            }
         }
     }
 

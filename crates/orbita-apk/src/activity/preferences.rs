@@ -42,6 +42,9 @@ pub struct Preferences {
     pub(crate) files: files::tree::Tree,
     // Cache contents never enter the persistent record.
     pub(crate) cache: files::tree::Tree,
+    // Shared across local Activity transitions with the cache. Neither
+    // this log nor the cache is included in the persistent record.
+    pub(super) debug: Option<Arc<logging::DebugLog>>,
     pub(crate) dirty: bool,
     #[cfg(feature = "storage")]
     pub(crate) binding: Option<crate::storage::Binding>,
@@ -111,10 +114,33 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
-            (Open, Value::This | Value::Application | Value::BaseContext)
-                if arg(2)?.int()? == 0 =>
-            {
-                let name = self.name(p, arg(1)?, b)?;
+            (
+                Open | DefaultStore | DefaultName,
+                Value::This | Value::Application | Value::BaseContext,
+            ) => {
+                // PreferenceManager uses the same MODE_PRIVATE namespace as
+                // Context.getSharedPreferences(packageName + "_preferences", 0).
+                let name = match op {
+                    Open if args.len() == 3 && arg(2)?.int()? == 0 => self.name(p, arg(1)?, b)?,
+                    DefaultStore | DefaultName
+                        if args.len() == 1 && crate::valid_id(&p.package_name) =>
+                    {
+                        const SUFFIX: &str = "_preferences";
+                        let len = p.package_name.len() + SUFFIX.len();
+                        b.charge(len)?;
+                        let mut name = String::with_capacity(len);
+                        name.push_str(&p.package_name);
+                        name.push_str(SUFFIX);
+                        if !key(&name) {
+                            return Err(Bad);
+                        }
+                        if op == DefaultName {
+                            return Ok(Some(self.keep_text(&name, &mut b.live)?));
+                        }
+                        name
+                    }
+                    _ => return Err(Bad),
+                };
                 let slot = if let Some(i) = self.stores.iter().position(|v| v == &name) {
                     i
                 } else {

@@ -506,6 +506,7 @@ fn body_ops(
         #[default]
         Other,
         Context,
+        Null,
         Literal,
         Loader,
         Class,
@@ -521,6 +522,7 @@ fn body_ops(
         let previous = core::mem::take(&mut result);
         match op {
             Op::Label(dst, _) => values[usize::from(dst)] = Kind::Literal,
+            Op::Const(dst, 0) => values[usize::from(dst)] = Kind::Null,
             Op::Const(dst, _) | Op::Literal { dst, .. } | Op::Math { dst, .. } => {
                 values[usize::from(dst)] = Kind::Other
             }
@@ -558,18 +560,28 @@ fn body_ops(
                 args,
             } if values[usize::from(args[0])] == Kind::Class => {}
             Op::Invoke {
-                target: GetPackageName | Preferences(Access::Open),
+                target:
+                    GetPackageName
+                    | Preferences(Access::Open | Access::DefaultStore | Access::DefaultName),
                 args,
                 ..
             } if values[usize::from(args[0])] == Kind::Context => {}
             Op::Invoke {
-                target: Preferences(Access::Open),
+                target: Preferences(Access::Open | Access::DefaultStore | Access::DefaultName),
                 ..
             } => return Err(Error::Framework),
             Op::Invoke {
                 target: Preferences(_),
                 ..
             } => {}
+            // Keep bootstrap logging literal-only. A Context, Class or
+            // loader handle must never reach the string service.
+            Op::Invoke {
+                target: DebugLog,
+                argc: 2,
+                args,
+            } if matches!(values[usize::from(args[0])], Kind::Literal | Kind::Null)
+                && values[usize::from(args[1])] == Kind::Literal => {}
             // R8 uses Object.getClass() with a discarded result to
             // check the receiver for null. It cannot yield a Context.
             Op::Invoke {
@@ -1241,6 +1253,44 @@ mod tests {
                     class.static_fields
                 );
             }
+        }
+    }
+
+    #[test]
+    fn logbook_bootstrap_accepts_only_literal_messages_and_literal_or_null_tags() {
+        let check = |ops: &[Op]| body_ops(Call::AppCreate, 3, 1, ops, no_helpers);
+        let debug = Op::Invoke {
+            target: Call::DebugLog,
+            argc: 2,
+            args: [0, 1, 0, 0, 0],
+        };
+        assert!(check(&[Op::Label(0, 1), Op::Label(1, 2), debug]).is_ok());
+        assert!(check(&[Op::Const(0, 0), Op::Label(1, 2), debug]).is_ok());
+        assert!(check(&[Op::Const(0, 5), Op::Label(1, 2), debug]).is_err());
+        assert!(check(&[Op::Label(0, 1), Op::Const(1, 0), debug]).is_err());
+        assert!(check(&[Op::Move(0, 2), Op::Label(1, 2), debug]).is_err());
+        assert!(check(&[Op::Label(0, 1), Op::Move(1, 2), debug]).is_err());
+        assert!(
+            check(&[
+                Op::Label(0, 1),
+                Op::Label(1, 2),
+                debug,
+                Op::Result(0),
+                debug
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn default_preferences_in_application_require_an_original_context() {
+        let check = |body: &[Op]| body_ops(Call::AppCreate, 2, 1, body, no_helpers);
+        for access in [Access::DefaultStore, Access::DefaultName] {
+            let query = call(Call::Preferences(access), 1);
+            assert!(check(&[query]).is_ok());
+            assert!(check(&[Op::Const(1, 0), query]).is_err());
+            assert!(check(&[query, Op::Result(1), query]).is_err());
+            assert!(check(&[Op::Label(1, 0), query]).is_err());
         }
     }
 

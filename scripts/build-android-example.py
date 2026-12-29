@@ -60,6 +60,8 @@ EXAMPLES = {
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
+    "logbook": ("Logbook", "LogbookActivity"),
+    "defaults": ("Defaults", "DefaultsActivity"),
     "members": ("Members", "MemberActivity"),
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
@@ -127,6 +129,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "launchbase":
             classes.extend(source / f"{part}Application.java" for part in
                            ("Launch", "Reading", "Session", "Journal"))
+        if example == "logbook":
+            classes.append(source / "LogbookApplication.java")
+        if example == "defaults":
+            classes.append(source / "DefaultsApplication.java")
         if example == "classpath":
             classes.append(source / "Helper.java")
         if example == "typenames":
@@ -179,7 +185,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
@@ -282,6 +288,10 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",
                          help="build two Activities sharing the Application context across DEX files")
+    samples.add_argument("--logbook", action="store_const", dest="example", const="logbook",
+                         help="test app-local Log.d and boolean preferences")
+    samples.add_argument("--defaults", action="store_const", dest="example", const="defaults",
+                         help="share private default preferences between Application and Activity")
     samples.add_argument("--members", action="store_const", dest="example", const="members",
                          help="build a signed Activity with a synchronized HashSet")
     samples.add_argument("--class-path", action="store_const", dest="example", const="classpath",

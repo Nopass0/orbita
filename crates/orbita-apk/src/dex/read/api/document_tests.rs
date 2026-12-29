@@ -70,13 +70,14 @@ fn fragment(
                 types[id()] = ty;
                 if opcode == 0x24 { 6 } else { 4 }
             }
-            0x6e | 0x70 | 0x72 | 0x74 => {
+            0x6e | 0x70 | 0x71 | 0x72 | 0x74 => {
                 let row = symbols.methods.at(id()).unwrap();
                 let ty = d.u16(row).unwrap();
                 let receiver = symbols.ty(ty).unwrap();
                 let (member, proto) = symbols.signature(row).unwrap();
                 let target = Target::framework(&receiver, false, &member, &proto).unwrap();
-                assert!(!target.is_static && !proto.descriptor.contains(")J"));
+                assert_eq!(target.is_static, opcode == 0x71);
+                assert!(!proto.descriptor.contains(")J"));
                 methods[id()].class = ty;
                 targets[id()] = target;
                 6
@@ -297,5 +298,94 @@ fn signed_releases_compile_private_file_calls_without_execution() {
         ),
     ] {
         fragment(&index, origin, start..start + 4, &[], &[Call::File(op)]);
+    }
+}
+
+#[test]
+#[ignore = "requires the original ORBITA_TEXTVIEWER_APK"]
+fn signed_textviewer_default_preferences_compile_without_execution() {
+    let apk = signed_release(
+        "ORBITA_TEXTVIEWER_APK",
+        "8c6a43fbcbe01888d382d7be8266146f0d808d580a2744c04122f9130f93ad2c",
+        "7eeb379c491a6ef8a3745fa7303e3256d1e11fc37a95294fe41581e1cef1a676",
+    );
+    let index = DexIndex::inspect(&apk).unwrap();
+    use Call::Preferences as Store;
+    let origin = (
+        "Lcom/github/nclok1405/textviewer/MyApplication;",
+        "onCreate",
+        "()V",
+        0x27c0,
+    );
+    fragment(&index, origin, 3..7, &[], &[Store(Access::DefaultStore)]);
+    // The longer original segment extends through the first boolean read
+    // and its integer result, without assuming the later branch direction.
+    fragment(
+        &index,
+        origin,
+        3..35,
+        &[
+            "Reset the activityBeingRecreated flag",
+            "MyApplication",
+            "activityBeingRecreated",
+            "pref_textviewer_auto_load_last_file_on_launch",
+        ],
+        &[
+            Store(Access::DefaultStore),
+            Call::DebugLog,
+            Store(Access::Edit),
+            Store(Access::PutFlag),
+            Store(Access::Apply),
+            Store(Access::Flag),
+        ],
+    );
+    fragment(
+        &index,
+        origin,
+        44..69,
+        &["lastUri", "mScrollY", "pref_textviewer_font_size"],
+        &[
+            Store(Access::Edit),
+            Store(Access::PutText),
+            Store(Access::PutInt),
+            Store(Access::Apply),
+            Store(Access::Text),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires the original ORBITA_COLOR_TIME_PASS_APK"]
+fn signed_color_time_pass_default_preferences_compile_without_execution() {
+    let apk = signed_release(
+        "ORBITA_COLOR_TIME_PASS_APK",
+        "140e0cd7effc092473f6652393237558672a076fe8b7977b82b3bb551f1aba55",
+        "32b64a530330b3e3677401e84c83c65ac03ef1f1d30e66d7cb7025ffa82bf9a0",
+    );
+    let index = DexIndex::inspect(&apk).unwrap();
+    for origin in [
+        (
+            "Lcom/appliberated/colortimepass/ColorTimePassActivity;",
+            "savePreferences",
+            "()V",
+            0x3ca4,
+        ),
+        (
+            "Lcom/appliberated/colortimepass/TimeTravelActivity;",
+            "goTimeTravel",
+            "(J)V",
+            0x4118,
+        ),
+    ] {
+        fragment(
+            &index,
+            origin,
+            0..8,
+            &[],
+            &[
+                Call::Preferences(Access::DefaultStore),
+                Call::Preferences(Access::Edit),
+            ],
+        );
     }
 }

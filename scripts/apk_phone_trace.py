@@ -70,7 +70,8 @@ def visible(frame, screen, status, previous, *, rows, widths):
     return found
 
 
-def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker):
+def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
+             snapshot=None):
     def serial():
         return phone.log.read_text(errors="replace")
 
@@ -79,14 +80,25 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
     before = android["review"](phone, False)
     require(read(saved) is None, "installed before approval")
     audit(serial(), arm, ())
+    if snapshot:
+        snapshot("review")
     tap(phone, 340, 944, 2)
     wait()
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022)
     require(read(saved) == read(source) == expected, "installed APK differs")
     audit(serial(), arm, ())
+    if snapshot:
+        snapshot("installed")
 
     masks, history, sequence = {}, [], ()
     for name, y, screen, status, group in steps:
+        if y == 944 and history:
+            # An explicit second Open starts a fresh Activity in this boot.
+            tap(phone, 36, 90, 2)
+            tap(phone, 155, 194, 2)
+            phone.frame(name + "-review", lambda f: fraction(f, installed, SHEET, 35) < 0.022)
+            require(read(saved) == read(source) == expected, "package changed on return")
+            audit(serial(), arm, sequence)
         sequence += group
         # Keep the pointer outside the text windows.
         tap(phone, 340 if y == 944 else 405, y, 2)
@@ -106,6 +118,9 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
             masks.setdefault(label, mask)
         history.append({"frame": name, "screen": screen, "status": status,
                         "status_pixels": len(found[status]), "events": [r[1:] for r in records[-len(group):]]})
+        if snapshot:
+            history[-1]["private_state"] = snapshot(name)
+            audit(serial(), arm, sequence)
     report = {"target": "arm64" if arm else "x86_64", "apk_sha256": digest,
               "code_bytes": records[0][0], "event_count": len(records), "steps": history}
     (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")

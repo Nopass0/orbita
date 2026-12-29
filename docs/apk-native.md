@@ -390,6 +390,120 @@ python3 scripts/qemu-apk-members.py --arm --image "$IMAGE" --verifier "$VERIFY" 
 Сборщик выпускает новый одноразовый ключ. Сценарий проверяет отпечаток
 сохранённого в репозитории примера.
 
+## Настройки Android по умолчанию
+
+Системный класс [`android.preference.PreferenceManager`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/preference/PreferenceManager.java#550)
+использует имя из идентификатора пакета и суффикса `_preferences`.
+В Orbita вызовы `getDefaultSharedPreferences(Context)` и
+`getDefaultSharedPreferencesName(Context)` требуют именно эту статическую
+сигнатуру и контекст приложения. Первый открывает то же хранилище,
+что и `Context.getSharedPreferences(имя, 0)`. Второй возвращает строку
+и не заводит новое хранилище. Имя из Java остаётся ключом внутри записи.
+Путь к файлу определяет Orbita по активному профилю и проверенному APK.
+
+При `Editor.apply()` изменения сначала доступны этому приложению.
+Для сохранения после успешного события Orbita проверяет, что профиль
+и поколения обоих файлов не изменились. Запись связана с SHA-256 целого
+APK. Устаревшее окно не может затереть чужое сохранение. Сохраняются
+ограничения в восемь хранилищ, 48 записей и 8192 байта данных.
+
+В [подписанном примере](../crates/orbita-apk/tests/defaults)
+`Application.onCreate` задаёт начальную надпись через `PreferenceManager`.
+Экран читает её по явному имени. Кнопка **Save theme** сохраняет выбор.
+**Reset theme** удаляет только этот ключ через явное имя и снова
+показывает значение из `Application`. При повторном открытии приложение
+создаётся заново в рамках той же загрузки телефона.
+
+| Действие | Ожидаемая надпись | События с числом вызовов и шагов |
+|---|---|---|
+| Открыть | App ready | 13/13, 2/2, 19/22 |
+| Сохранить | Blue selected | 18/19 |
+| Выйти и снова открыть | Blue selected | 13/13, 2/2, 19/22 |
+| Сбросить | App ready | 20/21 |
+| Выйти и снова открыть | App ready | 13/13, 2/2, 19/22 |
+
+[Проверка на телефоне](../scripts/qemu-apk-defaults.py) требует отсутствия
+записи до первого **Open**. После каждого действия она сверяет отображение,
+нативные события и точные байты приватной записи в OrbitaFS. Локальный
+отчёт сохраняет хеш и размер этой записи. Счётчики в таблице рассчитаны
+по скомпилированным методам. Для подтверждения работы в системе нужен
+отдельный прогон на каждой архитектуре.
+
+```sh
+python3 scripts/build-android-example.py --tools "$ANDROID_TOOLS" --defaults --out "$TMPDIR/Defaults.apk"
+cargo test --locked -p orbita-apk --lib --features storage default_preferences
+python3 -B scripts/test_qemu_apk_defaults.py
+python3 -B scripts/qemu-apk-defaults.py --efi "$EFI" --verifier "$VERIFY" --out "$OUT/defaults-x86"
+python3 -B scripts/qemu-apk-defaults.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/defaults-arm"
+```
+
+Сценарий использует контрольную сумму примера из репозитория. Локальная
+пересборка с новым ключом меняет эту сумму. Для проверки участка DEX
+исходного TextViewer задайте `ORBITA_TEXTVIEWER_APK` и запустите
+`cargo test --locked -p orbita-apk --lib signed_textviewer_default_preferences -- --ignored --nocapture`.
+Тест сверяет подпись v2, отпечатки сертификата и APK. Подробные
+результаты по исходным инструкциям приведены ниже.
+
+## Локальный журнал Android
+
+В [Android SDK](https://developer.android.com/reference/android/util/Log#d(java.lang.String,java.lang.String))
+вызов `Log.d(String, String)` принимает необязательную метку и обязательное
+сообщение. Он возвращает положительное число при успешной записи.
+Как и [liblog](https://android.googlesource.com/platform/system/logging/+/refs/heads/main/liblog/logger_write.cpp#390),
+Orbita возвращает единицу после добавления сообщения.
+При запуске Application разрешены сообщения из строковых констант.
+Для метки также допускается `null`. Проверяются статическая форма вызова,
+тип результата и вызовы интерфейсов `SharedPreferences` и `Editor`.
+
+В памяти одного запуска доступны последние 16 записей. Их общий размер
+в UTF-8 с тремя служебными байтами на запись ограничен 4096 байтами.
+Старые записи удаляются целиком. Если одно сообщение не помещается,
+операция завершается ошибкой. Журнал переходит между экранами приложения
+и доступен через `Activity::debug_messages`. Эти строки содержат данные
+приложения. Их нельзя направлять в общий последовательный порт или в
+публичные отчёты. Обработчик, завершившийся ошибкой, не публикует изменения.
+Журнал отсутствует в сохранённых настройках.
+
+### Реальные вызовы в двух выпусках
+
+В TextViewer тест компилирует участок `MyApplication.onCreate` со смещения
+3 до 35, без последней границы. Он содержит получение настроек, вызов
+`Log.d`, открытие редактора, запись флага, `apply` и чтение логического
+значения. Второй участок 44–69 содержит запись строки и целого числа.
+В ColorTimePass тест компилирует первые восемь слов `savePreferences`
+и `goTimeTravel`. В каждом из них приложение получает настройки и
+открывает редактор. Тесты не исполняют APK и не выбирают ветку за него.
+Для полного запуска TextViewer ещё нужно проверить переходы и обработку
+исключения при чтении размера шрифта. В конструкторе ColorTimePass
+приложению нужен `android.os.Handler`.
+
+```sh
+ORBITA_TEXTVIEWER_APK="$VIEWER" ORBITA_COLOR_TIME_PASS_APK="$COLOR" \
+    cargo test --locked -p orbita-apk --lib default_preferences_compile_without_execution -- --ignored --nocapture
+```
+
+### Проверка на телефоне
+
+В [подписанном Logbook](../crates/orbita-apk/tests/logbook) Application
+записывает сообщение и сбрасывает флаг. Кнопка **Write note** вызывает
+`Log.d` с пустой ссылкой вместо метки и устанавливает флаг только при
+положительном ответе. **Check note** читает флаг. При новом запуске
+приложения в той же системе Application снова его сбрасывает.
+[Сценарий](../scripts/qemu-apk-logbook.py) проверяет нативные события,
+изменение надписей, отсутствие сообщений в последовательном порту
+и все байты приватной записи в OrbitaFS.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage logbook
+python3 -B scripts/test_qemu_apk_logbook.py
+python3 -B scripts/qemu-apk-logbook.py --efi "$EFI" --verifier "$VERIFY" --out "$OUT/logbook-x86"
+python3 -B scripts/qemu-apk-logbook.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/logbook-arm"
+```
+
+Пересборка командой `python3 scripts/build-android-example.py --tools "$ANDROID_TOOLS" --logbook --out "$TMPDIR/Logbook.apk"`
+использует новый одноразовый ключ. Сценарий на телефоне сверяет отпечаток
+проверенного примера из репозитория.
+
 ## Экземпляры в нескольких DEX
 
 [IntervalsActivity](../crates/orbita-apk/tests/intervals/IntervalsActivity.java)

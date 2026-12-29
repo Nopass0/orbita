@@ -253,6 +253,7 @@ pub(super) enum Call {
     Download(DownloadOp),
     Key(KeyOp),
     Initializer,
+    DebugLog,
     Preferences(Access),
     Navigate(Navigation),
     Strings(StringOp),
@@ -764,14 +765,18 @@ impl Target {
             });
         }
         if let Some(access) = preferences::resolve(owner, own, name, &p.descriptor) {
+            let is_static = matches!(access, Access::DefaultStore | Access::DefaultName);
             return Ok(Self {
                 call: Preferences(access),
-                argc: p.count + 1,
-                is_static: false,
+                argc: p.count + u8::from(!is_static),
+                is_static,
                 returns: access != Access::Apply,
             });
         }
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {
+            ("Landroid/util/Log;", "d", "(Ljava/lang/String;Ljava/lang/String;)I") => {
+                (DebugLog, true)
+            }
             (LINEAR_PARAMS, "<init>", "(II)V" | "(IIF)V") => (LayoutInit, false),
             (
                 VIEW | TEXT | BUTTON,
@@ -1043,6 +1048,7 @@ impl Target {
             returns: matches!(
                 call,
                 ToString
+                    | DebugLog
                     | LongString
                     | GetClass
                     | ClassName

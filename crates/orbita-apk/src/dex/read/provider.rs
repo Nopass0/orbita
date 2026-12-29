@@ -295,6 +295,16 @@ fn bootstrap(registers: usize, code: &[u8], ops: &[Op]) -> Result<bool> {
                 pending = match (target, argc, a) {
                     (Call::ProviderContext, 1, This) if virtual_call => Context,
                     (Call::GetPackageName, 1, Context) if virtual_call => Text,
+                    (Call::Preferences(Access::DefaultStore), 1, Context)
+                        if matches!(opcode, 0x71 | 0x77) =>
+                    {
+                        Preferences
+                    }
+                    (Call::Preferences(Access::DefaultName), 1, Context)
+                        if matches!(opcode, 0x71 | 0x77) =>
+                    {
+                        Text
+                    }
                     (Call::Preferences(Access::Open), 3, Context)
                         if virtual_call && b == Text && c == Private =>
                     {

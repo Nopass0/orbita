@@ -1,11 +1,14 @@
 //! The supported SharedPreferences signatures. No dynamic service lookup.
 use super::*;
 pub(super) const STORE: &str = "Landroid/content/SharedPreferences;";
+const MANAGER: &str = "Landroid/preference/PreferenceManager;";
 const EDITOR: &str = "Landroid/content/SharedPreferences$Editor;";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Access {
     Open,
+    DefaultStore,
+    DefaultName,
     Int,
     Flag,
     Text,
@@ -19,9 +22,31 @@ pub(crate) enum Access {
     Apply,
 }
 
+impl Access {
+    pub(super) fn accepts_invoke(self, opcode: u8) -> bool {
+        match self {
+            // A concrete Activity can also call the inherited Context method.
+            Self::Open => matches!(opcode, 0x6e | 0x6f | 0x74 | 0x75),
+            Self::DefaultStore | Self::DefaultName => matches!(opcode, 0x71 | 0x77),
+            // Both SharedPreferences and its Editor are interfaces.
+            _ => matches!(opcode, 0x72 | 0x78),
+        }
+    }
+}
+
 pub(super) fn resolve(owner: &str, own: bool, name: &str, signature: &str) -> Option<Access> {
     use Access::*;
     Some(match (owner, name, signature) {
+        (
+            MANAGER,
+            "getDefaultSharedPreferences",
+            "(Landroid/content/Context;)Landroid/content/SharedPreferences;",
+        ) => DefaultStore,
+        (
+            MANAGER,
+            "getDefaultSharedPreferencesName",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        ) => DefaultName,
         (_, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;")
             if context_owner(owner, own) =>
         {

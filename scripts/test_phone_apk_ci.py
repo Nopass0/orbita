@@ -45,11 +45,19 @@ class PhoneCi(unittest.TestCase):
         path = ROOT / ".github/workflows/phone-apk.yml"
         data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(data["on"]), {"workflow_dispatch"})
+        inputs = data["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["logbook"]["type"], "boolean")
+        self.assertEqual(inputs["logbook"]["default"], "false")
+        self.assertEqual(inputs["defaults"]["type"], "boolean")
+        self.assertEqual(inputs["defaults"]["default"], "false")
         self.assertEqual(data["permissions"], {"contents": "read"})
         job = data["jobs"]["phone"]
         self.assertEqual(tuple(job["strategy"]["matrix"]["arch"]), ci.TARGETS)
         self.assertEqual(job["strategy"]["fail-fast"], "false")
         steps = job["steps"]
+        guest = next(step for step in steps if step.get("id") == "guests")
+        self.assertEqual(guest["env"]["PHONE_APK_LOGBOOK"], "${{ inputs.logbook }}")
+        self.assertEqual(guest["env"]["PHONE_APK_DEFAULTS"], "${{ inputs.defaults }}")
         self.assertEqual(steps[0]["with"]["persist-credentials"], "false")
         for step in steps:
             if "uses" in step:
@@ -66,13 +74,33 @@ class PhoneCi(unittest.TestCase):
             "target/phone-proof-${{ matrix.arch }}/*/*.png"])
         self.assertLess(ci.PNG_BUDGET + 100_000, 24_000_000)
 
-    def test_twelve_real_command_lines_stop_at_qemu_with_no_nic(self):
+    def test_default_preferences_are_opt_in_on_both_targets(self):
+        for arch in ci.TARGETS:
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(ci.arguments([arch]).defaults)
+                self.assertTrue(ci.arguments([arch, "--defaults"]).defaults)
+            for flag in ("true", "false", "0", "TRUE", "--defaults", ""):
+                with patch.dict(os.environ, PHONE_APK_DEFAULTS=flag):
+                    self.assertEqual(ci.arguments([arch]).defaults, flag == "true")
+
+    def test_logbook_is_independently_opt_in(self):
+        for arch in ci.TARGETS:
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(ci.arguments([arch]).logbook)
+                self.assertFalse(ci.arguments([arch, "--defaults"]).logbook)
+                self.assertTrue(ci.arguments([arch, "--logbook"]).logbook)
+                self.assertFalse(ci.arguments([arch, "--logbook"]).defaults)
+            for flag in ("true", "false", "0", "TRUE", "--logbook", ""):
+                with patch.dict(os.environ, PHONE_APK_LOGBOOK=flag):
+                    self.assertEqual(ci.arguments([arch]).logbook, flag == "true")
+
+    def test_sixteen_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames", "sessionowner"))
         for arch in ci.TARGETS:
-            for name in ci.CASES:
+            for name in ci.CASES + ("defaults", "logbook"):
                 with self.subTest(arch=arch, name=name):
                     argv = ci.command(arch, ci.scenario(name)[0], self.base / (arch + name))
                     self.assertNotIn("--download", argv)
@@ -135,7 +163,8 @@ class PhoneCi(unittest.TestCase):
 
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
-            todo = iter(ci.CASES)
+            selected = ci.CASES + ("defaults", "logbook")
+            todo = iter(selected)
             out = self.base / arch
 
             def fixture(argv):
@@ -157,10 +186,10 @@ class PhoneCi(unittest.TestCase):
                 return 0
 
             with patch.object(ci, "invoke", fixture), redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(ci.run(arch, out), 0)
+                self.assertEqual(ci.run(arch, out, defaults=True, logbook=True), 0)
             self.assertNotIn("private", output.getvalue())
-            self.assertEqual({p.name for p in out.iterdir()}, set(ci.CASES))
-            for name in ci.CASES:
+            self.assertEqual({p.name for p in out.iterdir()}, set(selected))
+            for name in selected:
                 _, frames, sequence = ci.scenario(name)
                 case = out / name
                 expected = {"report.json", *(frame + ".png" for frame in frames)}
@@ -216,7 +245,7 @@ class PhoneCi(unittest.TestCase):
 
     @unittest.skipUnless(VERIFY, "set PHONE_TEST_VERIFIER to the built gui_workflow_disk")
     def test_each_seed_populates_only_the_source_on_a_new_volume(self):
-        for name in ci.CASES:
+        for name in ci.CASES + ("defaults", "logbook"):
             if name in ci.COUNTERS:
                 apk = ROOT / "crates/orbita-apk/tests" / name / ci.COUNTERS[name][1]
                 saved = "/home/user/Android/dev.orbita." + name + ".apk"

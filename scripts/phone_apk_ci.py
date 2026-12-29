@@ -25,7 +25,7 @@ COUNTERS = {
 }
 CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner")
 TARGETS = ("x86_64", "arm64")
-# Leave room for six small JSON reports and archive headers below 24 MB.
+# Leave room for eight small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 
@@ -111,11 +111,12 @@ def png(path, budget):
     return output.getvalue()
 
 
-def run(arch, out):
+def run(arch, out, *, defaults=False, logbook=False):
+    cases = CASES + (("defaults",) if defaults else ()) + (("logbook",) if logbook else ())
     out.mkdir(parents=True)
     budget = PNG_BUDGET
     passed = 0
-    for name in CASES:
+    for name in cases:
         dest = out / name
         dest.mkdir()
         report = dict(ok=0, phase=1, exit=-1, frames=0)
@@ -147,11 +148,22 @@ def run(arch, out):
         line = json.dumps(report, sort_keys=True)
         (dest / "report.json").write_text(line + "\n", encoding="ascii")
         print(arch, name, line, flush=True)
-    return int(passed != len(CASES))
+    return int(passed != len(cases))
+
+
+def arguments(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("arch", choices=TARGETS)
+    cli.add_argument("--defaults", action="store_true",
+                     default=os.environ.get("PHONE_APK_DEFAULTS") == "true",
+                     help="also check Android default preferences")
+    cli.add_argument("--logbook", action="store_true",
+                     default=os.environ.get("PHONE_APK_LOGBOOK") == "true",
+                     help="also check app-local debug messages and stored flags")
+    return cli.parse_args(argv)
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("arch", choices=TARGETS)
-    target = cli.parse_args().arch
-    sys.exit(run(target, Path("target") / ("phone-proof-" + target)))
+    args = arguments()
+    sys.exit(run(args.arch, Path("target") / ("phone-proof-" + args.arch),
+                 defaults=args.defaults, logbook=args.logbook))
