@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <PreferenceCategory android:key="about" android:title="About">
+        <Preference android:key="version" android:title="Version 1" />
+        <Preference android:key="license" android:title="Read license" android:summary="Via browser" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -572,7 +572,7 @@ impl<'a> Tables<'a> {
             if owner == usize::MAX || links.screens.len() != 1 || out.fragment.is_some() {
                 return Err(Error::Framework);
             }
-            let buttons = listeners.values().any(|h| h.fragment);
+            let buttons = listeners.values().any(|h| h.kind == ListenerKind::Document);
             out.fragment = Some(definition.bind(method_base, buttons)?);
             let name = class(definition.owner)?;
             out.fragment_name = Some(name[1..name.len() - 1].replace('/', "."));
@@ -602,9 +602,11 @@ impl<'a> Tables<'a> {
         let mut handlers = listeners;
         for (&id, listener) in &mut handlers {
             listener.fields = field_owners.iter().filter(|&&i| i == id).count();
-            if listener.fragment {
+            if listener.kind != ListenerKind::Activity {
+                let settings = listener.kind == ListenerKind::Preference;
                 if listener.fields != 1
-                    || fragment.as_ref().map(|page| page.owner) != Some(listener.owner)
+                    || fragment.as_ref().map(|page| (page.owner, page.settings))
+                        != Some((listener.owner, settings))
                 {
                     return Err(Error::Framework);
                 }
@@ -724,7 +726,7 @@ impl<'a> Tables<'a> {
                     call,
                     is_static: false,
                     argc: proto.count + 1,
-                    returns: false,
+                    returns: listener.kind == ListenerKind::Preference && call == Call::Initializer,
                 });
                 continue;
             }
@@ -902,6 +904,7 @@ impl<'a> Tables<'a> {
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut fragment_linked = fragment.is_none();
+        let mut query_helpers = BTreeSet::new();
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut arrays = Vec::new();
         let literals = clinit.and_then(|k| bodies.remove_entry(&k));
@@ -1042,17 +1045,22 @@ impl<'a> Tables<'a> {
                 wide_return: widths[methods[i].signature].result,
                 widths,
             };
-            let (mut ops, guard) = if fragment.as_ref().is_some_and(|f| f.is_selection(i)) {
-                if synchronized || guard.is_some() {
-                    return Err(Error::Framework);
-                }
-                compiler.selector()?
-            } else if synchronized {
-                let region = monitor::parse(d, p + 16, count, registers)?;
-                compiler.synchronized(region)?
-            } else {
-                compiler.compile(guard)?
-            };
+            let callback = handlers
+                .get(&methods[i].class)
+                .filter(|h| h.kind != ListenerKind::Activity && h.click == Some(method_base + i));
+            let preference = callback.is_some_and(|h| h.kind == ListenerKind::Preference);
+            let (mut ops, guard) =
+                if preference || fragment.as_ref().is_some_and(|f| f.is_selection(i)) {
+                    if synchronized || guard.is_some() {
+                        return Err(Error::Framework);
+                    }
+                    compiler.selector()?
+                } else if synchronized {
+                    let region = monitor::parse(d, p + 16, count, registers)?;
+                    compiler.synchronized(region)?
+                } else {
+                    compiler.compile(guard)?
+                };
             if outs == 6 && !ops.iter().any(|op| matches!(op, Op::Query(_))) {
                 return Err(Error::Version);
             }
@@ -1104,6 +1112,18 @@ impl<'a> Tables<'a> {
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
+            // A typed helper stays local to the result receiver's DEX.
+            // Unrelated static methods do not become document capabilities.
+            if fragment.is_some()
+                && body.access == 0x9
+                && guard.is_none()
+                && !screens.contains_key(&methods[i].class)
+                && targets[i].call == Call::Local(method_base + i)
+                && protos[methods[i].signature].descriptor == fragments::query::SIGNATURE
+                && fragments::query::verify(&ops, registers, params, strings).is_ok()
+            {
+                query_helpers.insert(method_base + i);
+            }
             if let Some(definition) = &fragment {
                 let launcher = screens
                     .get(&out.entry)
@@ -1111,14 +1131,21 @@ impl<'a> Tables<'a> {
                 if launcher && methods[i].class != owner {
                     return Err(Error::Framework);
                 }
-                if let Some(button) = handlers
-                    .get(&methods[i].class)
-                    .filter(|h| h.fragment && h.click == Some(method_base + i))
-                {
+                if let Some(button) = callback {
                     if guard.is_some() || button.owner != definition.owner || launcher {
                         return Err(Error::Framework);
                     }
-                    button.document(&ops, registers, params, &fields, strings)?;
+                    if preference {
+                        button.preference(&ops, registers, params, &fields, strings)?;
+                    } else {
+                        button.document(&ops, registers, params, &fields, strings)?;
+                    }
+                } else if fragment_result {
+                    if launcher || methods[i].class != definition.owner {
+                        return Err(Error::Framework);
+                    }
+                    out.fragment.as_mut().ok_or(Bad)?.document_name =
+                        definition.result(i, &ops, registers, params)?;
                 } else {
                     definition.verify(i, launcher, &ops, registers, params, guard.is_some())?;
                 }
@@ -1157,6 +1184,12 @@ impl<'a> Tables<'a> {
                 pairs: widths[methods[i].signature].pairs(targets[i].is_static),
                 ops,
             });
+        }
+        if fragment.is_some()
+            && let Some(helper) = out.fragment.and_then(|page| page.document_name)
+            && !query_helpers.contains(&helper)
+        {
+            return Err(Error::Framework);
         }
         if !fragment_linked || fields.contains(&Field::Strings(None)) {
             return Err(Error::Framework);

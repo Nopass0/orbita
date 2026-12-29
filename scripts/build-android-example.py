@@ -37,7 +37,9 @@ EXAMPLES = {
     "toolbar": ("Toolbar", "ToolbarActivity"),
     "folio": ("Folio", "FolioActivity"),
     "leaf": ("Leaf", "LeafActivity"),
+    "byline": ("Byline", "BylineActivity"),
     "panels": ("Panels", "PanelsActivity"),
+    "voyage": ("Voyage", "VoyageActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -124,7 +126,7 @@ SECONDARY = {
 
 def android_classpath(tools, example):
     sdk = tools / "android.jar"
-    if example not in {"detached", "fragment", "args", "choice", "caption", "fields", "toolbar", "folio", "leaf"}:
+    if example not in {"detached", "fragment", "args", "choice", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
         return sdk
     # javac resolves both LayoutInflater.inflate overloads even though the
     # fixture uses the resource ID. This library is never a D8 input.
@@ -156,11 +158,13 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
-        if example in {"capture", "leaf"}:
+        if example in {"capture", "leaf", "byline", "voyage"}:
             classes.append(source / "Open.java")
-        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
             classes.append(source / "ReaderFragment.java")
-        if example == "panels":
+        if example == "byline":
+            classes.append(source / "FileName.java")
+        if example in {"panels", "voyage"}:
             classes.append(source / "SettingsFragment.java")
         if example == "choice":
             classes.append(source / "Page.java")
@@ -241,11 +245,13 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes_dir = root / "dev/orbita" / source.name
         dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
-        if example in {"capture", "leaf"}:
+        if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
-        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar", "folio", "leaf", "byline"}:
             dex_classes.append(classes_dir / "ReaderFragment.class")
-        if example == "panels":
+        if example == "byline":
+            dex_classes.append(classes_dir / "FileName.class")
+        if example in {"panels", "voyage"}:
             dex_classes.append(classes_dir / "SettingsFragment.class")
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
@@ -328,6 +334,10 @@ if __name__ == "__main__":
                          help="inspect PNG bit depth and colour type with a local lookup table")
     samples.add_argument("--leaf", action="store_const", dest="example", const="leaf",
                          help="request a document from a Fragment button in a separate package")
+    samples.add_argument("--byline", action="store_const", dest="example", const="byline",
+                         help="read a selected file and query its display name in a helper")
+    samples.add_argument("--voyage", action="store_const", dest="example", const="voyage",
+                         help="ask the Orbita browser to open a preference link after a tap")
     samples.add_argument("--panels", action="store_const", dest="example", const="panels",
                          help="use the platform settings fragment and a private checkbox")
     samples.add_argument("--folio", action="store_const", dest="example", const="folio",

@@ -4,7 +4,10 @@ use super::*;
 
 impl Definition {
     pub(in crate::dex) fn permits(&self, owner: &str, ty: usize, call: Call, opcode: u8) -> bool {
-        if !self.fragment {
+        if self.kind == ListenerKind::Preference {
+            return self.permits_preference(owner, ty, call, opcode);
+        }
+        if self.kind == ListenerKind::Activity {
             return public_ui(owner, call, opcode);
         }
         match call {
@@ -44,7 +47,7 @@ impl Definition {
         else {
             return Err(Bad);
         };
-        if !self.fragment
+        if self.kind != ListenerKind::Document
             || !self.relocated
             || params != 2
             || usize::from(*actor) != registers.checked_sub(params).ok_or(Bad)?

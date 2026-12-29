@@ -12,6 +12,12 @@ use alloc::{
     vec::Vec,
 };
 
+// Both the checked DEX literal and the final typed Intent must satisfy
+// the same policy before the shell performs its own destination review.
+pub(crate) fn preference_link(url: &str) -> bool {
+    url.starts_with("https://") && !url.contains('#') && web::valid_url(url)
+}
+
 mod archives;
 mod contexts;
 mod fragments;
@@ -345,7 +351,13 @@ impl Activity {
         state.save_setting(p, target, &mut budget)?;
         if let Some(handler) = &state.object(target)?.listener {
             let frame = handler.frame(p, &state, target, &mut budget)?;
-            state.run(p, frame, &mut budget)?;
+            let result = state.run(p, frame, &mut budget)?;
+            if p.fragment.is_some_and(|page| page.view.is_none())
+                && (result != Some(Value::Int(1))
+                    || !matches!(state.pending, Some(intents::Action::View(_))))
+            {
+                return Err(Bad);
+            }
         }
         // Publishing startActivity can enter the child immediately. Finish
         // the parent's event first, including its exclusive ring-3 mapping.
@@ -2017,6 +2029,18 @@ impl State {
                         return Err(Error::Framework);
                     }
                     let next = match target {
+                        Call::Local(method)
+                            if p.fragment
+                                .is_some_and(|page| page.document_name == Some(method)) =>
+                        {
+                            Some(self.document_name_frame(
+                                p,
+                                frame.method,
+                                method,
+                                params,
+                                budget,
+                            )?)
+                        }
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::Instance(class, slot, result) => {
                             let mut next = self.instance_frame(p, class, slot, result, params)?;
@@ -2058,10 +2082,15 @@ impl State {
                             op @ (crate::dex::FragmentOp::AddPreferences
                             | crate::dex::FragmentOp::FindPreference
                             | crate::dex::FragmentOp::RemovePreference
-                            | crate::dex::FragmentOp::SetSummary),
+                            | crate::dex::FragmentOp::SetSummary
+                            | crate::dex::FragmentOp::SetPreferenceClick),
                         ) => {
                             frame.result =
                                 self.settings_call(p, frame.method, op, params, budget)?;
+                            None
+                        }
+                        Call::Fragment(crate::dex::FragmentOp::OpenLink) => {
+                            self.preference_start(p, frame.method, params, budget)?;
                             None
                         }
                         Call::Fragment(crate::dex::FragmentOp::StartForResult) => {

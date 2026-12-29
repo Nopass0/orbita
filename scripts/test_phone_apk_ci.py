@@ -68,7 +68,8 @@ class PhoneCi(unittest.TestCase):
         modules = next(line.split() for line in lines if "test_phone_apk_ci" in line)
         self.assertIn("unittest", modules)
         self.assertTrue({"test_qemu_apk_apkpaths", "test_qemu_apk_opentext", "test_qemu_apk_folio",
-                         "test_qemu_apk_leaf", "test_qemu_apk_panels"} <= set(modules))
+                         "test_qemu_apk_leaf", "test_qemu_apk_panels",
+                         "test_qemu_apk_byline", "test_qemu_apk_voyage"} <= set(modules))
         # A missing continuation is valid bash, but attempts to run the next test as a binary.
         self.assertFalse(any(line.lstrip().startswith("test_qemu_apk_") for line in lines))
         guest = next(step for step in steps if step.get("id") == "guests")
@@ -228,13 +229,25 @@ class PhoneCi(unittest.TestCase):
                                   "unwrapped", "after-change"))
         self.assertEqual(calls, ((2, 2), (31, 38)) * 3)
 
+    def test_byline_and_voyage_wait_for_the_users_decision(self):
+        argv, frames, calls = ci.scenario("byline")
+        self.assertEqual(argv, ["qemu-apk-byline.py"])
+        self.assertEqual(frames, ("opened", "cancelled-picker", "cancelled-confirm", "cancelled",
+                                  "document-picker", "document-confirm", "document"))
+        self.assertEqual(calls, ((2, 2), (30, 37), (11, 12), (7, 11), (11, 12), (46, 73)))
+        argv, frames, calls = ci.scenario("voyage")
+        self.assertEqual(argv, ["qemu-apk-voyage.py"])
+        self.assertEqual(frames, ("opened", "review-link", "cancelled", "confirm-link", "browser",
+                                  "address", "editor", "pasted", "saved"))
+        self.assertEqual(calls, ((2, 2), (24, 29), (10, 11), (10, 11)))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

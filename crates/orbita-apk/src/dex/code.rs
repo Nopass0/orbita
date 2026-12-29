@@ -95,9 +95,9 @@ impl Compiler<'_> {
             let word = take()?;
             let code = word as u8;
             // Do not inherit the enclosing class privileges of a nested
-            // listener. A button may only allocate the picker Intent
+            // listener. A fragment listener may allocate only the Intent
             // checked below and in its complete method verifier.
-            if relocated.is_some_and(|h| !h.fragment || code != 0x22)
+            if relocated.is_some_and(|h| h.kind == ListenerKind::Activity || code != 0x22)
                 && matches!(code, 0x1c | 0x22..=0x25 | 0x60..=0x6d)
             {
                 return Err(Error::Framework);

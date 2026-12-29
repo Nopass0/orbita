@@ -20,7 +20,8 @@ impl State {
             return Err(Bad);
         };
         let plan = p.fragment.ok_or(Bad)?;
-        if !(self.fragments.selecting(plan, method) || budget.fragment_click(p, self, method))
+        if !(self.fragments.selecting(plan, method)
+            || budget.fragment_click(p, self, method, crate::dex::ListenerKind::Document))
             || !self.attached
             || !self.created
             || self.media.is_some()
@@ -95,6 +96,32 @@ impl State {
         )?;
         self.fragments.phase = Phase::Receiving;
         Ok(frame)
+    }
+
+    // A local document helper receives the original grant and resolver,
+    // never the display string or an untrusted URI parsed by the app.
+    pub(in crate::activity) fn document_name_frame(
+        &self,
+        p: &Program,
+        caller: usize,
+        method: usize,
+        args: &[Value],
+        budget: &mut Budget,
+    ) -> Result<Frame> {
+        let plan = p.fragment.ok_or(Bad)?;
+        if plan.document_name != Some(method) || !self.fragments.receiving(plan, caller) {
+            return Err(Bad);
+        }
+        self.verify_recipient(
+            p,
+            Recipient {
+                root: self.display_root()?,
+                method: caller,
+            },
+            Phase::Receiving,
+        )?;
+        budget.document_arguments(args)?;
+        Frame::new(p, method, args)
     }
 
     pub(in crate::activity) fn end_document(

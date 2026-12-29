@@ -3,6 +3,7 @@
 use super::*;
 use Error::Framework as Unsupported;
 mod options;
+pub(super) mod query;
 mod route;
 pub(super) mod settings;
 pub(super) mod slots;
@@ -41,6 +42,8 @@ pub(crate) enum FragmentOp {
     FindPreference,
     RemovePreference,
     SetSummary,
+    SetPreferenceClick,
+    OpenLink,
     CreateMenu,
     InflateMenu,
     FindItem,
@@ -101,6 +104,12 @@ pub(in crate::dex) fn fragment_import(
         ("Landroid/preference/Preference;", "setSummary", "(Ljava/lang/CharSequence;)V") => {
             SetSummary
         }
+        (
+            "Landroid/preference/Preference;",
+            "setOnPreferenceClickListener",
+            "(Landroid/preference/Preference$OnPreferenceClickListener;)V",
+        ) => SetPreferenceClick,
+        (CLASS | SETTINGS, "startActivity", "(Landroid/content/Intent;)V") => OpenLink,
         (CLASS, "onAttach", ATTACH) => Attach,
         (CLASS | SETTINGS, "onCreate", BUNDLE) => Create,
         (CLASS, "onViewCreated", VIEW_CREATED) => Created,
@@ -147,6 +156,7 @@ pub(crate) struct Fragment {
     pub options: Option<usize>,
     pub select: Option<usize>,
     pub result: Option<usize>,
+    pub document_name: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -161,7 +171,7 @@ enum Hook {
 pub(super) struct Definition {
     pub owner: usize,
     relocated: bool,
-    settings: bool,
+    pub(super) settings: bool,
     pub slots: BTreeMap<u16, FragmentField>,
     hooks: BTreeMap<usize, Hook>,
 }
@@ -294,6 +304,7 @@ impl Definition {
             return Err(Unsupported);
         }
         Ok(Fragment {
+            document_name: None,
             options,
             select,
             result,
@@ -316,7 +327,11 @@ impl Definition {
                     .filter(|target| {
                         matches!(
                             target.call,
-                            Call::Fragment(FragmentOp::AddPreferences | FragmentOp::FindPreference)
+                            Call::Fragment(
+                                FragmentOp::AddPreferences
+                                    | FragmentOp::FindPreference
+                                    | FragmentOp::OpenLink
+                            )
                         )
                     })
                     .ok_or(Unsupported);
@@ -347,6 +362,19 @@ impl Definition {
             argc: p.count + 1,
             returns: matches!(h, Hook::View | Hook::Defaults | Hook::Select),
         })
+    }
+
+    pub fn result(
+        &self,
+        id: usize,
+        ops: &[Op],
+        registers: usize,
+        params: usize,
+    ) -> Result<Option<usize>> {
+        if self.hooks.get(&id) != Some(&Hook::Result) {
+            return Err(Unsupported);
+        }
+        options::document(&self.slots, ops, registers, params)
     }
 
     pub fn is_selection(&self, id: usize) -> bool {
@@ -418,7 +446,7 @@ impl Definition {
             return options::selection(&self.slots, ops, registers, params, result);
         }
         if hook == Hook::Result {
-            return options::document(&self.slots, ops, registers, params);
+            return Err(Unsupported);
         }
         if hook == Hook::Defaults {
             return verify_defaults(ops, registers, params);

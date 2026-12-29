@@ -108,6 +108,8 @@ const SCROLL: &str = "Landroid/widget/ScrollView;";
 const LAYOUT: &str = "Landroid/widget/LinearLayout;";
 const DRAG_LISTENER: &str = "Landroid/view/View$OnDragListener;";
 const LONG_LISTENER: &str = "Landroid/view/View$OnLongClickListener;";
+const PREFERENCE_CLICK: &str = "Landroid/preference/Preference$OnPreferenceClickListener;";
+const ONE_PREFERENCE: &str = "(Landroid/preference/Preference;)Z";
 const LISTENER: &str = "Landroid/view/View$OnClickListener;";
 const STRING: &str = "Ljava/lang/String;";
 const BUNDLE: &str = "(Landroid/os/Bundle;)V";
@@ -635,8 +637,15 @@ pub(crate) fn callback_name(name: &str) -> bool {
         && chars.all(|c| first(c) || c.is_ascii_digit())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListenerKind {
+    Activity,
+    Document,
+    Preference,
+}
+
 pub(super) struct Listener {
-    pub fragment: bool,
+    pub kind: ListenerKind,
     pub click: usize,
     // For each final field, the constructor parameter from which it came.
     pub captures: Vec<(u16, u8)>,

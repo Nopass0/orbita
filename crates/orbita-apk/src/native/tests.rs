@@ -2094,7 +2094,7 @@ fn signed_leaf_screen_keeps_the_listener_request_outside_startup() {
     assert!(page.select.is_none() && page.options.is_none() && home.activity_result.is_none());
     assert_eq!(p.listeners.len(), 1);
     let callback = p.listeners.values().next().unwrap();
-    assert!(callback.fragment);
+    assert_eq!(callback.kind, crate::dex::ListenerKind::Document);
     assert_eq!(count(home.init, &[]), (2, 2));
     assert_eq!(count(home.create, &[false]), (13, 16));
     assert_eq!(count(page.init, &[]), (2, 2));
@@ -2128,4 +2128,54 @@ fn signed_panels_screen_has_one_fragment_create_and_no_invented_view_body() {
         (16, 20)
     );
     assert_eq!(count(page.create.unwrap(), &[true, true]), (13, 16));
+}
+
+#[test]
+fn signed_byline_screen_calls_the_verified_query_only_in_the_confirmed_branch() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/byline/Byline.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 144);
+    let listener = p.listeners.values().next().unwrap();
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(count(page.view.unwrap(), &[]), (15, 19));
+    assert_eq!(count(listener.click, &[]), (11, 12));
+    assert_eq!(count(page.result.unwrap(), &[false, true]), (7, 11));
+    assert_eq!(count(page.document_name.unwrap(), &[true, false]), (11, 21));
+    assert_eq!(
+        count(
+            page.result.unwrap(),
+            &[
+                false, false, true, true, false, true, false, false, false, true
+            ]
+        ),
+        (46, 73)
+    );
+}
+
+#[test]
+fn signed_voyage_screen_shares_the_same_approval_request_on_both_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/voyage/Voyage.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    let listener = p.listeners.values().next().unwrap();
+    assert_eq!(listener.kind, crate::dex::ListenerKind::Preference);
+    assert_eq!(page.settings_xml(p), Ok(Some(0x7f03_0000)));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(count(page.create.unwrap(), &[false]), (9, 11));
+    assert_eq!(count(page.create.unwrap(), &[true]), (6, 8));
+    assert_eq!(count(listener.click, &[]), (10, 11));
 }

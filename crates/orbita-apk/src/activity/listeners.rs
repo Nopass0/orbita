@@ -2,6 +2,7 @@
 //! There is no global object table. A widget retains its callback; removing
 //! it drops the capture, and the next event receives fresh temporary slots.
 use super::*;
+use crate::dex::ListenerKind;
 
 const MAX_HANDLERS: usize = 32;
 
@@ -54,29 +55,50 @@ impl Click {
         target: usize,
         b: &mut Budget,
     ) -> Result<Frame> {
+        let mut argument = Value::Object(target);
         let (method, receiver) = match self {
             Self::Activity(id) => (*id, Value::This),
             Self::Bound(handler) => {
                 handler.current(state)?;
-                if let Some(root) = handler.page
-                    && (!b.has_foreground_gesture()
+                let spec = p.listeners.get(&handler.init).ok_or(Bad)?;
+                if let Some(root) = handler.page {
+                    if !b.has_foreground_gesture()
                         || !state.fragments.current_button(root)
                         || state.display_root()? != root
-                        || state
-                            .object(target)?
-                            .frame
-                            .is_none_or(|(owner, _)| owner != root))
-                {
+                    {
+                        return Err(Bad);
+                    }
+                    match spec.kind {
+                        ListenerKind::Document
+                            if state
+                                .object(target)?
+                                .frame
+                                .is_some_and(|(owner, _)| owner == root) =>
+                        {
+                            ()
+                        }
+                        ListenerKind::Preference => {
+                            let row = state.preference_row(root, target)?;
+                            let Some(Self::Bound(current)) = &state.object(target)?.listener else {
+                                return Err(Bad);
+                            };
+                            if !Arc::ptr_eq(handler, current) {
+                                return Err(Bad);
+                            }
+                            argument = Value::Preference(row);
+                        }
+                        _ => return Err(Bad),
+                    }
+                } else if spec.kind != ListenerKind::Activity {
                     return Err(Bad);
                 }
-                let id = p.listeners.get(&handler.init).ok_or(Bad)?.click;
                 (
-                    id,
+                    spec.click,
                     b.listener_slot(handler.init, Some(Arc::clone(handler)))?,
                 )
             }
         };
-        Frame::new(p, method, &[receiver, Value::Object(target)])
+        Frame::new(p, method, &[receiver, argument])
     }
 }
 
@@ -112,7 +134,7 @@ impl Budget {
         if spec.captures.len() + 1 != args.len() {
             return Err(Bad);
         }
-        let page = if spec.fragment {
+        let page = if spec.kind != ListenerKind::Activity {
             if !state.attached
                 || !state.created
                 || self.transfer.is_some()
@@ -122,7 +144,11 @@ impl Budget {
             {
                 return Err(Bad);
             }
-            let root = state.fragments.binding_root()?;
+            let root = if spec.kind == ListenerKind::Preference {
+                state.fragments.preference_root()?
+            } else {
+                state.fragments.binding_root()?
+            };
             if !state.object(root)?.detached {
                 return Err(Bad);
             }
@@ -135,8 +161,8 @@ impl Budget {
             let kind = *p.fields.get(usize::from(field)).ok_or(Bad)?;
             let value = *args.get(usize::from(arg)).ok_or(Bad)?;
             match (kind, value) {
-                (Field::ListenerOwner, Value::Fragment) if spec.fragment => {}
-                (Field::ListenerOwner, Value::This) if !spec.fragment => {}
+                (Field::ListenerOwner, Value::Fragment) if spec.kind != ListenerKind::Activity => {}
+                (Field::ListenerOwner, Value::This) if spec.kind == ListenerKind::Activity => {}
                 (Field::Int, Value::Int(_)) | (Field::View, Value::Int(0)) => {}
                 (Field::View, Value::Object(id)) => {
                     state.object(id)?;
@@ -159,7 +185,13 @@ impl Budget {
     // Only the callback that received this tap has a bound handler
     // in its event budget. A new listener object or a different window
     // can never substitute its method ID for that live instance.
-    pub(super) fn fragment_click(&self, p: &Program, state: &State, method: usize) -> bool {
+    pub(super) fn fragment_click(
+        &self,
+        p: &Program,
+        state: &State,
+        method: usize,
+        kind: ListenerKind,
+    ) -> bool {
         self.has_foreground_gesture()
             && self.handlers.iter().any(|slot| {
                 let Some(bound) = slot.bound.as_ref() else {
@@ -170,8 +202,25 @@ impl Budget {
                 }) && bound.current(state).is_ok()
                     && p.listeners
                         .get(&bound.init)
-                        .is_some_and(|s| s.fragment && s.click == method)
+                        .is_some_and(|s| s.kind == kind && s.click == method)
             })
+    }
+
+    pub(super) fn preference_handler(
+        &self,
+        p: &Program,
+        state: &State,
+        root: usize,
+        index: u8,
+    ) -> Result<Click> {
+        let handler = self.bound(index)?;
+        handler.current(state)?;
+        if handler.page != Some(root)
+            || p.listeners.get(&handler.init).ok_or(Bad)?.kind != ListenerKind::Preference
+        {
+            return Err(Bad);
+        }
+        Ok(Click::Bound(Arc::clone(handler)))
     }
 
     fn bound(&self, index: u8) -> Result<&Arc<Bound>> {

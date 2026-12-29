@@ -33,6 +33,17 @@ impl Page {
     }
 }
 
+impl Manager {
+    pub(in crate::activity) fn preference_root(&self) -> Result<usize> {
+        if self.phase != Phase::Preferences
+            || !matches!(self.transaction, Transaction::Committed(_))
+        {
+            return Err(Bad);
+        }
+        Ok(self.settings.as_ref().ok_or(Bad)?.root)
+    }
+}
+
 impl State {
     fn settings_node(&mut self, kind: Node, label: &str, b: &mut Budget) -> Result<usize> {
         let id = self.objects.len();
@@ -189,6 +200,15 @@ impl State {
                 child.removed |= remove;
                 Ok(Some(Int(i32::from(remove))))
             }
+            (SetPreferenceClick, [Preference(index), Value::Listener(listener)]) => {
+                let row = page.get(*index)?;
+                if !matches!(row.kind, Kind::Action) || self.objects[row.title].listener.is_some() {
+                    return Err(Bad);
+                }
+                let handler = b.preference_handler(p, self, page.root, *listener)?;
+                self.objects[row.title].listener = Some(handler);
+                Ok(None)
+            }
             (SetSummary, [Preference(index), text]) => {
                 let row = page.get(*index)?;
                 if !matches!(row.kind, Kind::Action)
@@ -220,18 +240,74 @@ impl State {
 
     pub(super) fn settings_root(&mut self) -> Result<usize> {
         let page = self.fragments.settings.as_ref().ok_or(Bad)?;
-        let root = self.objects.get_mut(page.root).ok_or(Bad)?;
+        let root = self.objects.get(page.root).ok_or(Bad)?;
         if !root.detached || !root.children.is_empty() || root.kind != Node::Column {
             return Err(Bad);
         }
         for row in page.rows.iter().filter(|r| !r.removed) {
-            root.children.push(row.title);
-            root.children.extend(row.detail);
+            // The summary and title are two views of the same setting.
+            if let Some(detail) = row.detail {
+                self.objects[detail].listener = self.objects[row.title].listener.clone();
+            }
+            let children = &mut self.objects[page.root].children;
+            children.push(row.title);
+            children.extend(row.detail);
             if let Kind::List { spinner, .. } = row.kind {
-                root.children.push(spinner);
+                children.push(spinner);
             }
         }
         Ok(page.root)
+    }
+
+    pub(in crate::activity) fn preference_row(&self, root: usize, target: usize) -> Result<u8> {
+        let page = self.fragments.settings.as_ref().ok_or(Bad)?;
+        if page.root != root
+            || !self.object(target)?.enabled
+            || self.object(target)?.kind != Node::Text
+        {
+            return Err(Bad);
+        }
+        let id = page
+            .rows
+            .iter()
+            .position(|row| {
+                !row.removed
+                    && matches!(row.kind, Kind::Action)
+                    && (row.title == target || row.detail == Some(target))
+            })
+            .ok_or(Bad)?;
+        u8::try_from(id).map_err(|_| Bad)
+    }
+
+    pub(in crate::activity) fn preference_start(
+        &mut self,
+        p: &Program,
+        method: usize,
+        args: &[Value],
+        b: &mut Budget,
+    ) -> Result<()> {
+        let [Value::Fragment, Value::Intent(id)] = args else {
+            return Err(Bad);
+        };
+        if !self.attached
+            || self.fragments.settings.is_none()
+            || !p.fragment.is_some_and(|page| page.view.is_none())
+            || self.intent.incoming_text
+            || !self.web.request.url.is_empty()
+            || b.archive.is_some()
+            || !b.fragment_click(p, self, method, crate::dex::ListenerKind::Preference)
+            || !matches!(b.intents.get(usize::from(*id)),
+                Some(Some(intents::Draft::Web {
+                    view: true,
+                    data: Some(url),
+                    scope: intents::WebScope::Plain,
+                })) if preference_link(url))
+        {
+            return Err(Bad);
+        }
+        // Delegate to the same host launch service. It consumes the tap
+        // exactly once, and publishes only a request for separate consent.
+        self.start_intent(p, *id, b)
     }
 
     // Invoked on the unpublished event snapshot, after a visible checkbox
@@ -261,6 +337,10 @@ impl State {
         let current = self.object(target)?;
         if !current.enabled {
             return Err(Bad);
+        }
+        if current.listener.is_some() {
+            self.preference_row(page.root, target)?;
+            return Ok(());
         }
         let mut change = None;
         for row in page.rows.iter().filter(|r| !r.removed) {

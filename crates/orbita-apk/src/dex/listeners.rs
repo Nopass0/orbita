@@ -4,11 +4,12 @@
 use super::*;
 use Error::Framework as Bad;
 mod button;
+mod preference;
 
 pub(super) struct Definition {
     pub owner: usize,
     pub relocated: bool,
-    pub fragment: bool,
+    pub kind: ListenerKind,
     pub init: Option<usize>,
     pub click: Option<usize>,
     pub fields: usize,
@@ -37,11 +38,11 @@ pub(super) fn public_ui(owner: &str, call: Call, opcode: u8) -> bool {
 }
 
 impl Definition {
-    pub fn new(owner: usize, relocated: bool, fragment: bool) -> Self {
+    pub fn new(owner: usize, relocated: bool, kind: ListenerKind) -> Self {
         Self {
             owner,
             relocated,
-            fragment,
+            kind,
             init: None,
             click: None,
             fields: 0,
@@ -60,8 +61,17 @@ impl Definition {
             {
                 Ok(Call::ListenerInit(id))
             }
+            "onPreferenceClick"
+                if self.kind == ListenerKind::Preference
+                    && proto.descriptor == ONE_PREFERENCE
+                    && matches!(access, 1 | 0x11)
+                    && self.click.replace(id).is_none() =>
+            {
+                Ok(Call::Initializer)
+            }
             "onClick"
-                if proto.descriptor == ONE_VIEW
+                if self.kind != ListenerKind::Preference
+                    && proto.descriptor == ONE_VIEW
                     && access & 7 == 1
                     && self.click.replace(id).is_none() =>
             {
@@ -112,7 +122,7 @@ impl Definition {
             return Err(Bad);
         }
         Ok(Listener {
-            fragment: self.fragment,
+            kind: self.kind,
             click: self.click.ok_or(Bad)?,
             captures,
         })
@@ -128,7 +138,7 @@ mod tests {
         let def = Definition {
             owner: 1,
             relocated: false,
-            fragment: false,
+            kind: ListenerKind::Activity,
             init: Some(3),
             click: Some(4),
             fields: 2,

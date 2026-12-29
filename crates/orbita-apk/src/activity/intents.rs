@@ -492,6 +492,31 @@ impl State {
             && self.preferences.cache.is_empty()
     }
 
+    pub(super) fn start_intent(&mut self, p: &Program, id: u8, b: &mut Budget) -> Result<()> {
+        if !self.created
+            || self.pending.is_some()
+            || self.camera.pending.is_some()
+            || self.media.is_some()
+        {
+            return Err(Bad);
+        }
+        let intent = b.launch_target(id)?;
+        if matches!(intent, Draft::Archive { .. }) {
+            self.check_review(p, b)?;
+        }
+        let action = intent.freeze()?;
+        if matches!(action, Action::ShareText(_)) {
+            self.authorize_share(b)?;
+        } else if matches!(action, Action::View(_)) {
+            if !b.has_foreground_gesture() {
+                return Err(Bad);
+            }
+            b.gesture = false;
+        }
+        self.pending = Some(action);
+        Ok(())
+    }
+
     pub(super) fn navigate(
         &mut self,
         p: &Program,
@@ -838,33 +863,20 @@ impl State {
                 self.pending = Some(Action::Files { finished: true });
                 return Ok(None);
             }
-            (Start | Finish, Value::This)
+            (Start, Value::This) => {
+                let Value::Intent(id) = arg(1)? else {
+                    return Err(Bad);
+                };
+                self.start_intent(p, id, b)?;
+                return Ok(None);
+            }
+            (Finish, Value::This)
                 if self.created
                     && self.pending.is_none()
                     && self.camera.pending.is_none()
                     && self.media.is_none() =>
             {
-                self.pending = Some(if op == Start {
-                    let Value::Intent(i) = arg(1)? else {
-                        return Err(Bad);
-                    };
-                    let intent = b.launch_target(i)?;
-                    if matches!(intent, Draft::Archive { .. }) {
-                        self.check_review(p, b)?;
-                    }
-                    let action = intent.freeze()?;
-                    if matches!(action, Action::ShareText(_)) {
-                        self.authorize_share(b)?;
-                    } else if matches!(action, Action::View(_)) {
-                        if !b.has_foreground_gesture() {
-                            return Err(Bad);
-                        }
-                        b.gesture = false;
-                    }
-                    action
-                } else {
-                    Action::Finish
-                });
+                self.pending = Some(Action::Finish);
                 return Ok(None);
             }
             (PutInt | PutFlag | PutText | PutSequence, Value::Intent(i)) => {

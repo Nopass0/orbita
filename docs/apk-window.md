@@ -258,6 +258,77 @@ python3 scripts/qemu-apk-panels.py --out target/panels-x64
 `scripts/build-android-example.py --tools "$SDK" --panels --out target/Panels.apk`.
 Сценарий проверяет контрольную сумму подписанного примера из репозитория.
 
+## Имя и содержимое выбранного документа
+
+В примере `Byline` фрагмент вызывает из `onActivityResult` статический
+метод с двумя аргументами, `Uri` и `ContentResolver`. Метод запрашивает
+`OpenableColumns.DISPLAY_NAME`, позиционирует курсор через `moveToFirst`,
+читает колонку 0 и закрывает курсор. Фрагмент читает тот же документ
+через `openInputStream` и выводит имя на кнопке и содержимое под ней.
+
+Orbita сверяет объявление и тело метода в том же DEX, его точку вызова
+и владельца результата. Допускается только одна колонка имени без
+фильтра или сортировки. Вызов требует активного разрешения из диалога
+выбора, а имя берётся из подтверждённого системного снимка. Разрешение
+и курсоры уничтожаются до публикации результата. Строка с адресом или
+именем файла не даёт доступ к документу.
+
+[Проверка на телефоне](../scripts/qemu-apk-byline.py) сначала отменяет
+выбор, затем подтверждает его. На каждом шаге проверяются события,
+исходный APK, установка и файл OrbitaFS. После отмены ожидается
+`Cancelled` с пустым полем ниже, после согласия одновременно
+`Note.txt` и `Orbita — привет`. Сетевой доступ не требуется.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage byline_screen_
+PYTHONPATH=scripts python3 -B -m unittest test_qemu_apk_byline
+python3 scripts/qemu-apk-byline.py --arm --ram 768 --image "$IMAGE" \
+  --verifier target/release/examples/gui_workflow_disk --out target/byline-arm
+python3 scripts/qemu-apk-byline.py --out target/byline-x64
+```
+
+Для локальной сборки с отдельным ключом можно использовать
+`scripts/build-android-example.py --tools "$SDK" --byline --out target/Byline.apk`.
+Гостевой сценарий проверяет контрольную сумму подписанного примера из репозитория.
+
+## Переход к HTTPS из настроек APK
+
+В примере `Voyage` фрагмент загружает XML и передаёт строке `license`
+обработчик `Preference.OnPreferenceClickListener`. Обработчик хранит
+единственную ссылку на владельца, собирает `Intent(ACTION_VIEW)`,
+вызывает `Uri.parse`, `setData` и `Fragment.startActivity`. Его код
+завершается возвратом `true`. На этапе проверки Orbita сверяет полное
+тело обработчика и строковую константу HTTPS. Этот путь не выдаёт
+разрешения на отправку текста, чтение файлов или установку приложения.
+
+Касание заголовка и касание описания передают один и тот же объект
+`Preference`. Перед передачей проверяются состояние окна, сохранённый
+владелец, доступность строки и адрес в собранном Intent. Служба запуска
+принимает один запрос за жест. Пакет передаёт запрос на рассмотрение,
+а системный диалог показывает имя приложения, узел и адрес.
+Браузер получает адрес только после отдельного подтверждения.
+
+[Проверка на телефоне](../scripts/qemu-apk-voyage.py) использует
+свежий том без сетевого устройства. Касание обычной строки оставляет
+журнал без изменений. Затем проверяются отказ по заголовку и согласие
+по описанию. Тест копирует адрес из браузера в системный редактор
+клавишами гостевой ОС и сверяет в OrbitaFS все байты сохранённого
+документа с `https://example.invalid/license`. Адрес не вводится
+клавишами. Проверяются запуск браузера и доставка адреса.
+Проверка не требует доступности сайта.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage voyage_screen_
+PYTHONPATH=scripts python3 -B -m unittest test_qemu_apk_voyage
+python3 scripts/qemu-apk-voyage.py --arm --ram 768 --image "$IMAGE" \
+  --verifier target/release/examples/gui_workflow_disk --out target/voyage-arm
+python3 scripts/qemu-apk-voyage.py --out target/voyage-x64
+```
+
+Для локальной сборки с отдельным ключом можно использовать
+`scripts/build-android-example.py --tools "$SDK" --voyage --out target/Voyage.apk`.
+Гостевой сценарий проверяет контрольную сумму подписанного примера из репозитория.
+
 ## Воспроизведение
 
 В [phone-apk.yml](../.github/workflows/phone-apk.yml) сценарии `frame`,

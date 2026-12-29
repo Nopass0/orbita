@@ -212,6 +212,8 @@ impl Activity {
             Frame::new(&self.program, callback, &args)?
         };
         state.run(&self.program, frame, &mut budget)?;
+        // Revoke open streams, cursors and the opaque URI before publication.
+        drop(budget);
         if let Some(recipient) = request.recipient {
             state.end_document(&self.program, recipient)?;
         }

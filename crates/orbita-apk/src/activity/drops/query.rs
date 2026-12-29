@@ -54,6 +54,17 @@ impl Budget {
             .ok_or(Bad)
     }
 
+    pub(in crate::activity) fn document_arguments(&mut self, args: &[Value]) -> Result<()> {
+        if self.gesture
+            || self.watching
+            || self.configuration.is_some()
+            || args != [Value::Transfer(Ref::Uri), Value::Resolver]
+        {
+            return Err(Bad);
+        }
+        self.document().map(|_| ())
+    }
+
     pub(in crate::activity) fn projection(&mut self, count: i32) -> Result<Value> {
         self.document()?;
         if !(1..=COLUMNS.len() as i32).contains(&count) {

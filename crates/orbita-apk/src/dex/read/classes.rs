@@ -326,13 +326,14 @@ pub(super) fn read(
                 return Err(Error::Framework);
             }
             match capture::read(unit, def)? {
-                capture::Owner::Fragment(id) => Some((id, true)),
+                capture::Owner::Fragment(id) => Some((id, ListenerKind::Document)),
+                capture::Owner::PreferenceFragment(id) => Some((id, ListenerKind::Preference)),
                 host => {
                     let id = host.activity()?;
                     if class(id)? != activity && !declared.contains(class(id)?) {
                         return Err(Error::Framework);
                     }
-                    Some((id, false))
+                    Some((id, ListenerKind::Activity))
                 }
             }
         } else {
@@ -363,10 +364,7 @@ pub(super) fn read(
         let listener = interfaces != 0 && !screen && !client && !resource_only;
         if listener {
             d.data(interfaces, 4)?;
-            if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != LISTENER {
-                return Err(Error::Framework);
-            }
-            let (host, fragment) = if let Some(link) = captured {
+            let (host, kind) = if let Some(link) = captured {
                 link
             } else {
                 (
@@ -380,12 +378,20 @@ pub(super) fn read(
                                     .is_some_and(|part| part.starts_with('$') && part.len() > 2)
                         })
                         .ok_or(Error::Framework)?,
-                    false,
+                    ListenerKind::Activity,
                 )
             };
+            let interface = if kind == ListenerKind::Preference {
+                PREFERENCE_CLICK
+            } else {
+                LISTENER
+            };
+            if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != interface {
+                return Err(Error::Framework);
+            }
             symbols
                 .listeners
-                .insert(owner, listeners::Definition::new(host, relocated, fragment));
+                .insert(owner, listeners::Definition::new(host, relocated, kind));
         } else if interfaces != 0 {
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;
@@ -662,7 +668,15 @@ pub(super) fn read(
                     || code == 0
                     || (listener
                         && (access & 8 != 0
-                            || !matches!(string(method.name)?, "onClick" | "<init>")))
+                            || string(method.name)?
+                                != if direct_method {
+                                    "<init>"
+                                } else if symbols.listeners[&owner].kind == ListenerKind::Preference
+                                {
+                                    "onPreferenceClick"
+                                } else {
+                                    "onClick"
+                                }))
                     || (base && access & 0x10 != 0)
                     || (needs_public && !matches!(access & 7, 1 | 4))
                     || (base

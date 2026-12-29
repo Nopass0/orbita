@@ -113,19 +113,26 @@ pub(super) fn selection(
 }
 
 /// A result may read a granted stream, assemble a string and update a
-/// view of that same fragment. No helper calls, field stores or handoffs.
+/// view of that same fragment. Only one helper is provisionally linked.
+/// Its full body and symbol must pass query::verify in this same DEX.
 pub(super) fn document(
     fields: &BTreeMap<u16, FragmentField>,
     ops: &[Op],
     registers: usize,
     params: usize,
-) -> Result<()> {
+) -> Result<Option<usize>> {
     let receiver = registers.checked_sub(params).ok_or(Bad)?;
     if params != 4 || !matches!(ops.last(), Some(Op::Return(None))) {
         return Err(Unsupported);
     }
+    let mut helper = None;
     for op in ops {
         match op {
+            Op::Invoke {
+                target: Call::Local(method),
+                argc: 2,
+                args,
+            } if helper.is_none() && args[0] != args[1] => helper = Some(*method),
             Op::Invoke {
                 target: Call::Fragment(HostActivity),
                 argc: 1,
@@ -181,7 +188,7 @@ pub(super) fn document(
             _ => return Err(Unsupported),
         }
     }
-    Ok(())
+    Ok(helper)
 }
 
 #[test]

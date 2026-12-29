@@ -7,7 +7,8 @@ impl Definition {
     pub(in crate::dex::read) fn permits(&self, owner: &str, op: FragmentOp) -> bool {
         match op {
             BaseInit | Create => owner == if self.settings { SETTINGS } else { CLASS },
-            AddPreferences | FindPreference | RemovePreference | SetSummary => self.settings,
+            AddPreferences | FindPreference | RemovePreference | SetSummary
+            | SetPreferenceClick | OpenLink => self.settings,
             Manager | Begin | Replace | Commit => true,
             _ => !self.settings,
         }
@@ -94,7 +95,11 @@ pub(super) fn creation(ops: &[Op], registers: usize, params: usize, guarded: boo
 pub(in crate::dex::read) fn setup(ops: &[Op], registers: usize, params: usize) -> Result<()> {
     let (start, _) = prefix(ops, registers, params)?;
     let receiver = registers - params;
+    let mut next = start;
     for (pc, op) in ops.iter().enumerate().skip(start) {
+        if pc < next {
+            continue;
+        }
         match op {
             Op::Const(r, _) | Op::Label(r, _) | Op::Result(r) | Op::CategoryCast(r)
                 if usize::from(*r) != receiver =>
@@ -103,9 +108,50 @@ pub(in crate::dex::read) fn setup(ops: &[Op], registers: usize, params: usize) -
             }
             Op::If { target, .. }
                 if (pc + 1..=ops.len()).contains(&usize::from(*target))
-                    && !matches!(ops.get(usize::from(*target)), Some(Op::Result(_))) =>
+                    && !matches!(
+                        ops.get(usize::from(*target)),
+                        Some(
+                            Op::Result(_)
+                                | Op::Invoke {
+                                    target: Call::ListenerInit(_)
+                                        | Call::Fragment(SetPreferenceClick),
+                                    ..
+                                }
+                        )
+                    ) =>
             {
                 ()
+            }
+            Op::NewListener(slot, init) => {
+                // The whole bind is straight-line. No branch may land in
+                // the constructor or attach an uninitialized listener.
+                let [
+                    Op::Invoke {
+                        target: Call::ListenerInit(id),
+                        argc: 2,
+                        args,
+                    },
+                    Op::Invoke {
+                        target: Call::Fragment(SetPreferenceClick),
+                        argc: 2,
+                        args: bind,
+                    },
+                    ..,
+                ] = &ops[pc + 1..]
+                else {
+                    return Err(Unsupported);
+                };
+                if id != init
+                    || usize::from(*slot) == receiver
+                    || args[0] != *slot
+                    || usize::from(args[1]) != receiver
+                    || bind[0] == *slot
+                    || usize::from(bind[0]) == receiver
+                    || bind[1] != *slot
+                {
+                    return Err(Unsupported);
+                }
+                next = pc + 3;
             }
             Op::Invoke {
                 target: Call::Fragment(FindPreference),

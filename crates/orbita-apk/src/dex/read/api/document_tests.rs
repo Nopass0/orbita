@@ -56,6 +56,7 @@ fn fragment(
     let mut strings = vec![String::new(); symbols.strings.count];
     let mut handlers = BTreeMap::new();
     let button = owner == "La/d;";
+    let link = owner == "La/a;" && name == "onPreferenceClick";
     let panel = owner == "La/b;" && name == "onCreate";
     if button {
         assert_eq!(range, 0..method.code_units);
@@ -67,9 +68,43 @@ fn fragment(
             panic!("wrong click owner")
         };
         assert_eq!(unit.class(page).unwrap(), "La/f;");
-        let mut listener = listeners::Definition::new(page, true, true);
+        let mut listener = listeners::Definition::new(page, true, ListenerKind::Document);
         listener.fields = 1;
         for (label, sig) in [("<init>", "(La/f;)V"), ("onClick", ONE_VIEW)] {
+            let m = class.method(label, sig).unwrap();
+            let id = usize::from(m.id);
+            let proto = &unit.protos[unit.methods[id].signature];
+            listener.declare(label, proto, m.access, id).unwrap();
+        }
+        handlers.insert(d.word(def).unwrap(), listener);
+    }
+    if link {
+        // This is the web branch only. Its switch, four try items and
+        // alternate system action still rule out entering the real method.
+        assert_eq!((range.clone(), method.code_units), (10..29, 128));
+        assert_eq!((registers, params, d.u16(at + 6).unwrap()), (8, 2, 4));
+        let unit =
+            Tables::read(&index.parts[class.file - 1], &mut link::Budget::default()).unwrap();
+        let classes::capture::Owner::PreferenceFragment(page) =
+            classes::capture::read(&unit, def).unwrap()
+        else {
+            panic!("wrong preference listener")
+        };
+        assert_eq!(unit.class(page).unwrap(), "La/b;");
+        // iget-object v2, p0, host immediately before the switch.
+        assert_eq!(d.u16(at + 16 + 2 * 5).unwrap(), 0x6254);
+        let host = d.u16(at + 16 + 2 * 6).unwrap();
+        let field = d.section(80, 8, MAX_FIELDS).unwrap().nth(host).unwrap();
+        assert_eq!(
+            (d.u16(field).unwrap(), d.u16(field + 2).unwrap()),
+            (d.word(def).unwrap(), page)
+        );
+        let mut listener = listeners::Definition::new(page, true, ListenerKind::Preference);
+        listener.fields = 2;
+        for (label, sig) in [
+            ("<init>", "(La/b;I)V"),
+            ("onPreferenceClick", ONE_PREFERENCE),
+        ] {
             let m = class.method(label, sig).unwrap();
             let id = usize::from(m.id);
             let proto = &unit.protos[unit.methods[id].signature];
@@ -93,7 +128,7 @@ fn fragment(
             .map(|id| symbols.ty(id).unwrap())
             .collect::<Vec<_>>();
         type_names.iter().map(String::as_str).collect::<Vec<_>>()
-    } else if button || panel {
+    } else if button || panel || link {
         type_names = (0..symbols.types.count)
             .map(|id| symbols.ty(id).unwrap())
             .collect::<Vec<_>>();
@@ -127,7 +162,8 @@ fn fragment(
         let id = || d.u16(start + pos + 2).unwrap();
         pos += match opcode {
             0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
-            0x11 if sig == "()Landroid/content/SharedPreferences;" => 2,
+            0x11 if sig == "()Landroid/content/SharedPreferences;" || owner == "La/g;" => 2,
+            0x07 if owner == "La/g;" => 2,
             0x13 | 0x15 | 0x32 | 0x38 | 0x39 | 0x4d => 4,
             0x14 => 6,
             0x1a => {
@@ -278,6 +314,25 @@ fn fragment(
         })
         .collect();
     assert_eq!(resolved, calls);
+    if link {
+        let check = listeners::Definition::preference_request;
+        check(&ops, 2, &strings).unwrap();
+        assert!(check(&ops, 6, &strings).is_err());
+        assert!(check(&ops[..ops.len() - 1], 2, &strings).is_err());
+        let Op::Label(_, label) = ops[3] else {
+            panic!()
+        };
+        let mut bad = strings.clone();
+        for text in [
+            "http://example.invalid/",
+            "https://u:p@example.invalid/",
+            "file:///x",
+            "https://example.invalid/#hidden",
+        ] {
+            bad[usize::from(label)] = text.into();
+            assert!(check(&ops, 2, &bad).is_err());
+        }
+    }
     if panel {
         assert_eq!(class.parent.as_deref(), Some(fragments::SETTINGS));
         assert_eq!((range.clone(), method.code_units), (0..44, 129));
@@ -303,7 +358,7 @@ fn fragment(
         let (registers, params) = (usize::from(registers), usize::from(params));
         if method.direct {
             let binding = handler.constructor(&ops, registers, params).unwrap();
-            assert!(binding.fragment);
+            assert_eq!(binding.kind, ListenerKind::Document);
             assert_eq!((binding.click, binding.captures), (10, vec![(3, 1)]));
             return;
         }
@@ -342,6 +397,25 @@ fn fragment(
                 .is_err()
         );
     }
+    if owner == "La/g;" && range == (43..60) {
+        assert_eq!(sig, fragments::query::SIGNATURE);
+        let check = |ops: &[Op], strings: &[String]| {
+            fragments::query::projection(ops, registers.into(), params.into(), strings)
+        };
+        check(&ops, &strings).unwrap();
+        let mut altered = ops.clone();
+        let Op::Move(_, argument) = &mut altered[9] else {
+            panic!()
+        };
+        *argument = registers - 1;
+        assert!(check(&altered, &strings).is_err());
+        let mut wrong = strings.clone();
+        let Op::Label(_, label) = ops[2] else {
+            panic!()
+        };
+        wrong[usize::from(label)] = "_data".into();
+        assert!(check(&ops, &wrong).is_err());
+    }
     if owner == "La/f;" && name == "<init>" && range.end == method.code_units {
         assert!(method.direct && method.access == 0x10001);
         assert_eq!(range, 0..8);
@@ -365,7 +439,7 @@ fn fragment(
         .map(|op| {
             !matches!(
                 op,
-                Op::Const(..) | Op::Long(_) | Op::If { .. } | Op::Goto(_)
+                Op::Const(..) | Op::Move(..) | Op::Long(_) | Op::If { .. } | Op::Goto(_)
             )
         })
         .collect();
@@ -601,6 +675,21 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
             Call::Fragment(FragmentOp::FindPreference),
         ],
     );
+    fragment(
+        &index,
+        ("La/a;", "onPreferenceClick", ONE_PREFERENCE, 0x1258),
+        10..29,
+        &[
+            "android.intent.action.VIEW",
+            "https://opensource.org/license/mit",
+        ],
+        &[
+            Call::Navigate(Navigation::InitAction),
+            Call::Navigate(Navigation::ParseUri),
+            Call::Navigate(Navigation::SetData),
+            Call::Fragment(FragmentOp::OpenLink),
+        ],
+    );
     // Resolve the complete relocated constructor and callback. The
     // menu uses the same request through a different DEX register set.
     fragment(
@@ -710,6 +799,32 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         23..32,
         &[],
         &[Call::File(FileOp::Init), Call::File(FileOp::Name)],
+    );
+    // All individual spans use the original method. Preserve its null,
+    // failure and catch-all branches outside these spans.
+    fragment(
+        &index,
+        file_name,
+        43..60,
+        &["_display_name"],
+        &[Call::Drop(DropOp::Query)],
+    );
+    fragment(
+        &index,
+        file_name,
+        62..66,
+        &[],
+        &[Call::Drop(DropOp::Cursor(crate::dex::CursorOp::First))],
+    );
+    fragment(
+        &index,
+        file_name,
+        68..76,
+        &[],
+        &[
+            Call::Drop(DropOp::Cursor(crate::dex::CursorOp::Text)),
+            Call::Drop(DropOp::Cursor(crate::dex::CursorOp::Close)),
+        ],
     );
     assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 21).unwrap(), 0x0938);
     assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 22).unwrap(), 65);

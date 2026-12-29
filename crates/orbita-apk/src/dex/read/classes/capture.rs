@@ -78,13 +78,10 @@ pub(in crate::dex::read) fn read(unit: &Tables<'_>, def: usize) -> Result<Owner>
     let (binding, callback, proto) = match (interface, parent.ok_or(Unsupported)?) {
         (LISTENER, ACTIVITY | LIST_ACTIVITY) => (Owner::Activity(owner), "onClick", ONE_VIEW),
         (LISTENER, "Landroid/app/Fragment;") => (Owner::Fragment(owner), "onClick", ONE_VIEW),
-        (
-            "Landroid/preference/Preference$OnPreferenceClickListener;",
-            "Landroid/preference/PreferenceFragment;",
-        ) => (
+        (PREFERENCE_CLICK, "Landroid/preference/PreferenceFragment;") => (
             Owner::PreferenceFragment(owner),
             "onPreferenceClick",
-            "(Landroid/preference/Preference;)Z",
+            ONE_PREFERENCE,
         ),
         _ => return Err(Unsupported),
     };

@@ -769,12 +769,10 @@ fn folio_screen_binds_the_picker_to_the_same_live_fragment_only() {
     }
 }
 
-#[test]
-fn leaf_screen_listener_needs_its_original_mounted_page_and_a_real_tap() {
+fn requested_document(source: &[u8], expected: &str) -> (Program, State, MediaRequest, Frame) {
     use crate::dex::FragmentField as Slot;
     use Navigation::{AddCategory, InitAction, SetType};
     use Value::Platform as S;
-    let source = include_bytes!("../../../tests/leaf/Leaf.apk");
     let (p, mut s, mut screen) = prepare_from(source);
     let plan = p.fragment.unwrap();
     let (&init, handler) = p.listeners.iter().next().unwrap();
@@ -844,7 +842,7 @@ fn leaf_screen_listener_needs_its_original_mounted_page_and_a_real_tap() {
     let Some(Value::Class(class)) = s.platform(&p, Call::GetClass, &[page], &mut b).unwrap() else {
         panic!()
     };
-    assert_eq!(class.name(&p), Ok("dev.orbita.leaf.ReaderFragment"));
+    assert_eq!(class.name(&p), Ok(expected));
     let intent = b.allocate_intent().unwrap();
     s.navigate(&p, InitAction, &[intent, S(content::OPEN_DOCUMENT)], &mut b)
         .unwrap();
@@ -865,9 +863,107 @@ fn leaf_screen_listener_needs_its_original_mounted_page_and_a_real_tap() {
     let request = s.media.take().unwrap();
     let result = s.document_frame(&p, request, -1, Value::Selection).unwrap();
     assert_eq!(Some(result.method), plan.result);
-    assert_eq!(result.get(3), Ok(Fragment));
+    let method = p.methods[result.method].as_ref().unwrap();
+    assert_eq!(result.get(method.registers - method.params), Ok(Fragment));
+    (p, s, request, result)
+}
+
+#[test]
+fn leaf_screen_listener_needs_its_original_mounted_page_and_a_real_tap() {
+    let (p, mut s, request, _) = requested_document(
+        include_bytes!("../../../tests/leaf/Leaf.apk"),
+        "dev.orbita.leaf.ReaderFragment",
+    );
+    assert!(p.fragment.unwrap().document_name.is_none());
     s.end_document(&p, request.recipient.unwrap()).unwrap();
     assert_eq!(s.visible(&p).unwrap().0[0].text, "Choose a file");
+}
+
+#[test]
+fn byline_screen_only_the_active_fragment_gets_the_confirmed_projection() {
+    use crate::dex::{
+        CursorOp::{Close, First, Text},
+        DropOp,
+    };
+    use Value::{Platform as S, Resolver, Transfer};
+    let (p, mut s, request, result) = requested_document(
+        include_bytes!("../../../tests/byline/Byline.apk"),
+        "dev.orbita.byline.ReaderFragment",
+    );
+    let page = p.fragment.unwrap();
+    let helper = page.document_name.unwrap();
+    let uri = Transfer(drops::Ref::Uri);
+    let args = [uri, Resolver];
+    let enter = |s: &State, b: &mut Budget, caller, args: &[Value]| {
+        s.document_name_frame(&p, caller, helper, args, b)
+    };
+    let mut b = Budget::new(&s).unwrap();
+    assert!(enter(&s, &mut b, result.method, &args).is_err());
+    assert!(
+        request
+            .confirmed("text/plain", vec![], Some("../note"))
+            .is_err()
+    );
+    b.transfer = Some(
+        request
+            .confirmed("text/plain", b"abc".to_vec(), Some("Note.txt"))
+            .unwrap(),
+    );
+    assert!(enter(&s, &mut b, result.method, &args).is_err());
+    b.selected = true;
+    for input in [
+        [Value::Uri(0), Resolver],
+        [S("content://orbita.local/selection"), Resolver],
+        [uri, This],
+        [Value::ArchiveUri, Resolver],
+        [Value::Selection, Resolver],
+    ] {
+        assert!(enter(&s, &mut b, result.method, &input).is_err());
+    }
+    assert!(enter(&s, &mut b, page.view.unwrap(), &args).is_err());
+    let mut child = enter(&s, &mut b, result.method, &args).unwrap();
+    assert_eq!((child.get(8), child.get(9)), (Ok(uri), Ok(Resolver)));
+    let projection = b.projection(1).unwrap();
+    b.store(projection, 0, S("_display_name")).unwrap();
+    for (i, value) in [Resolver, uri, projection, Int(0), Int(0), Int(0)]
+        .into_iter()
+        .enumerate()
+    {
+        child.put((i + 1) as u8, value);
+    }
+    for i in [4, 5, 6] {
+        child.put(i, S("x"));
+        assert!(s.query_document(&p, &mut b, &child, 1).is_err());
+        child.put(i, Int(0));
+    }
+    let cursor = s.query_document(&p, &mut b, &child, 1).unwrap();
+    b.store(projection, 0, S("_size")).unwrap();
+    let at = |s: &mut State, b: &mut Budget, op, args: &[Value]| {
+        s.drop_call(&p, DropOp::Cursor(op), args, b)
+    };
+    assert!(at(&mut s, &mut b, Text, &[cursor, Int(0)]).is_err());
+    assert_eq!(at(&mut s, &mut b, First, &[cursor]), Ok(Some(Int(1))));
+    let value = at(&mut s, &mut b, Text, &[cursor, Int(0)])
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.text(&p, &s).unwrap(), "Note.txt");
+    assert!(at(&mut s, &mut b, Text, &[cursor, Int(1)]).is_err());
+    assert_eq!(at(&mut s, &mut b, Close, &[cursor]), Ok(None));
+    assert!(at(&mut s, &mut b, Text, &[cursor, Int(0)]).is_err());
+    let other = s.query_document(&p, &mut b, &child, 1).unwrap();
+    b.transfer = None;
+    b.selected = false;
+    assert!(at(&mut s, &mut b, First, &[other]).is_err());
+    assert!(s.query_document(&p, &mut b, &child, 1).is_err());
+    s.end_document(&p, request.recipient.unwrap()).unwrap();
+    b.selected = true;
+    b.transfer = Some(
+        request
+            .confirmed("text/plain", b"abc".to_vec(), Some("Next.txt"))
+            .unwrap(),
+    );
+    assert!(enter(&s, &mut b, result.method, &args).is_err());
+    assert!(s.preferences.data.is_empty() && !s.preferences.dirty);
 }
 
 const PANELS: &[u8] = include_bytes!("../../../tests/panels/Panels.apk");
@@ -1029,4 +1125,105 @@ fn panels_screen_keeps_preferences_separate_from_activity_and_view_fragments() {
         .is_err()
     );
     assert!(s.category_cast(&p, frame.method, Int(0)).is_err());
+}
+
+#[test]
+fn voyage_screen_binds_the_visible_row_and_consumes_a_single_gesture() {
+    use Navigation::{InitAction, ParseUri, SetData};
+    use Value::{Platform as S, Preference as Item};
+    const SOURCE: &[u8] = include_bytes!("../../../tests/voyage/Voyage.apk");
+    const URL: &str = "https://example.invalid/license";
+
+    let (p, mut s, mut home) = prepare_from(SOURCE);
+    let plan = p.fragment.unwrap();
+    let (&init, callback) = p.listeners.iter().next().unwrap();
+    let create = plan.create.unwrap();
+    queue(&p, &mut s, &mut home);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let frame = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, frame, Create, &[Fragment, Int(0)]);
+    let mut b = Budget::new(&s).unwrap();
+    let listener = b.listener_slot(init, None).unwrap();
+    let args = [listener, Fragment];
+    assert!(b.bind_listener(&p, &s, init, &args).is_err());
+    s.settings_call(
+        &p,
+        create,
+        AddPreferences,
+        &[Fragment, Int(0x7f03_0000)],
+        &mut b,
+    )
+    .unwrap();
+    assert!(b.bind_listener(&p, &s, init, &[listener, This]).is_err());
+    let bind = |s: &mut State, item, b: &mut Budget| {
+        s.settings_call(&p, create, SetPreferenceClick, &[item, listener], b)
+    };
+    assert!(bind(&mut s, Item(2), &mut b).is_err());
+    b.bind_listener(&p, &s, init, &args).unwrap();
+    assert!(bind(&mut s, Item(0), &mut b).is_err());
+    assert!(bind(&mut s, Item(7), &mut b).is_err());
+    bind(&mut s, Item(2), &mut b).unwrap();
+    assert!(bind(&mut s, Item(2), &mut b).is_err());
+    assert!(s.visible(&p).is_err());
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    assert!(bind(&mut s, Item(1), &mut b).is_err());
+    drop(b);
+
+    let views = s.visible(&p).unwrap().0;
+    assert_eq!(
+        views
+            .iter()
+            .map(|v| (v.text.as_str(), v.interactive))
+            .collect::<Vec<_>>(),
+        [
+            ("About", false),
+            ("Version 1", false),
+            ("Read license", true),
+            ("Via browser", true)
+        ]
+    );
+    let url = |s: &mut State, b: &mut Budget, address| {
+        let i = b.allocate_intent().unwrap();
+        s.navigate(&p, InitAction, &[i, S("android.intent.action.VIEW")], b)
+            .unwrap();
+        let uri = s.navigate(&p, ParseUri, &[S(address)], b).unwrap().unwrap();
+        s.navigate(&p, SetData, &[i, uri], b).unwrap();
+        i
+    };
+    let (_, other, _) = prepare_from(SOURCE);
+    for item in &views[2..] {
+        let target = item.object;
+        let click = s.object(target).unwrap().listener.clone().unwrap();
+        let mut b = Budget::new(&s).unwrap();
+        assert!(click.frame(&p, &s, target, &mut b).is_err());
+        b.gesture = true;
+        assert!(click.frame(&p, &s, views[1].object, &mut b).is_err());
+        assert!(click.frame(&p, &other, target, &mut b).is_err());
+        s.save_setting(&p, target, &mut b).unwrap();
+        let intent = url(&mut s, &mut b, URL);
+        let start =
+            |s: &mut State, op, args: &[Value], b: &mut Budget| s.preference_start(&p, op, args, b);
+        let args = [Fragment, intent];
+        assert!(start(&mut s, callback.click, &args, &mut b).is_err());
+        let frame = click.frame(&p, &s, target, &mut b).unwrap();
+        assert_eq!(frame.method, callback.click);
+        assert_eq!(frame.get(3), Ok(Item(2)));
+        assert_eq!(
+            b.captured(frame.get(2).unwrap(), init, callback.captures[0].0),
+            Ok(Fragment)
+        );
+        assert!(start(&mut s, create, &args, &mut b).is_err());
+        assert!(start(&mut s, callback.click, &[This, intent], &mut b).is_err());
+        b.watching = true;
+        assert!(start(&mut s, callback.click, &args, &mut b).is_err());
+        b.watching = false;
+        let bad = url(&mut s, &mut b, "http://example.invalid/license");
+        assert!(start(&mut s, callback.click, &[Fragment, bad], &mut b).is_err());
+        assert!(s.pending.is_none() && b.gesture);
+        start(&mut s, callback.click, &args, &mut b).unwrap();
+        assert!(matches!(s.pending.take(), Some(Action::View(href)) if &*href == URL));
+        assert!(!b.gesture);
+        assert!(start(&mut s, callback.click, &args, &mut b).is_err());
+        assert!(!s.preferences.dirty && s.preferences.data.is_empty() && s.pending.is_none());
+    }
 }
