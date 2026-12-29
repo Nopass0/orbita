@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,12 +82,12 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
               fi
-              PYTHONPATH=scripts python3 -B -m unittest test_qemu_desktop_usb test_qemu_desktop_small
+              PYTHONPATH=scripts python3 -B -m unittest test_qemu_desktop_usb test_qemu_desktop_small test_desktop_usb_pairs
               ;;
             *) exit 2 ;;
           esac
@@ -234,7 +234,14 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
-          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile || "$RELEASE_PAIR" == usb-work || "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local || "$RELEASE_PAIR" == usb-rx32 || "$RELEASE_PAIR" == usb-csw || "$RELEASE_PAIR" == *-reader ]]; then
+          variant=$RELEASE_PAIR
+          scope=-
+          if [[ "$RELEASE_PAIR" != compact-* ]]; then
+            spec=$(python3 -B scripts/desktop_usb_pairs.py "$RELEASE_PAIR")
+            read -r variant control common extra switch scope series <<< "$spec"
+            if [[ "$common" != - ]]; then features+=",$common"; fi
+          fi
+          if [[ "$scope" != - || "$variant" == compact-profile || "$variant" == compact-reader ]]; then
             PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile test_desktop_usb_work
             rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/timing.rs \
               -o target/usb-startup-tests
@@ -254,8 +261,7 @@ jobs:
             python3 -B scripts/check_v8_native.py target/desktop-compact.efi
             exit 0
           fi
-          control=base
-          case "$RELEASE_PAIR" in
+          case "$variant" in
             compact-reader|usb-reader)
               PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_reader test_desktop_usb_fat
               rustc --edition=2024 -Dwarnings --test scripts/fixtures/desktop-reader.rs \
@@ -263,60 +269,47 @@ jobs:
               target/desktop-reader-tests --test-threads=1
               cargo test --locked -p orbita-compat --lib --features source-window,source-desktop-disk,source-high-page
               cargo test --locked -p orbita-mm --lib -- paging::direct
-              control="${RELEASE_PAIR%-reader}-profile"
-              features+=,desktop-usb-profile
-              extra=desktop-source-reader-root
+              if [[ "$variant" == compact-reader ]]; then
+                control=compact-profile
+                features+=,desktop-usb-profile
+                extra=desktop-source-reader-root
+              fi
               ;;
-            usb-profile) extra=desktop-usb-profile ;;
+            usb-profile|gdtr|cow|gdtr-cow) : ;;
             usb-work|usb-touch|usb-local|usb-rx32|usb-csw)
               rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/work/payload.rs \
                 -o target/usb-work-tests
               target/usb-work-tests
-              extra=desktop-usb-work
               if [[ "$RELEASE_PAIR" == usb-touch ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_touch
                 cargo test --locked -p orbita-mm --lib --features launch-touch -- paging::sparse::tests::sampling
-                control=usb-work
-                features+=,desktop-usb-work
-                extra=desktop-usb-touch
               elif [[ "$RELEASE_PAIR" == usb-local ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_local
                 cargo test --locked -p orbita-arch-x86_64 --lib --features local-frame -- syscall::
                 rustc --edition=2024 -Dwarnings --test scripts/fixtures/desktop-local.rs \
                   -o target/usb-local-tests
                 target/usb-local-tests
-                control=usb-work
-                features+=,desktop-local-profile
-                extra=desktop-local-frame
               elif [[ "$RELEASE_PAIR" == usb-rx32 ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_groups test_desktop_usb_local
-                control=usb-work
-                features+=,desktop-group-profile
-                extra=desktop-rx32
               elif [[ "$RELEASE_PAIR" == usb-csw ]]; then
                 PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_csw test_desktop_usb_groups
                 cargo test --locked -p orbita-hw --lib --features protected-csw -- usb_storage::
-                control=usb-work
-                features+=,desktop-csw-profile
-                extra=desktop-usb-csw
               fi
               ;;
-            gdtr) extra=desktop-owner-gdtr ;;
-            cow) extra=desktop-private-fork ;;
-            gdtr-cow) extra=desktop-owner-gdtr,desktop-private-fork ;;
-            media-gdtr|gdtr-cow-media)
+            media-gdtr|gdtr-cow-media|base-gdtr-cow-media)
               cargo test --locked -p orbita-arch-x86_64 --lib --features owner-gdtr -- gdt::tests
               cargo test --locked -p orbita-hw --lib --features protected-usb -- usb_storage
-              if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then
-                control=gdtr-cow
-                features+=,desktop-owner-gdtr,desktop-private-fork
+              if [[ "$variant" == base-gdtr-cow-media ]]; then
+                cargo test --locked -p orbita-mm --lib --features private-fork -- paging::sparse::tests::private_fork
+                cargo test --locked -p orbita-linux-abi --lib --features source-desktop-disk,source-desktop-volume,private-fork -- \
+                  memory::desktop::tests memory::program::tests memory::lending_tests
+                rustc --edition=2024 -Dwarnings --test scripts/fixtures/desktop-owner.rs -o target/usb-owner-tests
+                target/usb-owner-tests --test-threads=1
               fi
-              extra=desktop-media-gdtr
               ;;
             usb-pair)
               cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage
               cargo test --locked -p orbita-fs --lib --features protected-read-pair -- fat::frozen
-              extra=desktop-usb-pair
               ;;
             *) exit 2 ;;
           esac
@@ -326,8 +319,8 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
           }
           build_release "$control" "$features"
-          build_release "$RELEASE_PAIR" "$features,$extra"
-          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" "$control" <<'PYTHON'
+          build_release "$variant" "$features,$extra"
+          PYTHONPATH=scripts python3 -B - "$variant" "$control" <<'PYTHON'
           from pathlib import Path
           import runpy, sys
           live = runpy.run_path("scripts/make-live-usb.py")
@@ -426,46 +419,53 @@ jobs:
         if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           mkdir target/source-proof
-          control=base
-          if [[ "$RELEASE_PAIR" == gdtr-cow-media ]]; then control=gdtr-cow; fi
-          if [[ "$RELEASE_PAIR" == usb-reader ]]; then control=usb-profile; fi
-          if [[ "$RELEASE_PAIR" == usb-touch || "$RELEASE_PAIR" == usb-local || "$RELEASE_PAIR" == usb-rx32 || "$RELEASE_PAIR" == usb-csw ]]; then control=usb-work; fi
+          spec=$(python3 -B scripts/desktop_usb_pairs.py "$RELEASE_PAIR")
+          read -r variant control common extra switch scope series <<< "$spec"
           boot_release() {
-            local sample="$1-$2"
+            local sample="$1-$2" suffix=
             local -a measure=()
-            if [[ "$RELEASE_PAIR" == usb-pair ]]; then measure+=(--usb-pair); fi
-            if [[ "$RELEASE_PAIR" == usb-reader ]]; then measure+=(--reader-pair); fi
-            if [[ "$RELEASE_PAIR" == usb-touch ]]; then measure+=(--touch-pair); fi
-            if [[ "$RELEASE_PAIR" == usb-local ]]; then measure+=(--local-pair); fi
-            if [[ "$RELEASE_PAIR" == usb-rx32 ]]; then measure+=(--group-pair); fi
-            if [[ "$RELEASE_PAIR" == usb-csw ]]; then measure+=(--csw-pair); fi
-            if [[ "$2" == usb-profile || "$2" == usb-work || "$2" == usb-reader || "$2" == usb-touch || "$2" == usb-local || "$2" == usb-rx32 || "$2" == usb-csw ]]; then measure+=(--usb-profile); fi
+            if [[ "$switch" != - ]]; then measure+=("$switch"); fi
+            if [[ "$scope" == both || ( "$scope" == trial && "$2" == "$variant" ) ]]; then
+              measure+=(--usb-profile)
+            fi
+            if [[ "$3" == 2 ]]; then
+              measure+=(--check-ap)
+              suffix=-smp
+            fi
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
               --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \
-              --out "target/source-proof/$sample" --sample "$sample" "${measure[@]}"
+              --out "target/source-proof/$sample$suffix" --sample "$sample" "${measure[@]}"
           }
-          for rank in first second third; do
-            if [[ "$rank" == second ]]; then
-              boot_release "$rank" "$RELEASE_PAIR"
-              boot_release "$rank" "$control"
-            else
-              boot_release "$rank" "$control"
-              boot_release "$rank" "$RELEASE_PAIR"
-            fi
-          done
-          PYTHONPATH=scripts python3 -B - "$RELEASE_PAIR" <<'PYTHON'
+          for ((cpus=1; cpus<=series; cpus++)); do
+            for rank in first second third; do
+              if [[ "$rank" == second ]]; then
+                boot_release "$rank" "$variant" "$cpus"
+                boot_release "$rank" "$control" "$cpus"
+              else
+                boot_release "$rank" "$control" "$cpus"
+                boot_release "$rank" "$variant" "$cpus"
+              fi
+            done
+            PYTHONPATH=scripts python3 -B - "$variant" "$cpus" <<'PYTHON'
           from pathlib import Path
           import json, runpy, sys
           pair = runpy.run_path("scripts/qemu-desktop-usb.py")
-          out, variant = Path("target/source-proof"), sys.argv[1]
+          out, variant, cpus = Path("target/source-proof"), sys.argv[1], int(sys.argv[2])
           control = pair["control_policy"](variant)
           summary = pair["compare"](out, variant, Path(f"target/desktop-{control}.efi"),
-                                    Path(f"target/desktop-{variant}.efi"), run_button=True, full_system=True)
-          (out / "summary").mkdir()
-          (out / "summary/results.json").write_text(json.dumps(summary, indent=2) + "\n")
+                                    Path(f"target/desktop-{variant}.efi"), run_button=True, full_system=True,
+                                    cpus=cpus)
+          if cpus == 2:
+              prior = json.loads((out / "summary/results.json").read_text())
+              if prior["efi_sha256"] != summary["efi_sha256"] or prior["topology"]["cpus"] != 1:
+                  raise ValueError("the two series must reuse the same two kernels")
+          folder = out / ("summary-smp" if cpus == 2 else "summary")
+          folder.mkdir()
+          (folder / "results.json").write_text(json.dumps(summary, indent=2) + "\n")
           print("KVM host observations including display capture latency", summary)
           PYTHON
+          done
       - name: Open the release and click once on each new system
         if: ${{ inputs.release_pair == 'disabled' }}
         run: |

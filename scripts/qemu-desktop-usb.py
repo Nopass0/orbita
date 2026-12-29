@@ -19,6 +19,7 @@ import desktop_usb_touch as survey
 import desktop_usb_local as replies
 import desktop_usb_groups as sizes
 import desktop_usb_csw as stages
+import desktop_usb_pairs as cases
 import elf_telegram as tg
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
@@ -201,10 +202,10 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
 
 
 RANKS = ("first", "second", "third")
-MEDIA_POLICIES = ("media-gdtr", "gdtr-cow-media")
-MEASURED = ("usb-profile", "usb-work", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw")
+MEDIA_POLICIES = cases.MEDIA_POLICIES
+MEASURED = cases.MEASURED
 WORKING = ("usb-work", "usb-touch")
-POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair", *MEASURED, *MEDIA_POLICIES)
+POLICIES = ("base", *cases.PAIRS)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -268,17 +269,14 @@ def review_frames(folder, changed, *, run_button=False):
 
 
 def control_policy(variant):
-    if variant not in POLICIES[1:]:
-        raise ValueError("unknown release variant")
-    if variant == "usb-reader":
-        return "usb-profile"
-    if variant in ("usb-touch", "usb-local", "usb-rx32", "usb-csw"):
-        return "usb-work"
-    return "gdtr-cow" if variant == "gdtr-cow-media" else "base"
+    return cases.lookup(variant).control
 
 
-def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False):
+def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_system=False, cpus=1):
     """Only compare three fresh, matched pairs from these two kernel builds."""
+    topology = cases.topology(cpus)
+    if cpus == 2 and variant != cases.COMBINED:
+        raise ValueError("the AP check requires the ordinary combined pair")
     control = control_policy(variant)
     hashes = {p: BUILD["identify"](efi, BUILD["file_size"](efi))[1]
               for p, efi in ((control, control_efi), (variant, trial_efi))}
@@ -301,9 +299,16 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         rows = []
         for rank in RANKS:
             sample = f"{rank}-{policy}"
-            folder = out / sample
+            folder = out / (sample + ("-smp" if cpus == 2 else ""))
             data = json.loads((folder / "results.json").read_text())
-            if (data["sample"] != sample or data["efi_sha256"] != digest
+            if variant == cases.COMBINED:
+                cases.check_evidence(data.get("topology"), cpus)
+                if any(type(data.get(key)) is not int for key in
+                       ("double_clicks", "run_clicks", "welcome_clicks", "device_writes")):
+                    raise ValueError("invalid combined pair counters")
+            elif "topology" in data:
+                raise ValueError("unexpected topology outside combined comparison")
+            if (data["sample"] != folder.name or data["efi_sha256"] != digest
                     or data["program"] != CLIENT["MAIN"] or data["sha256"] != CLIENT["PROGRAM"][1]
                     or data["launched_from"] != "files" or data["network"] is not False
                     or data["double_clicks"] != int(not run_button) or data["run_clicks"] != int(run_button)
@@ -311,7 +316,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                     or data["device_writes"] != 0 or data["device_reads_after_selection_bytes"] <= 0
                     or not .04 < data["changed_fraction"] <= 1):
                 raise ValueError("unmatched release sample")
-            if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw"):
+            if cases.lookup(variant).switch:
                 ops = data.get("device_read_operations_after_selection")
                 count = data["device_reads_after_selection_bytes"]
                 if (type(ops) is not int or type(count) is not int or not 0 < ops <= count // 512
@@ -378,12 +383,17 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
                   gesture="run" if run_button else "double", system_index=not full_system,
                   paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
-    if variant in ("usb-pair", "usb-reader", "usb-touch", "usb-local", "usb-rx32", "usb-csw"):
+    if cases.lookup(variant).switch:
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
         report["device_after_selection"] = operations
     if variant in (*MEDIA_POLICIES, *MEASURED):
         report.update(control=control, device_reads_after_selection_bytes=io)
+    if variant == cases.COMBINED:
+        device = reader.deltas(operations, (control, variant), ("bytes", "operations"))
+        report.update(topology=topology, device_pair=device,
+                      paired_spread=dict(host_ns=replies.spread(changes),
+                                         device=replies.spread(device["paired_changes"])))
     if variant == "usb-work":
         report["guest_work"] = activities
         report["guest_work_median"] = {k: median(row[k] for row in activities)
@@ -414,7 +424,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
 
 
 def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False,
-             emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False, csw_pair=False):
+             emulated_cpu=False, usb_profile=False, local_pair=False, group_pair=False, csw_pair=False,
+             check_cpus=None):
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
@@ -488,12 +499,15 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     reads = final[0] - baseline[0] if usb_pair else final - baseline
     policy = sample[0].partition("-")[2] if sample is not None else None
     measured = usb_profile or policy in MEASURED
-    report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system,
+    receipts = current()
+    report = result(before, receipts, changed, reads, run_button=run_button, full_system=full_system,
                     usb_profile=measured, usb_work=policy in (*WORKING, "usb-local", "usb-rx32", "usb-csw"),
                     usb_reader=policy == "usb-reader", usb_touch=policy == "usb-touch",
                     usb_local=local_pair, direct=policy == "usb-local",
                     usb_groups=group_pair or csw_pair, narrow=policy == "usb-rx32",
                     usb_csw=csw_pair, staged=policy == "usb-csw")
+    if check_cpus is not None:
+        report["topology"] = cases.confirm(before, receipts, check_cpus)
     if usb_pair:
         operations = final[1] - baseline[1]
         if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
@@ -501,7 +515,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
         report["device_read_operations_after_selection"] = operations
     if sample is not None:
         name, digest = sample
-        report.update(sample=name, efi_sha256=digest)
+        report.update(sample=name + ("-smp" if check_cpus == 2 else ""), efi_sha256=digest)
     if timed:
         report["host_observed_ns"] = observed(start, opened, first, stamp, down, up, login,
                                               released=released)
@@ -532,13 +546,19 @@ def boot_trial(args):
     def trial(qmp, out, root, verifier):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         paired = {key: True for key in ("local_pair", "group_pair", "csw_pair") if getattr(args, key, False)}
+        if getattr(args, "base_media_pair", False):
+            paired["check_cpus"] = 2 if args.check_ap else 1
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
                  run_button=args.run_button, full_system=args.index is None,
-                 usb_pair=args.usb_pair or getattr(args, "reader_pair", False)
-                 or getattr(args, "touch_pair", False) or bool(paired), **paired)
+                 usb_pair=bool(switches(args)), **paired)
 
     args.pkg = media
     return trial
+
+
+def switches(args):
+    return {case.switch for case in cases.PAIRS.values()
+            if case.switch and getattr(args, case.switch[2:].replace("-", "_"), False)}
 
 
 def main():
@@ -560,50 +580,24 @@ def main():
                         help="record device operations in both kernels of the stopped-page survey")
     parser.add_argument("--reader-pair", action="store_true",
                         help="record device operations in both profiled reader kernels")
+    parser.add_argument("--check-ap", action="store_true",
+                        help="run a separate second-CPU series and require kernel worker receipts")
+    parser.add_argument("--base-media-pair", action="store_true",
+                        help="count device operations in two ordinary, unprofiled USB kernels")
     parser.add_argument("--usb-pair", action="store_true",
                         help="measure read-only device operations for both full archive pair kernels")
     parser.add_argument("--sample", choices=[f"{r}-{p}" for r in RANKS for p in POLICIES],
                         help="time one matched release boot on KVM from the host")
     args = parser.parse_args()
-    if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample):
+    if args.check_ap and not args.base_media_pair:
+        parser.error("--check-ap requires --base-media-pair")
+    suffix = "-smp" if args.check_ap else ""
+    if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample + suffix):
         parser.error("--sample requires KVM and a matching fresh output directory")
-    if args.usb_pair and (args.index is not None or not args.run_button or args.sample not in
-                          [f"{rank}-{policy}" for rank in RANKS for policy in ("base", "usb-pair")]):
-        parser.error("--usb-pair requires --full-system, --run-button and a matching --sample")
-    if args.sample and args.sample.endswith("-usb-pair") and not args.usb_pair:
-        parser.error("USB pair samples require --usb-pair")
-    if args.sample and args.sample.partition("-")[2] in MEDIA_POLICIES and (args.index is not None or not args.run_button):
-        parser.error("Media comparison requires --full-system and --run-button")
-    if args.csw_pair and (args.group_pair or args.local_pair or args.touch_pair or args.reader_pair
-                          or args.usb_pair or args.sample not in [
-                              f"{rank}-{p}" for rank in RANKS for p in stages.POLICIES]):
-        parser.error("--csw-pair needs one matched USB activity sample without other pairs")
-    if args.sample and args.sample.endswith("-usb-csw") and not args.csw_pair:
-        parser.error("USB status samples require --csw-pair")
-    if args.group_pair and (args.local_pair or args.touch_pair or args.reader_pair or args.usb_pair
-                            or args.sample not in [f"{rank}-{p}" for rank in RANKS for p in sizes.POLICIES]):
-        parser.error("--group-pair needs one matched USB activity sample without other pairs")
-    if args.sample and args.sample.endswith("-usb-rx32") and not args.group_pair:
-        parser.error("USB RX32 samples require --group-pair")
-    if args.local_pair and (args.touch_pair or args.reader_pair or args.usb_pair or args.sample not in [
-            f"{rank}-{policy}" for rank in RANKS for policy in replies.POLICIES]):
-        parser.error("--local-pair needs one matched USB activity sample without other pairs")
-    if args.sample and args.sample.endswith("-usb-local") and not args.local_pair:
-        parser.error("USB local samples require --local-pair")
-    if args.touch_pair and args.sample not in [
-            f"{rank}-{policy}" for rank in RANKS for policy in WORKING]:
-        parser.error("--touch-pair needs one matched USB activity sample")
-    if args.sample and args.sample.endswith("-usb-touch") and not args.touch_pair:
-        parser.error("USB touch samples require --touch-pair")
-    if args.reader_pair and args.sample not in [
-            f"{rank}-{policy}" for rank in RANKS for policy in ("usb-profile", "usb-reader")]:
-        parser.error("--reader-pair needs one matched profiled reader sample")
-    if args.sample and args.sample.endswith("-usb-reader") and not args.reader_pair:
-        parser.error("USB reader samples require --reader-pair")
-    if args.sample and args.usb_profile != (args.sample.partition("-")[2] in MEASURED):
-        parser.error("USB startup profile does not match the selected trial")
-    if args.usb_profile and (args.index is not None or not args.run_button or args.usb_pair):
-        parser.error("--usb-profile requires --run-button and --full-system without --usb-pair")
+    name = args.sample.partition("-")[2] if args.sample else None
+    if not cases.valid_sample(name, switches(args), profile=args.usb_profile,
+                              full=args.index is None, run=args.run_button):
+        parser.error("USB sample, pair and profile must match. Measured pairs need --run-button and --full-system")
     if args.program.name != "Telegram":
         parser.error("use the original filename Telegram")
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
@@ -614,7 +608,7 @@ def main():
         def scenario(qmp, out, root, verifier):
             exercise(qmp, out, root, verifier, run_button=args.run_button, full_system=args.index is None,
                      emulated_cpu=args.cpu_accelerator == "tcg", usb_profile=args.usb_profile)
-    run(args, scenario, network=False, cpus=1, memory_mib=3072, usb_boot=True)
+    run(args, scenario, network=False, cpus=2 if args.check_ap else 1, memory_mib=3072, usb_boot=True)
 
 
 if __name__ == "__main__":
