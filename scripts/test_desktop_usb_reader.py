@@ -64,13 +64,12 @@ class PrivateReader(unittest.TestCase):
         guest = profile.read(small.BOOT, small.BOOT + small.OPEN + fixtures.SMALL,
                              2, 0, 2345560, expected=True)
         for sample in reader.SAMPLES:
-            row = base.report(sample)
+            row = base.timed_report(sample, frame=305 if sample.endswith("-reader") else 300)
             row["guest_start"] = guest
             if sample.endswith("-reader"):
                 row["efi_sha256"] = sha256(trial.read_bytes()).hexdigest()
                 row["private_reader"] = dict(pid=2, reader_pid=1, tables=3)
                 row["guest_start"] = dict(guest, reader_us=3, accepted_us=114, submitted_us=120)
-                row["host_observed_ns"].update(press_to_first_frame=305, release_to_first_frame=125)
             folder = base.root / sample
             folder.mkdir()
             file = folder / "results.json"
@@ -82,6 +81,13 @@ class PrivateReader(unittest.TestCase):
         self.assertEqual(host["press_to_first_frame_ns"], 5)
         self.assertEqual(host["device_read_operations_through_first_frame"], 0)
         self.assertEqual(len(summary["private_readers"]), 3)
+        frames = summary["host_frame_bounds"]["samples"]
+        self.assertEqual(frames["first-compact-reader"]["press_to_first_frame"]["upper_ns"], 305)
+        legacy = dict(row)
+        del legacy["host_frame_bounds"]
+        file.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(ValueError, "cannot pair"):
+            reader.compact(*args)
         for changed in (dict(private_reader=None), dict(guest_start=None), dict(efi_sha256=base.pins[fat.LOADER][1]),
                         dict(device_writes=1), dict(exit=139), dict(sample=reader.SAMPLES[0]),
                         dict(fat32={**row["fat32"], "capacity": 42})):

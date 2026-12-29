@@ -16,6 +16,7 @@ import desktop_usb
 import desktop_usb_fat as fat
 import desktop_usb_profile as profile
 import desktop_usb_reader as reader
+import frame_timing
 from gui_fixture import actions, arguments, changed, run
 
 USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
@@ -183,17 +184,21 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     wait(USB["WINDOW"], 240)
     opened = time.monotonic_ns()
     deadline = time.monotonic() + 60
+    previous = None
     while time.monotonic() < deadline:
-        first = capture("first", settle=False)
-        visible = time.monotonic_ns()
+        first, sample_time = capture("first", settle=False, timed=True)
+        visible = sample_time.finish
         center = window(first)
         if center:
             break
+        previous = sample_time
     else:
         raise TimeoutError("no Weston frame on the desktop")
     # Keep the first visible sample and time even if the window was still
     # scaling. Only compare stationary frames for the animation assertion.
     first_center = center
+    events = dict(press_to_first_frame=frame_timing.bounds(start, previous, sample_time),
+                  release_to_first_frame=frame_timing.bounds(released, previous, sample_time))
     first_bytes, first_operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
     center, ratio = stationary_motion(capture)
     running = serial.read_text(errors="replace")
@@ -205,13 +210,16 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     wait(EXIT, 60, interval=.002)
     exited = time.monotonic_ns()
     deadline = time.monotonic() + 30
+    previous = None
     while time.monotonic() < deadline:
-        closed = capture("closed", settle=False)
-        gone = time.monotonic_ns()
+        closed, sample_time = capture("closed", settle=False, timed=True)
+        gone = sample_time.finish
         if restored(selected, closed, center):
             break
+        previous = sample_time
     else:
         raise TimeoutError("window remained visible after exit")
+    events["escape_to_closed"] = frame_timing.bounds(pressed, previous, sample_time)
     if not start < released < opened < visible < pressed < exited <= gone:
         raise ValueError("window remained open or host observations reordered")
     final = serial.read_text(errors="replace")
@@ -240,6 +248,8 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
                                         press_to_first_frame=visible-start,
                                         release_to_first_frame=visible-released,
                                         escape_to_exit_log=exited-pressed, escape_to_closed=gone-pressed))
+    frame_timing.add(report, events)
+    fat.frame_bounds(report)
     if delivery:
         size = delivery["image_bytes"]
         if BUILD["identify"](medium, size) != (size, delivery["image_sha256"]):

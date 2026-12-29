@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import desktop_usb_profile as profile
+import frame_timing as ft
 import test_qemu_desktop_small as small
 import test_qemu_desktop_usb as large
 
@@ -78,12 +79,15 @@ class Startup(unittest.TestCase):
                     return small.BOOT, (1214, 701)
 
                 restored = Mock(return_value=True)
-                capture = Mock(side_effect=["files", "first", "stable", "moving", "closed"])
+                capture = Mock(side_effect=["files", ("miss", ft.Sample(15, 20)),
+                                            ("first", ft.Sample(40, 60)), "stable", "moving",
+                                            ("closed", ft.Sample(95, 105))])
                 actions = Mock(return_value=(None, None, capture, None))
                 qmp = Mock()
                 qmp.call.side_effect = escape
                 with patch.dict(exercise.__globals__, actions=actions, print=Mock(),
-                                window=Mock(side_effect=[(930, 553), (930, 551)]),
+                                time=Mock(monotonic=Mock(return_value=1), monotonic_ns=Mock(side_effect=[10, 70, 90])),
+                                window=Mock(side_effect=[None, (930, 553), (930, 551)]),
                                 restored=restored, motion=Mock(return_value=.85)), \
                         patch.dict(small.USB, press_run=press, select=select), \
                         patch.dict(small.DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4), (32768, 4)])), \
@@ -95,7 +99,10 @@ class Startup(unittest.TestCase):
                 self.assertFalse(report["system_archive"])
                 self.assertEqual(report["guest_start"]["submitted_us"], 121)
                 self.assertEqual(report["guest_start"]["accepted_us"], 115)
-                self.assertGreater(report["host_observed_ns"]["press_to_first_frame"], 121)
+                # No ordering can be inferred across guest microseconds and host nanoseconds.
+                self.assertEqual(report["host_observed_ns"]["press_to_first_frame"], 59)
+                event = report["host_frame_bounds"]["events"]["release_to_first_frame"]
+                self.assertEqual(event, dict(lower_ns=13, previous_end_ns=18, accepted_start_ns=38, upper_ns=58))
 
     def test_full_archive_requires_correct_policy_and_host_evidence(self):
         api = large.API

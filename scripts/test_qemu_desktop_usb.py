@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+import frame_timing as ft
+
 
 API = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
 BOOT = """Orbita OS: UEFI entry reached
@@ -209,9 +211,12 @@ class ReleasePairTests(unittest.TestCase):
         root = MagicMock()
         root.__truediv__.return_value = logfile
         # Model one transient button before the two matching samples.
-        captures = Mock(side_effect=[1, 2, 3, 4, 5, 6, 7])
+        captures = Mock(side_effect=[(1, ft.Sample(21, 25)), (2, ft.Sample(26, 30)),
+                                     (3, ft.Sample(31, 40)), (4, ft.Sample(45, 50)),
+                                     (5, ft.Sample(55, 60)), 6, (7, ft.Sample(115, 120)),
+                                     (8, ft.Sample(126, 130))])
         telegram = Mock()
-        telegram.welcome_button.side_effect = [button, (850, 610, 221), button, button]
+        telegram.welcome_button.side_effect = [None, button, (850, 610, 221), button, button]
         telegram.transition.side_effect = [.02, .31]
         telegram.past_header.side_effect = [False, True]
         def click(qmp, x, y, *, before_release):
@@ -222,7 +227,7 @@ class ReleasePairTests(unittest.TestCase):
                 actions=Mock(return_value=(None, None, captures, None)),
                 select=Mock(return_value=(BOOT, (700, 800))), activate=Mock(return_value=10),
                 tg=telegram, desktop_usb=Mock(), time=Mock(monotonic=Mock(return_value=1),
-                monotonic_ns=Mock(side_effect=[20, 30, 40, 50, 60, 120, 130])),
+                monotonic_ns=Mock(side_effect=[20])),
                 CLIENT={**API["CLIENT"], "media_stats": Mock(side_effect=[20, 220]), "check_media": Mock()}):
             with patch("builtins.print"):
                 exercise(None, Path(temp), root, None, sample=("first-base", "a"*64))
@@ -230,8 +235,15 @@ class ReleasePairTests(unittest.TestCase):
         self.assertEqual(record["host_observed_ns"]["press_to_welcome"], 40)
         self.assertEqual(record["host_observed_ns"]["press_to_stable_welcome"], 50)
         self.assertEqual(record["host_observed_ns"]["button_release_to_login"], 20)
+        frames = record["host_frame_bounds"]["events"]
+        self.assertEqual(frames["press_to_welcome"], dict(lower_ns=11, previous_end_ns=15,
+                                                         accepted_start_ns=35, upper_ns=40))
+        self.assertEqual(frames["press_to_stable_welcome"], dict(lower_ns=35, previous_end_ns=40,
+                                                                accepted_start_ns=45, upper_ns=50))
+        self.assertEqual(frames["button_release_to_login"], dict(lower_ns=5, previous_end_ns=10,
+                                                                 accepted_start_ns=16, upper_ns=20))
         self.assertEqual([call.args[0] for call in captures.call_args_list],
-                         ["first", "welcome", "first", "welcome", "pressed", "after-click", "after-click"])
+                         ["first", "first", "welcome", "first", "welcome", "pressed", "after-click", "after-click"])
         self.assertTrue(all(c.kwargs["settle"] is False for c in captures.call_args_list))
         telegram.click_edges.assert_called_once()
 
@@ -381,6 +393,13 @@ class ReleasePairTests(unittest.TestCase):
                     folder.mkdir()
                     record.update(sample=folder.name, efi_sha256=hashlib.sha256(policy.encode()).hexdigest(),
                                   host_observed_ns=API["observed"](1, 20, 70, 120, 150, 500, 590, released=11))
+                    first, prior = ft.Sample(60, 70), ft.Sample(40, 50)
+                    login = ft.Sample(570, 590)
+                    ft.add(record, dict(press_to_welcome=ft.bounds(1, prior, first),
+                                        run_release_to_welcome=ft.bounds(11, prior, first),
+                                        press_to_stable_welcome=ft.bounds(1, first, ft.Sample(100, 120)),
+                                        button_press_to_login=ft.bounds(150, None, login),
+                                        button_release_to_login=ft.bounds(500, None, login)))
                     path = folder / "results.json"
                     path.write_text(json.dumps(record))
             args = root, "cow", root / "base", root / "cow"
@@ -391,6 +410,21 @@ class ReleasePairTests(unittest.TestCase):
             self.assertEqual(summary["gesture"], "run")
             self.assertEqual(summary["host_median_ns"]["base"]["run_hold"], 10)
             self.assertEqual(summary["host_median_ns"]["base"]["run_release_to_welcome"], 59)
+            block = summary["host_frame_bounds"]
+            self.assertEqual(len(block["samples"]), 6)
+            self.assertEqual(block["samples"]["third-cow"]["run_release_to_welcome"]["lower_ns"], 29)
+            legacy = dict(record)
+            del legacy["host_frame_bounds"]
+            path.write_text(json.dumps(legacy))
+            with self.assertRaisesRegex(ValueError, "cannot pair"):
+                compare(*args, run_button=True, full_system=True)
+            for key, field in (("press_to_stable_welcome", "lower_ns"), ("run_release_to_welcome", "previous_end_ns"),
+                               ("button_press_to_login", "accepted_start_ns")):
+                forged = json.loads(json.dumps(record))
+                forged["host_frame_bounds"]["events"][key][field] -= 1
+                path.write_text(json.dumps(forged))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    compare(*args, run_button=True, full_system=True)
             for changes in (dict(double_clicks=1), dict(run_clicks=0), dict(system_index=True),
                             dict(host_observed_ns={**record["host_observed_ns"], "run_hold": 3})):
                 path.write_text(json.dumps({**record, **changes}))

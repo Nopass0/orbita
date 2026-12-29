@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import median
 
 import desktop_usb
+import frame_timing
 
 
 RANKS = ("first", "second", "third")
@@ -45,6 +46,18 @@ def measurements(report, sample, pins):
     return observations(report, sample, pins, sectors(sample, pins))
 
 
+def frame_bounds(report):
+    events = frame_timing.checked(report, ("press_to_first_frame", "release_to_first_frame",
+                                           "escape_to_closed"))
+    if events is not None:
+        times = report["host_observed_ns"]
+        first = events["press_to_first_frame"]
+        frame_timing.after(first, times["press_to_window_log"])
+        frame_timing.after(events["escape_to_closed"], times["escape_to_exit_log"])
+        frame_timing.same_capture(first, events["release_to_first_frame"], times["run_hold"])
+    return events
+
+
 def observations(report, sample, pins, size):
     """Common device, host clock and identity checks at the requested capacity."""
     shape = report["fat32"]
@@ -76,6 +89,7 @@ def observations(report, sample, pins, size):
             or times["release_to_first_frame"] + times["run_hold"] != times["press_to_first_frame"]
             or times["escape_to_exit_log"] >= times["escape_to_closed"]):
         raise ValueError("inconsistent desktop observations")
+    frame_bounds(report)
     io = {k: report[k] for k in COUNTS}
     first, issued, final, total = (io[k] for k in COUNTS)
     body = (pins[program][0] + 511) // 512 * 512
@@ -95,10 +109,11 @@ def summarize(root, loader, program, name, pin):
     digest = sha256(loader.read_bytes()).hexdigest()
     pins = {"/EFI/BOOT/BOOTX64.EFI": (loader.stat().st_size, digest), "/programs/" + name: pin}
     rows = {}
-    sizes = {}
+    sizes, frames = {}, {}
     for sample in SAMPLES:
         item = json.loads((root / sample / "results.json").read_text())
         rows[sample] = measurements(item, sample, pins)
+        frames[sample] = frame_bounds(item)
         policy = sample.split("-")[1]
         if sizes.setdefault(policy, item["fat32"]) != item["fat32"]:
             raise ValueError("layout changed between fresh boots")
@@ -110,7 +125,8 @@ def summarize(root, loader, program, name, pin):
     change = [{k: rows[f"{r}-compact"][k] - rows[f"{r}-standard"][k] for k in fields} for r in RANKS]
     return dict(order=SAMPLES, efi_sha256=digest, program_sha256=pin[1], fat32=sizes,
                 measurements=rows, medians=medians, compact_minus_standard=change,
-                paired_median={k: median(row[k] for row in change) for k in fields})
+                paired_median={k: median(row[k] for row in change) for k in fields},
+                **frame_timing.comparison(frames))
 
 
 def check_frames(folder, *, complete=True):

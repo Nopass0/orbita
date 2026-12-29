@@ -7,6 +7,7 @@ from statistics import median
 import desktop_usb
 import desktop_usb_fat as fat
 import desktop_usb_profile as profile
+import frame_timing
 
 
 TAG = "usb-reader:"
@@ -60,12 +61,13 @@ def compact(root, control, trial, program, name, pin, system_bytes):
     if images[POLICIES[0]][1] == images[POLICIES[1]][1]:
         raise ValueError("reader comparison requires two distinct kernels")
     rows, starts = ({p: [] for p in POLICIES} for _ in range(2))
-    geometry, proofs = None, []
+    geometry, proofs, frames = None, [], {}
     for sample in SAMPLES:
         policy = sample.partition("-")[2]
         data = json.loads((root / sample / "results.json").read_text())
         pins = {"/EFI/BOOT/BOOTX64.EFI": images[policy], "/programs/" + name: pin}
         observations = fat.observations(data, sample, pins, desktop_usb.SECTORS)
+        frames[sample] = fat.frame_bounds(data)
         if geometry is not None and data["fat32"] != geometry:
             raise ValueError("FAT layout differs between reader trials")
         geometry = data["fat32"]
@@ -79,4 +81,5 @@ def compact(root, control, trial, program, name, pin, system_bytes):
     return dict(order=SAMPLES, efi_sha256={p: image[1] for p, image in images.items()},
                 program_sha256=pin[1], fat32=geometry, private_readers=proofs, measurements=rows,
                 host_and_device=deltas(rows, POLICIES, tuple(rows[POLICIES[0]][0])),
-                guest_starts=starts, guest_us=deltas(starts, POLICIES, profile.DURATIONS))
+                guest_starts=starts, guest_us=deltas(starts, POLICIES, profile.DURATIONS),
+                **frame_timing.comparison(frames))

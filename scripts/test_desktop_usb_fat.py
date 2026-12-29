@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 import desktop_usb_fat as fat
+import frame_timing as ft
 from test_qemu_desktop_small import API, BOOT, EXIT, OPEN
 
 
@@ -45,6 +46,54 @@ class FreshFatTests(unittest.TestCase):
                     host_observed_ns=dict(press_to_window_log=opened, run_hold=180,
                                           press_to_first_frame=frame, release_to_first_frame=frame-180,
                                           escape_to_exit_log=40, escape_to_closed=81))
+
+    def timed_report(self, sample, *, frame=None):
+        row = self.report(sample)
+        if frame is not None:
+            row["host_observed_ns"].update(press_to_first_frame=frame, release_to_first_frame=frame-180)
+        previous, hit = ft.Sample(235, 250), ft.Sample(290, row["host_observed_ns"]["press_to_first_frame"])
+        ft.add(row, dict(press_to_first_frame=ft.bounds(0, previous, hit),
+                         release_to_first_frame=ft.bounds(180, previous, hit),
+                         escape_to_closed=ft.bounds(0, None, ft.Sample(74, 81))))
+        return row
+
+    def test_rejects_wrong_clock_units_and_inconsistent_screenshot_edges(self):
+        sample = "first-compact"
+        for field, value in (("clock", "efi"), ("unit", "us"), ("edge", "read_ppm"), ("events", {})):
+            report = self.timed_report(sample)
+            report["host_frame_bounds"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                fat.measurements(report, sample, self.pins)
+        for key, edge, value in (("press_to_first_frame", "lower_ns", 209),
+                                 ("press_to_first_frame", "previous_end_ns", 234),
+                                 ("press_to_first_frame", "previous_end_ns", 291),
+                                 ("release_to_first_frame", "lower_ns", True),
+                                 ("release_to_first_frame", "accepted_start_ns", 111),
+                                 ("release_to_first_frame", "upper_ns", 121.0),
+                                 ("release_to_first_frame", "upper_ns", 121000),
+                                 ("escape_to_closed", "lower_ns", 1),
+                                 ("escape_to_closed", "accepted_start_ns", 36),
+                                 ("escape_to_closed", "accepted_start_ns", 82)):
+            report = self.timed_report(sample)
+            report["host_frame_bounds"]["events"][key][edge] = value
+            with self.subTest(key=key, edge=edge, value=value), self.assertRaises(ValueError):
+                fat.measurements(report, sample, self.pins)
+
+    def test_new_pairs_preserve_bounds_and_cannot_include_legacy_measurements(self):
+        for sample in fat.SAMPLES:
+            folder = self.root / sample
+            folder.mkdir()
+            path = folder / "results.json"
+            path.write_text(json.dumps(self.timed_report(sample)))
+        args = self.root, self.efi, self.client, NAME, self.pins[PROGRAM]
+        result = fat.summarize(*args)
+        block = result["host_frame_bounds"]
+        self.assertEqual(block["unit"], "ns")
+        self.assertEqual(tuple(block["samples"]), fat.SAMPLES)
+        self.assertEqual(block["samples"][sample]["release_to_first_frame"]["upper_ns"], 121)
+        path.write_text(json.dumps(self.report(sample)))
+        with self.assertRaisesRegex(ValueError, "cannot pair"):
+            fat.summarize(*args)
 
     def test_three_adjacent_pairs_preserve_a_slowdown_and_all_counters(self):
         self.assertEqual(fat.SAMPLES, ("first-standard", "first-compact", "second-compact",

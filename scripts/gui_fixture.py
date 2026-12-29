@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 
+import frame_timing
 from orbita_disk import create
 
 gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
@@ -64,16 +65,16 @@ def actions(qmp, out, root, verifier, prefix):
         time.sleep(0.3)
         key("ret")
 
-    def capture(name, *, settle=True):
+    def capture(name, *, settle=True, timed=False):
         if settle:
             gui["wait_for_gui_cycles"](serial, 2)
         path = out / f"{prefix}-{name}.ppm"
-        qmp.call("screendump", filename=str(path))
+        sample = frame_timing.screendump(qmp, path, timed=timed)
         shot = gui["read_ppm"](path)
         if shot[:2] != (1920, 1080):
             raise RuntimeError("requires 1920x1080 GOP")
         print(f"captured {name}", flush=True)
-        return shot
+        return (shot, sample) if timed else shot
 
     def persisted(file, expected=None):
         # Mount a fresh read-only handle after each sync. The directory entry

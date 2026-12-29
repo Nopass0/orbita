@@ -12,6 +12,7 @@ import runpy
 import time
 
 import desktop_usb
+import frame_timing
 import desktop_usb_profile as profile
 import desktop_usb_reader as reader
 import desktop_usb_work as work
@@ -245,14 +246,33 @@ def activate(qmp, target, serial, before):
 
 def observed(start, opened, first, stable, down, up, login, *, released=None):
     """Upper bounds from the host clock, including QMP and capture latency."""
-    if not 0 < start < opened < first < stable < down < up < login:
+    if (any(type(n) is not int for n in (start, opened, first, stable, down, up, login))
+            or not 0 < start < opened < first < stable < down < up < login):
         raise ValueError("invalid input or screenshot order")
     report = dict(zip(FIELDS, (opened-start, first-start, stable-start, login-down, login-up), strict=True))
     if released is not None:
-        if not start < released < opened:
+        if type(released) is not int or not start < released < opened:
             raise ValueError("invalid Files release order")
         report.update(run_hold=released-start, run_release_to_welcome=first-released)
     return report
+
+
+def frame_bounds(report, run_button):
+    names = FIELDS[1:] + (("run_release_to_welcome",) if run_button else ())
+    events = frame_timing.checked(report, names)
+    if events is not None:
+        times = report["host_observed_ns"]
+        first = events["press_to_welcome"]
+        stable = events["press_to_stable_welcome"]
+        frame_timing.after(first, times["press_to_window_log"])
+        if ((stable["lower_ns"], stable["previous_end_ns"])
+                != (first["accepted_start_ns"], first["upper_ns"])):
+            raise ValueError("stable welcome did not confirm the first sample")
+        if run_button:
+            frame_timing.same_capture(first, events["run_release_to_welcome"], times["run_hold"])
+        frame_timing.same_capture(events["button_press_to_login"], events["button_release_to_login"],
+                                  times["button_press_to_login"] - times["button_release_to_login"])
+    return events
 
 
 def review_frames(folder, changed, *, run_button=False):
@@ -289,7 +309,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
         raise ValueError("comparison requires different release kernels")
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     expected_index = not full_system
-    samples = {}
+    samples, frames = {}, {}
     guest, activities, probes = [], [], []
     by_policy = {p: [] for p in hashes}
     local = {p: [] for p in hashes}
@@ -388,6 +408,7 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
             if run_button and (row["run_hold"] >= row["press_to_window_log"] or
                                row["run_release_to_welcome"] + row["run_hold"] != row["press_to_welcome"]):
                 raise ValueError("mismatched Run press and release times")
+            frames[folder.name] = frame_bounds(data, run_button)
             rows.append(row)
         samples[policy] = rows
     medians = {p: {f: median(r[f] for r in rows) for f in fields} for p, rows in samples.items()}
@@ -395,7 +416,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                for a, b in zip(samples[control], samples[variant], strict=True)]
     report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
                   gesture="run" if run_button else "double", system_index=not full_system,
-                  paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
+                  paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields},
+                  **frame_timing.comparison(frames))
     if cases.lookup(variant).switch:
         # Whole-device QEMU counters from selection to login. Backend
         # operations can be merged or split independently of BOT commands.
@@ -470,17 +492,22 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     if timed:
         opened = time.monotonic_ns()
     print("observed native window", flush=True)
-    previous = None
+    previous = missing = None
     deadline = time.monotonic() + 200
     while time.monotonic() < deadline:
         current()
-        frame = capture("first" if previous is None else "welcome", settle=not timed)
+        name = "first" if previous is None else "welcome"
         if timed:
-            stamp = time.monotonic_ns()
+            frame, stamp = capture(name, settle=False, timed=True)
+        else:
+            frame = capture(name)
         button = tg.welcome_button(frame)
         if button is not None and button == previous:
             break
         if timed:
+            # A moving button invalidates the pair but does not prove absence.
+            if button is None:
+                missing = stamp
             if previous is not None:
                 # A different button invalidates the first screenshot as well.
                 previous = None
@@ -490,6 +517,11 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     else:
         raise TimeoutError("no stable welcome button")
     if timed:
+        events = dict(press_to_welcome=frame_timing.bounds(start, missing, first),
+                      press_to_stable_welcome=frame_timing.bounds(start, first, stamp))
+        if run_button:
+            events["run_release_to_welcome"] = frame_timing.bounds(released, missing, first)
+
         def verify_held():
             if tg.past_header(capture("pressed", settle=False), button):
                 raise ValueError("login visible before release")
@@ -500,14 +532,18 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     # Software emulation can take several minutes between accepted frames.
     # Only extend the observation window. Do not repeat or stretch the click.
     deadline = time.monotonic() + (520 if emulated_cpu else 200)
+    missing = None
     while time.monotonic() < deadline:
         current()
-        after = capture("after-click", settle=not timed)
         if timed:
-            login = time.monotonic_ns()
+            after, login = capture("after-click", settle=False, timed=True)
+        else:
+            after = capture("after-click")
         changed = tg.transition(frame, after, button)
         if changed > .04 and tg.past_header(after, button):
             break
+        if timed:
+            missing = login
     else:
         raise TimeoutError("no transition to login after one click")
     final = CLIENT["media_stats"](qmp, operations=usb_pair)
@@ -533,8 +569,12 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
         name, digest = sample
         report.update(sample=name + ("-smp" if check_cpus == 2 else ""), efi_sha256=digest)
     if timed:
-        report["host_observed_ns"] = observed(start, opened, first, stamp, down, up, login,
-                                              released=released)
+        report["host_observed_ns"] = observed(start, opened, first.finish, stamp.finish, down, up,
+                                              login.finish, released=released)
+        events.update(button_press_to_login=frame_timing.bounds(down, missing, login),
+                      button_release_to_login=frame_timing.bounds(up, missing, login))
+        frame_timing.add(report, events)
+        frame_bounds(report, run_button)
     volume = desktop_usb.partition(root / "packages.img")
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:

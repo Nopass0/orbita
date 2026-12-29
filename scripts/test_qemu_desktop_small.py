@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
+import frame_timing as ft
+import gui_fixture
+
 API = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-small.py")))
 USB, BUILD, DISK = API["USB"], API["BUILD"], API["DISK"]
 BOOT = """Orbita OS: UEFI entry reached
@@ -205,6 +208,29 @@ class SmallRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             restored(reference, reference, (5, 5))
 
+    def test_capture_stops_host_clock_before_decode_size_check_and_print(self):
+        qmp, folder = Mock(), Path("folder")
+        _, _, capture, _ = gui_fixture.actions(qmp, folder, folder, None, "small")
+        now = [10]
+
+        def advance(n):
+            now[0] += n
+
+        def decode(path):
+            advance(1_000_000)
+            return 1920, 1080, b"pixels"
+
+        qmp.call.side_effect = lambda *args, **kwargs: advance(12)
+        with patch("time.monotonic_ns", side_effect=lambda: now[0]) as clock, \
+                patch.dict(gui_fixture.gui, read_ppm=decode), \
+                patch("builtins.print", side_effect=lambda *args, **kwargs: advance(7_000)):
+            frame, stamp = capture("first", settle=False, timed=True)
+            self.assertEqual(stamp, ft.Sample(10, 22))
+            self.assertEqual(now[0], 1_007_022)
+            qmp.call.assert_called_once_with("screendump", filename=str(folder / "small-first.ppm"))
+            self.assertEqual(capture("ordinary", settle=False), frame)
+            self.assertEqual(clock.call_count, 2)
+
     def test_one_run_and_one_escape_with_a_fresh_readback(self):
         exercise = API["exercise"]
         with TemporaryDirectory() as temp:
@@ -229,14 +255,16 @@ class SmallRelease(unittest.TestCase):
                 observe("selected")
                 return BOOT, (1214, 701)
 
-            capture = Mock(side_effect=["files", "first", "stable", "moving", "closing", "closed"])
+            capture = Mock(side_effect=["files", ("first", ft.Sample(20, 25)), "stable", "moving",
+                                        ("closing", ft.Sample(120, 125)), ("closed", ft.Sample(130, 135))])
             restored = Mock(side_effect=[False, True])
             run = Mock(return_value=(key, None, capture, None))
             path = PurePosixPath("/programs/shm")
             pins = {str(path): API["PROGRAM"], BUILD["LOADER"]: (3, "efi")}
             readback = Mock(side_effect=lambda _, name: pins[name])
             with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 553), (930, 551)]),
-                            restored=restored,
+                            restored=restored, time=Mock(monotonic=Mock(return_value=1),
+                                                        monotonic_ns=Mock(side_effect=[10, 100, 110])),
                             motion=Mock(return_value=.85)), patch.dict(
                     USB, press_run=press_run, select=select), patch.dict(
                     DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4), (65536, 5)])), patch.dict(
@@ -246,8 +274,8 @@ class SmallRelease(unittest.TestCase):
             key.assert_not_called()
             self.assertEqual(qmp.call.call_count, 1)
             self.assertEqual(capture.call_args_list,
-                             [call("selected"), call("first", settle=False), call("stable"), call("moving"),
-                              call("closed", settle=False), call("closed", settle=False)])
+                             [call("selected"), call("first", settle=False, timed=True), call("stable"), call("moving"),
+                              call("closed", settle=False, timed=True), call("closed", settle=False, timed=True)])
             self.assertEqual(restored.call_args_list,
                              [call("files", name, (930, 551)) for name in ("closing", "closed")])
             self.assertEqual([e.args[1] for e in readback.call_args_list], list(pins))
@@ -260,7 +288,15 @@ class SmallRelease(unittest.TestCase):
             self.assertEqual(report["device_read_operations_through_first_frame"], 4)
             self.assertEqual(report["device_read_operations_after_selection"], 5)
             times = report["host_observed_ns"]
-            self.assertLessEqual(times["escape_to_exit_log"], times["escape_to_closed"])
+            self.assertEqual(times["press_to_first_frame"], 24)
+            self.assertEqual(times["release_to_first_frame"], 23)
+            self.assertEqual(times["escape_to_exit_log"], 10)
+            self.assertEqual(times["escape_to_closed"], 35)
+            frames = report["host_frame_bounds"]["events"]
+            self.assertEqual(frames["press_to_first_frame"], dict(lower_ns=0, previous_end_ns=None,
+                                                                  accepted_start_ns=19, upper_ns=24))
+            self.assertEqual(frames["escape_to_closed"], dict(lower_ns=20, previous_end_ns=25,
+                                                              accepted_start_ns=30, upper_ns=35))
 
 
 def mock_gui():
