@@ -32,8 +32,8 @@ PHOTO, INPUT = content["fixtures"][0]
 # Service sites and DEX operation counts for the checked D8 branches below.
 # Constructor, onCreate, two pairs of onClick/onActivityResult and Save.
 EVENTS = ((2, 2), (17, 22), (11, 15), (7, 14), (11, 15), (63, 82), (23, 34))
-BLOCK_EVENTS = ((20, 28), (17, 22), (11, 15), (7, 14), (11, 15), (106, 160), (23, 34))
-PNG_EVENTS = ((19, 24), (17, 22), (11, 15), (7, 14), (11, 15), (107, 179), (23, 34))
+BLOCK_EVENTS = ((20, 28), (20, 27), (11, 15), (7, 14), (11, 15), (106, 160), (37, 54))
+PNG_EVENTS = ((19, 24), (22, 30), (11, 15), (7, 14), (11, 15), (107, 179), (37, 54))
 
 
 def png_sample(png):

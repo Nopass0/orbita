@@ -1,0 +1,194 @@
+//! Static assertions for the authenticated release fixture. No entry into
+//! APK code on the host, no substituted device values or fabricated traps.
+use super::*;
+
+fn body(plan: &Bootstrap, id: usize) -> &Method {
+    let position = plan.bindings.iter().position(|m| m.id == id).unwrap();
+    plan.methods[position].as_ref().unwrap()
+}
+
+fn local(op: Op, inputs: &[u8]) -> usize {
+    let Op::Invoke {
+        target: Call::Local(id),
+        argc,
+        args,
+    } = op
+    else {
+        panic!("expected a local or a resolved framework call");
+    };
+    assert_eq!(&args[..usize::from(argc)], inputs);
+    id
+}
+
+pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
+    let attach = plan.attach.as_ref().unwrap();
+    let id = attach.method.unwrap();
+    let binding = plan.bindings.iter().find(|b| b.id == id).unwrap();
+    assert_eq!(unit.d.u16(binding.offset + 6).unwrap(), 0);
+    let entry = body(plan, id);
+    let hook = attach.pending.as_ref().unwrap().id;
+    assert_eq!(entry.ops.len(), 3);
+    assert!(matches!(
+        entry.ops[0],
+        Op::Invoke {
+            target: Call::AppAttach,
+            argc: 2,
+            ..
+        }
+    ));
+    assert_eq!(local(entry.ops[1], &[0]), hook);
+    assert!(matches!(entry.ops[2], Op::Return(None)));
+
+    let e = plan.early.as_ref().unwrap();
+    let service = |op, args: &[u8]| e.services[&local(op, args)];
+    let init = &body(plan, e.initializer).ops;
+    assert_eq!(init.len(), 11);
+    let Op::Label(0, key) = init[4] else { panic!() };
+    let name = &e.literals[&key];
+    assert_eq!(name, "java.vm.version");
+    assert_eq!(crate::activity::prologue::startup_property(name), Ok(None));
+    assert_eq!(service(init[5], &[0]), Service::Property);
+    assert!(matches!(init[6], Op::Result(0)));
+    assert_eq!(local(init[7], &[0]), e.predicate);
+    assert!(matches!(init[8], Op::Result(0)));
+    assert!(matches!(
+        init[9],
+        Op::Startup(StartupOp::Store {
+            src: 0,
+            field: 133,
+            opcode: 0x6a
+        })
+    ));
+    assert!(matches!(init[10], Op::Return(None)));
+
+    // A null property skips tokenization and both decimal conversions.
+    // The only reachable writes in the log block are to v1 and v2.
+    let predicate = body(plan, e.predicate);
+    assert_eq!((predicate.registers, predicate.params), (9, 1));
+    let code = &predicate.ops;
+    assert!(matches!(code[0], Op::Const(0, 0)));
+    assert!(matches!(
+        code[1],
+        Op::If {
+            condition: 0,
+            left: 8,
+            right: None,
+            target: 34
+        }
+    ));
+    assert!(e.allows(e.predicate, 0, 34, 3, 1));
+    assert!(!e.allows(e.predicate, 0, 34, 3, 1 << 8));
+    assert!(matches!(
+        code[39],
+        Op::If {
+            condition: 0,
+            left: 0,
+            right: None,
+            target: 42
+        }
+    ));
+    assert!(e.permits(e.predicate, 39, 42, 2));
+    for &op in code[34..39].iter().chain(&code[42..48]) {
+        assert!(matches!(
+            op,
+            Op::Startup(StartupOp::Allocate { dst: 1, .. })
+                | Op::Label(2, _)
+                | Op::Result(1)
+                | Op::Invoke {
+                    target: Call::Local(_),
+                    ..
+                }
+        ));
+    }
+    assert!(matches!(code[48], Op::Return(Some(0))));
+    assert_eq!(code.len(), 49);
+
+    // The false flag selects the level check. Only its fallthrough
+    // could consult ApplicationInfo or reach the file installer.
+    assert_eq!(hook, e.hook);
+    let ops = &body(plan, hook).ops;
+    assert!(matches!(
+        ops[..3],
+        [Op::Label(0, _), Op::Label(1, _), Op::Invoke { .. }]
+    ));
+    assert_eq!(service(ops[2], &[0, 1]), Service::Info);
+    assert!(matches!(
+        ops[3],
+        Op::Startup(StartupOp::ReadStatic {
+            dst: 1,
+            field: 133,
+            opcode: 0x63
+        })
+    ));
+    assert!(matches!(
+        ops[4],
+        Op::If {
+            condition: 0,
+            left: 1,
+            right: None,
+            target: 8
+        }
+    ));
+    assert!(e.allows(hook, 4, 8, 2, 0));
+    assert!(!e.allows(hook, 4, 8, 2, 1 << 1));
+    let (sdk, level) = e.sdk.unwrap();
+    assert!(
+        matches!(ops[8],Op::Startup(StartupOp::ReadStatic{dst:1,field,opcode:0x60}) if field==sdk)
+    );
+    let Op::Const(2, minimum) = ops[9] else {
+        panic!()
+    };
+    assert_eq!((level, minimum), (0, 4));
+    assert!(level < minimum);
+    assert!(matches!(
+        ops[10],
+        Op::If {
+            condition: 2,
+            left: 1,
+            right: Some(2),
+            target: 49
+        }
+    ));
+    assert!(e.allows(hook, 9, 49, 3, 1 << 2));
+    assert!(!e.allows(hook, 9, 49, 3, 1 << 1));
+    assert!(!e.allows(hook, 9, 49, 3, 1 << 8));
+    assert_eq!(service(ops[11], &[8]), Service::UnlinkedLookup);
+    let Op::Startup(StartupOp::Range { method, .. }) = ops[27] else {
+        panic!()
+    };
+    assert_eq!(e.services[&usize::from(method)], Service::UnlinkedFiles);
+    let catch = e.handler.as_ref().unwrap();
+    assert_eq!((catch.first, catch.limit, catch.handler), (11, 28, 32));
+    assert!(
+        matches!(ops[54],Op::Startup(StartupOp::ReadStatic{dst:3,field,opcode:0x60}) if field==sdk)
+    );
+    assert_eq!(service(ops[55], &[1, 3]), Service::AppendInt);
+    assert_eq!(service(ops[58], &[1, 2]), Service::AppendInt);
+    for &op in &ops[49..63] {
+        match op {
+            Op::Startup(StartupOp::Allocate { .. } | StartupOp::ReadStatic { .. })
+            | Op::Label(..)
+            | Op::Result(_) => {}
+            Op::Invoke {
+                target: Call::Local(id),
+                ..
+            } => assert!(matches!(
+                e.services[&id],
+                Service::Init(ObjectKind::Builder)
+                    | Service::Append
+                    | Service::AppendInt
+                    | Service::Text
+            )),
+            _ => panic!("unexpected transfer out of the rejection block"),
+        }
+    }
+    assert_eq!(
+        service(ops[63], &[0, 1]),
+        Service::Init(ObjectKind::Failure)
+    );
+    assert!(matches!(ops[64], Op::Startup(StartupOp::Throw(0, 139))));
+    assert_eq!(ops.len(), 65);
+    std::println!(
+        "verified null property → false field 133 → SDK {level} < {minimum} → pc 102..139 outside try; no lookup, installer, catch or caller return"
+    );
+}

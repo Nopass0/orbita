@@ -350,6 +350,7 @@ fn file_report(
     apk: &[u8],
     supplied: &str,
     filename: &str,
+    replacement: &[u8],
     expected: impl FnOnce(&[u8]) -> (String, String, Vec<u8>),
 ) {
     let image = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
@@ -394,6 +395,32 @@ fn file_report(
     assert!(saved.data.is_empty() && saved.cache.is_empty());
     assert_eq!(saved.files.len(), 1);
     assert_eq!(saved.files[filename], Node::File(Arc::new(report)));
+    // A fresh launch discovers the previous report through Context.fileList
+    // or File.listFiles. The next selection does not overwrite it.
+    let mut reopened = package(&fs)
+        .with_language("en")
+        .launch_with(saved.clone())
+        .unwrap();
+    assert_eq!(reopened.views()[1].text, format!("Saved {filename}"));
+    assert!(!reopened.needs_save());
+    let mut another = image[..4097].to_vec();
+    another[25] = 6;
+    reopened.click(2).unwrap();
+    reopened.media_result(Some(("image/png", another))).unwrap();
+    assert!(!reopened.needs_save());
+    assert_eq!(preferences(&fs, &package(&fs)).unwrap().files, saved.files);
+    reopened.click(3).unwrap();
+    assert_eq!(reopened.views()[1].text, format!("Saved {filename}"));
+    assert!(reopened.needs_save());
+    save_preferences(&mut fs, &mut reopened).unwrap();
+    let updated = preferences(&fs, &package(&fs)).unwrap();
+    assert!(updated.cache.is_empty() && updated.data.is_empty());
+    assert_eq!(updated.files.len(), 1);
+    assert_eq!(
+        updated.files[filename],
+        Node::File(Arc::new(replacement.to_vec()))
+    );
+    assert_ne!(updated.files, saved.files);
     let pkg = package(&fs);
     remove(&mut fs, &pkg).unwrap();
     assert!(fs.read_file_path(&name).is_err());
@@ -404,28 +431,40 @@ fn file_report(
 #[test]
 fn signed_blocks_uses_delegated_constructors_for_one_confirmed_file() {
     let apk = include_bytes!("../../../tests/blocks/Blocks.apk");
-    file_report(apk, "/home/user/Blocks.apk", "blocks.txt", |image| {
-        let n = image.len();
-        let (small, large) = (n.div_ceil(4096), n.div_ceil(65536));
-        (
-            format!("{small} blocks of 4 KiB"),
-            format!("{large} blocks of 64 KiB"),
-            format!("{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n").into_bytes(),
-        )
-    });
+    file_report(
+        apk,
+        "/home/user/Blocks.apk",
+        "blocks.txt",
+        b"4097 bytes\n4 KiB: 2\n64 KiB: 1\n",
+        |image| {
+            let n = image.len();
+            let (small, large) = (n.div_ceil(4096), n.div_ceil(65536));
+            (
+                format!("{small} blocks of 4 KiB"),
+                format!("{large} blocks of 64 KiB"),
+                format!("{n} bytes\n4 KiB: {small}\n64 KiB: {large}\n").into_bytes(),
+            )
+        },
+    );
 }
 
 #[test]
 fn signed_png_info_uses_two_local_integer_tables_on_one_confirmed_file() {
     let apk = include_bytes!("../../../tests/pnginfo/PngInfo.apk");
-    file_report(apk, "/home/user/PngInfo.apk", "png-info.txt", |image| {
-        assert_eq!(&image[24..26], &[8, 2]);
-        (
-            "RGB, 8 bit".into(),
-            "No alpha channel".into(),
-            b"RGB\nDepth 8\nType 2\nNo alpha channel\n".to_vec(),
-        )
-    });
+    file_report(
+        apk,
+        "/home/user/PngInfo.apk",
+        "png-info.txt",
+        b"RGB\nDepth 8\nType 6\nAlpha channel\n",
+        |image| {
+            assert_eq!(&image[24..26], &[8, 2]);
+            (
+                "RGB, 8 bit".into(),
+                "No alpha channel".into(),
+                b"RGB\nDepth 8\nType 2\nNo alpha channel\n".to_vec(),
+            )
+        },
+    );
 }
 
 #[test]
@@ -523,4 +562,38 @@ fn signed_attachment_queries_one_confirmed_document_without_persisting_data() {
     assert_eq!(fs.read_file_path(origin).unwrap(), apk);
     assert_eq!(fs.read_file_path(&installed).unwrap(), apk);
     assert!(fs.read_file_path(&state).is_err());
+}
+
+#[test]
+fn signed_reports_decline_a_directory_target_without_replacing_the_previous_entry() {
+    let image = &include_bytes!("../../../../../assets/wallpapers/glacier-arc.png")[..];
+    for (apk, name) in [
+        (
+            &include_bytes!("../../../tests/blocks/Blocks.apk")[..],
+            "blocks.txt",
+        ),
+        (
+            &include_bytes!("../../../tests/pnginfo/PngInfo.apk")[..],
+            "png-info.txt",
+        ),
+    ] {
+        let mut fs = volume();
+        let package = || Package::inspect(apk.to_vec()).unwrap();
+        install(&mut fs, &package()).unwrap();
+        let mut old = preferences(&fs, &package()).unwrap();
+        old.files.insert(name.into(), Node::Directory);
+        old.files
+            .insert(format!("{name}/old"), Node::File(Arc::new(alloc::vec![7])));
+        let original = old.files.clone();
+        let mut app = package().with_language("en").launch_with(old).unwrap();
+        assert_ne!(app.views()[1].text, format!("Saved {name}"));
+        app.click(2).unwrap();
+        app.media_result(Some(("image/png", image.to_vec())))
+            .unwrap();
+        app.click(3).unwrap();
+        assert_eq!(app.views()[1].text, "Could not save");
+        assert!(!app.needs_save());
+        assert_eq!(app.private_values().files, original);
+        assert!(app.private_values().cache.is_empty());
+    }
 }

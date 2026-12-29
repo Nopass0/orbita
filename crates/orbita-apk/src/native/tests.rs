@@ -1241,3 +1241,57 @@ fn signed_attachment_compiles_the_document_query_and_typed_cursor_on_both_target
         ]
     );
 }
+
+#[test]
+fn signed_reports_emit_directory_snapshot_and_replacement_sites_for_both_targets() {
+    use crate::dex::{Call, FileOp::*};
+    for (apk, lookup) in [
+        (
+            &include_bytes!("../../tests/blocks/Blocks.apk")[..],
+            ContextList,
+        ),
+        (
+            &include_bytes!("../../tests/pnginfo/PngInfo.apk")[..],
+            ListFiles,
+        ),
+    ] {
+        let package = crate::Package::inspect(apk.to_vec()).unwrap();
+        package.installable().unwrap();
+        let program = package.program.as_ref().unwrap();
+        let services = inherited_services(program);
+        let mut files = Vec::new();
+        let mut names = 0;
+        for (slot, method) in program.methods.iter().enumerate() {
+            let Some(body) = method else { continue };
+            for (i, op) in body.ops.iter().enumerate() {
+                match *op {
+                    Op::Invoke {
+                        target: Call::File(kind),
+                        argc,
+                        ..
+                    } => {
+                        assert!(services[slot][i]);
+                        if kind == Rename || kind == lookup {
+                            assert_eq!(argc, if kind == Rename { 2 } else { 1 });
+                            assert!(matches!(body.ops[i + 1], Op::Result(_)));
+                        }
+                        files.push(kind);
+                    }
+                    Op::GetObject(..) => {
+                        assert!(services[slot][i]);
+                        names += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(names, 1);
+        for kind in [lookup, Rename, CanWrite, Cache] {
+            assert_eq!(files.iter().filter(|&&op| op == kind).count(), 1);
+        }
+        assert!(files.contains(&CanRead));
+        if lookup == ListFiles {
+            assert!(files.contains(&IsHidden));
+        }
+    }
+}

@@ -14,6 +14,12 @@ use core::fmt::Write;
 
 mod early;
 
+#[cfg(test)]
+pub(crate) fn startup_property(name: &str) -> Result<Option<&'static str>> {
+    early::property(name)
+}
+
+const _: () = assert!(MAX_REGISTERS <= u64::BITS as usize);
 const FUEL: usize = 256;
 const MAX_DEPTH: usize = 8;
 const FACTORY_ARGS: [Value; 3] = [
@@ -47,8 +53,40 @@ struct Context<'a> {
     signer: &'a crate::VerifiedSignature,
 }
 
+// A native service may observe only register changes that were possible
+// on one charged path. Do not execute instructions or pick a branch here.
+fn changed_registers(before: &[Option<Value>], after: &[Option<Value>]) -> u64 {
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .fold(0u64, |bits, (i, (a, b))| bits | (u64::from(a != b) << i))
+}
+
+fn constant_destinations(span: &[Op], registers: u8) -> Result<u64> {
+    let mut writes = 0;
+    for &op in span {
+        let (dst, width) = match op {
+            Op::Const(dst, _) => (dst, 1),
+            Op::Long(crate::dex::Long::Const(dst, _)) => (dst, 2),
+            _ => return Err(Bad),
+        };
+        if dst
+            .checked_add(width)
+            .is_none_or(|end| end > registers || usize::from(end) > MAX_REGISTERS)
+        {
+            return Err(Bad);
+        }
+        writes |= ((1u64 << width) - 1) << dst;
+    }
+    Ok(writes)
+}
+
 struct Entry {
     index: usize,
+    // Last accepted native service site. A caller whose callee threw
+    // stops on invoke, never on the following return.
+    last: Option<usize>,
     calls: usize,
     steps: usize,
 }
@@ -175,9 +213,12 @@ impl<'a> Event<'a> {
             .and_then(Option::as_ref)
             .ok_or(Bad)?;
         let mut frame = Frame::from_methods(&plan.methods, index, args)?;
+        let n = usize::from(method.registers);
+        let mut prior = vec![None; n];
         let row = self.entries.len();
         self.entries.push(Entry {
             index,
+            last: None,
             calls: 0,
             steps: 0,
         });
@@ -187,7 +228,9 @@ impl<'a> Event<'a> {
             }
             let before = self.fuel;
             let from = frame.ip;
+            prior.copy_from_slice(&frame.regs[..n]);
             frame.service(self.image, self.executor, method.registers, &mut self.fuel)?;
+            let changed = changed_registers(&prior, &frame.regs[..n]);
             let cost = before - self.fuel;
             // The CPU has already executed these instructions. Require a
             // matching charged span. No trap may skip a service, including
@@ -195,7 +238,7 @@ impl<'a> Event<'a> {
             let span = method.ops.get(from..frame.ip).ok_or(Bad)?;
             let utility = plan.early.as_ref().filter(|e| e.has(id));
             let valid = if let Some(early) = utility {
-                early.permits(id, from, frame.ip, cost)
+                early.allows(id, from, frame.ip, cost, changed)
             } else {
                 match span {
                     [
@@ -211,22 +254,22 @@ impl<'a> Event<'a> {
                             && usize::from(*target) == frame.ip
                             && frame.get(*left)? == Value::Int(0)
                             && self.implements == Some(false)
+                            && changed == 0
                             && cost == 2
                     }
                     _ => {
                         cost == span.len() + 1
-                            && span.iter().all(|op| {
-                                matches!(op, Op::Const(..) | Op::Long(crate::dex::Long::Const(..)))
-                            })
+                            && changed & !constant_destinations(span, method.registers)? == 0
                     }
                 }
             };
             if !valid {
                 return Err(Bad);
             }
+            let op = *method.ops.get(frame.ip).ok_or(Bad)?;
+            self.entries[row].last = Some(frame.ip);
             self.entries[row].calls += 1;
             self.entries[row].steps += cost;
-            let op = *method.ops.get(frame.ip).ok_or(Bad)?;
             frame.ip += 1;
             if let Some(early) = utility {
                 match self.early_step(early, id, op, &mut frame, depth)? {
@@ -441,7 +484,60 @@ impl<'a> Event<'a> {
         Ok(())
     }
 
+    // Count real returns and verify the chain of outstanding calls against
+    // the signed methods. A phase by itself is not evidence of a return.
+    fn completed(&self) -> Result<usize> {
+        let mut count = 0;
+        let mut waiting = None;
+        let mut thrown = false;
+        for entry in &self.entries {
+            let binding = self.plan.bindings.get(entry.index).ok_or(Bad)?;
+            let body = self
+                .plan
+                .methods
+                .get(entry.index)
+                .and_then(Option::as_ref)
+                .ok_or(Bad)?;
+            let op = body.ops.get(entry.last.ok_or(Bad)?).ok_or(Bad)?;
+            if thrown || entry.calls == 0 || entry.calls > entry.steps {
+                return Err(Bad);
+            }
+            match *op {
+                Op::Return(_) => count += 1,
+                Op::Invoke {
+                    target: Call::Local(next),
+                    ..
+                } => {
+                    let attach = self.plan.attach.as_ref().ok_or(Bad)?;
+                    if waiting.is_some()
+                        || attach.method != Some(binding.id)
+                        || attach.pending.as_ref().map(|p| p.id) != Some(next)
+                    {
+                        return Err(Bad);
+                    }
+                    waiting = Some(next);
+                }
+                Op::Startup(StartupOp::Throw(_, unit)) => {
+                    let (pc, _) = self.early.as_ref().ok_or(Bad)?.failure()?;
+                    if pc != unit || waiting.take() != Some(binding.id) {
+                        return Err(Bad);
+                    }
+                    thrown = true;
+                }
+                _ => return Err(Bad),
+            }
+        }
+        if self.entries.is_empty()
+            || thrown != (self.phase == Phase::Failed)
+            || waiting.is_some() != (self.phase == Phase::Blocked)
+        {
+            return Err(Bad);
+        }
+        Ok(count)
+    }
+
     fn report(self) -> Result<String> {
+        let completed = self.completed()?;
         let mut out = String::new();
         let plan = self.plan;
         writeln!(
@@ -507,7 +603,7 @@ impl<'a> Event<'a> {
                 "APK prologue factory returned={} entered={} completed={} calls={calls} steps={} stores={} code={}",
                 plan.classes[0].owner.escape_default(),
                 self.entries.len(),
-                self.entries.len().checked_sub(match self.phase{Phase::Failed=>2,Phase::Blocked=>1,_=>0}).ok_or(Bad)?,
+                completed,
                 FUEL-self.fuel,
                 self.stores.len()+extra,
                 self.image.code().len()
@@ -633,6 +729,73 @@ mod tests {
     }
 
     #[test]
+    fn service_only_return_cannot_change_an_opaque_handle() {
+        struct Corrupt<'a>(Services<'a>);
+        impl Executor for Corrupt<'_> {
+            fn enter(&mut self, entry: Entry, slots: &mut Slots) -> Result<Trap> {
+                let trap = self.0.enter(entry, slots)?;
+                if self.0.calls == 2 {
+                    // A return-void is not allowed to clear the receiver.
+                    slots[0] = 0;
+                }
+                Ok(trap)
+            }
+        }
+        let plan = fixture();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut bad = Corrupt(Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        });
+        assert_eq!(Event::new(&plan, &image, &mut bad).run(), Err(Bad));
+        assert_eq!(bad.0.calls, 2);
+    }
+
+    #[test]
+    fn register_checks_cover_wide_and_last_slots() {
+        let mut incoming = [None; MAX_REGISTERS];
+        incoming[0] = Some(Value::Factory);
+        let mut outgoing = incoming;
+        outgoing[0] = Some(Value::Int(0));
+        outgoing[47] = Some(Value::Int(1));
+        assert_eq!(changed_registers(&incoming, &outgoing), 1 | (1u64 << 47));
+        let ops = [Op::Const(0, 0), Op::Long(crate::dex::Long::Const(46, -1))];
+        assert_eq!(constant_destinations(&ops, 48), Ok(1 | (3u64 << 46)));
+        assert_eq!(constant_destinations(&ops, 47), Err(Bad));
+        assert_eq!(constant_destinations(&[Op::Const(255, 1)], 48), Err(Bad));
+        assert_eq!(constant_destinations(&[Op::Move(0, 1)], 2), Err(Bad));
+    }
+
+    #[test]
+    fn completed_requires_a_native_return_in_the_bound_method() {
+        let plan = fixture();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let mut event = Event::new(&plan, &image, &mut executor);
+        assert_eq!(event.completed(), Err(Bad));
+        event.void(plan.factory.init, &[Value::Factory], 0).unwrap();
+        assert_eq!(event.completed(), Ok(1));
+        let returned = event.entries[0].last;
+        for last in [None, Some(0), Some(usize::MAX)] {
+            event.entries[0].last = last;
+            assert_eq!(event.completed(), Err(Bad));
+        }
+        event.entries[0].last = returned;
+        for phase in [Phase::Failed, Phase::Blocked] {
+            event.phase = phase;
+            assert_eq!(event.completed(), Err(Bad));
+        }
+        event.phase = Phase::FactoryReady;
+        event.entries[0].steps = 0;
+        assert_eq!(event.completed(), Err(Bad));
+    }
+
+    #[test]
     fn framework_context_binds_once_after_the_factory_returns() {
         let origin = Origin {
             uid: 1000,
@@ -663,6 +826,7 @@ mod tests {
         let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
         assert_eq!(status, 0);
         assert_eq!(executor.calls, 11);
+        assert!(out.contains("entered=4 completed=4 calls=11 steps=11"));
         assert!(out.contains("BaseContext bound uid=1000"));
         assert!(out.contains("attachBaseContext returned"));
         assert!(!out.contains("stopped"));

@@ -27,6 +27,15 @@ public final class PngInfoActivity extends Activity implements View.OnClickListe
         channel = (TextView) findViewById(R.id.channel);
         findViewById(R.id.choose).setOnClickListener(this);
         findViewById(R.id.save).setOnClickListener(this);
+        File[] entries = getFilesDir().listFiles();
+        if (entries == null) return;
+        for (File saved : entries) {
+            if (!saved.isHidden() && saved.isFile() && saved.canRead()
+                    && "png-info.txt".equals(saved.getName())) {
+                channel.setText(R.string.saved);
+                break;
+            }
+        }
     }
 
     @Override public void onClick(View button) {
@@ -92,13 +101,19 @@ public final class PngInfoActivity extends Activity implements View.OnClickListe
     private boolean save() {
         byte[] bytes = report.getBytes(StandardCharsets.UTF_8);
         File file = getFileStreamPath("png-info.txt");
+        if (file.exists() && !file.canWrite()) return false;
+        File staged = new File(getCacheDir(), ".png-info.txt.tmp");
         try {
-            FileOutputStream out = new FileOutputStream(file);
+            FileOutputStream out = new FileOutputStream(staged);
             out.write(bytes);
             out.close();
         } catch (IOException failure) {
             return false;
         }
-        return file.length() == bytes.length;
+        if (staged.length() != bytes.length || !staged.renameTo(file)) {
+            staged.delete();
+            return false;
+        }
+        return file.canRead() && file.length() == bytes.length;
     }
 }

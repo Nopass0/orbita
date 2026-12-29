@@ -137,10 +137,17 @@ def validate(log, arm, *, negative=False, attach=False):
         return
     require(seen == [totals(arm, attach)], f"unexpected native event {seen}")
     require(rows[1:] == expected(arm, attach), f"unexpected boot method or store trace {rows}")
+    # Report the verified guest counters, including the open caller when
+    # the invoked method throws. The fixture above still pins both counts.
+    pattern = (r"factory returned=\S+ entered=(\d+) completed=(\d+) " if attach
+               else r"returned=\S+ methods=(\d+) ")
+    summary = re.search("^" + pattern, "\n".join(rows[1:]), re.MULTILINE)
+    require(summary, "guest omitted method counters")
+    entered = int(summary[1])
+    completed = int(summary[2]) if attach else entered
     code, calls, steps = seen[0]
     return {"architecture": "aarch64" if arm else "x86_64", "code_bytes": code,
-            "calls": calls, "steps": steps, "methods": len(methods(attach)),
-            "completed": len(methods(attach)) - 2 * int(attach),
+            "calls": calls, "steps": steps, "methods": entered, "completed": completed,
             "stores": len(STORES) + (len(ATTACH_STORES) if attach else 0),
             "stop": "application exception in static Context method" if attach else "before attachBaseContext"}
 

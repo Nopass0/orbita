@@ -37,7 +37,7 @@ class Prologue(unittest.TestCase):
                 validate("\n".join(records), arm, negative=True)
             result = validate("\n".join(records), arm)
             self.assertEqual((result["calls"], result["steps"], result["stores"]), (23, 28, 8))
-            self.assertEqual(result["methods"], 6)
+            self.assertEqual((result["methods"], result["completed"]), (6, 6))
 
     def test_stale_corrupted_reordered_or_duplicated_data_fails(self):
         validate = probe["validate"]
@@ -78,7 +78,8 @@ class Prologue(unittest.TestCase):
             self.assertEqual(result["stores"], 10)
             with self.assertRaises(RuntimeError):
                 validate(log, arm)
-            for before, after in [("completed=8", "completed=9"), ("uid=1000", "uid=0"),
+            for before, after in [("completed=8", "completed=9"), ("entered=10", "entered=9"),
+                                  ("completed=8 ", ""), ("uid=1000", "uid=0"),
                                   ("present=false", "present=true"), ("version null", "version 2.1"),
                                   ("Set(size=0)", "Set(size=1)"), ("method=782", "method=779"),
                                   ("CAPABLE=Boolean(false)", "CAPABLE=Boolean(true)"),

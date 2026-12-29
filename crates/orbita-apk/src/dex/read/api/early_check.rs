@@ -596,10 +596,10 @@ impl Early {
             }
         }
         for entry in entries {
-            let mut todo = vec![(entry, 1usize)];
+            let mut todo = vec![(entry, 1usize, 0u64)];
             let mut seen = BTreeSet::new();
-            while let Some((ip, cost)) = todo.pop() {
-                if !seen.insert((ip, cost)) {
+            while let Some((ip, cost, mut writes)) = todo.pop() {
+                if !seen.insert((ip, cost, writes)) {
                     continue;
                 }
                 if seen.len() > 128 || self.edges.len() >= 512 {
@@ -607,13 +607,21 @@ impl Early {
                 }
                 let &op = ops.get(ip).ok_or(Bad)?;
                 if !scalar(op) {
-                    self.edges.insert((id, entry, ip, cost));
+                    self.edges.insert(((id, entry, ip, cost), writes));
                 } else {
+                    // Record destinations on this path only. A register
+                    // skipped by a branch must keep its original value.
+                    if let Op::Const(dst, _) | Op::Move(dst, _) = op {
+                        if usize::from(dst) >= MAX_REGISTERS {
+                            return Err(Bad);
+                        }
+                        writes |= 1u64 << dst;
+                    }
                     if let Some(to) = op.branch_target() {
-                        todo.push((usize::from(to), cost + 1));
+                        todo.push((usize::from(to), cost + 1, writes));
                     }
                     if !matches!(op, Op::Goto(_)) {
-                        todo.push((ip + 1, cost + 1));
+                        todo.push((ip + 1, cost + 1, writes));
                     }
                 }
             }
@@ -687,6 +695,33 @@ mod tests {
         assert_eq!(e.call(false, 2, 0x70, &[0, 1], &mut state), Ok(None));
         assert_eq!(state[0], Object(Failure));
     }
+    #[test]
+    fn branch_destinations_do_not_combine_at_a_join() {
+        let mut e = Early::default();
+        let ops = [
+            Op::If {
+                condition: 0,
+                left: 0,
+                right: None,
+                target: 3,
+            },
+            Op::Const(1, 17),
+            Op::Goto(5),
+            Op::Move(2, 0),
+            Op::Nop,
+            Op::Return(None),
+        ];
+        e.trace(13, &ops).unwrap();
+        for changed in [0, 1 << 1, 1 << 2] {
+            assert!(e.allows(13, 0, 5, 4, changed));
+            assert!(!e.allows(13, 0, 5, 3, changed));
+        }
+        for changed in [1, (1 << 1) | (1 << 2), 1 << 47] {
+            assert!(!e.allows(13, 0, 5, 4, changed));
+        }
+        assert!(e.trace(14, &[Op::Const(48, 17), Op::Return(None)]).is_err());
+    }
+
     #[test]
     fn branch_costs_cannot_skip_a_native_service() {
         let mut e = Early::default();

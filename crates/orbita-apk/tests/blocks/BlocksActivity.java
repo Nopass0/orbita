@@ -28,6 +28,13 @@ public final class BlocksActivity extends Activity implements View.OnClickListen
         time = (TextView) findViewById(R.id.time);
         findViewById(R.id.choose).setOnClickListener(this);
         findViewById(R.id.save).setOnClickListener(this);
+        for (String name : fileList()) {
+            if ("blocks.txt".equals(name)) {
+                File saved = getFileStreamPath(name);
+                if (saved.isFile() && saved.canRead()) time.setText(R.string.saved);
+                break;
+            }
+        }
     }
 
     @Override public void onClick(View button) {
@@ -86,13 +93,19 @@ public final class BlocksActivity extends Activity implements View.OnClickListen
     private boolean save() {
         byte[] bytes = report.getBytes(StandardCharsets.UTF_8);
         File file = getFileStreamPath("blocks.txt");
+        if (file.exists() && !file.canWrite()) return false;
+        File staged = new File(getCacheDir(), ".blocks.txt.tmp");
         try {
-            FileOutputStream out = new FileOutputStream(file);
+            FileOutputStream out = new FileOutputStream(staged);
             out.write(bytes);
             out.close();
         } catch (IOException failure) {
             return false;
         }
-        return file.length() == bytes.length;
+        if (staged.length() != bytes.length || !staged.renameTo(file)) {
+            staged.delete();
+            return false;
+        }
+        return file.canRead() && file.length() == bytes.length;
     }
 }

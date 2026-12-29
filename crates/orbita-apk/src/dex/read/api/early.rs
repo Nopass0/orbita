@@ -120,6 +120,10 @@ pub(crate) struct Catch {
     pub handler: usize,
 }
 
+// Method, continuation, destination service, charged steps. Different
+// branches with the same key may have distinct register destinations.
+type Span = (usize, usize, usize, usize);
+
 #[cfg_attr(test, derive(Default, Clone))]
 pub(crate) struct Early {
     pub initializer: usize,
@@ -132,7 +136,7 @@ pub(crate) struct Early {
     pub services: BTreeMap<usize, Service>,
     pub catch: Option<Catch>,
     pub handler: Option<Catch>,
-    edges: BTreeSet<(usize, usize, usize, usize)>,
+    edges: BTreeSet<(Span, u64)>,
     writes: BTreeSet<u16>,
     called: bool,
 }
@@ -140,8 +144,22 @@ impl Early {
     pub(crate) fn has(&self, id: usize) -> bool {
         id == self.initializer || id == self.predicate || id == self.hook
     }
+    #[cfg(test)]
     pub(crate) fn permits(&self, id: usize, entry: usize, trap: usize, cost: usize) -> bool {
-        self.edges.contains(&(id, entry, trap, cost))
+        self.allows(id, entry, trap, cost, 0)
+    }
+    pub(crate) fn allows(
+        &self,
+        id: usize,
+        entry: usize,
+        trap: usize,
+        cost: usize,
+        changed: u64,
+    ) -> bool {
+        let key = (id, entry, trap, cost);
+        self.edges
+            .range((key, 0)..=(key, u64::MAX))
+            .any(|&(_, writes)| changed & !writes == 0)
     }
     pub(super) fn complete(&self) -> Result<()> {
         if !self.called || self.catch.is_none() || self.handler.is_none() || self.writes.is_empty()

@@ -11,7 +11,7 @@ const MAX_OBJECTS: usize = 16;
 // A native process has no Java VM. Only properties actually supplied by
 // Orbita exist. Missing names produce Java null. Never consult EFI, the
 // invoking terminal, a host JVM or the user's environment.
-fn property(name: &str) -> Result<Option<&'static str>> {
+pub(super) fn property(name: &str) -> Result<Option<&'static str>> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(Error::Framework);
     }
