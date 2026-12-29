@@ -11,7 +11,16 @@ let playbackCounters=null,playbackDirty=false;
 let requestCounters=null,requestDirty=false;
 // A reason is observed at the same return that denied a public query.
 // No MIME strings, dimensions, arguments or exception text are collected.
-let codecRefusals=null;
+let codecRefusals=null,headerRefusals=null;
+// Observe only a rejected header. Do not convert a header key twice,
+// read its value or retain strings, methods or the request itself.
+function rejectedHeader(name,error) {
+    if(headerRefusals!==null) {
+        headerRefusals|=name==="accept"?1:name==="range"?2:name==="content-type"?4:
+            name==="accept-language" || name==="content-language"?8:16;
+    }
+    return rejectedRequest(5,error);
+}
 function deniedTrack(index) {
     if(codecRefusals!==null) codecRefusals|=1<<index;
     return false;
@@ -26,12 +35,13 @@ function rejectedRequest(slot,error) {
     countRequest(slot);
     return error;
 }
-function enablePlaybackCounters(enabled,profile=false,refusals=false) {
+function enablePlaybackCounters(enabled,profile=false,refusals=false,headers=false) {
     playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
     playbackDirty=enabled;
     errorSources=enabled?[0,0,0,0,0,0,0]:null;
     requestDirty=enabled && profile;
     codecRefusals=requestDirty && refusals?0:null;
+    headerRefusals=requestDirty && refusals && headers?0:null;
     requestCounters=requestDirty?[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]:null;
 }
 function countPlayback(index) {
@@ -44,13 +54,14 @@ function countPlayback(index) {
 // kinds, timing, globals, clues, receiver, misses and prototype site.
 const domReplyBytes=512*1024-(13+29+57+9+9+2+9+6);
 const replySlice=Function.prototype.call.bind(String.prototype.slice);
-function counterArray(values,more=null,mask=0) {
+function counterArray(values,more=null,mask=0,headers=0) {
     // These are private dense arrays of small integers. Do not invoke a
     // page-installed Array.prototype.toJSON on the diagnostic counters.
     let result="[";
     for(let i=0;i<values.length;i++) result+=(i?",":"")+values[i];
     if(more) for(let i=0;i<more.length;i++) result+=","+more[i];
-    if(mask) result+=","+mask;
+    if(mask || headers) result+=","+(mask||0);
+    if(headers) result+=","+headers;
     return result+"]";
 }
 function playbackPacket(message,fields,sites) {
@@ -64,13 +75,20 @@ function playbackPacket(message,fields,sites) {
     if(requestDirty || codecRefusals) {
         // Try the agreed extension first. Never displace the old 32 or 12
         // counts, and never move reasons to a different playback sample.
-        let extended=head+counterArray(playbackCounters,requestCounters,codecRefusals)+tail;
+        let extended=head+counterArray(playbackCounters,requestCounters,codecRefusals,headerRefusals)+tail;
         if(fitsReply(extended)) result=extended;
-        else if(requestDirty && codecRefusals) {
+        if(!result && headerRefusals && codecRefusals) {
+            extended=head+counterArray(playbackCounters,requestCounters,codecRefusals)+tail;
+            if(fitsReply(extended)) result=extended;
+        }
+        if(!result && requestDirty && (codecRefusals || headerRefusals)) {
             extended=head+counterArray(playbackCounters,requestCounters)+tail;
             if(fitsReply(extended)) result=extended;
         }
         if(result) {
+            // Reasons belong to this exact sample. A deferred request
+            // sample keeps them until it is reported or discarded.
+            if(headerRefusals) headerRefusals=0;
             for(let i=0;i<20;i++) requestCounters[i]=0;
             requestDirty=false;
         }

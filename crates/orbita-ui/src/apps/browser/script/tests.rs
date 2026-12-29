@@ -7,6 +7,7 @@ mod dom_budget;
 mod large;
 mod messages;
 mod performance;
+mod request_refusals;
 mod warehouse;
 
 #[test]

@@ -1,6 +1,6 @@
 let loading,parserFinished,contentReady,loadFinished;
-function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8",playback=false,profile=false,refusals=false) {
-    enablePlaybackCounters(playback===true,profile===true,refusals===true);
+function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8",playback=false,profile=false,refusals=false,headers=false) {
+    enablePlaybackCounters(playback===true,profile===true,refusals===true,headers===true);
     hydrateStorage(storage);
     parserFinished=contentReady=loadFinished=false;
     incremental=false;

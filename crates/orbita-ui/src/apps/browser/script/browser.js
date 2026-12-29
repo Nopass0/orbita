@@ -201,11 +201,11 @@ class Request {
             if (name==="range" && this.method==="GET") {
                 const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
                 if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
-                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw rejectedRequest(5,TypeError("Invalid byte range"));
+                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw rejectedHeader(name,TypeError("Invalid byte range"));
                 continue;
             }
             if (name!=="content-type" || this.method!=="POST")
-                throw rejectedRequest(5,TypeError("Unsupported request header"));
+                throw rejectedHeader(name,TypeError("Unsupported request header"));
         }
         if (this.method==="GET") {
             if (this.body!==null) throw rejectedRequest(7,TypeError("GET has no request body"));

@@ -1024,6 +1024,11 @@ impl SystemPort for KernelPort {
         orbita_std::println!("web-online: codec-refusals {} {}", document, reasons);
     }
 
+    #[cfg(feature = "web-request-profile")]
+    fn web_request_refusals(&self, document: u64, reasons: u8) {
+        orbita_std::println!("web-online: request-refusals {} {}", document, reasons);
+    }
+
     #[cfg(feature = "web-online-trace")]
     fn web_decoder(&self, document: u64, counts: [u32; 13]) {
         let [target, keys, accepted, live, loaded, started, playing, waiting, error,

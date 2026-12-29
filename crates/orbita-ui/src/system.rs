@@ -449,6 +449,9 @@ pub trait SystemPort {
     /// Fixed denial categories from page probes. No arguments or native outcomes.
     #[cfg(feature = "web-request-profile")]
     fn web_codec_refusals(&self, _document: u64, _reasons: u16) {}
+    /// Header categories in the low five bits. Only the host can set POST reasons.
+    #[cfg(feature = "web-request-profile")]
+    fn web_request_refusals(&self, _document: u64, _reasons: u8) {}
     /// Visibility, keyboard control and native decoder state for this document.
     /// The final three counters describe one uninterrupted run on one surface.
     #[cfg(feature = "web-timing")]

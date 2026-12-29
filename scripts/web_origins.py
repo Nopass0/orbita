@@ -164,6 +164,18 @@ REQUEST_NATIVE = (
 )
 REQUEST_PROFILE = re.compile(
     r"web-online: requests-profile ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){29})")
+# Rejection classes only. No site-provided names, values, methods or paths.
+REQUEST_HEADERS = ("accept", "range", "content_type", "language", "other")
+POST_REFUSALS = ("incompatible_options", "invalid_destination", "cross_origin")
+REQUEST_REFUSALS = re.compile(r"web-online: request-refusals ([1-9][0-9]{0,19}) ([1-9][0-9]{0,2})")
+# Slots in browser/script/source.js. These denote sets of observed
+# refusals, never types, per-codec event counts or successful playback.
+MSE_REFUSALS = ("codec_path_disabled", "type_or_container", "webm_labels", "mp4_labels",
+                "mp4_track_role")
+DECODING_REFUSALS = ("key_system", "realtime", "mixed_containers", "audio_type",
+                     "audio_parameters", "video_type", "frame_rate", "dimensions",
+                     "color_or_layers", "codec_profile")
+CODEC_REFUSALS = re.compile(r"web-online: codec-refusals ([1-9][0-9]{0,19}) ([1-9][0-9]{0,4})")
 PLAYBACK_FIELDS = (
     "can_play_supported", "can_play_unsupported", "mse_supported", "mse_unsupported",
     "decoding_supported", "decoding_unsupported", "media_sources_created",
@@ -598,6 +610,69 @@ def request_state(log, document):
     return None
 
 
+def request_refusals(log, document):
+    """Validate each optional mask against the counts already visible in this document."""
+    if not 0 < document <= 0xffff_ffff_ffff_ffff:
+        return None
+    prefix = f"web-online: request-refusals {document}"
+    if prefix not in log:
+        return None
+    counts = f"web-online: requests-profile {document}"
+    seen = 0
+    limits = None
+    for line in log.splitlines():
+        if line.startswith(counts) and not line[len(counts):len(counts) + 1].isdigit():
+            if not (profile := request_state(line, document)):
+                return None
+            script, native = profile["script"], profile["native"]
+            post = native["post_received"]
+            if post < 0xffff_ffff:
+                post -= native["post_queued"]
+            limits = (min(script["header_rejected"], script["request_constructors"]),
+                      min(post, native["destination_rejected"]))
+            if (seen & 31).bit_count() > limits[0] or (seen >> 5).bit_count() > limits[1]:
+                return None
+            continue
+        if not line.startswith(prefix) or line[len(prefix):len(prefix) + 1].isdigit():
+            continue
+        if not limits or not (match := REQUEST_REFUSALS.fullmatch(line)):
+            return None
+        mask = int(match[2])
+        if (mask > 255 or seen == mask or seen & mask != seen
+                or (mask & 31).bit_count() > limits[0] or (mask >> 5).bit_count() > limits[1]):
+            return None
+        seen = mask
+    if seen:
+        return dict(headers=[label for i, label in enumerate(REQUEST_HEADERS) if seen & (1 << i)],
+                    post=[label for i, label in enumerate(POST_REFUSALS, 5) if seen & (1 << i)])
+    return None
+
+
+def codec_refusals(log, document, playback):
+    """Only publish a monotone, bounded mask consistent with the observed negative counts."""
+    if not playback or not 0 < document <= 0xffff_ffff_ffff_ffff:
+        return None
+    prefix = f"web-online: codec-refusals {document}"
+    seen = 0
+    for line in log.splitlines():
+        if not line.startswith(prefix) or line[len(prefix):len(prefix) + 1].isdigit():
+            continue
+        if not (match := CODEC_REFUSALS.fullmatch(line)):
+            return None
+        mask = int(match[2])
+        if mask >= 1 << 15 or seen == mask or seen & mask != seen:
+            return None
+        seen = mask
+    if not seen:
+        return None
+    offset = len(MSE_REFUSALS)
+    mse = [label for bit, label in enumerate(MSE_REFUSALS) if seen & (1 << bit)]
+    query = [label for bit, label in enumerate(DECODING_REFUSALS, offset) if seen & (1 << bit)]
+    if len(mse) > playback["mse_unsupported"] or len(query) > playback["decoding_unsupported"]:
+        return None
+    return {"mse": mse, "decoding_info": query}
+
+
 def playback_state(log, document):
     """The client can report feature probes. Only native counts describe accepted controls."""
     for line in reversed(log.splitlines()):
@@ -726,6 +801,10 @@ def diagnostics(log, navigation=None):
             result["playback"] = playback
         if profile := request_state(log, rows[-1]["document"]):
             result["request_profile"] = profile
+            if reasons := request_refusals(log, rows[-1]["document"]):
+                result["request_refusals"] = reasons
+            if denials := codec_refusals(log, rows[-1]["document"], result.get("playback")):
+                result["codec_refusals"] = denials
         for doc, data in reversed(ASSETS.findall(log)):
             if int(doc) == rows[-1]["document"]:
                 result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
@@ -845,7 +924,7 @@ def observe_after_publication(serial, offset, report, seconds, play=None):
         after["sample"] = {key: latest[key] for key in (
             "requests", "replies", "errors", "cycles", "responses", "assets", "page_sample",
             "transport_errors", "script_overflows", "v8_terminal", "late_scripts", "media",
-            "playback", "request_profile", "decoder", "videos")
+            "playback", "request_profile", "request_refusals", "codec_refusals", "decoder", "videos")
                            if key in latest}
 
 

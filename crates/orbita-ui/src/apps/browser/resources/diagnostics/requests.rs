@@ -10,6 +10,8 @@ pub(super) struct Profile {
     last: Option<[u32; 29]>,
     codec_refusals: u16,
     reported_refusals: u16,
+    request_reasons: u8,
+    reported_reasons: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +38,32 @@ impl Resources {
         self.diagnostics.requests.codec_refusals |= reasons;
     }
 
+    pub(in crate::apps::browser) fn note_header_refusals(&mut self, reasons: u8) {
+        self.diagnostics.requests.request_reasons |= reasons & 31;
+    }
+
+    // Called only *after* the broker refused a POST destination. Observe
+    // the reason without changing admission, retrying or retaining the path.
+    pub(in crate::apps::browser::resources) fn note_post_refusal(
+        &mut self,
+        page: &str,
+        path: &str,
+        incompatible_options: bool,
+    ) {
+        let reason = if incompatible_options {
+            1 << 5
+        } else if path.len() <= orbita_web::URL_LIMIT
+            && let Some(owner) = orbita_web::Address::parse(page)
+            && let Some(target) = owner.resolve(path.trim())
+            && !owner.same_origin(&target)
+        {
+            1 << 7
+        } else {
+            1 << 6
+        };
+        self.diagnostics.requests.request_reasons |= reason;
+    }
+
     pub(in crate::apps::browser::resources) fn note_fetch(
         &mut self,
         post: bool,
@@ -59,6 +87,14 @@ impl Resources {
         if profile.observed && profile.codec_refusals != profile.reported_refusals {
             sys.web_codec_refusals(document, profile.codec_refusals);
             profile.reported_refusals = profile.codec_refusals;
+        }
+        // At most eight additional reports. Never refer to a counter
+        // snapshot that did not fit within this document's trace limit.
+        if profile.last == Some(profile.counts)
+            && profile.request_reasons != profile.reported_reasons
+        {
+            sys.web_request_refusals(document, profile.request_reasons);
+            profile.reported_reasons = profile.request_reasons;
         }
     }
 }
@@ -116,6 +152,42 @@ mod tests {
     }
 
     #[test]
+    fn post_reasons_require_a_real_destination_rejection() {
+        let mut r = Resources {
+            external: true,
+            ..Resources::default()
+        };
+        r.note_header_refusals(0xff);
+        assert_eq!(r.diagnostics.requests.request_reasons, 31);
+        fetch(&mut r, 1, "/local", true);
+        fetch(&mut r, 2, "https://other.example.org/get", false);
+        assert_eq!(r.diagnostics.requests.request_reasons, 31);
+        fetch(&mut r, 3, "https://other.example.org/post", true);
+        assert_eq!(r.diagnostics.requests.request_reasons, 31 | 128);
+        fetch(&mut r, 4, "file:///test", true);
+        assert_eq!(r.diagnostics.requests.request_reasons, 31 | 128 | 64);
+        r.fetch(
+            &mut NullSystem,
+            "https://news.example.org/watch/",
+            Fetch::Request {
+                id: 5,
+                path: "/local".into(),
+                body: Some(orbita_web::Post::new("text/plain", "ok".into()).unwrap()),
+                range: None,
+                cors: true,
+            },
+        );
+        assert_eq!(r.diagnostics.requests.request_reasons, 255);
+        assert_eq!(r.queue.len(), 2);
+        assert_eq!(r.replies.len(), 3);
+        r.trace_requests(&NullSystem, 3);
+        assert_eq!(r.diagnostics.requests.reported_reasons, 0);
+        r.note_script_requests([5; 20]);
+        r.trace_requests(&NullSystem, 3);
+        assert_eq!(r.diagnostics.requests.reported_reasons, 255);
+    }
+
+    #[test]
     fn duplicates_are_silent_and_each_document_has_a_fixed_report_limit() {
         let mut r = Resources::default();
         r.note_script_requests([0; 20]);
@@ -128,6 +200,9 @@ mod tests {
             r.trace_requests(&NullSystem, 3);
         }
         assert_eq!(r.diagnostics.requests.sent, 32);
+        r.note_header_refusals(1);
+        r.trace_requests(&NullSystem, 3);
+        assert_eq!(r.diagnostics.requests.reported_reasons, 0);
         assert_eq!(&r.diagnostics.requests.counts[20..], &[0; 9]);
     }
 }

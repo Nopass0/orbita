@@ -971,6 +971,10 @@ public:
         static constexpr unsigned slot = 2; // 0 channel, 1 module loader
         v8::Isolate *owner = nullptr;
         unsigned names = 2048, remaining = 64;
+        // Keep the existing budget for recognized standard interfaces.
+        // Only PROTOFILT01 spends up to 16 extra bounded stack samples
+        // matching the location of an unlisted miss. Never retain its key.
+        unsigned unlisted = 16;
         int script = -1, position = -1;
         // Match all frames that follow() can inspect. Earlier profiles
         // retain their original two-frame limit and matching rules.
@@ -978,7 +982,7 @@ public:
         Caller callers[2]{};
         int depth = 0, limit = 2;
         std::uint16_t id = 0;
-        bool running = false;
+        bool running = false, correlate = false, positioned = false;
         Site::Stop reason = Site::ReadNone;
 
         static unsigned match(v8::Isolate *vm, v8::Local<v8::Name> name) {
@@ -998,13 +1002,20 @@ public:
             auto *read = active(vm);
             if (!read || !read->running) return v8::Intercepted::kNo;
             read->id = 0; // unknown or over budget must invalidate any earlier hit
+            read->positioned = false;
             read->reason = read->names ? Site::ReadTraceBudget : Site::ReadNameBudget;
             if (!read->names || !read->remaining) return v8::Intercepted::kNo;
             --read->names;
             read->reason = Site::ReadUnlisted;
             const auto id = match(vm, key);
-            if (!id) return v8::Intercepted::kNo;
-            --read->remaining;
+            if (id) {
+                --read->remaining;
+            } else {
+                if (!read->correlate) return v8::Intercepted::kNo;
+                read->reason = Site::ReadTraceBudget;
+                if (!read->unlisted) return v8::Intercepted::kNo;
+                --read->unlisted;
+            }
             read->reason = Site::ReadStack;
             v8::HandleScope scope(vm);
             using Trace = v8::StackTrace;
@@ -1024,6 +1035,7 @@ public:
                     read->script = frame->GetScriptId();
                     read->position = frame->GetSourcePosition();
                     read->id = std::uint16_t(id);
+                    read->positioned = true;
                 }
             }
             return v8::Intercepted::kNo;
@@ -1043,6 +1055,7 @@ public:
         }
         void start(v8::Isolate *vm, bool filter) {
             if (slot >= vm->GetNumberOfDataSlots() || active(vm)) return;
+            correlate = filter;
             limit = filter ? int(std::size(callers)) + 1 : 2;
             owner = vm;
             running = true;
@@ -1051,7 +1064,7 @@ public:
         void stop() { running = false; }
         ~Read() { if (owner) owner->SetData(slot, nullptr); }
         int offset(int origin, v8::Local<v8::StackTrace> stack) const {
-            if (!id || origin <= 0 || script != origin || stack.IsEmpty() ||
+            if (!positioned || origin <= 0 || script != origin || stack.IsEmpty() ||
                 !stack->GetFrameCount()) return -1;
             // A wrapper can call the same helper twice with different keys.
             if (std::min(stack->GetFrameCount(), limit) != depth) return -1;
@@ -1066,9 +1079,10 @@ public:
         }
         unsigned code() const { return id; }
         Site::Stop status(int at, bool exact) const {
-            if (!id) return reason;
+            if (!positioned) return reason;
             if (at < 0) return Site::ReadContext;
-            return exact ? Site::ReadFiltered : Site::ReadShape;
+            if (!exact) return Site::ReadShape;
+            return id ? Site::ReadFiltered : Site::ReadUnlisted;
         }
     };
 

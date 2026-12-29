@@ -70,7 +70,8 @@ jobs:
       - name: Check status classification
         run: |
           cd scripts
-          python3 -B -m unittest test_web_origins test_web_timings test_web_recording
+          python3 -B -m unittest test_web_origins test_web_timings test_web_recording \
+            test_web_codec_refusals test_web_request_refusals
       - name: Check cold navigations and transitions on the default guest network
         timeout-minutes: 42
         env:

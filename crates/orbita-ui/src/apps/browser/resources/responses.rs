@@ -287,7 +287,12 @@ impl Resources {
             });
         } else {
             #[cfg(feature = "web-request-profile")]
-            self.note_fetch(body.is_some(), refused);
+            {
+                self.note_fetch(body.is_some(), refused);
+                if body.is_some() && matches!(refused, Admission::Destination) {
+                    self.note_post_refusal(page, &path, range.is_some() || cors);
+                }
+            }
             self.replies.push_back(Reply::rejected(id));
         }
     }
