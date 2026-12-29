@@ -72,6 +72,51 @@ fn initial(m: &mut Machine<'_>, stream: &Local) {
     accept(m, first);
 }
 
+#[cfg(feature = "syscall-tail")]
+#[test]
+fn gesture_distinguishes_stream_drain_and_actual_frame_acceptance() {
+    use pointer::Input;
+    fn trace(m: &Machine<'_>) -> String {
+        m.display.as_ref().unwrap().frame.input.report().unwrap().to_string()
+    }
+    let mut fs = Store::new();
+    let (mut m, stream, _) = setup(&mut fs);
+    send(&stream, &[Word(4), Text("wl_seat"), Word(4), Word(30)], 2, 0);
+    send(&stream, &[Word(31)], 30, 0);
+    output(&mut m, &stream);
+    submit(&mut m, &stream, 7, 11, 0, &[]);
+    let display = m.display.as_mut().unwrap();
+    let mut shown = None;
+    let first = display.frame.take_window(&mut shown).unwrap();
+    display.frame.recycle_window(first);
+    let owner = shown.unwrap();
+    assert!(!display.click(&Rc::new(*owner), 1, 1).unwrap());
+    assert!(display.pointer(&owner, 1, 1, Input::Move).unwrap());
+    assert!(display.frame.input.report().is_none());
+    assert!(display.pointer(&owner, 1, 1, Input::Press).unwrap());
+    assert_eq!(trace(&m), "press=Queued at_press=1 release=Missing at_release=0 first_commit=0 accepted_commit=0");
+    assert!(!output(&mut m, &stream).is_empty());
+    let display = m.display.as_mut().unwrap();
+    assert!(display.pointer(&owner, 1, 1, Input::Release).unwrap());
+    display.clients[0].flush().unwrap();
+    assert!(stream.recv(&mut [0; 256], true).unwrap() > 0);
+    assert_eq!(trace(&m), "press=Drained at_press=1 release=Sent at_release=1 first_commit=0 accepted_commit=0");
+    // Queue a surface commit before consuming the release. The read inside
+    // submit happens after this commit and cannot make it count retroactively.
+    submit(&mut m, &stream, 7, 13, 0, &[]);
+    let earlier = take(&mut m);
+    accept(&mut m, earlier);
+    assert_eq!(trace(&m), "press=Drained at_press=1 release=Drained at_release=1 first_commit=0 accepted_commit=0");
+    submit(&mut m, &stream, 7, 11, 0, &[]);
+    let skipped = take(&mut m);
+    submit(&mut m, &stream, 7, 13, 0, &[]);
+    let accepted = take(&mut m);
+    accept(&mut m, skipped);
+    assert!(trace(&m).ends_with(" first_commit=3 accepted_commit=0"));
+    accept(&mut m, accepted);
+    assert!(trace(&m).ends_with(" first_commit=3 accepted_commit=4"));
+}
+
 #[test]
 fn alternating_buffers_use_the_accepted_surface_and_freeze_damage_before_release() {
     let mut fs = Store::new();

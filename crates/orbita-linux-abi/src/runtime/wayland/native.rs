@@ -446,6 +446,16 @@ impl<'a> Desktop<'a> {
         None
     }
 
+    /// First private pointer gesture and later same-surface snapshots.
+    /// Drained means removed from the socket queue, not processed by an
+    /// application. No timing, coordinates or surface IDs are recorded.
+    pub fn pointer_activity(&self) -> Option<impl core::fmt::Display + '_> {
+        #[cfg(feature = "syscall-tail")]
+        return self.machine.display.as_ref()?.frame.input.report();
+        #[cfg(not(feature = "syscall-tail"))]
+        None::<&str>
+    }
+
     /// Confirmed permission transitions, denials and unsupported Landlock
     /// operations. No user text, pointers, object names or process IDs.
     pub fn policy_activity(&self) -> Option<impl core::fmt::Display + '_> {

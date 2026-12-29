@@ -109,6 +109,33 @@ mod tests {
     }
 
     #[test]
+    fn library_name_in_another_directory_never_changes_lookup_or_permissions() {
+        let mut fs = Store::new();
+        let key = "/usr/lib/x86_64-linux-gnu/libprivate.so.1";
+        fs.insert(key, vec![1]);
+        fs.modes.insert(key.into(), 0o555);
+        fs.links.insert("/proc/self/exe".into(), "/opt/private/private".into());
+        fs.links.insert("/lib/private.so".into(), key.into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        for name in [key, "/lib/private.so"] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            for mode in 0..=7 {
+                let expected = if mode & 2 != 0 { Err(13) } else { Ok(0) };
+                assert_eq!(m.files(21, [p, mode, 0, 0, 0, 0]), expected);
+                assert_eq!(m.files(439, [CWD as u64, p, mode, 0x200, 0, 0]), expected);
+            }
+            assert!(m.stat_record(CWD, name, true).is_ok());
+        }
+        for name in ["/lib/libprivate.so.1", "/opt/private/libprivate.so.1"] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(m.files(21, [p, 0, 0, 0, 0, 0]), Err(2));
+            assert_eq!(m.stat_record(CWD, name, true).unwrap_err(), 2);
+            assert_eq!(m.files(2, [p, 0, 0, 0, 0, 0]), Err(2));
+        }
+    }
+
+    #[test]
     fn faccessat2_checks_flags_before_lookup_and_can_inspect_a_dangling_link() {
         let mut fs = Store::new();
         fs.links.insert("/tmp/dangling".into(), "missing".into());

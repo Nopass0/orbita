@@ -19,6 +19,8 @@ pub use native::{Desktop, ParkedDesktop, Statistics, Step, WindowFailure};
 #[cfg(not(feature = "tools"))]
 pub use shm::WindowFrame;
 mod geometry;
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+mod gesture;
 #[cfg(not(feature = "tools"))]
 mod refresh;
 #[cfg(not(feature = "tools"))]

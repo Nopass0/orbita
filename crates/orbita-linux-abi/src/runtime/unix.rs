@@ -12,6 +12,9 @@ use core::cell::RefCell;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::rc::{Rc, Weak};
 
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+pub(super) mod receipt;
+
 /// Capacity in bytes of each independent direction of a local socket pair.
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
 const MAX_PACKETS: usize = 1024;
@@ -57,6 +60,8 @@ impl Received {
 
 #[derive(Default)]
 struct Inbox {
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    delivery: Option<Rc<core::cell::Cell<receipt::Cursor>>>,
     packets: VecDeque<Packet>,
     offset: usize,
     bytes: usize,
@@ -221,6 +226,10 @@ impl Local {
             sender,
         });
         q.bytes += n;
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if let Some(c) = &q.delivery {
+            receipt::Cursor::sent(c, n);
+        }
         Ok(n as u64)
     }
 
@@ -287,6 +296,10 @@ impl Local {
             q.packets.drain(..cleared);
             q.offset = off;
             q.bytes -= result.size + result.truncated;
+            #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+            if let Some(c) = &q.delivery {
+                receipt::Cursor::drained(c, result.size);
+            }
             q.in_flight -= result.rights.len();
         }
         Ok(result)

@@ -68,13 +68,48 @@ class Resume(unittest.TestCase):
                   "AccessWrite/Profile", "AccessMixed/UserCache", "Access/Release", "AccessRead/Temporary")
         self.assertEqual(classify(",".join(labels)), {"lookups": list(labels)})
         for target in ("Binary", "Library", "Shared", "Config", "Runtime", "Persistent", "Home",
+                       "ProgramPresent", "ProgramAlternate", "ProgramCodec", "ProgramGraphics",
+                       "ProgramLibrary", "SystemPresent", "SystemAlternate", "SystemCodec",
+                       "SystemGraphics", "SystemLibrary", "LibraryDirectory", "LibraryData",
                        "UserData", "ProcOther", "Device", "Other"):
             lookup = "Access/" + target
             self.assertEqual(classify(lookup), {"lookups": [lookup]})
         for raw in ("Open/Program", "AccessFile/Other", "Metadata/UserCache", "Access/ProgramDir/secret",
+                    "Access/SystemAlternate=private", "Metadata/ProgramLibrary", "Open/LibraryData",
                     "AccessRead/Home-secret", "Access/Release=version", "Access/Private", "AccessRead//tmp",
                     "Access/Home," + ",".join(labels)):
             self.assertIsNone(classify(raw))
+
+    def test_pointer_marks_are_optional_and_never_substitute_for_a_page_response(self):
+        base = failure("calls M1 errors")
+        line = ("linux: Wayland pointer stop press=Drained at_press=1 release=Drained at_release=1 "
+                "first_commit=2 accepted_commit=4\r\n")
+        def add(value):
+            return base.replace("linux: Wayland stopped:", value + "linux: Wayland stopped:")
+        row = check(add(line), PROOF)
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["pointer_activity"], dict(
+            press="Drained", at_press=1, release="Drained", at_release=1, first_commit=2, accepted_commit=4))
+        self.assertNotIn("pointer_activity", check(base, PROOF))
+        for state in ("Missing", "Queued", "Sent", "Drained"):
+            end = 0 if state == "Missing" else 2
+            text = (f"linux: Wayland pointer stop press=Drained at_press=1 release={state} at_release={end} "
+                    "first_commit=0 accepted_commit=0\r\n")
+            self.assertEqual(check(add(text), PROOF)["pointer_activity"]["release"], state)
+        for log in (line + base, base + line, add(line + line),
+                    add(line).replace("linux: Wayland stop elapsed", "linux: Wayland running elapsed"),
+                    add(line).replace("frames=4", "frames=1"),
+                    *(add(line.replace(old, new)) for old, new in (
+                        ("release=Drained", "release=Sent"), ("press=Drained", "press=Sent"),
+                        ("at_press=1", "at_press=2"), ("at_press=1", "at_press=0"),
+                        ("at_release=1", "at_release=0"), ("first_commit=2", "first_commit=1"),
+                        ("first_commit=2", "first_commit=0"), ("accepted_commit=4", "accepted_commit=5"),
+                        ("accepted_commit=4", "accepted_commit=1"), ("release=Drained", "release=Missing"),
+                        ("press=Drained", "press=private"), ("\r", " /home/private\r")))):
+            row = check(log, PROOF)
+            self.assertFalse(row["passed"])
+            self.assertNotIn("pointer_activity", row)
+            self.assertNotIn("private", str(row))
 
     def test_primary_role_is_separate_from_leaf_group_call_history(self):
         killed = "Orbita OS: user-mode fault - killing process, kernel continues\r\n"

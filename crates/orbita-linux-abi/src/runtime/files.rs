@@ -1181,11 +1181,7 @@ impl Machine<'_> {
                 }
                 let key = self.resolve_proc(&key)?;
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-                self.family.probe_access(
-                    &key,
-                    requested,
-                    self.fs.links.get("/proc/self/exe").map(String::as_str),
-                );
+                self.family.probe_access(&key, requested, &self.fs);
                 if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
                     return Err(self.directory_error(&key));
                 }

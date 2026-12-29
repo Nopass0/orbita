@@ -220,8 +220,8 @@ impl Family {
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-    pub(super) fn probe_access(&mut self, path: &str, mask: u64, program: Option<&str>) {
-        self.active.diagnostics.access(path, mask, program);
+    pub(super) fn probe_access(&mut self, path: &str, mask: u64, fs: &Store) {
+        self.active.diagnostics.access(path, mask, fs);
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]

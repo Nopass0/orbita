@@ -338,7 +338,9 @@ def child_activity(raw):
     """Accept only kernel categories and compact syscall/errno summaries."""
     generic = r"(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|ProcOther|Drm|Cpu|System|Device|Other)"
     access = (r"(?:Program|ProgramDir|ProgramData|Install|Binary|Library|Shared|Release|Config|"
-              r"Runtime|Temporary|Persistent|Home|Profile|UserData|UserCache)")
+              r"ProgramPresent|ProgramAlternate|ProgramCodec|ProgramGraphics|ProgramLibrary|"
+              r"SystemPresent|SystemAlternate|SystemCodec|SystemGraphics|SystemLibrary|"
+              r"LibraryDirectory|LibraryData|Runtime|Temporary|Persistent|Home|Profile|UserData|UserCache)")
     entry = (rf"(?:(?:Open|Metadata)/{generic}|"
              rf"Access(?:Read|Write|Exec|Mixed)?/(?:{generic}|{access}))")
     control = r"(?:None|Rights|Credentials|Both|Truncated|Closed)"
@@ -423,6 +425,34 @@ def policy_activity(body, expected):
     return previous if seen == expected else None
 
 
+def pointer_activity(body):
+    """Optional first gesture on one live surface. Queue drain alone proves no page response."""
+    marker = "linux: Wayland pointer "
+    stop = [m for m in STATS.finditer(body) if m[1] == "stop"]
+    costs = list(wayland["COSTS"].finditer(body))
+    if len(stop) != 1 or len(costs) != 1 or body.count(marker) != 1:
+        return None
+    state = r"(Queued|Sent|Drained)"
+    count = r"(0|[1-9][0-9]{0,18})"
+    event = re.search(rf"^{marker}stop press={state} at_press={count} "
+                      rf"release=(Missing|Queued|Sent|Drained) at_release={count} "
+                      rf"first_commit={count} accepted_commit={count}\r?$", body, re.M)
+    if (not event or not stop[0].end() < costs[0].start() < event.start()
+            or len(costs[0][4]) > 19 or len(stop[0][8]) > 19):
+        return None
+    press, release = event[1], event[3]
+    at, up, first, accepted = map(int, (event[2], event[4], event[5], event[6]))
+    total, frames = int(costs[0][4]), int(stop[0][8])
+    ranks = {"Missing": 0, "Queued": 1, "Sent": 2, "Drained": 3}
+    if (not 0 < frames <= total or not 0 < at <= total or ranks[release] > ranks[press]
+            or (release == "Missing") != (up == 0) or up and not at <= up <= total
+            or first and (release != "Drained" or not up < first <= total)
+            or accepted and (frames < 2 or not 0 < first <= accepted <= total)):
+        return None
+    return dict(press=press, at_press=at, release=release, at_release=up,
+                first_commit=first, accepted_commit=accepted)
+
+
 def faults(log, mapped, job):
     """Attribute only counters and fixed CPU categories to this mapped window."""
     begin, end = mapped.end(), job.start() if job else len(log)
@@ -433,6 +463,8 @@ def faults(log, mapped, job):
     if (job and job[2] == "139" and log.count("linux: Wayland stopped:") == 1
             and (activity := resume_activity(body))):
         result["resume_activity"] = activity
+    if log.count("linux: Wayland pointer ") == 1 and (gesture := pointer_activity(body)):
+        result["pointer_activity"] = gesture
     if tasks := task_activity(body, log.count("linux: Wayland tasks ")):
         result["task_activity"] = tasks
     if activity := policy_activity(body, log.count("linux: Wayland policy ")):

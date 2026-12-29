@@ -495,6 +495,11 @@ impl Session {
         {
             report.line(format_args!("linux: {label} sparse tlb {phase} {tlb}"));
         }
+        if cfg!(feature = "test-kit") && !self.telegram() && phase == "stop"
+            && let Some(activity) = app.pointer_activity()
+        {
+            report.line(format_args!("linux: {label} pointer stop {activity}"));
+        }
         if cfg!(feature = "test-kit") && !self.telegram()
             && let Some(activity) = app.policy_activity()
         {

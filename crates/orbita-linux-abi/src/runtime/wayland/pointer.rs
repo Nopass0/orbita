@@ -95,7 +95,12 @@ impl Display {
                 let [left, top] = surface.placement.origin;
                 let sx = (u32::from(x) + left) << 8;
                 let sy = (u32::from(y) + top) << 8;
-                return client.pointer(id, owner, sx, sy, ms, input);
+                let accepted = client.pointer(id, owner, sx, sy, ms, input)?;
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                if accepted && input != Input::Move && let Some(stats) = &self.frame.metrics {
+                    self.frame.input.button(input, owner, &client.socket, client.output.len(), stats.commits);
+                }
+                return Ok(accepted);
             }
         }
         Ok(false)

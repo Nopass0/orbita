@@ -1,6 +1,7 @@
 //! Fixed classes of resolved lookups and rejected private-root requests.
 //! Never fetch additional guest bytes, hold a pathname, or intermingle
 //! a parent's and a child's operations.
+use crate::store::Store;
 use core::fmt;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +35,18 @@ enum Target {
     Install,
     Binary,
     Library,
+    ProgramPresent,
+    ProgramAlternate,
+    ProgramCodec,
+    ProgramGraphics,
+    ProgramLibrary,
+    SystemPresent,
+    SystemAlternate,
+    SystemCodec,
+    SystemGraphics,
+    SystemLibrary,
+    LibraryDirectory,
+    LibraryData,
     Shared,
     Release,
     Config,
@@ -50,8 +63,8 @@ enum Target {
 impl Target {
     // Only access probes use the extra classes. Work on the existing
     // resolved name and in-tree executable link. Neither survives here.
-    fn access(path: &str, program: Option<&str>) -> Self {
-        if let Some(image) = program {
+    fn access(path: &str, fs: &Store) -> Self {
+        if let Some(image) = fs.links.get("/proc/self/exe").map(|s| s.as_str()) {
             if image == path {
                 return Self::Program;
             }
@@ -59,11 +72,7 @@ impl Target {
                 && dir.starts_with("/opt/")
                 && (path == dir || path.strip_prefix(dir).is_some_and(|p| p.starts_with('/')))
             {
-                return match path.rsplit_once('.') {
-                    Some((_, "pak" | "dat" | "bin" | "json")) => Self::ProgramData,
-                    Some((_, "so")) => Self::Library,
-                    _ => Self::ProgramDir,
-                };
+                return if path == dir { Self::ProgramDir } else { Self::library(fs, path, true) };
             }
         }
         match path {
@@ -85,10 +94,10 @@ impl Target {
             _ => match path.strip_prefix('/').and_then(|p| p.split('/').next()) {
                 Some("opt") => Self::Install,
                 Some("bin" | "sbin") => Self::Binary,
-                Some("lib" | "lib32" | "lib64") => Self::Library,
+                Some("lib" | "lib32" | "lib64") => Self::library(fs, path, false),
                 Some("usr") => match path.split('/').nth(2) {
                     Some("bin" | "sbin") => Self::Binary,
-                    Some("lib" | "lib32" | "lib64") => Self::Library,
+                    Some("lib" | "lib32" | "lib64") => Self::library(fs, path, false),
                     Some("share") => Self::Shared,
                     _ => Self::Install,
                 },
@@ -99,6 +108,42 @@ impl Target {
                 Some("etc") => Self::Config,
                 _ => Self::classify(path),
             },
+        }
+    }
+
+    // Only the private Store index is inspected. No resolution, opening,
+    // fetching of pending bytes or implicit fallback to a different path.
+    // "Alternate" means a name also exists in the v5 library directory,
+    // never that this file would satisfy the request or be executable.
+    fn library(fs: &Store, path: &str, local: bool) -> Self {
+        const LIB: &str = "/usr/lib/x86_64-linux-gnu/";
+        if fs.dirs.contains(path) {
+            return Self::LibraryDirectory;
+        }
+        let leaf = path.rsplit('/').next().unwrap_or("");
+        if leaf.ends_with(".pak") || leaf.ends_with(".dat") || leaf.ends_with(".json") || leaf.ends_with(".bin") {
+            return if local { Self::ProgramData } else { Self::LibraryData };
+        }
+        let Some((stem, version)) = leaf.rsplit_once(".so") else {
+            return if local { Self::ProgramDir } else { Self::Library };
+        };
+        if stem.is_empty() || !version.is_empty() && !version.starts_with('.') {
+            return if local { Self::ProgramDir } else { Self::Library };
+        }
+        if fs.has_file(path) {
+            return if local { Self::ProgramPresent } else { Self::SystemPresent };
+        }
+        if leaf.len() <= 255 && path.strip_prefix(LIB) != Some(leaf)
+            && fs.has_file(&alloc::format!("{LIB}{leaf}"))
+        {
+            return if local { Self::ProgramAlternate } else { Self::SystemAlternate };
+        }
+        match stem {
+            "libffmpeg" | "libavcodec" | "libavformat" | "libavutil" | "libwidevinecdm" =>
+                if local { Self::ProgramCodec } else { Self::SystemCodec },
+            "libEGL" | "libGL" | "libGLESv2" | "libvk_swiftshader" | "libvulkan" | "libgbm" | "libdrm" =>
+                if local { Self::ProgramGraphics } else { Self::SystemGraphics },
+            _ => if local { Self::ProgramLibrary } else { Self::SystemLibrary },
         }
     }
 
@@ -172,7 +217,7 @@ impl History {
         self.record(op, Target::classify(path));
     }
 
-    pub(in crate::runtime) fn access(&mut self, path: &str, mask: u64, program: Option<&str>) {
+    pub(in crate::runtime) fn access(&mut self, path: &str, mask: u64, fs: &Store) {
         let op = match mask as u32 {
             0 => Operation::Access,
             1 => Operation::AccessExec,
@@ -180,7 +225,7 @@ impl History {
             4 => Operation::AccessRead,
             _ => Operation::AccessMixed,
         };
-        self.record(op, Target::access(path, program));
+        self.record(op, Target::access(path, fs));
     }
 
     fn record(&mut self, op: Operation, target: Target) {
@@ -229,6 +274,8 @@ mod tests {
     fn access_distinguishes_modes_and_mounts_without_user_supplied_strings() {
         let mut history = History::default();
         let image = "/opt/private/private";
+        let mut fs = Store::new();
+        fs.links.insert("/proc/self/exe".into(), image.into());
         for (name, mask) in [
             (image, 1),
             ("/opt/private/locales/secret.pak", 4),
@@ -239,7 +286,7 @@ mod tests {
             ("/etc/os-release", 0),
             ("/tmp/private", 4),
         ] {
-            history.access(name, mask, Some(image));
+            history.access(name, mask, &fs);
         }
         assert_eq!(
             history.to_string(),
@@ -253,7 +300,7 @@ mod tests {
             "/usr/bin/private", "/usr/lib/private", "/lib64/private", "/usr/share/private",
             "/home/.local/private", "/etc/private", "/var/run/private", "/var/private",
         ] {
-            history.access(path, 0, None);
+            history.access(path, 0, &fs);
         }
         assert_eq!(
             history.to_string(),
@@ -262,6 +309,47 @@ mod tests {
                 "Access/UserData,Access/Config,Access/Runtime,Access/Persistent"
             )
         );
+    }
+
+    #[test]
+    fn library_probes_separate_placement_and_known_classes_without_fallback() {
+        let mut fs = Store::new();
+        let local = "/opt/private/libprivate.so";
+        let canonical = "/usr/lib/x86_64-linux-gnu/libsecret.so.1";
+        fs.links.insert("/proc/self/exe".into(), "/opt/private/private".into());
+        fs.insert(canonical, vec![1]);
+        fs.insert(local, vec![2]);
+        let mut h = History::default();
+        for path in [
+            local, canonical, "/opt/private/libsecret.so.1", "/lib/libsecret.so.1",
+            "/opt/private/libEGL.so", "/usr/lib/libvulkan.so.1",
+            "/opt/private/libffmpeg.so", "/lib64/libavcodec.so.6",
+        ] {
+            h.access(path, 0, &fs);
+        }
+        assert_eq!(
+            h.to_string(),
+            concat!(
+                "Access/ProgramPresent,Access/SystemPresent,Access/ProgramAlternate,Access/SystemAlternate,",
+                "Access/ProgramGraphics,Access/SystemGraphics,Access/ProgramCodec,Access/SystemCodec"
+            )
+        );
+        let mut h = History::default();
+        for path in [
+            "/opt/private/libother.so.6", "/lib/libother.so", "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/private.json", "/opt/private/libffmpeg.software", "/usr/lib/private.so/file",
+        ] {
+            h.access(path, 4, &fs);
+        }
+        assert_eq!(
+            h.to_string(),
+            concat!(
+                "AccessRead/ProgramLibrary,AccessRead/SystemLibrary,AccessRead/LibraryDirectory,",
+                "AccessRead/LibraryData,AccessRead/ProgramDir,AccessRead/Library"
+            )
+        );
+        assert!(!fs.has_file("/opt/private/libsecret.so.1"));
+        assert!(!fs.has_file("/lib/libsecret.so.1"));
     }
 
     #[test]
