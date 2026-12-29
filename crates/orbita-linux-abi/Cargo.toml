@@ -25,6 +25,8 @@ source-window = ["source-catalog", "orbita-compat/source-window"]
 # An application-free volume for independently admitted desktop mains.
 source-desktop = ["source-window", "orbita-compat/source-desktop"]
 # Borrow immutable source pages on demand in a stopped private desktop root.
+# Avoid scanning the same authenticated system allocation twice.
+source-desktop-volume = ["source-desktop"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 source-desktop-pages = ["source-desktop", "command-pages"]
 # Verify completed owned pairs without a second full block copy.

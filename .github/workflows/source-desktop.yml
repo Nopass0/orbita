@@ -6,6 +6,10 @@ on:
         description: Read ranges of the original program on the immutable test medium
         type: boolean
         default: true
+      verified_transfer:
+        description: Reuse the verified system allocation for this launch
+        type: boolean
+        default: false
       owner:
         description: Measure entry checks or test a single initial decision
         type: choice
@@ -21,6 +25,7 @@ jobs:
     timeout-minutes: 70
     env:
       DISK: ${{ inputs.disk }}
+      VERIFIED: ${{ inputs.verified_transfer }}
       OWNER: ${{ inputs.owner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -48,6 +53,7 @@ jobs:
             false) features+=,test-source-desktop-pages ;;
             *) exit 2 ;;
           esac
+          if [[ "$VERIFIED" == true ]]; then features+=,test-source-desktop-volume; fi
           case "$OWNER" in
             plain) ;;
             profile) features+=,test-owner-profile ;;
@@ -76,6 +82,7 @@ jobs:
             --modules target/release/examples/source_module
           abi=source-desktop-pages
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
+          if [[ "$VERIFIED" == true ]]; then abi+=,source-desktop-volume; fi
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
             -p orbita-linux-abi --lib --features "$abi" -- --ignored store::desktop
       - name: Verify and copy the unmodified release executable
@@ -103,6 +110,7 @@ jobs:
           mkdir target/source-proof
           args=(--owner "$OWNER")
           if [[ "$DISK" == true ]]; then args+=(--disk); fi
+          if [[ "$VERIFIED" == true ]]; then args+=(--verified-transfer); fi
           for trial in first second third; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-file.py --cpu-accelerator kvm --program target/Telegram \

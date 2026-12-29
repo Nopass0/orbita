@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "source-desktop-disk")]
 pub(crate) mod file;
+#[cfg(feature = "source-desktop-volume")]
+pub(crate) mod volume;
 
 const PIN: (usize, [u8; 32]) = pin(include_bytes!("../../profiles/source-desktop.lock"));
 /// Exact byte length of the system tar, including its zero padding.
@@ -64,15 +66,28 @@ const fn pin(text: &[u8]) -> (usize, [u8; 32]) {
 #[derive(Clone)]
 pub struct DesktopSystem {
     volume: Arc<Vec<u8>>,
+    #[cfg(feature = "source-desktop-volume")]
+    reused_transfer: bool,
 }
 
 impl DesktopSystem {
     /// Authenticate the complete volume before queueing the application.
     pub fn new(volume: Arc<Vec<u8>>) -> Result<Self, &'static str> {
-        if volume.len() != VOLUME_BYTES || Sha256::digest(volume.as_slice())[..] != VOLUME_SHA256 {
+        if volume.len() != VOLUME_BYTES {
             return Err(BAD);
         }
-        Ok(Self { volume })
+        #[cfg(feature = "source-desktop-volume")]
+        let reused_transfer = volume::verified(&volume);
+        #[cfg(not(feature = "source-desktop-volume"))]
+        let reused_transfer = false;
+        if !reused_transfer && Sha256::digest(volume.as_slice())[..] != VOLUME_SHA256 {
+            return Err(BAD);
+        }
+        Ok(Self {
+            volume,
+            #[cfg(feature = "source-desktop-volume")]
+            reused_transfer,
+        })
     }
 
     /// The very same immutable version used for the digest and index.

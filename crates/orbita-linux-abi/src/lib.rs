@@ -56,5 +56,7 @@ mod stack;
 pub mod store;
 #[cfg(all(feature = "source-desktop", not(any(feature = "tools", target_os = "orbita"))))]
 pub use store::desktop::{DesktopSystem, VOLUME_BYTES, VOLUME_SHA256};
+#[cfg(all(feature = "source-desktop-volume", not(any(feature = "tools", target_os = "orbita"))))]
+pub use store::desktop::volume::DesktopTransfer;
 #[cfg(feature = "tools")]
 mod toolchain;

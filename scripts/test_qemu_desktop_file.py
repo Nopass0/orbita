@@ -111,6 +111,26 @@ class DesktopLaunch(unittest.TestCase):
         with self.assertRaises(ValueError):
             API["session_start"](BOOT + FIXTURE + BEGIN)
 
+    def test_only_the_matching_authenticated_system_allocation_can_be_reused(self):
+        stats = API["transfer_stats"]
+        mark = "desktop-volume: verified_transfer=true\n"
+        report = "packages: pipeline bytes=51363840 cluster=34092 callback_bytes=51118080\n"
+        acquire = "packages: acquisition bytes=51363840 "
+        window = "desktop: load wayland "
+        trace = RANGES.replace(acquire, report + acquire).replace(window, mark + window)
+        self.assertTrue(stats(trace, True)["verified_transfer"])
+        self.assertEqual(stats(trace, True)["system_callback_bytes"], 51118080)
+        self.assertEqual(stats(trace.replace("51118080", "0"), True)["system_callback_bytes"], 0)
+        self.assertEqual(stats(RANGES, False), {})
+        with self.assertRaises(ValueError):
+            stats(trace, False)
+        for invalid in (RANGES, trace + mark, trace + report, mark + RANGES,
+                        trace.replace("51118080", "51363841"), trace.replace(report, "") + report,
+                        trace.replace(mark, "") + mark, trace.replace(mark, mark.replace("true", "false")),
+                        trace.replace("cluster=34092 callback", "cluster=34094 callback")):
+            with self.assertRaises(ValueError):
+                stats(invalid, True)
+
     def test_owner_accounting_is_bound_to_the_selected_kernel(self):
         activity = API["owner_activity"]
         self.assertEqual(activity(TRACE, "plain"), {})

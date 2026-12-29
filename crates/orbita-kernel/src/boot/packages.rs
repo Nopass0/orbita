@@ -236,6 +236,30 @@ struct Package {
 }
 
 impl Package {
+    #[cfg(feature = "test-kit")]
+    fn report(
+        &self, len: usize, started_us: u64, fetched_us: u64,
+        #[cfg(all(feature = "package-pipeline", not(any(feature = "live-usb", feature = "installed"))))]
+        monitor: (usize, usize),
+    ) {
+        let checked_us = (crate::gui::now_s() * 1_000_000.) as u64;
+        #[cfg(all(feature = "package-pipeline", not(any(feature = "live-usb", feature = "installed"))))]
+        orbita_platform::log_line_fmt(format_args!(
+            "packages: pipeline bytes={} cluster={} callback_bytes={}",
+            monitor.0, self.entry.first_cluster, monitor.1
+        ));
+        orbita_platform::log_line_fmt(format_args!(
+            "packages: acquisition bytes={} cluster={} read_us={} finish_us={} begin_us={}",
+            len, self.entry.first_cluster,
+            fetched_us.saturating_sub(started_us), checked_us.saturating_sub(fetched_us), started_us
+        ));
+        orbita_platform::log_line_fmt(format_args!(
+            "packages: read on demand bytes={} cluster={}",
+            len,
+            self.entry.first_cluster,
+        ));
+    }
+
     fn check_space(&self) -> Result<(), FsError> {
         // Leave headroom for the directory, UI and error handling. The
         // actual payload allocation in FAT remains fallible on fragmentation.
@@ -262,6 +286,19 @@ impl FileSource for Package {
         let started_us = (crate::gui::now_s() * 1_000_000.) as u64;
         let mut disk = self.disk.clone();
         let mut fat = FatVolume::mount(&mut disk).map_err(|_| FsError::Corrupted)?;
+        #[cfg(all(feature = "test-source-desktop-volume", feature = "package-pipeline",
+                  not(any(feature = "live-usb", feature = "installed"))))]
+        if self.path == desktop::LIBRARIES {
+            let pending = orbita_linux_abi::DesktopTransfer::read(&mut fat, &self.entry)?;
+            #[cfg(feature = "test-kit")]
+            let fetched_us = (crate::gui::now_s() * 1_000_000.) as u64;
+            #[cfg(feature = "test-kit")]
+            let monitor = (self.entry.size as usize, pending.callback_bytes());
+            let bytes = pending.finish(&self.digest)?;
+            #[cfg(feature = "test-kit")]
+            self.report(bytes.len(), started_us, fetched_us, monitor);
+            return Ok(bytes);
+        }
         #[cfg(any(not(feature = "package-pipeline"), feature = "live-usb", feature = "installed"))]
         let bytes = fat
             .read_file_matching(&self.path, &self.entry)
@@ -313,25 +350,11 @@ impl FileSource for Package {
             }
         }
         #[cfg(feature = "test-kit")]
-        {
-            let checked_us = (crate::gui::now_s() * 1_000_000.) as u64;
+        self.report(
+            bytes.len(), started_us, fetched_us,
             #[cfg(all(feature = "package-pipeline", not(any(feature = "live-usb", feature = "installed"))))]
-            orbita_platform::log_line_fmt(format_args!(
-                "packages: pipeline bytes={} cluster={} callback_bytes={}",
-                monitor.0, self.entry.first_cluster, monitor.1
-            ));
-            orbita_platform::log_line_fmt(format_args!(
-                "packages: acquisition bytes={} cluster={} read_us={} finish_us={} begin_us={}",
-                bytes.len(), self.entry.first_cluster,
-                fetched_us.saturating_sub(started_us), checked_us.saturating_sub(fetched_us), started_us
-            ));
-        }
-        #[cfg(feature = "test-kit")]
-        orbita_platform::log_line_fmt(format_args!(
-            "packages: read on demand bytes={} cluster={}",
-            bytes.len(),
-            self.entry.first_cluster,
-        ));
+            monitor,
+        );
         Ok(Arc::new(bytes))
     }
 }

@@ -101,11 +101,15 @@ pub(crate) fn open_file(
     let data = volume(fs)?;
     let loaded = micros();
     let system = DesktopSystem::new(data)?;
+    #[cfg(feature = "test-source-desktop-volume")]
+    let reused = system.reused_transfer();
     let program = SourceWindow::application_file(image, path, system)?;
     log_record_fmt(format_args!(
         "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
         program.system_bytes(), micros(),
     ));
+    #[cfg(feature = "test-source-desktop-volume")]
+    log_record_fmt(format_args!("desktop-volume: verified_transfer={reused}"));
     Ok(program)
 }
 
@@ -126,11 +130,15 @@ pub(crate) fn open(
         let data = volume(fs)?;
         let loaded = micros();
         let system = DesktopSystem::new(data)?;
+        #[cfg(feature = "test-source-desktop-volume")]
+        let reused = system.reused_transfer();
         let program = SourceWindow::application(image, path, system)?;
         log_record_fmt(format_args!(
             "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",
             program.system_bytes(), micros(),
         ));
+        #[cfg(feature = "test-source-desktop-volume")]
+        log_record_fmt(format_args!("desktop-volume: verified_transfer={reused}"));
         Ok(program)
     }).map_err(|_| "bg: unsupported desktop program")?
 }

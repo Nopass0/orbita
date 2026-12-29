@@ -58,6 +58,15 @@ impl FileRead for Read {
         #[cfg(not(any(feature = "live-usb", feature = "installed")))]
         {
             let digest: [u8; 32] = core::mem::take(&mut self.digest).finalize().into();
+            // A progressive read can win publication in CheckedSource.
+            // Require the volume pin here too. It cannot mint a transfer
+            // receipt, so admission still hashes this allocation in full.
+            #[cfg(feature = "test-source-desktop-volume")]
+            if medium.path == super::desktop::LIBRARIES
+                && (data.len() != orbita_linux_abi::VOLUME_BYTES || digest != orbita_linux_abi::VOLUME_SHA256)
+            {
+                return Err(FsError::Corrupted);
+            }
             if *medium.digest.call_once(|| digest) != digest {
                 return Err(FsError::Corrupted);
             }

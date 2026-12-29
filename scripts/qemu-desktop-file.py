@@ -182,6 +182,30 @@ def summarize(log, changed, *, disk=False):
                 first_calls=calls, first_frames=frames, changed=round(changed, 5), clicks=1, pid=2)
 
 
+def transfer_stats(log, verified):
+    """Ensure reuse is explicit and bound to this cold system read."""
+    tag = "desktop-volume: verified_transfer="
+    if not verified:
+        if tag in log:
+            raise ValueError("unexpected system verification result")
+        return {}
+    stamp = tag + "true"
+    lines = log.splitlines()
+    prefix = f"packages: pipeline bytes={SYSTEM[0]} "
+    reports = [line for line in lines if line.startswith(prefix)]
+    if (log.count(tag) != 1 or lines.count(stamp) != 1 or len(reports) != 1
+            or not 0 <= log.find(prefix) < log.find(f"packages: acquisition bytes={SYSTEM[0]} ")
+            < log.find("desktop-source: reader=") < log.find(stamp) < log.find("desktop: load wayland ")):
+        raise ValueError("missing or stale system verification")
+    match = re.fullmatch(prefix + r"cluster=(\d+) callback_bytes=(\d+)", reports[0])
+    if not match or int(match[2]) > SYSTEM[0]:
+        raise ValueError("invalid system transfer")
+    token = f"packages: acquisition bytes={SYSTEM[0]} cluster={match[1]} "
+    if log.count(token) != 1:
+        raise ValueError("mismatched FAT entries for system transfer")
+    return dict(verified_transfer=True, system_callback_bytes=int(match[2]))
+
+
 def owner_activity(log, mode):
     """One owner sample per first frame. Do not export arbitrary serial text."""
     prefix = "linux: Wayland owner first "
@@ -220,7 +244,7 @@ def checkpoints(out):
     (out / "checkpoints.json").write_text(json.dumps(progress, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, *, disk=None, owner=None):
+def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -279,6 +303,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None):
     final = current()
     result = summarize(final, changed, disk=bool(disk))
     result.update(owner_activity(final, owner))
+    result.update(transfer_stats(final, verified))
     if disk:
         total = media_stats(qmp) - disk_before
         counted = result["disk"]["first"]
@@ -299,10 +324,13 @@ def main():
     parser.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
     parser.add_argument("--owner", choices=("plain", "profile", "compact"),
                         help="verify the selected owner profile at the first frame")
+    parser.add_argument("--verified-transfer", action="store_true",
+                        help="require admission to reuse the authenticated system allocation")
     args = parser.parse_args()
     args.pkg = lambda image: medium(image, args.program, args.system)
     def trial(*values):
-        exercise(*values, disk=args.cpu_accelerator if args.disk else None, owner=args.owner)
+        exercise(*values, disk=args.cpu_accelerator if args.disk else None,
+                 owner=args.owner, verified=args.verified_transfer)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk)
     finally:
