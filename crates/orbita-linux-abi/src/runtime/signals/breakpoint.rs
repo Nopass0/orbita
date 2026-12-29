@@ -181,6 +181,31 @@ fn child_wait_status_reports_five_without_stopping_the_parent() {
 
 #[cfg(feature = "syscall-tail")]
 #[test]
+fn first_trap_freezes_only_group_call_classes_before_crash_handling() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let (p, mut r) = prepare(&mut m, NODEFER);
+    m.metrics = Some(Box::default());
+    m.local.set_name(b"private");
+    m.record_call(21, Some(2));
+    m.record_call(3, None);
+    m.breakpoint(&mut r);
+    let snapshot = &m.metrics.as_ref().unwrap().breakpoints.origin;
+    assert_eq!(snapshot, "role=Main sigtrap=Handler/Unblocked calls M21/2 M3 errors M21/2");
+    let original = snapshot.clone();
+    m.record_call(101, Some(38));
+    assert_eq!(m.queue_info(1, 7, TRAP, p + 512), Err(3));
+    assert_eq!(m.metrics.as_ref().unwrap().breakpoints.queued_self, 0);
+    assert_eq!(m.queue_info(1, 1, TRAP, p + 512), Ok(0));
+    m.record_call(297, None);
+    m.note_breakpoint();
+    let observed = &m.metrics.as_ref().unwrap().breakpoints;
+    assert_eq!(observed.queued_self, 1);
+    assert_eq!(observed.origin, original);
+}
+
+#[cfg(feature = "syscall-tail")]
+#[test]
 fn only_original_breakpoint_returns_count_across_fork_nesting_and_failed_restores() {
     let mut fs = Store::new();
     let mut m = Machine::new(&mut fs, false);

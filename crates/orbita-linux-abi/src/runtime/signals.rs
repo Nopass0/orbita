@@ -519,6 +519,8 @@ impl Machine<'_> {
     #[cfg(not(feature = "tools"))]
     #[cold]
     pub(super) fn breakpoint(&mut self, r: &mut Registers) {
+        #[cfg(feature = "syscall-tail")]
+        self.note_breakpoint();
         if self.deliver_pending(r, true).is_err() {
             self.terminate_signal(11);
         }

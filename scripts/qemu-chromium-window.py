@@ -501,8 +501,9 @@ def pointer_activity(body):
 def breakpoint_activity(log, body):
     """Accept one final family total. Never attribute it to an individual thread."""
     prefix = "linux: Wayland breakpoint"
+    origin = "linux: Wayland trap-origin"
     if prefix not in log:
-        return {}
+        return {"invalid_breakpoint_activity": True} if origin in log else {}
     count = r"(0|[1-9][0-9]{0,18})"
     hit = re.search(r"^linux: Wayland breakpoints stop frames=" + count
                     + " restored=" + count + " terminated=" + count + " invalid=" + count
@@ -513,8 +514,28 @@ def breakpoint_activity(log, body):
     frames, restored, terminated, invalid = map(int, hit.groups())
     if restored > frames:
         return {"invalid_breakpoint_activity": True}
-    return {"breakpoint_activity": dict(frames=frames, restored=restored,
-                                         terminated=terminated, invalid=invalid)}
+    result = {"breakpoint_activity": dict(frames=frames, restored=restored,
+                                          terminated=terminated, invalid=invalid)}
+    # The caller role is from the first synchronous stop. Calls belong
+    # to its whole thread group. A successful self post is family-wide.
+    if origin not in log:
+        return result
+    site = re.search(r"^linux: Wayland trap-origin stop role=(Main|Worker|ChildMain|ChildWorker)"
+                     r" sigtrap=(Default|Ignored|Handler)/(Blocked|Unblocked)"
+                     r" calls((?: [^ \r\n]{2,40}){0,10}) errors((?: [^ \r\n]{2,40}){0,4})"
+                     r" self_posts=" + count + r"\r?$", body, re.M)
+    if (not site or log.count(origin) != 1 or site.start() <= hit.end()
+            or frames + terminated + invalid == 0):
+        return {"invalid_breakpoint_activity": True}
+    role, action, mask, calls, errors, posts = site.groups()
+    primary = role in ("Main", "Worker")
+    recent = call_tokens(calls, errors=False, primary=primary)
+    failed = call_tokens(errors, errors=True, primary=primary)
+    if recent is None or failed is None:
+        return {"invalid_breakpoint_activity": True}
+    result["trap_origin"] = dict(role=role, disposition=action, blocked=mask == "Blocked",
+                                 group_calls=recent, group_errors=failed, family_self_posts=int(posts))
+    return result
 
 
 def page_fault_class(line):

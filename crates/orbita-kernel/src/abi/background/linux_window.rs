@@ -537,6 +537,11 @@ impl Session {
         #[cfg(all(feature = "test-kit", feature = "desktop-breakpoint"))]
         if phase == "stop" && !self.telegram() && let Some(activity) = app.breakpoint_activity() {
             report.line(format_args!("linux: {label} breakpoints stop {activity}"));
+            if let Some((origin, posts)) = app.breakpoint_origin() {
+                report.record(format_args!(
+                    "linux: {label} trap-origin stop {origin} self_posts={posts}"
+                ));
+            }
         }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));

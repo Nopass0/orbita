@@ -472,6 +472,18 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Group history at the first breakpoint and the number of successful
+    /// same-thread SIGTRAP posts in the family after that observation.
+    pub fn breakpoint_origin(&self) -> Option<(&str, u64)> {
+        #[cfg(feature = "syscall-tail")]
+        {
+            let stats = &self.machine.metrics.as_deref()?.breakpoints;
+            return (!stats.origin.is_empty()).then_some((&stats.origin, stats.queued_self));
+        }
+        #[cfg(not(feature = "syscall-tail"))]
+        None
+    }
+
     /// Confirmed permission transitions, denials and unsupported Landlock
     /// operations. No user text, pointers, object names or process IDs.
     pub fn policy_activity(&self) -> Option<impl core::fmt::Display + '_> {

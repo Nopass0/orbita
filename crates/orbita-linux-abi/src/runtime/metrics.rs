@@ -39,6 +39,8 @@ pub(super) struct Breakpoints {
     pub(super) restored: u64,
     pub(super) terminated: u64,
     pub(super) invalid: u64,
+    pub(super) origin: alloc::string::String,
+    pub(super) queued_self: u64,
 }
 
 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]

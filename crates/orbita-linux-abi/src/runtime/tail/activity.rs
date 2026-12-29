@@ -26,6 +26,15 @@ impl Activity {
         self.errors.append_last(text, 2);
     }
 
+    // This is the history of the trapped group, including its siblings.
+    // No register, pointer, file name or successful result is retained.
+    pub(in crate::runtime) fn before_breakpoint(&self, text: &mut String) {
+        text.push_str(" calls");
+        self.calls.append(text);
+        text.push_str(" errors");
+        self.errors.append(text);
+    }
+
     pub(in crate::runtime) fn push(&mut self, call: Call) {
         self.seen = self.seen.saturating_add(1);
         if matches!(call.role, b'M' | b'C') {

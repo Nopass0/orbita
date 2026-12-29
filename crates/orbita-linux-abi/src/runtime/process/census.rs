@@ -30,6 +30,29 @@ impl Machine<'_> {
         text
     }
 
+    // Freeze only the first CPU breakpoint, before creating its signal
+    // frame. A later crash reporter may queue a separate signal, issue
+    // new calls or reap this group before the window is closed.
+    pub(in crate::runtime) fn note_breakpoint(&mut self) {
+        if !self.metrics.as_ref().is_some_and(|m| m.breakpoints.origin.is_empty()) {
+            return;
+        }
+        let (action, mask) = self.trap_status();
+        let primary = self.family.pid() == 1;
+        let leader = self.tid == self.family.local_pid();
+        let role = match (primary, leader) {
+            (true, true) => "Main", (true, false) => "Worker",
+            (false, true) => "ChildMain", (false, false) => "ChildWorker",
+        };
+        let Some(stats) = &mut self.metrics else { return };
+        let text = &mut stats.breakpoints.origin;
+        if text.try_reserve(640).is_err() {
+            return;
+        }
+        let _ = write!(text, "role={role} sigtrap={action}/{mask}");
+        self.family.active.activity.before_breakpoint(text);
+    }
+
     pub(in crate::runtime) fn task_activity(&self) -> Option<String> {
         let mut text = String::new();
         let count = self.family.queue.len() + 1;

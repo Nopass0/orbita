@@ -95,7 +95,15 @@ impl Machine<'_> {
         if code == SI_TKILL {
             info[8..12].fill(0);
         }
-        self.post_info(tid, sig, &info)
+        let posted = self.post_info(tid, sig, &info);
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if sig == 5 && tid == self.tid && posted.is_ok()
+            && let Some(stats) = &mut self.metrics
+            && !stats.breakpoints.origin.is_empty()
+        {
+            stats.breakpoints.queued_self = stats.breakpoints.queued_self.saturating_add(1);
+        }
+        posted
     }
 
     pub(super) fn post_info(&mut self, tid: u64, sig: u64, info: &[u8; 128]) -> Result<u64> {

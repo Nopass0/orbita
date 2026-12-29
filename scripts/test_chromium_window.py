@@ -302,6 +302,33 @@ class ChromiumChecks(unittest.TestCase):
         self.assertEqual(report["reason"], "window_disappeared")
         self.assertEqual(report["breakpoint_activity"]["restored"], 0)
 
+    def test_first_cpu_breakpoint_never_exports_registers_or_other_group_calls(self):
+        stats = "linux: Wayland breakpoints stop frames=1 restored=1 terminated=0 invalid=0\r\n"
+        site = ("linux: Wayland trap-origin stop role=ChildWorker sigtrap=Handler/Unblocked"
+                " calls C1 T101/38x2 errors T101/38x2 self_posts=1\r\n")
+        flags = dict(PROOF, breakpoint_diagnostics=True)
+        log = LOG.replace("desktop job", stats + site + "desktop job")
+        row = check(log, flags)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["trap_origin"], dict(role="ChildWorker", disposition="Handler",
+                         blocked=False, group_calls=["C1", "T101/38x2"], group_errors=["T101/38x2"],
+                         family_self_posts=1))
+        report = check(log.replace(site, site.replace("ChildWorker", "Main").replace(
+            "C1 T101/38x2 errors T101/38x2", "M3 errors")), flags)
+        self.assertEqual(report["trap_origin"]["group_calls"], ["M3"])
+        for old, new in (("ChildWorker", "Worker"), ("C1 ", "M1 "), ("C1 ", "C512 "),
+                         ("T101/38", "T101/134"), ("errors T101/38x2", "errors T101"),
+                         ("Handler", "/private/handler"), ("Unblocked", "0x1234"),
+                         ("self_posts=1", "self_posts=01"), ("C1 ", "C1 " * 10)):
+            bad = check(log.replace(site, site.replace(old, new)), flags)
+            self.assertEqual(bad["reason"], "invalid_breakpoint_activity")
+            self.assertNotIn("trap_origin", bad)
+            self.assertNotIn("/private/", json.dumps(bad))
+        for bad in (site + log, log + site, log.replace(stats, ""), log.replace(site, site * 2),
+                    log.replace(stats + site, site + stats),
+                    log.replace("frames=1 restored=1", "frames=0 restored=0")):
+            self.assertEqual(check(bad, flags)["reason"], "invalid_breakpoint_activity")
+
     def test_faulted_child_cannot_be_hidden_by_a_normal_parent_exit(self):
         first = "linux: Wayland child faults first groups=1\r\n"
         stop = "linux: Wayland child faults stop groups=2\r\n"
