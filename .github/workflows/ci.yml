@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+# Finish the current main build, then test the newest queued push. Each
+# PR or manual request keeps its own run, including benchmark comparisons.
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 

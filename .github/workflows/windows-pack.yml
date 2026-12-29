@@ -32,6 +32,12 @@ on:
       - 'targets/**'
       - 'rust-toolchain.toml'
 
+# Finish the current main build, then test the newest queued push. Each
+# PR or manual request keeps its own run, including benchmark comparisons.
+concurrency:
+  group: windows-pack-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
