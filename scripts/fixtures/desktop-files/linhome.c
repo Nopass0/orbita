@@ -41,11 +41,47 @@ static int signals(Word group) {
 }
 #endif
 
+#ifdef ALLOCATION_PROBE
+/* Use the Linux x86-64 register contract directly. No helper file or
+ * filesystem service is installed on the test disk. */
+static long reserve(long fd, long flags, long start, long length) {
+    register long len __asm__("r10") = length;
+    long result;
+    __asm__ volatile ("syscall" : "=a"(result)
+                      : "a"(285L), "D"(fd), "S"(flags), "d"(start), "r"(len)
+                      : "rcx", "r11", "memory");
+    return result;
+}
+
+static int reservation(long fd) {
+    unsigned long st[18];
+    if (reserve(fd, 1, 1, 8192)) return 51;
+    if (invoke(5, fd, (long)st, 0) || st[0] != 2 || st[6] || !st[7] ||
+        st[8] * 512 < 8193 || st[8] * 512 >= 8193 + st[7]) return 52;
+    unsigned long charge = st[8];
+    if (reserve(fd, 0, 0, 1024)) return 53;
+    if (invoke(5, fd, (long)st, 0) || st[6] != 1024 || st[8] != charge ||
+        invoke(8, fd, 0, 1) != 0) return 54;
+    return 0;
+}
+
+static int commit_prefix(long fd, unsigned long bytes) {
+    unsigned long st[18];
+    if (invoke(77, fd, bytes, 0) || invoke(5, fd, (long)st, 0) || st[6] != bytes ||
+        !st[7] || st[8]*512 != st[7]) return 55;
+    return 0;
+}
+#endif
+
 static int save(void) {
     static const char input[] = "deskseed";
     static const char output[] = "linresult";
     static const char prefix[] = "linux:";
+#ifdef ALLOCATION_PROBE
+    static const char message[] = "linux reserved and saved\n";
+#else
     static const char message[] = "linux saved\n";
+#endif
     enum { capacity = 64 };
 #ifdef STACK_PROBE
     Word group = stack_group();
@@ -63,8 +99,16 @@ static int save(void) {
     if (invoke(3, fd, 0, 0)) return 13;
     fd = invoke(2, (long)output, 1 | 64 | 128, 0600); /* O_WRONLY|O_CREAT|O_EXCL */
     if (fd < 0) return 14;
+#ifdef ALLOCATION_PROBE
+    int rc = reservation(fd);
+    if (rc) return rc;
+#endif
     if (invoke(1, fd, (long)prefix, sizeof(prefix)-1) != sizeof(prefix)-1) return 15;
     if (invoke(1, fd, (long)bytes, n) != n) return 16;
+#ifdef ALLOCATION_PROBE
+    rc = commit_prefix(fd, sizeof(prefix)-1 + n);
+    if (rc) return rc;
+#endif
     if (invoke(74, fd, 0, 0)) return 17; /* fsync */
     if (invoke(3, fd, 0, 0)) return 18;
     return invoke(1, 1, (long)message, sizeof(message)-1) == sizeof(message)-1 ? 0 : 19;

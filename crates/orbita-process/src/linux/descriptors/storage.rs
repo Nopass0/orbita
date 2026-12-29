@@ -243,6 +243,7 @@ impl Storage {
             },
             1,
             false,
+            BlockSize(4096),
         )
     }
 
@@ -252,7 +253,9 @@ impl Storage {
         meta: InodeMetadata,
         dev: u64,
         deleted: bool,
+        unit: BlockSize,
     ) -> Result<u64> {
+        let unit = unit.as_u64();
         let mut stat = [0; 144]; // Linux x86-64 struct stat
         stat[..8].copy_from_slice(&dev.to_le_bytes());
         stat[8..16].copy_from_slice(&meta.inode.0.to_le_bytes());
@@ -268,8 +271,9 @@ impl Storage {
         stat[28..32].copy_from_slice(&meta.uid.to_le_bytes());
         stat[32..36].copy_from_slice(&meta.gid.to_le_bytes());
         stat[48..56].copy_from_slice(&meta.size_bytes.to_le_bytes());
-        stat[56..64].copy_from_slice(&4096u64.to_le_bytes());
-        stat[64..72].copy_from_slice(&meta.size_bytes.div_ceil(512).to_le_bytes());
+        stat[56..64].copy_from_slice(&unit.to_le_bytes());
+        let sectors = meta.blocks.saturating_mul(unit).div_ceil(512);
+        stat[64..72].copy_from_slice(&sectors.to_le_bytes());
         put(mem, out, &stat)
     }
 
@@ -535,7 +539,7 @@ impl Storage {
     // A private descriptor never needs to unwind, even with a desktop mount.
     pub(in crate::linux) fn owner(&self, files: &Files, nr: u64, fd: u64) -> Option<bool> {
         match nr {
-            0 | 1 | 5 | 8 | 17 | 18 | 73..=75 | 77 | 81 | 91 | 217 => {
+            0 | 1 | 5 | 8 | 17 | 18 | 73..=75 | 77 | 81 | 91 | 217 | 285 => {
                 Some(files.handle(fd).ok()?.desktop.is_some())
             }
             2
@@ -586,12 +590,14 @@ impl Storage {
                 0 | 1 | 17 | 18 => return self.transfer(files, mem, nr, args, home.as_deref_mut()),
                 5 => {
                     if let Some(h) = &files.handle(a)?.desktop {
+                        let view = home.as_deref().ok_or(DENIED)?;
                         return Self::stat(
                             mem,
                             b,
-                            h.stat(home.as_deref().ok_or(DENIED)?).map_err(errno)?,
+                            h.stat(view).map_err(errno)?,
                             2,
                             h.is_deleted(),
+                            view.block_size(),
                         );
                     }
                     let meta = self
@@ -628,6 +634,27 @@ impl Storage {
                     if let Some(h) = &files.handle(a)?.desktop {
                         h.flush(home.as_deref_mut().ok_or(DENIED)?).map_err(errno)?;
                     }
+                    return Ok(0);
+                }
+                285 => {
+                    if (c as i64) < 0 || (d as i64) <= 0 {
+                        return Err(INVALID);
+                    }
+                    if b & !1 != 0 {
+                        return Err(-95i64 as u64);
+                    }
+                    let flags = files.object(files.id(a).ok_or(BAD_FD)?).ok_or(BAD_FD)?.flags;
+                    if flags & PATH != 0 || flags & 3 == 0 {
+                        return Err(BAD_FD);
+                    }
+                    let end = c.checked_add(d).filter(|&v| v <= i64::MAX as u64)
+                        .ok_or(-27i64 as u64)?;
+                    let held = files.handle(a)?;
+                    if let Some(h) = &held.desktop {
+                        h.allocate(home.as_deref_mut().ok_or(DENIED)?, end, b == 1)
+                    } else {
+                        self.private.volume()?.allocate_file_at(held.inode, end, b == 1)
+                    }.map_err(errno)?;
                     return Ok(0);
                 }
                 77 => {
@@ -719,10 +746,11 @@ impl Storage {
                         let dir = core::str::from_utf8(cwd).map_err(|_| INVALID)?;
                         if desktop::contains(dir) {
                             let meta = view.lookup(dir, AccessRequest::NONE).map_err(errno)?;
-                            return Self::stat(mem, c, meta, 2, false);
+                            return Self::stat(mem, c, meta, 2, false, view.block_size());
                         }
                     } else if let Some(h) = &files.handle(a)?.desktop {
-                        return Self::stat(mem, c, h.stat(view).map_err(errno)?, 2, h.is_deleted());
+                        return Self::stat(mem, c, h.stat(view).map_err(errno)?, 2,
+                                          h.is_deleted(), view.block_size());
                     }
                 }
                 let meta = if a as i32 == -100 {

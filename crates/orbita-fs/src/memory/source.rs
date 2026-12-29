@@ -261,18 +261,21 @@ impl FileData {
 
     // Reserve before committing a change. A cold read typically has a
     // single owner, so even a large partial write can reuse its allocation.
-    pub(super) fn editable(&mut self, size: usize, preserve: bool) -> Result<&mut [u8], FsError> {
+    pub(super) fn editable(
+        &mut self, size: usize, capacity: usize, preserve: bool,
+    ) -> Result<&mut [u8], FsError> {
+        debug_assert!(capacity >= size);
         let unique = match self {
             Self::Resident(data) => Arc::get_mut(data).is_some(),
             Self::Deferred { .. } => false,
         };
         if !unique {
             let bytes = if preserve {
-                owned_bytes(self.load()?, size)?
+                owned_bytes(self.load()?, capacity)?
             } else {
                 let mut bytes = Vec::new();
                 bytes
-                    .try_reserve_exact(size)
+                    .try_reserve_exact(capacity)
                     .map_err(|_| FsError::NoSpace)?;
                 bytes
             };
@@ -282,8 +285,16 @@ impl FileData {
             unreachable!()
         };
         let data = Arc::get_mut(data).unwrap();
-        data.try_reserve(size.saturating_sub(data.len()))
-            .map_err(|_| FsError::NoSpace)?;
+        if capacity == 0 {
+            *data = Vec::new();
+            return Ok(data);
+        }
+        let additional = capacity.saturating_sub(data.len());
+        if capacity > size {
+            data.try_reserve_exact(additional)
+        } else {
+            data.try_reserve(additional)
+        }.map_err(|_| FsError::NoSpace)?;
         data.resize(size, 0);
         Ok(data)
     }

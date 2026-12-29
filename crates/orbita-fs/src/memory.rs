@@ -1,3 +1,5 @@
+mod allocation;
+use allocation::FileChange;
 mod desktop;
 pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle};
 mod session;
@@ -485,7 +487,7 @@ impl MemoryVolume {
         // A write covering all old bytes must also work if the medium
         // has disappeared. Only an untouched prefix or suffix needs a read.
         let preserve = old != 0 && (offset != 0 || end < old);
-        self.edit_file(inode, old.max(end), preserve, |data| {
+        self.edit_file(inode, FileChange::Write(old.max(end)), preserve, |data| {
             data[offset..end].copy_from_slice(bytes);
         })?;
         Ok(end > old)
@@ -494,25 +496,26 @@ impl MemoryVolume {
     // Validate permissions and quota before loading. A failed load or
     // allocation must leave even the inode generation unchanged.
     fn edit_file(
-        &mut self, inode: InodeId, size: usize, preserve: bool, edit: impl FnOnce(&mut [u8]),
+        &mut self, inode: InodeId, change: FileChange, preserve: bool, edit: impl FnOnce(&mut [u8]),
     ) -> Result<(), FsError> {
         self.session_access(inode, true)?;
         let block_size = self.geometry.block_size;
-        let old = self.nodes.get(&inode).ok_or(FsError::NotFound)?.metadata.blocks;
-        let blocks = (size as u64).div_ceil(block_size.as_u64());
+        let meta = self.nodes.get(&inode).ok_or(FsError::NotFound)?.metadata;
+        let plan = change.plan(meta, block_size)?;
         self.collect_desktop_orphans();
-        if blocks > old && blocks - old > self.build_space_stats().free_blocks {
+        if plan.blocks > meta.blocks && plan.blocks - meta.blocks > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
         let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
         let MemoryNodeData::File(file) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        edit(file.editable(size, preserve)?);
+        edit(file.editable(plan.size, plan.capacity_for(file), preserve)?);
         self.watched.invalidate(inode);
         self.revision = self.revision.wrapping_add(1);
         node.metadata.generation = self.revision;
         Self::update_file_blocks(node, block_size);
+        node.metadata.blocks = plan.blocks;
         self.release_borrows();
         Ok(())
     }
@@ -728,10 +731,12 @@ impl MemoryVolume {
             return Err(FsError::IsDirectory);
         }
         let size = usize::try_from(size).map_err(|_| FsError::NoSpace)?;
-        if size != 0 && meta.size_bytes == size as u64 {
+        if size != 0 && meta.size_bytes == size as u64
+            && meta.blocks == meta.size_bytes.div_ceil(self.geometry.block_size.as_u64())
+        {
             return self.session_access(inode, true);
         }
-        self.edit_file(inode, size, size != 0 && meta.size_bytes != 0, |_| {})
+        self.edit_file(inode, FileChange::Resize(size), size != 0 && meta.size_bytes != 0, |_| {})
     }
 
     /// Flush a regular file selected by inode.

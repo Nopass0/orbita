@@ -137,7 +137,7 @@ impl Storage {
                     return Err(INVALID);
                 }
                 let meta = view.lookup(&name, AccessRequest::NONE).map_err(errno)?;
-                Self::stat(mem, if nr == 262 { c } else { b }, meta, 2, false)
+                Self::stat(mem, if nr == 262 { c } else { b }, meta, 2, false, view.block_size())
             }
             21 | 269 | 439 => {
                 let rights = if nr == 21 { b } else { c };

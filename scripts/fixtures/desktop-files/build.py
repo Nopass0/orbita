@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--raw-pe", action="store_true",
                         help="deliver the original Win64 executable instead of a Windows ORBIMG")
+    parser.add_argument("--allocate", action="store_true",
+                        help="reserve, extend and trim the real desktop file before Win64 reads it")
     parser.add_argument("--stack-probe", action="store_true",
                         help="exercise separated user and kernel stack accesses on the guest")
     parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
@@ -48,7 +50,8 @@ def main():
                  "-fno-stack-protector", "-fno-asynchronous-unwind-tables"]
         if args.stack_probe:
             flags.append("-DSTACK_PROBE")
-        run(args.clang, "--target=x86_64-linux-gnu", *flags, "-fno-pic", "-mstackrealign",
+        linux = ["-DALLOCATION_PROBE"] if args.allocate else []
+        run(args.clang, "--target=x86_64-linux-gnu", *flags, *linux, "-fno-pic", "-mstackrealign",
             HERE / "linhome.c", "-o", "linhome.o")
         run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
             "linhome.o", "-o", "linhome")

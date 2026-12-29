@@ -112,13 +112,14 @@ impl<'a> Machine<'a> {
     }
 
     pub(super) fn desktop_stat(&self, mut m: InodeMetadata) -> Result<[u8; 144]> {
-        let uid = self.desktop_files.as_ref().ok_or(9)?.login_uid();
+        let view = self.desktop_files.as_ref().ok_or(9)?;
+        let uid = view.login_uid();
         let ns = self.family.userns();
         // Only the authenticated desktop owner has an identity in this
         // process namespace. Never use projected numbers for permission checks.
         m.uid = if m.uid == uid { ns.uid() } else { 65534 };
         m.gid = if m.gid == uid { ns.gid() } else { 65534 };
-        Ok(stat(m))
+        Ok(stat(m, view.block_size().as_u64()))
     }
 
     pub(super) fn desktop_chmod(&mut self, path: &str, fd: Option<i32>, mode: u64) -> Result<u64> {
@@ -334,7 +335,7 @@ impl<'a> Machine<'a> {
 
 /// x86-64 stat layout. Use a separate device number so a private package
 /// inode never compares equal to an unrelated object on the native volume.
-pub(super) fn stat(m: InodeMetadata) -> [u8; 144] {
+fn stat(m: InodeMetadata, unit: u64) -> [u8; 144] {
     let mut b = [0; 144];
     let kind = if m.is_directory() {
         0o040000u64
@@ -349,8 +350,9 @@ pub(super) fn stat(m: InodeMetadata) -> [u8; 144] {
         (24, mode | (u64::from(m.uid) << 32)),
         (32, u64::from(m.gid)),
         (48, m.size_bytes),
-        (56, 4096),
-        (64, m.size_bytes.div_ceil(512)),
+        (56, unit),
+        // st_blocks counts 512-byte units, even on a 4 KiB volume.
+        (64, m.blocks.saturating_mul(unit).div_ceil(512)),
     ] {
         b[off..off + 8].copy_from_slice(&value.to_le_bytes());
     }

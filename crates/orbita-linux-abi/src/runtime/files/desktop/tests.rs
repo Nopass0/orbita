@@ -2,6 +2,7 @@
 //! Orbita volume independently once control has returned to the desktop.
 use super::*;
 
+mod allocation;
 mod rename;
 mod reopen;
 mod unlink;
@@ -206,7 +207,9 @@ fn statfs_and_fdinfo_refer_to_the_desktop_and_chmod_changes_reopening() {
         assert_eq!(m.files(89, [p, addr, 8, 0, 0, 0]), Err(22));
         assert_eq!(m.files(90, [p, 0o640, 0, 0, 0, 0]), Ok(0));
         assert_eq!(m.files(21, [p, 2, 0, 0, 0, 0]), Ok(0));
-        assert_eq!(m.files(285, [fd, 0, 0, 32, 0, 0]), Err(95));
+        assert_eq!(m.files(285, [fd, 0, 0, 32, 0, 0]), Ok(0));
+        assert_eq!(m.files(5, [fd, addr, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(addr + 48), Ok(32));
         assert_eq!(m.files(132, [p, 0, 0, 0, 0, 0]), Err(95));
         assert!(!m.fs.modes.contains_key("/home/user/seed"));
         assert!(!m.fs.times.contains_key("/home/user/seed"));

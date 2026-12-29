@@ -282,7 +282,8 @@ impl DesktopDescription {
             .checked_add(bytes.len() as u64)
             .ok_or(FsError::NoSpace)?;
         if !bytes.is_empty() {
-            self.edit(view, size.max(end), |data| {
+            let len = usize::try_from(size.max(end)).map_err(|_| FsError::NoSpace)?;
+            self.edit(view, FileChange::Write(len), |data| {
                 data[start as usize..end as usize].copy_from_slice(bytes)
             })?;
         }
@@ -297,30 +298,59 @@ impl DesktopDescription {
         if !self.handle.access.write {
             return Err(FsError::InvalidHandle);
         }
-        self.edit(view, size, |_| {})
+        let len = usize::try_from(size).map_err(|_| FsError::NoSpace)?;
+        self.edit(view, FileChange::Resize(len), |_| {})
+    }
+
+    /// Preallocate dense storage through the exclusive byte offset `end`.
+    /// The current volume charges the reservation to the original inode,
+    /// including after unlink. Return whether the visible file grew. With
+    /// `keep_size`, readers still stop at the original end of file.
+    pub fn allocate(
+        &self,
+        view: &mut DesktopFiles<'_>,
+        end: u64,
+        keep_size: bool,
+    ) -> Result<bool, FsError> {
+        if !self.handle.access.write {
+            return Err(FsError::InvalidHandle);
+        }
+        let current = self.stat(view)?;
+        if !self.is_deleted() {
+            return view.fs.allocate_file_at(self.handle.inode, end, keep_size);
+        }
+        if !current.is_file() {
+            return Err(FsError::IsDirectory);
+        }
+        if end <= current.size_bytes {
+            return Ok(false);
+        }
+        let end = usize::try_from(end).map_err(|_| FsError::NoSpace)?;
+        self.edit(view, FileChange::Allocate { end, keep_size }, |_| {})?;
+        Ok(!keep_size)
     }
 
     fn edit(
         &self,
         view: &mut DesktopFiles<'_>,
-        size: u64,
+        change: FileChange,
         edit: impl FnOnce(&mut [u8]),
     ) -> Result<(), FsError> {
         view.fs.collect_desktop_orphans();
         let index = view.orphan_index(self)?;
         let block_size = view.fs.geometry.block_size;
-        let old = view.fs.desktop_orphans[index].node.metadata.blocks;
-        let blocks = size.div_ceil(block_size.as_u64());
-        if blocks > old && blocks - old > view.fs.build_space_stats().free_blocks {
+        let meta = view.fs.desktop_orphans[index].node.metadata;
+        let plan = change.plan(meta, block_size)?;
+        if plan.blocks > meta.blocks && plan.blocks - meta.blocks > view.fs.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
-        let size = usize::try_from(size).map_err(|_| FsError::NoSpace)?;
         let node = &mut view.fs.desktop_orphans[index].node;
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::Corrupted);
         };
-        edit(data.editable(size, true)?);
+        edit(data.editable(plan.size, plan.capacity_for(data), true)?);
         MemoryVolume::update_file_blocks(node, block_size);
+        node.metadata.blocks = plan.blocks;
         Ok(())
     }
 

@@ -345,6 +345,11 @@ impl<'a> DesktopFiles<'a> {
         Ok(listing.entries)
     }
 
+    /// Size of an allocation unit without walking the volume for free space.
+    pub fn block_size(&self) -> BlockSize {
+        self.fs.geometry.block_size
+    }
+
     /// Report space on this volume. This walks filesystem metadata only when
     /// requested by the process. Opening an application never calls it.
     pub fn space(&self) -> VolumeSpaceStats {
@@ -434,5 +439,7 @@ pub(super) use orphan::Orphan;
 mod replace;
 mod scan;
 
+#[cfg(test)]
+mod allocation_tests;
 #[cfg(test)]
 mod tests;

@@ -53,6 +53,7 @@ impl Storage {
                     meta,
                     2,
                     description.is_deleted(),
+                    view.block_size(),
                 )
             }
             89 | 267 => {

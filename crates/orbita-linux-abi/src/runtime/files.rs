@@ -1324,8 +1324,18 @@ impl Machine<'_> {
                 if desc.status() & 3 == 0 {
                     return Err(9);
                 }
-                if desc.user_control().is_some() || desc.desktop_file().is_some() {
+                if desc.user_control().is_some() {
                     return Err(95);
+                }
+                if let Some(file) = desc.desktop.clone() {
+                    let end = c.checked_add(d).filter(|&v| v <= i64::MAX as u64).ok_or(27)?;
+                    let key = desc.current_path().into_owned();
+                    let grew = file.allocate(self.desktop_files.as_mut().ok_or(9)?, end, b & KEEP_SIZE != 0)
+                        .map_err(desktop::errno)?;
+                    if grew && !file.is_deleted() {
+                        self.changed(&key, false);
+                    }
+                    return Ok(0);
                 }
                 if self.events.has(fd) {
                     return Err(29);

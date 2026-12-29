@@ -349,6 +349,7 @@ fn positional_io_checks_offsets_and_keeps_cursors_shared_only_on_dup() {
 mod active_home {
     #[cfg(feature = "console-profile")]
     mod pending;
+    mod allocation;
     mod rename;
     use super::*;
     use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
