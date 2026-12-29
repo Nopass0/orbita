@@ -6,33 +6,62 @@ const LIMIT: u16 = 64;
 const SECOND: u64 = 1_000_000_000;
 
 /// Ordinary builds return only the number of successful same-root replies.
-#[cfg(not(feature = "repeat-profile"))]
+#[cfg(not(any(feature = "repeat-profile", feature = "source-outcome")))]
 pub type LocalReplies = u16;
 
-/// One stopped frame's reply count and the last two local numbers of a
-/// full batch. No arguments, user addresses or results are retained.
-#[cfg(feature = "repeat-profile")]
+/// Diagnostics travel with this validated entry, including when a fault
+/// follows a batch of local replies. No task-global last-fault slot.
+#[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LocalReplies {
     count: u16,
+    #[cfg(feature = "repeat-profile")]
     pub(crate) tail: [u8; 2],
+    #[cfg(feature = "source-outcome")]
+    pub(crate) fault: [u8; 4],
 }
 
-#[cfg(feature = "repeat-profile")]
+#[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
 impl LocalReplies {
-    /// After the first successful local reply, an image fault disables
-    /// further local service. Never combine two different batches.
+    /// The second entry can contain the fatal stop even when it completed
+    /// no new local replies. Preserve the original count and overflow rules.
     pub fn checked_add(self, next: Self) -> Option<Self> {
-        match (self.count, next.count) {
-            (0, _) => Some(next),
-            (_, 0) => Some(self),
-            _ => None,
-        }
+        #[cfg(feature = "repeat-profile")]
+        let merged = match (self.count, next.count) {
+            (0, _) => next,
+            (_, 0) => self,
+            _ => return None,
+        };
+        #[cfg(not(feature = "repeat-profile"))]
+        let merged = Self { count: self.count.checked_add(next.count)?, ..self };
+        #[cfg(feature = "source-outcome")]
+        let merged = Self { fault: next.fault, ..merged };
+        Some(merged)
     }
 
     #[cfg(test)]
     pub(crate) fn count_only(count: u16) -> Self {
-        Self { count, tail: [0; 2] }
+        Self { count, ..Self::default() }
+    }
+
+    /// Accept only the architecture's closed exception categories for a
+    /// dynamic stack. The observer may not return a guest-controlled value.
+    #[cfg(feature = "source-outcome")]
+    pub fn with_exception(mut self, class: [u8; 4]) -> Self {
+        self.fault = match class {
+            [1..=3 | 6, 0, 0, 1 | 5] | [4 | 5, 1..=3, 1 | 5, 1 | 5] => class,
+            _ => [0; 4],
+        };
+        self
+    }
+
+    /// A stopped unresolved image/stack permission check, distinct from
+    /// an exception observed by the architecture's fatal CPL3 handler.
+    #[cfg(feature = "source-outcome")]
+    pub fn with_page_denial(mut self, error: u64) -> Self {
+        let access = match error { 4 => 1, 6 => 2, 20 => 3, _ => 0 };
+        self.fault = [7, access, 0, 0];
+        self
     }
 }
 
@@ -76,15 +105,21 @@ impl LocalCalls {
 
     /// Return the accounting for this stopped entry along with its CPU time.
     pub fn snapshot(&self) -> LocalReplies {
-        #[cfg(feature = "repeat-profile")]
-        return LocalReplies { count: self.completed, tail: self.tail };
-        #[cfg(not(feature = "repeat-profile"))]
+        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
+        return LocalReplies {
+            count: self.completed,
+            #[cfg(feature = "repeat-profile")]
+            tail: self.tail,
+            #[cfg(feature = "source-outcome")]
+            fault: [0; 4],
+        };
+        #[cfg(not(any(feature = "repeat-profile", feature = "source-outcome")))]
         self.completed
     }
 
     /// Read the same reply count in ordinary and diagnostic kernels.
     pub fn count(batch: LocalReplies) -> u16 {
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
         let batch = batch.count;
         batch
     }
@@ -209,6 +244,27 @@ mod tests {
         assert_eq!(empty.checked_add(full), Some(full));
         assert_eq!(full.checked_add(empty), Some(full));
         assert_eq!(full.checked_add(full), None);
+    }
+
+    #[cfg(feature = "source-outcome")]
+    #[test]
+    fn fault_is_attached_only_to_the_current_entry_after_any_local_batch() {
+        let empty = LocalReplies::default();
+        let prior = LocalReplies::count_only(7);
+        for raw in [[1, 0, 0, 5], [2, 0, 0, 5], [3, 0, 0, 1],
+                    [4, 3, 5, 5], [5, 2, 1, 5], [6, 0, 0, 1]] {
+            let end = prior.checked_add(empty.with_exception(raw)).unwrap();
+            assert_eq!(LocalCalls::count(end), 7);
+            assert_eq!(end.fault, raw);
+            assert_eq!(end.checked_add(empty).unwrap().fault, [0; 4]);
+        }
+        for bad in [[0, 0, 0, 1], [9, 3, 5, 5], [2, 1, 0, 5], [5, 3, 7, 5], [4, 1, 1, 99]] {
+            assert_eq!(empty.with_exception(bad), empty);
+        }
+        assert_eq!(prior.with_page_denial(20).fault, [7, 3, 0, 0]);
+        assert_eq!(prior.with_page_denial(u64::MAX).fault, [7, 0, 0, 0]);
+        #[cfg(not(feature = "repeat-profile"))]
+        assert!(LocalReplies::count_only(u16::MAX).checked_add(prior).is_none());
     }
 
     #[test]

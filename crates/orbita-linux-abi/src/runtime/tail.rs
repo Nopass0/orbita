@@ -89,6 +89,8 @@ impl<const N: usize> Recent<N> {
 pub(super) struct Tail {
     #[cfg(feature = "source-outcome")]
     pub(super) terminal: u8,
+    #[cfg(feature = "source-outcome")]
+    launch: outcome::Launch,
     calls: Recent<32>,
     errors: Recent<16>,
     stream: files::Stream,

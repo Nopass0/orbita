@@ -591,6 +591,15 @@ fn run_frame(
     { *LOCAL.lock() = batch; }
     #[cfg(feature = "desktop-local-profile")]
     { LOCAL.lock().batch = batch; }
+    // Scope the existing redacted CPU observer to this single verified
+    // desktop entry. A stopped BSP with no peer owns this exact CR3.
+    #[cfg(feature = "desktop-usb-outcome")]
+    let watch = (library_root() == Some(root)).then(|| {
+        // SAFETY: library_root excludes nested entries and active peers.
+        // Linux threads have no fixed shared stack. The empty interval
+        // suppresses all stack-relative claims (only low/other survive).
+        unsafe { orbita_arch_x86_64::private_fault::Watch::begin(root, 0, 0) }
+    });
     STOP_TICK.store(0, Ordering::Relaxed);
     REASON.store(0, Ordering::Relaxed);
     RUNNING.store(true, Ordering::Relaxed);
@@ -612,6 +621,8 @@ fn run_frame(
         msr::write(FS_BASE, 0);
         fs
     };
+    #[cfg(feature = "desktop-usb-outcome")]
+    let observation = watch.map(|w| w.finish());
     #[cfg(not(feature = "desktop-local-profile"))]
     let (completed, local) = LOCAL.lock().take()
         .map_or((kernel::LocalReplies::default(), 0), |(batch, ticks)| (batch.snapshot(), ticks));
@@ -632,6 +643,11 @@ fn run_frame(
         // The kill trampoline did not capture a resumable register image.
         // Only an unambiguous user kill on the same stopped root may be
         // isolated to a child. A peer still in flight invalidates the pair.
+        #[cfg(feature = "desktop-usb-outcome")]
+        let completed = match observation {
+            Some(class) if library_root() == Some(root) => completed.with_exception(class),
+            _ => completed,
+        };
         return (stopped() == Some(root)
             && !syscall::switch_pending()
             && REASON.load(Ordering::Relaxed) == 0)

@@ -675,7 +675,7 @@ impl Machine<'_> {
         number: u64,
         success: bool,
     ) -> core::result::Result<(), String> {
-        #[cfg(feature = "repeat-profile")]
+        #[cfg(any(feature = "repeat-profile", feature = "source-outcome"))]
         let completed = crate::kernel::LocalReplies::count_only(completed);
         self.after_entry(r, completed, number, success, #[cfg(feature = "repeat-profile")] None)
     }

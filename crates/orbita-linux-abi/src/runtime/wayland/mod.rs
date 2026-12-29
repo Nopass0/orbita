@@ -228,6 +228,17 @@ impl Machine<'_> {
         Ok(())
     }
 
+    #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+    pub(super) fn outcome_phase(&self) -> u8 {
+        match self.display.as_ref().and_then(|d| d.frame.metrics.as_ref()) {
+            Some(f) if f.commits != 0 => 4,
+            Some(f) if f.initial_configure => 3,
+            Some(f) if f.connected != 0 => 2,
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
     pub(super) fn service_display(&mut self) {
         if let Some(display) = &mut self.display {
             let mut cx = Pixels {

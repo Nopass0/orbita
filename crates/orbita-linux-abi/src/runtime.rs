@@ -893,6 +893,13 @@ impl<'a> Machine<'a> {
         }
         if result == Err(38) && let Some(stats) = &mut self.metrics {
             stats.unimplemented(n);
+            #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+            if stats.unsupported == 1 {
+                // Only admitted calls counted here. A filtered errno 38
+                // must not displace the first unsupported ABI operation.
+                let phase = self.outcome_phase();
+                self.tail.first_missing(n, self.family.pid() == 1, self.tid == self.family.local_pid(), phase);
+            }
         }
         if (self.display.is_some() || self.notices.is_some())
             && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
@@ -1041,6 +1048,18 @@ impl<'a> Machine<'a> {
                 });
                 #[cfg(not(feature = "tools"))]
                 let reason = reason.map(|(stop, completed, cpu)| {
+                    #[cfg(feature = "source-outcome")]
+                    if stop == Stop::UserFault {
+                        // The kill trampoline has no resumable registers.
+                        // Record this owner before a faulted child is reaped.
+                        let phase = self.outcome_phase();
+                        let pid = self.family.pid();
+                        let writer = self.capture.as_ref()
+                            .map_or([0; 3], |c| c.failure_codes(pid, self.tid));
+                        self.tail.first_fault(
+                            pid == 1, self.tid == self.family.local_pid(), phase, completed.fault, writer,
+                        );
+                    }
                     #[cfg(feature = "fork-profile")]
                     self.launch.charge(self.family.pid(), self.tid, cpu);
                     self.family.charge_cpu(&mut self.local, cpu);

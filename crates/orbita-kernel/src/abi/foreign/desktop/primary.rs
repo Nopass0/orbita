@@ -128,6 +128,8 @@ pub(super) fn enter(
             kernel::PrimaryFault::Resolved => {}
             kernel::PrimaryFault::Denied if owner.matches(page_owner()) => {
                 // Never replay the denied instruction or dispatch its registers.
+                #[cfg(feature = "desktop-usb-outcome")]
+                let completed = completed.with_page_denial(error);
                 return Some((Stop::UserFault, completed, cpu));
             }
             kernel::PrimaryFault::Denied | kernel::PrimaryFault::Failed => return None,
