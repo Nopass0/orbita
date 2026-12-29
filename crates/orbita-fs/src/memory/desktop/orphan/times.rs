@@ -112,6 +112,27 @@ mod tests {
     }
 
     #[test]
+    fn only_visible_orphan_changes_observe_the_same_clock() {
+        let mut fs = workspace();
+        fs.set_file_clock(|| Some(151));
+        let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        let file = view.open_description(FILE, A::WRITE, None, false, false, false).unwrap();
+        view.unlink_file(FILE).unwrap();
+        file.set_times(&mut view, 12, Some([Some(-1), Some(4)])).unwrap();
+        file.allocate(&mut view, 1024, true).unwrap();
+        file.write(&mut view, None, b"").unwrap();
+        assert_eq!(file.stat(&view).unwrap().times.modified_ns, Some(4));
+        file.write(&mut view, Some(0), b"x").unwrap();
+        let times = file.stat(&view).unwrap().times;
+        assert_eq!(times.accessed_ns, Some(-1));
+        assert_eq!(times.modified_ns, Some(151));
+        assert_eq!(times.changed_ns, 151);
+        file.set_times(&mut view, 20, None).unwrap();
+        file.resize(&mut view, 2).unwrap();
+        assert_eq!(file.stat(&view).unwrap().times.modified_ns, Some(151));
+    }
+
+    #[test]
     fn only_the_target_metadata_changes_even_after_an_unlink_and_recreate() {
         let mut fs = workspace();
         let original = fs.file_version(FILE).unwrap();

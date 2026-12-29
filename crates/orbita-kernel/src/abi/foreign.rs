@@ -5,6 +5,7 @@ pub(crate) mod android;
 #[cfg(any(feature = "test-source-plan", feature = "desktop-source-window"))]
 pub(crate) mod source;
 pub(super) mod desktop;
+pub(crate) use desktop::wall_ns as file_clock;
 #[cfg(all(feature = "desktop-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use desktop::private_fault_owner;
 mod dialog;

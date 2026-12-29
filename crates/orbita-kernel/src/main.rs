@@ -1301,6 +1301,9 @@ fn kernel_main(
         );
     }
 
+    // Seeded and restored documents retain their original dates. Live writes
+    // use the calibrated desktop epoch without polling the RTC on every I/O.
+    shell_fs.set_file_clock(abi::foreign::file_clock);
     console.push_line("Orbita Console ready.");
     console.push_line("Type help to see available commands.");
     console.push_line("Commands: help, ls, cat, pipes, redirects, env, apps, launch <app-id>, sh /etc/profile.sh.");

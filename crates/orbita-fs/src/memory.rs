@@ -1,4 +1,5 @@
 mod allocation;
+mod clock;
 use allocation::FileChange;
 mod desktop;
 pub use desktop::{DesktopDescription, DesktopFiles, DesktopGrant, DesktopHandle};
@@ -187,6 +188,7 @@ pub struct MemoryVolume {
     // Distinguish RAM instances even when a fresh mount reuses the same VolumeId.
     instance: usize,
     revision: u64,
+    file_clock: Option<fn() -> Option<u64>>,
     volume: VolumeId,
     geometry: BlockDeviceGeometry,
     layout: FsLayout,
@@ -272,6 +274,7 @@ impl MemoryVolume {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
             revision: 0,
+            file_clock: None,
             next_inode: 2,
             next_handle: 1,
             session: None,
@@ -415,8 +418,12 @@ impl MemoryVolume {
                 self.create_file(parent_handle, name, FileCreateOptions::default())?.inode
             }
         };
+        let clock = self.file_clock;
         let node = self.node_mut(inode)?;
         node.data = MemoryNodeData::File(replacement);
+        if existing.is_some() {
+            clock::stamp(clock, &mut node.metadata, false);
+        }
         Self::update_file_blocks(node, block_size);
         Ok(inode)
     }
@@ -519,6 +526,9 @@ impl MemoryVolume {
         node.metadata.generation = self.revision;
         Self::update_file_blocks(node, block_size);
         node.metadata.blocks = plan.blocks;
+        if plan.updates_mtime {
+            clock::stamp(self.file_clock, &mut node.metadata, false);
+        }
         self.release_borrows();
         Ok(())
     }
@@ -548,8 +558,10 @@ impl MemoryVolume {
         if blocks > old && blocks - old > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
+        let clock = self.file_clock;
         let node = self.node_mut(inode)?;
         node.data = MemoryNodeData::File(FileData::Resident(bytes));
+        clock::stamp(clock, &mut node.metadata, false);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -1497,6 +1509,7 @@ impl FilesystemVolume for MemoryVolume {
         file.desktop_names = u32::from(desktop::reserved_name(name));
         file.acl = inherited;
         self.session_new_node(parent_inode, &mut file)?;
+        clock::stamp(self.file_clock, &mut file.metadata, true);
         self.nodes.insert(inode, file);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1543,6 +1556,7 @@ impl FilesystemVolume for MemoryVolume {
         }
         directory.desktop_names = u32::from(desktop::reserved_name(name));
         self.session_new_node(parent_inode, &mut directory)?;
+        clock::stamp(self.file_clock, &mut directory.metadata, true);
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {

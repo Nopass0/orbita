@@ -66,7 +66,7 @@ fn monotonic_ns() -> u64 {
 
 /// Reuse the same RTC anchor in the Windows and desktop Linux ABIs.
 /// None leaves the caller free to consult the RTC before desktop setup.
-pub(super) fn wall_ns() -> Option<u64> {
+pub(crate) fn wall_ns() -> Option<u64> {
     let &(epoch, at) = EPOCH.get()?;
     Some(epoch.saturating_add(monotonic_ns().saturating_sub(at)))
 }

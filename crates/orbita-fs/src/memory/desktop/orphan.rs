@@ -351,6 +351,9 @@ impl DesktopDescription {
         edit(data.editable(plan.size, plan.capacity_for(data), true)?);
         MemoryVolume::update_file_blocks(node, block_size);
         node.metadata.blocks = plan.blocks;
+        if plan.updates_mtime {
+            crate::memory::clock::stamp(view.fs.file_clock, &mut node.metadata, false);
+        }
         Ok(())
     }
 

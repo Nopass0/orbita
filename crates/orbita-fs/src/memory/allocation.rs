@@ -11,6 +11,7 @@ pub(super) enum FileChange {
 
 pub(super) struct Extent {
     pub size: usize,
+    pub updates_mtime: bool,
     capacity: usize,
     retain_up_to: usize,
     pub blocks: u64,
@@ -69,7 +70,8 @@ impl FileChange {
         } else {
             0
         };
-        Ok(Extent { size, capacity, retain_up_to, blocks })
+        let updates_mtime = matches!(self, Self::Write(_)) || size != len;
+        Ok(Extent { size, capacity, retain_up_to, blocks, updates_mtime })
     }
 }
 
