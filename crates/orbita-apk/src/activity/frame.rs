@@ -18,7 +18,15 @@ impl State {
     pub(super) fn frame_visibility(&mut self, call: Call, args: &[Value]) -> Result<Option<Value>> {
         let target = args.first().ok_or(Bad)?.object()?;
         let (root, mut params) = self.object(target)?.frame.ok_or(Error::Framework)?;
-        if self.content != Some(root) || !self.created || self.pending.is_some() || target == root {
+        // Detached inflation can prepare a subtree before publication.
+        // Replaced roots no longer carry this right.
+        if (self.content != Some(root)
+            && !self.fragments.mounted(root)
+            && !self.object(root)?.detached)
+            || !self.created
+            || self.pending.is_some()
+            || target == root
+        {
             return Err(Error::Framework);
         }
         match (call, args) {

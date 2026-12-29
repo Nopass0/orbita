@@ -154,12 +154,23 @@ class PhoneCi(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ci.scenario(name)
 
+    def test_each_fragment_reopens_from_its_own_signed_package(self):
+        for name, other, cost in [("fragment", "args", (31, 37)), ("args", "fragment", (43, 49))]:
+            self.assertEqual(ci.scenario(name), (["qemu-apk-fragment.py", "--app", name],
+                             ("opened", "pressed", "reopened", "pressed-again"),
+                             ((2, 2), cost, (4, 4)) * 2))
+            with patch.dict(ci.FRAGMENTS["DIGESTS"], {name: ci.FRAGMENTS["DIGESTS"][other]}):
+                with self.assertRaises(ValueError):
+                    ci.scenario(name)
+        with self.assertRaises(ValueError):
+            ci.FRAGMENTS["inputs"]("other")
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
-                                    "sessionowner", "palette", "frame", "shade"))
+                                    "sessionowner", "palette", "frame", "shade", "fragment", "args"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -311,8 +322,9 @@ class PhoneCi(unittest.TestCase):
             if name in ci.COUNTERS:
                 apk = ROOT / "crates/orbita-apk/tests" / name / ci.COUNTERS[name][1]
                 saved = "/home/user/Android/dev.orbita." + name + ".apk"
-            elif name in ci.WINDOWS["DIGESTS"]:
-                apk, source, saved = ci.WINDOWS["inputs"](name)
+            elif name in ci.WINDOWS["DIGESTS"] or name in ci.FRAGMENTS["DIGESTS"]:
+                family = ci.WINDOWS if name in ci.WINDOWS["DIGESTS"] else ci.FRAGMENTS
+                apk, source, saved = family["inputs"](name)
                 self.assertEqual(source, f"/home/user/Загрузки/{name.capitalize()}.apk")
                 self.assertEqual(saved, f"/home/user/Android/dev.orbita.{name}.apk")
             else:

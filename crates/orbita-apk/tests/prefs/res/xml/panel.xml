@@ -1,0 +1,9 @@
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <PreferenceCategory android:title="Reading" android:key="reading">
+        <ListPreference android:title="Font size" android:key="font"
+            android:entries="@array/labels" android:entryValues="@array/values"
+            android:summary="%s" android:defaultValue="medium" />
+        <CheckBoxPreference android:title="Margins" android:key="margins"
+            android:defaultValue="true" />
+    </PreferenceCategory>
+</PreferenceScreen>

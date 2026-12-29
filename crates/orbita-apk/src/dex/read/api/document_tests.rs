@@ -80,7 +80,11 @@ fn fragment(
                 4
             }
             0x22..=0x24 => {
-                let ty = if opcode == 0x22 {
+                let ty = if opcode == 0x22
+                    && calls.first() == Some(&Call::Navigate(Navigation::Bundle(BundleOp::Init)))
+                {
+                    intents::bundle::CLASS
+                } else if opcode == 0x22 {
                     intents::INTENT
                 } else {
                     STRING_ARRAY
@@ -356,6 +360,60 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         "7eeb379c491a6ef8a3745fa7303e3256d1e11fc37a95294fe41581e1cef1a676",
     );
     let index = DexIndex::inspect(&apk).unwrap();
+    // Real R8 names carry no enclosing Activity prefix. The first
+    // listener binds to the preference fragment, the second to the
+    // viewer fragment. Neither is an Activity callback.
+    use classes::capture::{self, Owner};
+    let unit = Tables::read(&index.parts[0], &mut link::Budget::default()).unwrap();
+    for (name, owner, preference) in [("La/a;", "La/b;", true), ("La/d;", "La/f;", false)] {
+        let class = index.find(name).unwrap();
+        let binding = capture::read(&unit, class.offset(&unit.d).unwrap()).unwrap();
+        let id = unit
+            .type_names()
+            .iter()
+            .position(|ty| *ty == owner)
+            .unwrap();
+        assert_eq!(
+            binding,
+            if preference {
+                Owner::PreferenceFragment(id)
+            } else {
+                Owner::Fragment(id)
+            }
+        );
+    }
+    // Actual detached inflation and four lookups in the same fragment.
+    // The host does not attach this tree or call any lifecycle method.
+    let view = (
+        "La/f;",
+        "onCreateView",
+        "(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;",
+        0x1718,
+    );
+    fragment(
+        &index,
+        view,
+        0..15,
+        &[],
+        &[Call::InflateDetached, Call::FindDescendant],
+    );
+    for range in [35..42, 46..52, 64..71] {
+        fragment(&index, view, range, &[], &[Call::FindDescendant]);
+    }
+    fragment(
+        &index,
+        view,
+        77..81,
+        &[],
+        &[Call::Fragment(FragmentOp::GetArguments)],
+    );
+    fragment(
+        &index,
+        view,
+        83..89,
+        &["strUri"],
+        &[Call::Navigate(Navigation::Bundle(BundleOp::ReadText))],
+    );
     // Android passes GONE as 8 to View.setVisibility. These are the
     // original constant and invoke, after the unresolved SDK check.
     fragment(
@@ -494,6 +552,7 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     // never changes the installer's checks or creates launch authority.
     let package = crate::Package::inspect(apk.clone()).unwrap();
     assert_eq!(package.info().id, "com.github.nclok1405.textviewer");
+    assert_eq!(package.installable(), Err(Error::Framework));
     std::println!(
         "TextViewer package eligibility {:?}, no launch",
         package.installable()
@@ -585,13 +644,53 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         (name.as_str(), proto.descriptor.as_str()),
         ("getFragmentManager", "()Landroid/app/FragmentManager;")
     );
-    assert!(matches!(
-        Target::framework(ACTIVITY, false, &name, &proto),
-        Err(Error::Framework)
-    ));
-    std::println!(
-        "TextViewer main layout is a FrameLayout. Activity.getFragmentManager remains unsupported at pc=60"
+    use FragmentOp as F;
+    // Original manager and transaction tail. No URI, fragment receiver,
+    // SDK level, menu callback or lifecycle completion is supplied.
+    fragment(&index, activity, 60..64, &[], &[Call::Fragment(F::Manager)]);
+    fragment(
+        &index,
+        activity,
+        97..111,
+        &["strUri"],
+        &[
+            Call::Navigate(Navigation::Bundle(BundleOp::Init)),
+            Call::Navigate(Navigation::UriText),
+            Call::Navigate(Navigation::Bundle(BundleOp::PutText)),
+        ],
     );
+    fragment(
+        &index,
+        activity,
+        116..119,
+        &[],
+        &[Call::Fragment(F::SetArguments)],
+    );
+    fragment(
+        &index,
+        activity,
+        125..142,
+        &["main"],
+        &[
+            Call::Fragment(F::Begin),
+            Call::Fragment(F::Replace),
+            Call::Fragment(F::Commit),
+        ],
+    );
+    for (method, signature, at, op) in [
+        ("<init>", "()V", 0x1ba4, F::BaseInit),
+        ("onAttach", "(Landroid/app/Activity;)V", 0x1ef8, F::Attach),
+        ("onCreate", BUNDLE, 0x1f18, F::Create),
+        ("onResume", "()V", 0x20e8, F::Resume),
+    ] {
+        fragment(
+            &index,
+            ("La/f;", method, signature, at),
+            0..3,
+            &[],
+            &[Call::Fragment(op)],
+        );
+    }
     let callback = (
         screen,
         "onSharedPreferenceChanged",

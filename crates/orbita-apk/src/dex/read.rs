@@ -17,6 +17,9 @@ pub use api::{
     StartupClass,
 };
 pub(crate) use application::Application;
+mod fragments;
+pub(super) use fragments::fragment_import;
+pub(crate) use fragments::{Fragment, FragmentOp};
 mod factory;
 pub(crate) use factory::{Component, Factory};
 pub(super) use factory::{FACTORY, factory_import};
@@ -291,6 +294,7 @@ impl Program {
             entry: usize::MAX,
             factory: None,
             provider: None,
+            fragment: None,
             application: None,
             screens: BTreeMap::new(),
             screen_names: None,
@@ -540,6 +544,7 @@ impl<'a> Tables<'a> {
             lineage,
             factory,
             provider,
+            fragment,
             owner,
             client,
             listeners,
@@ -562,6 +567,12 @@ impl<'a> Tables<'a> {
             out.entry = screen_ids[&owner];
         }
         let method_base = out.methods.len();
+        if let Some(definition) = &fragment {
+            if owner == usize::MAX || links.screens.len() != 1 || out.fragment.is_some() {
+                return Err(Error::Framework);
+            }
+            out.fragment = Some(definition.bind(method_base)?);
+        }
         let mut imports =
             links
                 .registry
@@ -584,13 +595,12 @@ impl<'a> Tables<'a> {
             strings: string_base as u16,
             arrays: out.arrays.len() as u8,
         };
-        let mut handlers = BTreeMap::new();
-        for (id, screen) in listeners {
-            if !screens.contains_key(&screen) {
+        let mut handlers = listeners;
+        for (&id, listener) in &mut handlers {
+            if !screens.contains_key(&listener.owner) {
                 return Err(Error::Framework);
             }
-            let count = field_owners.iter().filter(|&&i| i == id).count();
-            handlers.insert(id, listeners::Definition::new(screen, count));
+            listener.fields = field_owners.iter().filter(|&&i| i == id).count();
         }
         let mut targets = Vec::new();
         let mut clinit = None;
@@ -604,6 +614,12 @@ impl<'a> Tables<'a> {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
             let owner_name = class(m.class)?;
+            if let Some(definition) = &fragment
+                && m.class == definition.owner
+            {
+                targets.push(definition.target(i, name, proto)?);
+                continue;
+            }
             if let Some(definition) = &factory
                 && m.class == definition.owner
             {
@@ -678,6 +694,9 @@ impl<'a> Tables<'a> {
                     name,
                     proto,
                 )?;
+                if matches!(target.call, Call::Fragment(_)) && fragment.is_none() {
+                    return Err(Error::Framework);
+                }
                 if target.call == Call::LoadClass {
                     out.loader_names.get_or_insert_with(Vec::new);
                 }
@@ -1040,6 +1059,12 @@ impl<'a> Tables<'a> {
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
             provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
+            if let Some(definition) = &fragment {
+                let launcher = screens
+                    .get(&out.entry)
+                    .is_some_and(|s| s.create == method_base + i);
+                definition.verify(i, launcher, &ops, registers, params)?;
+            }
             bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;

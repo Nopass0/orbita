@@ -14,6 +14,7 @@ use alloc::{
 
 mod archives;
 mod contexts;
+mod fragments;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 mod bytes;
@@ -384,6 +385,10 @@ enum Value {
     Factory,
     Provider,
     PackageLoader,
+    Inflater,
+    Fragment,
+    FragmentManager,
+    FragmentTransaction,
     This,
     Application,
     // Opaque Context passed to Application.attachBaseContext only.
@@ -527,6 +532,8 @@ struct Object {
     frame: Option<(usize, crate::resources::FrameParams)>,
     id: i32,
     ready: bool,
+    // Only the unconsumed root returned by LayoutInflater.
+    detached: bool,
     text: Value,
     hint: Value,
     max_units: u16,
@@ -564,6 +571,7 @@ impl Object {
             frame: None,
             id: -1,
             ready: false,
+            detached: false,
             text: Value::Int(0),
             hint: Value::Int(0),
             max_units: MAX_UNITS,
@@ -599,6 +607,7 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    fragments: fragments::Manager,
     factory: Option<factory::Phase>,
     provider: Option<factory::ProviderPhase>,
     groups: collections::Groups,
@@ -659,6 +668,9 @@ struct Budget {
     preference_change: Option<(u8, Value)>,
     intents: Vec<Option<intents::Draft>>,
     bundles: Vec<Option<intents::Values>>,
+    // A Fragment may alias a scalar Bundle during Activity.onCreate and
+    // the queued lifecycle. No handle survives into a later event.
+    fragment_arguments: Option<u8>,
     uris: Vec<Arc<str>>,
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
@@ -696,6 +708,7 @@ impl Budget {
             preference_change: None,
             intents: Vec::new(),
             bundles: Vec::new(),
+            fragment_arguments: None,
             uris: Vec::new(),
             builders: Vec::new(),
             transfer: None,
@@ -801,7 +814,7 @@ impl State {
         if !self.initialized || !self.created {
             return Err(Bad);
         }
-        let root = self.content.ok_or(Bad)?;
+        let root = self.display_root()?;
         // Flatten nested vertical LinearLayouts under one scrolling surface.
         // Horizontal rows retain their explicit children and cell order.
         let mut pending = vec![(root, 0usize)];
@@ -953,13 +966,32 @@ impl State {
         Ok((views, title))
     }
 
-    fn inflate(&mut self, p: &Program, id: u32) -> Result<()> {
-        let layout = p.resources.layout(id)?;
+    // Both Activity.setContentView(id) and LayoutInflater use the same
+    // checked XML nodes. A failed callback lookup drops only new objects.
+    fn inflate_tree(&mut self, p: &Program, id: u32) -> Result<usize> {
         let start = self.objects.len();
-        if layout.len() > NODES - start {
+        let layout = p.resources.layout(id)?;
+        if layout.is_empty() || layout.len() > NODES.saturating_sub(start) {
             return Err(Error::Budget);
         }
-        for item in layout {
+        self.objects
+            .try_reserve(layout.len())
+            .map_err(|_| Error::Budget)?;
+        self.append_tree(p, layout, start)
+            .inspect_err(|_| self.objects.truncate(start))?;
+        Ok(start)
+    }
+
+    fn append_tree(
+        &mut self,
+        p: &Program,
+        layout: &[crate::resources::Item],
+        start: usize,
+    ) -> Result<()> {
+        for (i, item) in layout.iter().enumerate() {
+            if item.parent.map_or(i != 0, |parent| parent >= i) {
+                return Err(Bad);
+            }
             let mut o = Object::new(item.kind);
             o.frame = item.frame.map(|frame| (start, frame));
             o.id = item.id;
@@ -1001,27 +1033,41 @@ impl State {
             }
             self.objects.push(o);
         }
-        self.content = Some(start);
         Ok(())
     }
 
     fn find(&self, id: i32) -> Result<Value> {
+        match self.content {
+            Some(root) => self.find_from(root, id),
+            None => Ok(Value::Int(0)),
+        }
+    }
+
+    // Preorder including the receiver. Equal IDs in an independent
+    // inflation cannot affect the result. The fixed stack needs no heap.
+    fn find_from(&self, root: usize, id: i32) -> Result<Value> {
         if id < 0 {
+            self.object(root)?;
             return Ok(Value::Int(0));
         }
-        let Some(root) = self.content else {
-            return Ok(Value::Int(0));
-        };
-        let mut pending = vec![root];
-        for _ in 0..NODES {
-            let Some(index) = pending.pop() else {
-                break;
-            };
+        let mut pending = [0usize; NODES];
+        let mut seen = [false; NODES];
+        pending[0] = root;
+        let mut len = 1;
+        while len != 0 {
+            len -= 1;
+            let index = pending[len];
+            if core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
+                return Err(Bad);
+            }
             let o = self.object(index)?;
             if o.id == id {
                 return Ok(Value::Object(index));
             }
-            pending.extend(o.children.iter().rev().copied());
+            for &child in o.children.iter().rev() {
+                *pending.get_mut(len).ok_or(Bad)? = child;
+                len += 1;
+            }
         }
         Ok(Value::Int(0))
     }
@@ -1126,7 +1172,50 @@ impl State {
                 }
                 return Ok(Some(Value::Int(1)));
             }
-            Inflate if this == Value::This => self.inflate(p, arg(1)?.int()? as u32)?,
+            Inflate if this == Value::This && self.fragments.idle() => {
+                self.content = Some(self.inflate_tree(p, arg(1)?.int()? as u32)?);
+            }
+            GetInflater => {
+                if args != [Value::This]
+                    || !self.initialized
+                    || !self.attached
+                    || !self.created
+                    || self.pending.is_some()
+                {
+                    return Err(Bad);
+                }
+                return Ok(Some(Value::Inflater));
+            }
+            InflateDetached => {
+                let [Value::Inflater, Value::Int(id), parent, Value::Int(0)] = args else {
+                    return Err(Error::Framework);
+                };
+                // The parent supplies context only. No attachment, no
+                // transaction and no fallback replacing the live root.
+                if !self.created
+                    || !self.attached
+                    || self.pending.is_some()
+                    || !self.fragments.permits_parent(*parent)
+                {
+                    return Err(Error::Framework);
+                }
+                match *parent {
+                    Value::Int(0) => {}
+                    Value::Object(index)
+                        if self.content == Some(index)
+                            && self.object(index)?.kind == Node::Frame => {}
+                    _ => return Err(Error::Framework),
+                }
+                let root = self.inflate_tree(p, *id as u32)?;
+                self.objects[root].detached = true;
+                return Ok(Some(Value::Object(root)));
+            }
+            FindDescendant => {
+                let [Value::Object(root), Value::Int(id)] = args else {
+                    return Err(Bad);
+                };
+                return Ok(Some(self.find_from(*root, *id)?));
+            }
             FindView if this == Value::This => return Ok(Some(self.find(arg(1)?.int()?)?)),
             TitleResource | GetString
                 if this == Value::This || (call == GetString && this == Value::Application) =>
@@ -1137,15 +1226,20 @@ impl State {
                 }
                 self.title = Some(text);
             }
-            SetContent if this == Value::This => {
+            SetContent if this == Value::This && self.fragments.idle() => {
                 let object = arg(1)?.object()?;
                 if self
                     .object(object)?
                     .frame
                     .is_some_and(|(root, _)| root != object)
+                    || self.objects.iter().any(|v| v.children.contains(&object))
                 {
                     return Err(Error::Framework);
                 }
+                if self.pending.is_some() {
+                    return Err(Error::Framework);
+                }
+                self.objects[object].detached = false;
                 self.content = Some(object);
             }
             SetTitle if this == Value::This => {
@@ -1328,8 +1422,13 @@ impl State {
 
     fn event(&mut self, p: &Program, method: usize, args: &[Value]) -> Result<()> {
         let mut budget = Budget::new(self)?;
-        self.run(p, Frame::new(p, method, args)?, &mut budget)
-            .map(|_| ())
+        self.run(p, Frame::new(p, method, args)?, &mut budget)?;
+        if method == self.screen.create
+            && let Some(plan) = p.fragment
+        {
+            self.fragment_events(p, plan, &mut budget)?;
+        }
+        Ok(())
     }
 
     fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
@@ -1516,6 +1615,12 @@ impl State {
                         return Err(Bad);
                     }
                     frame.put(dst, self.allocate_instance(class)?);
+                }
+                Op::NewFragment(dst) => {
+                    if budget.selected || budget.transfer.is_some() || p.fragment.is_none() {
+                        return Err(Error::Framework);
+                    }
+                    frame.put(dst, self.allocate_fragment(frame.method)?);
                 }
                 Op::NewListener(dst, init) => frame.put(dst, budget.listener_slot(init, None)?),
                 Op::ReadListener {
@@ -1837,6 +1942,8 @@ impl State {
                                 | Call::SetAdapter
                                 | Call::BindAdapter(_)
                                 | Call::Inflate
+                                | Call::InflateDetached
+                                | Call::Fragment(_)
                                 | Call::SetContent
                                 | Call::RequestWindowFeature
                                 | Call::SetTheme
@@ -1883,6 +1990,8 @@ impl State {
                                 | Call::SetClip
                                 | Call::NewClip
                                 | Call::Inflate
+                                | Call::InflateDetached
+                                | Call::Fragment(_)
                                 | Call::SetContent
                                 | Call::RequestWindowFeature
                                 | Call::SetTheme
@@ -1922,6 +2031,15 @@ impl State {
                             self.application_super(p, target, frame.method, frame.ip, params)?;
                             None
                         }
+                        Call::Fragment(
+                            op @ (crate::dex::FragmentOp::SetArguments
+                            | crate::dex::FragmentOp::GetArguments),
+                        ) => {
+                            frame.result =
+                                self.fragment_arguments(p, frame.method, op, params, budget)?;
+                            None
+                        }
+                        Call::Fragment(op) => self.fragment_call(p, frame, op, params)?,
                         Call::ListenerInit(id) => {
                             budget.bind_listener(p, self, id, params)?;
                             None

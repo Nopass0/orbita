@@ -127,7 +127,14 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
             // Unknown SDK-specific layouts and styles never provide fallback
             // UI. Only unqualified layouts and supported default themes are
             // bound. Icons and auxiliary XML are never interpreted as code.
-            let unused = matches!(kind.as_str(), "mipmap" | "drawable" | "style" | "xml");
+            // Resolve auxiliary XML only for a single, unqualified type.
+            // No default is selected in the presence of SDK overlays.
+            let default_xml = kind == "xml"
+                && ignored.is_empty()
+                && configuration.iter().all(|&byte| byte == 0)
+                && !rest.starts_with(&0x201u16.to_le_bytes());
+            let unused = matches!(kind.as_str(), "mipmap" | "drawable" | "style")
+                || kind == "xml" && !default_xml;
             let later_sdk = kind == "layout"
                 && configuration.len() >= 22
                 && configuration[20..22] != [0, 0]
@@ -238,20 +245,21 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                         base.insert(rid, (key_id, index));
                         table.res.strings.insert(rid, index);
                     }
-                    ("layout" | "menu", 3) => {
+                    ("layout" | "menu" | "xml", 3) => {
                         let path = text()?;
                         if !crate::segment(key)
                             || key.len() > 96
                             || !xml_path(path, key, kind)
                             || table.menus.values().any(|p| p == path)
-                            || kind == "menu" && table.paths.values().any(|p| p == path)
+                            || table.res.xml_files.values().any(|p| p == path)
+                            || kind != "layout" && table.paths.values().any(|p| p == path)
                         {
                             return Err(Bad);
                         }
-                        let (files, limit) = if kind == "menu" {
-                            (&mut table.menus, menu::MAX_MENUS)
-                        } else {
-                            (&mut table.paths, MAX_LAYOUTS)
+                        let (files, limit) = match kind.as_str() {
+                            "menu" => (&mut table.menus, menu::MAX_MENUS),
+                            "xml" => (&mut table.res.xml_files, MAX_ENTRIES),
+                            _ => (&mut table.paths, MAX_LAYOUTS),
                         };
                         if files.len() >= limit {
                             return Err(Error::Limit);
@@ -272,7 +280,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
     Ok(table)
 }
 
-/// Resolve only the canonical layout or menu entry or AAPT's shortened res/NAME.xml.
+/// Resolve only the canonical layout, menu or XML entry or AAPT's shortened res/NAME.xml.
 /// This path is never interpreted as a filesystem location.
 pub(super) fn xml_path(path: &str, key: &str, kind: &str) -> bool {
     let Some(stem) = path

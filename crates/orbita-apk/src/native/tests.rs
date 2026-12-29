@@ -1541,6 +1541,63 @@ fn signed_logbook_proves_log_sites_and_both_boolean_branches_on_both_targets() {
 }
 
 #[test]
+fn signed_fragment_screen_compiles_real_callbacks_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/fragment/Fragment.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
+    for id in [
+        page.init,
+        page.attach.unwrap(),
+        page.create.unwrap(),
+        page.resume.unwrap(),
+    ] {
+        assert_eq!(count(id, &[]), (2, 2));
+    }
+    assert_eq!(count(page.view, &[]), (3, 5));
+    assert_eq!(count(page.created.unwrap(), &[]), (7, 8));
+}
+
+#[test]
+fn signed_detached_tree_has_distinct_activity_and_view_calls_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/detached/Detached.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (18, 22));
+    assert_eq!(count(p.xml_clicks[&home.init]["change"], &[]), (4, 4));
+}
+
+#[test]
+fn signed_relocated_listener_uses_native_services_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/capture/Capture.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let home = &p.screens[&p.entry];
+    assert_eq!(p.listeners.len(), 1);
+    let (&init, handler) = p.listeners.iter().next().unwrap();
+    assert_eq!(handler.captures, [(0, 1)]);
+    assert!(p.methods[init].is_none());
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (10, 10));
+    assert_eq!(count(handler.click, &[]), (7, 7));
+}
+
+#[test]
 fn signed_frame_layers_compile_visibility_dispatch_for_both_native_targets() {
     let pkg =
         crate::Package::inspect(include_bytes!("../../tests/frame/Frame.apk").to_vec()).unwrap();
@@ -1737,4 +1794,19 @@ fn signed_shade_sites_and_branch_counts_match_both_native_targets() {
     assert_eq!(count(home.create, &[false, false]), (43, 54));
     assert_eq!(count(click["light"], &[]), (13, 15));
     assert_eq!(count(click["dark"], &[]), (13, 14));
+}
+
+#[test]
+fn signed_args_screen_compiles_the_inherited_bundle_apis_on_both_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/args/Args.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(home.create, &[false]), (21, 24));
+    assert_eq!(count(page.created.unwrap(), &[]), (11, 12));
+    assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
 }

@@ -5,6 +5,8 @@ Dependencies are supplied explicitly. No downloads, host app installation or
 personal signing credentials. Only a fresh temporary test key is used.
 """
 import argparse
+import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,10 +22,15 @@ def run(*args):
 
 EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
+    "capture": ("Capture", "CaptureActivity"),
     "choices": ("Choices", "ChoiceActivity"),
+    "prefs": ("Prefs", "PrefsActivity"),
     "measure": ("Measure", "MeasureActivity"),
+    "detached": ("Detached", "DetachedActivity"),
     "intervals": ("Intervals", "IntervalsActivity"),
     "blocks": ("Blocks", "BlocksActivity"),
+    "fragment": ("Fragment", "FragmentActivity"),
+    "args": ("Args", "ArgsActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -104,6 +111,23 @@ SECONDARY = {
 }
 
 
+def android_classpath(tools, example):
+    sdk = tools / "android.jar"
+    if example not in {"detached", "fragment", "args"}:
+        return sdk
+    # javac resolves both LayoutInflater.inflate overloads even though the
+    # fixture uses the resource ID. This library is never a D8 input.
+    with zipfile.ZipFile(sdk) as jar:
+        if "org/xmlpull/v1/XmlPullParser.class" in jar.namelist():
+            return sdk
+    dependency = tools / "xmlpull-1.1.3.1.jar"
+    expected = "34e08ee62116071cbb69c0ed70d15a7a5b208d62798c59f2120bb8929324cb63"
+    if not dependency.is_file() or dependency.stat().st_size != 7188 or hashlib.sha256(
+            dependency.read_bytes()).hexdigest() != expected:
+        raise ValueError("Missing or invalid xmlpull. See tests/detached/README.md")
+    return os.pathsep.join(map(str, (sdk, dependency)))
+
+
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
           update=None, legacy_cert=False, ecdsa=False, adaptive=False, non_final_ids=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
@@ -121,6 +145,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
+        if example == "capture":
+            classes.append(source / "Open.java")
+        if example in {"fragment", "args"}:
+            classes.append(source / "ReaderFragment.java")
         if example == "pnginfo":
             classes.append(source / "ColorSet.java")
         if example == "blocks":
@@ -190,10 +218,14 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         compiler = (shutil.which("javac"),) if shutil.which("javac") else (
             "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
-            "-classpath", tools / "android.jar", "-d", root, *classes)
+            "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
         dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
+        if example == "capture":
+            dex_classes.append(root / "actions/Open.class")
+        if example in {"fragment", "args"}:
+            dex_classes.append(classes_dir / "ReaderFragment.class")
         # Keep the single-DEX sources and resources. Only D8's inputs change.
         if example == "stepsbase":
             # Split exactly where the Java namespace changes. The launch
@@ -271,14 +303,24 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
+    samples.add_argument("--args", action="store_const", dest="example", const="args",
+                         help="read a Fragment caption from the attached Bundle")
+    samples.add_argument("--fragment", action="store_const", dest="example", const="fragment",
+                         help="attach a Fragment to an empty FrameLayout through a transaction")
     samples.add_argument("--frame", action="store_const", dest="example", const="frame",
                          help="exercise overlapping FrameLayout controls and visibility")
     samples.add_argument("--blocks", action="store_const", dest="example", const="blocks",
                          help="count file blocks using delegated constructors in classes2.dex")
+    samples.add_argument("--detached", action="store_const", dest="example", const="detached",
+                         help="inflate and search an independent view tree before attachment")
     samples.add_argument("--intervals", action="store_const", dest="example", const="intervals",
                          help="keep two Java instances of a class defined in classes2.dex")
+    samples.add_argument("--prefs", action="store_const", dest="example", const="prefs",
+                         help="read the default private preference represented by XML")
     samples.add_argument("--measure", action="store_const", dest="example", const="measure",
                          help="measure a selected image and save a private file using Java long")
+    samples.add_argument("--capture", action="store_const", dest="example", const="capture",
+                         help="bind a click listener in a separate Java package")
     samples.add_argument("--choices", action="store_const", dest="example", const="choices",
                          help="compile Choices with dense and sparse integer switches")
     samples.add_argument("--beacon", action="store_const", dest="example", const="beacon",

@@ -24,9 +24,10 @@ COUNTERS = {
     "selfapk": ("--self-apk", "SelfApk.apk", "422c00469ffb41b0c3a5e6b35009824c849c5d7dbc9c6145cc3988c8d5c865c8"),
 }
 WINDOWS = runpy.run_path(str(HERE / "qemu-apk-window.py"))
-CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade")
+FRAGMENTS = runpy.run_path(str(HERE / "qemu-apk-fragment.py"))
+CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade", "fragment", "args")
 TARGETS = ("x86_64", "arm64")
-# Leave room for thirteen small JSON reports and archive headers below 24 MB.
+# Leave room for fifteen small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
 
 
@@ -38,7 +39,11 @@ def scenario(name):
         frames = ("initial", "counter-1", "restored", "counter-2")
         sequence = None
     else:
-        if name in WINDOWS["DIGESTS"]:
+        if name in FRAGMENTS["DIGESTS"]:
+            args = ["qemu-apk-fragment.py", "--app", name]
+            apk, _, _ = FRAGMENTS["inputs"](name)
+            digest, steps = FRAGMENTS["DIGESTS"][name], FRAGMENTS["steps"](name)
+        elif name in WINDOWS["DIGESTS"]:
             args = ["qemu-apk-window.py", "--app", name]
             apk, _, _ = WINDOWS["inputs"](name)
             digest, steps = WINDOWS["DIGESTS"][name], WINDOWS["STEPS"][name]

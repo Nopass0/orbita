@@ -51,10 +51,59 @@ flowchart TD
   наличии места. Этим не проверяется вывод панели действий.
   Подменю, исполняемые атрибуты и внешние поставщики действий исключены.
 
+## Экран из Fragment
+
+[Fragment](../crates/orbita-apk/tests/fragment/FragmentActivity.java)
+и [Args](../crates/orbita-apk/tests/args/ArgsActivity.java) используют
+`android.app.Fragment`. В этом профиле доступна одна операция замены
+в пустом корневом `FrameLayout` без стека переходов. Класс и методы
+фрагмента должны пройти проверку в том же DEX. Перед вызовом каждого
+обработчика Orbita сверяет фазу и получателя. Прямой вызов методов
+жизненного цикла из обычного кода не разрешён.
+
+```mermaid
+sequenceDiagram
+    participant A as Activity
+    participant O as Orbita
+    participant F as Fragment
+    A->>F: Конструктор и возможная передача Bundle
+    A->>O: beginTransaction, replace, commit
+    A-->>O: Выход из onCreate
+    O->>F: onAttach, onCreate
+    O->>F: onCreateView
+    F-->>O: Корень отделённого дерева
+    O->>F: onViewCreated, onResume
+    O->>O: Проверка и публикация готового окна
+```
+
+Конструктор фрагмента, его методы и создавшая его Activity делят бюджет
+одного события. Проверяются порядок, вызовы базовых методов и
+принадлежность возвращённого дерева. При ошибке промежуточное дерево
+не выводится. У [LayoutInflater](../crates/orbita-apk/tests/detached/README.md)
+поддержан отдельный корень при `attachToRoot=false`. Поиск по идентификатору
+сохраняет границы дерева.
+
+`setArguments` передаёт тот же объект Bundle на время создания страницы.
+В Args ключ `caption` сначала содержит `First`. После передачи Activity
+меняет его на `Arguments ready`. На экран должна попасть вторая строка.
+После нажатия появляется `Pressed`, а повторный запуск начинает новый цикл.
+Идентификатор ресурса или строка URI сами по себе прав на чтение не дают.
+
+Проверки [исходных DEX](../crates/orbita-apk/src/dex/read/api/document_tests.rs)
+из TextViewer и ColorTimePass охватывают отдельные участки. В частности,
+для перенесённого или сокращённого имени слушателя проверяется связь
+с владельцем, а для настроек читаются локальные ресурсы. Компиляция
+проверенных участков не подтверждает полный запуск этих двух APK.
+
+```bash
+cargo test -p orbita-apk --lib -- fragment_tests
+PYTHONPATH=scripts python3 -B -m unittest test_qemu_apk_fragment test_phone_apk_ci
+```
+
 ## Воспроизведение
 
-В [phone-apk.yml](../.github/workflows/phone-apk.yml) сценарии `frame`
-и `shade` выполняются на обеих архитектурах. Для полной серии включите
+В [phone-apk.yml](../.github/workflows/phone-apk.yml) сценарии `frame`,
+`shade`, `fragment` и `args` выполняются на обеих архитектурах. Для полной серии включите
 `defaults`, `logbook`, `notesize` и `tune`. Стенд изолирован от сети.
 [Проверка окна](../scripts/qemu-apk-window.py) сопоставляет жесты, кадры
 480 × 1040, метки исполнения и содержимое приватного файла. Наличие

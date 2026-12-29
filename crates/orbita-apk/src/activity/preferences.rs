@@ -30,6 +30,21 @@ pub(crate) fn key(name: &str) -> bool {
     !matches!(name, "." | "..") && !name.contains(['/', '\\']) && crate::xml::visible(name, 64)
 }
 
+const SUFFIX: &str = "_preferences";
+
+pub(crate) fn default_name(package: &str) -> Result<String> {
+    if !crate::valid_id(package) {
+        return Err(Bad);
+    }
+    let mut name = String::with_capacity(package.len() + SUFFIX.len());
+    name.push_str(package);
+    name.push_str(SUFFIX);
+    if !key(&name) {
+        return Err(Bad);
+    }
+    Ok(name)
+}
+
 pub(crate) fn plain(text: &str) -> bool {
     input::valid(text, 256)
 }
@@ -133,18 +148,9 @@ impl State {
                 // Context.getSharedPreferences(packageName + "_preferences", 0).
                 let name = match op {
                     Open if args.len() == 3 && arg(2)?.int()? == 0 => self.name(p, arg(1)?, b)?,
-                    DefaultStore | DefaultName
-                        if args.len() == 1 && crate::valid_id(&p.package_name) =>
-                    {
-                        const SUFFIX: &str = "_preferences";
-                        let len = p.package_name.len() + SUFFIX.len();
-                        b.charge(len)?;
-                        let mut name = String::with_capacity(len);
-                        name.push_str(&p.package_name);
-                        name.push_str(SUFFIX);
-                        if !key(&name) {
-                            return Err(Bad);
-                        }
+                    DefaultStore | DefaultName if args.len() == 1 => {
+                        b.charge(p.package_name.len() + SUFFIX.len())?;
+                        let name = default_name(&p.package_name)?;
                         if op == DefaultName {
                             return Ok(Some(self.keep_text(&name, &mut b.live)?));
                         }

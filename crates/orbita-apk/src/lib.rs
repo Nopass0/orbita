@@ -41,7 +41,9 @@ pub use dex::{
     StartupClass,
 };
 pub use headers::Diagnostic;
-pub use resources::{MenuItem, OptionsMenu, WindowTheme};
+pub use resources::{
+    MenuItem, OptionsMenu, Preference, PreferenceKind, PreferenceScreen, WindowTheme,
+};
 pub use signature::{Preview, Signature};
 pub use signature::{SignatureError, SignedReads, VerifiedSignature};
 
@@ -819,6 +821,21 @@ impl Package {
             .options_menu(resource)
     }
 
+    /// Inflate a private, in-memory settings draft. No DEX callback,
+    /// preference write, external activity or settings change runs here.
+    pub fn preference_screen(
+        &self,
+        resource: u32,
+        prefs: &Preferences,
+    ) -> Result<PreferenceScreen<'_>> {
+        self.check_profile(prefs)?;
+        let program = self.program.as_ref().map_err(|e| *e)?;
+        let zip = Archive::open(&self.bytes)?;
+        program
+            .resources
+            .preference_screen(&zip, resource, &self.info.id, prefs)
+    }
+
     /// Bind a proposed upgrade to a specific, signed installed snapshot.
     /// Use the immutable installation returned by the profile's snapshot
     /// operation. Calling this method alone does not change any files.
@@ -911,19 +928,24 @@ impl Package {
             .is_ok_and(|program| program.persistent)
     }
 
-    /// Start with the owning profile's private preferences. A populated
-    /// snapshot from another APK cannot be supplied to this application.
-    pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
+    fn check_profile(&self, _prefs: &Preferences) -> Result<()> {
         self.installable()?;
         if self.share_only() {
             return Err(Error::Launcher);
         }
         #[cfg(feature = "storage")]
-        if let Some(bound) = &prefs.binding
-            && !bound.matches(&self)
+        if let Some(bound) = &_prefs.binding
+            && !bound.matches(self)
         {
             return Err(Error::Changed);
         }
+        Ok(())
+    }
+
+    /// Start with the owning profile's private preferences. A populated
+    /// snapshot from another APK cannot be supplied to this application.
+    pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
+        self.check_profile(&prefs)?;
         let program = self.program?;
         #[cfg(feature = "storage")]
         let program = {

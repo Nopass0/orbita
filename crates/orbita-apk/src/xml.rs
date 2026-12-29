@@ -160,7 +160,7 @@ impl<'a> Attrs<'a> {
                 // Numeric resource IDs and names must agree. Do not silently
                 // discard custom attributes or permit unqualified handlers.
                 let id = word(ids, (index as usize).checked_mul(4).ok_or(Bad)?)?;
-                if !android || !required.contains(&(name, id)) {
+                if !android || !required.contains(&(name, id)) || !V::accepts_type(name, a[15]) {
                     return Err(Bad);
                 }
             }
@@ -178,6 +178,9 @@ impl<'a> Attrs<'a> {
 /// authorize Android permissions, and manifests cannot construct widgets.
 pub(super) trait Visitor {
     const ANDROID_ATTRIBUTES: Option<&'static [(&'static str, u32)]> = None;
+    fn accepts_type(_name: &str, _kind: u8) -> bool {
+        true
+    }
     fn enter(&mut self, parent: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()>;
     fn leave(&mut self, _tag: &str, _depth: usize) {}
 }

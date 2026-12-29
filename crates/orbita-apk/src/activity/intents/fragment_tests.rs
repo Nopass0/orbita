@@ -1,0 +1,258 @@
+//! Drive framework operations directly with the verified program's method
+//! identities and registered screen. No guest code runs on the host.
+use super::*;
+use crate::dex::FragmentOp::{self, *};
+use Value::{Fragment, FragmentManager, FragmentTransaction, Inflater, Int, This};
+const HOST: i32 = 0x7f01_0000;
+const LABEL: i32 = HOST + 1;
+const LAYOUT: i32 = 0x7f02_0000;
+
+fn prepare() -> (Program, State, Frame) {
+    prepare_from(include_bytes!("../../../tests/fragment/Fragment.apk"))
+}
+
+fn prepare_from(bytes: &[u8]) -> (Program, State, Frame) {
+    let pkg = crate::Package::inspect(bytes.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.unwrap();
+    let mut s =
+        State::initial_state(&p, Intent::new(p.entry), Preferences::default(), None, None).unwrap();
+    s.framework(&p, Call::BaseInit, &[This], &mut 0).unwrap();
+    s.attached = true;
+    s.framework(&p, Call::BaseCreate, &[This, Int(0)], &mut 0)
+        .unwrap();
+    s.framework(&p, Call::Inflate, &[This, Int(LAYOUT)], &mut 0)
+        .unwrap();
+    let frame = Frame::new(&p, s.screen.create, &[This, Int(0)]).unwrap();
+    (p, s, frame)
+}
+
+fn base(s: &mut State, p: &Program, mut frame: Frame, op: FragmentOp, args: &[Value]) {
+    // The service receives the continuation just after the first invoke.
+    assert!(s.fragment_call(p, &mut frame, op, args).is_err());
+    frame.ip = 1;
+    assert!(s.fragment_call(p, &mut frame, op, args).unwrap().is_none());
+    assert!(s.fragment_call(p, &mut frame, op, args).is_err());
+}
+
+fn queue(p: &Program, s: &mut State, frame: &mut Frame) {
+    construct(p, s, frame);
+    commit(p, s, frame);
+}
+
+fn construct(p: &Program, s: &mut State, frame: &mut Frame) {
+    assert!(
+        s.fragment_call(p, frame, Manager, &[Value::Application])
+            .is_err()
+    );
+    s.fragment_call(p, frame, Manager, &[This]).unwrap();
+    assert_eq!(frame.result, Some(FragmentManager));
+    assert_eq!(s.allocate_fragment(frame.method), Ok(Fragment));
+    assert!(s.allocate_fragment(frame.method).is_err());
+    let ctor = s
+        .fragment_call(p, frame, Init, &[Fragment])
+        .unwrap()
+        .unwrap();
+    assert_eq!(ctor.method, p.fragment.unwrap().init);
+    base(s, p, ctor, BaseInit, &[Fragment]);
+}
+
+fn commit(p: &Program, s: &mut State, frame: &mut Frame) {
+    let id = p.strings.iter().position(|t| t == "page").unwrap();
+    let tag = Value::String(id as u16);
+    s.fragment_call(p, frame, Begin, &[FragmentManager])
+        .unwrap();
+    assert_eq!(frame.result, Some(FragmentTransaction));
+    assert!(
+        s.fragment_call(p, frame, Commit, &[FragmentTransaction])
+            .is_err()
+    );
+    for (id, page) in [(HOST, This), (LABEL, Fragment), (0, Fragment)] {
+        assert!(
+            s.fragment_call(
+                p,
+                frame,
+                Replace,
+                &[FragmentTransaction, Int(id), page, tag]
+            )
+            .is_err()
+        );
+    }
+    s.fragment_call(
+        p,
+        frame,
+        Replace,
+        &[FragmentTransaction, Int(HOST), Fragment, tag],
+    )
+    .unwrap();
+    s.fragment_call(p, frame, Commit, &[FragmentTransaction])
+        .unwrap();
+    assert_eq!(frame.result, Some(Int(-1)));
+    assert!(
+        s.fragment_call(p, frame, Commit, &[FragmentTransaction])
+            .is_err()
+    );
+    assert!(s.objects[0].children.is_empty());
+    assert!(s.visible(p).is_err());
+}
+
+#[test]
+fn fragment_screen_commits_after_activity_return_and_publishes_after_resume() {
+    let (p, mut s, mut frame) = prepare();
+    let plan = p.fragment.unwrap();
+    queue(&p, &mut s, &mut frame);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(Some(attach.method), plan.attach);
+    base(&mut s, &p, attach, Attach, &[Fragment, This]);
+    let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(Some(create.method), plan.create);
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    let view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(view.method, plan.view);
+    let host = s.find(HOST).unwrap();
+    let inflate = |s: &mut State, parent| {
+        s.framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), parent, Int(0)],
+            &mut 0,
+        )
+    };
+    assert!(inflate(&mut s, Int(0)).is_err());
+    let root = inflate(&mut s, host).unwrap().unwrap();
+    let created = seq.advance(&mut s, &p, Some(root)).unwrap().unwrap();
+    assert_eq!(Some(created.method), plan.created);
+    base(&mut s, &p, created, Created, &[Fragment, root, Int(0)]);
+    let label = s
+        .framework(&p, Call::FindDescendant, &[root, Int(LABEL)], &mut 0)
+        .unwrap()
+        .unwrap();
+    s.framework(
+        &p,
+        Call::SetText,
+        &[label, Value::Platform("Ready")],
+        &mut 0,
+    )
+    .unwrap();
+    assert_eq!(s.find(LABEL), Ok(Int(0)));
+    let resume = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(Some(resume.method), plan.resume);
+    base(&mut s, &p, resume, Resume, &[Fragment]);
+    assert!(s.visible(&p).is_err());
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    assert_eq!(s.find(HOST), Ok(host));
+    assert_eq!(s.find(LABEL), Ok(label));
+    assert!(
+        s.framework(&p, Call::SetContent, &[This, root], &mut 0)
+            .is_err()
+    );
+    let (views, _) = s.visible(&p).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].text, "Ready");
+    assert!(views[0].interactive);
+}
+
+#[test]
+fn fragment_screen_rejects_skipped_super_wrong_receiver_and_existing_root() {
+    let (p, mut s, mut frame) = prepare();
+    let plan = p.fragment.unwrap();
+    assert!(fragments::Sequence::start(&s, plan).is_err());
+    queue(&p, &mut s, &mut frame);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let mut attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert!(seq.advance(&mut s, &p, None).is_err());
+    attach.ip = 1;
+    assert!(
+        s.fragment_call(&p, &mut attach, Attach, &[Fragment, Value::Application])
+            .is_err()
+    );
+    s.fragment_call(&p, &mut attach, Attach, &[Fragment, This])
+        .unwrap();
+    let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert!(seq.advance(&mut s, &p, Some(Value::Object(0))).is_err());
+    assert!(s.objects[0].children.is_empty());
+    assert!(s.visible(&p).is_err());
+}
+
+#[test]
+fn args_screen_aliases_only_an_initialized_scalar_bundle_for_this_event() {
+    use crate::dex::BundleOp::{Init as Initialize, PutText, ReadText};
+    let (p, mut s, mut frame) = prepare_from(include_bytes!("../../../tests/args/Args.apk"));
+    let plan = p.fragment.unwrap();
+    let mut b = Budget::new(&s).unwrap();
+    let data = b.allocate_bundle(None).unwrap();
+    let set = |s: &State, b: &mut Budget, sender, item| {
+        s.fragment_arguments(&p, sender, SetArguments, &[Fragment, item], b)
+    };
+    let get = |s: &State, b: &mut Budget, sender| {
+        s.fragment_arguments(&p, sender, GetArguments, &[Fragment], b)
+    };
+    construct(&p, &mut s, &mut frame);
+    // A fresh slot is not yet a Bundle. Opaque handles and other callers
+    // cannot be supplied by a fragment or by a document transfer.
+    for value in [
+        data,
+        Value::Bundle(7),
+        This,
+        Value::ArchiveUri,
+        Value::CurrentIntent,
+    ] {
+        assert!(set(&s, &mut b, frame.method, value).is_err());
+    }
+    s.bundle_call(&p, Initialize, &[data], &mut b).unwrap();
+    let key = Value::Platform("caption");
+    let put = |s: &mut State, b: &mut Budget, t| s.bundle_call(&p, PutText, &[data, key, t], b);
+    assert!(put(&mut s, &mut b, Value::ArchiveUri).is_err());
+    put(&mut s, &mut b, Value::Platform("First")).unwrap();
+    assert!(set(&s, &mut b, plan.view, data).is_err());
+    b.selected = true;
+    assert!(set(&s, &mut b, frame.method, data).is_err());
+    b.selected = false;
+    assert_eq!(set(&s, &mut b, frame.method, data), Ok(None));
+    assert!(set(&s, &mut b, frame.method, data).is_err());
+    put(&mut s, &mut b, Value::Platform("Arguments ready")).unwrap();
+    assert!(get(&s, &mut b, plan.view).is_err());
+    commit(&p, &mut s, &mut frame);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let attach = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, attach, Attach, &[Fragment, This]);
+    let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+    let view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    assert_eq!(get(&s, &mut b, view.method), Ok(Some(data)));
+    let host = s.find(HOST).unwrap();
+    let root = s
+        .framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), host, Int(0)],
+            &mut 0,
+        )
+        .unwrap()
+        .unwrap();
+    let created = seq.advance(&mut s, &p, Some(root)).unwrap().unwrap();
+    let method = created.method;
+    assert!(get(&s, &mut b, method).is_err());
+    base(&mut s, &p, created, Created, &[Fragment, root, Int(0)]);
+    assert!(get(&s, &mut b, frame.method).is_err());
+    assert!(get(&s, &mut b, view.method).is_err());
+    let alias = get(&s, &mut b, method).unwrap().unwrap();
+    assert_eq!(alias, data);
+    let caption = s
+        .bundle_call(&p, ReadText, &[alias, key], &mut b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(caption.text(&p, &s).unwrap(), "Arguments ready");
+    let mut fresh = Budget::new(&s).unwrap();
+    assert_eq!(fresh.allocate_bundle(None).unwrap(), data);
+    assert_eq!(get(&s, &mut fresh, method), Ok(Some(Int(0))));
+    assert!(set(&s, &mut fresh, frame.method, data).is_err());
+    let resume = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    base(&mut s, &p, resume, Resume, &[Fragment]);
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    assert!(get(&s, &mut b, method).is_err());
+    assert!(get(&s, &mut fresh, method).is_err());
+}

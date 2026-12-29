@@ -6,18 +6,42 @@ use Error::Framework as Bad;
 
 pub(super) struct Definition {
     pub owner: usize,
+    pub relocated: bool,
     pub init: Option<usize>,
     pub click: Option<usize>,
     pub fields: usize,
 }
 
+pub(super) fn public_ui(owner: &str, call: Call, opcode: u8) -> bool {
+    matches!(
+        (owner, call, opcode),
+        ("Ljava/lang/Object;", Call::ObjectInit, 0x70 | 0x76)
+            | (
+                ACTIVITY,
+                Call::SetTitle | Call::TitleResource | Call::FindView,
+                0x6e | 0x74
+            )
+            | (
+                TEXT | BUTTON | EDIT,
+                Call::SetText | Call::TextResource | Call::GetText,
+                0x6e | 0x74
+            )
+            | (
+                VIEW | TEXT | BUTTON | EDIT,
+                Call::GetId | Call::SetVisibility,
+                0x6e | 0x74
+            )
+    )
+}
+
 impl Definition {
-    pub fn new(owner: usize, fields: usize) -> Self {
+    pub fn new(owner: usize, relocated: bool) -> Self {
         Self {
             owner,
+            relocated,
             init: None,
             click: None,
-            fields,
+            fields: 0,
         }
     }
 
@@ -99,6 +123,7 @@ mod tests {
     fn only_matching_immutable_capture_projections_are_accepted() {
         let def = Definition {
             owner: 1,
+            relocated: false,
             init: Some(3),
             click: Some(4),
             fields: 2,

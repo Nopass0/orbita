@@ -15,6 +15,10 @@ pub(super) use external::WebScope;
 #[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
+mod detached_tests;
+#[cfg(test)]
+mod fragment_tests;
+#[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
 mod logbook_tests;
@@ -323,6 +327,7 @@ impl State {
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         Ok(Self {
+            fragments: Default::default(),
             groups: Default::default(),
             provider: p.provider.as_ref().map(|_| {
                 if running.is_none() {
@@ -885,6 +890,57 @@ mod tests {
     use crate::Package;
 
     const JOT: &[u8] = include_bytes!("../../tests/jot/Jot.apk");
+
+    #[test]
+    fn relocated_listener_binds_only_its_live_activity_without_running_apk() {
+        let pkg =
+            Package::inspect(include_bytes!("../../tests/capture/Capture.apk").to_vec()).unwrap();
+        pkg.installable().unwrap();
+        let p = pkg.program.as_ref().unwrap();
+        let create = || {
+            let mut s =
+                State::initial_state(p, Intent::new(p.entry), Preferences::default(), None, None)
+                    .unwrap();
+            s.framework(p, Call::BaseInit, &[Value::This], &mut 0)
+                .unwrap();
+            s.attached = true;
+            s.framework(p, Call::BaseCreate, &[Value::This, Value::Int(0)], &mut 0)
+                .unwrap();
+            s.objects.push(Object::new(Node::Button));
+            s.framework(
+                p,
+                Call::Construct(Node::Button),
+                &[Value::Object(0), Value::This],
+                &mut 0,
+            )
+            .unwrap();
+            s
+        };
+        let mut state = create();
+        let mut b = Budget::new(&state).unwrap();
+        let (&id, def) = p.listeners.iter().next().unwrap();
+        let slot = b.listener_slot(id, None).unwrap();
+        let click = [Value::Object(0), slot];
+        assert!(state.set_click(&click, &b).is_err());
+        for wrong in [Value::Object(0), Value::Application, Value::Int(0)] {
+            assert!(b.bind_listener(p, &state, id, &[slot, wrong]).is_err());
+        }
+        b.bind_listener(p, &state, id, &[slot, Value::This])
+            .unwrap();
+        assert!(matches!(
+            b.captured(slot, id, def.captures[0].0),
+            Ok(Value::This)
+        ));
+        assert!(
+            b.bind_listener(p, &state, id, &[slot, Value::This])
+                .is_err()
+        );
+        state.set_click(&click, &b).unwrap();
+        let mut other = create();
+        assert!(other.set_click(&click, &b).is_err());
+        drop(state);
+        assert!(other.set_click(&click, &b).is_err());
+    }
 
     #[test]
     fn signed_loader_bootstrap_requires_super_before_the_first_activity_without_running_apk() {

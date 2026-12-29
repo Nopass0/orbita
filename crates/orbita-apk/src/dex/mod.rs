@@ -48,7 +48,7 @@ pub use read::{
     ModuleClass, ModuleLink, ProviderCode, SignedClassPath, SignedModules, SignedStartup,
     StartupClass,
 };
-pub(crate) use read::{Component, Startup};
+pub(crate) use read::{Component, Fragment, FragmentOp, Startup};
 mod web;
 pub(crate) use web::WebCall;
 mod spans;
@@ -249,6 +249,7 @@ pub(super) enum Call {
     Local(usize),
     Instance(u8, u16, InstanceResult),
     ListenerInit(usize),
+    Fragment(FragmentOp),
     Web(WebCall),
     Camera(CameraOp),
     Span(SpanOp),
@@ -318,6 +319,9 @@ pub(super) enum Call {
     RequestWindowFeature,
     SetTheme,
     Inflate,
+    GetInflater,
+    InflateDetached,
+    FindDescendant,
     FindView,
     GetId,
     TextResource,
@@ -450,6 +454,7 @@ pub(super) enum Op {
     NewColorSpan(u8),
     NewClient(u8),
     NewListener(u8, usize),
+    NewFragment(u8),
     NewInstance(u8, u8),
     NewLayout(u8),
     ReadListener {
@@ -640,6 +645,7 @@ pub(super) struct Program {
     pub entry: usize,
     pub factory: Option<read::Factory>,
     pub provider: Option<read::Provider>,
+    pub fragment: Option<Fragment>,
     pub application: Option<read::Application>,
     // Keyed by the unique constructor index of the owning Activity.
     pub xml_clicks:
@@ -705,6 +711,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(target) = read::fragment_import(owner, own, name, p) {
+            return Ok(target);
+        }
         if owner == read::PROVIDER {
             return read::provider_import(name, p);
         }
@@ -956,6 +965,17 @@ impl Target {
                 (SetTitle, false)
             }
             (_, "setContentView", "(I)V") if own || owner == ACTIVITY => (Inflate, false),
+            (_, "getLayoutInflater", "()Landroid/view/LayoutInflater;")
+                if own || owner == ACTIVITY =>
+            {
+                (GetInflater, false)
+            }
+            (
+                "Landroid/view/LayoutInflater;",
+                "inflate",
+                "(ILandroid/view/ViewGroup;Z)Landroid/view/View;",
+            ) => (InflateDetached, false),
+            (VIEW, "findViewById", "(I)Landroid/view/View;") => (FindDescendant, false),
             (_, "findViewById", "(I)Landroid/view/View;") if own || owner == ACTIVITY => {
                 (FindView, false)
             }
@@ -1106,6 +1126,9 @@ impl Target {
                     | NewClip
                     | MakeToast
                     | MakeTextToast
+                    | GetInflater
+                    | InflateDetached
+                    | FindDescendant
                     | FindView
                     | RequestWindowFeature
                     | GetId

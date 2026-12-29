@@ -5,15 +5,17 @@
 use super::*;
 use alloc::collections::BTreeSet;
 
+pub(super) mod capture;
 pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
     pub factory: Option<factory::Definition>,
     pub provider: Option<provider::Definition>,
+    pub fragment: Option<fragments::Definition>,
     pub lineage: inheritance::Lineage,
     pub owner: usize,
     pub client: Option<usize>,
-    pub listeners: BTreeMap<usize, usize>,
+    pub listeners: BTreeMap<usize, listeners::Definition>,
     pub instances: BTreeMap<usize, u8>,
     pub fields: Vec<Option<Field>>,
     pub base_fields: BTreeMap<usize, usize>,
@@ -196,6 +198,7 @@ pub(super) fn read(
     let mut symbols = Symbols {
         factory: None,
         provider: None,
+        fragment: None,
         lineage: inheritance::Lineage::default(),
         owner: usize::MAX,
         client: None,
@@ -246,6 +249,19 @@ pub(super) fn read(
         let needs_public = access.is_some_and(|a| a.needs_public);
         let flags = d.word(def + 4)?;
         let application = hierarchy.application.contains(name);
+        if parent == fragments::CLASS {
+            if package.is_empty()
+                || inheritance::namespace(name) != package
+                || base
+                || screen
+                || application
+                || symbols.fragment.is_some()
+            {
+                return Err(Error::Framework);
+            }
+            symbols.fragment = Some(fragments::Definition::read(unit, def, &mut symbols.bodies)?);
+            continue;
+        }
         if application {
             hierarchy.application.check_class(name, flags)?;
         }
@@ -292,7 +308,7 @@ pub(super) fn read(
             && name.rsplit_once('/').map(|(p, _)| p) != Some(package)
             && !application_id.is_empty()
             && resource_class(name, &resources);
-        if !entry
+        let relocated = !entry
             && !base
             && !client
             && !application
@@ -301,10 +317,21 @@ pub(super) fn read(
                 || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
                 || !name.ends_with(';')
                 || name.starts_with("Landroid/")
-                || name.starts_with("Ljava/"))
-        {
-            return Err(Error::Framework);
-        }
+                || name.starts_with("Ljava/"));
+        // Preserve the namespace checks for other classes. A relocated
+        // listener can only bind to its own declared screen in this DEX.
+        let captured = if relocated {
+            if screen {
+                return Err(Error::Framework);
+            }
+            let id = capture::read(unit, def)?.activity()?;
+            if class(id)? != activity && !declared.contains(class(id)?) {
+                return Err(Error::Framework);
+            }
+            Some(id)
+        } else {
+            None
+        };
         if screen {
             if symbols.screens.len() >= 8 {
                 return Err(Error::Limit);
@@ -333,17 +360,23 @@ pub(super) fn read(
             if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != LISTENER {
                 return Err(Error::Framework);
             }
-            let screen_id = types
-                .iter()
-                .position(|ty| {
-                    (*ty == activity || declared.contains(*ty))
-                        && ty
-                            .strip_suffix(';')
-                            .and_then(|prefix| name.strip_prefix(prefix))
-                            .is_some_and(|part| part.starts_with('$') && part.len() > 2)
-                })
-                .ok_or(Error::Framework)?;
-            symbols.listeners.insert(owner, screen_id);
+            let screen_id = if let Some(id) = captured {
+                id
+            } else {
+                types
+                    .iter()
+                    .position(|ty| {
+                        (*ty == activity || declared.contains(*ty))
+                            && ty
+                                .strip_suffix(';')
+                                .and_then(|prefix| name.strip_prefix(prefix))
+                                .is_some_and(|part| part.starts_with('$') && part.len() > 2)
+                    })
+                    .ok_or(Error::Framework)?
+            };
+            symbols
+                .listeners
+                .insert(owner, listeners::Definition::new(screen_id, relocated));
         } else if interfaces != 0 {
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;
@@ -499,7 +532,7 @@ pub(super) fn read(
                         }
                         Field::Instance(hierarchy.instances[ty])
                     }
-                    (false, ty) if listener && ty == class(symbols.listeners[&owner])? => {
+                    (false, ty) if listener && ty == class(symbols.listeners[&owner].owner)? => {
                         Field::ListenerOwner
                     }
                     (false, preferences::STORE) if listener => return Err(Error::Framework),

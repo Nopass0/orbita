@@ -68,6 +68,7 @@ impl Compiler<'_> {
         _startup: bool,
         scope: Option<read::monitor::Pending>,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
+        let relocated = self.listeners.get(&self.owner).filter(|h| h.relocated);
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
@@ -88,6 +89,11 @@ impl Compiler<'_> {
             };
             let word = take()?;
             let code = word as u8;
+            // Do not inherit the enclosing class privileges of a nested
+            // listener. No class literals, allocations or static fields.
+            if relocated.is_some() && matches!(code, 0x1c | 0x22..=0x25 | 0x60..=0x6d) {
+                return Err(Error::Framework);
+            }
             let high = word >> 8;
             let x = || self.reg(high & 15);
             let y = || self.reg(high >> 4);
@@ -122,6 +128,15 @@ impl Compiler<'_> {
                                     | Call::ClassName
                                     | Call::GetClassLoader
                                     | Call::LoadClass
+                                    | Call::Fragment(
+                                        FragmentOp::Manager
+                                            | FragmentOp::Begin
+                                            | FragmentOp::Replace
+                                            | FragmentOp::GetArguments
+                                    )
+                                    | Call::GetInflater
+                                    | Call::InflateDetached
+                                    | Call::FindDescendant
                                     | Call::Preferences(
                                         Access::Open
                                             | Access::DefaultStore
@@ -152,6 +167,7 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
+                            | Call::Fragment(FragmentOp::Commit)
                             | Call::DebugLog
                             | Call::ContentEquals
                             | Call::Strings(StringOp::ParseDecimal)
@@ -475,8 +491,7 @@ impl Compiler<'_> {
                         Op::NewLayout(a()?)
                     } else if ty == ADAPTER {
                         Op::NewAdapter(a()?)
-                    } else {
-                        let class = Node::from_class(ty)?;
+                    } else if let Ok(class) = Node::from_class(ty) {
                         if matches!(
                             class,
                             Node::Compound
@@ -492,6 +507,16 @@ impl Compiler<'_> {
                             return Err(Error::Framework);
                         }
                         Op::New(a()?, class)
+                    } else if self.owner == self.launcher
+                        && self.methods.iter().zip(self.targets).any(|(m, t)| {
+                            m.class == index && t.call == Call::Fragment(FragmentOp::Init)
+                        })
+                    {
+                        // Only the verified local constructor creates this
+                        // identity. An arbitrary descriptor supplies no class.
+                        Op::NewFragment(a()?)
+                    } else {
+                        return Err(Error::Framework);
                     }
                 }
                 0x21 => Op::ArrayLength(x()?, y()?),
@@ -598,6 +623,11 @@ impl Compiler<'_> {
                 },
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
+                    if relocated.is_some()
+                        && self.field_owners.get(usize::from(field)) != Some(&self.owner)
+                    {
+                        return Err(Error::Framework);
+                    }
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
                     if let Field::Configuration(member) = *ty {
                         // Reject writes and wrong-width or object accesses.
@@ -707,6 +737,19 @@ impl Compiler<'_> {
                     } else {
                         let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
                         let target = *self.targets.get(usize::from(method)).ok_or(Bad)?;
+                        // Only public framework UI operations in the callback.
+                        // Object.<init> belongs exclusively to the constructor.
+                        if let Some(handler) = relocated
+                            && ((handler.init == Some(self.method))
+                                != (target.call == Call::ObjectInit)
+                                || !listeners::public_ui(
+                                    self.types.get(m.class).copied().ok_or(Bad)?,
+                                    target.call,
+                                    code,
+                                ))
+                        {
+                            return Err(Error::Framework);
+                        }
                         // A base without onCreate can inherit the framework
                         // body. Check the symbolic owner before reducing the
                         // invoke to BaseCreate. Lineage then checks its opcode,
@@ -763,13 +806,17 @@ impl Compiler<'_> {
                     }
                     if match info.call {
                         Call::FactoryInit | Call::ProviderInit => !matches!(code, 0x70 | 0x76),
+                        Call::Fragment(op) => !op.accepts(code),
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),
                         Call::Drop(DropOp::Cursor(_)) => !matches!(code, 0x72 | 0x78),
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
                         Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)
                         | Call::ObjectInit => !matches!(code, 0x70 | 0x76),
-                        Call::Instance(..) => !matches!(code, 0x6e | 0x74),
+                        Call::GetInflater
+                        | Call::InflateDetached
+                        | Call::FindDescendant
+                        | Call::Instance(..) => !matches!(code, 0x6e | 0x74),
                         _ => false,
                     } {
                         return Err(Bad);
@@ -1051,6 +1098,67 @@ mod tests {
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn detached_tree_requires_view_dispatch_exact_owner_and_object_results() {
+        let lookup = |owner: &str, name: &str, signature: &str, count| {
+            Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: signature.into(),
+                    count,
+                },
+            )
+        };
+        let method = [Ref {
+            class: 0,
+            name: 0,
+            signature: 0,
+        }];
+        let signature = "(I)Landroid/view/View;";
+        let target = lookup(VIEW, "findViewById", signature, 1).unwrap();
+        assert_eq!(target.call, Call::FindDescendant);
+        assert_eq!(
+            lookup(ACTIVITY, "findViewById", signature, 1).unwrap().call,
+            Call::FindView
+        );
+        let read =
+            |opcode, result| decode(&[opcode, 0, 0x10, result, 0xe], &[], &method, &[target]);
+        assert!(read(0x206e, 0x20c).is_ok());
+        for op in [0x206f, 0x2070, 0x2071, 0x2072] {
+            assert!(read(op, 0x20c).is_err());
+        }
+        assert!(read(0x206e, 0x20a).is_err());
+        assert!(
+            lookup(
+                VIEW,
+                "getLayoutInflater",
+                "()Landroid/view/LayoutInflater;",
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            lookup(
+                ACTIVITY,
+                "inflate",
+                "(ILandroid/view/ViewGroup;Z)Landroid/view/View;",
+                3
+            )
+            .is_err()
+        );
+        assert!(
+            lookup(
+                "Landroid/view/LayoutInflater;",
+                "inflate",
+                "(ILandroid/view/ViewGroup;I)Landroid/view/View;",
+                3
+            )
+            .is_err()
+        );
     }
 
     #[test]

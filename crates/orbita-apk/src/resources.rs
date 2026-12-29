@@ -5,7 +5,9 @@ use dimension::Dimension;
 mod layout;
 mod locale;
 mod menu;
+mod preference;
 pub use menu::{MenuItem, OptionsMenu};
+pub use preference::{Preference, PreferenceKind, PreferenceScreen};
 mod table;
 pub(super) use table::preview::resolve as preview;
 
@@ -136,6 +138,8 @@ pub(crate) struct Resources {
     dimensions: BTreeMap<u32, Dimension>,
     layouts: BTreeMap<u32, Vec<Item>>,
     menus: BTreeMap<u32, Vec<menu::Entry>>,
+    // Inflation uses a checked ZIP member only when requested.
+    xml_files: BTreeMap<u32, String>,
 }
 
 pub(crate) fn supported_tag(tag: &str) -> bool {

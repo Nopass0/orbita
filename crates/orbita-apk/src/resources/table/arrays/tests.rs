@@ -273,4 +273,5 @@ fn string_array_textviewer_reads_both_original_bags_without_granting_launch() {
     assert_eq!(complete.text(panel[2].text.unwrap()), Ok("Open"));
     assert_eq!(panel[4].padding, [16, 72, 16, 16]);
     assert_eq!(package.installable(), Err(Error::Framework));
+    crate::resources::preference::tests::textviewer(&zip, &package, complete);
 }
