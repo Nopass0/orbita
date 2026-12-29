@@ -10,6 +10,14 @@ on:
         description: Reuse the verified system allocation for this launch
         type: boolean
         default: false
+      index_pair:
+        description: Compare the verified full volume and page reads on the same runner
+        type: boolean
+        default: false
+      usb:
+        description: Boot from a single write-protected USB disk (requires disk)
+        type: boolean
+        default: false
       fork_pair:
         description: Compare copying with copy-on-write on six fresh boots of the same runner
         type: boolean
@@ -32,6 +40,8 @@ jobs:
       VERIFIED: ${{ inputs.verified_transfer }}
       OWNER: ${{ inputs.owner }}
       FORK_PAIR: ${{ inputs.fork_pair }}
+      INDEX_PAIR: ${{ inputs.index_pair }}
+      USB: ${{ inputs.usb }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -48,7 +58,15 @@ jobs:
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_source_desktop_reader test_qemu_desktop_file \
-            test_source_desktop_volume test_desktop_source
+            test_source_desktop_volume test_source_desktop_index test_desktop_source
+          if [[ "$INDEX_PAIR" == true && ("$DISK" != true || "$FORK_PAIR" == true) ]]; then
+            echo "The archive comparison requires range reads and a single fork policy" >&2
+            exit 2
+          fi
+          if [[ "$USB" == true && "$DISK" != true ]]; then
+            echo "USB requires disk range reads" >&2
+            exit 2
+          fi
       - name: Build the kernel with a pinned reader in user mode
         run: |
           features=v8-browser,desktop-screenshots,package-pipeline
@@ -58,7 +76,8 @@ jobs:
             false) features+=,test-source-desktop-pages ;;
             *) exit 2 ;;
           esac
-          if [[ "$VERIFIED" == true ]]; then features+=,test-source-desktop-volume; fi
+          if [[ "$VERIFIED" == true || "$INDEX_PAIR" == true ]]; then features+=,test-source-desktop-volume; fi
+          if [[ "$USB" == true ]]; then features+=,test-source-desktop-usb; fi
           case "$OWNER" in
             plain) ;;
             profile) features+=,test-owner-profile ;;
@@ -72,6 +91,7 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$1.efi"
           }
           build_trial base "$features"
+          if [[ "$INDEX_PAIR" == true ]]; then build_trial index "$features,source-desktop-index"; fi
           if [[ "$FORK_PAIR" == true ]]; then build_trial cow "$features,test-private-fork"; fi
           cargo build --release --locked -p orbita-build --example gui_workflow_disk --example source_module
       - name: Build the system volume without downloading an application
@@ -93,7 +113,14 @@ jobs:
             --modules target/release/examples/source_module
           abi=source-desktop-pages
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
-          if [[ "$VERIFIED" == true ]]; then abi+=,source-desktop-volume; fi
+          if [[ "$VERIFIED" == true || "$USB" == true ]]; then abi+=,source-desktop-volume; fi
+          if [[ "$INDEX_PAIR" == true ]]; then
+            abi+=,source-desktop-index
+            python3 -B scripts/build-source-desktop-index.py target/desktop.tar target/desktop.idx
+            export ORBITA_DESKTOP_SYSTEM_INDEX="$PWD/target/desktop.idx"
+            ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
+              -p orbita-linux-abi --features "$abi" --test desktop_usb
+          fi
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" cargo test --locked \
             -p orbita-linux-abi --lib --features "$abi" -- --ignored store::desktop
       - name: Verify and copy the unmodified release executable
@@ -120,8 +147,10 @@ jobs:
         run: |
           mkdir target/source-proof
           args=(--owner "$OWNER")
-          if [[ "$DISK" == true ]]; then args+=(--disk); fi
-          if [[ "$VERIFIED" == true ]]; then args+=(--verified-transfer); fi
+          if [[ "$USB" == true ]]; then args+=(--usb)
+          elif [[ "$DISK" == true ]]; then args+=(--disk)
+          fi
+          if [[ "$VERIFIED" == true && "$INDEX_PAIR" != true ]]; then args+=(--verified-transfer); fi
           launch() {
             local name=$1 image=$2
             shift 2
@@ -131,7 +160,15 @@ jobs:
               --out "target/source-proof/$name" "${args[@]}" "$@"
           }
           for trial in first second third; do
-            if [[ "$FORK_PAIR" != true ]]; then
+            if [[ "$INDEX_PAIR" == true ]]; then
+              if [[ "$trial" == second ]]; then
+                launch "$trial-index" index --index target/desktop.idx
+                launch "$trial-full" base --verified-transfer
+              else
+                launch "$trial-full" base --verified-transfer
+                launch "$trial-index" index --index target/desktop.idx
+              fi
+            elif [[ "$FORK_PAIR" != true ]]; then
               launch "$trial" base
             elif [[ "$trial" == second ]]; then
               launch "$trial-cow" cow --fork cow

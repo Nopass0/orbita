@@ -224,6 +224,50 @@ class DesktopLaunch(unittest.TestCase):
             self.assertTrue(all(type(v) is bool for v in events.values()))
             self.assertNotIn("secret", proof.read_text())
 
+    def test_system_pages_are_read_only_after_admission_on_both_media(self):
+        def counter(stage, timestamp, sectors=0, wait=0):
+            return f"desktop-archive: stage={stage} time_us={timestamp} sectors={sectors} wait_ns={wait}\n"
+
+        index = API["INDEX"][0]
+        ready = f"desktop-volume: verified_index={index}\n"
+        counts = (counter("begin", 11000), counter("checked", 12600), counter("first", 521910, 1024, 341000))
+        raw = (RANGES.replace("bytes=51363840 cluster", f"bytes={index} cluster")
+               .replace(BEGIN, BEGIN + counts[0]).replace(CHECKED, CHECKED + counts[1])
+               .replace(FIRST, FIRST + counts[2]).replace("desktop: load wayland", ready + "desktop: load wayland"))
+        usb = API["desktop_usb"]
+        marker = (f"usb: protected BOT capacity={usb.CAPACITY} partition={usb.START} "
+                  f"sectors={usb.SECTORS} lun=0 fixed=true wp=true\n")
+        for via_usb in (True, False):
+            seen = raw.replace(FIXTURE, "").replace("desktop-volume: programs", marker + "desktop-volume: programs") if via_usb else raw
+
+            def read(log, disk=True, indexed=True):
+                return API["summarize"](log, .22, disk=disk, usb=via_usb, indexed=indexed)
+
+            summary = read(seen)
+            self.assertEqual(summary["index_bytes"], index)
+            self.assertEqual(summary["system_bytes"], API["SYSTEM"][0])
+            self.assertEqual(summary["archive"]["first"], dict(sectors=1024, wait_ns=341000))
+            for kwargs in (dict(disk=False), dict(indexed=False)):
+                with self.assertRaises(ValueError):
+                    read(seen, **kwargs)
+            for bad in [seen + ready, seen + counts[2], seen.replace(ready, ""), seen.replace(ready, "") + ready,
+                        seen.replace(ready, "desktop-volume: verified_index=1\n"),
+                        seen.replace(counts[1], "") + counts[1],
+                        seen.replace(counts[0], counter("begin", 11000, 1)),
+                        seen.replace(counts[1], counter("checked", 12600, 2)),
+                        seen.replace(counts[1], counter("checked", 12601)),
+                        seen.replace(counts[2], counter("first", 521910)),
+                        seen.replace(counts[2], counter("first", 521910, 2, 9999999999)),
+                        seen.replace(counts[2], counter("first", 521910, 100320, 90)),
+                        seen.replace(f"acquisition bytes={index}", "acquisition bytes=51363840"),
+                        seen + "desktop-volume: verified_transfer=true\n",
+                        seen + "packages: read on demand bytes=51363840 cluster=7\n"]:
+                with self.assertRaises(ValueError):
+                    read(bad)
+        for extra in (counts[0], ready):
+            with self.assertRaises(ValueError):
+                API["session_start"](BOOT + extra)
+
     def test_device_counters_require_one_read_only_program_disk(self):
         def stats(*rows):
             def call(name):

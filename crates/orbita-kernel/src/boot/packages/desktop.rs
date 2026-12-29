@@ -2,10 +2,11 @@
 //! an executable or a library. Nothing on this medium participates in autorun.
 #[cfg(not(feature = "test-source-desktop-usb"))]
 use super::{FatDirEntry, FatVolume, FsError, MemoryVolume, Packages};
-#[cfg(not(feature = "test-source-desktop-usb"))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "source-desktop-index")))]
 use alloc::format;
+#[cfg(any(feature = "test-source-desktop-usb", not(feature = "source-desktop-index")))]
 use orbita_compat::native::image::source::{MAX_DESKTOP_FILE, mounted_program};
-#[cfg(not(feature = "test-source-desktop-usb"))]
+#[cfg(not(any(feature = "test-source-desktop-usb", feature = "source-desktop-index")))]
 use orbita_fs::InodePermissions;
 
 #[cfg(feature = "test-source-desktop-usb")]
@@ -18,10 +19,28 @@ mod disk;
 #[cfg(all(feature = "test-source-desktop-disk", not(feature = "test-source-desktop-usb")))]
 pub(crate) use disk::{DiskCounts, disk_source, report};
 
+#[cfg(feature = "source-desktop-index")]
+mod index;
+#[cfg(feature = "source-desktop-index")]
+pub(crate) const INDEX: &str = "/system/desktop.idx";
+#[cfg(all(feature = "source-desktop-index", feature = "test-source-desktop-usb"))]
+pub(crate) use usb::system_files;
+#[cfg(all(feature = "source-desktop-index", not(feature = "test-source-desktop-usb")))]
+pub(crate) use disk::system_files;
+
 pub(crate) const LIBRARIES: &str = "/system/desktop.tar";
 
 #[cfg(not(feature = "test-source-desktop-usb"))]
 impl Packages {
+    #[cfg(feature = "source-desktop-index")]
+    pub(crate) fn attach_desktop(
+        &self, fs: &mut MemoryVolume, fat: &mut FatVolume<'_>,
+    ) -> Result<usize, FsError> {
+        disk::admit(self, fat)?;
+        disk::install_indexed(self, fs, fat)
+    }
+
+    #[cfg(not(feature = "source-desktop-index"))]
     pub(crate) fn attach_desktop(
         &self, fs: &mut MemoryVolume, fat: &mut FatVolume<'_>,
     ) -> Result<usize, FsError> {
@@ -54,6 +73,7 @@ impl Packages {
         Ok(count)
     }
 
+    #[cfg(not(feature = "source-desktop-index"))]
     fn attach_readonly(
         &self, fs: &mut MemoryVolume, path: &str, entry: &FatDirEntry, mode: u16,
     ) -> Result<(), FsError> {

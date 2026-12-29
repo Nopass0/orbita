@@ -28,6 +28,14 @@ mod medium;
 #[path = "../../orbita-kernel/src/boot/packages/desktop/usb.rs"]
 mod usb;
 
+#[cfg(feature = "source-desktop-index")]
+#[path = "../../orbita-kernel/src/boot/packages/desktop/index.rs"]
+mod index;
+#[cfg(feature = "source-desktop-index")]
+use orbita_linux_abi::ARCHIVE_INDEX_BYTES;
+#[cfg(feature = "source-desktop-index")]
+const INDEX: &str = "/system/desktop.idx";
+
 const LIBRARIES: &str = "/system/desktop.tar";
 const FIRST: &str = "/programs/AURORA";
 const SECOND: &str = "/programs/VIEWER";
@@ -87,6 +95,14 @@ fn volume() -> MemoryVolume {
 fn refused_catalogs() {
     for kind in [
         Fixture::LibraryCollision,
+        #[cfg(feature = "source-desktop-index")]
+        Fixture::MissingIndex,
+        #[cfg(feature = "source-desktop-index")]
+        Fixture::DuplicateIndex,
+        #[cfg(feature = "source-desktop-index")]
+        Fixture::ShortIndex,
+        #[cfg(feature = "source-desktop-index")]
+        Fixture::SharedIndex,
         Fixture::ProgramCollision,
         Fixture::WrongLength,
         Fixture::NoPrograms,
@@ -111,13 +127,21 @@ fn refused_catalogs() {
     assert!(!mount.is_live());
     assert_eq!(traffic.payload(), [0; 3]);
     assert!(fs.stat_path_nofollow(SECOND).is_ok());
+    #[cfg(feature = "source-desktop-index")]
+    assert!(fs.stat_path_nofollow(INDEX).is_err());
     for path in [FIRST, LIBRARIES] {
         assert_eq!(fs.stat_path_nofollow(path).unwrap_err(), FsError::NotFound);
     }
 }
 
 fn last_log() -> String {
-    LOG.lock().unwrap().last().unwrap().clone()
+    LOG.lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("desktop-disk:"))
+        .unwrap()
+        .clone()
 }
 
 // The kernel publishes exactly one catalog. Exercise failed attempts
@@ -130,7 +154,7 @@ fn protected_usb_catalog_tracks_each_original_source_and_retires_together() {
     let with_archive = archive.is_some();
     let (traffic, mount) = stage(Fixture::Valid, archive);
     let mut fs = volume();
-    assert_eq!(usb::attach(&mut fs), Ok(2));
+    assert_eq!(usb::attach(&mut fs), Ok(2), "{:?}", LOG.lock().unwrap());
     drop(mount);
     for (path, len, mode) in [
         (LIBRARIES, VOLUME_BYTES, 0o444),
@@ -165,6 +189,32 @@ fn protected_usb_catalog_tracks_each_original_source_and_retires_together() {
     assert!(desktop_source(&mut fs, 1000, FIRST).is_err());
     fs.set_permissions_path(FIRST, InodePermissions(0o555))
         .unwrap();
+    #[cfg(feature = "source-desktop-index")]
+    let index = fs.file_source(INDEX).unwrap();
+    #[cfg(feature = "source-desktop-index")]
+    {
+        assert!(matches!(system.load(), Err(FsError::Unsupported)));
+        assert!(matches!(index.load(), Err(FsError::NoSpace)));
+        assert_eq!(traffic.index.load(SeqCst), 0);
+        assert!(usb::disk_source(&fs, INDEX).is_err());
+        for path in [LIBRARIES, INDEX] {
+            let meta = fs.metadata_literal_file(path).unwrap();
+            assert_eq!((meta.uid, meta.gid, meta.permissions.0), (0, 0, 0o444));
+            fs.set_permissions_path(path, InodePermissions(0o644))
+                .unwrap();
+            assert!(usb::system_files(&fs).is_err());
+            assert!(usb::disk_source(&fs, FIRST).is_err());
+            fs.set_permissions_path(path, InodePermissions(0o444))
+                .unwrap();
+            fs.set_owner_path(path, 1000, 0).unwrap();
+            assert!(usb::system_files(&fs).is_err());
+            fs.set_owner_path(path, 0, 0).unwrap();
+        }
+        let (tar, checked) = usb::system_files(&fs).unwrap();
+        assert!(Arc::ptr_eq(&tar, &system));
+        assert!(Arc::ptr_eq(&checked, &index));
+    }
+    #[cfg(not(feature = "source-desktop-index"))]
     assert!(matches!(system.load(), Err(FsError::NoSpace)));
     assert!(matches!(first.load(), Err(FsError::Unsupported)));
     for file in [&first, &second] {
@@ -177,6 +227,33 @@ fn protected_usb_catalog_tracks_each_original_source_and_retires_together() {
     assert!(last_log().contains("stage=before time_us=3 metadata_commands=0 metadata_sectors=0 commands=0 sectors=0 reads=0 bytes=0"));
     assert_eq!(traffic.payload(), [0; 3]);
 
+    #[cfg(feature = "source-desktop-index")]
+    let kept = {
+        assert!(
+            LOG.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == "desktop-archive: stage=before time_us=3 sectors=0 wait_ns=0")
+        );
+        FREE.store(ARCHIVE_INDEX_BYTES + (8 << 20), SeqCst);
+        let bytes = index.load().unwrap();
+        assert_eq!(bytes.len(), ARCHIVE_INDEX_BYTES);
+        assert!(Arc::ptr_eq(&bytes, &index.load().unwrap()));
+        assert_eq!(traffic.index.load(SeqCst), ARCHIVE_INDEX_BYTES);
+        assert_eq!(traffic.payload(), [0; 3]);
+        let authenticated = orbita_linux_abi::DesktopArchive::new(system.clone(), bytes.clone());
+        assert_eq!(
+            authenticated.is_ok(),
+            std::env::var_os("ORBITA_DESKTOP_SYSTEM_INDEX").is_some()
+        );
+        assert_eq!(system.range_usage(), Some((0, 0)));
+        if with_archive {
+            assert_eq!(system.read_at(0, &mut [0; 4096]), Ok(4096));
+            assert_eq!(traffic.payload(), [0, 0, 4096]);
+        }
+        Some(bytes)
+    };
+    #[cfg(not(feature = "source-desktop-index"))]
     let kept = with_archive.then(|| {
         FREE.store(VOLUME_BYTES + (8 << 20), SeqCst);
         let bytes = system.load().unwrap();
@@ -205,6 +282,13 @@ fn protected_usb_catalog_tracks_each_original_source_and_retires_together() {
     fs.install_source(SECOND, SIZE, second.clone()).unwrap();
     assert!(usb::disk_source(&fs, SECOND).is_err());
     assert!(Arc::ptr_eq(&first, &usb::disk_source(&fs, FIRST).unwrap()));
+    #[cfg(feature = "source-desktop-index")]
+    {
+        fs.install_source(INDEX, ARCHIVE_INDEX_BYTES, index.clone())
+            .unwrap();
+        assert!(usb::disk_source(&fs, FIRST).is_err());
+        assert!(usb::system_files(&fs).is_err());
+    }
     fs.install_source(LIBRARIES, VOLUME_BYTES, system.clone())
         .unwrap();
     assert!(usb::disk_source(&fs, FIRST).is_err());
@@ -218,6 +302,13 @@ fn protected_usb_catalog_tracks_each_original_source_and_retires_together() {
     let after = traffic.payload();
     assert!(second.read_at(0, &mut data).is_err());
     if let Some(kept) = kept {
+        #[cfg(feature = "source-desktop-index")]
+        {
+            assert_eq!(kept.len(), ARCHIVE_INDEX_BYTES);
+            assert!(index.range_failed());
+            assert!(matches!(index.load(), Err(FsError::InvalidHandle)));
+        }
+        #[cfg(not(feature = "source-desktop-index"))]
         assert_eq!(kept.len(), VOLUME_BYTES);
         assert!(matches!(system.load(), Err(FsError::InvalidHandle)));
         data.fill(1);

@@ -29,6 +29,10 @@ test-source-embedded = ["test-source-plan", "dep:sha2"]
 # Only explicit paths, verified system files, no registered profile or TCP grant.
 # Verify the system volume once on the transfer's final allocation.
 test-source-desktop-volume = ["test-source-desktop", "package-pipeline", "orbita-linux-abi/source-desktop-volume"]
+# Explicit cold-disk tests only. Check system page digests on each read.
+source-desktop-index = [
+    "test-source-desktop-disk", "test-source-desktop-volume", "orbita-linux-abi/source-desktop-index",
+]
 # Read original files directly from a protected, single-LUN USB boot device.
 test-source-desktop-usb = [
     "live-usb", "test-source-desktop-disk", "test-source-desktop-volume",

@@ -21,6 +21,9 @@ PROGRAM = (279234536, "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3
 LOCK = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/source-desktop.lock"
 SIZE, DIGEST = LOCK.read_text("ascii").split()
 SYSTEM = (int(SIZE), DIGEST)
+INDEX_SIZE, INDEX_HASH = LOCK.with_name("source-desktop-index.lock").read_text("ascii").split()
+INDEX = (int(INDEX_SIZE), INDEX_HASH)
+DIRECTORY = "/system/desktop.idx"
 MAIN = "/programs/Telegram"
 LIBRARIES = "/system/desktop.tar"
 STOP = ("PANIC:", "Exception Type", "desktop job wayland exit=", "desktop: load telegram",
@@ -45,38 +48,46 @@ def validate(path, pin):
             raise ValueError(f"unexpected {path.name} digest")
 
 
-def check_media(image):
-    for name, pin in ((MAIN, PROGRAM), (LIBRARIES, SYSTEM)):
+def check_media(image, indexed=False):
+    files = [(MAIN, PROGRAM), (LIBRARIES, SYSTEM)]
+    if indexed:
+        files.append((DIRECTORY, INDEX))
+    for name, pin in files:
         with subprocess.Popen(["mcopy", "-i", image, "::" + name, "-"], stdout=subprocess.PIPE) as copy:
             result = contents(copy.stdout)
             if copy.wait(timeout=20) or result != pin:
                 raise ValueError(f"unexpected bytes on the program medium at {name}")
 
 
-def medium(image, program, system, *, usb_loader=None):
+def medium(image, program, system, *, usb_loader=None, index=None):
     """Copy bytes verbatim to a disposable data disk. No guest application is run here."""
     validate(program, PROGRAM)
     validate(system, SYSTEM)
+    files = [(program, MAIN), (system, LIBRARIES)]
+    if index is not None:
+        validate(index, INDEX)
+        files.append((index, DIRECTORY))
     if image.exists() or image.is_symlink():
         raise ValueError("need a fresh medium")
     if usb_loader is not None:
-        desktop_usb.create(image, usb_loader, [(program, MAIN), (system, LIBRARIES)])
-        check_media(desktop_usb.partition(image))
+        desktop_usb.create(image, usb_loader, files)
+        check_media(desktop_usb.partition(image), index is not None)
         print("verified protected USB loader, raw desktop and libraries", flush=True)
         return
     subprocess.run(["mkfs.fat", "-C", "-F", "16", "-s", "16", "-n", "ORBITA",
                     image, str(336 * 1024)], check=True, timeout=30)
     subprocess.run(["mmd", "-i", image, "::/pkg", "::/programs", "::/system"], check=True, timeout=30)
-    for source, target in ((program, MAIN), (system, LIBRARIES)):
+    for source, target in files:
         subprocess.run(["mcopy", "-i", image, source.resolve(), "::" + target], check=True, timeout=80)
-    check_media(image)
+    check_media(image, index is not None)
     print("verified raw desktop and libraries", PROGRAM[0], SYSTEM[0], flush=True)
 
 
 def session_start(before):
     if (before.count("UEFI entry reached") != 1
             or before.count("desktop-volume: programs=1 deferred=true") != 1
-            or "desktop-disk: stage=" in before
+            or "desktop-disk: stage=" in before or "desktop-archive:" in before
+            or "desktop-volume: verified_" in before
             or any(tag in before for tag in (*STOP, "desktop-reader:", "desktop-source:",
                                              "packages: read on demand ", "packages: acquisition ", "native: ", "shell-clock:",
                                              "desktop: load wayland ", "linux: Wayland content "))):
@@ -113,6 +124,34 @@ def disk_counters(one, began, checked, frame):
     return samples
 
 
+def archive_counters(log, one, began, checked, frame):
+    """Bind library reads to the same executable and to the same first frame."""
+    rows = {}
+    if (log.count("desktop-archive:") != 3 or log.count("desktop-volume: verified_") != 1
+            or f"packages: read on demand bytes={SYSTEM[0]} " in log
+            or f"packages: pipeline bytes={SYSTEM[0]} " in log):
+        raise ValueError("unexpected whole archive or missing archive counters")
+    value, = one("desktop-volume: verified_index=", r"desktop-volume: verified_index=(\d+)")
+    if value != INDEX[0] or not (log.find("desktop-source: reader=")
+            < log.find("desktop-volume: verified_index=") < log.find("desktop: load wayland ")):
+        raise ValueError("missing index verification for the admitted volume")
+    for stage, expected in (("begin", began), ("checked", checked), ("first", frame)):
+        tag = f"desktop-archive: stage={stage} "
+        when, sectors, wait = one(tag, tag + r"time_us=(\d+) sectors=(\d+) wait_ns=(\d+)")
+        if when != expected or log.find(tag) < log.find(f"desktop-disk: stage={stage} "):
+            raise ValueError("inconsistent archive stage")
+        following = {"begin": "native: Linux ", "checked": f"packages: acquisition bytes={INDEX[0]} ",
+                     "first": "linux: Wayland view presented "}[stage]
+        if log.find(tag) >= log.find(following):
+            raise ValueError("out-of-order archive accounting")
+        if stage != "first":
+            if (sectors, wait) != (0, 0):
+                raise ValueError("early library read")
+        elif (not 0 < sectors * 512 < SYSTEM[0] or not 0 < wait <= (frame-checked+sectors) * 1000):
+            raise ValueError("invalid measured library demand")
+        rows[stage] = dict(sectors=sectors, wait_ns=wait)
+    return dict(index_bytes=INDEX[0], index_sha256=INDEX[1], archive=rows)
+
 def media_stats(qmp):
     """QEMU independent device accounting, including all FAT metadata."""
     rows = [r["stats"] for r in qmp.call("query-blockstats") if r.get("device") == "pkg"]
@@ -121,8 +160,12 @@ def media_stats(qmp):
     return rows[0]["rd_bytes"]
 
 
-def summarize(log, changed, *, disk=False, usb=False):
+def summarize(log, changed, *, disk=False, usb=False, indexed=False):
     """Require a reader, a checked system and one interactive unregistered window."""
+    if indexed and not disk:
+        raise ValueError("indexed launch requires a protected program medium")
+    if not indexed and ("desktop-archive:" in log or "desktop-volume: verified_index" in log):
+        raise ValueError("unexpected indexed system")
     if usb:
         if not disk:
             raise ValueError("expected USB disk accounting")
@@ -149,7 +192,8 @@ def summarize(log, changed, *, disk=False, usb=False):
         marker = f"packages: acquisition bytes={size} "
         read, finish, start = one(marker, marker + r"cluster=\d+ read_us=(\d+) finish_us=(\d+) begin_us=(\d+)")
         return start, start + read + finish, read, finish
-    system, end, _, _ = acquisition(SYSTEM[0])
+    metadata_size = INDEX[0] if indexed else SYSTEM[0]
+    system, end, _, _ = acquisition(metadata_size)
     one("native: Linux ", r"native: Linux ring3 pid=1 calls=\d+ exit=0 load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0")
     one("desktop: load wayland ", r"desktop: load wayland pid=2 mapping\+image=\d+ms sdk_pages=0")
     one("linux: Wayland mapped ", r"linux: Wayland mapped private root sdk=0 network=offline name=Telegram elapsed_ms=\d+")
@@ -158,7 +202,7 @@ def summarize(log, changed, *, disk=False, usb=False):
                         r"linux: Wayland first elapsed_ms=\d+ calls=(\d+) timers=\d+ enosys=0 clients=\d+ "
                         r"protocol_errors=0 frames=(\d+) releases=\d+ notices=\d+ last=none")
     order = [f"packages: acquisition bytes={PROGRAM[0]} ", "native: Linux ", "desktop-reader:",
-             f"packages: acquisition bytes={SYSTEM[0]} ", "desktop-source: reader=", "desktop: load wayland ",
+             f"packages: acquisition bytes={metadata_size} ", "desktop-source: reader=", "desktop: load wayland ",
              "desktop-source: queued", "linux: Wayland mapped ", "linux: Wayland content ",
              "source-window: frame_us=", "linux: Wayland view presented ", "linux: Wayland first ",
              "desktop: native window opened wayland ", "linux: Wayland view updated after pointer input"]
@@ -173,6 +217,8 @@ def summarize(log, changed, *, disk=False, usb=False):
                 raise ValueError("missing cold disk fixture")
         start = done = began
         source = dict(disk=counts)
+        if indexed:
+            source.update(archive_counters(log, one, began, checked, frame))
         if usb:
             source["usb"] = dict(write_protected=True, sectors=desktop_usb.SECTORS)
         order[0] = "desktop-disk: stage=begin "
@@ -260,7 +306,7 @@ def checkpoints(out):
     (out / "checkpoints.json").write_text(json.dumps(progress, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None):
+def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None, indexed=False):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -320,20 +366,21 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
     else:
         raise TimeoutError("no change after a single click")
     final = current()
-    result = summarize(final, changed, disk=bool(disk), usb=usb)
+    result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed)
     result.update(owner_activity(final, owner))
     result.update(transfer_stats(final, verified))
     result.update(fork_activity(final, fork))
     if disk:
         total = media_stats(qmp) - disk_before
         counted = result["disk"]["first"]
-        minimum = (counted["sectors"] + counted["metadata_sectors"]) * 512 + SYSTEM[0]
+        minimum = (counted["sectors"] + counted["metadata_sectors"]) * 512
+        minimum += (INDEX[0] + result["archive"]["first"]["sectors"] * 512) if indexed else SYSTEM[0]
         if total < minimum:
             raise ValueError("more reported sectors than the device actually served")
         result["device_before_bytes"] = disk_before
         result["device_through_click_bytes"] = total
     image = root / "packages.img"
-    check_media(desktop_usb.partition(image) if usb else image)
+    check_media(desktop_usb.partition(image) if usb else image, indexed)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_DIRECT_DESKTOP_PASS", json.dumps(result), flush=True)
 
@@ -347,14 +394,20 @@ def main():
     media.add_argument("--usb", action="store_true", help="boot the loader and source on one protected FAT32 USB disk")
     parser.add_argument("--owner", choices=("plain", "profile", "compact"),
                         help="verify the selected owner profile at the first frame")
-    parser.add_argument("--verified-transfer", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--index", type=Path, help="require page-verified demand reads of the system tar")
+    mode.add_argument("--verified-transfer", action="store_true",
                         help="require admission to reuse the authenticated system allocation")
     parser.add_argument("--fork", choices=("copy", "cow"), help="require a profiled cold fork")
     args = parser.parse_args()
-    args.pkg = lambda image: medium(image, args.program, args.system, usb_loader=args.efi if args.usb else None)
+    if args.index is not None and not (args.disk or args.usb):
+        parser.error("--index requires --disk or --usb")
+    args.pkg = lambda image: medium(image, args.program, args.system, index=args.index,
+                                    usb_loader=args.efi if args.usb else None)
     def trial(*values):
         exercise(*values, disk="usb" if args.usb else args.cpu_accelerator if args.disk else None,
-                 owner=args.owner, verified=args.verified_transfer or args.usb, fork=args.fork)
+                 owner=args.owner, verified=args.verified_transfer or (args.usb and args.index is None),
+                 indexed=args.index is not None, fork=args.fork)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk, usb_boot=args.usb)
     finally:

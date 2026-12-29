@@ -15,12 +15,115 @@ use orbita_fs::{
         frozen::{FatReadFile, FatReadMount},
     },
 };
-use orbita_linux_abi::{DesktopTransfer, VOLUME_BYTES};
+#[cfg(not(feature = "source-desktop-index"))]
+use orbita_linux_abi::DesktopTransfer;
+use orbita_linux_abi::VOLUME_BYTES;
 use orbita_platform::log_record_fmt;
 use spin::Once;
 
 type Source = FatReadFile<Partition>;
 type Mount = FatReadMount<Partition>;
+
+#[cfg(feature = "source-desktop-index")]
+use super::{INDEX, index::System};
+#[cfg(feature = "source-desktop-index")]
+use orbita_linux_abi::ARCHIVE_INDEX_BYTES;
+#[cfg(not(feature = "source-desktop-index"))]
+type System = Weak<dyn FileSource>;
+
+#[cfg(feature = "source-desktop-index")]
+struct Metadata {
+    file: Source,
+    cluster: u32,
+}
+
+#[cfg(feature = "source-desktop-index")]
+impl FileSource for Metadata {
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        if self.file.range_failed() || self.file.range_len() != Some(ARCHIVE_INDEX_BYTES) {
+            return Err(FsError::InvalidHandle);
+        }
+        if crate::ALLOCATOR.stats().free_bytes < ARCHIVE_INDEX_BYTES + (8 << 20) {
+            return Err(FsError::NoSpace);
+        }
+        let start = crate::abi::foreign::source::micros();
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(ARCHIVE_INDEX_BYTES)
+            .map_err(|_| FsError::NoSpace)?;
+        bytes.resize(ARCHIVE_INDEX_BYTES, 0);
+        let mut offset = 0;
+        for part in bytes.chunks_mut(64 * 1024) {
+            if self.file.read_at(offset, part)? != part.len() {
+                return Err(FsError::Corrupted);
+            }
+            offset += part.len();
+        }
+        if self.file.range_failed() {
+            return Err(FsError::InvalidHandle);
+        }
+        let loaded = crate::abi::foreign::source::micros();
+        let cluster = self.cluster;
+        log_record_fmt(format_args!(
+            "packages: acquisition bytes={ARCHIVE_INDEX_BYTES} cluster={cluster} read_us={} finish_us=0 begin_us={start}",
+            loaded.saturating_sub(start),
+        ));
+        log_record_fmt(format_args!(
+            "packages: read on demand bytes={ARCHIVE_INDEX_BYTES} cluster={cluster}"
+        ));
+        Ok(Arc::new(bytes))
+    }
+
+    fn range_failed(&self) -> bool {
+        self.file.range_failed()
+    }
+}
+
+#[cfg(feature = "source-desktop-index")]
+fn register_system(
+    fs: &mut MemoryVolume,
+    mount: &Mount,
+    entry: FatDirEntry,
+) -> Result<System, FsError> {
+    let item = mount.with_volume(|fat| {
+        let list = fat.list_dir("/system").map_err(|_| FsError::NotFound)?;
+        let mut candidates = list
+            .into_iter()
+            .filter(|e| e.name.eq_ignore_ascii_case("desktop.idx"));
+        let item = candidates.next().ok_or(FsError::NotFound)?;
+        if candidates.next().is_some()
+            || item.is_dir
+            || item.size as usize != ARCHIVE_INDEX_BYTES
+            || item.first_cluster == entry.first_cluster
+        {
+            return Err(FsError::Corrupted);
+        }
+        Ok(item)
+    })?;
+    // OrbitaFS always publishes a canonical lower-case name. The frozen
+    // FAT handle must still match the directory's exact 8.3 spelling.
+    let file = mount.deferred(&format!("/system/{}", item.name), &item)?;
+    let metadata = Arc::new(Metadata {
+        file,
+        cluster: item.first_cluster,
+    });
+    let tar = Arc::new(mount.deferred(&format!("/system/{}", entry.name), &entry)?);
+    let archive = install(fs, LIBRARIES, VOLUME_BYTES, 0o444, tar)?;
+    match install(fs, INDEX, ARCHIVE_INDEX_BYTES, 0o444, metadata) {
+        Ok(index) => Ok(System { archive, index }),
+        Err(e) => {
+            let _ = fs.remove_path(LIBRARIES);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(feature = "source-desktop-index")]
+pub(crate) fn system_files(
+    fs: &MemoryVolume,
+) -> Result<(Arc<dyn FileSource>, Arc<dyn FileSource>), FsError> {
+    CATALOG.get().ok_or(FsError::Unsupported)?.system.open(fs)
+}
 
 struct Program {
     path: String,
@@ -29,18 +132,20 @@ struct Program {
 }
 
 struct Catalog {
-    system: Weak<dyn FileSource>,
+    system: System,
     entries: Vec<Program>,
 }
 
 static CATALOG: Once<Catalog> = Once::new();
 
+#[cfg(not(feature = "source-desktop-index"))]
 struct Libraries {
     mount: Mount,
     entry: FatDirEntry,
     digest: Once<[u8; 32]>,
 }
 
+#[cfg(not(feature = "source-desktop-index"))]
 impl FileSource for Libraries {
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
         if crate::ALLOCATOR.stats().free_bytes < VOLUME_BYTES + (8 << 20) {
@@ -155,6 +260,9 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     entries
         .try_reserve_exact(programs.len())
         .map_err(|_| FsError::NoSpace)?;
+    #[cfg(feature = "source-desktop-index")]
+    let system = register_system(fs, mount, entry)?;
+    #[cfg(not(feature = "source-desktop-index"))]
     let system = install(
         fs,
         LIBRARIES,
@@ -185,6 +293,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
+        #[cfg(feature = "source-desktop-index")]
+        let _ = fs.remove_path(INDEX);
         let _ = fs.remove_path(LIBRARIES);
         return Err(e);
     }
@@ -218,12 +328,16 @@ pub(crate) fn disk_source(fs: &MemoryVolume, path: &str) -> Result<Arc<dyn FileS
         .find(|entry| entry.path == path)
         .ok_or(FsError::PermissionDenied)?;
     let source = fs.file_source(path)?;
-    let system = fs.file_source(LIBRARIES)?;
-    if !program.checked.ptr_eq(&Arc::downgrade(&source))
-        || !catalog.system.ptr_eq(&Arc::downgrade(&system))
-        || source.range_failed()
-        || system.range_failed()
+    #[cfg(feature = "source-desktop-index")]
+    system_files(fs)?;
+    #[cfg(not(feature = "source-desktop-index"))]
     {
+        let system = fs.file_source(LIBRARIES)?;
+        if !catalog.system.ptr_eq(&Arc::downgrade(&system)) || system.range_failed() {
+            return Err(FsError::PermissionDenied);
+        }
+    }
+    if !program.checked.ptr_eq(&Arc::downgrade(&source)) || source.range_failed() {
         return Err(FsError::PermissionDenied);
     }
     Ok(source)
@@ -257,4 +371,8 @@ pub(crate) fn report(stage: &'static str, time: u64, name: &str) {
         c.wait_ns,
         u8::from(c.clock_ok),
     ));
+    #[cfg(feature = "source-desktop-index")]
+    if let Some(catalog) = CATALOG.get() {
+        catalog.system.report(stage, time);
+    }
 }
