@@ -265,9 +265,16 @@ pub(crate) mod tests {
 
     #[cfg(not(feature = "tools"))]
     pub(crate) fn helper_fixture() -> Vec<u8> {
+        named_helper_fixture("hello")
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(crate) fn named_helper_fixture(name: &str) -> Vec<u8> {
         let mut helper = program();
         helper[256] = 0xc3;
-        with_helpers(vec![("report".into(), helper)]).unwrap()
+        import_with_helpers(
+            name, program(), image(None), modules(), vec![("report".into(), helper)], vec![],
+        ).unwrap()
     }
 
     #[test]

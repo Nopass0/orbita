@@ -41,6 +41,7 @@ class Delivery(unittest.TestCase):
         with patch.object(apps, "YANDEX_SHA256", self.pin), patch.object(apps.deb, "archive_members", self.scan):
             catalog = apps.inventory(self.file, delivery=True)
         inspection = dict(program=inventory.PROGRAM, inventory=catalog, status="verified_image",
+                          requested_helpers=[], requested_resources=["locales/en-US.pak"],
                           package=dict(Package="yandex-browser-stable", sha256=self.pin))
         return dict(app="yandex", index_match=True, download=dict(sha256=self.pin), inspection=inspection)
 
@@ -55,7 +56,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual([i["name"] for i in rows["resources"]], ["locales/en-US.pak", "other.bin"])
         self.assertEqual(catalog["yandex_data"], [dict(name="locales/en-US.pak", bytes=1)])
         self.assertEqual(inventory.probe_index(report, self.pin),
-                         inventory.PROGRAM + ":libA.so:libB.so:sub/libC.so.2")
+                         "/opt/yandex_browser/yandex_browser:libA.so:libB.so:sub/libC.so.2")
         with patch.object(apps.deb, "archive_members", self.scan):
             self.assertNotIn("yandex_delivery", apps.inventory(self.file))
 
@@ -88,7 +89,19 @@ class Delivery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inventory.probe_index(report, self.pin)
         rows["libraries"] = []
-        self.assertEqual(inventory.probe_index(report, self.pin), inventory.PROGRAM)
+        self.assertEqual(inventory.probe_index(report, self.pin), inventory.MOUNTED_PROGRAM)
+
+    def test_vendor_identity_and_mounted_executable_are_distinct_and_both_required(self):
+        report = self.report()
+        image = report["inspection"]
+        image.update(requested_helpers=["chrome_crashpad_handler"], requested_resources=[])
+        self.assertEqual(inventory.probe_index(report, self.pin).split(":")[0],
+                         "/opt/yandex_browser/yandex_browser")
+        self.assertEqual(image["program"], "/opt/yandex/browser/yandex_browser")
+        for change in (dict(program=inventory.MOUNTED_PROGRAM), dict(requested_helpers=[]),
+                       dict(requested_helpers=None), dict(requested_resources=["../x.pak"])):
+            with self.assertRaises(ValueError):
+                inventory.probe_index(dict(report, inspection=dict(image, **change)), self.pin)
 
     def test_private_index_is_exclusive_and_requires_verified_output(self):
         args = ["yandex", "--libraries", str(self.root), "--output", str(self.root / "yandex_browser.orbimg"),

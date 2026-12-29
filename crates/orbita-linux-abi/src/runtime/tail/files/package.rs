@@ -169,6 +169,47 @@ mod tests {
     }
 
     #[test]
+    fn index_uses_the_admitted_window_path_and_preserves_the_access_error() {
+        use crate::image::command::{tests::named_helper_fixture, WindowProgram};
+        use alloc::sync::Arc;
+
+        // Real v5 admission, mount and initial image load, with small test
+        // code. The vendor directory is not an alias in this filesystem.
+        let image = Arc::new(named_helper_fixture("yandex_browser"));
+        let program = WindowProgram::new(image).unwrap();
+        let (mut fs, exe) = Store::from_window(&program).unwrap();
+        assert_eq!(exe, "/opt/yandex_browser/yandex_browser");
+        let mut m = Machine::new(&mut fs, false);
+        m.load(&[exe.clone()], &[]).unwrap();
+        assert_eq!(m.fs.links["/proc/self/exe"], exe);
+        let arg = m.vm.allocate(4096, 4096, 3).unwrap();
+        let name = "libabt-bindings.so";
+        let path = format!("/opt/yandex_browser/{name}");
+        let old = format!("/opt/yandex/browser/yandex_browser:{name}");
+        assert!(Probe::classify(Some(&old), &path, &m.fs).is_none());
+        let index = format!("{exe}:{name}");
+        let mut history = History::default();
+        history.access_with_index(&path, 0, &m.fs, Some(&index));
+        assert_eq!(history.to_string(), "Access/ProgramLibrary package_library=1/Indexed");
+        m.vm.write(arg, format!("{path}\0").as_bytes()).unwrap();
+        let result = m.files(21, [arg, 0, 0, 0, 0, 0]);
+        assert_eq!(result, Err(2));
+        m.record_call(21, result.err());
+        let stop = m.resume_failure(true);
+        assert!(stop.contains("Access/ProgramLibrary"));
+        assert!(!stop.contains(name));
+        assert!(!stop.contains(&exe));
+        if option_env!("ORBITA_TRACE_PACKAGE")
+            .is_some_and(|text| text == index || text.starts_with(&format!("{index}:")))
+        {
+            assert!(stop.contains("Access/ProgramLibrary package_library=1/Indexed"));
+        } else if option_env!("ORBITA_TRACE_PACKAGE").is_none() {
+            assert!(!stop.contains("package_library="));
+        }
+        assert!(!m.fs.has_file(&path));
+    }
+
+    #[test]
     fn genuine_access_returns_and_primary_user_fault_are_independent() {
         let mut fs = store();
         let mut m = Machine::new(&mut fs, false);

@@ -10,7 +10,11 @@ import deb_command as deb
 
 
 DIRECTORY = PurePosixPath("opt/yandex/browser")
-PROGRAM = "/" + str(DIRECTORY / "yandex_browser")
+NAME = "yandex_browser"
+PROGRAM = "/" + str(DIRECTORY / NAME)
+# Store::mount_command maps the executable beside the selected resources
+# and helpers. The vendor's absolute archive path is never a guest alias.
+MOUNTED_PROGRAM = f"/opt/{NAME}/{NAME}"
 MAX_LIBRARIES = 64
 
 
@@ -62,6 +66,12 @@ def probe_index(report, pin):
             or image.get("program") != PROGRAM or image.get("status") != "verified_image"
             or not isinstance(rows, list) or len(rows) > MAX_LIBRARIES):
         raise ValueError("diagnostic index requires a verified browser image")
+    helpers = image.get("requested_helpers")
+    resources = image.get("requested_resources")
+    if (not isinstance(helpers, list) or not isinstance(resources, list)
+            or not (helpers or resources)
+            or not all(isinstance(name, str) and safe_name(name) for name in helpers + resources)):
+        raise ValueError("diagnostic index requires a private application directory")
     names = [row.get("name") if isinstance(row, dict) else None for row in rows]
     if (not all(isinstance(name, str) and safe_name(name)
                 and library(PurePosixPath(name).name) for name in names)
@@ -69,4 +79,4 @@ def probe_index(report, pin):
         raise ValueError("invalid diagnostic library index")
     # The executable field also makes an empty but complete inventory
     # distinguishable from builds that omit this optional observation.
-    return ":".join([PROGRAM, *names])
+    return ":".join([MOUNTED_PROGRAM, *names])
