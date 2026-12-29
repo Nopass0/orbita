@@ -40,7 +40,7 @@ pub use device::{
 pub use directory::{DirectoryEntry, DirectoryIndex, DirectoryKey, DirectoryRecord};
 pub use extent::{Extent, ExtentFlags, ExtentKey, ExtentNode, ExtentTree, FileOffset};
 pub use inode::{
-    AclEntry, FileMode, FileType, Inode, InodeFlags, InodeId, InodeKind, InodeMetadata,
+    AclEntry, FileMode, FileTimes, FileType, Inode, InodeFlags, InodeId, InodeKind, InodeMetadata,
     InodePermissions, ACL_GROUP, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ,
 };
 pub use journal::{

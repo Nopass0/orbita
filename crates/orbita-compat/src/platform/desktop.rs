@@ -159,6 +159,13 @@ fn attributes(meta: &InodeMetadata) -> u32 {
 
 fn write_attributes(data: &mut [u8], meta: &InodeMetadata, size: usize) {
     data[..4].copy_from_slice(&attributes(meta).to_le_bytes());
+    // FILETIME counts 100 ns ticks from 1601. Creation time is unknown.
+    // Floor negative Unix fractions rather than rounding into the next tick.
+    const UNIX_TICKS: i64 = 116_444_736_000_000_000;
+    for (at, ns) in [(12, meta.times.accessed_ns), (20, meta.times.modified_ns)] {
+        let ticks = ns.map_or(0, |n| (UNIX_TICKS + n.div_euclid(100)) as u64);
+        data[at..at + 8].copy_from_slice(&ticks.to_le_bytes());
+    }
     data[size..size + 4].copy_from_slice(&((meta.size_bytes >> 32) as u32).to_le_bytes());
     data[size + 4..size + 8].copy_from_slice(&(meta.size_bytes as u32).to_le_bytes());
 }

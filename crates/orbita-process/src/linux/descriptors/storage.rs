@@ -274,6 +274,12 @@ impl Storage {
         stat[56..64].copy_from_slice(&unit.to_le_bytes());
         let sectors = meta.blocks.saturating_mul(unit).div_ceil(512);
         stat[64..72].copy_from_slice(&sectors.to_le_bytes());
+        for (slot, value) in stat[72..120]
+            .chunks_exact_mut(8)
+            .zip(meta.times.parts().into_iter().flatten())
+        {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
         put(mem, out, &stat)
     }
 

@@ -356,6 +356,9 @@ fn stat(m: InodeMetadata, unit: u64) -> [u8; 144] {
     ] {
         b[off..off + 8].copy_from_slice(&value.to_le_bytes());
     }
+    for (slot, value) in b[72..120].chunks_exact_mut(8).zip(m.times.parts().into_iter().flatten()) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
     b
 }
 

@@ -65,6 +65,7 @@ impl MemoryNode {
             metadata: InodeMetadata {
                 inode,
                 kind: InodeKind::File,
+                times: crate::FileTimes::default(),
                 file_type: FileType::Regular,
                 permissions,
                 mode,
@@ -91,6 +92,7 @@ impl MemoryNode {
             metadata: InodeMetadata {
                 inode,
                 kind: InodeKind::Special,
+                times: crate::FileTimes::default(),
                 file_type: FileType::Symlink,
                 permissions: InodePermissions(0o777),
                 mode: FileMode(0o120777),
@@ -121,6 +123,7 @@ impl MemoryNode {
             metadata: InodeMetadata {
                 inode,
                 kind: InodeKind::Directory,
+                times: crate::FileTimes::default(),
                 file_type: FileType::Directory,
                 permissions,
                 mode,

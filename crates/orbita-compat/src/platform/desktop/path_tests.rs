@@ -41,6 +41,37 @@ fn read(bytes: Vec<u8>, at: u64, wide: bool) -> (Result<String>, usize) {
 }
 
 #[test]
+fn desktop_file_times_use_windows_epoch_and_preserve_other_fields() {
+    use orbita_fs::{BlockSize, FileTimes, FsCapabilities, MemoryVolume, VolumeId};
+    let mut fs = MemoryVolume::new(
+        VolumeId(12),
+        BlockSize(512),
+        512,
+        FsCapabilities { block_size: BlockSize(512), features: &[] },
+    );
+    fs.create_dir_all("/home/user").unwrap();
+    fs.create_file_path("/home/user/clock", b"native").unwrap();
+    let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    let h = view.open("/home/user/clock", AccessRequest::NONE, None, false, false, false).unwrap();
+    let mut epoch = [0; 36];
+    view.set_times(h, 33, Some([None, Some(0)])).unwrap();
+    write_attributes(&mut epoch, &view.stat(h).unwrap(), 28);
+    assert_eq!(&epoch[12..20], &[0; 8]);
+    assert_eq!(&epoch[20..28], &116_444_736_000_000_000u64.to_le_bytes());
+    let stamp = FileTimes::compose(1_720_001_234, 123_456_789).unwrap();
+    view.set_times(h, 33, Some([Some(-1), Some(stamp)])).unwrap();
+    let meta = view.stat(h).unwrap();
+    for size in [28, 32] {
+        let mut out = [0; 52];
+        write_attributes(&mut out, &meta, size);
+        assert_eq!(&out[4..12], &[0; 8]);
+        assert_eq!(&out[12..20], &116_444_735_999_999_999u64.to_le_bytes());
+        assert_eq!(&out[20..28], &133_644_748_341_234_567u64.to_le_bytes());
+        assert_eq!(&out[size+4..size+8], &6u32.to_le_bytes());
+    }
+}
+
+#[test]
 fn ordinary_wide_and_narrow_names_need_one_checked_loan() {
     let path = "C:\\Папка\\файл.txt";
     for wide in [false, true] {

@@ -381,5 +381,7 @@ impl DesktopDescription {
     }
 }
 
+mod times;
+
 #[cfg(test)]
 mod tests;

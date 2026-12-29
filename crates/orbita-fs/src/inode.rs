@@ -73,6 +73,33 @@ impl InodeFlags {
     pub const COW_ROOT: Self = Self(1 << 4);
 }
 
+/// Signed Unix nanoseconds shared by all callers of the same inode.
+/// Access and modification are unknown until written. An explicit Unix
+/// epoch is a valid date. There is no extra allocation per path.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct FileTimes {
+    pub accessed_ns: Option<i64>,
+    pub modified_ns: Option<i64>,
+    pub changed_ns: i64,
+}
+
+impl FileTimes {
+    /// The seconds field is signed and the fraction is non-negative even
+    /// immediately before 1970. Reject rather than wrap unrepresentable dates.
+    pub fn compose(seconds: i64, nanos: u64) -> Option<i64> {
+        if nanos >= 1_000_000_000 {
+            return None;
+        }
+        i64::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).ok()
+    }
+
+    /// Access, data modification and metadata change, in that order.
+    pub fn parts(self) -> [[i64; 2]; 3] {
+        [self.accessed_ns.unwrap_or(0), self.modified_ns.unwrap_or(0), self.changed_ns]
+            .map(|n| [n.div_euclid(1_000_000_000), n.rem_euclid(1_000_000_000)])
+    }
+}
+
 /// Metadata that can be queried without reading the full inode payload.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct InodeMetadata {
@@ -87,6 +114,7 @@ pub struct InodeMetadata {
     pub gid: u32,
     pub size_bytes: u64,
     pub blocks: u64,
+    pub times: FileTimes,
     pub generation: u64,
 }
 

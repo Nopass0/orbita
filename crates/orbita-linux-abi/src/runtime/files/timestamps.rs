@@ -1,4 +1,4 @@
-//! Time operations for regular files, links and directories in the ELF overlay.
+//! Time operations on private entries and live Orbita desktop inodes.
 //! Untouched extracted inputs share the epoch. Only guest modifications need
 //! an entry, so installing a source archive does not require one clock read
 //! or one extra path allocation per header.
@@ -17,6 +17,21 @@ fn now() -> [u64; 2] {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     [t.as_secs(), t.subsec_nanos().into()]
+}
+
+// Preserve the unsigned syscall register until the final signed time
+// conversion. Explicit values are checked before any inode is touched.
+fn native_pair(pair: [Option<[u64; 2]>; 2], touch: bool) -> Result<Option<[Option<i64>; 2]>> {
+    if touch {
+        return Ok(None);
+    }
+    let mut result = [None; 2];
+    for (to, from) in result.iter_mut().zip(pair) {
+        if let Some([s, ns]) = from {
+            *to = Some(orbita_fs::FileTimes::compose(s as i64, ns).ok_or(75)?);
+        }
+    }
+    Ok(Some(result))
 }
 
 impl Machine<'_> {
@@ -63,6 +78,7 @@ impl Machine<'_> {
         }
         let t = now();
         let mut pair = [Some(t); 2];
+        let mut touch = true;
         if src != 0 {
             let stride = if nr == 132 { 8 } else { 16 };
             self.vm.readable(src, 2 * stride)?;
@@ -80,6 +96,7 @@ impl Machine<'_> {
                     }
                     _ => self.vm.word(ptr + 8)?,
                 };
+                touch &= ns == NOW;
                 *dst = match ns {
                     NOW => Some(t),
                     OMIT => None,
@@ -106,9 +123,23 @@ impl Machine<'_> {
             }
             name
         };
-        if name.is_empty() && dir != CWD && let Some(file) = &self.fd(dir)?.desktop {
-            file.stat(self.desktop_files.as_ref().ok_or(9)?).map_err(super::desktop::errno)?;
-            return Err(95);
+        if name.is_empty() && dir != CWD && let Some(file) = self.fd(dir)?.desktop.clone() {
+            let desc = self.fd(dir)?;
+            if path == 0 && desc.status() & 0x20_0000 != 0 {
+                return Err(9);
+            }
+            let key = (!file.is_deleted()).then(|| desc.current_path().into_owned());
+            let request = native_pair(pair, touch)?;
+            let now = orbita_fs::FileTimes::compose(t[0] as i64, t[1]).ok_or(75)?;
+            let home = self.desktop_files.as_mut().ok_or(9)?;
+            if !touch && file.stat(home).map_err(super::desktop::errno)?.uid != home.login_uid() {
+                return Err(1);
+            }
+            file.set_times(home, now, request).map_err(super::desktop::errno)?;
+            if let Some(key) = key {
+                self.changes.attributes(&key, file.handle().is_directory());
+            }
+            return Ok(0);
         }
         let key = if name.is_empty() && dir == CWD {
             self.cwd.clone()
@@ -121,8 +152,17 @@ impl Machine<'_> {
             self.resolve_file(&key)?
         };
         if self.desktop_path(&key) {
-            self.desktop_lookup(&key, 0)?;
-            return Err(95);
+            let request = native_pair(pair, touch)?;
+            let now = orbita_fs::FileTimes::compose(t[0] as i64, t[1]).ok_or(75)?;
+            let home = self.desktop_files.as_mut().ok_or(2)?;
+            let file = home.open(&key, orbita_fs::AccessRequest::NONE, None, false, false, false)
+                .map_err(super::desktop::errno)?;
+            if !touch && home.stat(file).map_err(super::desktop::errno)?.uid != home.login_uid() {
+                return Err(1);
+            }
+            home.set_times(file, now, request).map_err(super::desktop::errno)?;
+            self.changes.attributes(&key, file.is_directory());
+            return Ok(0);
         }
         if !self.fs.has_file(&key)
             && !self.fs.dirs.contains(&key)
