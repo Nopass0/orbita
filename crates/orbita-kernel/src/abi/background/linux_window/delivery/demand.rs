@@ -4,7 +4,8 @@
 use super::super::{Channel, Report, desktop, network};
 use super::{ART, Medium, Session, Source, Stream, WindowIcon, log_line_fmt, monotonic_ms, port};
 use alloc::boxed::Box;
-use orbita_fs::diskfs::SectorDevice;
+use orbita_fs::{MemoryVolume, diskfs::SectorDevice};
+use orbita_linux_abi::runtime::wayland::ParkedDesktop;
 mod transfer;
 use orbita_linux_abi::profile::{LibraryLaunch, LibraryTraffic, TelegramSectors};
 
@@ -171,7 +172,7 @@ impl Counters {
 }
 
 impl Session {
-    pub(super) fn read_libraries(&mut self) -> Result<(), &'static str> {
+    pub(super) fn read_libraries(&mut self, volume: &mut MemoryVolume) -> Result<(), &'static str> {
         let Source::Reading(read) = &mut self.source else {
             return Err("missing desktop source");
         };
@@ -269,7 +270,11 @@ impl Session {
         } else {
             None
         };
-        let app = launch.launch(dial).map_err(|e| {
+        let app = if let Some(folder) = self.telegram_home.take() {
+            launch.launch_in(folder, volume)
+        } else {
+            launch.launch(dial).map(ParkedDesktop::isolated)
+        }.map_err(|e| {
             log_line_fmt(format_args!("linux: library desktop failed: {e}"));
             "cannot open library desktop"
         })?;

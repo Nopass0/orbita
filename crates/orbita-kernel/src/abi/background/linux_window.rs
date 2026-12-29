@@ -73,8 +73,12 @@ pub(crate) fn icon(name: &str) -> Option<WindowIcon> {
     ART.lock().clone()
 }
 
+pub(crate) fn registered(fs: &MemoryVolume) -> bool {
+    delivery::available(fs)
+}
+
 pub(crate) fn status(name: &str, fs: &MemoryVolume) -> DesktopProgram {
-    if name != NAME || !delivery::available(fs) {
+    if name != NAME || !registered(fs) {
         return DesktopProgram::Missing;
     }
     JOBS.lock()
@@ -90,6 +94,29 @@ pub(crate) fn start(
     reserved: Option<u64>,
     tcp: bool,
 ) -> Result<u32, String> {
+    start_profile(fs, uid, reserved, tcp, None)
+}
+
+/// One explicit, offline launch. Neither a folder name nor a path supplied
+/// by Telegram can be used to choose or renew the directory grant.
+pub(crate) fn start_in(
+    fs: &MemoryVolume,
+    uid: u32,
+    folder: DesktopGrant,
+) -> Result<u32, String> {
+    start_profile(fs, uid, None, false, Some(folder))
+}
+
+fn start_profile(
+    fs: &MemoryVolume,
+    uid: u32,
+    reserved: Option<u64>,
+    tcp: bool,
+    folder: Option<DesktopGrant>,
+) -> Result<u32, String> {
+    if tcp && folder.is_some() {
+        return Err("Telegram data access requires an offline session".into());
+    }
     let uid = if uid == 0 { 1000 } else { uid };
     let mut startup =
         Startup::new(NAME, core::iter::empty(), core::iter::empty())?.with_identity(uid, uid);
@@ -97,7 +124,8 @@ pub(crate) fn start(
     if JOBS.lock().iter().any(|j| j.linux.as_ref().is_some_and(Session::telegram)) {
         return Err("Telegram is already running".into());
     }
-    let job = Session::new(delivery::open(fs)?, tcp, fs.desktop_epoch());
+    let mut job = Session::new(delivery::open(fs)?, tcp, fs.desktop_epoch());
+    job.telegram_home = folder;
     #[cfg(feature = "test-kit")]
     crate::gui::between::SUBMISSION.reset(0);
     launch(
@@ -267,6 +295,7 @@ pub(super) struct Session {
     #[cfg(feature = "test-kit")]
     pub(super) launch: launch::Launch,
     source: Source,
+    telegram_home: Option<DesktopGrant>,
     check: Option<check::Check>,
     tcp: bool,
     epoch: (usize, u64),
@@ -309,6 +338,7 @@ impl Session {
             #[cfg(feature = "parallel-quantum")]
             pairs: desktop::pair::Stats::default(),
             source,
+            telegram_home: None,
             check,
             tcp,
             epoch,
@@ -572,7 +602,7 @@ impl Session {
         }
     }
 
-    fn install_telegram(&mut self, app: Desktop<'static>) -> Result<(), &'static str> {
+    fn install_telegram(&mut self, app: ParkedDesktop) -> Result<(), &'static str> {
         // The profile is trusted. Keep the same closeable window while
         // the client creates its own Wayland surface.
         let mark = icon(NAME).ok_or("missing registered icon")?;
@@ -589,7 +619,7 @@ impl Session {
                 "linux: Telegram initial stack committed={committed} pending={pending} guards=2",
             ));
         }
-        self.app = Some(Box::new(ParkedDesktop::isolated(app)));
+        self.app = Some(Box::new(app));
         #[cfg(feature = "test-kit")]
         if let Some(app) = &mut self.app {
             app.profile_launch(desktop::now_us);
@@ -628,7 +658,7 @@ impl Session {
                         // its FAT chain and read only the table in this slice,
                         // before the compositor paints the initial transition.
                         if fast_header {
-                            self.read_medium(true)?;
+                            self.read_medium(true, volume)?;
                         }
                         return Ok(None);
                     }
@@ -652,7 +682,7 @@ impl Session {
         if self.app.is_none() {
             let source = match &mut self.source {
                 Source::Reading(_) => {
-                    self.read_medium(false)?;
+                    self.read_medium(false, volume)?;
                     return Ok(None);
                 }
                 Source::Window(window, args, admission) => {
@@ -744,11 +774,13 @@ impl Session {
                 self.elapsed()
             ));
             let argv = [COMMAND.into()];
-            let app = if self.tcp {
+            let app = if let Some(folder) = self.telegram_home.take() {
+                ParkedDesktop::telegram_in(fs, folder, volume)?
+            } else if self.tcp {
                 let connect = orbita_linux_abi::kernel::tcp::stack::connect::<network::Network>;
-                Desktop::open_with_tcp(fs, &argv, true, connect)?
+                ParkedDesktop::isolated(Desktop::open_with_tcp(fs, &argv, true, connect)?)
             } else {
-                Desktop::open(fs, &argv, true)?
+                ParkedDesktop::isolated(Desktop::open(fs, &argv, true)?)
             };
             #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
             if pinned {

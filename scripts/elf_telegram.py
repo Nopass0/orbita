@@ -1850,7 +1850,7 @@ def on_demand(log, medium):
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
             native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, medium=None,
-            require_cold=False, quick_input=False):
+            require_cold=False, quick_input=False, folder=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -1873,6 +1873,11 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     if require_cold and not (cold and medium is not None):
         raise ValueError("first transfer timing needs an instrumented cold boot")
     launch_command = desktop_command(profile, stats, direct, tcp)
+    if folder:
+        if (profile != "telegram" or not native or not settings or launcher or tcp or offset
+                or restore or medium or require_cold or preview or record or stats or keyboard or quick_input):
+            raise ValueError("a folder needs one separate offline Telegram session")
+        launch_command = "bg --window-home /home/user/orbdata telegram"
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
 
@@ -1971,6 +1976,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             wait("pkg install finished Ok(100)", 95)
             note("install_to_ready", install)
             gui["wait_for_gui_cycles"](serial, 1)
+        if folder:
+            command("mkdir orbdata")
+            gui["wait_for_gui_cycles"](serial, 2)
+            command("echo orbita > orbdata/seed")
+            gui["wait_for_gui_cycles"](serial, 2)
+            capture("folder")
         launch = command(launch_command)
     wait(f"desktop: load {program} pid=", 180, TG_LOAD if native and launcher else None)
     note("launch_to_load", launch)
@@ -2050,7 +2061,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     client = f"{prefix} Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
     if direct:
-        check_direct_source(log, native, demand)
+        check_direct_source(log, native, demand or (folder and DEMAND_TAG in log))
 
     def settled():
         # Shell placement and the client's first configure can arrive on

@@ -70,6 +70,36 @@ impl ParkedDesktop {
         })
     }
 
+    /// Start the registered, offline Telegram executable on a verified
+    /// private tree, with an explicit data folder in the current login.
+    /// The selected directory cannot replace the application or its loader.
+    #[cfg(feature = "desktop-profile")]
+    pub fn telegram_in(
+        root: Store,
+        grant: DesktopGrant,
+        fs: &mut MemoryVolume,
+    ) -> Result<Self, String> {
+        Self::profile_in(root, crate::profile::COMMAND, grant, fs)
+    }
+
+    #[cfg(any(feature = "desktop-profile", test))]
+    fn profile_in(
+        mut root: Store,
+        program: &str,
+        grant: DesktopGrant,
+        fs: &mut MemoryVolume,
+    ) -> Result<Self, String> {
+        let files = grant.bind(fs).map_err(|_| "desktop folder revoked")?;
+        let mut env = environment(&mut root);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(root)), false);
+        machine.bind_files(files, "/home/user", &mut env);
+        let active = Desktop::prepare(machine, &[program.into()], true, env, true)?;
+        Ok(Self {
+            app: Some(active.with_home(None)),
+            access: Access::Folder(grant),
+        })
+    }
+
     fn state(&mut self) -> &mut Desktop<'static> {
         self.app.as_mut().expect("window outside a scheduler turn")
     }

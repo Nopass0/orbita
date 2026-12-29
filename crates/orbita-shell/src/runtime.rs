@@ -336,12 +336,26 @@ pub trait ShellHost {
         Err("bg: Wayland window service unavailable".into())
     }
 
+    /// Query the boot medium chosen by the kernel, without reading the
+    /// application. A file in the writable namespace never grants access.
+    fn telegram_registered(&self, _fs: &MemoryVolume) -> bool {
+        false
+    }
+
     /// Open the pinned Telegram desktop as a background job. A TCP
     /// grant never becomes part of an argument vector.
     fn start_telegram(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _tcp: bool)
         -> Result<(i32, String), String>
     {
         Err("Telegram desktop profile unavailable".into())
+    }
+
+    /// Start the registered offline Telegram window with the exact data
+    /// folder selected by the user. A host without this facility must fail.
+    fn start_telegram_in(
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _grant: orbita_fs::DesktopGrant,
+    ) -> Result<(i32, String), String> {
+        Err("Telegram data directory unavailable".into())
     }
 
     /// Select asynchronous launches for one command when the desktop owns a pump.
@@ -696,7 +710,7 @@ impl ShellRuntime {
                 result
             }
             "ps" => command_ps(host),
-            "which" | "type" => command_which(env, fs, &args),
+            "which" | "type" => command_which(env, fs, host, &args),
             "motd" => command_cat(env, fs, &[String::from("/etc/motd")], b""),
             "env" => command_env(env),
             "set" | "export" => command_export(env, &args),
@@ -1377,7 +1391,9 @@ pub(crate) fn script_by_path(env: &ShellEnvironment, fs: &mut MemoryVolume, name
     fs.resolve_regular_file(&path).is_ok().then_some(path)
 }
 
-fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
+fn command_which(
+    env: &ShellEnvironment, fs: &mut MemoryVolume, host: &dyn ShellHost, args: &[String],
+) -> CommandResult {
     if args.is_empty() {
         return CommandResult::err("which: missing command name", Some(String::from("which failed")));
     }
@@ -1386,7 +1402,7 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
     let mut missing = false;
     for arg in args {
         if transport::profile(arg) {
-            if let Some(location) = transport::installed(fs, arg) {
+            if let Some(location) = transport::installed(fs, host, arg) {
                 out.push(location);
             } else {
                 out.push(String::from("telegram: not installed (missing native boot profile)"));
@@ -2382,6 +2398,7 @@ mod file_command_tests {
 
     #[derive(Default)]
     struct ManualTestHost {
+        telegram: bool,
         images: BTreeMap<String, Vec<u8>>,
         fail: bool,
         background: bool,
@@ -2522,11 +2539,24 @@ mod file_command_tests {
             let label = if folder.is_some() { "selected" } else { "window" };
             Ok((0, format!("{label}|{}|{}", dir.program.name, args.join("|"))))
         }
+        fn telegram_registered(&self, fs: &MemoryVolume) -> bool {
+            self.telegram && matches!(fs.stat_path_nofollow("/pkg/telegram.ready"), Err(orbita_fs::FsError::NotFound))
+        }
         fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
             -> Result<(i32, String), String>
         {
             assert!(self.background);
             Ok((0, format!("pinned|telegram|tcp={tcp}")))
+        }
+        fn start_telegram_in(
+            &mut self, _: &ShellEnvironment, fs: &mut MemoryVolume, grant: orbita_fs::DesktopGrant,
+        ) -> Result<(i32, String), String> {
+            assert!(self.background);
+            let home = grant.bind(fs).unwrap();
+            let probe = orbita_fs::AccessRequest { read: true, write: false, execute: false };
+            assert!(home.lookup("/home/user/selected", probe).is_ok());
+            assert!(home.lookup("/home/user/outside", probe).is_err());
+            Ok((0, "pinned|telegram|folder".into()))
         }
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
@@ -3102,12 +3132,55 @@ mod file_command_tests {
     }
 
     #[test]
+    fn pinned_telegram_folder_is_explicit_literal_and_offline() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        fs.create_dir_all("/home/user/app data").unwrap();
+        fs.create_file_path("/home/user/app data/selected", b"file").unwrap();
+        fs.create_file_path("/home/user/outside", b"private").unwrap();
+        let good = "bg --window-home '/home/user/app data' telegram";
+        assert_ne!(run_with_host(&mut fs, &mut host, good).0, 0);
+        fs.create_dir_all("/pkg").unwrap();
+        host.telegram = true;
+        assert_eq!(run_with_host(&mut fs, &mut host, good).1, "pinned|telegram|folder");
+        for bad in [
+            "bg --window telegram", "bg --window-home /home/user telegram",
+            "bg --window-home /home/user/ telegram", "bg --window-home /home/user/missing telegram",
+            "bg --window-home /home/user/outside telegram", "bg --window-home '/home/user/app data/..' telegram",
+            "bg --window-home '/home/user/app data' telegram --tcp",
+            "bg --window-home '/home/user/app data' telegram -workdir /home/user",
+            "run --window-home '/home/user/app data' telegram",
+            "bg --window-home '/home/user/app data' telegram < /home/user/outside",
+        ] {
+            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0, "{bad}");
+        }
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "pinned|telegram|tcp=false");
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1, "pinned|telegram|tcp=true");
+    }
+
+    #[test]
+    fn a_user_file_never_registers_or_replaces_a_boot_desktop() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_dir_all("/home/user/orbdata").unwrap();
+        fs.create_file_path("/pkg/telegram.ready", b"untrusted").unwrap();
+        for registered in [false, true] {
+            host.telegram = registered;
+            for command in ["which telegram", "bg telegram", "bg telegram --tcp",
+                            "bg --window-home /home/user/orbdata telegram"] {
+                assert_ne!(run_with_host(&mut fs, &mut host, command).0, 0, "{command}");
+            }
+        }
+    }
+
+    #[test]
     fn prepared_desktop_never_forwards_a_network_grant_as_an_argument() {
         let mut fs = volume();
         let mut host = ManualTestHost::default();
         assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
         fs.create_dir_all("/pkg").unwrap();
-        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        host.telegram = true;
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
             "pinned|telegram|tcp=true");
         for bad in ["telegram --tcp", "bg telegram -quit --tcp", "bg telegram --tcp arg"] {
@@ -3178,7 +3251,7 @@ mod file_command_tests {
         host.images.insert("telegram".into(), b"manual".to_vec());
         assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
         fs.create_dir_all("/pkg").unwrap();
-        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        host.telegram = true;
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
             "pinned|telegram|tcp=true");
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "manual");

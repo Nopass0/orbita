@@ -221,13 +221,15 @@ impl Reading {
 impl Session {
     /// Called only from the same BSP turn that owns the application's bridge.
     /// Drop the partial allocation on close and yield to USB profile writes.
-    pub(super) fn read_medium(&mut self, header_only: bool) -> Result<(), &'static str> {
+    pub(super) fn read_medium(
+        &mut self, header_only: bool, _volume: &mut MemoryVolume,
+    ) -> Result<(), &'static str> {
         let Source::Reading(read) = &mut self.source else {
             return Err("missing application reader");
         };
         #[cfg(feature = "test-demand-libraries")]
         if read.demand.is_some() {
-            return self.read_libraries();
+            return self.read_libraries(_volume);
         }
         let began = monotonic_ms();
         loop {

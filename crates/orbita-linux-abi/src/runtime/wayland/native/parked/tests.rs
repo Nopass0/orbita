@@ -207,3 +207,53 @@ fn replacing_the_granted_directory_never_reopens_it_or_the_parent() {
         b"before"
     );
 }
+
+#[test]
+fn offline_profile_binds_only_the_selected_folder_and_rechecks_before_resuming() {
+    let mut fs = workspace();
+    let grant = DesktopGrant::select(&mut fs, 1000, SELECTED).unwrap();
+    let (root, path) = Store::from_window(&bundle()).unwrap();
+    let mut app = ParkedDesktop::profile_in(root, &path, grant, &mut fs).unwrap();
+    assert_eq!(app.machine.cwd, "/home/user");
+    assert!(app.machine.desktop_files.is_none());
+    assert!(app.machine.dial.is_none());
+    assert!(app.preview.is_some());
+    let (fd, p) = app
+        .enter(&mut fs, |window| {
+            let m = &mut window.machine;
+            let p = m.vm.allocate(4096, 4096, 3).unwrap();
+            m.vm.write(p, b"seed\0/home/user/private\0native").unwrap();
+            let fd = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+            assert_eq!(m.files(2, [p + 5, 0, 0, 0, 0, 0]), Err(2));
+            assert_eq!(m.files(1, [fd, p + 24, 6, 0, 0, 0]), Ok(6));
+            (fd, p)
+        })
+        .unwrap();
+    assert!(app.machine.desktop_files.is_none());
+    assert_eq!(fs.read_file_path(INPUT).unwrap(), b"native");
+    fs.rename_path(SELECTED, "/home/user/original").unwrap();
+    fs.create_dir_all(SELECTED).unwrap();
+    fs.create_file_path(INPUT, b"other").unwrap();
+    let status = app.enter(&mut fs, |window| {
+        window.machine.files(1, [fd, p + 24, 6, 0, 0, 0])
+    });
+    assert!(matches!(status, Err(WindowFailure::Revoked)));
+    assert_eq!(fs.read_file_path(INPUT).unwrap(), b"other");
+    assert_eq!(
+        fs.read_file_path("/home/user/original/seed").unwrap(),
+        b"native"
+    );
+    assert!(matches!(
+        app.enter(&mut fs, |_| ()),
+        Err(WindowFailure::Revoked)
+    ));
+}
+
+#[test]
+fn offline_profile_refuses_a_grant_from_another_volume_before_mapping() {
+    let mut fs = workspace();
+    let grant = DesktopGrant::select(&mut fs, 1000, SELECTED).unwrap();
+    let (root, path) = Store::from_window(&bundle()).unwrap();
+    let result = ParkedDesktop::profile_in(root, &path, grant, &mut workspace());
+    assert!(matches!(result, Err(ref why) if why == "desktop folder revoked"));
+}

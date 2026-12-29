@@ -641,6 +641,16 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
             None => Desktop::open(fs, &argv, true),
         }
     }
+
+    /// Open the same verified file tree and deferred sector source with
+    /// the selected offline data folder. Never mix this with a network grant.
+    pub fn launch_in(
+        self,
+        folder: orbita_fs::DesktopGrant,
+        volume: &mut orbita_fs::MemoryVolume,
+    ) -> Checked<crate::runtime::wayland::ParkedDesktop> {
+        crate::runtime::wayland::ParkedDesktop::telegram_in(self.finish()?, folder, volume)
+    }
 }
 
 #[cfg(all(test, not(target_os = "orbita")))]

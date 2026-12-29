@@ -56,6 +56,7 @@ jobs:
           cargo test --locked --lib -p orbita-arch-x86_64 --features parallel-quantum
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
           python3 -B scripts/test_gui_smoke.py
+          PYTHONPATH=scripts python3 -B -m unittest test_gui_keyboard test_telegram_folder
           python3 -B scripts/test_qemu_paint.py
           bash -n scripts/qemu-ci-cpu.sh
           bash -n scripts/qemu-canvas.sh

@@ -203,6 +203,10 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             .map(|pid| (0, format!("wayland started pid={pid}")))
     }
 
+    fn telegram_registered(&self, fs: &orbita_fs::MemoryVolume) -> bool {
+        crate::abi::linux_window::registered(fs)
+    }
+
     fn start_telegram(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         tcp: bool,
@@ -211,6 +215,17 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err(String::from("Telegram needs a desktop background job"));
         }
         crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None, tcp)
+            .map(|pid| (0, format!("telegram started pid={pid}")))
+    }
+
+    fn start_telegram_in(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
+        folder: orbita_fs::DesktopGrant,
+    ) -> Result<(i32, String), String> {
+        if self.background != Some(true) {
+            return Err(String::from("Telegram needs a desktop background job"));
+        }
+        crate::abi::linux_window::start_in(fs, env.login_uid().unwrap_or(1000), folder)
             .map(|pid| (0, format!("telegram started pid={pid}")))
     }
 

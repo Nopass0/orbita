@@ -85,10 +85,26 @@ pub(super) fn window(
     let Some((name, args)) = args.split_first() else {
         return CommandResult::err("bg --window NAME [ARGS]", None);
     };
+    // A named Telegram window gets a dedicated, offline data directory.
+    // Do not search manual packages, forward any argv, or expose the
+    // complete login. Reuse the same literal selection as other windows.
+    if profile(name) {
+        let Some(path) = folder.filter(|p| p.starts_with("/home/user/")) else {
+            return CommandResult::err("use bg --window-home /home/user/DIR telegram", None);
+        };
+        if !args.is_empty() || !host.telegram_registered(fs) {
+            return CommandResult::err("telegram needs the native boot profile and no extra arguments", None);
+        }
+        let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+        let Ok(grant) = orbita_fs::DesktopGrant::select(fs, uid, path) else {
+            return CommandResult::err("bg: desktop folder unavailable", None);
+        };
+        return result(true, name, host.start_telegram_in(env, fs, grant));
+    }
     let explicit = name.contains('/') || name.ends_with(".orbimg");
     let path = if explicit {
         super::resolve_path(env.cwd(), name)
-    } else if command::delivery_name(name) && !profile(name) {
+    } else if command::delivery_name(name) {
         format!("/pkg/{name}.orbimg")
     } else {
         return CommandResult::err("bg: invalid window name", None);
@@ -189,13 +205,13 @@ pub(super) fn launch(
     // A grant belongs to one pinned desktop launch. Never forward the
     // option to installed programs or combine it with application args.
     let tcp = program == "telegram" && args.iter().any(|a| a == "--tcp");
-    if tcp && (!background || args.len() != 1 || !prepared(fs)) {
+    if tcp && (!background || args.len() != 1 || !host.telegram_registered(fs)) {
         return CommandResult::err(
             "use bg telegram --tcp with the native boot profile and no other arguments",
             None,
         );
     }
-    if program == "telegram" && (tcp || args.is_empty()) && prepared(fs) {
+    if program == "telegram" && (tcp || args.is_empty()) && host.telegram_registered(fs) {
         if !background {
             return CommandResult::err("use bg telegram to open the desktop window", None);
         }
@@ -264,16 +280,11 @@ pub(super) fn result(
     }
 }
 
-fn prepared(fs: &MemoryVolume) -> bool {
-    fs.metadata_literal_file("/pkg/telegram.ready").is_ok()
-}
-
-/// Report whether the desktop volume is present. The kernel checks the
-/// pinned source and the SHA-256 table independently before execution.
-pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
-    if name == "telegram" && prepared(fs) {
+/// Query the registered desktop without opening or staging its contents.
+pub(super) fn installed(fs: &MemoryVolume, host: &dyn ShellHost, name: &str) -> Option<String> {
+    if name == "telegram" && host.telegram_registered(fs) {
         return Some(String::from(
-            "telegram: Linux x86-64 · /pkg/telegram.ready (offline by default, bg telegram --tcp for public TCP)",
+            "telegram: Linux x86-64 · registered boot profile (offline by default, bg telegram --tcp for public TCP)",
         ));
     }
     None
