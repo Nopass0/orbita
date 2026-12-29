@@ -15,6 +15,12 @@ pub(super) struct System {
 
 impl System {
     pub(crate) fn open(&self, fs: &MemoryVolume) -> Result<(File, File), FsError> {
+        self.open_pair(fs, (LIBRARIES, VOLUME_BYTES), (INDEX, ARCHIVE_INDEX_BYTES))
+    }
+
+    pub(super) fn open_pair(
+        &self, fs: &MemoryVolume, tar: (&str, usize), metadata: (&str, usize),
+    ) -> Result<(File, File), FsError> {
         let checked = |path: &str, bytes: usize, original: &Weak<dyn FileSource>| {
             let meta = fs.metadata_literal_file(path)?;
             let file = fs.file_source(path)?;
@@ -29,9 +35,9 @@ impl System {
             }
             Ok(file)
         };
-        let archive = checked(LIBRARIES, VOLUME_BYTES, &self.archive)?;
-        let index = checked(INDEX, ARCHIVE_INDEX_BYTES, &self.index)?;
-        if archive.range_len() != Some(VOLUME_BYTES) {
+        let archive = checked(tar.0, tar.1, &self.archive)?;
+        let index = checked(metadata.0, metadata.1, &self.index)?;
+        if archive.range_len() != Some(tar.1) {
             return Err(FsError::Corrupted);
         }
         Ok((archive, index))

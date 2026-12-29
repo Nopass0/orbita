@@ -27,6 +27,8 @@ mod index;
 pub(crate) const INDEX: &str = "/system/desktop.idx";
 #[cfg(any(feature = "desktop-usb-index", all(feature = "source-desktop-index", any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 pub(crate) use usb::system_files;
+#[cfg(feature = "desktop-usb-extra")]
+pub(crate) use usb::supplement_files;
 #[cfg(all(feature = "source-desktop-index", not(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))))]
 pub(crate) use disk::system_files;
 

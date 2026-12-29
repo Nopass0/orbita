@@ -1,7 +1,7 @@
 //! A result stays private until every contributing page and the stopped
 //! owner are verified. A short last page hashes only real archive bytes.
 use super::{
-    Digest, HEADER, Indexed, PAGE, Range, Reader, Sha256, VOLUME_BYTES, Vec, immutable_directory,
+    Digest, HEADER, Indexed, PAGE, Range, Reader, Sha256, Vec, immutable_directory,
     library,
 };
 use crate::memory::Result;
@@ -9,16 +9,16 @@ use crate::memory::Result;
 const IO: i32 = 5;
 const NO_MEMORY: i32 = 12;
 
-impl Indexed {
+impl<const BYTES: usize> Indexed<BYTES> {
     pub(super) fn copy(&self, range: Range<usize>) -> Result<Vec<u8>> {
-        if range.start > range.end || range.end > VOLUME_BYTES || !self.authorized() {
+        if range.start > range.end || range.end > BYTES || !self.authorized() {
             return Err(IO);
         }
         if range.is_empty() {
             return Ok(Vec::new());
         }
         let begin = range.start / PAGE * PAGE;
-        let end = range.end.next_multiple_of(PAGE).min(VOLUME_BYTES);
+        let end = range.end.next_multiple_of(PAGE).min(BYTES);
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(end - begin)
@@ -75,7 +75,7 @@ impl Indexed {
     }
 }
 
-impl Reader for Indexed {
+impl<const BYTES: usize> Reader for Indexed<BYTES> {
     fn io_usage(&self) -> Option<(u64, u64)> {
         self.file.io_usage()
     }

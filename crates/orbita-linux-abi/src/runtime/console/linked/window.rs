@@ -197,6 +197,9 @@ impl SourceWindow {
         if !delivery_name(name) || name.to_ascii_lowercase().ends_with(".orbimg") {
             return Err(INVALID);
         }
+        let system = system.into();
+        #[cfg(feature = "source-desktop-extra")]
+        let system = system.for_disk(&image)?;
         let mut spans = Vec::new();
         spans.try_reserve_exact(image.spans().len()).map_err(|_| INVALID)?;
         for (offset, size, rights, skip, data) in image.spans() {
@@ -208,7 +211,7 @@ impl SourceWindow {
             version: Version::File(image.source().clone()), spans, size,
             origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
         };
-        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system.into()) })
+        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
     }
 
     /// Check the queued disk identity without materializing the file.
@@ -235,6 +238,17 @@ impl SourceWindow {
     pub fn application_archive(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
         match &self.system {
             Libraries::Desktop(system) => system.archive(),
+            Libraries::Client(_) => None,
+        }
+    }
+
+    /// Verify the optional system pair again before dispatch.
+    #[cfg(feature = "source-desktop-extra")]
+    pub fn application_supplement(
+        &self,
+    ) -> Option<&orbita_compat::native::image::source::DesktopSupplement> {
+        match &self.system {
+            Libraries::Desktop(system) => system.supplement(),
             Libraries::Client(_) => None,
         }
     }

@@ -17,6 +17,8 @@ use orbita_fs::FileSource;
 use sha2::{Digest, Sha256};
 
 mod pages;
+#[cfg(feature = "source-desktop-extra")]
+mod extra;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +62,8 @@ impl DesktopArchive {
             volume: index,
             reused_transfer: false,
             archive: Some(source),
+            #[cfg(feature = "source-desktop-extra")]
+            supplement: None,
         }))
     }
 }
@@ -70,7 +74,7 @@ impl From<DesktopArchive> for DesktopSystem {
     }
 }
 
-struct Indexed {
+struct Indexed<const BYTES: usize = VOLUME_BYTES> {
     index: Arc<Vec<u8>>,
     directory: Directory,
     prefixes: BTreeMap<usize, Range<usize>>,
@@ -78,13 +82,18 @@ struct Indexed {
     failed: Cell<bool>,
 }
 
-impl Indexed {
-    fn parse(index: Arc<Vec<u8>>, file: DesktopFile) -> Result<Self, &'static str> {
+impl<const BYTES: usize> Indexed<BYTES> {
+    fn parse(
+        index: Arc<Vec<u8>>, file: DesktopFile, files: usize, links: usize,
+    ) -> Result<Self, &'static str> {
+        if file.len() != BYTES || !file.authorized() {
+            return Err(BAD);
+        }
         // Consume every original USTAR header through the ordinary parser.
         // Cursor charges the complete body and padding to the same limits.
-        let mut pos = TABLE_END;
+        let mut pos = HEADER + BYTES.div_ceil(PAGE) * 32;
         let mut prefixes = BTreeMap::new();
-        let directory = Directory::scan(VOLUME_BYTES, |item| {
+        let directory = Directory::scan(BYTES, |item| {
             match item {
                 Record::Read(_, dst) => {
                     let next = pos.checked_add(dst.len()).ok_or(BAD)?;
@@ -116,9 +125,9 @@ impl Indexed {
         .map_err(|_| BAD)?;
         if index.len() - pos >= 512
             || index[pos..].iter().any(|&b| b != 0)
-            || directory.files.len() != 680
-            || prefixes.len() != 680
-            || directory.links.len() != 76
+            || directory.files.len() != files
+            || prefixes.len() != files
+            || directory.links.len() != links
             || !directory.dirs.is_empty()
         {
             return Err(BAD);
@@ -136,7 +145,9 @@ impl Indexed {
         let span = self.prefixes.get(&extent.start).ok_or(BAD)?;
         self.index.get(span.clone()).ok_or(BAD)
     }
+}
 
+impl Indexed {
     fn verify(&self) -> Result<(), &'static str> {
         let (mut modules, mut data) = (0, 0);
         for (path, extent) in &self.directory.files {
@@ -183,13 +194,13 @@ impl Indexed {
 pub(super) fn mount(
     index: Arc<Vec<u8>>,
     source: Arc<dyn FileSource>,
+    #[cfg(feature = "source-desktop-extra")] supplement: Option<super::DesktopSupplement>,
 ) -> Result<Store, &'static str> {
     let file = DesktopFile::open(source).map_err(|_| BAD)?;
-    if file.len() != VOLUME_BYTES || !file.authorized() {
-        return Err(BAD);
-    }
-    let reader = Rc::new(Indexed::parse(index, file)?);
+    let reader = Rc::new(Indexed::parse(index, file, 680, 76)?);
     reader.verify()?;
+    #[cfg(feature = "source-desktop-extra")]
+    let extra = supplement.map(|pair| extra::open(&reader, pair)).transpose()?;
     let linker = reader
         .copy(reader.directory.file(LOADER)?)
         .map_err(|_| BAD)?;
@@ -203,7 +214,29 @@ pub(super) fn mount(
     if store.resolve(INTERPRETER).map_err(|_| BAD)? != LOADER {
         return Err(BAD);
     }
-    for (name, extent) in &reader.directory.files {
+    let owner: Rc<dyn Reader> = reader.clone();
+    #[cfg(feature = "source-desktop-extra")]
+    let owner = match &extra {
+        Some(more) => extra::both(reader.clone(), more.clone()),
+        None => owner,
+    };
+    publish(&mut store, &reader.directory, &owner)?;
+    #[cfg(feature = "source-desktop-extra")]
+    if let Some(more) = &extra {
+        publish(&mut store, &more.directory, &owner)?;
+    }
+    finish_linker(&mut store, linker)?;
+    if !owner.authorized() {
+        return Err(BAD);
+    }
+    store.pending.system = Some(owner);
+    Ok(store)
+}
+
+fn publish(
+    store: &mut Store, directory: &Directory, owner: &Rc<dyn Reader>,
+) -> Result<(), &'static str> {
+    for (name, extent) in &directory.files {
         if name == LOADER {
             continue;
         }
@@ -214,13 +247,8 @@ pub(super) fn mount(
         store
             .modes
             .insert(name.clone(), if library(name) { 0o555 } else { 0o444 });
-        let member = Member::new(name.clone(), extent.len(), reader.clone());
+        let member = Member::new(name.clone(), extent.len(), owner.clone());
         store.pending.files.insert(name.clone(), Rc::new(member));
     }
-    finish_linker(&mut store, linker)?;
-    if !reader.authorized() {
-        return Err(BAD);
-    }
-    store.pending.system = Some(reader);
-    Ok(store)
+    Ok(())
 }

@@ -24,6 +24,11 @@ use spin::Once;
 type Source = FatReadFile<Partition>;
 type Mount = FatReadMount<Partition>;
 
+#[cfg(feature = "desktop-usb-extra")]
+mod supplement;
+#[cfg(feature = "desktop-usb-extra")]
+pub(crate) use supplement::supplement_files;
+
 #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 use super::{INDEX, index::System};
 #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
@@ -32,26 +37,26 @@ use orbita_linux_abi::ARCHIVE_INDEX_BYTES;
 type System = Weak<dyn FileSource>;
 
 #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-struct Metadata {
+struct Metadata<const BYTES: usize> {
     file: Source,
     cluster: u32,
 }
 
 #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-impl FileSource for Metadata {
+impl<const BYTES: usize> FileSource for Metadata<BYTES> {
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
-        if self.file.range_failed() || self.file.range_len() != Some(ARCHIVE_INDEX_BYTES) {
+        if self.file.range_failed() || self.file.range_len() != Some(BYTES) {
             return Err(FsError::InvalidHandle);
         }
-        if crate::ALLOCATOR.stats().free_bytes < ARCHIVE_INDEX_BYTES + (8 << 20) {
+        if crate::ALLOCATOR.stats().free_bytes < BYTES + (8 << 20) {
             return Err(FsError::NoSpace);
         }
         let start = crate::abi::foreign::source::micros();
         let mut bytes = Vec::new();
         bytes
-            .try_reserve_exact(ARCHIVE_INDEX_BYTES)
+            .try_reserve_exact(BYTES)
             .map_err(|_| FsError::NoSpace)?;
-        bytes.resize(ARCHIVE_INDEX_BYTES, 0);
+        bytes.resize(BYTES, 0);
         let mut offset = 0;
         for part in bytes.chunks_mut(64 * 1024) {
             if self.file.read_at(offset, part)? != part.len() {
@@ -66,13 +71,13 @@ impl FileSource for Metadata {
         let cluster = self.cluster;
         if cfg!(feature = "test-kit") {
             log_record_fmt(format_args!(
-                "packages: acquisition bytes={ARCHIVE_INDEX_BYTES} cluster={cluster} read_us={} finish_us=0 begin_us={start}",
+                "packages: acquisition bytes={BYTES} cluster={cluster} read_us={} finish_us=0 begin_us={start}",
                 loaded.saturating_sub(start),
             ));
         }
         if cfg!(feature = "test-kit") {
             log_record_fmt(format_args!(
-                "packages: read on demand bytes={ARCHIVE_INDEX_BYTES} cluster={cluster}"
+                "packages: read on demand bytes={BYTES} cluster={cluster}"
             ));
         }
         Ok(Arc::new(bytes))
@@ -104,19 +109,31 @@ fn register_system(
         }
         Ok(item)
     })?;
+    install_pair::<ARCHIVE_INDEX_BYTES>(fs, mount, &entry, &item, (LIBRARIES, VOLUME_BYTES), INDEX)
+}
+
+#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+fn install_pair<const BYTES: usize>(
+    fs: &mut MemoryVolume,
+    mount: &Mount,
+    entry: &FatDirEntry,
+    item: &FatDirEntry,
+    volume: (&str, usize),
+    index_path: &str,
+) -> Result<System, FsError> {
     // OrbitaFS always publishes a canonical lower-case name. The frozen
     // FAT handle must still match the directory's exact 8.3 spelling.
-    let file = mount.deferred(&format!("/system/{}", item.name), &item)?;
-    let metadata = Arc::new(Metadata {
+    let file = mount.deferred(&format!("/system/{}", item.name), item)?;
+    let metadata = Arc::new(Metadata::<BYTES> {
         file,
         cluster: item.first_cluster,
     });
-    let tar = Arc::new(mount.deferred(&format!("/system/{}", entry.name), &entry)?);
-    let archive = install(fs, LIBRARIES, VOLUME_BYTES, 0o444, tar)?;
-    match install(fs, INDEX, ARCHIVE_INDEX_BYTES, 0o444, metadata) {
+    let tar = Arc::new(mount.deferred(&format!("/system/{}", entry.name), entry)?);
+    let archive = install(fs, volume.0, volume.1, 0o444, tar)?;
+    match install(fs, index_path, BYTES, 0o444, metadata) {
         Ok(index) => Ok(System { archive, index }),
         Err(e) => {
-            let _ = fs.remove_path(LIBRARIES);
+            let _ = fs.remove_path(volume.0);
             Err(e)
         }
     }
@@ -138,6 +155,8 @@ struct Program {
 
 struct Catalog {
     system: Option<System>,
+    #[cfg(feature = "desktop-usb-extra")]
+    extra: Option<System>,
     entries: Vec<Program>,
 }
 
@@ -310,7 +329,13 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             digest: Once::new(),
         }),
     )).transpose()?;
+    #[cfg(feature = "desktop-usb-extra")]
+    let mut extra = None;
     let result = (|| {
+        #[cfg(feature = "desktop-usb-extra")]
+        if system.is_some() {
+            extra = supplement::register(fs, mount)?;
+        }
         for (path, item) in programs {
             let file = Arc::new(mount.deferred(&path, &item)?);
             let checked = install(fs, &path, item.size as usize, 0o555, file.clone())?;
@@ -329,6 +354,10 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
+        #[cfg(feature = "desktop-usb-extra")]
+        if extra.is_some() {
+            supplement::remove(fs);
+        }
         if system.is_some() {
             #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
             let _ = fs.remove_path(INDEX);
@@ -338,7 +367,12 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     }
     let count = entries.len();
     // Only the boot processor, before handing the volume to the desktop.
-    CATALOG.call_once(|| Catalog { system, entries });
+    CATALOG.call_once(|| Catalog {
+        system,
+        #[cfg(feature = "desktop-usb-extra")]
+        extra,
+        entries,
+    });
     Ok(count)
 }
 

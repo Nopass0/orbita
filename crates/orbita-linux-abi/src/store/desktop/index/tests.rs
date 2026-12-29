@@ -177,6 +177,32 @@ mod batch {
     }
 }
 
+#[cfg(feature = "source-desktop-extra")]
+#[test]
+fn extra_range_limits_are_independent_and_either_owner_can_stop_the_pair() {
+    use orbita_compat::native::image::source::EXTRA_BYTES;
+    let (_, base) = synthetic();
+    let (source, _) = synthetic();
+    let wrong = DesktopFile::open(source.clone()).unwrap();
+    assert!(extra::Supplement::parse(Arc::new(vec![]), wrong, 28, 0).is_err());
+    assert_eq!(source.totals(), (0, 0));
+    let more = Synthetic::new(EXTRA_BYTES);
+    let extra = Rc::new(extra::Supplement {
+        index: Arc::new(vec![0; HEADER + EXTRA_BYTES.div_ceil(PAGE) * 32]),
+        directory: Directory::default(),
+        prefixes: BTreeMap::new(),
+        file: DesktopFile::open(more.clone()).unwrap(),
+        failed: Cell::new(false),
+    });
+    assert!(extra.copy(EXTRA_BYTES - 1..EXTRA_BYTES + 1).is_err());
+    assert_eq!(more.totals(), (0, 0));
+    let paired = extra::both(Rc::new(base), extra.clone());
+    assert!(paired.authorized());
+    assert!(extra.copy(0..1).is_err());
+    assert_eq!(more.totals(), (1, PAGE));
+    assert!(paired.failed() && !paired.authorized());
+}
+
 #[cfg(unix)]
 mod real {
     use super::*;
@@ -234,6 +260,83 @@ mod real {
         fn counts(&self) -> (usize, usize) {
             (self.reads.load(Relaxed), self.total.load(Relaxed))
         }
+    }
+
+    #[cfg(feature = "source-desktop-extra")]
+    #[test]
+    #[ignore = "requires the pinned base and supplementary tar/index pairs"]
+    fn independent_supplement_admits_only_its_closure_and_checks_each_page() {
+        use orbita_compat::native::image::source::{DesktopSupplement, EXTRA_BYTES};
+        let medium = |key| Arc::new(Medium {
+            file: File::open(std::env::var_os(key).unwrap()).unwrap(),
+            reads: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+            corrupt: AtomicUsize::new(0),
+            #[cfg(feature = "archive-batch")]
+            wide: false,
+        });
+        let base = medium("ORBITA_DESKTOP_SYSTEM_VOLUME");
+        let more = medium("ORBITA_DESKTOP_EXTRA_VOLUME");
+        let index = Arc::new(std::fs::read(std::env::var_os("ORBITA_DESKTOP_SYSTEM_INDEX").unwrap()).unwrap());
+        let meta = Arc::new(std::fs::read(std::env::var_os("ORBITA_DESKTOP_EXTRA_INDEX").unwrap()).unwrap());
+        assert!(DesktopSupplement::new(more.clone(), index.clone()).is_err());
+        assert!(DesktopSupplement::new(base.clone(), meta.clone()).is_err());
+        assert!(DesktopArchive::new(base.clone(), meta.clone()).is_err());
+        assert!(DesktopArchive::new(more.clone(), index.clone()).is_err());
+        for pos in [0, 16, HEADER, meta.len() - 1] {
+            let mut wrong = meta.as_ref().clone();
+            wrong[pos] ^= 1;
+            assert!(DesktopSupplement::new(more.clone(), Arc::new(wrong)).is_err());
+        }
+        let mut system: DesktopSystem = DesktopArchive::new(base.clone(), index.clone()).unwrap().into();
+        let supplement = DesktopSupplement::new(more.clone(), meta.clone()).unwrap();
+
+        let ordinary = Indexed::parse(index, DesktopFile::open(base.clone()).unwrap(), 680, 76).unwrap();
+        let added = extra::open(&ordinary, supplement.clone()).unwrap();
+        for wrong in [
+            extra::LIST.replacen("libc.so.6", "libmissing.so.1", 1),
+            extra::LIST.replacen("21 deb-", "25 deb-", 1),
+            extra::LIST.replacen("libasound.so.2", "libc.so.6", 1),
+            extra::LIST.replacen("libc.so.6", "../libc.so.6", 1),
+        ] {
+            assert!(extra::verify(&ordinary, &added, &wrong).is_err());
+        }
+        let source = DesktopFile::open(more.clone()).unwrap();
+        assert!(Indexed::<VOLUME_BYTES>::parse(meta.clone(), source, 680, 76).is_err());
+        let source = DesktopFile::open(more.clone()).unwrap();
+        assert!(Indexed::<EXTRA_BYTES>::parse(meta, source, 28, 1).is_err());
+        assert_eq!(system.bytes(), VOLUME_BYTES);
+        system.supplement = Some(supplement);
+        assert_eq!(system.bytes(), VOLUME_BYTES + EXTRA_BYTES);
+        assert_eq!(base.counts(), (0, 0));
+        assert_eq!(more.counts(), (0, 0));
+
+        let fs = system.mount_file("/usr/bin/Viewer", Synthetic::new(2 << 20)).unwrap();
+        assert_eq!(fs.command_images.len(), 1);
+        assert_eq!(fs.pending.files.len(), 680 + 28);
+        assert_eq!(fs.links.len(), 78);
+        assert!(base.counts().0 > 0);
+        assert_eq!(more.counts(), (0, 0));
+        for (path, extent) in &added.directory.files {
+            let file = fs.pending.files.get(path).unwrap();
+            assert_eq!(file.len, extent.len());
+            assert_eq!(fs.permissions(path), Some(0o555));
+            let before = more.counts();
+            assert!(file.pages(0, 4096, 3).unwrap().is_none());
+            assert_eq!(more.counts(), before);
+            let bytes = file.read(0, file.len).unwrap();
+            crate::image::validate_library(&bytes).unwrap();
+        }
+        assert!(!fs.pending.failed());
+        let key = [LIB, "libnss3.so"].concat();
+        let file = fs.pending.files.get(&key).unwrap();
+        more.corrupt.store(1, Relaxed);
+        assert!(file.read(0, 1).is_err());
+        assert!(fs.pending.failed());
+        let at = fs.resolve(&[LIB, "libc.so.6"].concat()).unwrap();
+        let before = base.counts();
+        assert!(fs.pending.files.get(&at).unwrap().read(0, 1).is_err());
+        assert_eq!(base.counts(), before);
     }
 
     #[cfg(feature = "archive-batch")]

@@ -8,6 +8,8 @@ use crate::{
 };
 use alloc::sync::Arc;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "source-desktop-extra")]
+use orbita_compat::native::image::source::{DesktopSupplement, DiskImage, EXTRA_BYTES};
 
 #[cfg(feature = "source-desktop-disk")]
 pub(crate) mod file;
@@ -73,6 +75,8 @@ pub struct DesktopSystem {
     // For indexed reads volume is the authenticated index allocation.
     #[cfg(feature = "source-desktop-index")]
     archive: Option<Arc<dyn orbita_fs::FileSource>>,
+    #[cfg(feature = "source-desktop-extra")]
+    supplement: Option<DesktopSupplement>,
 }
 
 impl DesktopSystem {
@@ -94,7 +98,31 @@ impl DesktopSystem {
             reused_transfer,
             #[cfg(feature = "source-desktop-index")]
             archive: None,
+            #[cfg(feature = "source-desktop-extra")]
+            supplement: None,
         })
+    }
+
+    /// A sealed supplement travels with its original checked source.
+    /// Never combine it with a resident system or an aliased archive.
+    #[cfg(feature = "source-desktop-extra")]
+    pub(crate) fn for_disk(mut self, image: &DiskImage) -> Result<Self, &'static str> {
+        if self.supplement.is_some() {
+            return Err(BAD);
+        }
+        if let Some(extra) = image.supplement() {
+            let base = self.archive.as_ref().ok_or(BAD)?;
+            if Arc::ptr_eq(base, extra.archive()) || Arc::ptr_eq(&self.volume, extra.index()) {
+                return Err(BAD);
+            }
+            self.supplement = Some(extra.clone());
+        }
+        Ok(self)
+    }
+
+    #[cfg(feature = "source-desktop-extra")]
+    pub(crate) fn supplement(&self) -> Option<&DesktopSupplement> {
+        self.supplement.as_ref()
     }
 
     /// Immutable admission bytes. An indexed system retains the index here
@@ -105,6 +133,10 @@ impl DesktopSystem {
 
     /// Count the mounted tar once, independent of links or private edits.
     pub fn bytes(&self) -> usize {
+        #[cfg(feature = "source-desktop-extra")]
+        if self.supplement.is_some() {
+            return VOLUME_BYTES + EXTRA_BYTES;
+        }
         VOLUME_BYTES
     }
 
@@ -117,7 +149,11 @@ impl DesktopSystem {
     pub(crate) fn into_store(self) -> Result<Store, &'static str> {
         #[cfg(feature = "source-desktop-index")]
         if let Some(archive) = self.archive {
-            return index::mount(self.volume, archive);
+            return index::mount(
+                self.volume, archive,
+                #[cfg(feature = "source-desktop-extra")]
+                self.supplement,
+            );
         }
         let mut store = Store::new();
         let initial = store.files.len();

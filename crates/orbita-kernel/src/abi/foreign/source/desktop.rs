@@ -36,6 +36,15 @@ fn indexed(
     Ok((archive, data))
 }
 
+#[cfg(feature = "desktop-usb-extra")]
+fn supplement(
+    fs: &MemoryVolume,
+) -> Option<(Arc<dyn orbita_fs::FileSource>, Arc<Vec<u8>>)> {
+    let (archive, index) = crate::boot::packages::desktop::supplement_files(fs).ok()?;
+    let bytes = index.load().ok()?;
+    (!archive.range_failed() && !index.range_failed()).then_some((archive, bytes))
+}
+
 fn libraries(fs: &MemoryVolume) -> Result<(DesktopSystem, u64), String> {
     #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     {
@@ -57,6 +66,13 @@ fn same_system(
 ) -> Result<(), String> {
     #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
     {
+        #[cfg(feature = "desktop-usb-extra")]
+        if let Some(expected) = _program.application_supplement() {
+            let (archive, index) = supplement(fs).ok_or(DENIED)?;
+            if !Arc::ptr_eq(&archive, expected.archive()) || !Arc::ptr_eq(&index, expected.index()) {
+                return Err(DENIED.into());
+            }
+        }
         let (archive, index) = indexed(fs)?;
         if !Arc::ptr_eq(&archive, _program.application_archive().ok_or(DENIED)?)
             || !Arc::ptr_eq(&index, system)
@@ -151,7 +167,14 @@ pub(crate) fn open_file(
     let name = path.rsplit('/').next().ok_or(DENIED)?;
     crate::boot::packages::desktop::report("begin", began, name);
     let (pid, status, console) = read_plan(uid, Input::Disk(version.clone()), size, began)?;
-    let (image, prefix) = console.desktop_disk_launch(status).map_err(|_| {
+    #[cfg(feature = "desktop-usb-extra")]
+    let admitted = console.desktop_disk_with_supplement(status, || {
+        let (archive, index) = supplement(fs)?;
+        source::DesktopSupplement::new(archive, index).ok()
+    });
+    #[cfg(not(feature = "desktop-usb-extra"))]
+    let admitted = console.desktop_disk_launch(status);
+    let (image, prefix) = admitted.map_err(|_| {
         crate::boot::packages::desktop::report("refused", micros(), name);
         DENIED
     })?;

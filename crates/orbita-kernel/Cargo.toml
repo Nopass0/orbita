@@ -41,6 +41,11 @@ desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-p
 # Optional low-memory profile. Verify each requested library page against
 # the authenticated index on the same write-protected partition.
 desktop-usb-index = ["desktop-usb-files", "orbita-linux-abi/source-desktop-index"]
+# Independent supplemental tar and index for checked four-span USB sources.
+desktop-usb-extra = [
+    "desktop-usb-index", "orbita-linux-abi/source-desktop-extra",
+    "orbita-compat/source-desktop-extra",
+]
 # Fixed x64 source commands via a one-shot user-mode decoder.
 test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # Complete direct Linux console launches before transmitting ordinary diagnostics.

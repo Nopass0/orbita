@@ -5,7 +5,7 @@ on:
       app:
         type: choice
         description: Pinned vendor entry to select in Files
-        options: [discord]
+        options: [discord, yandex]
         default: discord
 
 permissions:
@@ -63,20 +63,49 @@ jobs:
             --modules target/release/examples/source_module
           ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" PYTHONPATH=scripts \
             python3 -B -m unittest test_source_desktop_volume.DesktopCatalog
-      - name: Stage three reviewed system modules and build the release
+      - name: Build the additional library volume for the four-span desktop
+        if: inputs.app == 'yandex'
         run: |
-          python3 -B scripts/desktop_release.py runtime target/runtime --fetch \
-            --cache target/system-debs --tool target/release/examples/source_module
+          python3 -B scripts/build-source-desktop-index.py target/desktop.tar target/desktop.idx
+          PYTHONPATH=scripts python3 -B - <<'PYTHON'
+          import runpy
+          from pathlib import Path
+          from upstream_apps import libraries
+          entries = runpy.run_path("scripts/build-source-desktop-extra.py")["profile"]()
+          libraries(Path("target/system-debs"), {key for key, deps in entries.values()})
+          PYTHON
+          python3 -B scripts/build-source-desktop-extra.py target/system-debs target/extra \
+            --modules target/release/examples/source_module
+          ORBITA_DESKTOP_EXTRA_CACHE="$PWD/target/system-debs" \
+            ORBITA_SOURCE_MODULE="$PWD/target/release/examples/source_module" PYTHONPATH=scripts \
+            python3 -B -m unittest test_source_desktop_extra
+      - name: Stage the selected runtime and build the release
+        env:
+          APP: ${{ inputs.app }}
+        run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          export ORBITA_SOURCE_EXTRA="$PWD/target/runtime"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-profile
+          case "$APP" in
+            discord)
+              python3 -B scripts/desktop_release.py runtime target/runtime --fetch \
+                --cache target/system-debs --tool target/release/examples/source_module
+              export ORBITA_SOURCE_EXTRA="$PWD/target/runtime"
+              ;;
+            yandex) features+=,desktop-usb-extra ;;
+            *) exit 2 ;;
+          esac
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
       - name: Download the pinned package and open the original launcher in Files
         env:
           APP: ${{ inputs.app }}
         run: |
           bash scripts/qemu-ci-cpu.sh kvm
-          python3 -B scripts/qemu-desktop-release.py --cpu-accelerator kvm --app "$APP" --out target/proof
+          options=()
+          if [[ "$APP" == yandex ]]; then
+            options+=(--system target/desktop.tar --index target/desktop.idx --extra target/extra)
+          fi
+          python3 -B scripts/qemu-desktop-release.py --cpu-accelerator kvm --app "$APP" \
+            --out target/proof "${options[@]}"
       - name: Keep only public desktop frames and bounded numeric results
         if: always()
         run: |
