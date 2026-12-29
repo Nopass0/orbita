@@ -37,6 +37,58 @@ class OfflineRecipients(unittest.TestCase):
         # A synthetic trace may never print a success marker to the build log.
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
+    def test_editor_waits_for_toolbar_edge_and_ignores_both_carets(self):
+        share = probe["share"]
+        ready, glyphs, fraction = (share[k] for k in ("editor_ready", "GLYPHS", "fraction"))
+        frame = Image.new("RGB", (480, 1040), (34, 36, 40))
+        self.assertFalse(ready(frame.tobytes()))
+        frame.paste((27, 29, 33), (0, 0, 480, 99))
+        self.assertFalse(ready(frame.tobytes()))
+        frame.paste((34, 36, 40), (0, 94, 480, 99))
+        blank = frame.tobytes()
+        self.assertTrue(ready(blank))
+        for left in (0, 479):
+            zoom = frame.copy()
+            zoom.paste((78, 63, 157), (left, 100, left + 1, 440))
+            self.assertFalse(ready(zoom.tobytes()))
+        for left in (16, 88):
+            frame.paste((141, 184, 255), (left, 115, left + 3, 137))
+        self.assertEqual(fraction(frame.tobytes(), blank, glyphs, 30), 0)
+        frame.paste("white", (25, 116, 45, 136))
+        self.assertGreater(fraction(frame.tobytes(), blank, glyphs, 30), 0.04)
+
+    def test_home_budget_only_extends_arm_swipe_and_requires_full_home(self):
+        share = probe["share"]
+        home = bytes(480 * 1040 * 3)
+        lifted = b"\xff" * len(home)
+        for box in [(205, 352, 275, 376), (12, 293, 120, 410), (40, 870, 424, 950)]:
+            # Fail the anchor, GRID outside the anchor and DOCK separately.
+            wrong = Image.new("RGB", (480, 1040))
+            wrong.paste("white", box)
+            self.assertFalse(share["home_visible"](wrong.tobytes(), home))
+
+        def simulate(kind, frames, *, swipe=True):
+            phone = kind.__new__(kind)
+            phone.out = Path(".")
+            phone.qmp = SimpleNamespace(call=lambda *args, **kwargs: None)
+            snapshots = iter(frames)
+            clock = SimpleNamespace(monotonic=iter([0, 1, 24, 55, 61]).__next__,
+                                    sleep=lambda delay: None)
+            gui = {"read_ppm": lambda path: (480, 1040, next(snapshots))}
+            with patch.dict(phone.frame.__globals__, time=clock, gui=gui):
+                if swipe:
+                    return share["wait_home"](phone, "return", home)
+                return phone.frame("unrelated", lambda frame: frame == home)
+
+        arm = arm_fixture.InteractivePhone
+        self.assertIs(simulate(arm, [lifted, lifted, home]), home)
+        with self.assertRaises(TimeoutError):
+            simulate(arm, [lifted, lifted, lifted, home])
+        with self.assertRaises(TimeoutError):
+            simulate(share["android"]["Phone"], [lifted, home])
+        with self.assertRaises(TimeoutError):
+            simulate(arm, [lifted, home], swipe=False)
+
     def test_complete_target_specific_events_across_both_boots(self):
         with TemporaryDirectory() as folder:
             raw = Path(folder)
@@ -80,6 +132,19 @@ class OfflineRecipients(unittest.TestCase):
         for stage in ("image", "sent"):
             self.assertTrue(probe["sview"]["buttons"](read(stage)))
         self.assertFalse(probe["sview"]["buttons"](read("typed")))
+        self.assertTrue(probe["launcher"](read("wrap")))
+        self.assertTrue(probe["choices"](read("sent")))
+        for wrong in ("installed", "main", "typed", "picker"):
+            self.assertFalse(probe["launcher"](read(wrong)))
+            self.assertFalse(probe["choices"](read(wrong)))
+        # One missing line or either missing button invalidates the screen.
+        for name, stage, top, bottom in [("launcher", "wrap", 530, 545),
+                                         ("choices", "sent", 298, 363),
+                                         ("choices", "sent", 687, 748)]:
+            frame = bytearray(read(stage))
+            stride = 480 * 3
+            frame[top * stride:bottom * stride] = bytes((bottom - top) * stride)
+            self.assertFalse(probe[name](frame))
 
     def test_local_only_verifier_rejects_wrong_bytes_before_java(self):
         with TemporaryDirectory() as folder:

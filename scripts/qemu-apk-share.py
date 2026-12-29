@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 
+import arm_fixture
 import gui_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +24,39 @@ apk = ("https://github.com/AbdurazaaqMohammed/CopyText/releases/download/1.0/Cop
 saved = "/home/user/Android/io.github.AbdurazaaqMohammed.copy.apk"
 action = (204, 915, 465, 972)
 field = (43, 260, 215, 318)
+# Stock 480x1040 editor. Exclude both caret positions while comparing
+# the same glyphs before selection, after erasure and after pasting.
+GLYPHS = (20, 110, 88, 142)
+
+
+def editor_ready(frame):
+    """The editor must cover both edges and reach its final toolbar height."""
+    def rgb(x, y):
+        offset = (480 * y + x) * 3
+        return frame[offset:offset + 3]
+
+    canvas = rgb(240, 160)
+    # The desktop can already be mostly covered halfway through a zoom.
+    # Check the neutral canvas on both sides and the divider at y=93.
+    return (max(canvas) - min(canvas) < 15
+            and all(rgb(x, 93) != canvas and all(rgb(x, y) == canvas for y in (94, 160, 420))
+                    for x in (0, 479)))
+
+
+def home_visible(frame, home):
+    # Reject the still-lifted card cheaply before scanning 170k pixels.
+    # Only the full comparisons can approve a return to the launcher.
+    mobile = android["mobile"]
+    if fraction(frame, home, (205, 352, 275, 376), 55) > 0.10:
+        return False
+    return all(fraction(frame, home, mobile[key]) < 0.025 for key in ("GRID", "DOCK"))
+
+
+def wait_home(phone, name, home):
+    # TCG may take several wall seconds per scanout. Allow for the lift
+    # and return animations without changing any guest timers or input.
+    limit = 60 if isinstance(phone, arm_fixture.InteractivePhone) else 20
+    return phone.frame(name, lambda f: home_visible(f, home), timeout=limit)
 
 
 def pick_receiver(phone, key, *, release=False, at_home=False):
@@ -32,19 +66,24 @@ def pick_receiver(phone, key, *, release=False, at_home=False):
     home = gui_fixture.gui["read_ppm"](phone.out / reference)[2]
     if not at_home:
         phone.swipe(236, 1035, 237, 650)
-    phone.frame("return", lambda f: fraction(f, home, mobile["GRID"]) < 0.025
-                and fraction(f, home, mobile["DOCK"]) < 0.025)
+    wait_home(phone, "return", home)
     tap(phone, 404, 355, 2)
-    editor = phone.frame("editor", lambda f: fraction(f, home, mobile["GRID"]) > 0.5)
+    editor = phone.frame("editor", lambda f: editor_ready(f)
+                         and fraction(f, home, mobile["GRID"]) > 0.5
+                         and android["contrast"](f, GLYPHS, 28) == 0)
     text = "https://example.org/" if release else "orbita 69"
     for char in text:
         key(*{" ": ("spc",), ":": ("shift", "semicolon"), "/": ("slash",),
               ".": ("dot",)}.get(char, (char,)))
     phone.settle(2)
-    phone.frame("written", lambda f: fraction(f, editor, (10, 104, 300, 277), 28) > 0.002)
+    written = phone.frame("written", lambda f: editor_ready(f)
+                          and fraction(f, editor, (10, 104, 300, 277), 28) > 0.002
+                          and fraction(f, editor, GLYPHS, 28) > 0.04)
     key("ctrl", "a")
     phone.settle(2)
-    selected = phone.frame("selection", lambda f: fraction(f, editor, (10, 104, 300, 277), 28) > 0.002)
+    selected = phone.frame("selection", lambda f: editor_ready(f)
+                           and fraction(f, editor, (10, 104, 300, 277), 28) > 0.002
+                           and fraction(f, written, GLYPHS, 28) > 0.1)
     key("ctrl", "e")
     phone.settle(4)
     picker = phone.frame("picker", lambda f: fraction(f, selected, android["SHEET"], 22) > 0.10
@@ -114,22 +153,24 @@ def paste_in_editor(phone, key):
     # document. Compare only the glyph run, away from the blinking caret.
     reference = lambda name: gui_fixture.gui["read_ppm"](phone.out / (name + ".ppm"))[2]
     home, empty, written = (reference(name) for name in ("return", "editor", "written"))
-    area = (13, 110, 94, 142)
     phone.swipe(236, 1035, 237, 650)
-    phone.frame("home-again", lambda f: fraction(f, home, android["mobile"]["GRID"]) < 0.025)
+    wait_home(phone, "home-again", home)
     tap(phone, 404, 355, 3)
-    phone.frame("document", lambda f: fraction(f, home, android["mobile"]["GRID"]) > 0.5
-                and fraction(f, empty, area, 28) > 0.02)
+    phone.frame("document", lambda f: editor_ready(f)
+                and fraction(f, home, android["mobile"]["GRID"]) > 0.5
+                and fraction(f, empty, GLYPHS, 28) > 0.02)
     key("ctrl", "a")
     phone.settle(2)
     key("backspace")
     phone.settle(2)
-    phone.frame("empty", lambda f: fraction(f, empty, area, 30) < 0.025
-                and fraction(f, written, area, 30) > 0.04)
+    phone.frame("empty", lambda f: editor_ready(f)
+                and fraction(f, empty, GLYPHS, 30) < 0.012
+                and fraction(f, written, GLYPHS, 30) > 0.04)
     key("ctrl", "v")
     phone.settle(2)
-    phone.frame("pasted", lambda f: fraction(f, written, area, 30) < 0.012
-                and fraction(f, empty, area, 30) > 0.04)
+    phone.frame("pasted", lambda f: editor_ready(f)
+                and fraction(f, written, GLYPHS, 30) < 0.012
+                and fraction(f, empty, GLYPHS, 30) > 0.04)
 
 
 def run(args, source):

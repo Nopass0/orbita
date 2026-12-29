@@ -76,10 +76,11 @@ def mask(frame, area):
 @cache
 def reference(stage):
     # Compare only the requested labels. Ignore pointer tint, the clock,
-    # touch indicator, antialiasing and the rest of the desktop.
+    # touch indicator and the rest of the desktop.
     area = {"typed": (42, 264, 197, 300), "wrap": (39, 486, 432, 562),
-            "image": (86, 889, 394, 911)}[stage]
-    path = HERE.parent / "docs/media" / f"orbita-dec26-69-apk-sview-{stage}.webp"
+            "image": (86, 889, 394, 911), "upper": sview["TOP"], "lower": sview["LOW"]}[stage]
+    source = "sent" if stage in ("upper", "lower") else stage
+    path = HERE.parent / "docs/media" / f"orbita-dec26-69-apk-sview-{source}.webp"
     with Image.open(path) as image:
         require(image.size == (480, 1040), "wrong reference size")
         expected = mask(image.convert("RGB").tobytes(), area)
@@ -89,13 +90,26 @@ def reference(stage):
 
 def matches(frame, stage):
     area, expected = reference(stage)
-    return len(mask(frame, area) ^ expected) * 4 <= len(expected)
+    actual = mask(frame, area)
+    if stage in ("wrap", "upper", "lower"):
+        # These labels have no caret or tap indicator. Match every glyph
+        # instead of requiring a fraction of the entire card to change.
+        return actual == expected
+    return len(actual ^ expected) * 4 <= len(expected)
 
 
-def buttons(phone, typed, check):
+def launcher(frame):
+    return not primary(frame, action) and sview["instruction"](frame) and matches(frame, "wrap")
+
+
+def choices(frame):
+    return (not primary(frame, action) and sview["buttons"](frame)
+            and matches(frame, "upper") and matches(frame, "lower"))
+
+
+def buttons(phone, check):
     tap(phone, 340, 944, 3)
-    sent = phone.frame("sent", lambda f: not primary(f, action) and sview["buttons"](f)
-                       and fraction(f, typed, android["CARD"], 32) > 0.13)
+    sent = phone.frame("sent", choices)
     check(SVIEW[:4])
     for count, (name, y) in enumerate((("image", 317), ("movie", 690)), 5):
         phone.tap(238, y)
@@ -154,15 +168,14 @@ def session(name, arm, apk, phone, key, read, expect, restored):
     is_url = name == "sview"
     if is_url:
         tap(phone, 340, 944, 3)
-        phone.frame("main", lambda f: not primary(f, action) and sview["instruction"](f)
-                    and matches(f, "wrap") and fraction(f, review, android["CARD"], 34) > 0.15)
+        phone.frame("main", launcher)
         check(SVIEW[:2])
     typed = share["pick_receiver"](phone, key, release=is_url)
     files(apk)
     check(SVIEW[:2] if is_url else ())
     if is_url:
         require(matches(typed, "typed"), "unexpected URL in consent screen")
-        buttons(phone, typed, check)
+        buttons(phone, check)
         files(apk)
         check(SVIEW)
     else:

@@ -126,9 +126,9 @@ class Phone:
         self.move(xx, yy)
         self.button(False)
 
-    def frame(self, name, check=lambda frame: True):
+    def frame(self, name, check=lambda frame: True, *, timeout=20):
         path = self.out / f"{name}.ppm"
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             time.sleep(0.28)
             self.qmp.call("screendump", filename=str(path))
