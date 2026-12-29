@@ -9,6 +9,7 @@ authors.workspace = true
 [features]
 source-plan = []
 source-desktop-disk = ["source-desktop", "storage"]
+source-desktop-extra = ["source-desktop-disk", "dep:sha2"]
 source-desktop = ["source-plan", "dep:orbita-abi"]
 source-dynamic = ["source-plan"]
 source-catalog = ["source-dynamic"]
@@ -21,6 +22,11 @@ orbita-abi = { path = "../orbita-abi", optional = true }
 orbita-sync = { path = "../orbita-sync" }
 object = { version = "=0.41.1", default-features = false, features = ["read_core", "pe", "unaligned"] }
 orbita-fs = { path = "../orbita-fs", optional = true }
+
+[target.'cfg(all(target_os = "uefi", not(target_feature = "sse2")))'.dependencies]
+sha2 = { optional = true, version = "0.10.9", default-features = false, features = ["force-soft"] }
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+sha2 = { optional = true, version = "0.10.9", default-features = false }
 
 # Source conversion and the reference CPU are host tools only.
 [target.'cfg(not(any(target_os = "uefi", target_os = "none")))'.dependencies]

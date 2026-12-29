@@ -151,3 +151,67 @@ fn split_uses_four_signatures_only_for_a_complete_system_profile() {
         }
     }
 }
+
+#[cfg(feature = "source-desktop-extra")]
+#[test]
+fn only_valid_new_ids_consult_the_supplement_before_payload_reads() {
+    let file = Arc::new(Immutable::default());
+    let c = answer(&file, &reply());
+    let (legacy, _) = c.desktop_disk_with_supplement(0, || panic!()).unwrap();
+    assert!(legacy.supplement().is_none());
+    assert_eq!(file.bytes.load(Ordering::Relaxed), 4789);
+    for mask in [INSTALLED, SPLIT_CATALOG, u64::MAX] {
+        let file = Arc::new(Immutable::default());
+        let c = answer_reads(&file, &split_reply(mask), SPLIT_READS);
+        let mut called = false;
+        let result = c.desktop_disk_with_supplement(0, || {
+            called = true;
+            None
+        });
+        assert_eq!(called, mask == SPLIT_CATALOG);
+        assert_eq!(result.is_ok(), mask == INSTALLED);
+        assert_eq!(file.bytes.load(Ordering::Relaxed), if result.is_ok() { 3737 } else { 3721 });
+    }
+}
+
+#[cfg(feature = "source-desktop-extra")]
+#[test]
+fn wrong_supplement_index_never_reads_an_archive_byte() {
+    use super::super::extra::*;
+    let raw = Arc::new(Immutable::default());
+    raw.length.store(EXTRA_BYTES - FILE, Ordering::Relaxed);
+    for len in [0, EXTRA_INDEX_BYTES - 1, EXTRA_INDEX_BYTES, EXTRA_INDEX_BYTES + 1] {
+        assert!(DesktopSupplement::new(raw.clone(), Arc::new(vec![0; len])).is_err());
+    }
+    assert_eq!(raw.bytes.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(feature = "source-desktop-extra")]
+#[test]
+#[ignore = "requires the pinned desktop supplement index"]
+fn checked_supplement_is_bound_to_the_accepted_split_request() {
+    extern crate std;
+    use super::super::extra::*;
+    let path = std::env::var_os("ORBITA_DESKTOP_EXTRA_INDEX").unwrap();
+    let bytes = Arc::new(std::fs::read(path).unwrap());
+    let raw = Arc::new(Immutable::default());
+    raw.length.store(EXTRA_BYTES - FILE, Ordering::Relaxed);
+    let pair = DesktopSupplement::new(raw.clone(), bytes.clone()).unwrap();
+    for bit in [21, 25, 28, 29, 30, 31, 32, 33, 34] {
+        let mask = INSTALLED | 1 << bit;
+        let file = Arc::new(Immutable::default());
+        let c = answer_reads(&file, &split_reply(mask), SPLIT_READS);
+        let (image, _) = c.desktop_disk_with_supplement(0, || Some(pair.clone())).unwrap();
+        assert_eq!(image.imports(), mask);
+        let checked = image.supplement().unwrap();
+        assert!(Arc::ptr_eq(checked.index(), &bytes));
+        assert!(Arc::ptr_eq(checked.archive(), &(raw.clone() as Arc<dyn FileSource>)));
+        assert_eq!(file.bytes.load(Ordering::Relaxed), 3737);
+    }
+    let file = Arc::new(Immutable::default());
+    let c = answer_reads(&file, &split_reply(SPLIT_CATALOG), SPLIT_READS);
+    raw.length.fetch_add(1, Ordering::Relaxed);
+    assert!(c.desktop_disk_with_supplement(0, || Some(pair)).is_err());
+    assert_eq!(file.bytes.load(Ordering::Relaxed), 3721);
+    assert_eq!(raw.bytes.load(Ordering::Relaxed), 0);
+}

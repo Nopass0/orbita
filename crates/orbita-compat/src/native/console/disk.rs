@@ -3,6 +3,8 @@
 use super::{Action, Arc, Console, Host, Platform, Vec};
 use crate::{Error, Result, native::image::source::{DiskImage, Gate}};
 use orbita_fs::FileSource;
+#[cfg(feature = "source-desktop-extra")]
+use crate::native::image::source::DesktopSupplement;
 
 pub(super) struct Input {
     source: Arc<dyn FileSource>,
@@ -55,12 +57,32 @@ impl Console {
     /// Retire the reader and return a layout tied to this exact version.
     /// The caller must reauthorize it before constructing the application.
     pub fn desktop_disk_launch(self, status: i32) -> Result<(DiskImage, usize)> {
+        self.disk_plan(status, #[cfg(feature = "source-desktop-extra")] || None)
+    }
+
+    /// Bind the independently pinned supplement only on a checked request
+    /// for one of its catalog IDs. Reauthorize both handles at dispatch.
+    #[cfg(feature = "source-desktop-extra")]
+    pub fn desktop_disk_with_supplement(
+        self, status: i32, open: impl FnOnce() -> Option<DesktopSupplement>,
+    ) -> Result<(DiskImage, usize)> {
+        self.disk_plan(status, open)
+    }
+
+    fn disk_plan(
+        self, status: i32,
+        #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,
+    ) -> Result<(DiskImage, usize)> {
         if status != 0 || !self.errors.is_empty() || self.services.is_some() || self.input.is_some() {
             return Err(Error::Format);
         }
         let gate = self.reader.ok_or(Error::Format)?;
         let input = self.disk.ok_or(Error::Format)?;
-        let plan = gate.finish_disk(input.source, input.size, input.used, &self.output)?;
+        let plan = gate.finish_disk(
+            input.source, input.size, input.used, &self.output,
+            #[cfg(feature = "source-desktop-extra")]
+            open,
+        )?;
         Ok((plan, input.used))
     }
 }

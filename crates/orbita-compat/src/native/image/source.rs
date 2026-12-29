@@ -32,6 +32,8 @@ mod access;
 pub use access::{authorize_desktop, desktop_file, mounted_program};
 #[cfg(feature = "source-desktop-disk")]
 pub use desktop::DiskImage;
+#[cfg(feature = "source-desktop-extra")]
+pub use desktop::extra::{DesktopSupplement, EXTRA_BYTES, EXTRA_INDEX_BYTES};
 #[cfg(feature = "source-desktop-disk")]
 pub use access::{CompactFile, MIN_COMPACT_FILE, desktop_source, selected_source};
 

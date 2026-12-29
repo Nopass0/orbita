@@ -141,6 +141,14 @@ impl Gate {
     }
 
     fn plan(self, size: usize, used: usize, reply: &[u8]) -> Result<Plan> {
+        let plan = self.layout(size, used, reply)?;
+        if plan.imports & !INSTALLED != 0 {
+            return Err(Error::Dynamic);
+        }
+        Ok(plan)
+    }
+
+    fn layout(self, size: usize, used: usize, reply: &[u8]) -> Result<Plan> {
         if self.step != Step::Done || self.input != used || self.output != reply.len() {
             return Err(Error::Format);
         }
@@ -209,9 +217,6 @@ fn validate(
         || word(head, 16) as usize != records
     {
         return Err(Error::Format);
-    }
-    if imports & !INSTALLED != 0 {
-        return Err(Error::Dynamic);
     }
     let entry = PIE_LOAD + u64::from(word(head, 8));
     let mut spans = Vec::with_capacity(records);
@@ -289,6 +294,8 @@ fn validate(
 
 #[cfg(feature = "source-desktop-disk")]
 mod disk;
+#[cfg(feature = "source-desktop-extra")]
+pub(super) mod extra;
 #[cfg(feature = "source-desktop-disk")]
 pub use disk::DiskImage;
 

@@ -2,14 +2,24 @@
 //! checked desktop reply. No mapping bytes can be supplied by the reader.
 use super::{Arc, Error, Gate, PIE_LOAD, Plan, Range, Result, Step, check_payload};
 use orbita_fs::FileSource;
+#[cfg(feature = "source-desktop-extra")]
+use super::extra::DesktopSupplement;
 
 /// A sealed desktop layout. Offsets refer only to this exact source.
 pub struct DiskImage {
     source: Arc<dyn FileSource>,
     plan: Plan,
+    #[cfg(feature = "source-desktop-extra")]
+    supplement: Option<DesktopSupplement>,
 }
 
 impl DiskImage {
+    /// Bound only when this exact input requested an additional library.
+    #[cfg(feature = "source-desktop-extra")]
+    pub fn supplement(&self) -> Option<&DesktopSupplement> {
+        self.supplement.as_ref()
+    }
+
     /// Immutable handle used in every metadata read.
     pub fn source(&self) -> &Arc<dyn FileSource> {
         &self.source
@@ -70,11 +80,29 @@ impl Gate {
 
     pub(in crate::native) fn finish_disk(
         self, source: Arc<dyn FileSource>, size: usize, used: usize, reply: &[u8],
+        #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,
     ) -> Result<DiskImage> {
         if source.range_len() != Some(size) {
             return Err(Error::Layout);
         }
+        #[cfg(not(feature = "source-desktop-extra"))]
         let plan = self.plan(size, used, reply)?;
+        #[cfg(feature = "source-desktop-extra")]
+        let (plan, supplement) = {
+            // Validate the full shape and catalog before opening anything.
+            // The original profile never runs this callback.
+            let plan = self.layout(size, used, reply)?;
+            let supplement = if plan.imports & !super::INSTALLED == 0 {
+                None
+            } else {
+                let extra = open().ok_or(Error::Dynamic)?;
+                if !extra.available() || Arc::ptr_eq(extra.archive(), &source) {
+                    return Err(Error::Dynamic);
+                }
+                Some(extra)
+            };
+            (plan, supplement)
+        };
         // check_payload only looks for a four-byte signature. Do not fetch
         // the body of any span at admission or cross into the next one.
         for span in &plan.spans {
@@ -85,6 +113,10 @@ impl Gate {
             }
             check_payload(&head[..n])?;
         }
-        Ok(DiskImage { source, plan })
+        Ok(DiskImage {
+            source, plan,
+            #[cfg(feature = "source-desktop-extra")]
+            supplement,
+        })
     }
 }

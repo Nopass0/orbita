@@ -2279,6 +2279,7 @@ dependencies = [
  "orbita-abi",
  "orbita-fs",
  "orbita-sync",
+ "sha2",
 ]
 
 [[package]]
