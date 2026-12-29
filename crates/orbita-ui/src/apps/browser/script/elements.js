@@ -906,6 +906,132 @@ htmlInterface("dl",HTMLDListElement,["compact"]);
 htmlInterface("ins del",HTMLModElement,["cite"],["dateTime"]);
 htmlInterface("q blockquote",HTMLQuoteElement,["cite"]);
 
+// Integer HTML attributes accept an ASCII space prefix and stop at the
+// first non-digit. Their IDL setters instead convert to a signed long.
+function signedAttribute(node,name,fallback) {
+    const digits=/^[\t\n\f\r ]*([+-]?\d+)/.exec(node.getAttribute(name)??"");
+    if(!digits) return fallback;
+    const value=Number(digits[1]);
+    return value>=-2147483648 && value<=2147483647?value||0:fallback;
+}
+function presenceAttribute(type,key) {
+    const attr=key.toLowerCase();
+    Object.defineProperty(type.prototype,key,{
+        configurable:true,
+        get(){return this.hasAttribute(attr);},
+        set(value){
+            if(value) this.setAttribute(attr,"");
+            else this.removeAttribute(attr);
+        }
+    });
+}
+class HTMLLIElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get value(){return signedAttribute(this,"value",0);}
+    set value(value){this.setAttribute("value",value>>0);}
+}
+class HTMLOListElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get start(){return signedAttribute(this,"start",1);}
+    set start(value){this.setAttribute("start",value>>0);}
+}
+class HTMLUListElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLMenuElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLDirectoryElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLPreElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get width(){return signedAttribute(this,"width",0);}
+    set width(value){this.setAttribute("width",value>>0);}
+}
+for(const type of [HTMLOListElement,HTMLUListElement,HTMLMenuElement,HTMLDirectoryElement])
+    presenceAttribute(type,"compact");
+presenceAttribute(HTMLOListElement,"reversed");
+htmlInterface("li",HTMLLIElement,["value"],["type"]);
+htmlInterface("ol",HTMLOListElement,["start","reversed","compact"],["type"]);
+htmlInterface("ul",HTMLUListElement,["compact"],["type"]);
+htmlInterface("menu",HTMLMenuElement,["compact"]);
+htmlInterface("dir",HTMLDirectoryElement,["compact"]);
+htmlInterface("pre listing xmp",HTMLPreElement,["width"]);
+
+// The collection identity belongs to its element. Reuse the live
+// HTMLCollection methods and filter by namespace as well as local name.
+const descendantCollections=new WeakMap();
+function htmlDescendants(owner,tag) {
+    let view=descendantCollections.get(owner);
+    if(!view) {
+        view=new HTMLCollection(owner);
+        Object.defineProperty(view,"items",{value(){
+            const out=[];
+            selectWithin(owner,node=>htmlTag(node,tag),null,out);
+            return out;
+        }});
+        descendantCollections.set(owner,view);
+    }
+    return view;
+}
+class HTMLDataListElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get options(){return htmlDescendants(this,"option");}
+}
+class HTMLMapElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get areas(){return htmlDescendants(this,"area");}
+}
+class HTMLOptGroupElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+presenceAttribute(HTMLOptGroupElement,"disabled");
+htmlInterface("datalist",HTMLDataListElement,["options"]);
+htmlInterface("map",HTMLMapElement,["areas"],["name"]);
+htmlInterface("optgroup",HTMLOptGroupElement,["disabled"],["label"]);
+
+// Labels resolve the first ID in their own tree, even when that ID is
+// duplicated or is not labelable. A missing target never falls back to
+// a descendant when the for attribute is present.
+function treeElementById(node,id) {
+    if(!id) return null;
+    const root=node.getRootNode();
+    return root.nodeType===1 && root.id===id?root:root.getElementById(id);
+}
+function labelable(node) {
+    if(!(node instanceof Element) || node.namespaceURI!=="http://www.w3.org/1999/xhtml") return false;
+    switch(node.localName) {
+        case "button":case "meter":case "output":case "progress":
+        case "select":case "textarea":return true;
+        case "input":return node.type!=="hidden";
+        default:return false;
+    }
+}
+function associatedForm(node) {
+    if(!node) return null;
+    const id=node.getAttribute("form");
+    if(id!==null) {
+        const target=treeElementById(node,id);
+        return htmlTag(target,"form")?target:null;
+    }
+    for(let parent=node.parentElement;parent;parent=parent.parentElement)
+        if(htmlTag(parent,"form")) return parent;
+    return null;
+}
+class HTMLLabelElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get htmlFor(){return this.getAttribute("for")??"";}
+    set htmlFor(value){this.setAttribute("for",`${value}`);}
+    get control(){
+        const id=this.getAttribute("for");
+        if(id===null) return selectWithin(this,labelable);
+        const target=treeElementById(this,id);
+        return labelable(target)?target:null;
+    }
+    get form(){return associatedForm(this.control);}
+}
+class HTMLLegendElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get form(){
+        const owner=this.parentElement;
+        return htmlTag(owner,"fieldset")?associatedForm(owner):null;
+    }
+}
+htmlInterface("label",HTMLLabelElement,["htmlFor","control","form"]);
+htmlInterface("legend",HTMLLegendElement,["form"],["align"]);
 // Resource selection stays in the native picture and media loaders. Expose
 // the same attributes to scripts without fetching or trusting a candidate.
 class HTMLPictureElement extends Element { constructor(){throw TypeError("Illegal constructor");} }

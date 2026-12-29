@@ -251,6 +251,55 @@ fn text_markup_interfaces_follow_live_attributes_and_the_correct_prototype() {
 }
 
 #[test]
+fn list_interfaces_keep_live_collections_and_associated_controls() {
+    let body = concat!(
+        "<ul><li></li></ul><ol></ol><menu></menu><pre></pre><dir></dir>",
+        "<map></map><datalist></datalist><label></label>",
+        "<fieldset><legend></legend></fieldset><select><optgroup></optgroup></select>",
+    );
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let program = include_str!("../script/tests/list_interfaces.js");
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &["'lists'", "'pre'", "'collections'", "'controls'"]
+    } else {
+        &[""]
+    };
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
+}
+
+#[test]
+fn html_table_rows_and_cells_follow_mutations_and_exclude_nested_tables() {
+    let body = concat!(
+        "<table><caption></caption><colgroup><col></colgroup>",
+        "<thead><tr><th></th></tr></thead>",
+        "<tbody><tr><td></td></tr></tbody><tfoot></tfoot></table>",
+    );
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let program = include_str!("../script/tests/table_interfaces.js");
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &[
+            "'first'",
+            "'second'",
+            "'third'",
+            "'structure'",
+            "'rows'",
+            "'cells'",
+        ]
+    } else {
+        &[""]
+    };
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
+}
+
+#[test]
 fn parent_node_is_a_read_only_live_link_across_moves_and_snapshots() {
     let body = "<section><article><em></em></article></section>";
     let program = include_str!("../script/tests/parent_node.js");

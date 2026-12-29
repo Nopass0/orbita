@@ -344,6 +344,52 @@ static Site site_at(std::u16string text) {
     return site;
 }
 
+static void test_computed_html_keys() {
+    auto html = [](std::u16string source, Site &site, Alias input = {}) {
+        const auto mark = source.find(u'#');
+        assert(mark != Source::npos);
+        source.erase(mark, 1);
+        return orbita::ApiMisses::follow(int(source.size()), int(mark), input,
+            [&](int offset, int count, std::uint16_t *out) {
+                assert(offset >= 0 && count > 0 && count <= 256);
+                assert(size_t(offset + count) <= source.size());
+                std::copy_n(source.data() + offset, count, out);
+            }, &site);
+    };
+    for (View name : orbita::api_names) {
+        const auto middle = name.starts_with("HTML") && name.ends_with("Element") && name.size() > 11
+            ? name.substr(4, name.size() - 11) : name;
+        const std::u16string token(middle.begin(), middle.end());
+        Site site;
+        const auto key = html(u"const k='" + token + u"';const x=window['HTML' + k + \"Element\"];"
+                              u"Object.create(x.#prototype)", site);
+        assert(site.access == Site::Create && site.binding == Site::GlobalIndex);
+        const auto expected = orbita::api_id("HTML" + std::string(middle) + "Element");
+        assert(key.id == expected);
+    }
+    Site site;
+    const auto input = html(u"function f(k){const x=self['HTML'+k+'Element'];x.#prototype}", site);
+    assert(input.html && input.slot == 1 && input.key && !input.id);
+    assert(html(u"#f('Frame')", site, input).id == orbita::api_id("HTMLFrameElement"));
+    assert(!html(u"#f('XPathResult')", site, input).id);
+    for (const auto *source : {
+            u"const k='Frame';k='FrameSet';const x=window['HTML'+k+'Element'];x.#prototype",
+            u"const k='Frame';const x=window['HTML'+other.k+'Element'];x.#prototype",
+            u"const k='Frame';const x=window['HTML'+k()+'Element'];x.#prototype",
+            u"const x=window['HTML'+'Fra'+'me'+'Element'];x.#prototype",
+            u"const x=window['HTML'+'\\x46rame'+'Element'];x.#prototype",
+            u"const x=local['HTML'+'Frame'+'Element'];x.#prototype",
+            u"const x=self['HTML'+'Frame'+'ElementExtra'];x.#prototype",
+            u"const x=window['html'+'Frame'+'Element'];x.#prototype",
+            u"const x=window['HTML'+'private'+'Element'];x.#prototype"}) {
+        Site other;
+        const auto key = html(source, other);
+        assert(!key.id && !key.slot);
+    }
+    // Leave the older misses-only protocol byte-for-byte unchanged.
+    assert(!follow(u"const k='Frame';const x=window['HTML'+k+'Element'];x.#prototype").id);
+}
+
 static void test_literal_callbacks() {
     auto keys = [](std::u16string source, Alias incoming = {0, 1, true}) {
         const auto mark = source.find(u'#');
@@ -412,6 +458,7 @@ static void test_site() {
 int main() {
     test_site();
     test_literal_callbacks();
+    test_computed_html_keys();
     test_binding_context();
     test_declaration_lists();
     test_aliases();

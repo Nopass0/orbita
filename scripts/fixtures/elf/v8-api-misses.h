@@ -373,7 +373,7 @@ private:
     }
 
 public:
-    // Only fixed interface IDs, argument indices and the key flag can
+    // Only fixed interface IDs, argument indices and key flags can
     // cross a frame. Never retain a string or a reference to page data.
     struct Alias {
         unsigned id = 0, slot = 0;
@@ -381,6 +381,7 @@ public:
         // A local object parameter is not necessarily the global object.
         // Require an exact Window argument in the calling frame.
         unsigned host_slot = 0, member = 0;
+        bool html = false;
     };
 
 private:
@@ -463,6 +464,33 @@ public:
         unsigned count = 0;
     };
 private:
+    // Accept only the exact form "HTML" + key + "Element". Compare the
+    // middle of an existing dictionary entry instead of constructing a
+    // name from page text. Never consult a JS value, object or getter.
+    static unsigned html_literal(View text) {
+        text = trim(text);
+        if (text.size() < 3 || text.size() > 65 || text.front() != text.back() ||
+            (text.front() != '"' && text.front() != '\'')) return 0;
+        const auto middle = slice(text, 1, text.size() - 2);
+        if (!identifier(middle)) return 0;
+        for (unsigned i = 0; i < interfaces; ++i) {
+            const View entry(api_names[i]);
+            if (entry.size() == middle.size() + 11 && entry.starts_with("HTML") &&
+                entry.ends_with("Element") && slice(entry, 4, middle.size()) == middle) return i + 1;
+        }
+        return 0;
+    }
+    static bool html_key(View &text) {
+        if (text.size() < 18 || !(text.starts_with("'HTML'") || text.starts_with("\"HTML\"")) ||
+            !(text.ends_with("'Element'") || text.ends_with("\"Element\""))) return false;
+        const auto center = trim(slice(text, 6, text.size() - 15));
+        if (center.size() < 3 || center.front() != '+' || center.back() != '+') return false;
+        const auto key = trim(slice(center, 1, center.size() - 2));
+        if (!identifier(key) && !html_literal(key)) return false;
+        text = key;
+        return true;
+    }
+
     static bool inline_callback(View args) {
         args = trim(args);
         const bool function = args.starts_with("function");
@@ -483,7 +511,7 @@ private:
     // forEach/map call. Only accept a direct array of known literal names,
     // followed by an inline, single-parameter callback. Do not read JS
     // values or invoke getters. An earlier, unrelated literal is no clue.
-    static bool element_keys(View prefix, View call, bool clipped, Site &site, Keys &keys) {
+    static bool element_keys(View prefix, View call, bool clipped, Site &site, Keys &keys, bool html) {
         const auto open = call.find('(');
         if (open == View::npos) return false;
         auto method = trim(slice(call, 0, open));
@@ -513,7 +541,8 @@ private:
         while (true) {
             if (keys.count == std::size(keys.ids)) return reject(Site::Limit);
             const auto comma = items.find(',');
-            const auto id = literal(slice(items, 0, comma));
+            const auto item = slice(items, 0, comma);
+            const auto id = html ? html_literal(item) : literal(item);
             if (!id) return reject(Site::Expression);
             keys.ids[keys.count++] = std::uint16_t(id);
             if (comma == View::npos) return true;
@@ -604,7 +633,8 @@ private:
         return Site::Other;
     }
 
-    static Alias resolve(View before, View value, bool key, Site *site, bool clipped) {
+    static Alias resolve(View before, View value, bool key, Site *site, bool clipped,
+                         bool html = false) {
         auto stop = [site](Site::Stop reason) -> Alias {
             if (site) site->stop = reason;
             return {};
@@ -617,7 +647,9 @@ private:
                 // have established the declaration or argument for w.
                 if (global_name(value)) return {member_id};
             } else if (key) {
-                if (const auto id = literal(value)) return {id};
+                if (!html) {
+                    if (const auto id = literal(value)) return {id};
+                }
             } else {
                 size_t end = 0;
                 while (end < value.size() && part(value[end])) ++end;
@@ -637,6 +669,12 @@ private:
                         value = base;
                     } else if (global) key = true;
                     else return parameters(before, base, value);
+                }
+            }
+            if (key && site && site->binding == Site::GlobalIndex) {
+                if (!html) html = html_key(value);
+                if (html) {
+                    if (const auto id = html_literal(value)) return {id};
                 }
             }
             if (!identifier(value) || value.size() > 63) return stop(Site::Expression);
@@ -680,7 +718,7 @@ private:
                 if (!slot) return stop(Site::Scope);
                 if (site && !site->binding) site->binding = Site::Parameter;
                 if (member_id) return {0, slot, false, slot, member_id};
-                return {0, slot, key};
+                return {0, slot, key, 0, 0, html};
             }
             auto prefix = trim(slice(before, 0, found));
             if (prefix.ends_with(',')) {
@@ -729,7 +767,7 @@ public:
             const View call(ascii + left, right);
             if (site && keys && site->binding == Site::GlobalIndex && incoming.key &&
                 incoming.slot == 1 && !incoming.host_slot && !incoming.member &&
-                element_keys(prefix, call, left != position, *site, *keys)) return {};
+                element_keys(prefix, call, left != position, *site, *keys, incoming.html)) return {};
             if (incoming.host_slot) {
                 if (!global_name(argument(call, incoming.host_slot))) {
                     if (site) site->stop = Site::ArgumentSlot;
@@ -749,7 +787,7 @@ public:
                 }
                 return {};
             }
-            return resolve(prefix, value, incoming.key, site, left != position);
+            return resolve(prefix, value, incoming.key, site, left != position, incoming.html);
         }
         if (site) use_site(*site, prefix, View(ascii + left, right), right == length - position);
         // ApiReceiver has already checked the exact .prototype or subscript.

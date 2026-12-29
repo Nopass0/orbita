@@ -427,6 +427,28 @@ def check_site(worker):
         expected += struct.pack("<3BHB", 0 if ids else 6, 0 if ids else 6, stop, 0, 0xfa)
         observed = run(worker, first + site_request(2, flags | FLUSH, steps))
         require(observed == LOOKUP + done(1) + done(2, 1, expected), "incorrect array callback hint")
+    # Only the existing dictionary code crosses the wire. Do not inspect
+    # values, run a page getter twice or guess at an unknown expression.
+    computed = 'const x=window["HTML"+k+"Element"];Object.create(x.prototype);'
+    for source, ids, stop in (
+        ('const k="Frame";' + computed, [105], 0),
+        ('function f(k){' + computed + '}f("Frame")', [105], 0),
+        ('["Frame","FrameSet"].forEach(k=>{' + computed + '})', [105, 106], 0),
+        ('["Frame","PrivateFixture"].map(k=>{' + computed + '})', [], 4),
+        ('const k="PrivateFixture";' + computed, [], 4),
+        ('let k="Frame";k="FrameSet";' + computed, [], 3),
+        ('let n=0;Object.defineProperty(window,"HTMLFrameElement",{get(){++n}});'
+         'const k="Frame";' + computed, [], 7),
+    ):
+        steps = [(0, source)]
+        if source.startswith("let n=0;"):
+            steps.append((0, "if(n!==1)throw 1"))
+        first = site_request(1, flags, BOOT + [(0, "1")] * 8) + REPLY
+        data = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+        data += bytes([1, 0xfc]) + struct.pack("<4HB", *(ids + [0] * (4 - len(ids))), 0xfb)
+        data += struct.pack("<3BHB", 0 if ids else 6, 0 if ids else 6, stop, 0, 0xfa)
+        observed = run(worker, first + site_request(2, flags | FLUSH, steps))
+        require(observed == LOOKUP + done(1) + done(2, 1, data), "incorrect computed HTML hint")
     # No secondary hints for hits, another operation or a different receiver.
     for src in ("let x=window.XPathResult;x.prototype", "let x;x.prototype=1",
                 "let x;x.querySelector", "window.privateMissing.prototype", "1"):
