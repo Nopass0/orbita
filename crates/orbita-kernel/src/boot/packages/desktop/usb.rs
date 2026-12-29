@@ -89,30 +89,6 @@ impl<const BYTES: usize> FileSource for Metadata<BYTES> {
 }
 
 #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-fn register_system(
-    fs: &mut MemoryVolume,
-    mount: &Mount,
-    entry: FatDirEntry,
-) -> Result<System, FsError> {
-    let item = mount.with_volume(|fat| {
-        let list = fat.list_dir("/system").map_err(|_| FsError::NotFound)?;
-        let mut candidates = list
-            .into_iter()
-            .filter(|e| e.name.eq_ignore_ascii_case("desktop.idx"));
-        let item = candidates.next().ok_or(FsError::NotFound)?;
-        if candidates.next().is_some()
-            || item.is_dir
-            || item.size as usize != ARCHIVE_INDEX_BYTES
-            || item.first_cluster == entry.first_cluster
-        {
-            return Err(FsError::Corrupted);
-        }
-        Ok(item)
-    })?;
-    install_pair::<ARCHIVE_INDEX_BYTES>(fs, mount, &entry, &item, (LIBRARIES, VOLUME_BYTES), INDEX)
-}
-
-#[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
 fn install_pair<const BYTES: usize>(
     fs: &mut MemoryVolume,
     mount: &Mount,
@@ -222,22 +198,98 @@ impl FileSource for Libraries {
     }
 }
 
-fn archive(fat: &mut FatVolume<'_>) -> Result<FatDirEntry, FsError> {
-    let mut candidates = fat
-        .list_dir("/system")
-        .map_err(|_| FsError::NotFound)?
-        .into_iter()
-        .filter(|e| e.name.eq_ignore_ascii_case("desktop.tar"));
-    let system = candidates.next().ok_or(FsError::NotFound)?;
-    if system.is_dir || system.size as usize != VOLUME_BYTES || candidates.next().is_some() {
-        return Err(FsError::Corrupted);
+struct SystemFiles {
+    archive: FatDirEntry,
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+    index: FatDirEntry,
+    #[cfg(feature = "desktop-usb-extra")]
+    extra: Option<(FatDirEntry, FatDirEntry)>,
+}
+
+// Discover the complete set in one frozen directory listing. Retain only
+// the checked descriptors until installation, without reading file data.
+fn archive(fat: &mut FatVolume<'_>) -> Result<SystemFiles, FsError> {
+    select_system(fat.list_dir("/system").map_err(|_| FsError::NotFound)?)
+}
+
+fn select_system(mut files: Vec<FatDirEntry>) -> Result<SystemFiles, FsError> {
+    #[cfg(feature = "desktop-usb-extra")]
+    let more = supplement::locate(&files)?.is_some();
+
+    let mut take = |name: &str, bytes: usize| {
+        let mut candidates = files.iter().enumerate()
+            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name));
+        let (i, file) = candidates.next().ok_or(FsError::NotFound)?;
+        if file.is_dir || file.size as usize != bytes || candidates.next().is_some() {
+            return Err(FsError::Corrupted);
+        }
+        Ok(files.swap_remove(i))
+    };
+    let archive = take("desktop.tar", VOLUME_BYTES)?;
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+    let index = {
+        let file = take("desktop.idx", ARCHIVE_INDEX_BYTES)?;
+        if file.first_cluster == archive.first_cluster {
+            return Err(FsError::Corrupted);
+        }
+        file
+    };
+    #[cfg(feature = "desktop-usb-extra")]
+    let extra = if more {
+        use orbita_compat::native::image::source::{EXTRA_BYTES, EXTRA_INDEX_BYTES};
+        Some((take("extra.tar", EXTRA_BYTES)?, take("extra.idx", EXTRA_INDEX_BYTES)?))
+    } else {
+        None
+    };
+    Ok(SystemFiles {
+        archive,
+        #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+        index,
+        #[cfg(feature = "desktop-usb-extra")]
+        extra,
+    })
+}
+
+#[test]
+fn system_selection_consumes_exactly_the_required_files() {
+    let tar = FatDirEntry {
+        name: "DESKTOP.TAR".into(), is_dir: false, size: VOLUME_BYTES as u32, first_cluster: 2,
+    };
+    let mut other = tar.clone();
+    other.name = "notes.txt".into();
+    other.first_cluster = 9;
+    let mut files = alloc::vec![other, tar.clone()];
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+    {
+        assert!(select_system(files.clone()).is_err());
+        files.insert(0, FatDirEntry {
+            name: "desktop.idx".into(), is_dir: false, first_cluster: 4,
+            size: ARCHIVE_INDEX_BYTES as u32,
+        });
+        let mut alias = files.clone();
+        alias[0].first_cluster = tar.first_cluster;
+        assert!(select_system(alias).is_err());
     }
-    Ok(system)
+    let selected = select_system(files.clone()).unwrap();
+    assert_eq!(selected.archive.first_cluster, 2);
+    #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
+    assert_eq!(selected.index.first_cluster, 4);
+    #[cfg(feature = "desktop-usb-extra")]
+    assert!(selected.extra.is_none());
+    let mut duplicate = tar;
+    duplicate.name = "desktop.tar".into();
+    files.push(duplicate);
+    assert!(select_system(files.clone()).is_err());
+    files.pop();
+    files.last_mut().unwrap().size -= 1;
+    assert!(select_system(files.clone()).is_err());
+    files.pop();
+    assert!(select_system(files).is_err());
 }
 
 fn inventory(
     fat: &mut FatVolume<'_>,
-) -> Result<(Option<FatDirEntry>, Vec<(String, FatDirEntry)>), FsError> {
+) -> Result<(Option<SystemFiles>, Vec<(String, FatDirEntry)>), FsError> {
     // Only a build with the embedded desktop libraries can run compact
     // clients. Disk-only test profiles retain their old catalog contract.
     let minimum = if cfg!(feature = "desktop-usb-files") {
@@ -316,7 +368,9 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         .try_reserve_exact(programs.len())
         .map_err(|_| FsError::NoSpace)?;
     #[cfg(any(feature = "source-desktop-index", feature = "desktop-usb-index"))]
-    let system = entry.map(|item| register_system(fs, mount, item)).transpose()?;
+    let system = entry.as_ref().map(|files| install_pair::<ARCHIVE_INDEX_BYTES>(
+        fs, mount, &files.archive, &files.index, (LIBRARIES, VOLUME_BYTES), INDEX,
+    )).transpose()?;
     #[cfg(not(any(feature = "source-desktop-index", feature = "desktop-usb-index")))]
     let system = entry.map(|entry| install(
         fs,
@@ -325,7 +379,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         0o444,
         Arc::new(Libraries {
             mount: mount.clone(),
-            entry,
+            entry: entry.archive,
             digest: Once::new(),
         }),
     )).transpose()?;
@@ -333,8 +387,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     let mut extra = None;
     let result = (|| {
         #[cfg(feature = "desktop-usb-extra")]
-        if system.is_some() {
-            extra = supplement::register(fs, mount)?;
+        if let Some((tar, index)) = entry.and_then(|files| files.extra) {
+            extra = Some(supplement::register(fs, mount, &tar, &index)?);
         }
         for (path, item) in programs {
             let file = Arc::new(mount.deferred(&path, &item)?);

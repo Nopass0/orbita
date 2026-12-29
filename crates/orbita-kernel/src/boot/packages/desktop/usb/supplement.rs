@@ -7,7 +7,7 @@ use orbita_compat::native::image::source::{EXTRA_BYTES, EXTRA_INDEX_BYTES};
 const TAR: (&str, usize) = ("/system/extra.tar", EXTRA_BYTES);
 const INDEX: (&str, usize) = ("/system/extra.idx", EXTRA_INDEX_BYTES);
 
-fn locate(items: &[FatDirEntry]) -> Result<Option<(&FatDirEntry, &FatDirEntry)>, FsError> {
+pub(super) fn locate(items: &[FatDirEntry]) -> Result<Option<(&FatDirEntry, &FatDirEntry)>, FsError> {
     let mut files = items.iter().filter(|item| {
         item.name.eq_ignore_ascii_case("extra.tar") || item.name.eq_ignore_ascii_case("extra.idx")
     });
@@ -32,10 +32,10 @@ fn locate(items: &[FatDirEntry]) -> Result<Option<(&FatDirEntry, &FatDirEntry)>,
     Ok(Some((tar, index)))
 }
 
-pub(super) fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<Option<System>, FsError> {
-    let files = mount.with_volume(|fat| fat.list_dir("/system").map_err(|_| FsError::NotFound))?;
-    let Some((tar, index)) = locate(&files)? else { return Ok(None) };
-    install_pair::<EXTRA_INDEX_BYTES>(fs, mount, tar, index, TAR, INDEX.0).map(Some)
+pub(super) fn register(
+    fs: &mut MemoryVolume, mount: &Mount, tar: &FatDirEntry, index: &FatDirEntry,
+) -> Result<System, FsError> {
+    install_pair::<EXTRA_INDEX_BYTES>(fs, mount, tar, index, TAR, INDEX.0)
 }
 
 pub(super) fn remove(fs: &mut MemoryVolume) {
