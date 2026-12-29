@@ -836,6 +836,27 @@ class TelegramPair(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "select one"):
                         pair.compare(self.root, cpus=cpus, stack_policy=policy, **{extra: True})
 
+    def test_cold_comparison_keeps_input_waits_separate_on_both_arms(self):
+        self.build_stack_series(policy="page-gdtr")
+        for name, path in self.paths.items():
+            row = json.loads(path.read_text())
+            factor = 2 if name in pair.ENABLED else 1
+            host = row["host_timings_ms"]
+            down = host["launch_to_stable_controls"] + 1
+            host.update(launch_to_input_down=down, launch_to_input_up=down + 3 * factor,
+                        launch_to_input_repaint=down + 5 * factor, launch_to_login=down + 16 * factor,
+                        press_to_repaint=5 * factor, release_to_repaint=2 * factor,
+                        release_to_login=13 * factor)
+            row["first_click"] = pair.input_observations(host, False)
+            row["cold_launch"] = pair.cold_observations(host, row["guest_timings"], row["launch_medium"])
+            path.write_text(json.dumps(row))
+        result = pair.compare(self.root, cpus=2, stack_policy="page-gdtr")
+        for key, ms in (("press_to_repaint", 5), ("release_to_repaint", 2), ("release_to_login", 13)):
+            metric = f"host_{key}_ms"
+            self.assertEqual(result["mean_baseline"][metric], ms)
+            self.assertEqual(result["mean_enabled"][metric], ms * 2)
+            self.assertEqual(result["mean_enabled_minus_baseline"][metric], ms)
+
     def test_stack_policies_require_one_real_first_frame_marker_and_matching_cold_arms(self):
         for policy, token, invalid in (
                 ("thread-stacks", "pending=32512", ("pending=0", "pending=01", "pending=4294967296")),

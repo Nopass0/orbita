@@ -588,10 +588,12 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         # integrity and matched AHCI worker policy for this CPU count.
         geometry, full = library_metrics(report, False, cpus, read_costs=paired_buffer)
         metrics.update(full)
-        if paired_buffer:
-            host = report["host_timings_ms"]
-            metrics.update(host_press_to_repaint_ms=host["press_to_repaint"],
-                           host_release_to_repaint_ms=host["release_to_repaint"])
+        # A shorter launch can hide a longer wait for a page on the
+        # first interaction. Keep all three intervals on both cold arms.
+        host = report["host_timings_ms"]
+        metrics.update(host_press_to_repaint_ms=host["press_to_repaint"],
+                       host_release_to_repaint_ms=host["release_to_repaint"],
+                       host_release_to_login_ms=host["release_to_login"])
         metrics["guest_open_process_ms"] = counter(guest["phases_ms"], "open_process", 0)
     elif demand_libraries:
         geometry, library = library_metrics(report, enabled, cpus,
