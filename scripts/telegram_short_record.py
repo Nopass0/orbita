@@ -19,6 +19,10 @@ MAX_GAP = SECOND // 2
 
 def encoder(out):
     return ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-n",
+            # Have FFmpeg drain the pipe independently of conversion and x264.
+            # At most one second of RGB input in the queue (~72 MiB). Do not
+            # let the scaler start one thread per visible host CPU.
+            "-filter_threads", "1", "-thread_queue_size", str(FPS), "-threads", "1",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", "1920x1080",
             "-framerate", str(FPS), "-i", "pipe:0", "-map_metadata", "-1", "-an",
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "18",
@@ -56,9 +60,13 @@ def stream(capture, write, ready, stop, clock=time.monotonic_ns, sleep=time.slee
         if origin is None:
             origin = now
         elapsed = now - origin
-        if (not view.valid(frame) or elapsed > LIMIT or slot(elapsed) < emitted
-                or stamps and elapsed - stamps[-1] > MAX_GAP):
-            raise ValueError("lost continuous guest framebuffer sampling")
+        if not view.valid(frame):
+            raise ValueError("unexpected guest framebuffer size")
+        if elapsed > LIMIT or slot(elapsed) < emitted:
+            raise ValueError(f"invalid recording slot at {elapsed} ns after {emitted} frames")
+        if stamps and elapsed - stamps[-1] > MAX_GAP:
+            raise ValueError(f"lost continuous guest framebuffer sampling after {len(stamps)} "
+                             f"samples, gap {elapsed - stamps[-1]} ns")
         # Keep the last real sample on screen when a QMP call spans a slot.
         # Never interpolate, retime, or construct motion from milestone files.
         while emitted < slot(elapsed):

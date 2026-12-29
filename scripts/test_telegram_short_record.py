@@ -71,6 +71,15 @@ class Recording(unittest.TestCase):
             self.assertEqual(requests, [("qmp_capabilities", {}),
                                         ("screendump", {"filename": str(root / "record.ppm")})])
 
+    def test_bounded_input_queue_cannot_mask_a_sampling_gap(self):
+        args = video.encoder(Path("unused"))
+        pos = args.index("-thread_queue_size")
+        self.assertLess(pos, args.index("-i"))
+        self.assertEqual(args[pos + 1], str(video.FPS))
+        self.assertEqual(args[args.index("-filter_threads") + 1], "1")
+        with self.assertRaisesRegex(ValueError, "after 2 samples, gap [0-9]+ ns"):
+            Frames(video.MAX_GAP).run(lambda _: None, threading.Event())
+
     def test_wall_time_and_actual_samples_stay_distinct(self):
         writer = Mock()
         report = Frames(video.SECOND // 6).run(writer, threading.Event())
