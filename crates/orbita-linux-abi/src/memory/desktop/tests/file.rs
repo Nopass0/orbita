@@ -3,6 +3,37 @@ use crate::store::desktop::file::{CHUNK, TEST_ROOT, tests::Synthetic};
 use core::sync::atomic::Ordering;
 
 #[test]
+fn split_disk_reads_only_edges_and_private_data_and_rolls_back_the_last_read() {
+    let mut vm = Memory::default();
+    let old = vm.allocate(PAGE, PAGE, 3).unwrap();
+    vm.write(old, b"keep").unwrap();
+    let raw = Synthetic::new(307_981_736);
+    raw.fail.store(7, Ordering::Relaxed);
+    assert!(vm.map_desktop_file(SPLIT_SIZE, raw.clone(), split().into_iter()).is_err());
+    assert_eq!(raw.totals().0, 7);
+    assert!(!vm.has_primary());
+    assert_eq!((vm.pages.len(), vm.areas.len()), (1, 1));
+    assert_eq!(vm.read(old, 4).unwrap(), b"keep");
+    assert_eq!(Arc::strong_count(&raw), 1);
+
+    let raw = Synthetic::new(307_981_736);
+    let base = vm.map_desktop_file(SPLIT_SIZE, raw.clone(), split().into_iter()).unwrap();
+    let edges = (P - 64) + 17 + (P - 320) + 29;
+    let writable = (P - 448) + P + 71 + P + 123;
+    assert_eq!(raw.totals(), (7, edges + writable));
+    assert_eq!(vm.pages.len(), 1 + 11);
+    assert_eq!(vm.read(base + 35 * PAGE + 319, 2).unwrap(), [0, 35]);
+    assert_eq!(vm.read(base + 87 * PAGE + 122, 2).unwrap(), [86, 0]);
+    assert_eq!(vm.read(base + 88 * PAGE, P).unwrap(), [0; P]);
+    assert!(!vm.fault_primary(base + 20 * PAGE, 20));
+    assert_eq!(raw.totals().0, 7);
+    let rx = base + 42 * PAGE;
+    assert!(vm.fault_primary(rx, 20));
+    assert_eq!(vm.read(rx, 4).unwrap(), [42; 4]);
+    assert_eq!(raw.totals(), (8, edges + writable + 12 * P));
+}
+
+#[test]
 fn file_maps_only_private_edges_and_shares_the_original_group_on_low_memory_retry() {
     let raw = Synthetic::new(279_234_536);
     let mut vm = Memory::default();

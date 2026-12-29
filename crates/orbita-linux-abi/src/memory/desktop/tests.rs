@@ -13,12 +13,81 @@ fn spans() -> [Span; 3] {
     ]
 }
 
+const SPLIT_SIZE: u64 = 89 * PAGE;
+
+fn split() -> [Span; 4] {
+    [
+        (0, 34 * PAGE, 1, 64, 64..33 * P + 17),
+        (35 * PAGE, 45 * PAGE, 5, 320, 34 * P + 320..78 * P + 29),
+        (81 * PAGE, 4 * PAGE, 3, 448, 80 * P + 448..82 * P + 71),
+        (86 * PAGE, 3 * PAGE, 3, 0, 84 * P..85 * P + 123),
+    ]
+}
+
 fn source() -> Arc<Vec<u8>> {
     let mut data = vec![0; 1 << 20];
     for (i, page) in data.chunks_mut(P).enumerate() {
         page.fill((i + 1) as u8);
     }
     Arc::new(data)
+}
+
+#[test]
+fn split_maps_biased_text_and_two_private_writable_ranges() {
+    let mut vm = Memory::default();
+    let main = source();
+    let base = vm.map_desktop(SPLIT_SIZE, main.clone(), split().into_iter()).unwrap();
+    assert_eq!(vm.pages.len(), 11);
+    assert_eq!(vm.read(base, 64).unwrap(), [0; 64]);
+    assert_eq!(vm.read(base + 64, 1).unwrap(), [1]);
+    assert_eq!(vm.read(base + 35 * PAGE + 319, 2).unwrap(), [0, 35]);
+    assert_eq!(vm.read(base + 79 * PAGE + 28, 2).unwrap(), [79, 0]);
+    for hole in [34, 80, 85, 89] {
+        assert_eq!(vm.read(base + hole * PAGE, 1), Err(EFAULT));
+    }
+    let (ro, rx) = (base + 20 * PAGE, base + 42 * PAGE);
+    assert!(!vm.fault_primary(ro, 20));
+    assert!(vm.fault_primary(ro, 4));
+    assert!(vm.fault_primary(rx, 20));
+    assert!(!vm.executable_at(ro));
+    assert!(vm.executable_at(rx));
+    assert!(vm.write(ro, b"x").is_err() && vm.write(rx, b"x").is_err());
+    assert_eq!(vm.read(rx, 4).unwrap(), [42; 4]);
+    for (page, skip, byte) in [(81, 448, 81), (86, 0, 85)] {
+        let rw = base + page * PAGE + skip;
+        assert!(!vm.executable_at(rw));
+        assert_eq!(vm.read(rw, 4).unwrap(), [byte; 4]);
+        vm.write(rw, b"test").unwrap();
+        assert_eq!(main[(byte as usize - 1) * P + skip as usize], byte);
+    }
+    assert_eq!(vm.read(base + 87 * PAGE + 122, 2).unwrap(), [86, 0]);
+    assert_eq!(vm.read(base + 88 * PAGE, P).unwrap(), [0; P]);
+}
+
+#[test]
+fn split_checks_order_extents_and_late_failure_before_publishing() {
+    let main = source();
+    let mut vm = Memory::default();
+    for case in 0..9 {
+        let mut plan = split();
+        match case {
+            0 => plan[0].2 = 5,
+            1 => plan[1].2 = 1,
+            2 => plan[2].2 = 5,
+            3 => plan[3].2 = 7,
+            4 => plan[3].0 -= 2 * PAGE,
+            5 => plan[3].4.start -= 2 * P,
+            6 => plan[1].4.end = 78 * P,
+            7 => plan[0].4.end = 33 * P,
+            _ => plan[3].4.end += 2 * P,
+        }
+        assert_eq!(vm.map_desktop(SPLIT_SIZE, main.clone(), plan.into_iter()), Err(EINVAL as u64));
+        assert!(vm.pages.is_empty() && vm.areas.is_empty() && !vm.has_primary());
+    }
+    vm.budget = Some(10);
+    assert_eq!(vm.map_desktop(SPLIT_SIZE, main.clone(), split().into_iter()), Err(ENOMEM as u64));
+    assert!(vm.pages.is_empty() && vm.areas.is_empty() && !vm.has_primary());
+    assert_eq!(Arc::strong_count(&main), 1);
 }
 
 #[test]

@@ -165,7 +165,7 @@ impl Segment {
 }
 
 impl Memory {
-    /// A desktop main owns a 2 MiB-aligned base, a private writable span
+    /// A desktop main owns a 2 MiB-aligned base, private writable spans
     /// and one inaccessible reservation on each side. Offsets are relative
     /// to that returned base. Reject the entire plan before mapping a byte.
     pub(crate) fn map_desktop(
@@ -183,26 +183,34 @@ impl Memory {
         version: Version,
         spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
     ) -> Result<u64> {
+        // Match only the two checked wire profiles. Both keep exactly
+        // one executable span and can defer at most two file extents.
+        let expected: &[u32] = match spans.len() {
+            3 => &[5, 1, 3],
+            4 => &[1, 5, 3, 3],
+            _ => return Err(EINVAL),
+        };
         if size == 0 || size > MAX_SPAN || !size.is_multiple_of(PAGE)
-            || self.parked != 0 || self.has_primary() || spans.len() != 3
+            || self.parked != 0 || self.has_primary()
             || !(1 << 20..=MAX_DESKTOP_FILE).contains(&version.len())
         {
             return Err(EINVAL);
         }
         let mut segments = Vec::new();
-        segments.try_reserve_exact(3).map_err(|_| ENOMEM)?;
+        segments.try_reserve_exact(expected.len()).map_err(|_| ENOMEM)?;
         let mut extents = Vec::new();
         extents.try_reserve_exact(2).map_err(|_| ENOMEM)?;
         let (mut lower, mut previous, mut total) = (0, 0, 0u64);
         for (index, (offset, length, rights, skip, file)) in spans.enumerate() {
             let end = offset.checked_add(length).ok_or(EINVAL)?;
             total = total.checked_add(length).ok_or(EINVAL)?;
-            if !matches!((index, rights), (0, 5) | (1, 1) | (2, 3))
+            if expected.get(index) != Some(&rights)
                 || length == 0 || !(offset | length).is_multiple_of(PAGE)
                 || offset < lower || end > size || total > MAX_MAPPED
                 || file.is_empty() || file.start < previous || file.end > version.len()
                 || skip >= PAGE || file.start as u64 % PAGE != skip
                 || skip + file.len() as u64 > length
+                || expected.len() == 4 && index < 2 && skip + file.len() as u64 <= length - PAGE
                 || index == 0 && (offset != 0 || skip != 64 || file.start != 64)
             {
                 return Err(EINVAL);
@@ -215,7 +223,7 @@ impl Memory {
             }
             segments.push(segment);
         }
-        if segments.len() != 3 || lower != size {
+        if segments.len() != expected.len() || lower != size {
             return Err(EINVAL);
         }
 
