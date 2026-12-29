@@ -110,6 +110,14 @@ fn begin(m: &mut Machine<'_>, stream: &Local) {
 }
 
 fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
+    let display = m.display.as_ref().unwrap();
+    let activated = display.client_frame;
+    #[cfg(not(feature = "tools"))]
+    let activated = activated || (display.interactive && display.keymap.is_some());
+    check_configure(m, stream, decorate, activated);
+}
+
+fn check_configure(m: &mut Machine<'_>, stream: &Local, decorate: bool, activated: bool) {
     send(stream, &[Word(2)], 1, 1);
     for (name, class, version, id) in [
         (1, "wl_compositor", 4, 3),
@@ -155,7 +163,7 @@ fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
         } else if (r.id, r.opcode) == (9, 0) {
             assert_eq!(extent, None);
             extent = Some([r.word().unwrap(), r.word().unwrap()]);
-            if m.display.as_ref().unwrap().client_frame {
+            if activated {
                 assert_eq!(r.word().unwrap(), 4);
                 assert_eq!(r.word().unwrap(), 4);
             } else {

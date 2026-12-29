@@ -120,7 +120,14 @@ impl Client {
                         event(&mut self.output, decoration, 0, &[Word(mode)])?;
                     }
                     let [w, h] = s.placement.initial(self.client_frame);
-                    if self.client_frame {
+                    // State 4 is XDG_TOPLEVEL_STATE_ACTIVATED. An interactive
+                    // private desktop has a seat even with server decorations.
+                    // This is a presentation hint only; keyboard events remain
+                    // bound to the actual owner of the presented buffer.
+                    let active = self.client_frame;
+                    #[cfg(not(feature = "tools"))]
+                    let active = active || (self.interactive && self.keymap.is_some());
+                    if active {
                         event(&mut self.output, top, 0, &[Word(w), Word(h), Word(4), Word(4)])?;
                     } else {
                         event(&mut self.output, top, 0, &[Word(w), Word(h), Word(0)])?;

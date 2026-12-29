@@ -2,6 +2,32 @@ use super::*;
 use crate::runtime::unix::MAX_QUEUED;
 use orbita_abi::window::{CanvasInput, CanvasKey};
 
+#[test]
+fn interactive_activation_at_first_configure_is_independent_of_decoration_mode() {
+    for (interactive, keyboard, decoration) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut fs = Store::new();
+        let (mut m, stream, _) = connected(&mut fs);
+        if keyboard {
+            m.enable_display_keyboard().unwrap();
+        }
+        let display = m.display.as_mut().unwrap();
+        assert!(!display.client_frame);
+        display.interactive = interactive;
+        // Decode the complete top-level array, negotiated decoration,
+        // dimensions and following xdg_surface serial on the wire.
+        check_configure(&mut m, &stream, decoration, interactive && keyboard);
+        let display = m.display.as_ref().unwrap();
+        assert_eq!(display.clients.len(), 1);
+        assert!(!display.clients[0].objects.values().any(|obj| matches!(obj, Object::Keyboard(_))));
+    }
+}
+
 fn setup(fs: &mut Store) -> (Machine<'_>, Local, Rc<(u32, u32)>, u64) {
     let (mut m, stream, p) = connected(fs);
     m.enable_display_keyboard().unwrap();
