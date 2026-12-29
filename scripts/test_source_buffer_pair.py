@@ -1,0 +1,126 @@
+"""Host-only tests for paired cold command measurements."""
+from argparse import Namespace
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import source_buffer_pair as pair
+import test_source_sbase as fixtures
+
+
+def trace(policy, profile="demand"):
+    """Complete cksum trial including both buffer owners, file, heap and frame markers."""
+    log = fixtures.SbaseFirst.log(True)
+    bit = int(profile == "demand")
+    inline = int(policy == "inline")
+    log = log.replace("v2-stack:", f"v2-brk: pid=2 pages=0 bytes=16 capacity=16 split={bit}\nv2-stack:")
+    log = log.replace("native: Linux ring3 pid=1",
+                      f"v2-files: pid=2 leader_us=11 mount_us=4 deferred={bit} pending={bit}\n"
+                      f"v2-commit: pid=2 batches=1 pages=16 combined={bit}\nnative: Linux ring3 pid=1")
+    log = log.replace("native: source console",
+                      f"v2-buffers: pid=1 frames=7 tables=4 spans=0 inline={2*inline} heap={2-2*inline}\n"
+                      "native: source console")
+    return log.replace("native: source streams",
+                       f"v2-buffers: pid=2 frames=15 tables=4 spans=4 inline={3*inline} heap={3-3*inline}\n"
+                       "native: source streams")
+
+
+class Pair(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.args = Namespace(efi=root / "heap", inline_efi=root / "inline", out=root / "proof",
+                              cpu_accelerator="kvm", pkg=root / "pkg", command_files="demand", archives=root)
+        self.args.efi.write_bytes(b"heap")
+        self.args.inline_efi.write_bytes(b"inline")
+
+    def test_live_and_complete_log_must_agree(self):
+        case = fixtures.SbaseFirst.case()
+        out = self.args.out
+        out.mkdir()
+        for policy in pair.POLICIES:
+            for profile in ("eager", "demand"):
+                log = trace(policy, profile)
+                measured = pair.SBASE["first_metrics"](log, case, True, profile, policy)
+                (out / "results.json").write_text(json.dumps(measured, indent=2) + "\n")
+                serial = out / "serial.log"
+                serial.write_text(log)
+                fixed, sample = pair.verify(out, case, profile, policy)
+                self.assertEqual([sample[k] for k in pair.INTERVALS[:5]], [300, 17500, 17700, 17900, 18000])
+                self.assertTrue(fixed["verified_stdout"])
+                self.assertEqual(sample["results_sha256"], pair.fingerprint(out / "results.json"))
+                for bad in (log + "PANIC: late\n", log + "UEFI entry reached\n",
+                            log.replace("frames=7", "frames=8"), log.replace("stdout=21", "stdout=22"),
+                            log.replace("sample=2", "sample=3"), log.replace("submitted_us=18500", "submitted_us=18501")):
+                    serial.write_text(bad)
+                    with self.assertRaises(ValueError):
+                        pair.verify(out, case, profile, policy)
+
+    def test_order_sign_and_medians(self):
+        def row(value):
+            return dict.fromkeys(pair.INTERVALS, value)
+
+        runs = [dict(heap=row(10), inline=row(21)), dict(inline=row(15), heap=row(50)),
+                dict(heap=row(30), inline=row(36))]
+        result = pair.summarize(runs)
+        self.assertEqual(result["medians"], dict(heap=row(30), inline=row(21)))
+        self.assertEqual(result["median_inline_minus_heap"], row(6))
+        self.assertEqual([p["inline_minus_heap"] for p in result["pairs"]], [row(11), row(-35), row(6)])
+        for bad in (runs[:2], runs + runs, [runs[0], runs[2], runs[1]]):
+            with self.assertRaises(ValueError):
+                pair.summarize(bad)
+
+    def test_only_matched_18_fresh_boots_make_a_report(self):
+        boots = []
+
+        def boot(args, exercise, *, seed, cpus):
+            args.out.mkdir(parents=True)
+            kw = exercise.keywords
+            tool, policy = kw["case"], kw["command_buffers"]
+            self.assertIs(exercise.func, pair.SBASE["first"])
+            self.assertEqual((kw["command_image"], kw["command_files"]), (True, "demand"))
+            self.assertEqual((args.efi.name, args.cpu_accelerator, cpus), (policy, "kvm", 1))
+            self.assertTrue(seed.startswith("seed-source-sbase-cold="))
+            self.assertEqual(Path(seed.split("=", 1)[1]).name, tool)
+            boots.append((tool, policy))
+
+        def fixture(archives, tool, root, *, first_command):
+            self.assertTrue(first_command)
+            return tool
+
+        def verified(out, case, profile, policy):
+            return {"command": case}, dict.fromkeys(pair.INTERVALS, len(boots))
+
+        report = self.args.out / "buffer-pairs.json"
+        with patch.dict(pair.SBASE["DRIVER"], inspect=lambda pkg, embedded: self.assertTrue(embedded)), \
+                patch.dict(pair.SBASE, fixture=fixture), patch.object(pair.gui_fixture, "run", boot), \
+                patch.object(pair, "verify", verified), patch("subprocess.run") as cpu, patch("builtins.print"):
+            pair.compare(self.args)
+            self.assertEqual(cpu.call_count, 18)
+            cpu.assert_called_with(["bash", pair.HERE / "qemu-ci-cpu.sh", "kvm"], check=True)
+            with self.assertRaises(FileExistsError):
+                pair.compare(self.args)
+            self.assertEqual(len(boots), 18)
+            summary = json.loads(report.read_text())
+            for tool in ("cat", "wc", "cksum"):
+                self.assertEqual([p for cmd, p in boots if cmd == tool],
+                                 ["heap", "inline", "inline", "heap", "heap", "inline"])
+                for trial in summary["commands"][tool]["pairs"]:
+                    self.assertEqual(abs(trial["heap"]["boot"] - trial["inline"]["boot"]), 1)
+            self.args.out = self.args.out.parent / "mismatch"
+            with patch.object(pair, "verify", side_effect=[({"pages": 6}, {}), ({"pages": 7}, {})]), \
+                    self.assertRaises(ValueError):
+                pair.compare(self.args)
+            self.assertFalse((self.args.out / report.name).exists())
+
+    def test_tcg_and_identical_kernels_rejected_before_launch(self):
+        self.args.cpu_accelerator = "tcg"
+        with self.assertRaises(ValueError):
+            pair.compare(self.args)
+        self.args.cpu_accelerator = "kvm"
+        self.args.inline_efi.write_bytes(self.args.efi.read_bytes())
+        with self.assertRaises(ValueError):
+            pair.compare(self.args)

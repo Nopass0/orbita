@@ -8,10 +8,10 @@ on:
         default: standard
         options: [standard, eager, demand]
       command_buffers:
-        description: Count temporary frame and region buffers on first use (selects demand unless eager)
+        description: Count first-use buffers (pair runs only 18 fresh sbase boots on the same KVM runner)
         type: choice
         default: standard
-        options: [standard, heap, inline]
+        options: [standard, heap, inline, pair]
       first_command:
         description: Use persisted owner permissions and run the measured program first
         type: boolean
@@ -50,7 +50,7 @@ permissions:
 jobs:
   console:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: ${{ inputs.command_buffers == 'pair' && 80 || 55 }}
     env:
       COLD_PROFILE: ${{ inputs.cold_profile }}
       COMMAND_BUFFERS: ${{ inputs.command_buffers }}
@@ -76,12 +76,12 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
-          PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan
+          PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan test_source_buffer_pair
       - name: Select matching first-use measurements
         run: |
           case "$COMMAND_BUFFERS" in
             standard) ;;
-            heap|inline)
+            heap|inline|pair)
               if [[ "$COLD_PROFILE" = standard ]]; then
                 COLD_PROFILE=demand
                 echo "COLD_PROFILE=demand" >> "$GITHUB_ENV"
@@ -108,12 +108,6 @@ jobs:
           if [[ "$COMMAND_FIXED" = true ]]; then features+=,test-v2-fixed
           elif [[ "$COMMAND_ROOT" = true ]]; then features+=,test-v2-root; fi
           if [[ "$COMMAND_IMAGE" = true ]]; then features+=,test-v2-image; fi
-          case "$COMMAND_BUFFERS" in
-            standard) ;;
-            heap) features+=,test-v2-buffers-profile ;;
-            inline) features+=,test-v2-buffers ;;
-            *) exit 2 ;;
-          esac
           if [[ "$TERMINAL_RETURN" = true ]]; then features+=,test-source-return; fi
           case "$COMMAND_STACK" in
             standard) ;;
@@ -128,12 +122,31 @@ jobs:
             both) features+=,test-source-direct-root,test-source-high-page ;;
             *) exit 2 ;;
           esac
-          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
-            --features "$features"
+          policies=("$COMMAND_BUFFERS")
+          if [[ "$COMMAND_BUFFERS" = pair ]]; then policies=(heap inline); fi
+          kernels=()
+          for policy in "${policies[@]}"; do
+            selected=$features
+            case "$policy" in
+              standard) ;;
+              heap) selected+=,test-v2-buffers-profile ;;
+              inline) selected+=,test-v2-buffers ;;
+              *) exit 2 ;;
+            esac
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
+              --features "$selected"
+            efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
+            if [[ "$COMMAND_BUFFERS" = pair ]]; then
+              cp "$efi" "target/buffers-$policy.efi"
+              efi="target/buffers-$policy.efi"
+            fi
+            kernels+=("$efi")
+          done
           mkdir -p target/source-proof
           python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
-          sha256sum target/reader.img target/x86_64-orbita-uefi/release/orbita-kernel.efi >target/source-proof/inputs.txt
+          sha256sum target/reader.img "${kernels[@]}" >target/source-proof/inputs.txt
       - name: Compare the same command on four new home volumes
+        if: inputs.command_buffers != 'pair'
         run: |
           dest=target/source-proof
           cold=()
@@ -176,6 +189,14 @@ jobs:
           curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
           python3 -B scripts/test_source_sbase.py --archives "$dir"
+          if [[ "$COMMAND_BUFFERS" = pair ]]; then
+            sha256sum -c target/source-proof/inputs.txt
+            python3 -B scripts/source_buffer_pair.py --archives "$dir" --command-files "$COLD_PROFILE" \
+              --efi target/buffers-heap.efi --inline-efi target/buffers-inline.efi --cpu-accelerator kvm \
+              --pkg target/reader.img --out target/source-proof
+            sha256sum -c target/source-proof/inputs.txt
+            exit 0
+          fi
           failed=0
           buffers=()
           if [[ "$COMMAND_BUFFERS" != standard ]]; then buffers=(--command-buffers "$COMMAND_BUFFERS"); fi
@@ -210,9 +231,10 @@ jobs:
           path: |
             target/source-proof/inputs.txt
             target/source-proof/comparison.json
+            target/source-proof/buffer-pairs.json
             target/source-proof/*/results.json
       - name: Keep comparison frames
-        if: always()
+        if: always() && inputs.command_buffers != 'pair'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: source-command-comparison
