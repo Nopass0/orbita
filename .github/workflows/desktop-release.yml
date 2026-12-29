@@ -7,6 +7,10 @@ on:
         description: Pinned vendor entry to select in Files
         options: [discord, yandex]
         default: discord
+      resources:
+        type: boolean
+        description: Attach reviewed, read-only application data on the same USB
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
-          PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_make_desktop_usb
+          PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb
       - name: Prepare the embedded package volume for the USB test loader
         run: |
           mkdir -p target
@@ -85,6 +89,7 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files,desktop-usb-outcome
+          if [[ "${{ inputs.resources }}" == true ]]; then features+=,desktop-usb-resources; fi
           case "$APP" in
             discord)
               python3 -B scripts/desktop_release.py runtime target/runtime --fetch \
@@ -101,6 +106,7 @@ jobs:
         run: |
           bash scripts/qemu-ci-cpu.sh kvm
           options=()
+          if [[ "${{ inputs.resources }}" == true ]]; then options+=(--resources); fi
           if [[ "$APP" == yandex ]]; then
             options+=(--system target/desktop.tar --index target/desktop.idx --extra target/extra)
           fi

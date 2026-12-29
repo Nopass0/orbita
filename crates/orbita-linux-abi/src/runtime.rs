@@ -134,6 +134,8 @@ struct Machine<'a> {
     // An exclusive borrow for the foreground command. No machine owns
     // a pointer to the desktop across a background scheduling boundary.
     desktop_files: Option<orbita_fs::DesktopFiles<'a>>,
+    #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+    resource_access: Option<crate::store::desktop::file::resources::Access<'a>>,
     #[cfg(feature = "tools")]
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
@@ -227,6 +229,8 @@ impl<'a> Machine<'a> {
         Self {
             fs,
             desktop_files: None,
+            #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+            resource_access: None,
             #[cfg(feature = "tools")]
             driver: None,
             domain: domain::Namespace::default(),
@@ -462,6 +466,9 @@ impl<'a> Machine<'a> {
         #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
         let source: Option<crate::store::Bytes> = None;
         let fragment = source.is_some();
+        // A fragment begins at byte zero in the temporary buffer. Shared
+        // mappings must still compare offsets in the original file.
+        let shared_offset = offset;
         let offset = if fragment { 0 } else { offset };
         let mut file = if fragment {
             source
@@ -477,13 +484,16 @@ impl<'a> Machine<'a> {
             return Err(19);
         }
         let noexec = file.is_some() && (user_file || self.is_memfd(fd as i32));
+        #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+        let noexec = noexec || file.is_some() && self.fds.get(&(fd as i32))
+            .is_some_and(|d| self.fs.data_file(d.current_path().as_ref()));
         if noexec && rights & 4 != 0 {
             return Err(1);
         }
         let shared = if flags & 3 == 2 {
             None
         } else if file.is_some() {
-            offset.checked_add(len).ok_or(22)?;
+            shared_offset.checked_add(len).ok_or(22)?;
             Some(self.shared_inode(fd as i32, rights)?)
         } else {
             Some((0, true))
@@ -564,7 +574,7 @@ impl<'a> Machine<'a> {
                 at,
                 len,
                 inode,
-                offset,
+                shared_offset,
                 writable,
                 self.family.parked_memory(),
             )

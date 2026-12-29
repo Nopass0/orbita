@@ -257,3 +257,6 @@ fn offline_profile_refuses_a_grant_from_another_volume_before_mapping() {
     let result = ParkedDesktop::profile_in(root, &path, grant, &mut workspace());
     assert!(matches!(result, Err(ref why) if why == "desktop folder revoked"));
 }
+
+#[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+mod resources;

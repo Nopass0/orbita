@@ -196,6 +196,12 @@ impl<'a> Desktop<'a> {
         if let Some(home) = home {
             machine.bind_files(home, "/home/user", &mut env);
         }
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if let Some(data) = &machine.fs.resources {
+            machine.cwd = data.root().into();
+            env.retain(|s| !s.starts_with("PWD="));
+            env.push(format!("PWD={}", data.root()));
+        }
         crate::runtime::console::Capture::watch_window(&mut machine);
         Self::prepare_with(machine, &args, false, env, false, |machine, args, env| {
             main.enter(machine, args, env)
@@ -426,6 +432,17 @@ impl<'a> Desktop<'a> {
             .as_ref()
             .map(|c| c.diagnostic())
             .unwrap_or_default()
+    }
+
+    /// Distinct data files opened and consumed, successful opens, bytes
+    /// supplied to reads and to maps. No account of metadata/header probes.
+    #[cfg(feature = "source-outcome")]
+    pub fn resource_counts(&self) -> [u64; 5] {
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if let Some(data) = &self.machine.fs.resources {
+            return data.counts();
+        }
+        [0; 5]
     }
 
     /// Numeric categories and recent dispatches for a failed USB launch.

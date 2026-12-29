@@ -24,6 +24,11 @@ use spin::Once;
 type Source = FatReadFile<Partition>;
 type Mount = FatReadMount<Partition>;
 
+#[cfg(feature = "desktop-usb-resources")]
+mod resources;
+#[cfg(feature = "desktop-usb-resources")]
+pub(crate) use resources::program_data;
+
 #[cfg(feature = "desktop-usb-extra")]
 mod supplement;
 #[cfg(feature = "desktop-usb-extra")]
@@ -133,6 +138,8 @@ struct Catalog {
     system: Option<System>,
     #[cfg(feature = "desktop-usb-extra")]
     extra: Option<System>,
+    #[cfg(feature = "desktop-usb-resources")]
+    data: resources::Registered,
     entries: Vec<Program>,
 }
 
@@ -287,9 +294,14 @@ fn system_selection_consumes_exactly_the_required_files() {
     assert!(select_system(files).is_err());
 }
 
-fn inventory(
-    fat: &mut FatVolume<'_>,
-) -> Result<(Option<SystemFiles>, Vec<(String, FatDirEntry)>), FsError> {
+struct Inventory {
+    system: Option<SystemFiles>,
+    entries: Vec<(String, FatDirEntry)>,
+    #[cfg(feature = "desktop-usb-resources")]
+    data: Vec<resources::Item>,
+}
+
+fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     // Only a build with the embedded desktop libraries can run compact
     // clients. Disk-only test profiles retain their old catalog contract.
     let minimum = if cfg!(feature = "desktop-usb-files") {
@@ -298,7 +310,16 @@ fn inventory(
         orbita_compat::MAX_FILE
     };
     let mut entries = Vec::new();
+    #[cfg(feature = "desktop-usb-resources")]
+    let mut folders = Vec::new();
     for entry in fat.list_dir("/programs").map_err(|_| FsError::NotFound)? {
+        #[cfg(feature = "desktop-usb-resources")]
+        if entry.is_dir && entry.name.to_ascii_lowercase().ends_with(".files") {
+            if folders.len() == 128 { return Err(FsError::Corrupted); }
+            folders.try_reserve(1).map_err(|_| FsError::NoSpace)?;
+            folders.push(entry);
+            continue;
+        }
         if entry.is_dir || !(minimum..=MAX_DESKTOP_FILE).contains(&(entry.size as usize)) {
             continue;
         }
@@ -329,7 +350,13 @@ fn inventory(
     // A mixed medium keeps all archive and optional index checks.
     let large = entries.iter().any(|(_, e)| e.size as usize >= orbita_compat::MAX_FILE);
     let system = if large { Some(archive(fat)?) } else { None };
-    Ok((system, entries))
+    #[cfg(feature = "desktop-usb-resources")]
+    let data = resources::discover(fat, folders, &entries)?;
+    Ok(Inventory {
+        system, entries,
+        #[cfg(feature = "desktop-usb-resources")]
+        data,
+    })
 }
 
 fn install(
@@ -360,7 +387,13 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     if CATALOG.get().is_some() {
         return Err(FsError::Busy);
     }
-    let (entry, programs) = mount.with_volume(inventory)?;
+    let Inventory {
+        system: entry, entries: programs,
+        #[cfg(feature = "desktop-usb-resources")]
+        data: items,
+    } = mount.with_volume(inventory)?;
+    #[cfg(feature = "desktop-usb-resources")]
+    let mut data = resources::Registered::default();
     fs.create_dir_all("/system")?;
     fs.create_dir_all("/programs")?;
     let mut entries = Vec::new();
@@ -399,12 +432,16 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
                 file: Arc::downgrade(&file),
             });
         }
+        #[cfg(feature = "desktop-usb-resources")]
+        data.install(fs, mount, items)?;
         if !mount.is_live() {
             return Err(FsError::InvalidHandle);
         }
         Ok(())
     })();
     if let Err(e) = result {
+        #[cfg(feature = "desktop-usb-resources")]
+        data.rollback(fs);
         for file in entries {
             let _ = fs.remove_path(&file.path);
         }
@@ -425,6 +462,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         system,
         #[cfg(feature = "desktop-usb-extra")]
         extra,
+        #[cfg(feature = "desktop-usb-resources")]
+        data,
         entries,
     });
     Ok(count)

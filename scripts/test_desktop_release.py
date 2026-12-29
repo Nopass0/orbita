@@ -96,7 +96,8 @@ class Lifecycle(unittest.TestCase):
 
     def test_fixed_pre_window_receipt_is_accepted_only_for_its_failed_owner(self):
         receipt = ("usb-failure: pid=2 error=1 calls=22 unsupported=1 children=0 clients=0 "
-                   "protocol=0 commits=0 terminal=2 recent=1/257/2/1,2/512/255/255 "
+                   "protocol=0 commits=0 opened=2 used=1 opens=3 read=60 mapped=0 "
+                   "terminal=2 recent=1/257/2/1,2/512/255/255 "
                    "errors=1/257/2/1 files=1/7/1,2/3/3\n")
         fault = EXIT.replace("exit=1 ", "exit=139 ")
         observe = TRIAL["observe"]
@@ -117,7 +118,9 @@ class Lifecycle(unittest.TestCase):
                      ("1/7/1", "1/7/11"), ("2/512", "2/513"), ("255/255", "254/255"),
                      ("2/3/3", "0/3/3"), ("errors=1/257/2", "errors=1/257/0"),
                      ("files=1/7/1", "files=" + ",".join(["1/7/1"]*8)),
-                     ("terminal=2", "terminal=1"), ("calls=22", "calls=02")):
+                     ("terminal=2", "terminal=1"), ("calls=22", "calls=02"),
+                     ("opens=3", "opens=1"), ("used=1", "used=3"), ("used=1", "used=0"),
+                     ("read=60", "read=0"), ("opened=2", "opened=33")):
             with self.subTest(field=b), self.assertRaises(ValueError):
                 observe("", LOAD + receipt.replace(a, b) + fault)
 

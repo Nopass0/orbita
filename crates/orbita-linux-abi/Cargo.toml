@@ -33,6 +33,8 @@ source-desktop-index = ["source-desktop-disk", "source-desktop-volume"]
 source-desktop-extra = ["source-desktop-index", "orbita-compat/source-desktop-extra"]
 # Group only already requested consecutive pages on an explicitly capable source.
 archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
+# Optional immutable siblings of one explicitly selected USB program.
+source-resources = ["source-desktop-disk"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Limit only RX hardware reads of an immutable original file to 32 KiB.
 source-rx32 = ["source-desktop-disk"]

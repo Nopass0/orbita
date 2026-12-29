@@ -8,6 +8,9 @@ use core::{cell::Cell, ops::Range};
 use orbita_compat::native::image::source::MAX_DESKTOP_FILE;
 use orbita_fs::FileSource;
 
+#[cfg(feature = "source-resources")]
+pub(crate) mod resources;
+
 pub(crate) const CHUNK: usize = 64 << 10;
 const MAX_COPY: usize = 1 << 20;
 const IO: i32 = 5;
@@ -173,9 +176,10 @@ impl DesktopSystem {
     pub(crate) fn mount_file(
         self, path: &str, main: Arc<dyn FileSource>,
     ) -> core::result::Result<Store, &'static str> {
-        if !path.strip_prefix("/usr/bin/").is_some_and(delivery_name) {
-            return Err(BAD);
-        }
+        let valid = path.strip_prefix("/usr/bin/").is_some_and(delivery_name);
+        #[cfg(feature = "source-resources")]
+        let valid = valid || resources::main_path(path);
+        if !valid { return Err(BAD); }
         let file = Rc::new(DesktopFile::open(main).map_err(|_| BAD)?);
         let mut store = self.into_store()?;
         store.attach_desktop_file(path, file)?;
@@ -192,7 +196,7 @@ impl Store {
         {
             return Err(BAD);
         }
-        self.mkdir_all("/usr/bin");
+        self.mkdir_all(crate::store::parent(path));
         let member = Rc::new(Member::new(path.into(), file.len(), file.clone()));
         self.pending.files.insert(path.into(), member);
         self.pending.owner = Some(file);

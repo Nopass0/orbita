@@ -480,6 +480,10 @@ impl Machine<'_> {
         let key = self.resolve_proc(&path)?;
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Open, &key);
+        #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(data) = &self.fs.resources {
+            data.open(self.resource_access.as_ref(), &raw, &path, &key, flags)?;
+        }
         if self.desktop_path(&key) {
             return self.desktop_open(key, &raw, flags, mode);
         }
@@ -589,7 +593,7 @@ impl Machine<'_> {
                 self.fs.insert(&key, Vec::new());
                 self.changed(&key, true);
             }
-        } else if store::is_kernel_tree(&key) && flags & (3 | 512) != 0 {
+        } else if self.fs.immutable_path(&key) && flags & (3 | 512) != 0 {
             // An O_PATH combination must not bypass the access check and
             // install a writable descriptor or truncate a generated file.
             return Err(13);
@@ -650,6 +654,11 @@ impl Machine<'_> {
         }
         self.fds.insert(num, desc);
         if !path_only {
+            #[cfg(all(feature = "source-resources", feature = "source-outcome",
+                      not(any(feature = "tools", target_os = "orbita"))))]
+            if !directory && let Some(data) = &self.fs.resources {
+                data.opened(&self.fds[&num].path);
+            }
             self.changes.opened(&self.fds[&num].path, directory);
         }
         Ok(num as u64)
@@ -1576,7 +1585,7 @@ impl Machine<'_> {
                 {
                     return Err(2);
                 }
-                if store::is_kernel_tree(&key) {
+                if self.fs.immutable_path(&key) {
                     return Err(1);
                 }
                 self.changes.attributes(&key, self.fs.dirs.contains(&key));

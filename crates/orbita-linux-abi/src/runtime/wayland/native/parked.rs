@@ -2,6 +2,8 @@
 //! A directory grant never becomes a stored reference to the live volume.
 use super::*;
 use orbita_fs::{DesktopFiles, DesktopGrant, MemoryVolume};
+#[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+use crate::store::desktop::file::resources::Access as ResourceAccess;
 
 /// A rejected directory grant is terminal and distinct from a client fault.
 /// Do not publish the previous owner's diagnostics after revocation.
@@ -38,6 +40,8 @@ impl<'a> Desktop<'a> {
         let machine = Machine {
             fs: Root::Owned(owner),
             desktop_files: home,
+            #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+            resource_access: None,
             ..self.machine
         };
         Desktop { machine, ..self }
@@ -133,16 +137,39 @@ impl ParkedDesktop {
         turn: impl for<'tick> FnOnce(&mut Desktop<'tick>) -> T,
     ) -> Result<T, WindowFailure> {
         let grant = match &self.access {
+            #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+            Access::Isolated if self.machine.fs.resources.is_some() => {
+                let app = self.app.take().expect("non-reentrant scheduler turn");
+                let mut active = app.with_home(None);
+                active.machine.resource_access = Some(ResourceAccess::Volume(fs));
+                let result = turn(&mut active);
+                self.app = Some(active.with_home(None));
+                return Ok(result);
+            }
             Access::Isolated => return Ok(turn(self.state())),
             Access::Revoked => return Err(WindowFailure::Revoked),
             Access::Folder(grant) => grant,
         };
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if self.machine.fs.resources.as_ref().is_some_and(|data| data.grant(fs).is_err()) {
+            self.access = Access::Revoked;
+            return Err(WindowFailure::Revoked);
+        }
         let Ok(files) = grant.bind(fs) else {
             self.access = Access::Revoked;
             return Err(WindowFailure::Revoked);
         };
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if self.machine.fs.resources.as_ref().is_some_and(|data| data.uid() != files.login_uid()) {
+            self.access = Access::Revoked;
+            return Err(WindowFailure::Revoked);
+        }
         let app = self.app.take().expect("non-reentrant scheduler turn");
         let mut active = app.with_home(Some(files));
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if active.machine.fs.resources.is_some() {
+            active.machine.resource_access = Some(ResourceAccess::Granted);
+        }
         let result = turn(&mut active);
         self.app = Some(active.with_home(None));
         Ok(result)

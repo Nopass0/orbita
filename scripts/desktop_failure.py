@@ -2,7 +2,8 @@
 import re
 
 PREFIX = "usb-failure: "
-COUNTERS = ("pid", "error", "calls", "unsupported", "children", "clients", "protocol", "commits", "terminal")
+COUNTERS = ("pid", "error", "calls", "unsupported", "children", "clients", "protocol", "commits",
+            "opened", "used", "opens", "read", "mapped", "terminal")
 NUMBER = re.compile(r"(?:0|[1-9][0-9]{0,19})")
 MASK = (1 << 64) - 1
 
@@ -37,7 +38,7 @@ def parse(line, job):
     """Match the current job before its first window or exit. Never return log text."""
     if any(key in job for key in ("mount_ms", "exit", "failure")):
         raise ValueError("stale failure receipt")
-    if len(line) > 768 or not line.startswith(PREFIX):
+    if len(line) > 896 or not line.startswith(PREFIX):
         raise ValueError("unknown failure receipt")
     receipt = {}
     tokens = line[len(PREFIX):].split(" ")
@@ -50,6 +51,9 @@ def parse(line, job):
         raise ValueError("unrelated owner")
     if (receipt["error"] > 1 or receipt["terminal"] not in (0, 2, 3, 4)
             or receipt["terminal"] and not receipt["error"]
-            or receipt["unsupported"] > receipt["calls"]):
+            or receipt["unsupported"] > receipt["calls"]
+            or not receipt["used"] <= receipt["opened"] <= min(32, receipt["opens"])
+            or bool(receipt["used"]) != bool(receipt["read"] or receipt["mapped"])
+            or bool(receipt["opens"]) != bool(receipt["opened"])):
         raise ValueError("inconsistent failure receipt")
     return receipt

@@ -93,12 +93,13 @@ impl Machine<'_> {
             return Err(20);
         }
         let key = self.fs.primary(&old).to_owned();
+        if self.fs.immutable_path(&key) { return Err(18); }
         #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
         self.fs.promote(&key)?;
         let data = self.fs.files.get(&key).cloned().ok_or(2)?;
         let dest = self.unfollowed(&self.key(dest_dir, &to)?)?;
         for path in [&key, &dest] {
-            if self.desktop_path(path) || path.starts_with("/dev/") || store::is_kernel_tree(path)
+            if self.desktop_path(path) || path.starts_with("/dev/") || self.fs.immutable_path(path)
             {
                 return Err(18);
             }

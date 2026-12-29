@@ -89,7 +89,7 @@ impl Machine<'_> {
         let key = self.unfollowed(&self.key(fd, &raw)?)?;
         if key == "/"
             || self.desktop_files.is_some() && matches!(key.as_str(), "/home" | "/home/user")
-            || store::is_kernel_tree(&key)
+            || self.fs.immutable_path(&key)
             || key.starts_with("/dev/")
             || key == "/dev"
             || self.domain.contains(&key)

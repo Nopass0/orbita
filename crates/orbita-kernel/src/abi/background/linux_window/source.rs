@@ -32,12 +32,34 @@ impl Pending {
             crate::abi::foreign::source::desktop::recheck(
                 fs, self.uid, &self.path, &self.program, system,
             )?;
+            #[cfg(feature = "desktop-usb-resources")]
+            if self.program.disk_source().is_some() {
+                return self.bind_data(fs);
+            }
             return Ok(self.program);
         }
-        self.authority.ok_or("source window authority lost")?
+        self.authority.as_ref().ok_or("source window authority lost")?
             .check(fs, self.uid, &self.path, self.program.resident_version()?)
             .map_err(|_| "source window permission revoked")?;
+        #[cfg(feature = "desktop-usb-resources")]
+        if matches!(self.authority, Some(Authority::Usb(_))) {
+            return self.bind_data(fs);
+        }
         Ok(self.program)
+    }
+
+    #[cfg(feature = "desktop-usb-resources")]
+    fn bind_data(self: Box<Self>, fs: &mut MemoryVolume) -> Result<SourceWindow, String> {
+        let items = crate::boot::packages::desktop::program_data(fs, &self.path)
+            .map_err(|_| "source data registration lost")?;
+        if items.is_empty() { return Ok(self.program); }
+        let compact = match &self.authority {
+            Some(Authority::Usb(file)) => Some(file),
+            None => None,
+            _ => return Err("source data authority lost".into()),
+        };
+        self.program.with_resources(fs, self.uid, &self.path, compact, items)
+            .map_err(String::from)
     }
 }
 

@@ -4,6 +4,8 @@
 use super::*;
 use crate::{context::Registers, image::command::delivery_name, runtime::Machine, store::Store};
 use core::ops::Range;
+#[cfg(feature = "source-resources")]
+use alloc::boxed::Box;
 
 const WAYLAND_CLIENT: u16 = 1 << 13;
 const INVALID: &str = "invalid source window";
@@ -131,6 +133,8 @@ pub struct SourceWindow {
     name: String,
     main: Main,
     system: Libraries,
+    #[cfg(feature = "source-resources")]
+    resources: Option<Box<crate::store::desktop::file::resources::Plan>>,
 }
 
 impl SourceWindow {
@@ -164,7 +168,11 @@ impl SourceWindow {
         let imports = image.imports();
         let main = Main::own(image)?;
         let system = Libraries::Client(open(imports)?);
-        Ok(Self { name: name.into(), main, system })
+        Ok(Self {
+            name: name.into(), main, system,
+            #[cfg(feature = "source-resources")]
+            resources: None,
+        })
     }
 
     /// Consume the separately verified large PIE profile. This never selects
@@ -183,7 +191,11 @@ impl SourceWindow {
         )?;
         #[cfg(feature = "source-desktop-pages")]
         let main = Main { deferred: true, ..main };
-        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system.into()) })
+        Ok(Self {
+            name: name.into(), main, system: Libraries::Desktop(system.into()),
+            #[cfg(feature = "source-resources")]
+            resources: None,
+        })
     }
 
     /// Consume a checked reader reply tied to an immutable disk handle.
@@ -211,7 +223,11 @@ impl SourceWindow {
             version: Version::File(image.source().clone()), spans, size,
             origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
         };
-        Ok(Self { name: name.into(), main, system: Libraries::Desktop(system) })
+        Ok(Self {
+            name: name.into(), main, system: Libraries::Desktop(system),
+            #[cfg(feature = "source-resources")]
+            resources: None,
+        })
     }
 
     /// Check the queued disk identity without materializing the file.
@@ -253,6 +269,31 @@ impl SourceWindow {
         }
     }
 
+    /// Bind the selected boot program's literal, data-only siblings after
+    /// dispatch has rechecked the original main. No payload reads here.
+    #[cfg(feature = "source-resources")]
+    pub fn with_resources(
+        mut self, fs: &mut orbita_fs::MemoryVolume, uid: u32, path: &str,
+        compact: Option<&orbita_compat::native::image::source::CompactFile>,
+        data: Vec<(String, Arc<dyn orbita_fs::FileSource>)>,
+    ) -> Result<Self, &'static str> {
+        use crate::store::desktop::file::resources::Plan;
+        if self.resources.is_some() || path.strip_prefix("/programs/") != Some(&self.name) {
+            return Err(INVALID);
+        }
+        match (&self.system, &self.main.version) {
+            (Libraries::Client(_), Version::Resident(bytes)) => {
+                let source = fs.file_source(path).map_err(|_| INVALID)?;
+                compact.ok_or(INVALID)?.authorize(fs, uid, path, bytes, &source).map_err(|_| INVALID)?;
+            }
+            (Libraries::Desktop(_), Version::File(original))
+                if compact.is_none() && fs.file_source(path).is_ok_and(|f| Arc::ptr_eq(&f, original)) => {}
+            _ => return Err(INVALID),
+        }
+        self.resources = Some(Box::new(Plan::new(fs, uid, path, data).map_err(|_| INVALID)?));
+        Ok(self)
+    }
+
     /// Safe ASCII basename for the desktop caption.
     pub fn name(&self) -> &str {
         &self.name
@@ -291,6 +332,10 @@ impl SourceWindow {
     }
 
     pub(in crate::runtime) fn into_parts(self) -> Result<(Store, String, Main), &'static str> {
+        #[cfg(feature = "source-resources")]
+        let path = self.resources.as_ref().map(|plan| String::from(plan.path()))
+            .unwrap_or_else(|| format!("/usr/bin/{}", self.name));
+        #[cfg(not(feature = "source-resources"))]
         let path = format!("/usr/bin/{}", self.name);
         let fs = match self.system {
             Libraries::Client(system) => system.mount(&path, self.main.version.resident()?.clone()),
@@ -301,6 +346,12 @@ impl SourceWindow {
                 Version::File(source) => system.mount_file(&path, source.clone())?,
             },
         };
+        #[cfg(feature = "source-resources")]
+        let fs = if let Some(plan) = self.resources {
+            let mut fs = fs;
+            plan.install(&mut fs)?;
+            fs
+        } else { fs };
         Ok((fs, path, self.main))
     }
 }

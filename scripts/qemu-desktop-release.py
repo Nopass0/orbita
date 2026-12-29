@@ -136,7 +136,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
     report = dict(app=app, result=result, job=job, network=False, disk_writes=0, device_bytes=reads,
                   operations=requests, hold_ns=released-start, window_log_ns=saw_window,
                   screenshots_ns=frames, changed_fraction=samples, media=pins,
-                  vendor_sha256=release.PROGRAMS[app][0], entry_only=True)
+                  vendor_sha256=release.PROGRAMS[app][0],
+                  entry_only=not any(".files/" in key for key in pins))
     (out / "capture.ffconcat").write_text(timeline(frames), encoding="ascii")
     (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
@@ -144,19 +145,34 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
         raise ValueError("no sustained upstream desktop frame")
 
 
+def verify_inputs(pins, app, program, resources):
+    """Check the one selected program and the complete, fixed set of required data."""
+    key = BUILD["program_path"](program)
+    expected = {key: (release.PROGRAMS[app][3], release.deb.digest(program))}
+    for owner, name, source in resources:
+        if owner != program.name or name not in release.DATA[app]:
+            raise ValueError("incorrect program data owner")
+        path = key + ".files/" + name
+        if path in expected:
+            raise ValueError("duplicate program data")
+        expected[path] = (release.DATA[app][name], release.deb.digest(source))
+    if resources and len(expected) != len(release.DATA[app]) + 1:
+        raise ValueError("incomplete program data")
+    if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
+        raise ValueError("unexpected program or data on USB")
+
+
 def boot(args, program):
     pins = {}
+    resources = release.resources_for(args.app, program) if args.resources else []
 
     def media(image):
         if pins:
             raise ValueError("require one fresh boot")
-        report = BUILD["build"](image, args.efi, args.system, args.index, [program], extra=args.extra)
+        report = BUILD["build"](image, args.efi, args.system, args.index, [program],
+                                extra=args.extra, resources=resources)
         pins.update({name: (row["bytes"], row["sha256"]) for name, row in report["files"].items()})
-        key = BUILD["program_path"](program)
-        if pins.get(key) != (release.PROGRAMS[args.app][3], release.deb.digest(program)):
-            raise ValueError("different executable on USB")
-        if sum(name.startswith("/programs/") for name in pins) != 1:
-            raise ValueError("unexpected program set")
+        verify_inputs(pins, args.app, program, resources)
 
     args.pkg = media
     run(args, lambda *a: trial(*a, app=args.app, program=program, pins=pins),
@@ -166,10 +182,12 @@ def boot(args, program):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--app", choices=tuple(release.PROGRAMS), required=True)
+    parser.add_argument("--resources", action="store_true",
+                        help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
     with tempfile.TemporaryDirectory() as directory:
-        boot(args, release.download(args.app, Path(directory)))
+        boot(args, release.download(args.app, Path(directory), resources=args.resources))

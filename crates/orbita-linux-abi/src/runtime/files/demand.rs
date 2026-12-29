@@ -55,6 +55,21 @@ impl Machine<'_> {
         if !matches!(mode & 3, 0 | 2) {
             return Err(13);
         }
+        #[cfg(all(feature = "source-resources", not(target_os = "orbita")))]
+        if self.fs.data_file(path.as_ref()) {
+            let bytes = file.len as u64;
+            let end = offset.checked_add(len).ok_or(22)?;
+            let kind = flags & 3;
+            if !matches!(kind, 1 | 2) || rights != 1 || offset >= bytes
+                || end > crate::memory::up(bytes).ok_or(22)?
+                || kind == 1 && (self.vm.slot() != 0 || (hint != 0 && hint < MAP_BASE))
+            {
+                return Err(13);
+            }
+            // Clip the last page to EOF. The ordinary mmap path zero-fills
+            // its tail and permanently seals this mapping against execution.
+            return file.pages(offset, end.min(bytes) - offset, 1)?.map(Some).ok_or(13);
+        }
         // Exactly one immutable, unaliased LOAD. Any other request uses
         // the full, checked file and the original mapping policy. A source
         // error propagates before writeback or destructive MAP_FIXED edits.

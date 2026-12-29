@@ -66,7 +66,7 @@ impl Address {
                 return Err(2);
             }
             let path = store::path(&parent, path.rsplit('/').next().ok_or(22)?)?;
-            if store::is_kernel_tree(&path) {
+            if fs.immutable_path(&path) {
                 return Err(13);
             }
             if fs.links.contains_key(&path)

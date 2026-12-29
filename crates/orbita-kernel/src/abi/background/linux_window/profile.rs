@@ -70,10 +70,11 @@ impl Session {
             return;
         }
         let s = app.statistics();
+        let [opened, used, opens, read, mapped] = app.resource_counts();
         // A closed numeric schema. Do not send diagnostic(), the error
         // string, registers or any client-provided paths to the serial port.
         orbita_platform::log_record_fmt(format_args!(
-            "usb-failure: pid={pid} error={} calls={} unsupported={} children={} clients={} protocol={} commits={} {}",
+            "usb-failure: pid={pid} error={} calls={} unsupported={} children={} clients={} protocol={} commits={} opened={opened} used={used} opens={opens} read={read} mapped={mapped} {}",
             u8::from(error), s.syscalls, s.unsupported, s.child_faults, s.clients,
             s.protocol_errors, s.commits, app.launch_outcome(),
         ));

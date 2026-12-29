@@ -87,6 +87,8 @@ pub struct Store {
     // Separate, typed handles. No missing body can masquerade as Content.
     #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
     pub(crate) pending: pending::Pending,
+    #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) resources: Option<Rc<desktop::file::resources::Bound>>,
     // Set by v5 images with helpers or a linked source admission. The retained
     // references distinguish a checked file from a replacement or COW edit.
     command_images: BTreeMap<String, Bytes>,
@@ -107,6 +109,20 @@ pub struct Store {
     pub times: BTreeMap<String, [[u64; 2]; 3]>,
 }
 impl Store {
+    // This protection is scoped to the selected command's own mount.
+    pub(crate) fn immutable_path(&self, key: &str) -> bool {
+        #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.resources.as_ref().is_some_and(|data| data.protects(key)) {
+            return true;
+        }
+        is_kernel_tree(key)
+    }
+
+    #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn data_file(&self, key: &str) -> bool {
+        self.resources.as_ref().is_some_and(|data| data.data(key))
+    }
+
     // The runtime supplies procfs and sysfs. Never derive write access to their
     // entries from a package mode or from the ordinary overlay defaults.
     pub(crate) fn permissions(&self, key: &str) -> Option<u64> {
@@ -242,6 +258,8 @@ impl Store {
     // program to the command. The interpreter is never a helper.
     pub(crate) fn code_file(&self, key: &str, interpreter: bool) -> Result<Bytes> {
         let resolved = self.resolve(key)?;
+        #[cfg(all(feature = "source-resources", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.data_file(&resolved) { return Err(13); }
         if is_kernel_tree(&resolved) {
             return Err(13);
         }

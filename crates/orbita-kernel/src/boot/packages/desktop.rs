@@ -13,6 +13,8 @@ use orbita_fs::InodePermissions;
 mod usb;
 #[cfg(any(feature = "test-source-desktop-usb", feature = "desktop-usb-files"))]
 pub(crate) use usb::{attach, disk_source, report};
+#[cfg(feature = "desktop-usb-resources")]
+pub(crate) use usb::program_data;
 #[cfg(feature = "desktop-usb-work")]
 pub(crate) use usb::program_counts;
 

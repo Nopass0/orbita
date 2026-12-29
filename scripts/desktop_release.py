@@ -47,36 +47,71 @@ def runtime(cache, tool, destination, *, fetch=False):
             out.write(data)
 
 
-def copy_member(package, entry, size, output):
-    """Read just one regular program. Do not resolve or extract archive links."""
+# Selected *data* from the same reviewed packages, not a second executable.
+# The USB test uses one 100% display. Leave out the optional 200% assets.
+DATA = {
+    "discord": {"launcher.conf": 60},
+    "yandex": {
+        "browser_100_percent.pak": 6_941_041,
+        "icudtl.dat": 10_842_704,
+        "locales/en-US.pak": 750_453,
+        "locales/ru.pak": 1_515_360,
+        "resources.pak": 26_120_842,
+        "v8_context_snapshot.bin": 754_232,
+    },
+}
+
+
+def _transfer(stream, item, size, output):
+    with stream.extractfile(item) as data:
+        remaining = size
+        while remaining:
+            block = data.read(min(1 << 20, remaining))
+            if not block or len(block) > remaining:
+                raise ValueError("incomplete release member")
+            output.write(block)
+            remaining -= len(block)
+        if data.read(1):
+            raise ValueError("oversized release member")
+
+
+def copy_member(package, entry, size, output, *, data=None, directory=None):
+    """Stream one executable and an optional fixed manifest without extracting archive paths."""
     found = False
     key = PurePosixPath(entry.removeprefix("/"))
+    # Paths come from the compiled-in inventory only. A flat temporary
+    # filename also avoids traversal and user-supplied ancestor directories.
+    expected = {key.parent / name: (i, length)
+                for i, (name, length) in enumerate((data or {}).items())}
+    seen = set()
 
     def visit(path, item, stream):
         nonlocal found
+        if path in expected:
+            i, length = expected[path]
+            if (path in seen or not item.isreg() or item.issparse() or item.mode & 0o6111
+                    or item.size != length or not 0 < length <= 32 << 20):
+                raise ValueError("unexpected data member")
+            with (directory / f"data-{i}").open("xb") as dest:
+                _transfer(stream, item, length, dest)
+            seen.add(path)
+            return
         if path != key:
             return
         if (found or not item.isreg() or item.size != size or not item.mode & 0o111
                 or item.mode & 0o6000 or item.issparse()):
             raise ValueError("unexpected executable member")
-        with stream.extractfile(item) as data:
-            remaining = size
-            while remaining:
-                block = data.read(min(1 << 20, remaining))
-                if not block:
-                    raise ValueError("incomplete executable")
-                output.write(block)
-                remaining -= len(block)
-            if data.read(1):
-                raise ValueError("oversized executable")
+        _transfer(stream, item, size, output)
         found = True
 
     deb.archive_members(package, visit)
+    if seen != expected.keys():
+        raise ValueError("missing data member")
     if not found:
         raise ValueError("no pinned executable")
 
 
-def download(app, folder):
+def download(app, folder, *, resources=False):
     digest, size, entry, length = PROGRAMS[app]
     url, hosts, package_name = upstream.OFFICIAL[app]
     path = folder / Path(entry).name
@@ -98,11 +133,33 @@ def download(app, folder):
             info = deb.control(package)
             if (info.get("Package"), info.get("Architecture")) != (package_name, "amd64"):
                 raise ValueError("different desktop package")
+        manifest = DATA[app] if resources else {}
         with (root / "program").open("xb") as out:
-            copy_member(package, entry, length, out)
-        # Same filesystem. Never overwrite the destination or follow a symlink.
+            copy_member(package, entry, length, out, data=manifest, directory=root)
+        # The optional target is a fresh directory in this test's temporary
+        # root. A failed or partial copy must never produce an executable.
+        if manifest:
+            private = folder / (path.name + ".files")
+            private.mkdir()
+            for i in range(len(manifest)):
+                (private / f"data-{i}").hardlink_to(root / f"data-{i}")
         path.hardlink_to(root / "program")
     return path
+
+
+def resources_for(app, program):
+    """Recreate the fixed associations. Never enumerate a local program directory."""
+    if program.name != PurePosixPath(PROGRAMS[app][2]).name:
+        raise ValueError("application identity changed")
+    directory = program.parent / (program.name + ".files")
+    items = []
+    for i, (name, length) in enumerate(DATA[app].items()):
+        source = directory / f"data-{i}"
+        if (directory.is_symlink() or source.is_symlink() or not source.is_file()
+                or source.stat().st_size != length):
+            raise ValueError("unexpected data file")
+        items.append((program.name, name, source))
+    return items
 
 
 if __name__ == "__main__":
