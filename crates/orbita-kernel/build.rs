@@ -61,6 +61,9 @@ fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
     fs::write(out.join(name), bytes).expect("write composition shader");
 }
 
+#[path = "build/package_guard.rs"]
+mod package_guard;
+
 // FAT file data begins on a sector boundary. Only complete v5 envelopes
 // supply hints; boundaries are never used as evidence of executability.
 // Splitting before each member record aligns identical modules despite
@@ -133,6 +136,7 @@ fn main() {
     }
     let bytes = fs::read(source).expect("read live package image");
     assert_eq!(bytes.get(510..512), Some(&[0x55, 0xaa][..]), "bad FAT signature");
+    package_guard::check(&bytes).expect("check the original Live application volume");
     let compress = bytes.len() > 16 << 20;
     // The guest must never guess the format of a corrupt block index by
     // trying to mount its contents as a plain FAT volume.

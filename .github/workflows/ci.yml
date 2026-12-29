@@ -47,6 +47,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-03
+      - name: Reject retired packages before compressing the Live volume
+        run: |
+          rustc --edition 2024 --test -D warnings crates/orbita-kernel/build/package_guard.rs -o "$RUNNER_TEMP/check-packages"
+          "$RUNNER_TEMP/check-packages"
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
       - name: Check the browser protocol without the built-in JS reactor
