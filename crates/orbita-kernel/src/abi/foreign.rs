@@ -779,15 +779,28 @@ enum Origin<'a> {
     Script,
 }
 
+// A single synchronous command owns these three short records. No
+// process, file descriptor, or global buffer outlives the shell call.
+pub(crate) type LaunchRecords = orbita_platform::DeferredRecords<384>;
+
+fn launch_record(records: Option<&mut LaunchRecords>, args: core::fmt::Arguments<'_>) {
+    if let Some(records) = records {
+        records.push(args);
+    } else {
+        orbita_platform::log_line_fmt(args);
+    }
+}
+
 pub(crate) fn launch<'a>(
     image: native::image::ConsoleImage<'_>,
     startup: Startup,
     home: &'a str,
     stdin: Option<Arc<Vec<u8>>>,
     files: Option<orbita_fs::DesktopFiles<'a>>,
+    records: Option<&mut LaunchRecords>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     let origin = Origin::Command { image: image.version(), home, files };
-    foreground(image, startup, origin, stdin)
+    foreground(image, startup, origin, stdin, records)
 }
 
 /// A terminal script has just the three standard streams. Never mount a
@@ -801,7 +814,7 @@ pub(super) fn javascript(
     if image.program().platform() != Platform::Linux || !image.program().imports().is_empty() {
         return Err("js: expected a standalone worker".into());
     }
-    foreground(image, startup, Origin::Script, Some(input))
+    foreground(image, startup, Origin::Script, Some(input), None)
 }
 
 fn foreground(
@@ -809,6 +822,7 @@ fn foreground(
     startup: Startup,
     origin: Origin<'_>,
     stdin: Option<Arc<Vec<u8>>>,
+    mut records: Option<&mut LaunchRecords>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     let kind = if cfg!(feature = "test-kit") && image.version().starts_with(b"MZ") {
         "PE32+"
@@ -818,13 +832,13 @@ fn foreground(
         "ORBIMG"
     };
     if cfg!(feature = "test-kit") {
-        orbita_platform::log_line_fmt(format_args!(
+        launch_record(records.as_deref_mut(), format_args!(
             "native: {kind} console bytes={} regions={}",
             image.version().len(),
             image.program().regions().len()
         ));
     }
-    let (status, console) = execute(image.program(), startup, origin, None, stdin)?
+    let (status, console) = execute(image.program(), startup, origin, None, stdin, records)?
         .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
     if cfg!(feature = "test-kit") {
@@ -878,7 +892,7 @@ fn run_task(
     if let Some((_, state)) = &answer {
         startup.pid = state.pid;
     }
-    let (status, console) = execute(program, startup, Origin::Reviewed(task), answer, None)
+    let (status, console) = execute(program, startup, Origin::Reviewed(task), answer, None, None)
         .map_err(|reason| {
             if cfg!(feature = "test-kit") {
                 orbita_platform::log_line_fmt(format_args!("native: reviewed launch failed {reason}"));
@@ -930,6 +944,7 @@ pub(crate) fn linked(
     args: &[String],
     stdin: Option<Arc<Vec<u8>>>,
     home: (orbita_fs::DesktopFiles<'_>, &str),
+    records: &mut LaunchRecords,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     use orbita_linux_abi::runtime::console::linked::{Linked, SYSTEM_BYTES};
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
@@ -941,9 +956,10 @@ pub(crate) fn linked(
     #[cfg(feature = "test-source-disk")]
     let device = &mut crate::disk::LinkedReader(device);
     let command = Linked::open(main, path, fs, device, FOREGROUND_MS).map_err(|error| {
+        let refused = source::micros();
+        records.flush();
         orbita_platform::log_line_fmt(format_args!(
-            "source-linked: rejected pid={pid} stage=admission opened_us={opened} refused_us={}",
-            source::micros(),
+            "source-linked: rejected pid={pid} stage=admission opened_us={opened} refused_us={refused}",
         ));
         error
     })?;
@@ -952,7 +968,9 @@ pub(crate) fn linked(
     let counts = command.disk_counts();
     let mut mapped = None;
     let result = bundle_foreground(root, startup, false, began, size, "linked", || {
-        command.run(args, stdin, home, || mapped = Some(source::micros()))
+        let result = command.run(args, stdin, home, || mapped = Some(source::micros()));
+        records.flush();
+        result
     });
     if let Some(mapped) = mapped {
         orbita_platform::log_line_fmt(format_args!(
@@ -1098,6 +1116,7 @@ fn execute(
     mut origin: Origin<'_>,
     answer: Option<dialog::Answer>,
     stdin: Option<Arc<Vec<u8>>>,
+    mut records: Option<&mut LaunchRecords>,
 ) -> Result<Option<(i32, Console)>, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
@@ -1331,7 +1350,14 @@ fn execute(
     } else {
         process.exit.ok_or("run: process did not exit")?
     };
-    orbita_platform::log_line_fmt(format_args!(
+    // A real command has returned. Drain its reader and header before
+    // emitting the command's own completion. Never delay fault handling.
+    if !reader {
+        if let Some(queued) = records.take() {
+            queued.flush();
+        }
+    }
+    launch_record(records.as_deref_mut(), format_args!(
         "native: {:?} ring3 pid={pid} calls={} exit={status} load_ms={} run_ms={} peak_threads={} unknown={}",
         process.platform,
         process.calls,
@@ -1341,7 +1367,7 @@ fn execute(
         process.unknown,
     ));
     #[cfg(feature = "test-source-plan")]
-    orbita_platform::log_line_fmt(format_args!(
+    launch_record(records, format_args!(
         "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",
         first_enter.saturating_sub(load_start),
     ));

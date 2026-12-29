@@ -6,6 +6,9 @@
 //! directly, so the output channel can change (serial → framebuffer
 //! overlay → log disk) without touching call sites.
 
+mod records;
+pub use records::DeferredRecords;
+
 use core::fmt::Write;
 use orbita_arch_x86_64::{cpu, serial::SerialPort};
 use spin::Mutex;

@@ -1,6 +1,6 @@
 //! A one-shot, pinned user-mode reader. Its process is retired before
 //! any client page is installed and never receives the caller's authority.
-use super::{Arc, Origin, Startup, String, Vec, execute};
+use super::{Arc, LaunchRecords, Origin, Startup, String, Vec, execute};
 use orbita_compat::native::image::{self, source};
 use orbita_fs::MemoryVolume;
 use orbita_shell::ConsoleOutput;
@@ -27,7 +27,7 @@ pub(crate) fn launch(
     uid: u32,
     path: &str,
     version: Arc<Vec<u8>>,
-    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>) -> Result<ConsoleOutput, String>,
+    run: impl FnOnce(&mut MemoryVolume, source::Launch<'_>, &mut LaunchRecords) -> Result<ConsoleOutput, String>,
 ) -> Result<ConsoleOutput, String> {
     let begin = micros();
     source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
@@ -57,8 +57,10 @@ pub(crate) fn launch(
     let pid = startup.pid;
     let opened = micros();
     let mut stack = [0; 2];
-    let (status, console) = execute(&reader, startup, Origin::Reader(version.clone(), &mut stack), None, None)?
-        .ok_or(DENIED)?;
+    let mut records = LaunchRecords::default();
+    let (status, console) = execute(
+        &reader, startup, Origin::Reader(version.clone(), &mut stack), None, None, Some(&mut records),
+    )?.ok_or(DENIED)?;
     let finished = micros();
     let extra = console.source_extra_bytes();
     console.source_launch(status, |image, used| {
@@ -68,16 +70,18 @@ pub(crate) fn launch(
         source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
         let spans = image.regions();
         let ready = micros();
-        let result = run(fs, image);
+        let result = run(fs, image, &mut records);
+        // Also drain on admission failure, before printing the summary.
+        records.flush();
         #[cfg(feature = "test-source-direct-root")]
-        orbita_platform::log_line_fmt(format_args!(
+        orbita_platform::log_record_fmt(format_args!(
             "source-root: pid={pid} tables={} supervisor_2m={}",
             orbita_mm::paging::DirectRoot::TABLE_COUNT,
             crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
         ));
         // The first-enter marker is taken immediately before enter_ring3.
         // Print the component timings only after the original command stops.
-        orbita_platform::log_line_fmt(format_args!(
+        orbita_platform::log_record_fmt(format_args!(
             "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
             version.len(),
             checked.saturating_sub(begin),
@@ -86,21 +90,21 @@ pub(crate) fn launch(
             ready.saturating_sub(finished),
         ));
         if extra != 0 {
-            orbita_platform::log_line_fmt(format_args!(
+            orbita_platform::log_record_fmt(format_args!(
                 "source-extra: pid={pid} bytes={extra}",
             ));
         }
         let [committed, initial] = stack;
-        orbita_platform::log_line_fmt(format_args!(
+        orbita_platform::log_record_fmt(format_args!(
             "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
             committed - initial,
         ));
         #[cfg(feature = "test-source-high-page")]
-        orbita_platform::log_line_fmt(format_args!(
+        orbita_platform::log_record_fmt(format_args!(
             "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
         ));
         #[cfg(feature = "test-source-embedded")]
-        orbita_platform::log_line_fmt(format_args!(
+        orbita_platform::log_record_fmt(format_args!(
             "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
         ));
         result

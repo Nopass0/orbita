@@ -1,6 +1,7 @@
 //! Kernel-side host adapters bridging shell/process contracts to kernel services.
 
 use alloc::sync::Arc;
+use crate::abi::foreign::LaunchRecords;
 use crate::disk::SystemDisk;
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages::{ManualPackageStore, PackageName, Removal, MAX_IMAGE_BYTES}};
 use orbita_net::{Ipv4Address, NetworkStack, StackEvent};
@@ -126,7 +127,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             return Err("run: foreground execution required".into());
         }
         let uid = env.login_uid().unwrap_or(1000);
-        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, launch| {
+        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, launch, records| {
             #[cfg(feature = "test-source-dynamic")]
             if let orbita_compat::native::image::source::Launch::Linked(main) = launch {
                 let (disk_fs, disk) = self.system_disk.as_mut()
@@ -138,11 +139,11 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
                 let files = orbita_fs::DesktopFiles::bind(fs, uid)
                     .map_err(|_| "run: desktop home access denied")?;
                 return crate::abi::foreign::linked(
-                    main, path, (&**disk_fs, &mut **disk), startup, args, stdin, (files, env.cwd()),
+                    main, path, (&**disk_fs, &mut **disk), startup, args, stdin, (files, env.cwd()), records,
                 );
             }
             let image = launch.into_static().map_err(|_| "run: system components unavailable")?;
-            self.exec_console(env, fs, path, image, args, stdin)
+            self.exec_selected(env, fs, path, image, args, stdin, Some(records))
                 .ok_or("run: direct foreground service unavailable")?
         })
     }
@@ -152,27 +153,15 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
         stdin: Option<Arc<Vec<u8>>>,
     ) -> Option<Result<orbita_shell::ConsoleOutput, String>> {
-        Some((|| {
-            if self.background == Some(true) {
-                return Err("run: foreground execution required".into());
-            }
-            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
-            let mut startup = orbita_process::startup::Startup::new(
-                path, args.iter().map(String::as_str),
-                env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            )?.with_identity(uid, uid);
-            startup.bounding_capabilities = 0;
-            // A shell assignment to PWD is not authority over the cwd.
-            startup.cwd = env.cwd().as_bytes().to_vec();
-            let home = env.vars().get("HOME").map(String::as_str)
-                .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
-            let files = match orbita_fs::DesktopFiles::bind(fs, uid) {
-                Ok(files) => Some(files),
-                Err(orbita_fs::FsError::NotFound) => None,
-                Err(_) => return Err("run: desktop home access denied".into()),
-            };
-            crate::abi::foreign::launch(image, startup, home, stdin, files)
-        })())
+        // Use the same diagnostic path for the native control and for a
+        // direct command. No serial output precedes the first user entry.
+        #[cfg(feature = "test-source-plan")]
+        let mut pending = LaunchRecords::default();
+        #[cfg(feature = "test-source-plan")]
+        let records = Some(&mut pending);
+        #[cfg(not(feature = "test-source-plan"))]
+        let records = None;
+        self.exec_selected(env, fs, path, image, args, stdin, records)
     }
 
     #[cfg(feature = "v8-runtime")]
@@ -407,6 +396,34 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
 }
 
 impl KernelShellHost<'_> {
+    fn exec_selected(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
+        image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
+        stdin: Option<Arc<Vec<u8>>>, records: Option<&mut LaunchRecords>,
+    ) -> Option<Result<orbita_shell::ConsoleOutput, String>> {
+        Some((|| {
+            if self.background == Some(true) {
+                return Err("run: foreground execution required".into());
+            }
+            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+            let mut startup = orbita_process::startup::Startup::new(
+                path, args.iter().map(String::as_str),
+                env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )?.with_identity(uid, uid);
+            startup.bounding_capabilities = 0;
+            // A shell assignment to PWD is not authority over the cwd.
+            startup.cwd = env.cwd().as_bytes().to_vec();
+            let home = env.vars().get("HOME").map(String::as_str)
+                .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
+            let files = match orbita_fs::DesktopFiles::bind(fs, uid) {
+                Ok(files) => Some(files),
+                Err(orbita_fs::FsError::NotFound) => None,
+                Err(_) => return Err("run: desktop home access denied".into()),
+            };
+            crate::abi::foreign::launch(image, startup, home, stdin, files, records)
+        })())
+    }
+
     /// Lend only the protected system volume, never the delivery image.
     fn package_store(&mut self) -> Option<ManualPackageStore<'_, SystemDisk>> {
         if cfg!(feature = "live-usb") { return None; }
