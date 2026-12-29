@@ -206,6 +206,48 @@ fn first_trap_freezes_only_group_call_classes_before_crash_handling() {
 
 #[cfg(feature = "syscall-tail")]
 #[test]
+fn window_keeps_pre_handler_stderr_private_and_accepts_later_writes() {
+    use crate::runtime::console::{Capture, Channel};
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let (_, mut r) = prepare(&mut m, NODEFER);
+    m.metrics = Some(Box::default());
+    Capture::watch_window(&mut m);
+    let msg = b"internal /private/name and arbitrary content\n";
+    m.capture.as_mut().unwrap().write(Channel::Error, msg).unwrap();
+    m.breakpoint(&mut r);
+    let origin = &m.metrics.as_ref().unwrap().breakpoints.origin;
+    assert!(origin.ends_with(" stderr=Before"));
+    assert!(!origin.contains("private"));
+    let c = m.capture.as_mut().unwrap();
+    assert_eq!(c.write(Channel::Error, &[b'x'; 4096]), Ok(4096));
+    assert_eq!(c.diagnostic(), ["stderr  internal /private/name and arbitrary content"]);
+    m.note_breakpoint();
+    assert_eq!(m.metrics.as_ref().unwrap().breakpoints.origin.matches("stderr=").count(), 1);
+}
+
+#[cfg(feature = "syscall-tail")]
+#[test]
+fn empty_diagnostic_window_still_accepts_output_and_foreground_is_unchanged() {
+    use crate::runtime::console::{Capture, Channel};
+    let mut c = Capture::default();
+    c.write(Channel::Error, b"foreground").unwrap();
+    assert_eq!(c.before_breakpoint(), None);
+    assert_eq!(c.write(Channel::Error, b" continued"), Ok(10));
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    m.metrics = Some(Box::default());
+    Capture::watch_window(&mut m);
+    m.capture.as_mut().unwrap().write(Channel::Error, b"\r\n ").unwrap();
+    m.note_breakpoint();
+    assert!(m.metrics.as_ref().unwrap().breakpoints.origin.ends_with(" stderr=Empty"));
+    let c = m.capture.as_mut().unwrap();
+    c.write(Channel::Error, b"late failure").unwrap();
+    assert_eq!(c.diagnostic(), ["stderr  late failure"]);
+}
+
+#[cfg(feature = "syscall-tail")]
+#[test]
 fn only_original_breakpoint_returns_count_across_fork_nesting_and_failed_restores() {
     let mut fs = Store::new();
     let mut m = Machine::new(&mut fs, false);

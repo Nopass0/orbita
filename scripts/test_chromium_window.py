@@ -316,6 +316,15 @@ class ChromiumChecks(unittest.TestCase):
         report = check(log.replace(site, site.replace("ChildWorker", "Main").replace(
             "C1 T101/38x2 errors T101/38x2", "M3 errors")), flags)
         self.assertEqual(report["trap_origin"]["group_calls"], ["M3"])
+        for stage in ("Before", "Empty"):
+            marked = log.replace("self_posts=", f"stderr={stage} self_posts=")
+            current = check(marked, flags)
+            self.assertTrue(current["passed"])
+            self.assertEqual(current["trap_origin"]["window_stderr"], stage)
+        for stage in ("Private", "/home/private/name", "Before stderr=Before", "before", ""):
+            rejected = check(log.replace("self_posts=", f"stderr={stage} self_posts="), flags)
+            self.assertEqual(rejected["reason"], "invalid_breakpoint_activity")
+            self.assertNotIn("private", json.dumps(rejected))
         for old, new in (("ChildWorker", "Worker"), ("C1 ", "M1 "), ("C1 ", "C512 "),
                          ("T101/38", "T101/134"), ("errors T101/38x2", "errors T101"),
                          ("Handler", "/private/handler"), ("Unblocked", "0x1234"),
@@ -557,6 +566,18 @@ class ChromiumChecks(unittest.TestCase):
             ("unrelated.cc Failed to initialize cpuinfo", "unclassified"),
             ("drm_render_node_path_finder.cc unsupported", "unclassified"),
             ("personal data", "unclassified"),
+            ("mprotect failed with permission denied", "jit_permissions"),
+            ("v8_initializer.cc:91", "v8_startup"),
+            ("partition_root.cc", "allocator"),
+            ("network_service_instance_impl.cc", "network_service"),
+            ("browser_child_process_host_impl.cc", "service_launch"),
+            ("browser_main_loop.cc", "browser_startup"),
+            ("render_thread_impl.cc", "renderer_startup"),
+            ("platform_thread_linux.cc", "pthread_priority"),
+            ("memory_mapped_file_posix.cc", "file_backed_storage"),
+            ("transport.cc Ipcz disabled", "ipc_startup"),
+            ("transport.cc notes for an arbitrary app", "unclassified"),
+            ("Too many open files", "resource_limit"),
         ):
             data = f"stderr  {message} /home/private token=secret\n{FOOTER}".encode()
             self.assertEqual(diagnostic(log, data), category)

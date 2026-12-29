@@ -51,6 +51,9 @@ impl Machine<'_> {
         }
         let _ = write!(text, "role={role} sigtrap={action}/{mask}");
         self.family.active.activity.before_breakpoint(text);
+        if let Some(stage) = self.capture.as_mut().and_then(|c| c.before_breakpoint()) {
+            let _ = write!(text, " stderr={stage}");
+        }
     }
 
     pub(in crate::runtime) fn task_activity(&self) -> Option<String> {

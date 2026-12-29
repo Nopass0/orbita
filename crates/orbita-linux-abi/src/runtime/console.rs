@@ -27,12 +27,26 @@ pub(super) struct Capture {
     err: Vec<u8>,
     overflow: bool,
     window: bool,
+    #[cfg(feature = "syscall-tail")]
+    before_trap: bool,
 }
 
 impl Capture {
     pub(super) fn watch_window(machine: &mut Machine<'_>) {
         machine.capture = Some(Self { window: true, ..Self::default() });
         machine.fds.get_mut(&2).expect("initial stderr").channel = Some(Channel::Error);
+    }
+
+    // A crash handler can overwrite the entire window tail before the
+    // process exits. Keep the already bounded bytes in place. Never retain
+    // another copy, inspect a user pointer or publish them to the serial log.
+    #[cfg(feature = "syscall-tail")]
+    pub(super) fn before_breakpoint(&mut self) -> Option<&'static str> {
+        if !self.window {
+            return None;
+        }
+        self.before_trap = self.err.iter().any(|b| !b.is_ascii_whitespace());
+        Some(if self.before_trap { "Before" } else { "Empty" })
     }
 
     pub(super) fn diagnostic(&self) -> Vec<String> {
@@ -60,6 +74,10 @@ impl Capture {
         if self.window {
             // Diagnostics must not change a successful write into EFBIG.
             if matches!(channel, Channel::Error) {
+                #[cfg(feature = "syscall-tail")]
+                if self.before_trap {
+                    return Ok(data.len() as u64);
+                }
                 let tail = &data[data.len().saturating_sub(WINDOW_TAIL)..];
                 let excess = (self.err.len() + tail.len()).saturating_sub(WINDOW_TAIL);
                 self.err.drain(..excess);

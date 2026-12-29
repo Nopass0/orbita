@@ -164,6 +164,33 @@ def diagnostic(log, data, details=None):
         ("posix_files", rb"\b(?:file_posix|file_util_posix|safe_fd_posix|file_enumerator_posix)\.cc\b"),
         ("profile_lock", rb"\bprocess_singleton_posix\.cc\b"),
         ("v8_fatal", rb"\bfatal error in (?:v8\b|V8::)|\bfatal javascript invalid size error\b"),
+        ("jit_permissions", rb"\b(?:setpermissions|recommitpages|set_permissions|mprotect)"
+                            rb"(?:\b|\().{0,100}(?:failed|permission denied)|"
+                            rb"\b(?:code_range|code-page-header-modification-scope|wasm-code-manager)\.cc\b"),
+        ("v8_startup", rb"\b(?:v8_initializer|v8_init|v8_platform|gin_isolate_holder|isolate_holder|"
+                       rb"startup-data-util|v8_context_snapshot|v8_isolate|v8_utils)\.cc\b"),
+        ("allocator", rb"\b(?:page_allocator|page_allocator_internals_posix|partition_root|"
+                      rb"partition_alloc|partition_alloc_support|partition_address_space|"
+                      rb"address_pool_manager|shared_memory_mapping|allocator_shim)\.cc\b"),
+        ("network_service", rb"\b(?:network_service_instance_impl|network_service|network_context|"
+                            rb"host_resolver_manager|network_change_notifier_linux|dns_config_service_linux)\.cc\b"),
+        ("service_launch", rb"\b(?:service_process_host_impl|utility_process_host|"
+                           rb"browser_child_process_host_impl|browser_child_process_host)\.cc\b"),
+        ("browser_startup", rb"\b(?:browser_main_loop|browser_main_runner_impl|"
+                            rb"chrome_browser_main|chrome_browser_main_linux|startup_browser_creator|"
+                            rb"browser_process_impl|chrome_main_delegate|content_main_runner_impl)\.cc\b"),
+        ("renderer_startup", rb"\b(?:renderer_main|render_thread_impl|render_process_impl|"
+                             rb"chrome_content_renderer_client|render_frame_impl)\.cc\b"),
+        ("pthread_priority", rb"\b(?:platform_thread_linux|platform_thread_posix|"
+                             rb"thread_type_delegate|thread_type_delegate_broker)\.cc\b"),
+        ("file_backed_storage", rb"\b(?:sqlite_persistent_cookie_store|database|"
+                                rb"important_file_writer|memory_mapped_file_posix|leveldb_env|"
+                                rb"sqlite_persistent_store_backend_base)\.cc\b"),
+        ("ipc_startup", rb"\b(?:core|invitation|ipcz_driver|node|portal|transport|message_pipe|"
+                        rb"channel|multiprocess_test_helper|scoped_ipc_support)\.cc\b.{0,120}"
+                        rb"\b(?:mojo|ipcz|ipc|pipe|channel|transport)\b"),
+        ("resource_limit", rb"\b(?:too many open files|no space left on device|"
+                           rb"resource temporarily unavailable|cannot allocate file descriptor)\b"),
     )
     # Chromium can report an absent render node before an independent
     # FATAL. Do not let either an earlier or a later warning hide a fatal
@@ -522,12 +549,12 @@ def breakpoint_activity(log, body):
         return result
     site = re.search(r"^linux: Wayland trap-origin stop role=(Main|Worker|ChildMain|ChildWorker)"
                      r" sigtrap=(Default|Ignored|Handler)/(Blocked|Unblocked)"
-                     r" calls((?: [^ \r\n]{2,40}){0,10}) errors((?: [^ \r\n]{2,40}){0,4})"
-                     r" self_posts=" + count + r"\r?$", body, re.M)
+                     r" calls((?: [^ \r\n=]{2,40}){0,10}) errors((?: [^ \r\n=]{2,40}){0,4})"
+                     r"(?: stderr=(Before|Empty))? self_posts=" + count + r"\r?$", body, re.M)
     if (not site or log.count(origin) != 1 or site.start() <= hit.end()
             or frames + terminated + invalid == 0):
         return {"invalid_breakpoint_activity": True}
-    role, action, mask, calls, errors, posts = site.groups()
+    role, action, mask, calls, errors, stderr, posts = site.groups()
     primary = role in ("Main", "Worker")
     recent = call_tokens(calls, errors=False, primary=primary)
     failed = call_tokens(errors, errors=True, primary=primary)
@@ -535,6 +562,8 @@ def breakpoint_activity(log, body):
         return {"invalid_breakpoint_activity": True}
     result["trap_origin"] = dict(role=role, disposition=action, blocked=mask == "Blocked",
                                  group_calls=recent, group_errors=failed, family_self_posts=int(posts))
+    if stderr:
+        result["trap_origin"]["window_stderr"] = stderr
     return result
 
 
