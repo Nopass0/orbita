@@ -64,15 +64,22 @@ fn prefix(c: &mut Console, data: &mut Buffer) {
     }
 }
 
+const LEGACY_READS: &[(usize, usize)] = &[(TABLE, 720), (0x1000, 28), (LABELS, 3293)];
+const SPLIT_READS: &[(usize, usize)] = &[(TABLE, 928), (0x1000, 28), (0x1204, 1092), (0x1c00, 937)];
+
 fn finish(version: &Arc<Vec<u8>>, response: &[u8]) -> Console {
+    finish_reads(version, response, LEGACY_READS)
+}
+
+fn finish_reads(version: &Arc<Vec<u8>>, response: &[u8], reads: &[(usize, usize)]) -> Console {
     let mut c = bound(version);
     let mut data = Buffer([0; 5120]);
     prefix(&mut c, &mut data);
     assert_eq!(&data.0[..USED], &version[..USED]);
-    for (offset, len) in [(TABLE, 720), (0x1000, 28), (LABELS, 3293)] {
-        let args = [0, 0, len, offset as u64, 0, 0];
-        assert_eq!(c.linux(&mut data, 17, args), Action::Resume(len));
-        assert_eq!(&data.0[..len as usize], &version[offset..offset + len as usize]);
+    for &(offset, len) in reads {
+        let args = [0, 0, len as u64, offset as u64, 0, 0];
+        assert_eq!(c.linux(&mut data, 17, args), Action::Resume(len as u64));
+        assert_eq!(&data.0[..len], &version[offset..offset + len]);
     }
     data.0[4096..][..response.len()].copy_from_slice(response);
     let len = response.len() as u64;
@@ -181,4 +188,105 @@ fn positional_reads_are_disjoint_bounded_and_single_use() {
     assert_eq!(c.linux(&mut data, 1, [1, 0, len, 0, 0, 0]), Action::Resume(len));
     assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
     assert!(c.desktop_launch(0, |_, _| ()).is_err());
+}
+
+fn split_reply(mask: u64) -> Vec<u8> {
+    let mut data = Vec::from(*b"ORBRNG\x01\x01");
+    for word in [
+        0x4020u32, 12, 4, 5,
+        0, 0, 0x3000, 0x3000, 4,
+        0x4000, 0x3000, 0x800, 0x800, 5,
+        0x6100, 0x4100, 0x1f00, 0x1f00, 6,
+        0x9000, 0x6000, 0x800, 0x3600, 6,
+    ] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    data.extend_from_slice(&mask.to_le_bytes());
+    data
+}
+
+#[test]
+fn split_read_only_metadata_and_private_writable_spans_survive_admission() {
+    let version = Arc::new(vec![0xa5; FILE]);
+    let c = finish_reads(&version, &split_reply(INSTALLED), SPLIT_READS);
+    assert_eq!(c.source_extra_bytes() + USED, 3721);
+    c.desktop_launch(0, |main, used| {
+        assert_eq!(used, USED);
+        assert!(Arc::ptr_eq(&version, &main.version()));
+        assert_eq!(main.imports(), INSTALLED);
+        assert_eq!(main.regions(), 4);
+        assert_eq!(main.auxiliary(), (PIE_LOAD + 64, 12));
+        let p = main.program();
+        assert_eq!(p.entry(), PIE_LOAD + 0x4020);
+        for (r, (start, prefix, range, rights)) in p.regions().iter().zip([
+            (0, 64, 64..0x3000, 1),
+            (0x4000, 0, 0x3000..0x3800, 5),
+            (0x6000, 0x100, 0x4100..0x6000, 3),
+            (0x9000, 0, 0x6000..0x6800, 3),
+        ]) {
+            assert_eq!((r.address(), r.rights()), (PIE_LOAD + start, rights));
+            assert_eq!(r.initial().0, prefix);
+            assert!(core::ptr::eq(r.initial().1, &version[range]));
+        }
+    }).unwrap();
+}
+
+#[test]
+fn four_load_reply_rejects_changed_read_history_mask_entry_and_permissions() {
+    let version = Arc::new(vec![0; FILE]);
+    let launch = |bytes: &[u8]| {
+        finish_reads(&version, bytes, SPLIT_READS).desktop_launch(0, |m, _| m.imports())
+    };
+    assert_eq!(launch(&reply()), Err(Error::Limit));
+    assert!(finish(&version, &split_reply(1)).desktop_launch(0, |_, _| ()).is_err());
+    assert!(launch(&split_reply(1)[..SPLIT_REPLY - 1]).is_err());
+    assert_eq!(launch(&split_reply(0)), Err(Error::Format));
+    assert_eq!(launch(&split_reply(2)), Err(Error::Format));
+    for i in 0..64 {
+        let mask = 1 | (1u64 << i);
+        let expected = if mask & !SPLIT_CATALOG != 0 {
+            Err(Error::Format)
+        } else if mask & !INSTALLED != 0 {
+            Err(Error::Dynamic)
+        } else {
+            Ok(mask)
+        };
+        assert_eq!(launch(&split_reply(mask)), expected);
+    }
+    for (at, value) in [
+        (8, 0x304u32), (8, 0x4800), (8, 0x6200), (16, 3), (20, 4), (20, 0x105),
+        (24, 0x1000), (28, 0x1000), (40, 5), (44, 0x2000), (48, 0x2000),
+        (52, 64), (56, 0x900), (60, 4), (60, 7), (72, 0x200), (80, 7),
+        (84, 0x7000), (88, 0x5000), (92, FILE as u32), (96, 0), (100, 5),
+    ] {
+        let mut bytes = split_reply(1);
+        bytes[at..at+4].copy_from_slice(&value.to_le_bytes());
+        assert!(launch(&bytes).is_err(), "{at} {value}");
+    }
+    let mut bytes = split_reply(1);
+    for at in [32, 36] {
+        bytes[at..at+4].copy_from_slice(&0x1c00u32.to_le_bytes());
+    }
+    assert_eq!(launch(&bytes), Err(Error::Layout)); // Names now lie beyond R.
+}
+
+#[test]
+fn rows_and_names_cannot_extend_the_scratch_area_or_approach_another_table() {
+    for (start, n, at, len) in [
+        (0x1204, 1092, 0x1c00, 9), (0x1204, 1092, 0x1c00, 2493),
+        (0x1204, 1092, 0x1647, 64), (0x1204, 1092, 0x1657, 64),
+        (0x1204, 1092, 0x4200, 512), (0x1201, 1095, 0x1c00, 937),
+        (0x1204, 1091, 0x1c00, 937), (0x1200, 1096, 0x1c00, 937),
+    ] {
+        let mut meta = Metadata::default();
+        assert!(meta.record(0x1000..0x101c, TABLE));
+        assert!(meta.record(start..start+n, TABLE));
+        assert!(!meta.record(at..at+len, TABLE));
+    }
+    let mut meta = Metadata::default();
+    assert!(meta.record(0x1000..0x101c, TABLE));
+    assert!(meta.record(0x1204..0x1648, TABLE));
+    assert!(meta.record(0x1658..0x1658+2492, TABLE));
+    assert_eq!(meta.bytes(), 28+3584);
+    assert!(!meta.record(0x3000..0x3100, TABLE));
 }

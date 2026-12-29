@@ -73,8 +73,89 @@ def placements(spans, fields, offsets):
                 other_flags=bool(fields.get(30, 0) & ~8 or fields.get(0x6ffffffb, 0) & ~0x08000001))
 
 
+def owner(spans, start, width, field="relative"):
+    """Expose only distances within one fully file-backed owner."""
+    if width <= 0:
+        return None
+    rows = []
+    for i, span in enumerate(spans):
+        before = start - span[field]
+        after = span["stored"] - before - width
+        if before >= 0 and after >= 0:
+            rows.append(dict(owner=i, before=before, after=after))
+    return rows[0] if len(rows) == 1 else None
+
+
+def header_placement(spans, base, offset, virtual, width):
+    """File and virtual coordinates must resolve independently to one load."""
+    file = owner(spans, offset, width, "offset")
+    address = owner(spans, virtual-base, width)
+    return dict(file=file, address=address, equal=offset == virtual-base,
+                same_delta=file is not None and file == address)
+
+
+def version_groups(block, spans, fields, offsets):
+    """Inspect relative distances within one bounded, read-only requirement list."""
+    if not {10, 0x6ffffffe, 0x6fffffff}.issubset(fields):
+        return None
+    start, groups = fields[0x6ffffffe], fields[0x6fffffff]
+    stops = [fields[t] for t in (0x6ffffef5, 7) if t in fields and fields[t] > start]
+    if not stops or not 1 <= groups <= min(37, len(offsets)):
+        return None
+    length = min(stops)-start
+    interval = owner(spans, start, length)
+    if interval is None or not 32 <= length <= 3584 or start % 4:
+        return None
+    span = spans[interval["owner"]]
+    if span["flags"] != 4:
+        return None
+    data = block(span["offset"] + interval["before"], length)
+    need, aux = Struct("<HHIII"), Struct("<IHHII")
+    counts, nexts, distances = [], [], []
+    available = set(offsets)
+    occupied = set()
+    at, packed_cursor = 0, 16 * groups
+    adjacent = packed = True
+    result = dict(shape="other", counts=counts, header_next=nexts, aux_delta=distances)
+
+    def claim(pos):
+        if pos % 16 or pos + 16 > length or pos in occupied:
+            return False
+        occupied.add(pos)
+        return True
+
+    for i in range(groups):
+        if not claim(at):
+            return result
+        version, n, name, delta, step = need.unpack_from(data, at)
+        if (version != 1 or not 1 <= n <= 64 or name not in available
+                or delta < 16 or at + delta + n*16 > length
+                or (step == 0) != (i == groups-1) or at + step > length):
+            return result
+        available.remove(name)
+        counts.append(n)
+        nexts.append(step)
+        distances.append(delta)
+        adjacent &= delta == 16 and step in (0, 16*(1+n))
+        packed &= at == i*16 and at+delta == packed_cursor and step in (0, 16)
+        packed_cursor += n*16
+        for j in range(n):
+            pos = at + delta + j*16
+            if not claim(pos):
+                return result
+            _, _, _, label, jump = aux.unpack_from(data, pos)
+            if not 0 < label < fields[10] or jump != (16 if j+1 < n else 0):
+                return result
+        at += step
+    end = len(occupied) * 16
+    if max(occupied) + 16 == end and 0 <= length-end <= 7 and not any(data[end:]):
+        result.update(shape="adjacent" if adjacent else "packed" if packed else "other",
+                      padding=length-end)
+    return result
+
+
 def inspect(stream, length):
-    """Summarize a regular input in at most 64 + 64*56 + 32768 bytes."""
+    """At most 64 + 64*56 + 32768 + 28 + 3584 bytes, independent of the file size."""
     def block(start, size):
         if not 0 <= start <= length or not 0 <= size <= length - start:
             raise ValueError("outside input")
@@ -93,6 +174,7 @@ def inspect(stream, length):
     headers = block(table, count * stride)
     spans, dynamic, extra = [], None, {}
     top, base = 0, None
+    phdr = interp = None
     for code, flags, offset, virtual, _, stored, memory, alignment in PROGRAM.iter_unpack(headers):
         if (stored and (offset > length or stored > length - offset)) or virtual + memory > 1 << 64:
             raise ValueError("member range")
@@ -111,15 +193,34 @@ def inspect(stream, length):
             if dynamic is not None or not 0 < stored <= 32768 or stored % TAG.size:
                 raise ValueError("dynamic")
             dynamic = (offset, stored)
+        elif code == 6:
+            if phdr is not None:
+                raise ValueError("duplicate PHDR")
+            phdr = (flags, offset, virtual, stored, memory, alignment)
         elif code in (3, 7, 0x6474e551, 0x6474e552):
             key = {3: "interpreter", 7: "tls", 0x6474e551: "stack", 0x6474e552: "relro"}[code]
             if key in extra:
                 raise ValueError("duplicate header")
             extra[key] = dict(flags=flags, stored=stored, memory=memory, align=alignment)
+            if code == 3:
+                interp = (offset, virtual, stored)
     if not spans:
         raise ValueError("no load")
     report = dict(bytes=length, pie=kind == 3, abi=ident[7], header_count=count, table_offset=table,
                   mapped_span=(top - base + PAGE - 1) // PAGE * PAGE, spans=spans, **extra)
+    if phdr:
+        flags, offset, virtual, stored, memory, align = phdr
+        placement = header_placement(spans, base, offset, virtual, stored)
+        report["phdr"] = dict(placement, align=align, aligned_8=not (offset | virtual) % 8,
+                              matches=(flags == 4 and offset == virtual-base == table == 64
+                                       and stored == memory == count*stride and align == 8
+                                       and placement["same_delta"]))
+    if interp:
+        offset, virtual, stored = interp
+        placement = header_placement(spans, base, offset, virtual, stored)
+        placement["canonical"] = (stored == 28 and placement["file"] is not None
+                                  and block(offset, stored) == b"/lib64/ld-linux-x86-64.so.2\0")
+        report["interpreter"]["placement"] = placement
     if dynamic:
         tags, offsets, fields = [], [], {}
         for tag, value in TAG.iter_unpack(block(*dynamic)):
@@ -135,6 +236,14 @@ def inspect(stream, length):
         report["dynamic"] = dict(offset=dynamic[0], bytes=dynamic[1], needed=len(offsets),
                                  tags=sorted(set(tags)), names_span=max(offsets) - min(offsets) if offsets else 0)
 
+        if kind == 3 and base == 0:
+            if 6 in fields:
+                report["dynamic"]["symbols"] = dict(
+                    row=owner(spans, fields[6], 24), aligned_8=not fields[6] % 8,
+                    entry_24=fields.get(11) == 24)
+            versions = version_groups(block, spans, fields, offsets)
+            if versions is not None:
+                report["dynamic"]["version_groups"] = versions
         order = table_order(spans, fields, offsets) if kind == 3 and base == 0 else None
         if order:
             report["dynamic"]["tables"] = order

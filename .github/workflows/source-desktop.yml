@@ -180,6 +180,8 @@ jobs:
             '
           python3 -B scripts/build-source-desktop.py target/system-debs target/desktop.tar \
             --modules target/release/examples/source_module
+          ORBITA_DESKTOP_SYSTEM_VOLUME="$PWD/target/desktop.tar" PYTHONPATH=scripts \
+            python3 -B -m unittest test_source_desktop_volume.DesktopCatalog
           abi=source-desktop-pages
           if [[ "$DISK" == true ]]; then abi=source-desktop-disk; fi
           if [[ "$RESPONSE" == true ]]; then abi+=,input-profile; fi

@@ -14,20 +14,39 @@ const MAX_MAPPED: u64 = 384 << 20;
 const SPANS: usize = 3;
 const REPLY: usize = HEADER + SPANS * RECORD;
 const PROFILE: u32 = 4;
-const CATALOG: u32 = 0x7fff;
+const CATALOG: u64 = 0x7fff;
+const SPLIT_PROFILE: u32 = 5;
+const SPLIT_SPANS: usize = 4;
+const SPLIT_REPLY: usize = HEADER + SPLIT_SPANS * RECORD + 8;
+const SPLIT_CATALOG: u64 = (1 << 37) - 1;
+// IDs present in the pinned source-desktop.lock archive, including exact
+// aliases. A known ID alone does not authorize an absent system library.
+const INSTALLED: u64 = 0x18_0ddf_ffff;
+const _: () = assert!(INSTALLED & CATALOG == CATALOG && INSTALLED & !SPLIT_CATALOG == 0);
 
 #[derive(Default)]
-pub(super) struct Metadata([Option<Range<usize>>; 2]);
+pub(super) struct Metadata([Option<Range<usize>>; 3]);
 
 impl Metadata {
     pub(super) fn record(&mut self, range: Range<usize>, table: usize) -> bool {
         if range.end > table {
             return false;
         }
-        match (&self.0[0], &self.0[1]) {
-            (None, None) if range.len() == 28 => self.0[0] = Some(range),
-            (Some(first), None) if (32..=3584).contains(&range.len()) && range.start >= first.end => {
+        match &self.0 {
+            [None, None, None] if range.len() == 28 => self.0[0] = Some(range),
+            [Some(first), None, None]
+                if (32..=3584).contains(&range.len()) && range.start >= first.end =>
+            {
                 self.0[1] = Some(range);
+            }
+            // Only the separate reply with four LOADs may finish after
+            // this read. Together the two buffers still fit in 3584 bytes.
+            [Some(_), Some(rows), None]
+                if rows.start.is_multiple_of(4) && rows.end.is_multiple_of(8)
+                    && rows.len() % 16 < 8 && range.start >= rows.end + 16
+                    && (10..=3584 - rows.len()).contains(&range.len()) =>
+            {
+                self.0[2] = Some(range);
             }
             _ => return false,
         }
@@ -41,12 +60,14 @@ impl Metadata {
 
 /// Validated spans for a main requiring the separate pinned linker.
 /// The image has no conversion to a static command or legacy catalog.
-pub struct DesktopImage<'a>(ConsoleImage<'a>, u16);
+pub struct DesktopImage<'a>(ConsoleImage<'a>, u64);
 
 impl<'a> DesktopImage<'a> {
     /// Desktop IDs in the reader's fixed order. Bit 0 is mandatory libc,
-    /// bit 14 is the system linker. These bits confer no filesystem access.
-    pub fn imports(&self) -> u16 {
+    /// bit 14 is the system linker. Bits 15..36 require the four-span
+    /// profile and a present, pinned component on the system volume.
+    /// These bits confer no filesystem access.
+    pub fn imports(&self) -> u64 {
         self.1
     }
 
@@ -96,7 +117,7 @@ impl Gate {
         run: impl FnOnce(DesktopImage<'_>, usize) -> T,
     ) -> Result<T> {
         let plan = self.plan(version.len(), used, reply)?;
-        let mut regions = Vec::with_capacity(SPANS);
+        let mut regions = Vec::with_capacity(plan.spans.len());
         for s in plan.spans {
             let bytes = version.get(s.data).ok_or(Error::Layout)?;
             check_payload(bytes)?;
@@ -124,10 +145,10 @@ impl Gate {
             return Err(Error::Format);
         }
         let table = self.extra.ok_or(Error::Format)?;
-        let [Some(interpreter), Some(names)] = self.desktop.ok_or(Error::Format)?.0 else {
+        let [Some(interpreter), Some(names), suffix] = self.desktop.ok_or(Error::Format)?.0 else {
             return Err(Error::Format);
         };
-        validate(size, used, reply, table, [interpreter, names])
+        validate(size, used, reply, table, [interpreter, names], suffix)
     }
 }
 
@@ -144,7 +165,7 @@ struct Span {
 struct Plan {
     entry: u64,
     auxiliary: (u64, u64),
-    imports: u16,
+    imports: u64,
     spans: Vec<Span>,
 }
 
@@ -156,26 +177,44 @@ fn validate(
     reply: &[u8],
     table: Range<usize>,
     names: [Range<usize>; 2],
+    suffix: Option<Range<usize>>,
 ) -> Result<Plan> {
-    if !SIZE.contains(&size) || reply.len() != REPLY {
+    // Never infer the protocol solely from the caller's profile byte.
+    // The exact number and order of metadata reads bind the reply shape.
+    let split = suffix.is_some();
+    let (records, expected) = if split { (SPLIT_SPANS, SPLIT_REPLY) } else { (SPANS, REPLY) };
+    if !SIZE.contains(&size) || reply.len() != expected {
         return Err(Error::Limit);
     }
-    let (head, body) = reply.split_at(HEADER);
+    let (head, rest) = reply.split_at(HEADER);
+    let (body, tail) = rest.split_at(records * RECORD);
     let count = word(head, 12) as usize;
     let profile = word(head, 20);
-    let imports = profile >> 8;
+    let (imports, catalog) = if split {
+        if profile != SPLIT_PROFILE {
+            return Err(Error::Format);
+        }
+        (u64::from_le_bytes(tail.try_into().map_err(|_| Error::Format)?), SPLIT_CATALOG)
+    } else {
+        if profile & 0xff != PROFILE {
+            return Err(Error::Format);
+        }
+        (u64::from(profile >> 8), CATALOG)
+    };
     if head[..8] != *b"ORBRNG\x01\x01"
-        || profile & 0xff != PROFILE
-        || imports & !CATALOG != 0
+        || imports & !catalog != 0
         || imports & 1 == 0
-        || !(7..=MAX_AUX).contains(&count)
+        || !(4 + records..=MAX_AUX).contains(&count)
         || used != REQUEST + count * AUX
-        || word(head, 16) as usize != SPANS
+        || word(head, 16) as usize != records
     {
         return Err(Error::Format);
     }
+    if imports & !INSTALLED != 0 {
+        return Err(Error::Dynamic);
+    }
     let entry = PIE_LOAD + u64::from(word(head, 8));
-    let mut spans = Vec::with_capacity(SPANS);
+    let mut spans = Vec::with_capacity(records);
     let mut lower = PIE_LOAD;
     let mut file_end = 0;
     let mut total = 0;
@@ -207,8 +246,8 @@ fn validate(
             return Err(Error::Layout);
         }
         let contains = |range: &Range<usize>| range.start >= offset && range.end <= end;
-        let (rights, prefix) = match (i, flags) {
-            (0, 5) if relative == 0
+        let (rights, prefix) = match (split, i, flags) {
+            (false, 0, 5) if relative == 0
                 && offset == 0
                 && data as u64 == memory
                 && (address + used as u64..address + memory).contains(&entry) =>
@@ -217,8 +256,17 @@ fn validate(
                 // mapping skips the 64-byte wrapper, preserving the table.
                 (5, REQUEST)
             }
-            (1, 4) if relative == offset as u64 && names.iter().all(contains) => (1, 0),
-            (2, 6) if contains(&table) => (3, 0),
+            (false, 1, 4) if relative == offset as u64 && names.iter().all(contains) => (1, 0),
+            (true, 0, 4) if relative == 0 && offset == 0 && data as u64 == memory
+                && names.iter().all(contains) && suffix.as_ref().is_some_and(contains) =>
+            {
+                // Preserve AT_PHDR, but do not map the original wrapper.
+                (1, REQUEST)
+            }
+            (true, 1, 5) if data as u64 == memory
+                && (address..address + memory).contains(&entry) => (5, 0),
+            (_, 2, 6) if contains(&table) => (3, 0),
+            (true, 3, 6) => (3, 0),
             _ => return Err(Error::Layout),
         };
         spans.push(Span {
@@ -234,7 +282,7 @@ fn validate(
     Ok(Plan {
         entry,
         auxiliary: (PIE_LOAD + REQUEST as u64, count as u64),
-        imports: imports as u16,
+        imports,
         spans,
     })
 }

@@ -31,7 +31,7 @@ impl DiskImage {
     }
 
     /// Checked direct import mask, in the resident profile's order.
-    pub fn imports(&self) -> u16 {
+    pub fn imports(&self) -> u64 {
         self.plan.imports
     }
 

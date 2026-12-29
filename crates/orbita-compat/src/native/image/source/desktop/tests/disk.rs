@@ -43,12 +43,14 @@ fn opened(source: &Arc<Immutable>) -> Console {
 }
 
 fn answer(source: &Arc<Immutable>, response: &[u8]) -> Console {
+    answer_reads(source, response, LEGACY_READS)
+}
+
+fn answer_reads(source: &Arc<Immutable>, response: &[u8], reads: &[(usize, usize)]) -> Console {
     let mut c = opened(source);
     let mut data = Buffer([0; 5120]);
-    for (nr, offset, len) in [
-        (0, 0, 16), (0, 16, 48), (0, 64, USED - 64),
-        (17, TABLE, 720), (17, 0x1000, 28), (17, LABELS, 3293),
-    ] {
+    let first = [(0, 0, 16), (0, 16, 48), (0, 64, USED - 64)];
+    for (nr, offset, len) in first.into_iter().chain(reads.iter().map(|&(at, n)| (17, at, n))) {
         let args = [0, 0, len as u64, if nr == 0 { 0 } else { offset as u64 }, 0, 0];
         assert_eq!(c.desktop_disk_read(&mut data, nr, args), Action::Resume(len as u64));
         assert!(data.0[..len].iter().all(|&b| b == (offset >> 8) as u8));
@@ -127,4 +129,25 @@ fn bad_reply_is_rejected_before_body_reads_and_embedded_headers_stay_forbidden()
     file.length.store(1, Ordering::Relaxed);
     assert!(c.desktop_disk_launch(0).is_err());
     assert_eq!(file.bytes.load(Ordering::Relaxed), 4777);
+}
+
+#[test]
+fn split_uses_four_signatures_only_for_a_complete_system_profile() {
+    for mask in [INSTALLED, SPLIT_CATALOG, u64::MAX] {
+        let file = Arc::new(Immutable::default());
+        let c = answer_reads(&file, &split_reply(mask), SPLIT_READS);
+        assert_eq!(file.bytes.load(Ordering::Relaxed), 3721);
+        let result = c.desktop_disk_launch(0);
+        if mask == INSTALLED {
+            let (image, used) = result.unwrap();
+            assert_eq!(used, USED);
+            assert_eq!(image.spans().len(), 4);
+            assert_eq!(image.imports(), mask);
+            assert_eq!(image.entry(), image.origin() + 0x4020);
+            assert_eq!(file.bytes.load(Ordering::Relaxed), 3721 + 4*4);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(file.bytes.load(Ordering::Relaxed), 3721);
+        }
+    }
 }

@@ -21,6 +21,35 @@ def ready(body):
     return f"{len(body)} {hashlib.sha256(table).hexdigest()}\n", table + body
 
 
+class DesktopCatalog(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ORBITA_DESKTOP_SYSTEM_VOLUME"), "requires a pinned desktop.tar")
+    def test_split_mask_matches_the_exact_system_archive(self):
+        # The bit order is fixed by the assembly fixtures. No archive member
+        # names, symbols or offsets are accepted from a client or a web page.
+        import re
+        from test_source_desktop_split import LIBRARIES
+        source = HERE.parent / "crates/orbita-compat/src/native/image/source/desktop.rs"
+        mask = re.search(r"^const INSTALLED: u64 = (0x[0-9a-f_]+);$", source.read_text(), re.M)
+        self.assertIsNotNone(mask)
+        actual = 0
+        with Path(os.environ["ORBITA_DESKTOP_SYSTEM_VOLUME"]).open("rb") as stream:
+            size, digest = API["lock"](API["VOLUME_LOCK"], 64 << 20)
+            self.assertEqual(os.fstat(stream.fileno()).st_size, size)
+            self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), digest)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode="r:") as archive:
+                members = {m.name: m for m in archive}
+                for i, name in enumerate(LIBRARIES):
+                    item = members.get(API["LIB"] + "/" + name)
+                    if item is None:
+                        continue
+                    with archive.extractfile(item) as f:
+                        expected = 3 if name == "ld-linux-x86-64.so.2" else 4
+                        self.assertEqual(f.read(8), b"ORBIMG" + bytes([expected, 1]))
+                    actual |= 1 << i
+        self.assertEqual(actual, int(mask.group(1), 16))
+
+
 class Digest:
     def __init__(self):
         self.total = 0

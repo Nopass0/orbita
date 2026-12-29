@@ -75,3 +75,77 @@ class Layout(unittest.TestCase):
         self.assertEqual(len(d["spans"]), 4)
         self.assertNotIn("dynamic", d)
         self.assertNotIn("admitted", d)
+
+    def test_position_is_measured_from_both_origins_in_a_shifted_load(self):
+        from test_source_desktop_split import split, SYMBOLS, VERSIONS, GNU
+        data = split()
+        report = inspect(io.BytesIO(data), len(data))
+        self.assertTrue(report["phdr"]["matches"])
+        self.assertTrue(report["phdr"]["aligned_8"])
+        self.assertTrue(report["interpreter"]["placement"]["canonical"])
+        self.assertTrue(report["interpreter"]["placement"]["equal"])
+        symbols = report["dynamic"]["symbols"]
+        self.assertEqual(symbols["row"], dict(owner=0, before=SYMBOLS, after=0x14000-SYMBOLS-24))
+        self.assertTrue(symbols["aligned_8"] and symbols["entry_24"])
+        versions = report["dynamic"]["version_groups"]
+        self.assertEqual(versions["shape"], "adjacent")
+        self.assertEqual(versions["aux_delta"], [16]*13)
+        self.assertEqual(versions["padding"], 4)
+        for bias in (0, 1):
+            PROGRAM.pack_into(data, 64+56, 3, 4, 0x24000, 0x27000+bias, 0, 28, 28, 1)
+            data[0x24000:0x2401c] = data[0x300:0x31c]
+            pos = inspect(io.BytesIO(data), len(data))["interpreter"]["placement"]
+            self.assertFalse(pos["equal"])
+            self.assertEqual(pos["same_delta"], bias == 0)
+            self.assertEqual(pos["file"], dict(owner=3, before=0, after=0x1000-28))
+            self.assertEqual(pos["address"]["before"], bias)
+        data[64+48] = 4
+        self.assertFalse(inspect(io.BytesIO(data), len(data))["phdr"]["matches"])
+        self.assertLess(GNU - VERSIONS, 3584)
+
+    def test_all_headers_then_all_auxiliaries_and_corrupt_chains(self):
+        from test_source_desktop_split import split, VERSIONS, GNU
+        from struct import pack_into
+        data = split()
+        packed = bytearray(GNU - VERSIONS)
+        blocks = []
+        offset = VERSIONS
+        for i in range(13):
+            n = int.from_bytes(data[offset+2:offset+4], "little")
+            end = offset+16*(1+n)
+            blocks.append((data[offset:offset+16], data[offset+16:end]))
+            offset = end
+        cursor = 13*16
+        for i, (header, aux) in enumerate(blocks):
+            packed[i*16:i*16+16] = header
+            pack_into("<II", packed, i*16+8, cursor-i*16, 16 if i < 12 else 0)
+            packed[cursor:cursor+len(aux)] = aux
+            cursor += len(aux)
+        data[VERSIONS:GNU] = packed
+
+        def shape(d):
+            return inspect(io.BytesIO(d), len(d))["dynamic"]["version_groups"]
+
+        result = shape(data)
+        self.assertEqual(result["shape"], "packed")
+        self.assertEqual(result["header_next"], [16]*12 + [0])
+        self.assertEqual(result["counts"], [7] + [4]*12)
+        self.assertEqual(result["aux_delta"][0], 208)
+        self.assertEqual(result["padding"], 4)
+        for at, v in [(VERSIONS+8, 16), (VERSIONS+8, 0xffffffff), (VERSIONS+12, 0),
+                      (VERSIONS+208+12, 1), (GNU - 4, 1)]:
+            broken = data.copy()
+            pack_into("<I", broken, at, v)
+            self.assertEqual(shape(broken)["shape"], "other")
+        self.assertNotIn("ld-linux", json.dumps(inspect(io.BytesIO(data), len(data))))
+
+    def test_version_probe_does_not_read_other_permissions_or_gaps(self):
+        from source_layout import version_groups, owner
+        from unittest.mock import Mock
+        read = Mock(side_effect=AssertionError)
+        for flags, end in [(6, 0x1400), (4, 0x2000), (4, 0x1008), (4, 0x1000)]:
+            spans = [dict(flags=flags, relative=0x1000, stored=0x2000)]
+            fields = {10: 4096, 0x6ffffffe: 0x1000, 0x6fffffff: 1, 0x6ffffef5: end}
+            self.assertIsNone(version_groups(read, spans, fields, [1]))
+        read.assert_not_called()
+        self.assertIsNone(owner(spans*2, 0x1000, 24))
