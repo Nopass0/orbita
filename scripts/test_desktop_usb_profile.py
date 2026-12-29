@@ -66,20 +66,24 @@ class Startup(unittest.TestCase):
                     serial.write_text(running)
                     return 1, 2
 
-                def escape(key):
-                    self.assertEqual(key, "esc")
+                def escape(command, **args):
+                    self.assertEqual(command, "send-key")
+                    self.assertEqual(args, {"keys": [dict(type="qcode", data="esc")], "hold-time": 55})
                     serial.write_text(running + small.EXIT)
 
                 path = PurePosixPath("/programs") / name
                 pins = {str(path): api["PROGRAM"], small.BUILD["LOADER"]: (3, "efi")}
                 capture = Mock(side_effect=["first", "stable", "moving", "closed"])
-                actions = Mock(return_value=(escape, None, capture, None))
+                actions = Mock(return_value=(None, None, capture, None))
+                qmp = Mock()
+                qmp.call.side_effect = escape
                 with patch.dict(exercise.__globals__, actions=actions, print=Mock(),
                                 window=Mock(side_effect=[(930, 553), (930, 551), None]), motion=Mock(return_value=.85)), \
                         patch.dict(small.USB, press_run=press, select=Mock(return_value=(small.BOOT, (1214, 701)))), \
                         patch.dict(small.DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4), (32768, 4)])), \
                         patch.dict(small.BUILD, readback=lambda _, key: pins[key], require_archive_only=Mock()):
-                    exercise(Mock(), root, root, None, path=path, pins=pins, usb_profile=True)
+                    exercise(qmp, root, root, None, path=path, pins=pins, usb_profile=True)
+                self.assertEqual(qmp.call.call_count, 1)
                 report = json.loads((root / "results.json").read_text())
                 self.assertFalse(report["system_archive"])
                 self.assertEqual(report["guest_start"]["submitted_us"], 121)

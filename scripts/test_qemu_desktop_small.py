@@ -157,11 +157,13 @@ class SmallRelease(unittest.TestCase):
                 serial.write_text(BOOT + OPEN)
                 return 1, 2
 
-            def esc(key):
-                self.assertEqual(key, "esc")
+            def esc(command, **args):
+                self.assertEqual(command, "send-key")
+                self.assertEqual(args, {"keys": [dict(type="qcode", data="esc")], "hold-time": 55})
                 serial.write_text(BOOT + OPEN + EXIT)
 
-            key = Mock(side_effect=esc)
+            qmp.call.side_effect = esc
+            key = Mock(side_effect=AssertionError("ordinary key helper adds 160 ms"))
             press_run = Mock(side_effect=press)
             capture = Mock(side_effect=["first", "stable", "moving", "closing", "closed"])
             run = Mock(return_value=(key, None, capture, None))
@@ -175,7 +177,8 @@ class SmallRelease(unittest.TestCase):
                     BUILD, readback=readback, require_archive_only=Mock()):
                 exercise(qmp, root, root, None, path=path, pins=pins)
             press_run.assert_called_once_with(qmp, (1214, 701), serial, BOOT)
-            key.assert_called_once_with("esc")
+            key.assert_not_called()
+            self.assertEqual(qmp.call.call_count, 1)
             self.assertEqual(capture.call_args_list,
                              [call("first", settle=False), call("stable"), call("moving"),
                               call("closed", settle=False), call("closed", settle=False)])

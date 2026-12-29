@@ -125,7 +125,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
     start, released = USB["press_run"](qmp, target, serial, before)
     print("pressed Files Run", path, flush=True)
 
-    def wait(marker, timeout):
+    def wait(marker, timeout, interval=.025):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             text = serial.read_text(errors="replace")
@@ -133,7 +133,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
             if marker in complete:
                 return
             USB["boot_state"](complete)
-            time.sleep(.025)
+            time.sleep(interval)
         raise TimeoutError(f"missing {marker}")
 
     wait(USB["WINDOW"], 240)
@@ -155,8 +155,10 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
     running = serial.read_text(errors="replace")
     USB["boot_state"](running)
     pressed = time.monotonic_ns()
-    key("esc")
-    wait(EXIT, 60)
+    # The convenience key helper sleeps after sending. Observe the first
+    # complete exit line immediately, including exits before key release.
+    qmp.call("send-key", keys=[dict(type="qcode", data="esc")], **{"hold-time": 55})
+    wait(EXIT, 60, interval=.002)
     exited = time.monotonic_ns()
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
