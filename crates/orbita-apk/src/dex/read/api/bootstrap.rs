@@ -5,6 +5,12 @@ use super::*;
 use crate::SignatureError;
 use alloc::vec;
 
+#[path = "attach.rs"]
+mod attach;
+pub(crate) use attach::{Attachment, Origin};
+#[path = "early.rs"]
+mod early;
+pub(crate) use early::{Cell, Early, ObjectKind, Service};
 #[path = "bootstrap_checks.rs"]
 mod checks;
 #[cfg(test)]
@@ -56,6 +62,8 @@ pub(crate) struct Interface {
 
 pub(crate) struct Bootstrap {
     pub package: String,
+    pub attach: Option<Attachment>,
+    pub early: Option<Early>,
     pub verified: crate::VerifiedSignature,
     pub factory: Factory,
     pub classes: Vec<AppClass>,
@@ -74,7 +82,22 @@ impl Bootstrap {
         Ok(Self::link(&report, &index)?)
     }
 
+    pub(crate) fn read_attach_at(
+        origin: Origin,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> core::result::Result<Self, SignatureError> {
+        let (report, index) = SignedStartup::inspect(origin.size, read)?;
+        Ok(Self::link_profile(&report, &index, Some(origin))?)
+    }
+
     fn link(report: &SignedStartup, index: &DexIndex<'_>) -> Result<Self> {
+        Self::link_profile(report, index, None)
+    }
+    fn link_profile(
+        report: &SignedStartup,
+        index: &DexIndex<'_>,
+        source: Option<Origin>,
+    ) -> Result<Self> {
         let factory = report
             .entries
             .iter()
@@ -98,7 +121,7 @@ impl Bootstrap {
             return Err(Error::Framework);
         }
         let app = chain[0].owner.as_str();
-        let unit = namespace(&index.parts[0], &factory.owner, &chain)?;
+        let mut unit = namespace(&index.parts[0], &factory.owner, &chain)?;
         let mut bodies = BTreeMap::new();
         let at = index.find(&factory.owner).ok_or(Bad)?.offset(&unit.d)?;
         let definition = factory::Definition::read(&unit, at, &mut bodies)?;
@@ -192,7 +215,23 @@ impl Bootstrap {
                 targets[id] = Target::framework(owner, false, name, proto)?;
             }
         }
+        let attach = source
+            .map(|origin| attach::select(origin, index, &chain, &unit, &mut bodies, &mut targets))
+            .transpose()?;
+        let early = match attach.as_ref().and_then(|a| a.pending.as_ref()) {
+            Some(pending) => early::select(
+                index,
+                &mut unit,
+                pending,
+                &mut bodies,
+                &mut targets,
+                MAX_SLOTS - fields.len(),
+            )?,
+            None => None,
+        };
         let mut plan = Self {
+            early,
+            attach,
             package: report.package.clone(),
             verified: crate::VerifiedSignature {
                 certificate_sha256: report.verified.certificate_sha256,
@@ -215,13 +254,23 @@ impl Bootstrap {
             let params = d.u16(code + 2)?;
             let outs = d.u16(code + 4)?;
             let units = d.word(code + 12)?;
-            remaining = remaining.checked_sub(units).ok_or(Error::Limit)?;
+            let hook = plan.early.as_ref().is_some_and(|e| e.hook == id);
+            // One extra Context hook has its own bounded code item. The
+            // factory budget and the total native event fuel stay fixed.
+            if hook {
+                if units > 160 {
+                    return Err(Error::Limit);
+                }
+            } else {
+                remaining = remaining.checked_sub(units).ok_or(Error::Limit)?;
+            }
             let end = code + 16 + units * 2;
             if units == 0
                 || !(params..=MAX_REGISTERS).contains(&registers)
                 || params != usize::from(targets[id].argc)
-                || d.u16(code + 6)? != 0
-                || outs > 4
+                || d.u16(code + 6)?
+                    != usize::from(hook || plan.early.as_ref().is_some_and(|e| e.predicate == id))
+                || outs > if hook { 6 } else { 4 }
                 || plan
                     .bindings
                     .iter()
@@ -261,6 +310,10 @@ impl Bootstrap {
             }
             if Some(id) == plan.factory.helper && ops.len() > 1 {
                 plan.interface = Some(checks::wrapper(index, &unit, registers, words, &ops)?);
+            } else if let Some(attach) = plan.attach.as_ref().filter(|a| a.method == Some(id)) {
+                attach.validate(registers, words, &ops)?;
+            } else if let Some(early) = plan.early.as_mut().filter(|e| e.has(id)) {
+                early.verify(&unit, id, code, registers, words, &ops)?;
             } else if m.class == definition.owner {
                 factory::validate(Some(&definition), id, registers, words, &ops, false)?;
             } else if let Some(n) = plan
@@ -300,6 +353,9 @@ impl Bootstrap {
                 ops,
                 guard,
             }));
+        }
+        if let Some(early) = &plan.early {
+            early.complete()?;
         }
         Ok(plan)
     }

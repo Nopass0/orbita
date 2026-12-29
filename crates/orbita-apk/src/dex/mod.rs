@@ -35,6 +35,14 @@ mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(crate) use read::bootstrap;
 pub use read::{
     ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,
     StartupClass,
@@ -369,18 +377,36 @@ pub(super) enum ClassId {
 
 // Only produced in the isolated primary-DEX compiler. Ordinary Activity
 // validation and dispatch cannot consume any of these operations.
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StartupOp {
     Implements { dst: u8, object: u8, interface: u16 },
     Cast { object: u8, interface: u16 },
     Getter { object: u8, method: u16 },
+    Allocate { dst: u8, kind: u16 },
+    Catch(u8),
+    Throw(u8, u16),
+    ReadStatic { dst: u8, field: u16, opcode: u8 },
+    ReadMember { dst: u8, receiver: u8, field: u16 },
+    Range { first: u8, method: u16 },
     Store { src: u8, field: u16, opcode: u8 },
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(
+            feature = "startup-probe",
+            any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+        )
+    ))]
     Startup(StartupOp),
     Nop,
     DiscardException(u8),

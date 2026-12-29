@@ -1,0 +1,723 @@
+//! Test image only. Run the linked factory and construct one Application.
+//! The same native process, opaque handles, trap sites and fuel accounting
+//! are used as for Activity events. This module has no filesystem handle,
+//! live Context services, provider registry, permissions, network, JNI or UI callbacks.
+use super::*;
+use crate::{
+    dex::{
+        Component, StartupOp,
+        bootstrap::{Bootstrap, Origin, StaticValue},
+    },
+    native::{Executor, Image},
+};
+use core::fmt::Write;
+
+mod early;
+
+const FUEL: usize = 256;
+const MAX_DEPTH: usize = 8;
+const FACTORY_ARGS: [Value; 3] = [
+    Value::Factory,
+    Value::PackageLoader,
+    Value::ClassName(ClassId::Application),
+];
+
+#[derive(PartialEq, Eq)]
+enum Phase {
+    FactoryAllocated,
+    FactoryReady,
+    Initializing,
+    Constructing,
+    Constructed,
+    Returned,
+    Binding,
+    Bound,
+    Utility,
+    Attached,
+    Blocked,
+    Failed,
+}
+
+// Every attached Context is a borrow of the authenticated package and
+// the original user-owned file identity. No child receives a path, uid,
+// fingerprint or filesystem/service callback in a register.
+struct Context<'a> {
+    package: &'a str,
+    source: &'a Origin,
+    signer: &'a crate::VerifiedSignature,
+}
+
+struct Entry {
+    index: usize,
+    calls: usize,
+    steps: usize,
+}
+
+struct Event<'a> {
+    plan: &'a Bootstrap,
+    image: &'a Image,
+    executor: &'a mut dyn Executor,
+    fuel: usize,
+    phase: Phase,
+    entries: Vec<Entry>,
+    fields: Vec<StaticValue>,
+    stores: Vec<(usize, StaticValue)>,
+    implements: Option<bool>,
+    context: Option<Context<'a>>,
+    early: Option<early::Runtime>,
+}
+
+impl<'a> Event<'a> {
+    fn new(plan: &'a Bootstrap, image: &'a Image, executor: &'a mut dyn Executor) -> Self {
+        Self {
+            plan,
+            image,
+            executor,
+            fuel: FUEL,
+            phase: Phase::FactoryAllocated,
+            entries: Vec::new(),
+            fields: plan.fields.iter().map(|slot| slot.value).collect(),
+            stores: Vec::new(),
+            implements: None,
+            context: None,
+            early: None,
+        }
+    }
+
+    fn run(mut self) -> Result<(u32, String)> {
+        let factory = &self.plan.factory;
+        self.void(factory.init, &[Value::Factory], 0)?;
+        if self.phase != Phase::FactoryReady {
+            return Err(Bad);
+        }
+        let result = self.invoke(factory.application.ok_or(Bad)?, &FACTORY_ARGS, 0)?;
+        if result != Some(Value::Application) || self.phase != Phase::Returned {
+            return Err(Bad);
+        }
+        let mut status = 0;
+        if let Some(attach) = &self.plan.attach {
+            self.phase = Phase::Binding;
+            if let Some(id) = attach.method {
+                match self.void(id, &[Value::Application, Value::BaseContext], 0) {
+                    Ok(())
+                        if self.phase == Phase::Bound
+                            && (attach.pending.is_none() || self.plan.early.is_some()) =>
+                    {
+                        self.phase = Phase::Attached
+                    }
+                    Err(Error::Framework) if self.phase == Phase::Blocked => status = 2,
+                    Err(Error::Framework) if self.phase == Phase::Failed => status = 3,
+                    Err(e) => return Err(e),
+                    _ => return Err(Bad),
+                }
+            } else {
+                // No override anywhere in the verified chain.
+                self.bind()?;
+                self.phase = Phase::Attached;
+            }
+        }
+        Ok((status, self.report()?))
+    }
+
+    fn bind(&mut self) -> Result<()> {
+        let source = &self.plan.attach.as_ref().ok_or(Bad)?.source;
+        if self.phase != Phase::Binding
+            || self.context.is_some()
+            || self.plan.package.is_empty()
+            || source.size == 0
+            || source.inode == 0
+            || !source.path.starts_with('/')
+        {
+            return Err(Error::Framework);
+        }
+        self.context = Some(Context {
+            source,
+            package: &self.plan.package,
+            signer: &self.plan.verified,
+        });
+        self.phase = Phase::Bound;
+        Ok(())
+    }
+
+    fn checked_context(&self) -> Result<&Context<'a>> {
+        let context = self.context.as_ref().ok_or(Bad)?;
+        if context.package != self.plan.package
+            || !core::ptr::eq(context.signer, &self.plan.verified)
+            || !core::ptr::eq(
+                context.source,
+                &self.plan.attach.as_ref().ok_or(Bad)?.source,
+            )
+        {
+            return Err(Bad);
+        }
+        Ok(context)
+    }
+
+    fn void(&mut self, id: usize, args: &[Value], depth: usize) -> Result<()> {
+        if self.invoke(id, args, depth)?.is_some() {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
+    fn invoke(&mut self, id: usize, args: &[Value], depth: usize) -> Result<Option<Value>> {
+        let plan = self.plan;
+        if depth >= MAX_DEPTH || self.entries.len() >= plan.bindings.len() {
+            return Err(Error::Budget);
+        }
+        let index = plan.bindings.iter().position(|b| b.id == id).ok_or(Bad)?;
+        if self.entries.iter().any(|e| e.index == index) {
+            return Err(Bad);
+        }
+        let method = plan
+            .methods
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or(Bad)?;
+        let mut frame = Frame::from_methods(&plan.methods, index, args)?;
+        let row = self.entries.len();
+        self.entries.push(Entry {
+            index,
+            calls: 0,
+            steps: 0,
+        });
+        loop {
+            if self.fuel == 0 {
+                return Err(Error::Budget);
+            }
+            let before = self.fuel;
+            let from = frame.ip;
+            frame.service(self.image, self.executor, method.registers, &mut self.fuel)?;
+            let cost = before - self.fuel;
+            // The CPU has already executed these instructions. Require a
+            // matching charged span. No trap may skip a service, including
+            // the very first invoke of the parent constructor.
+            let span = method.ops.get(from..frame.ip).ok_or(Bad)?;
+            let utility = plan.early.as_ref().filter(|e| e.has(id));
+            let valid = if let Some(early) = utility {
+                early.permits(id, from, frame.ip, cost)
+            } else {
+                match span {
+                    [
+                        Op::If {
+                            condition: 0,
+                            left,
+                            right: None,
+                            target,
+                        },
+                        ..,
+                    ] => {
+                        plan.factory.helper == Some(id)
+                            && usize::from(*target) == frame.ip
+                            && frame.get(*left)? == Value::Int(0)
+                            && self.implements == Some(false)
+                            && cost == 2
+                    }
+                    _ => {
+                        cost == span.len() + 1
+                            && span.iter().all(|op| {
+                                matches!(op, Op::Const(..) | Op::Long(crate::dex::Long::Const(..)))
+                            })
+                    }
+                }
+            };
+            if !valid {
+                return Err(Bad);
+            }
+            self.entries[row].calls += 1;
+            self.entries[row].steps += cost;
+            let op = *method.ops.get(frame.ip).ok_or(Bad)?;
+            frame.ip += 1;
+            if let Some(early) = utility {
+                match self.early_step(early, id, op, &mut frame, depth)? {
+                    early::Flow::Continue => continue,
+                    early::Flow::Return(value) => return Ok(value),
+                }
+            }
+            match op {
+                Op::Invoke { target, argc, args } => {
+                    let mut values = [Value::Int(0); 5];
+                    let inputs = values.get_mut(..usize::from(argc)).ok_or(Bad)?;
+                    for (v, r) in inputs.iter_mut().zip(args) {
+                        *v = frame.get(r)?;
+                    }
+                    frame.result = self.dispatch(id, target, inputs, depth + 1)?;
+                }
+                Op::Result(dst) => {
+                    let value = frame.result.take().ok_or(Bad)?;
+                    frame.put(dst, value);
+                }
+                Op::ComponentCast(r, Component::Application)
+                    if plan.factory.application == Some(id)
+                        && self.phase == Phase::Returned
+                        && frame.get(r)? == Value::Application => {}
+                Op::Startup(StartupOp::Implements {
+                    dst,
+                    object,
+                    interface,
+                }) if plan.factory.helper == Some(id)
+                    && self.phase == Phase::Returned
+                    && frame.get(object)? == Value::Application =>
+                {
+                    let target = plan.interface.as_ref().ok_or(Bad)?;
+                    if interface != target.id || self.implements.is_some() {
+                        return Err(Bad);
+                    }
+                    // The chain ends at a trusted framework class which
+                    // cannot implement an interface defined in this APK.
+                    let implemented = plan
+                        .classes
+                        .iter()
+                        .any(|class| class.interfaces.contains(&target.descriptor));
+                    self.implements = Some(implemented);
+                    frame.put(dst, Value::Int(i32::from(implemented)));
+                }
+                Op::Startup(StartupOp::Store { src, field, opcode })
+                    if self.phase == Phase::Initializing
+                        && plan
+                            .classes
+                            .iter()
+                            .any(|class| class.initializer == Some(id)) =>
+                {
+                    self.store(plan.bindings[index].owner_type, &frame, src, field, opcode)?;
+                }
+                Op::Return(None) if frame.result.is_none() => return Ok(None),
+                Op::Return(Some(r))
+                    if self.phase == Phase::Returned
+                        && frame.result.is_none()
+                        && frame.get(r)? == Value::Application =>
+                {
+                    return Ok(Some(Value::Application));
+                }
+                // An implementing class would require virtual dispatch and
+                // a new verified body. Never synthesize a getter result.
+                _ => return Err(Error::Framework),
+            }
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        id: usize,
+        target: Call,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Option<Value>> {
+        let plan = self.plan;
+        let factory = &plan.factory;
+        match target {
+            Call::FactoryInit
+                if id == factory.init
+                    && args == [Value::Factory]
+                    && self.phase == Phase::FactoryAllocated =>
+            {
+                self.phase = Phase::FactoryReady;
+            }
+            Call::FactorySuper(Component::Application)
+                if factory.application == Some(id)
+                    && args == FACTORY_ARGS
+                    && self.phase == Phase::FactoryReady =>
+            {
+                self.phase = Phase::Initializing;
+                // Java initializes superclasses first. All cells stay
+                // private to this event. There are no concurrent readers.
+                for class in plan.classes.iter().rev() {
+                    if let Some(init) = class.initializer {
+                        self.void(init, &[], depth)?;
+                    }
+                }
+                self.phase = Phase::Constructing;
+                self.void(
+                    plan.classes.first().ok_or(Bad)?.constructor,
+                    &[Value::Application],
+                    depth,
+                )?;
+                if self.phase != Phase::Constructed {
+                    return Err(Bad);
+                }
+                self.phase = Phase::Returned;
+                return Ok(Some(Value::Application));
+            }
+            Call::Local(parent)
+                if args == [Value::Application]
+                    && self.phase == Phase::Constructing
+                    && plan
+                        .classes
+                        .windows(2)
+                        .any(|pair| pair[0].constructor == id && pair[1].constructor == parent) =>
+            {
+                self.void(parent, args, depth)?;
+                if self.phase != Phase::Constructed {
+                    return Err(Bad);
+                }
+            }
+            Call::AppInit
+                if args == [Value::Application]
+                    && self.phase == Phase::Constructing
+                    && plan
+                        .classes
+                        .last()
+                        .is_some_and(|class| class.constructor == id) =>
+            {
+                self.phase = Phase::Constructed;
+            }
+            Call::AppAttach
+                if args == [Value::Application, Value::BaseContext]
+                    && plan.attach.as_ref().is_some_and(|a| a.method == Some(id)) =>
+            {
+                self.bind()?;
+            }
+            Call::Local(helper)
+                if self.phase == Phase::Bound
+                    && args == [Value::Application]
+                    && plan.attach.as_ref().is_some_and(|a| {
+                        a.method == Some(id) && a.pending.as_ref().is_some_and(|p| p.id == helper)
+                    }) =>
+            {
+                self.checked_context()?;
+                if let Some(early) = &plan.early {
+                    if self.early.is_some() {
+                        return Err(Bad);
+                    }
+                    self.early = Some(early::Runtime::new(early));
+                    self.phase = Phase::Utility;
+                    self.void(early.initializer, &[], depth)?;
+                    if self.phase != Phase::Utility || helper != early.hook {
+                        return Err(Bad);
+                    }
+                    self.void(helper, args, depth)?;
+                    if self.phase != Phase::Utility {
+                        return Err(Bad);
+                    }
+                    self.phase = Phase::Bound;
+                    return Ok(None);
+                }
+                // A checked declaration is not executable code. Restrict
+                // the stop to this exact trap. Never return to the caller.
+                self.phase = Phase::Blocked;
+                return Err(Error::Framework);
+            }
+            Call::FactoryHelper(helper)
+                if factory.application == Some(id)
+                    && factory.helper == Some(helper)
+                    && args == [Value::Application]
+                    && self.phase == Phase::Returned =>
+            {
+                return self.invoke(helper, args, depth);
+            }
+            _ => return Err(Error::Framework),
+        }
+        Ok(None)
+    }
+
+    fn store(
+        &mut self,
+        owner: usize,
+        frame: &Frame,
+        src: u8,
+        field: u16,
+        opcode: u8,
+    ) -> Result<()> {
+        let index = self
+            .plan
+            .fields
+            .iter()
+            .position(|s| s.owner == owner && s.field == field)
+            .ok_or(Bad)?;
+        let cell = self.fields.get_mut(index).ok_or(Bad)?;
+        *cell = match (opcode, *cell) {
+            (0x67, StaticValue::Int(_)) => match frame.get(src)? {
+                Value::Int(n) => StaticValue::Int(n),
+                _ => return Err(Bad),
+            },
+            (0x6a, StaticValue::Boolean(_)) => match frame.get(src)? {
+                Value::Int(n @ (0 | 1)) => StaticValue::Boolean(n != 0),
+                _ => return Err(Bad),
+            },
+            (0x68, StaticValue::Long(_)) => StaticValue::Long(frame.long(src)?),
+            _ => return Err(Bad),
+        };
+        self.stores.push((index, *cell));
+        Ok(())
+    }
+
+    fn report(self) -> Result<String> {
+        let mut out = String::new();
+        let plan = self.plan;
+        writeln!(
+            out,
+            "APK prologue verified v2 package={} primary-dex-only",
+            plan.package.escape_default()
+        )
+        .map_err(|_| Bad)?;
+        for (kind, bytes) in [
+            ("file", plan.verified.file_sha256),
+            ("certificate", plan.verified.certificate_sha256),
+        ] {
+            write!(out, "APK prologue {kind} sha256=").map_err(|_| Bad)?;
+            for b in bytes {
+                write!(out, "{b:02x}").map_err(|_| Bad)?;
+            }
+            out.push('\n');
+        }
+        let mut calls = 0;
+        for row in &self.entries {
+            let b = &plan.bindings[row.index];
+            calls += row.calls;
+            writeln!(
+                out,
+                "APK prologue method={} offset={:#x} units={} calls={} steps={} {}->{}",
+                b.id,
+                b.offset,
+                b.units,
+                row.calls,
+                row.steps,
+                b.owner.escape_default(),
+                b.name.escape_default()
+            )
+            .map_err(|_| Bad)?;
+        }
+        if let Some(implemented) = self.implements {
+            let interface = plan.interface.as_ref().ok_or(Bad)?;
+            writeln!(
+                out,
+                "APK prologue interface={} getter={} implemented={implemented}",
+                interface.descriptor.escape_default(),
+                interface.method
+            )
+            .map_err(|_| Bad)?;
+        }
+        for &(i, value) in &self.stores {
+            let slot = &plan.fields[i];
+            writeln!(
+                out,
+                "APK prologue field={} {}={value:?}",
+                slot.field, slot.name
+            )
+            .map_err(|_| Bad)?;
+        }
+        let extra = match (&plan.early, &self.early) {
+            (Some(early), Some(runtime)) => runtime.report(early, &mut out)?,
+            (None, None) => 0,
+            _ => return Err(Bad),
+        };
+        if plan.attach.is_some() {
+            writeln!(
+                out,
+                "APK prologue factory returned={} entered={} completed={} calls={calls} steps={} stores={} code={}",
+                plan.classes[0].owner.escape_default(),
+                self.entries.len(),
+                self.entries.len().checked_sub(match self.phase{Phase::Failed=>2,Phase::Blocked=>1,_=>0}).ok_or(Bad)?,
+                FUEL-self.fuel,
+                self.stores.len()+extra,
+                self.image.code().len()
+            ).map_err(|_|Bad)?;
+        } else {
+            writeln!(
+                out,
+                "APK prologue returned={} methods={} calls={calls} steps={} stores={} code={}",
+                plan.classes[0].owner.escape_default(),
+                self.entries.len(),
+                FUEL - self.fuel,
+                self.stores.len() + extra,
+                self.image.code().len()
+            )
+            .map_err(|_| Bad)?;
+        }
+        if let Some(attach) = &plan.attach {
+            let source = self.checked_context()?.source;
+            writeln!(
+                out,
+                "APK prologue BaseContext bound uid={} bytes={}",
+                source.uid, source.size
+            )
+            .map_err(|_| Bad)?;
+            match (&self.phase, &attach.pending) {
+                (Phase::Blocked, Some(p)) => {
+                    writeln!(
+                        out,
+                        "APK prologue unresolved method={} offset={:#x} units={} {}->{}(Landroid/content/Context;)V",
+                        p.id, p.code, p.units, p.owner.escape_default(), p.name.escape_default()
+                    ).map_err(|_| Bad)?;
+                    out.push_str("APK prologue stopped inside attachBaseContext before static call. No installation, permissions or Activity.");
+                }
+                (Phase::Failed, Some(p)) => {
+                    let (unit, message) = self.early.as_ref().ok_or(Bad)?.failure()?;
+                    writeln!(
+                        out,
+                        "APK prologue uncaught method={} unit={unit} java.lang.RuntimeException {}",
+                        p.id,
+                        message.escape_default()
+                    )
+                    .map_err(|_| Bad)?;
+                    out.push_str("APK prologue stopped on application exception. No installation, permissions or Activity.");
+                }
+                (Phase::Attached, _) => {
+                    out.push_str("APK prologue attachBaseContext returned. No installation, permissions or Activity.");
+                }
+                _ => return Err(Bad),
+            }
+        } else {
+            out.push_str("APK prologue stopped before attachBaseContext. No installation, permissions or Activity.");
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+pub(crate) fn run(plan: Bootstrap) -> Result<(u32, String)> {
+    let image = Image::compile(&plan.methods)?;
+    let mut executor = crate::native::begin(&image)?;
+    Event::new(&plan, &image, executor.as_mut()).run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dex::bootstrap::Slot;
+    use crate::native::{Entry, Slots, Trap};
+    const APP: &[u8] = include_bytes!("../../tests/application/Application.apk");
+    fn fixture() -> Bootstrap {
+        Bootstrap::read_at(APP.len(), |at, out| {
+            out.copy_from_slice(&APP[at..at + out.len()]);
+            Some(out.len())
+        })
+        .unwrap()
+    }
+
+    // This harness tests the supervisor protocol with our local fixture.
+    // It cannot process a computation or execute native bytes on the host.
+    struct Services<'a> {
+        image: &'a Image,
+        fail: Option<usize>,
+        calls: usize,
+    }
+    impl Executor for Services<'_> {
+        fn enter(&mut self, entry: Entry, _: &mut Slots) -> Result<Trap> {
+            self.calls += 1;
+            let mut trap = self.image.test_service_at(entry)?;
+            if self.fail == Some(self.calls) {
+                trap.next += 1;
+            }
+            Ok(trap)
+        }
+    }
+
+    #[test]
+    fn local_factory_protocol_stops_before_context_and_requires_every_trap() {
+        let plan = fixture();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
+        assert_eq!(status, 0);
+        let count = executor.calls;
+        assert_eq!(count, 11);
+        assert!(out.contains("methods=4 calls=11 steps=11 stores=0"));
+        assert!(out.contains("stopped before attachBaseContext"));
+        for call in 1..=count {
+            let mut executor = Services {
+                image: &image,
+                fail: Some(call),
+                calls: 0,
+            };
+            assert!(Event::new(&plan, &image, &mut executor).run().is_err());
+            assert_eq!(executor.calls, call);
+        }
+        let mut event = Event::new(&plan, &image, &mut executor);
+        event.fuel = count - 1;
+        assert_eq!(event.run(), Err(Error::Budget));
+    }
+
+    #[test]
+    fn framework_context_binds_once_after_the_factory_returns() {
+        let origin = Origin {
+            uid: 1000,
+            inode: 8,
+            size: APP.len(),
+            path: "/home/user/probe.apk".into(),
+        };
+        let plan = Bootstrap::read_attach_at(origin, |at, out| {
+            out.copy_from_slice(&APP[at..at + out.len()]);
+            Some(out.len())
+        })
+        .unwrap();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let mut event = Event::new(&plan, &image, &mut executor);
+        assert!(event.bind().is_err());
+        assert!(event.checked_context().is_err());
+        event.phase = Phase::Binding;
+        event.bind().unwrap();
+        assert!(event.bind().is_err());
+        let context = event.checked_context().unwrap();
+        assert_eq!(context.package, plan.package);
+        assert_eq!(context.signer.file_sha256, plan.verified.file_sha256);
+        let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(executor.calls, 11);
+        assert!(out.contains("BaseContext bound uid=1000"));
+        assert!(out.contains("attachBaseContext returned"));
+        assert!(!out.contains("stopped"));
+    }
+
+    #[test]
+    fn cells_accept_only_typed_native_values_and_preserve_pair_sign() {
+        let mut plan = fixture();
+        for (id, value) in [
+            StaticValue::Int(0),
+            StaticValue::Boolean(false),
+            StaticValue::Long(0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            plan.fields.push(Slot {
+                owner: 4,
+                field: id as u16,
+                name: alloc::format!("field{id}"),
+                value,
+            });
+        }
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let mut event = Event::new(&plan, &image, &mut executor);
+        let index = plan
+            .bindings
+            .iter()
+            .position(|b| b.id == plan.factory.init)
+            .unwrap();
+        let mut frame = Frame::from_methods(&plan.methods, index, &[Value::Factory]).unwrap();
+        assert!(event.store(4, &frame, 0, 0, 0x67).is_err());
+        frame.put(0, Value::Int(-3));
+        event.store(4, &frame, 0, 0, 0x67).unwrap();
+        assert!(event.store(4, &frame, 0, 1, 0x6a).is_err());
+        frame.put(0, Value::Int(1));
+        assert!(event.store(5, &frame, 0, 1, 0x6a).is_err());
+        event.store(4, &frame, 0, 1, 0x6a).unwrap();
+        assert!(event.store(4, &frame, 0, 2, 0x68).is_err());
+        frame.put_long(0, -1).unwrap();
+        event.store(4, &frame, 0, 2, 0x68).unwrap();
+        assert_eq!(
+            event.fields,
+            [
+                StaticValue::Int(-3),
+                StaticValue::Boolean(true),
+                StaticValue::Long(-1)
+            ]
+        );
+        assert_eq!(event.stores.len(), 3);
+        assert_eq!(plan.fields[2].value, StaticValue::Long(0));
+    }
+}

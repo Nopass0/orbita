@@ -148,11 +148,15 @@ fn main() {
             image.0.sync_all().unwrap();
         }
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
-            || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=") => {
+            || action.starts_with("seed-telegram-x=") || action.starts_with("seed-toast-apk=")
+            || action.starts_with("seed-android-prologue=") => {
             // Verified by the pinned release fixtures. Copy only onto a new
             // disposable volume. No APK code runs on the host.
             let telegram = action.starts_with("seed-telegram-x=");
-            let (file, sizes) = if telegram {
+            let prologue = action.starts_with("seed-android-prologue=");
+            let (file, sizes) = if prologue {
+                ("/home/user/probe.apk", 1..=128 * 1024 * 1024)
+            } else if telegram {
                 ("/home/user/Загрузки/Telegram-X.apk", 47_891_189..=47_891_189)
             } else if action.starts_with("seed-toast-apk=") {
                 ("/home/user/Загрузки/Toast.apk", 84_306..=84_306)
@@ -167,7 +171,7 @@ fn main() {
             File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
             assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
-            let blocks: u32 = if telegram { 96 * 2048 } else { 32 * 2048 };
+            let blocks: u32 = if prologue { 192 * 2048 } else if telegram { 96 * 2048 } else { 32 * 2048 };
             image.0.set_len(u64::from(blocks) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, blocks).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();

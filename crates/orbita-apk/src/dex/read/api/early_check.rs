@@ -1,0 +1,781 @@
+//! Full forward data-flow check for the property predicate and initializer.
+//! An unselected branch and a typed catch receive the same checks as the
+//! normal path. No branch result is computed here.
+use super::*;
+use ObjectKind::{Builder, Failure, Path, Set, Tokens};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ty {
+    Unset,
+    Zero,
+    Bool,
+    Int,
+    Text,
+    MaybeText,
+    Context,
+    MaybeInfo,
+    Info,
+    Caught,
+    New(ObjectKind),
+    Object(ObjectKind),
+}
+use Ty::*;
+impl Ty {
+    fn integer(self) -> bool {
+        matches!(self, Zero | Bool | Int)
+    }
+    fn boolean(self) -> bool {
+        matches!(self, Zero | Bool)
+    }
+    fn string(self) -> bool {
+        matches!(self, Zero | Text | MaybeText)
+    }
+    fn join(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else if self.boolean() && other.boolean() {
+            Bool
+        } else if self.integer() && other.integer() {
+            Int
+        } else if self.string() && other.string() {
+            MaybeText
+        } else {
+            Unset
+        }
+    }
+}
+
+type State = [Ty; MAX_REGISTERS];
+
+fn merge(inputs: &mut [Option<State>], at: usize, state: State) -> Result<()> {
+    let target = inputs.get_mut(at).ok_or(Bad)?;
+    if let Some(regs) = target {
+        for (cell, incoming) in regs.iter_mut().zip(state) {
+            *cell = cell.join(incoming);
+        }
+    } else {
+        *target = Some(state);
+    }
+    Ok(())
+}
+
+// Keep the original instruction boundaries. A mismatched object/scalar
+// opcode, branch into a result or handler, or an uncharged cycle is invalid.
+fn starts(ops: &[Op], words: &[u8]) -> Result<Vec<usize>> {
+    let mut result = Vec::new();
+    let mut at = 0;
+    for (ip, &op) in ops.iter().enumerate() {
+        result.push(at);
+        if let Some(to) = op.branch_target()
+            && (usize::from(to) <= ip
+                || matches!(
+                    ops.get(usize::from(to)),
+                    None | Some(Op::Result(_) | Op::Startup(StartupOp::Catch(_)))
+                ))
+        {
+            return Err(Bad);
+        }
+        at += match (op, *words.get(2 * at).ok_or(Bad)?) {
+            (Op::Startup(StartupOp::Throw(..)), 0x27)
+            | (Op::Nop, 0)
+            | (Op::Const(..), 0x12)
+            | (Op::Move(..), 0x01 | 0x07)
+            | (Op::Result(_), 0x0a | 0x0c)
+            | (Op::Return(None), 0x0e)
+            | (Op::Return(Some(_)), 0x0f)
+            | (Op::Goto(_), 0x28)
+            | (Op::Startup(StartupOp::Catch(_)), 0x0d) => 1,
+            (Op::Startup(StartupOp::ReadStatic { .. }), 0x60 | 0x63)
+            | (Op::Startup(StartupOp::ReadMember { .. }), 0x54)
+            | (Op::Label(..), 0x1a)
+            | (Op::Startup(StartupOp::Allocate { .. }), 0x22)
+            | (Op::Startup(StartupOp::Store { .. }), 0x69 | 0x6a)
+            | (Op::If { .. }, 0x32..=0x3d) => 2,
+            (Op::Startup(StartupOp::Range { .. }), 0x77)
+            | (Op::Invoke { argc: 1..=3, .. }, 0x6e | 0x70 | 0x71) => 3,
+            _ => return Err(Error::Framework),
+        };
+    }
+    if at * 2 != words.len()
+        || ops.len() > 128
+        || !matches!(
+            ops.last(),
+            Some(Op::Return(_) | Op::Startup(StartupOp::Throw(..)))
+        )
+    {
+        return Err(Bad);
+    }
+    Ok(result)
+}
+
+fn region(
+    unit: &Tables<'_>,
+    code: usize,
+    units: usize,
+    ops: &[Op],
+    positions: &[usize],
+    exception: &str,
+) -> Result<Catch> {
+    let d = &unit.d;
+    let mut at = code + 16 + 2 * units;
+    if units % 2 != 0 {
+        if d.u16(at)? != 0 {
+            return Err(Bad);
+        }
+        at += 2;
+    }
+    let boundary = |n| positions.binary_search(&n).map_err(|_| Bad);
+    let first = boundary(d.word(at)?)?;
+    let limit = boundary(d.word(at)?.checked_add(d.u16(at + 4)?).ok_or(Bad)?)?;
+    if first >= limit || d.u16(at + 6)? != 1 || d.at(at + 8, 2)? != [1, 1] {
+        return Err(Bad);
+    }
+    at += 10;
+    let mut leb = || -> Result<usize> {
+        let start = at;
+        let v = d.leb(&mut at)?;
+        if at > start + 1 && d.0[at - 1] == 0 {
+            return Err(Bad);
+        }
+        Ok(v)
+    };
+    if unit.class(leb()?)? != exception {
+        return Err(Error::Framework);
+    }
+    let handler = boundary(leb()?)?;
+    if handler < limit
+        || !matches!(ops.get(handler - 1), Some(Op::Goto(_) | Op::Return(_)))
+        || !matches!(ops.get(handler), Some(Op::Startup(StartupOp::Catch(_))))
+    {
+        return Err(Bad);
+    }
+    Ok(Catch {
+        first,
+        limit,
+        handler,
+    })
+}
+
+fn handler(
+    unit: &Tables<'_>,
+    code: usize,
+    units: usize,
+    ops: &[Op],
+    positions: &[usize],
+    services: &BTreeMap<usize, Service>,
+) -> Result<Catch> {
+    let Catch {
+        first,
+        limit,
+        handler,
+    } = region(unit, code, units, ops, positions, NUMBER)?;
+    // Only Integer.parseInt(String) can throw into this handler.
+    for pair in ops[first..limit].chunks(2) {
+        let [
+            Op::Invoke {
+                target: Call::Local(id),
+                ..
+            },
+            Op::Result(_),
+        ] = pair
+        else {
+            return Err(Bad);
+        };
+        if services.get(id) != Some(&Service::Decimal) {
+            return Err(Error::Framework);
+        }
+    }
+    Ok(Catch {
+        first,
+        limit,
+        handler,
+    })
+}
+
+fn context_region(
+    unit: &Tables<'_>,
+    code: usize,
+    units: usize,
+    ops: &[Op],
+    positions: &[usize],
+    services: &BTreeMap<usize, Service>,
+) -> Result<Catch> {
+    let c = region(unit, code, units, ops, positions, EXCEPTION)?;
+    let [
+        Op::Invoke {
+            target: Call::Local(lookup),
+            ..
+        },
+        ..,
+        Op::Startup(StartupOp::Range { method, .. }),
+    ] = &ops[c.first..c.limit]
+    else {
+        return Err(Bad);
+    };
+    if services.get(lookup) != Some(&Service::UnlinkedLookup)
+        || services.get(&usize::from(*method)) != Some(&Service::UnlinkedFiles)
+    {
+        return Err(Error::Framework);
+    }
+    Ok(c)
+}
+
+// The public compatibility profile is the only source of platform
+// constants. Resolve the exact symbolic field, never a local field number.
+fn framework_field(
+    unit: &Tables<'_>,
+    symbols: &mut Symbols<'_, '_>,
+    field: u16,
+    member: bool,
+) -> Result<Option<i32>> {
+    let d = &unit.d;
+    let row = Table::read(d, 80, 8)?.at(usize::from(field))?;
+    let owner = unit.class(d.u16(row)?)?;
+    let ty = unit.class(d.u16(row + 2)?)?;
+    let name = symbols.symbol(d.word(row + 4)?)?;
+    if member {
+        if owner == INFO && ty == STRING && matches!(name.as_str(), "sourceDir" | "dataDir") {
+            return Ok(None);
+        }
+    } else if owner == VERSION
+        && let Some(Field::Static(value)) = crate::device::field(owner, &name, ty)
+    {
+        return Ok(Some(value));
+    }
+    Err(Error::Framework)
+}
+
+fn preserves_new(op: Op, state: &State) -> bool {
+    match op {
+        Op::Invoke { .. } => true,
+        Op::Label(dst, _)
+        | Op::Result(dst)
+        | Op::Startup(
+            StartupOp::Allocate { dst, .. }
+            | StartupOp::ReadMember { dst, .. }
+            | StartupOp::ReadStatic { dst, .. },
+        ) => !matches!(state[usize::from(dst)], New(_)),
+        _ => false,
+    }
+}
+
+impl Early {
+    pub(in super::super) fn verify(
+        &mut self,
+        unit: &Tables<'_>,
+        id: usize,
+        code: usize,
+        registers: usize,
+        words: &[u8],
+        ops: &[Op],
+    ) -> Result<()> {
+        let positions = starts(ops, words)?;
+        let init = id == self.initializer;
+        let mut first = [Unset; MAX_REGISTERS];
+        let hook = id == self.hook;
+        if hook {
+            first[registers.checked_sub(1).ok_or(Bad)?] = Context;
+            self.handler = Some(context_region(
+                unit,
+                code,
+                words.len() / 2,
+                ops,
+                &positions,
+                &self.services,
+            )?);
+        } else if !init {
+            first[registers.checked_sub(1).ok_or(Bad)?] = MaybeText;
+            self.catch = Some(handler(
+                unit,
+                code,
+                words.len() / 2,
+                ops,
+                &positions,
+                &self.services,
+            )?);
+        }
+        let mut work = TEXT;
+        let mut symbols = Symbols::checked(&unit.d, &mut work)?;
+        let mut inputs = vec![None; ops.len()];
+        merge(&mut inputs, 0, first)?;
+        let mut result = None;
+        for (ip, &op) in ops.iter().enumerate() {
+            let mut state = inputs[ip].take().ok_or(Bad)?;
+            let last = result.take();
+            let at = 2 * positions[ip];
+            let byte = words[at];
+            if init
+                && matches!(
+                    op,
+                    Op::If { .. } | Op::Goto(_) | Op::Startup(StartupOp::Catch(_))
+                )
+            {
+                return Err(Error::Framework);
+            }
+            // Constructor arguments may require additional objects, e.g.
+            // building an exception message. Never branch with an unbound
+            // receiver, read it, copy it or overwrite its register.
+            if state.iter().any(|t| matches!(t, New(_))) {
+                let preserved = if hook {
+                    preserves_new(op, &state)
+                } else {
+                    matches!(op, Op::Invoke { .. })
+                        || matches!(op,Op::Label(dst,_) if !matches!(state[usize::from(dst)],New(_)))
+                };
+                if !preserved {
+                    return Err(Bad);
+                }
+            }
+            let protected = hook
+                && self
+                    .handler
+                    .as_ref()
+                    .is_some_and(|c| (c.first..c.limit).contains(&ip));
+            if protected {
+                merge(
+                    &mut inputs,
+                    self.handler.as_ref().ok_or(Bad)?.handler,
+                    state,
+                )?;
+            }
+            match op {
+                Op::Nop => (),
+                Op::Const(dst, x) => {
+                    state[usize::from(dst)] = match x {
+                        0 => Zero,
+                        1 => Bool,
+                        _ => Int,
+                    }
+                }
+                Op::Move(dst, src) => {
+                    let ty = state[usize::from(src)];
+                    if (byte == 1 && !ty.integer())
+                        || (byte == 7 && !ty.string() && !(hook && ty == Context))
+                    {
+                        return Err(Bad);
+                    }
+                    state[usize::from(dst)] = ty;
+                }
+                Op::Label(dst, name) => {
+                    literal(&mut symbols, &mut self.literals, name)?;
+                    state[usize::from(dst)] = Text;
+                }
+                Op::Startup(StartupOp::Allocate { dst, kind }) => {
+                    let ty = ObjectKind::of(unit.class(usize::from(kind))?)?;
+                    self.objects.insert(kind, ty);
+                    state[usize::from(dst)] = New(ty);
+                }
+                Op::Startup(StartupOp::ReadStatic {
+                    dst,
+                    field,
+                    opcode: 0x63,
+                }) if hook => {
+                    if !self
+                        .fields
+                        .iter()
+                        .any(|s| s.id == field && matches!(s.value, Cell::Boolean(_)))
+                    {
+                        return Err(Bad);
+                    }
+                    state[usize::from(dst)] = Bool;
+                }
+                Op::Startup(StartupOp::ReadStatic {
+                    dst,
+                    field,
+                    opcode: 0x60,
+                }) if hook => {
+                    let value = framework_field(unit, &mut symbols, field, false)?.ok_or(Bad)?;
+                    if self
+                        .sdk
+                        .replace((field, value))
+                        .is_some_and(|old| old != (field, value))
+                    {
+                        return Err(Bad);
+                    }
+                    state[usize::from(dst)] = Int;
+                }
+                Op::Startup(StartupOp::ReadMember {
+                    dst,
+                    receiver,
+                    field,
+                }) if hook && protected => {
+                    if state[usize::from(receiver)] != Info {
+                        return Err(Bad);
+                    }
+                    framework_field(unit, &mut symbols, field, true)?;
+                    state[usize::from(dst)] = Text;
+                }
+                Op::Startup(StartupOp::Range { first, method }) if hook && protected => {
+                    let n = usize::from(first);
+                    if self.services.get(&usize::from(method)) != Some(&Service::UnlinkedFiles)
+                        || !matches!(
+                            state.get(n..n + 6),
+                            Some([Context, Object(Path), Object(Path), Text, Text, Bool | Zero])
+                        )
+                    {
+                        return Err(Bad);
+                    }
+                }
+                Op::Startup(StartupOp::Catch(dst))
+                    if hook && self.handler.as_ref().is_some_and(|c| c.handler == ip) =>
+                {
+                    state[usize::from(dst)] = Caught;
+                }
+                Op::Startup(StartupOp::Throw(r, pc))
+                    if hook
+                        && usize::from(pc) == positions[ip]
+                        && !protected
+                        && state[usize::from(r)] == Object(Failure) =>
+                {
+                    continue;
+                }
+                Op::Startup(StartupOp::Store { src, field, opcode }) if init => {
+                    let cell = self.fields.iter().find(|s| s.id == field).ok_or(Bad)?;
+                    let value = state[usize::from(src)];
+                    if !self.writes.insert(field)
+                        || !matches!(
+                            (opcode, cell.value, value),
+                            (0x69, Cell::Set(None), Object(Set))
+                                | (0x6a, Cell::Boolean(_), Bool | Zero)
+                        )
+                    {
+                        return Err(Bad);
+                    }
+                }
+                Op::Startup(StartupOp::Catch(dst))
+                    if !init && !hook && self.catch.as_ref().is_some_and(|c| c.handler == ip) =>
+                {
+                    // A discarded exception cannot be read as a Java object.
+                    state[usize::from(dst)] = Unset;
+                }
+                Op::Invoke {
+                    target: Call::Local(to),
+                    argc,
+                    args,
+                } => {
+                    let n = usize::from(argc);
+                    let packed = u16::from_le_bytes([words[at + 4], words[at + 5]]);
+                    if words[at + 1] != (argc << 4) || packed >> (n * 4) != 0 {
+                        return Err(Bad);
+                    }
+                    if self.services.get(&to) == Some(&Service::Decimal) {
+                        let c = self.catch.as_ref().ok_or(Bad)?;
+                        if init || hook || !(c.first..c.limit).contains(&ip) {
+                            return Err(Bad);
+                        }
+                        merge(&mut inputs, c.handler, state)?;
+                    }
+                    if self.services.get(&to) == Some(&Service::UnlinkedLookup) && !protected {
+                        return Err(Bad);
+                    }
+                    result = self.call(init, to, byte, &args[..n], &mut state)?;
+                    if !hook && state.iter().any(|t| matches!(t, New(_))) {
+                        return Err(Bad);
+                    }
+                }
+                Op::Result(dst) => {
+                    let t = last.ok_or(Bad)?;
+                    if (byte == 0x0a) != t.integer() {
+                        return Err(Bad);
+                    }
+                    state[usize::from(dst)] = t;
+                }
+                Op::If {
+                    condition,
+                    left,
+                    right,
+                    target,
+                } => {
+                    let l = usize::from(left);
+                    let mut taken = state;
+                    if let Some(r) = right {
+                        if !state[l].integer() || !state[usize::from(r)].integer() {
+                            return Err(Bad);
+                        }
+                    } else if state[l] == MaybeInfo && condition <= 1 {
+                        (taken[l], state[l]) = if condition == 0 {
+                            (Zero, Info)
+                        } else {
+                            (Info, Zero)
+                        };
+                    } else if state[l] == MaybeText && condition <= 1 {
+                        (taken[l], state[l]) = if condition == 0 {
+                            (Zero, Text)
+                        } else {
+                            (Text, Zero)
+                        };
+                    } else if !state[l].integer() {
+                        return Err(Bad);
+                    }
+                    merge(&mut inputs, usize::from(target), taken)?;
+                }
+                Op::Goto(to) => {
+                    merge(&mut inputs, usize::from(to), state)?;
+                    continue;
+                }
+                Op::Return(None) if init || hook => continue,
+                Op::Return(Some(r)) if !init && !hook && state[usize::from(r)].boolean() => {
+                    continue;
+                }
+                _ => return Err(Error::Framework),
+            }
+            merge(&mut inputs, ip + 1, state)?;
+        }
+        self.trace(id, ops)
+    }
+
+    fn call(
+        &mut self,
+        init: bool,
+        id: usize,
+        opcode: u8,
+        args: &[u8],
+        state: &mut State,
+    ) -> Result<Option<Ty>> {
+        let mut values = [Unset; 3];
+        for (dst, &r) in values.iter_mut().zip(args) {
+            *dst = state[usize::from(r)];
+        }
+        let args_ty = &values[..args.len()];
+        if id == self.predicate {
+            if !init
+                || self.called
+                || opcode != 0x71
+                || !matches!(args_ty, [Text | MaybeText | Zero])
+            {
+                return Err(Bad);
+            }
+            self.called = true;
+            return Ok(Some(Bool));
+        }
+        let service = *self.services.get(&id).ok_or(Error::Framework)?;
+        if service.opcode() != opcode {
+            return Err(Bad);
+        }
+        let ty = match (service, args_ty) {
+            (Service::Init(Failure), [New(Failure), Text])
+            | (Service::Init(Path), [New(Path), Text])
+            | (Service::Init(Tokens), [New(Tokens), Text, Text])
+            | (Service::Init(Builder), [New(Builder)])
+            | (Service::Init(Set), [New(Set)]) => {
+                let New(kind) = values[0] else {
+                    return Err(Bad);
+                };
+                state[usize::from(args[0])] = Object(kind);
+                return Ok(None);
+            }
+            (Service::AppendInt, [Object(Builder), Int | Bool | Zero]) => Object(Builder),
+            (Service::ErrorLog, [Text, Text, Caught]) => Int,
+            (Service::Detail, [Caught]) => MaybeText,
+            (Service::UnlinkedLookup, [Context]) => MaybeInfo,
+            (Service::Property, [Text]) => MaybeText,
+            (Service::More, [Object(Tokens)]) => Bool,
+            (Service::Next, [Object(Tokens)]) => Text,
+            (Service::Decimal, [Text]) => Int,
+            (Service::Append, [Object(Builder), Text | MaybeText | Zero]) => Object(Builder),
+            (Service::Text, [Object(Builder)]) => Text,
+            (Service::Info, [Text, Text]) => Int,
+            _ => return Err(Error::Framework),
+        };
+        Ok(Some(ty))
+    }
+
+    // Authorized trap destinations and exact operation charges. Only a
+    // native branch can select an edge. No CPU path may skip a service.
+    fn trace(&mut self, id: usize, ops: &[Op]) -> Result<()> {
+        let mut entries = vec![0usize];
+        if id == self.predicate {
+            entries.push(self.catch.as_ref().ok_or(Bad)?.handler);
+        }
+        for (i, op) in ops.iter().enumerate() {
+            if i + 1 < ops.len()
+                && !scalar(*op)
+                && !matches!(op, Op::Return(_) | Op::Startup(StartupOp::Throw(..)))
+            {
+                entries.push(i + 1);
+            }
+        }
+        for entry in entries {
+            let mut todo = vec![(entry, 1usize)];
+            let mut seen = BTreeSet::new();
+            while let Some((ip, cost)) = todo.pop() {
+                if !seen.insert((ip, cost)) {
+                    continue;
+                }
+                if seen.len() > 128 || self.edges.len() >= 512 {
+                    return Err(Error::Limit);
+                }
+                let &op = ops.get(ip).ok_or(Bad)?;
+                if !scalar(op) {
+                    self.edges.insert((id, entry, ip, cost));
+                } else {
+                    if let Some(to) = op.branch_target() {
+                        todo.push((usize::from(to), cost + 1));
+                    }
+                    if !matches!(op, Op::Goto(_)) {
+                        todo.push((ip + 1, cost + 1));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+fn scalar(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Nop | Op::Move(..) | Op::Const(..) | Op::Goto(_) | Op::If { .. }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn typed_edges_prohibit_uninitialized_uses_and_scalar_confusion() {
+        assert_eq!(Zero.join(Text), MaybeText);
+        assert_eq!(Text.join(Int), Unset);
+        assert_eq!(Object(Set).join(Object(Builder)), Unset);
+        assert_eq!(Unset.join(Text), Unset);
+        let mut e = Early {
+            predicate: 7,
+            ..Early::default()
+        };
+        e.services.insert(8, Service::Decimal);
+        e.services.insert(9, Service::Init(Builder));
+        let mut state = [Unset; MAX_REGISTERS];
+        assert!(e.call(false, 8, 0x71, &[0], &mut state).is_err());
+        state[0] = MaybeText;
+        assert!(e.call(false, 8, 0x71, &[0], &mut state).is_err());
+        state[0] = Text;
+        assert!(e.call(false, 8, 0x6e, &[0], &mut state).is_err());
+        assert_eq!(e.call(false, 8, 0x71, &[0], &mut state), Ok(Some(Int)));
+        assert!(e.call(false, 7, 0x71, &[0], &mut state).is_err());
+        assert_eq!(e.call(true, 7, 0x71, &[0], &mut state), Ok(Some(Bool)));
+        assert!(e.call(true, 7, 0x71, &[0], &mut state).is_err());
+        state[0] = New(Set);
+        assert!(e.call(false, 9, 0x70, &[0], &mut state).is_err());
+        state[0] = New(Builder);
+        assert_eq!(e.call(false, 9, 0x70, &[0], &mut state), Ok(None));
+        assert_eq!(state[0], Object(Builder));
+        assert!(e.call(false, 9, 0x70, &[0], &mut state).is_err());
+    }
+    #[test]
+    fn constructor_argument_building_cannot_leak_the_pending_exception() {
+        let mut state = [Unset; MAX_REGISTERS];
+        state[0] = New(Failure);
+        assert!(preserves_new(Op::Label(1, 6), &state));
+        assert!(preserves_new(
+            Op::Startup(StartupOp::Allocate { dst: 1, kind: 1 }),
+            &state
+        ));
+        for op in [
+            Op::Label(0, 1),
+            Op::Move(0, 1),
+            Op::Move(1, 0),
+            Op::Goto(1),
+            Op::Return(None),
+            Op::Startup(StartupOp::Throw(0, 10)),
+            Op::Startup(StartupOp::Allocate { dst: 0, kind: 1 }),
+        ] {
+            assert!(!preserves_new(op, &state));
+        }
+        let mut e = Early::default();
+        e.services.insert(2, Service::Init(Failure));
+        assert!(e.call(false, 2, 0x70, &[0, 1], &mut state).is_err());
+        state[1] = Text;
+        assert_eq!(e.call(false, 2, 0x70, &[0, 1], &mut state), Ok(None));
+        assert_eq!(state[0], Object(Failure));
+    }
+    #[test]
+    fn branch_costs_cannot_skip_a_native_service() {
+        let mut e = Early::default();
+        let ops = [
+            Op::Const(0, 1),
+            Op::If {
+                condition: 0,
+                left: 0,
+                right: None,
+                target: 4,
+            },
+            Op::Label(1, 0),
+            Op::Goto(5),
+            Op::Label(1, 1),
+            Op::Return(Some(0)),
+        ];
+        e.trace(42, &ops).unwrap();
+        for dest in [2, 4] {
+            assert!(e.permits(42, 0, dest, 3));
+            assert!(!e.permits(42, 0, dest, 2));
+            assert!(!e.permits(42, 1, dest, 2));
+        }
+        assert!(e.permits(42, 3, 5, 2));
+        assert!(e.permits(42, 5, 5, 1));
+        assert!(!(1..=6).any(|n| e.permits(42, 0, 5, n)));
+        for (to, op) in [
+            (0, Op::Nop),
+            (1, Op::Startup(StartupOp::Catch(0))),
+            (1, Op::Result(0)),
+        ] {
+            assert!(
+                starts(
+                    &[Op::Goto(to), op, Op::Return(None)],
+                    &[0x28, 0, 0, 0, 14, 0]
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn decimal_handler_is_typed_and_protects_only_parse_calls() {
+        let ops = [
+            Op::Invoke {
+                target: Call::Local(7),
+                argc: 1,
+                args: [0; 5],
+            },
+            Op::Result(0),
+            Op::Goto(4),
+            Op::Startup(StartupOp::Catch(1)),
+            Op::Return(Some(0)),
+        ];
+        let mut bytes = vec![0u8; 32];
+        bytes.extend_from_slice(&[0, 0, 0, 0, 4, 0, 1, 0, 1, 1, 0, 5]);
+        let parse = |bytes: &[u8], name: &str, service| {
+            let unit = Tables {
+                d: File(bytes),
+                strings: vec![name.into()],
+                types: vec![0],
+                protos: vec![],
+                widths: vec![],
+                methods: vec![],
+            };
+            handler(
+                &unit,
+                0,
+                7,
+                &ops,
+                &[0, 3, 4, 5, 6],
+                &BTreeMap::from([(7, service)]),
+            )
+        };
+        let c = parse(&bytes, NUMBER, Service::Decimal).unwrap();
+        assert_eq!((c.first, c.limit, c.handler), (0, 2, 3));
+        assert!(parse(&bytes, NUMBER, Service::Info).is_err());
+        assert!(parse(&bytes, "Ljava/lang/Exception;", Service::Decimal).is_err());
+        for (at, value) in [
+            (30, 1),
+            (32, 1),
+            (36, 3),
+            (38, 0),
+            (40, 2),
+            (41, 0x7f),
+            (42, 1),
+            (43, 6),
+        ] {
+            let mut invalid = bytes.clone();
+            invalid[at] = value;
+            assert!(parse(&invalid, NUMBER, Service::Decimal).is_err());
+        }
+    }
+}

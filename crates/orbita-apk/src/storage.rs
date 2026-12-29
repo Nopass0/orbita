@@ -1,8 +1,21 @@
 //! Per-profile APK storage. Only the desktop and shell have access to this
 //! module. A running Activity never receives a filesystem handle.
 use super::*;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+mod prologue;
 mod state;
 use orbita_fs::{FsError, MemoryVolume};
+#[cfg(all(
+    feature = "startup-probe",
+    any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+))]
+pub use prologue::probe_command;
 pub(crate) use state::Binding;
 pub use state::{preferences, save_preferences};
 

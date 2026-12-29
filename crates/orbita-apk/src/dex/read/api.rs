@@ -2,6 +2,14 @@
 //! A method ID does not imply execution, reachability, or a valid program.
 //! This parser cannot construct a Program and does not issue permissions.
 mod directory;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(crate) use directory::bootstrap;
 pub(super) use directory::type_letter;
 pub use directory::{
     ActivityLinks, ConstructorLink, DexClass, DexIndex, DexMethod, InitialField, SignedStartup,

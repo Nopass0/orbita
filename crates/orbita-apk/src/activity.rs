@@ -52,6 +52,14 @@ mod meter;
 ))]
 mod native;
 pub(crate) mod network;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(crate) mod prologue;
 mod wide;
 pub use network::Network;
 #[cfg(test)]
@@ -679,8 +687,18 @@ struct Frame {
 }
 impl Frame {
     fn new(p: &Program, method: usize, args: &[Value]) -> Result<Self> {
-        let m = p.methods.get(method).and_then(Option::as_ref).ok_or(Bad)?;
-        if args.len() != usize::from(m.params) {
+        Self::from_methods(&p.methods, method, args)
+    }
+    fn from_methods(
+        methods: &[Option<crate::dex::Method>],
+        method: usize,
+        args: &[Value],
+    ) -> Result<Self> {
+        let m = methods.get(method).and_then(Option::as_ref).ok_or(Bad)?;
+        if args.len() != usize::from(m.params)
+            || m.registers < m.params
+            || usize::from(m.registers) > MAX_REGISTERS
+        {
             return Err(Bad);
         }
         let mut regs = [None; MAX_REGISTERS];
@@ -1407,7 +1425,13 @@ impl State {
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
                 Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
-                #[cfg(test)]
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
                 Op::Startup(_) => return Err(Bad),
                 Op::ComponentCast(reg, kind) => {
                     self.check_component(p, frame, kind, frame.get(reg)?)?;

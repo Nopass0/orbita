@@ -8,6 +8,51 @@ fn get(bytes: &[u8], at: usize, out: &mut [u8]) -> Option<usize> {
     Some(out.len())
 }
 
+fn origin(size: usize) -> Origin {
+    Origin {
+        uid: 1000,
+        inode: 8,
+        size,
+        path: "/home/user/probe.apk".into(),
+    }
+}
+
+#[test]
+fn attach_does_not_resolve_an_external_secondary_dex_helper() {
+    // The ordinary multi-DEX installer supports this signed fixture.
+    // This diagnostic cannot treat its unselected secondary as linked.
+    let apk = include_bytes!("../../../../tests/launchcount/LaunchCount.apk");
+    let (report, index) = SignedStartup::inspect(apk.len(), |at, out| get(apk, at, out)).unwrap();
+    let chain: Vec<_> = report
+        .entries
+        .iter()
+        .filter(|e| e.role == "Application")
+        .collect();
+    let unit = namespace(&index.parts[0], "", &chain).unwrap();
+    let mut targets = vec![
+        Target {
+            call: Call::Initializer,
+            argc: 0,
+            is_static: false,
+            returns: false
+        };
+        unit.methods.len()
+    ];
+    let mut bodies = BTreeMap::new();
+    let result = attach::select(
+        origin(apk.len()),
+        &index,
+        &chain,
+        &unit,
+        &mut bodies,
+        &mut targets,
+    );
+    assert_eq!(result.err(), Some(Error::Framework));
+    assert!(bodies.contains_key(&19));
+    assert_eq!(targets[3].call, Call::AppAttach);
+    assert_eq!(targets[22].call, Call::Initializer);
+}
+
 #[test]
 fn authentic_signed_factory_links_before_execution() {
     let plan = Bootstrap::read_at(APP.len(), |at, out| get(APP, at, out)).unwrap();
@@ -47,6 +92,199 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
         hex(report.verified.certificate_sha256),
         "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
     );
+    let chain: Vec<_> = report
+        .entries
+        .iter()
+        .filter(|e| e.role == "Application")
+        .collect();
+    let unit = namespace(
+        &index.parts[0],
+        "Landroidx/core/app/CoreComponentFactory;",
+        &chain,
+    )
+    .unwrap();
+    let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size))).unwrap();
+    let attach = bound.attach.as_ref().unwrap();
+    assert_eq!(attach.method, Some(9416));
+    let pending = attach.pending.as_ref().unwrap();
+    assert_eq!(
+        (pending.id, pending.units, pending.code),
+        (779, 140, 0x598a0)
+    );
+    assert_eq!(pending.owner, "Landroidx/multidex/MultiDex;");
+    assert_eq!(pending.name, "install");
+    assert_eq!(bound.bindings.len(), 14);
+    let early = bound.early.as_ref().unwrap();
+    assert_eq!((early.initializer, early.predicate), (766, 782));
+    assert_eq!(early.fields.len(), 11);
+    assert_eq!(early.fields[2].value, Cell::Boolean(false));
+    assert_eq!(early.fields[3].value, Cell::Int(20));
+    assert_eq!(early.fields[4].value, Cell::Int(4));
+    assert_eq!(early.fields[10].value, Cell::Set(None));
+    assert_eq!(early.literals[&0x43e3], "java.vm.version");
+    let mut utility = [0usize; 2];
+    for (id, at, len) in [(766, 0x59408, 21), (782, 0x590c8, 91)] {
+        let row = bound.bindings.iter().position(|b| b.id == id).unwrap();
+        let binding = &bound.bindings[row];
+        assert_eq!((binding.offset, binding.units), (at, len));
+        let m = bound.methods[row].take().unwrap();
+        let services = m
+            .ops
+            .iter()
+            .map(|op| {
+                !matches!(
+                    op,
+                    Op::Move(..) | Op::Const(..) | Op::Nop | Op::If { .. } | Op::Goto(_)
+                )
+            })
+            .collect();
+        assert_eq!(binding.owner, "Landroidx/multidex/MultiDex;");
+        assert_eq!(m.ops.len(), if id == 766 { 11 } else { 49 });
+        std::println!("verified utility {id} {} ops={}", binding.name, m.ops.len());
+        let (x86, arm) = crate::native::method_sizes(m, services);
+        std::println!("verified utility {id} x86_64={x86} aarch64={arm}");
+        utility[0] += x86;
+        utility[1] += arm;
+    }
+    std::println!("verified utility added {utility:?}");
+    assert_eq!(utility, [1380, 1792]);
+    assert!(early.permits(766, 3, 4, 2));
+    assert!(early.permits(782, 0, 34, 3));
+    assert!(early.permits(782, 0, 2, 3));
+    assert!(early.permits(782, 39, 42, 2));
+    assert!(early.permits(782, 39, 40, 2));
+    assert!(!early.permits(782, 0, 34, 2));
+    assert!(!early.permits(782, 0, 48, 3));
+    assert!(!early.permits(766, 7, 8, 2));
+    assert_eq!(early.catch.as_ref().unwrap().handler, 33);
+
+    assert_eq!(early.hook, pending.id);
+    assert_eq!(early.sdk, Some((45, 0)));
+    assert!(!bound.bindings.iter().any(|b| matches!(b.id, 772 | 776)));
+    let row = bound
+        .bindings
+        .iter()
+        .position(|b| b.id == pending.id)
+        .unwrap();
+    let method = bound.methods[row].take().unwrap();
+    let guard = early.handler.as_ref().unwrap();
+    assert_eq!((guard.first, guard.limit, guard.handler), (11, 28, 32));
+    assert_eq!(method.ops.len(), 65);
+    assert!(early.permits(779, 4, 8, 2));
+    assert!(early.permits(779, 4, 5, 2));
+    assert!(early.permits(779, 9, 49, 3));
+    assert!(early.permits(779, 9, 11, 3));
+    assert!(!early.permits(779, 9, 49, 2));
+    assert!(!early.permits(779, 9, 64, 3));
+    let words = unit.d.at(pending.code + 16, 2 * pending.units).unwrap();
+    for (ip, op) in [
+        (
+            8,
+            Op::Startup(StartupOp::ReadStatic {
+                dst: 1,
+                field: 133,
+                opcode: 0x60,
+            }),
+        ),
+        (
+            18,
+            Op::Startup(StartupOp::ReadMember {
+                dst: 2,
+                receiver: 0,
+                field: 5,
+            }),
+        ),
+        (
+            27,
+            Op::Startup(StartupOp::Range {
+                first: 0,
+                method: 772,
+            }),
+        ),
+        (
+            27,
+            Op::Startup(StartupOp::Range {
+                first: 2,
+                method: 776,
+            }),
+        ),
+        (64, Op::Startup(StartupOp::Throw(1, 139))),
+        (64, Op::Startup(StartupOp::Throw(0, 138))),
+    ] {
+        let mut ir = method.ops.clone();
+        ir[ip] = op;
+        assert!(
+            early
+                .clone()
+                .verify(
+                    &unit,
+                    779,
+                    pending.code,
+                    usize::from(method.registers),
+                    words,
+                    &ir
+                )
+                .is_err()
+        );
+    }
+    let services = method
+        .ops
+        .iter()
+        .map(|op| {
+            !matches!(
+                op,
+                Op::Move(..) | Op::Const(..) | Op::Nop | Op::If { .. } | Op::Goto(_)
+            )
+        })
+        .collect();
+    std::println!(
+        "verified Context hook {} ops={}",
+        pending.id,
+        method.ops.len()
+    );
+    let sizes = crate::native::method_sizes(method, services);
+    std::println!("verified Context hook {} sizes={sizes:?}", pending.id);
+    assert_eq!(sizes, (1321, 1864));
+
+    let row = bound.bindings.iter().position(|b| b.id == 9416).unwrap();
+    let b = &bound.bindings[row];
+    assert_eq!(
+        (b.owner.as_str(), b.name.as_str(), b.units, b.offset),
+        (
+            "Lorg/telegram/messenger/ApplicationLoader;",
+            "attachBaseContext",
+            7,
+            0xe03c8
+        )
+    );
+    let body = bound.methods[row].take().unwrap();
+    let words = &index.parts[0][b.offset + 16..b.offset + 30];
+    attach.validate(2, words, &body.ops).unwrap();
+    for i in [0, 1] {
+        for wrong in [0, 1, 2, 3] {
+            let mut ops = body.ops.clone();
+            let Op::Invoke { target, args, .. } = &mut ops[i] else {
+                panic!()
+            };
+            match wrong {
+                0 => *target = Call::AppInit,
+                1 => args[0] = 1,
+                2 => *target = Call::Local(9410),
+                _ => ops.swap(0, 1),
+            }
+            assert!(attach.validate(2, words, &ops).is_err());
+        }
+    }
+    for i in [0, 1, 5, 6, 7, 11] {
+        let mut bad = words.to_vec();
+        bad[i] ^= 0x10;
+        assert!(attach.validate(2, &bad, &body.ops).is_err());
+    }
+    let sizes = crate::native::method_sizes(body, vec![true; 3]);
+    std::println!(
+        "verified primary DEX 9416 attachBaseContext @0xe03c8 units=7 ops=3 x86_64/aarch64={sizes:?}, linked static method 779"
+    );
+    assert_eq!(sizes, (62, 88));
     let plan = Bootstrap::link(&report, &index).unwrap();
     assert_eq!(plan.factory.init, 697);
     assert_eq!(plan.factory.application, Some(700));
@@ -65,17 +303,6 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     );
     // Reject a forged abstract target and either wrong control-flow edge,
     // even though this Application cannot implement the local interface.
-    let chain: Vec<_> = report
-        .entries
-        .iter()
-        .filter(|e| e.role == "Application")
-        .collect();
-    let unit = namespace(
-        &index.parts[0],
-        "Landroidx/core/app/CoreComponentFactory;",
-        &chain,
-    )
-    .unwrap();
     let helper = plan
         .bindings
         .iter()

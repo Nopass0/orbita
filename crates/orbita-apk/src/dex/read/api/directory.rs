@@ -9,9 +9,15 @@ pub use constructors::{ActivityLinks, ConstructorLink, InitialField};
 #[path = "signed.rs"]
 mod signed;
 pub use signed::{SignedStartup, StartupClass};
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
 #[path = "bootstrap.rs"]
-mod bootstrap;
+pub(crate) mod bootstrap;
 
 const NAME_BYTES: usize = 4 * 1024 * 1024;
 const CLASSES: usize = 65_536;

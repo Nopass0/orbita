@@ -136,6 +136,23 @@ impl Image {
         })
     }
 
+    // Host-only protocol test. Accept a predeclared service at the exact
+    // entry PC. Refuse every scalar instruction, branch and ordinary move.
+    #[cfg(test)]
+    pub(crate) fn test_service_at(&self, entry: Entry) -> Result<Trap> {
+        let (index, site) = self
+            .methods
+            .iter()
+            .flat_map(|m| m.iter().enumerate())
+            .find(|(_, s)| s.start == entry.offset && s.resume != 0)
+            .ok_or(Bad)?;
+        Ok(Trap {
+            next: u64::from(site.resume),
+            service: index as u64 + 1,
+            steps: u64::from(entry.steps.checked_sub(1).ok_or(Bad)?),
+        })
+    }
+
     // The host interpreter never enters ring 3. Model its exclusive executor
     // per image so independent tests can run in parallel.
     #[cfg(test)]

@@ -10,6 +10,8 @@ authors.workspace = true
 # Test-only build. Compares the same composed frame in one boot over the
 # standard renderer and private QEMU RAM. Never enabled in release bundles.
 raster-probe = []
+# Explicit terminal action only on a disposable test image.
+test-android-bootstrap = ["orbita-apk/startup-probe"]
 
 [dependencies]
 orbita-video = { path = "../orbita-video" }

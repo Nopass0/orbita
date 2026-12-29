@@ -1,4 +1,12 @@
 mod api;
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(crate) use api::bootstrap;
 mod application;
 mod arrays;
 #[cfg(any(unix, windows))]

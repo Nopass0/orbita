@@ -192,7 +192,13 @@ impl Compiler<'_> {
                         Op::Class(a()?, class)
                     }
                 }
-                #[cfg(test)]
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
                 0x20 if _startup => {
                     let interface = take()?;
                     self.types.get(usize::from(interface)).ok_or(Bad)?;
@@ -202,8 +208,14 @@ impl Compiler<'_> {
                         interface,
                     })
                 }
-                #[cfg(test)]
-                0x67 | 0x68 | 0x6a if _startup => {
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x67..=0x6a if _startup => {
                     let src = a()?;
                     if code == 0x68 {
                         self.reg(high + 1)?;
@@ -214,7 +226,13 @@ impl Compiler<'_> {
                         opcode: code,
                     })
                 }
-                #[cfg(test)]
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
                 0x72 | 0x78 if _startup => {
                     if self.outs < 1 || high != if code == 0x72 { 0x10 } else { 1 } {
                         return Err(Bad);
@@ -251,7 +269,16 @@ impl Compiler<'_> {
                     } else if let Some(kind) = Component::from_class(target) {
                         Op::ComponentCast(a()?, kind)
                     } else {
-                        #[cfg(test)]
+                        #[cfg(any(
+                            test,
+                            all(
+                                feature = "startup-probe",
+                                any(
+                                    target_os = "uefi",
+                                    all(target_os = "none", target_arch = "aarch64")
+                                )
+                            )
+                        ))]
                         if _startup {
                             ops.push(Op::Startup(StartupOp::Cast {
                                 object: a()?,
@@ -268,6 +295,88 @@ impl Compiler<'_> {
                             },
                         )
                     }
+                }
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x0d if _startup && guard.is_none() => Op::Startup(StartupOp::Catch(a()?)),
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x22 if _startup => {
+                    let kind = take()?;
+                    self.types.get(usize::from(kind)).ok_or(Bad)?;
+                    Op::Startup(StartupOp::Allocate { dst: a()?, kind })
+                }
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x27 if _startup => Op::Startup(StartupOp::Throw(
+                    a()?,
+                    u16::try_from(base).map_err(|_| Bad)?,
+                )),
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x60 | 0x63 if _startup => Op::Startup(StartupOp::ReadStatic {
+                    dst: a()?,
+                    field: take()?,
+                    opcode: code,
+                }),
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x54 if _startup => Op::Startup(StartupOp::ReadMember {
+                    dst: x()?,
+                    receiver: y()?,
+                    field: take()?,
+                }),
+                #[cfg(any(
+                    test,
+                    all(
+                        feature = "startup-probe",
+                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+                    )
+                ))]
+                0x77 if _startup && high == 6 => {
+                    if self.outs < 6 {
+                        return Err(Bad);
+                    }
+                    let method = take()?;
+                    let t = self.targets.get(usize::from(method)).ok_or(Bad)?;
+                    if !t.is_static
+                        || t.argc != 6
+                        || t.returns
+                        || t.call != Call::Local(usize::from(method))
+                    {
+                        return Err(Bad);
+                    }
+                    let first = take()?;
+                    self.reg(first.checked_add(5).ok_or(Bad)?)?;
+                    Op::Startup(StartupOp::Range {
+                        first: self.reg(first)?,
+                        method,
+                    })
                 }
                 0x22 => {
                     let index = usize::from(take()?);

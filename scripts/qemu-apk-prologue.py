@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Measure an explicit Android Application prologue in an offline test image.
+
+The only allowed input here is a pinned third-party Telegram-FOSS 10.14.3
+beta release. Neither the package nor its native libraries run on the host.
+Requires test-android-bootstrap on the selected guest platform.
+"""
+from pathlib import Path
+import hashlib
+import json
+import runpy
+import subprocess
+import tempfile
+import time
+
+import arm_fixture
+import check_android_native
+import gui_fixture
+
+HERE = Path(__file__).resolve().parent
+release = runpy.run_path(str(HERE / "qemu-apk-release.py"))
+android, require = release["android"], arm_fixture.require
+APK = ("https://github.com/Telegram-FOSS-Team/Telegram-FOSS/releases/download/"
+       "v10.14.3/TF-BETA-THERMATK-v10.14.3.apk", 125_978_938,
+       "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd")
+CERT = "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+PACKAGE = "org.telegram.messenger.beta"
+SOURCE = "/home/user/probe.apk"
+FACTORY = "Landroidx/core/app/CoreComponentFactory;"
+PARENT = "Lorg/telegram/messenger/ApplicationLoader;"
+APP = "Lorg/telegram/messenger/ApplicationLoaderImpl;"
+END = "stopped before attachBaseContext. No installation, permissions or Activity."
+ATTACH_END = "stopped on application exception. No installation, permissions or Activity."
+UTILITY = "Landroidx/multidex/MultiDex;"
+ATTACH_METHODS = (
+    (9416, 0xe03c8, 7, 2, 2, PARENT, "attachBaseContext"),
+    (766, 0x59408, 21, 10, 11, UTILITY, "<clinit>"),
+    (782, 0x590c8, 91, 12, 15, UTILITY, "isVMMultidexCapable"),
+    (779, 0x598a0, 140, 21, 24, UTILITY, "install"),
+)
+ATTACH_STORES = (
+    "141 installedApk=Set(size=0)",
+    "133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
+)
+FAILURE = ("uncaught method=779 unit=139 java.lang.RuntimeException "
+           "MultiDex installation failed. SDK 0 is unsupported. Min SDK version is 4.")
+MARKER = "APK prologue "
+# Declared method ids, offsets, code units, services, steps and exact names.
+METHODS = (
+    (697, 0x57738, 4, 2, 2, FACTORY, "<init>"),
+    (700, 0x57668, 11, 6, 6, FACTORY, "instantiateApplication"),
+    (9409, 0xe032c, 22, 9, 13, PARENT, "<clinit>"),
+    (9463, 0xdfc30, 4, 2, 2, APP, "<init>"),
+    (9410, 0xe0368, 4, 2, 2, PARENT, "<init>"),
+    (698, 0x57708, 15, 2, 3, FACTORY, "checkCompatWrapper"),
+)
+STORES = (
+    "773 applicationInited=Boolean(false)",
+    "780 lastKnownNetworkType=Int(-1)",
+    "779 isScreenOn=Boolean(false)",
+    "784 mainInterfacePaused=Boolean(true)",
+    "787 mainInterfaceStopped=Boolean(true)",
+    "778 externalInterfacePaused=Boolean(true)",
+    "785 mainInterfacePausedStageQueue=Boolean(true)",
+    "781 lastNetworkCheck=Long(-1)",
+)
+
+
+def methods(attach):
+    return (*METHODS, *ATTACH_METHODS) if attach else METHODS
+
+
+def totals(arm, attach=False):
+    code = 1748 if arm else 1269
+    if attach:
+        code += 88 + 1792 + 1864 if arm else 62 + 1380 + 1321
+    return code, sum(m[3] for m in methods(attach)), sum(m[4] for m in methods(attach))
+
+
+def expected(arm, attach=False):
+    code, calls, steps = totals(arm, attach)
+    tail = [
+        "property=java.vm.version present=false",
+        "Log.i MultiDex VM with version null does not have multidex support",
+        "Log.i MultiDex Installing application",
+        "SDK_INT=0 reads=2",
+        *("field=" + item for item in ATTACH_STORES),
+        f"factory returned={APP} entered=10 completed=8 calls={calls} steps={steps} stores=10 code={code}",
+        f"BaseContext bound uid=1000 bytes={APK[1]}",
+        FAILURE, ATTACH_END,
+    ] if attach else [
+        f"returned={APP} methods=6 calls={calls} steps={steps} stores=8 code={code}",
+        END,
+    ]
+    return [
+        f"verified v2 package={PACKAGE} primary-dex-only",
+        f"file sha256={APK[2]}",
+        f"certificate sha256={CERT}",
+        *(f"method={i} offset={at:#x} units={units} calls={services} steps={cost} {owner}->{method}"
+          for i, at, units, services, cost, owner, method in methods(attach)),
+        "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
+        *("field=" + item for item in STORES),
+        *tail,
+    ]
+
+
+def validate(log, arm, *, negative=False, attach=False):
+    boot = "Orbita Phone ARM64 EL1" if arm else "UEFI entry reached"
+    require(log.count(boot) == 1, "unexpected reset or wrong architecture")
+    for bad in ("PANIC:", "Exception Type", "panicked at", "ARM64 panic", "ARM64 fault",
+                "disk error", "flushed=false", "android offloaded to AP worker"):
+        require(bad not in log, "guest fault or unintended review")
+    if arm:
+        require(log.count(arm_fixture.READY) == 1, "missing EL0 isolation")
+    seen, rows, ready = [], [], not arm
+    for line in log.splitlines():
+        if line == arm_fixture.READY:
+            ready = True
+            continue
+        if MARKER in line:
+            rows.append(line.split(MARKER, 1)[1].rstrip())
+        if "ARM64 APK " in line or check_android_native.PREFIX in line:
+            require(ready and len(rows) == 1 and rows[0].startswith("refused "),
+                    "native code ran before the negative control or after the final report")
+        if "ARM64 APK " in line:
+            match = arm_fixture.EVENT.fullmatch(line)
+            require(arm and match, "unexpected EL0 record")
+            seen.append(tuple(map(int, match.groups())))
+        if check_android_native.PREFIX in line:
+            match = check_android_native.ENTRY.fullmatch(line[line.index(check_android_native.PREFIX):].rstrip())
+            require(not arm and match and 0 < int(match[1]) < 2**32, "bad ring 3 record")
+            seen.append(tuple(map(int, match.groups()[1:4])))
+    require(len(rows) >= 1 and rows[0].startswith("refused "), "missing negative control")
+    if negative:
+        require(not seen and len(rows) == 1, "rejected source entered an executor")
+        return
+    require(seen == [totals(arm, attach)], f"unexpected native event {seen}")
+    require(rows[1:] == expected(arm, attach), f"unexpected boot method or store trace {rows}")
+    code, calls, steps = seen[0]
+    return {"architecture": "aarch64" if arm else "x86_64", "code_bytes": code,
+            "calls": calls, "steps": steps, "methods": len(methods(attach)),
+            "completed": len(methods(attach)) - 2 * int(attach),
+            "stores": len(STORES) + (len(ATTACH_STORES) if attach else 0),
+            "stop": "application exception in static Context method" if attach else "before attachBaseContext"}
+
+
+def wait(phone, marker, *, seconds=120):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        text = phone.log.read_text(errors="replace")
+        if marker in text:
+            return text
+        if text.count(MARKER + "refused ") > 1:
+            raise RuntimeError("prologue refused, inspect serial.log")
+        time.sleep(0.5)
+    raise TimeoutError(f"guest did not reach {marker}")
+
+
+def check_disk(verifier, disk):
+    with subprocess.Popen([verifier, "read", disk, SOURCE], stdout=subprocess.PIPE) as proc:
+        digest = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
+        require(proc.wait(timeout=30) == 0 and digest == APK[2], "APK changed on disk")
+    files = subprocess.run([verifier, "list", disk, "/home/user/Android"],
+                           capture_output=True, timeout=20)
+    require(files.returncode in (0, 3) and not files.stdout, "unexpected Android installation or state")
+
+
+def exercise(phone, command, disk, verifier, arm, attach):
+    action = "apk-prologue --attach " if attach else "apk-prologue "
+    check_disk(verifier, disk)
+    mobile = android["mobile"]
+    mobile["developer_page"](phone, enable=True, prefix="prologue-")
+    android["tap"](phone, 175, 298, 2)
+    phone.frame("terminal", mobile["terminal_content"])
+    command(action + "/home/user/missing.apk")
+    validate(wait(phone, MARKER + "refused "), arm, negative=True)
+    phone.settle()
+    command(action + SOURCE)
+    validate(wait(phone, MARKER + (ATTACH_END if attach else END), seconds=1200), arm, attach=attach)
+    phone.settle(2)
+    phone.frame("result")
+    check_disk(verifier, disk)
+    report = validate(phone.log.read_text(errors="replace"), arm, attach=attach)
+    (phone.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("APK_PROLOGUE_PASS", report, flush=True)
+
+
+def check(args, apk):
+    require(apk.is_file() and not apk.is_symlink() and apk.stat().st_size == APK[1], "unexpected APK")
+    with apk.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == APK[2], "incorrect APK bytes")
+    if args.verify_only:
+        print("APK_PROLOGUE_INPUT_PASS", APK[2], flush=True)
+        return
+
+    def seed(disk):
+        subprocess.run([args.verifier.resolve(), "seed-android-prologue=" + str(apk.resolve()), disk],
+                       check=True, timeout=120)
+
+    if args.arm:
+        with tempfile.TemporaryDirectory(prefix="orbita-prologue-arm-") as tmp:
+            root = Path(tmp)
+            seed(root / "phone.img")
+            with arm_fixture.arm["boot"](args, root, "prologue") as base:
+                guest = arm_fixture.Guest(args, root, base)
+                guest.phone.settle()
+                exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach)
+        return
+
+    def run(qmp, out, root, verifier):
+        phone = android["Phone"](qmp, out, root)
+        command = gui_fixture.actions(qmp, out, root, verifier, "prologue")[1]
+        exercise(phone, command, root / "disk.img", verifier, False, args.attach)
+    gui_fixture.run(args, run, seed=seed, network=False, portrait=True, cpus=2)
+
+
+def main():
+    parser = release["arguments"](__doc__)
+    parser.add_argument("--apk", type=Path, help="original TF-BETA-THERMATK-v10.14.3.apk")
+    parser.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
+    args = release["parse"](parser)
+    if args.apk:
+        check(args, args.apk)
+    elif args.download:
+        with tempfile.TemporaryDirectory(prefix="orbita-foss-") as folder:
+            apk = Path(folder) / "release.apk"
+            release["materialize"](APK, apk, None, True)
+            check(args, apk)
+    else:
+        parser.error("supply --apk or explicitly request --download")
+
+
+if __name__ == "__main__":
+    main()

@@ -246,6 +246,18 @@ impl SystemPort for Services {
     fn exec_at(&mut self, cwd: &mut String, s: &str) -> ExecOutput {
         self.local.exec_at(cwd, s)
     }
+    #[cfg(feature = "test-android-bootstrap")]
+    fn exec_session(&mut self, cwd: &mut String, line: &str, _: &mut orbita_ui::shell::Settings) -> ExecOutput {
+        if !line.starts_with("apk-prologue ") {
+            return self.exec_at(cwd, line);
+        }
+        let uid = self.local.env.login_uid().unwrap_or(1000);
+        let (status, report) = orbita_apk::storage::probe_command(&mut self.local.fs, uid, cwd, line);
+        self.local.env.set_last_status(status);
+        let lines: Vec<String> = report.lines().map(String::from).collect();
+        for row in &lines { log!("{row}"); }
+        ExecOutput { status, lines, clear: false }
+    }
     fn cwd(&self) -> String {
         self.local.cwd()
     }

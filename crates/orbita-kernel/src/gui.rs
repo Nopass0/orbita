@@ -159,6 +159,16 @@ impl KernelPort {
         let mut out = Collect { lines: Vec::new(), clear: false };
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
+        #[cfg(feature = "test-android-bootstrap")]
+        if preferences.is_some() && line.starts_with("apk-prologue ") {
+            // Only the graphical terminal supplies settings and its own cwd.
+            let uid = env.login_uid().unwrap_or(1000);
+            let (status, report) = orbita_apk::storage::probe_command(fs, uid, env.cwd(), line);
+            env.set_last_status(status);
+            let lines: Vec<String> = report.lines().map(String::from).collect();
+            for row in &lines { println!("{row}"); }
+            return ExecOutput { status, lines, clear: false };
+        }
         let mut host = unsafe {
             KernelShellHost {
                 #[cfg(feature = "test-source-return")]
