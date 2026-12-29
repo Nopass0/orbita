@@ -175,7 +175,7 @@ class ReleasePairTests(unittest.TestCase):
     def test_reads_back_the_kernel_and_original_program_once(self):
         build, client = API["BUILD"], API["CLIENT"]
         args = SimpleNamespace(efi="kernel", system="volume", index="index",
-                               program="Telegram", sample="first-gdtr", run_button=False)
+                               program="Telegram", sample="first-gdtr", run_button=False, usb_pair=False)
         disk = {build["LOADER"]: dict(sha256="a"*64), build["DIRECTORY"]: {},
                 client["MAIN"]: dict(bytes=client["PROGRAM"][0], sha256=client["PROGRAM"][1])}
         with patch.dict(build, build=Mock(return_value=dict(files=disk))), \
@@ -184,7 +184,7 @@ class ReleasePairTests(unittest.TestCase):
             args.pkg("disk")
             scenario(1, 2, 3, 4)
             env["exercise"].assert_called_once_with(1, 2, 3, 4, sample=("first-gdtr", "a"*64),
-                                                     run_button=False, full_system=False)
+                                                     run_button=False, full_system=False, usb_pair=False)
             with self.assertRaises(ValueError):
                 args.pkg("disk")
             args.index = None
@@ -195,7 +195,7 @@ class ReleasePairTests(unittest.TestCase):
             args.pkg("disk")
             scenario(1, 2, 3, 4)
             env["exercise"].assert_called_with(1, 2, 3, 4, sample=("first-gdtr", "a"*64),
-                                                run_button=False, full_system=True)
+                                                run_button=False, full_system=True, usb_pair=False)
             disk[client["MAIN"]]["sha256"] = "1"*64
             API["boot_trial"](args)
             with self.assertRaises(ValueError):
@@ -285,6 +285,54 @@ class ReleasePairTests(unittest.TestCase):
                 with self.subTest(changes=changes), self.assertRaises(ValueError):
                     compare(*args)
 
+
+    def test_usb_pair_uses_read_only_backend_operations_without_guest_diagnostics(self):
+        stats = API["CLIENT"]["media_stats"]
+        values = dict(wr_bytes=0, wr_operations=0, rd_bytes=65536, rd_operations=7)
+        qmp = Mock()
+        qmp.call.return_value = [dict(device="pkg", stats=values)]
+        self.assertEqual(stats(qmp), 65536)
+        self.assertEqual(stats(qmp, operations=True), (65536, 7))
+        for key, value in (("rd_operations", -1), ("rd_operations", True),
+                           ("rd_bytes", None), ("wr_bytes", 1), ("wr_operations", 1)):
+            qmp.call.return_value = [dict(device="pkg", stats={**values, key: value})]
+            with self.assertRaises(ValueError):
+                stats(qmp, operations=True)
+        with self.assertRaises(ValueError):
+            API["boot_state"](BOOT + "packages: usb observed commands=392 pairs=392 sectors=100320\n")
+
+    def test_usb_pair_matches_three_fresh_full_system_device_samples(self):
+        compare = API["compare"]
+        size = API["CLIENT"]["SYSTEM"][0]
+        field = "device_read_operations_after_selection"
+        with TemporaryDirectory() as temp, patch.dict(compare.__globals__, review_frames=Mock()):
+            root = Path(temp)
+            for policy, operations in (("base", 980), ("usb-pair", 588)):
+                (root / policy).write_bytes(policy.encode())
+                for rank in API["RANKS"]:
+                    folder = root / f"{rank}-{policy}"
+                    folder.mkdir()
+                    record = API["result"](BOOT, BOOT + OPEN, .31, size, run_button=True, full_system=True)
+                    record.update(sample=folder.name, efi_sha256=hashlib.sha256(policy.encode()).hexdigest(),
+                                  host_observed_ns=API["observed"](1, 20, 70, 120, 150, 500, 590, released=11))
+                    record[field] = operations
+                    path = folder / "results.json"
+                    path.write_text(json.dumps(record))
+            args = root, "usb-pair", root / "base", root / "usb-pair"
+            with self.assertRaises(ValueError):
+                compare(*args, run_button=True)
+            summary = compare(*args, run_button=True, full_system=True)
+            data = summary["device_after_selection"]
+            self.assertEqual(data["base"], [dict(bytes=size, operations=980)] * 3)
+            self.assertEqual(data["usb-pair"], [dict(bytes=size, operations=588)] * 3)
+            for invalid in (0, True, -1, size, None):
+                path.write_text(json.dumps({**record, field: invalid}))
+                with self.assertRaises(ValueError):
+                    compare(*args, run_button=True, full_system=True)
+            del record[field]
+            path.write_text(json.dumps(record))
+            with self.assertRaises(ValueError):
+                compare(*args, run_button=True, full_system=True)
 
     def test_compare_run_buttons_rejects_a_hidden_hold_or_a_mixed_gesture(self):
         compare = API["compare"]

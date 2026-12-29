@@ -385,3 +385,85 @@ fn stale_or_out_of_range_requests_never_call_work_and_a_failed_read_cannot_publi
     assert!(!mount.is_live());
     assert_eq!(mount.with_volume(|_| Ok(42)), Err(FsError::InvalidHandle));
 }
+
+#[cfg(feature = "protected-read-pair")]
+impl PairedReadPartition for Overlap {
+    fn read_pair_with_work(
+        &mut self, lba: u32, dst: &mut [u8], work: &mut dyn FnMut(),
+        live: &dyn Fn(&Arc<MediaEpoch>) -> bool,
+    ) -> bool {
+        assert!(lba >= DATA);
+        assert!((129..=256).contains(&(dst.len() / SECTOR)));
+        let (first, second) = dst.split_at_mut(128 * SECTOR);
+        if !self.current().is_some_and(live) || !self.read(lba, first) {
+            return false;
+        }
+        work();
+        self.current().is_some_and(live) && self.read(lba + 128, second)
+            && self.current().is_some_and(live)
+    }
+}
+
+#[cfg(feature = "protected-read-pair")]
+#[test]
+fn frozen_pairs_preserve_payload_padding_and_only_batch_explicit_archive_reads() {
+    let disk = Overlap(Partition::new(&MediaEpoch::new(SECTORS)));
+    let mount = FatReadMount::new(disk).unwrap();
+    let mut spans = Vec::new();
+    let mut observed = Vec::new();
+    let (body, reads) = mount.with_paired_volume(|fat| {
+        fat.read_file_matching_observed(PATH, &Partition::entry(), &mut |bytes, active| {
+            spans.push((bytes.len(), active));
+            observed.extend_from_slice(bytes);
+        }).map_err(error)
+    }).unwrap();
+    assert_eq!(reads, PairedReads { commands: 3, pairs: 2, sectors: 515 });
+    assert_eq!(spans, [(131072, true), (131072, true), (3 * SECTOR - 17, false)]);
+    assert_eq!(observed, body);
+    assert_eq!(body.len(), LEN);
+    assert!(body.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8));
+    let (plain, counts) = mount.with_paired_volume(|fat| fat.read_file(PATH).map_err(error)).unwrap();
+    assert_eq!(plain, body);
+    assert_eq!(counts, PairedReads::default());
+    spans.clear();
+    let ordinary = mount.with_volume(|fat| {
+        fat.read_file_matching_observed(PATH, &Partition::entry(), &mut |bytes, active| {
+            spans.push((bytes.len(), active));
+        }).map_err(error)
+    }).unwrap();
+    assert_eq!(ordinary, body);
+    assert_eq!(spans.len(), 5);
+    assert!(spans.iter().all(|(n, _)| *n <= 65536));
+    let file = mount.open(PATH, &Partition::entry()).unwrap();
+    let mut bytes = vec![0; LEN];
+    assert_eq!(file.read_at(0, &mut bytes), Ok(LEN));
+    assert_eq!(bytes, body);
+}
+
+#[cfg(feature = "protected-read-pair")]
+#[test]
+fn aborted_observed_pair_retires_the_mount_including_previous_files() {
+    for fault in 1..=8 {
+        let epoch = MediaEpoch::new(SECTORS);
+        let disk = Overlap(Partition::new(&epoch));
+        let events = disk.0.events.clone();
+        let mount = FatReadMount::new(disk).unwrap();
+        let file = mount.open(PATH, &Partition::entry()).unwrap();
+        if fault == 6 || fault == 8 {
+            events.change.store(if fault == 6 { 4 } else { 1 }, Ordering::SeqCst);
+        } else if fault <= 5 {
+            events.fail.store(fault, Ordering::SeqCst);
+        }
+        let result = mount.with_paired_volume(|fat| {
+            fat.read_file_matching_observed(PATH, &Partition::entry(), &mut |_, _| {
+                if fault == 7 { epoch.retire(); }
+            }).map_err(error)
+        });
+        assert_eq!(result, Err(FsError::Device(BlockDeviceError::IoError)));
+        assert!(!mount.is_live());
+        assert!(file.read_at(0, &mut [0]).is_err());
+        assert!(mount.with_paired_volume(|_| Ok(())).is_err());
+        let done = match fault { 6 => 4, 7 => 3, 8 => 1, n => n };
+        assert_eq!(events.body.load(Ordering::SeqCst), done);
+    }
+}

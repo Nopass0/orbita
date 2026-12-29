@@ -157,6 +157,11 @@ impl FileSource for Libraries {
         }
         #[cfg(feature = "test-kit")]
         let start = crate::abi::foreign::source::micros();
+        #[cfg(feature = "desktop-usb-pair")]
+        let (pending, _reads) = self
+            .mount
+            .with_paired_volume(|fat| DesktopTransfer::read(fat, &self.entry))?;
+        #[cfg(not(feature = "desktop-usb-pair"))]
         let pending = self
             .mount
             .with_volume(|fat| DesktopTransfer::read(fat, &self.entry))?;
@@ -172,6 +177,11 @@ impl FileSource for Libraries {
         {
             let now = crate::abi::foreign::source::micros();
             let cluster = self.entry.first_cluster;
+            #[cfg(feature = "desktop-usb-pair")]
+            log_record_fmt(format_args!(
+                "packages: usb observed commands={} pairs={} sectors={}",
+                _reads.commands, _reads.pairs, _reads.sectors,
+            ));
             log_record_fmt(format_args!(
                 "packages: pipeline bytes={VOLUME_BYTES} cluster={cluster} callback_bytes={callback}"
             ));

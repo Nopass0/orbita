@@ -9,6 +9,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
 
 mod file;
+#[cfg(feature = "protected-read-pair")]
+mod pair;
+#[cfg(feature = "protected-read-pair")]
+pub use pair::{PairedReadPartition, PairedReads};
 pub use file::{FatReadFile, ReadCounts};
 
 const FROZEN: usize = usize::MAX;

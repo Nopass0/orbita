@@ -29,7 +29,7 @@ STOP = CLIENT["STOP"] + (
     "desktop: builtin terminal", "desktop: files source ", "desktop-disk: stage=",
     "desktop-archive: stage=", "source-window:", "source-reader:", "desktop-reader:",
     "desktop-source:", "packages: read on demand ", "shell-clock:", "compat offloaded",
-    "native: Linux", "linux: Wayland ", "desktop-usb: refused",
+    "native: Linux", "linux: Wayland ", "desktop-usb: refused", "packages: usb observed",
 )
 
 
@@ -175,7 +175,7 @@ def select(qmp, serial, key, capture, *, run_button=False):
 
 
 RANKS = ("first", "second", "third")
-POLICIES = ("base", "cow", "gdtr", "gdtr-cow")
+POLICIES = ("base", "cow", "gdtr", "gdtr-cow", "usb-pair")
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -249,6 +249,9 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     fields = FIELDS + ("run_hold", "run_release_to_welcome") if run_button else FIELDS
     expected_index = not full_system
     samples = {}
+    if variant == "usb-pair" and not (full_system and run_button):
+        raise ValueError("USB pairing requires a full system and Run")
+    io = {policy: [] for policy in hashes}
     for policy, digest in hashes.items():
         rows = []
         for rank in RANKS:
@@ -263,6 +266,15 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
                     or data["device_writes"] != 0 or data["device_reads_after_selection_bytes"] <= 0
                     or not .04 < data["changed_fraction"] <= 1):
                 raise ValueError("unmatched release sample")
+            if variant == "usb-pair":
+                ops = data.get("device_read_operations_after_selection")
+                count = data["device_reads_after_selection_bytes"]
+                if (type(ops) is not int or type(count) is not int or not 0 < ops <= count // 512
+                        or count < CLIENT["SYSTEM"][0] or count % 512):
+                    raise ValueError("inconsistent USB device sample")
+                io[policy].append(dict(bytes=count, operations=ops))
+            elif "device_read_operations_after_selection" in data:
+                raise ValueError("unexpected USB pair sample")
             review_frames(folder, data["changed_fraction"], run_button=run_button)
             row = data["host_observed_ns"]
             if (set(row) != set(fields) or any(type(n) is not int or n <= 0 for n in row.values())
@@ -277,17 +289,22 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     medians = {p: {f: median(r[f] for r in rows) for f in fields} for p, rows in samples.items()}
     changes = [{f: b[f] - a[f] for f in fields}
                for a, b in zip(samples["base"], samples[variant], strict=True)]
-    return dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
-                gesture="run" if run_button else "double", system_index=not full_system,
-                paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
+    report = dict(variant=variant, efi_sha256=hashes, host_median_ns=medians,
+                  gesture="run" if run_button else "double", system_index=not full_system,
+                  paired_change_ns=changes, paired_median_ns={f: median(d[f] for d in changes) for f in fields})
+    if variant == "usb-pair":
+        # Whole-device QEMU counters from selection to login. Backend
+        # operations can be merged or split independently of BOT commands.
+        report["device_after_selection"] = io
+    return report
 
 
-def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False):
+def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False):
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
     before, target = select(qmp, serial, key, capture, run_button=run_button)
-    baseline = CLIENT["media_stats"](qmp)
+    baseline = CLIENT["media_stats"](qmp, operations=usb_pair)
     released = None
     if run_button:
         start, released = press_run(qmp, target, serial, before)
@@ -350,8 +367,14 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
             break
     else:
         raise TimeoutError("no transition to login after one click")
-    reads = CLIENT["media_stats"](qmp) - baseline
+    final = CLIENT["media_stats"](qmp, operations=usb_pair)
+    reads = final[0] - baseline[0] if usb_pair else final - baseline
     report = result(before, current(), changed, reads, run_button=run_button, full_system=full_system)
+    if usb_pair:
+        operations = final[1] - baseline[1]
+        if not 0 < operations <= reads // 512 or reads < CLIENT["SYSTEM"][0] or reads % 512:
+            raise ValueError("inconsistent USB device operations")
+        report["device_read_operations_after_selection"] = operations
     if sample is not None:
         name, digest = sample
         report.update(sample=name, efi_sha256=digest)
@@ -385,7 +408,7 @@ def boot_trial(args):
     def trial(qmp, out, root, verifier):
         digest = loaded[BUILD["LOADER"]]["sha256"]
         exercise(qmp, out, root, verifier, sample=(args.sample, digest),
-                 run_button=args.run_button, full_system=args.index is None)
+                 run_button=args.run_button, full_system=args.index is None, usb_pair=args.usb_pair)
 
     args.pkg = media
     return trial
@@ -398,11 +421,18 @@ def main():
     BUILD["system_mode"](parser)
     parser.add_argument("--run-button", action="store_true",
                         help="require the visible Run action and click it once instead of the tile")
+    parser.add_argument("--usb-pair", action="store_true",
+                        help="measure read-only device operations for both full archive pair kernels")
     parser.add_argument("--sample", choices=[f"{r}-{p}" for r in RANKS for p in POLICIES],
                         help="time one matched release boot on KVM from the host")
     args = parser.parse_args()
     if args.sample and (args.cpu_accelerator != "kvm" or args.out.name != args.sample):
         parser.error("--sample requires KVM and a matching fresh output directory")
+    if args.usb_pair and (args.index is not None or not args.run_button or args.sample not in
+                          [f"{rank}-{policy}" for rank in RANKS for policy in ("base", "usb-pair")]):
+        parser.error("--usb-pair requires --full-system, --run-button and a matching --sample")
+    if args.sample and args.sample.endswith("-usb-pair") and not args.usb_pair:
+        parser.error("USB pair samples require --usb-pair")
     if args.program.name != "Telegram":
         parser.error("use the original filename Telegram")
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])

@@ -140,3 +140,144 @@ fn overlap_preserves_bounds_completion_and_fault_retirement() {
         assert_eq!(probe.started, 5);
     }
 }
+
+#[cfg(feature = "protected-read-pair")]
+mod pair {
+    use super::*;
+    use alloc::{vec, vec::Vec};
+    use core::cell::Cell;
+
+    #[derive(Default)]
+    struct Link {
+        setup: Probe,
+        fault: usize,
+        stages: usize,
+        commands: Vec<(u32, u16)>,
+    }
+
+    impl Bulk for &mut Link {
+        fn send(&mut self, bytes: &[u8]) -> Result<usize, &'static str> {
+            (&mut self.setup).send(bytes)?;
+            if self.setup.opcode == 0x28 {
+                assert_eq!(self.stages, self.commands.len() * 4);
+                assert_eq!(bytes[12..17], [128, 0, 10, 0x28, 0]);
+                assert_eq!(u32::from_le_bytes(self.setup.tag), self.commands.len() as u32 + 5);
+                let lba = u32::from_be_bytes(bytes[17..21].try_into().unwrap());
+                let sectors = u16::from_be_bytes(bytes[22..24].try_into().unwrap());
+                assert_eq!(bytes[8..12], (512 * u32::from(sectors)).to_le_bytes());
+                assert!((129..=256).contains(&sectors));
+                self.commands.push((lba, sectors));
+                self.stages += 1;
+                if self.fault == 1 { return Ok(30); }
+            }
+            Ok(bytes.len())
+        }
+
+        fn recv_with_work(
+            &mut self, bytes: &mut [u8], work: &mut dyn FnMut(),
+        ) -> Result<usize, &'static str> {
+            assert_eq!(self.stages % 4, 1);
+            assert_eq!(bytes.len(), 65536);
+            work();
+            self.recv(bytes)
+        }
+
+        fn recv(&mut self, bytes: &mut [u8]) -> Result<usize, &'static str> {
+            if self.setup.opcode != 0x28 {
+                return (&mut self.setup).recv(bytes);
+            }
+            let stage = self.stages % 4;
+            self.stages += 1;
+            match stage {
+                1 | 2 => {
+                    let (lba, n) = *self.commands.last().unwrap();
+                    let second = stage == 2;
+                    assert_eq!(bytes.len(), if second { n as usize * 512 - 65536 } else { 65536 });
+                    for (s, sector) in bytes.chunks_exact_mut(512).enumerate() {
+                        sector.fill((lba as usize + s + if second { 128 } else { 0 }) as u8);
+                    }
+                    if self.fault == stage + 4 { return Err("disconnected"); }
+                }
+                3 => {
+                    assert_eq!(bytes.len(), 13);
+                    (&mut self.setup).recv(bytes)?;
+                    match self.fault {
+                        7 => bytes[0] ^= 1,
+                        8 => bytes[4] ^= 1,
+                        9 => bytes[8] = 1,
+                        10 => bytes[12] = 1,
+                        11 => bytes[12] = 2,
+                        12 => return Err("status lost"),
+                        _ => {}
+                    }
+                }
+                _ => panic!("unexpected USB read"),
+            }
+            Ok(bytes.len() - usize::from(self.fault == stage + 1))
+        }
+
+        fn poll_status(&mut self, _: &mut [u8; 13]) -> Result<bool, &'static str> {
+            panic!("write attempted")
+        }
+    }
+
+    #[test]
+    fn repeated_pairs_and_odd_tail_share_one_status_per_command() {
+        let mut link = Link::default();
+        let mut disk = ReadOnlyDisk::open(&mut link).unwrap();
+        let mut out = vec![0; 131072];
+        let mut visits = 0;
+        for (lba, count) in [(2, 256), (258, 256), (514, 255), (1919, 129)] {
+            let span = &mut out[..count * 512];
+            disk.read_pair_with_work(lba, span, &mut || visits += 1, &|| true).unwrap();
+            for (i, sector) in span.chunks_exact(512).enumerate() {
+                assert_eq!(sector, [(lba as usize + i) as u8; 512]);
+            }
+        }
+        assert_eq!(visits, 4);
+        assert_eq!(link.stages, 16);
+        assert_eq!(link.commands, [(2, 256), (258, 256), (514, 255), (1919, 129)]);
+    }
+
+    #[test]
+    fn invalid_ranges_and_ordinary_requests_cannot_start_a_pair() {
+        let mut link = Link::default();
+        let mut disk = ReadOnlyDisk::open(&mut link).unwrap();
+        let mut bytes = vec![1; 257 * 512];
+        for (lba, len) in [
+            (0, 0), (0, 65536), (0, 65537), (0, 131071), (0, 257 * 512),
+            (1920, 129 * 512), (u32::MAX, 131072),
+        ] {
+            let dst = &mut bytes[..len];
+            dst.fill(1);
+            assert!(disk.read_pair_with_work(lba, dst, &mut || panic!(), &|| true).is_err());
+            assert!(dst.iter().all(|b| *b == 0));
+        }
+        assert!(disk.read(0, &mut bytes[..131072]).is_err());
+        assert!(disk.read_with_work(0, &mut bytes[..131072], &mut || panic!()).is_err());
+        assert_eq!(link.stages, 0);
+    }
+
+    #[test]
+    fn retire_on_short_io_status_error_or_revocation_at_any_boundary() {
+        for (fault, revoke) in (1..=12).map(|n| (n, 0)).chain((1..=5).map(|n| (0, n))) {
+            let mut link = Link { fault, ..Link::default() };
+            let mut disk = ReadOnlyDisk::open(&mut link).unwrap();
+            let mut dst = vec![1; 131072];
+            let checks = Cell::new(0);
+            let alive = || { checks.set(checks.get() + 1); checks.get() != revoke };
+            assert!(disk.read_pair_with_work(1, &mut dst, &mut || {}, &alive).is_err());
+            assert!(dst.iter().all(|b| *b == 0));
+            assert!(disk.read(0, &mut dst[..512]).is_err());
+            assert!(disk.read_pair_with_work(1, &mut dst, &mut || panic!(), &|| true).is_err());
+            let expected = match fault {
+                0 => revoke - 1,
+                1 => 1,
+                2 | 5 => 2,
+                3 | 6 => 3,
+                _ => 4,
+            };
+            assert_eq!(link.stages, expected);
+        }
+    }
+}

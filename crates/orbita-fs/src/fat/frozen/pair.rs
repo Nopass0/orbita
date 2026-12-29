@@ -1,0 +1,103 @@
+//! Explicitly scoped to an observed read of a frozen volume. Metadata,
+//! ordinary file operations, deferred file handles and the usual mount
+//! interface retain the 128-sector bound.
+use super::{Arc, FatReadMount, FatVolume, FsError, MediaEpoch, ReadPartition, SECTOR, SectorDevice, View, error};
+
+/// A driver that can receive two consecutive buffers under one status.
+/// This capability is never inferred from the existence of a mount.
+pub trait PairedReadPartition: ReadPartition {
+    /// Exactly 129–256 sectors under one read-only command. Verify the
+    /// original connection and pass its current epoch to `live` between
+    /// stages and before returning.
+    /// As for [ReadPartition::read_with_work], work is optional and may
+    /// run once even on failure. No retry, partial success or extra reads.
+    fn read_pair_with_work(
+        &mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut(),
+        live: &dyn Fn(&Arc<MediaEpoch>) -> bool,
+    ) -> bool;
+}
+
+/// Completed payload commands in one observed read. Excludes metadata.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PairedReads {
+    /// Total successful payload commands, counting a pair once.
+    pub commands: u64,
+    /// Commands with two data transfers.
+    pub pairs: u64,
+    /// Whole payload sectors, including padding in the final sector.
+    pub sectors: u64,
+}
+
+struct Paired<'a, 'b, D> {
+    inner: &'a mut View<'b, D>,
+    reads: PairedReads,
+}
+
+impl<D: PairedReadPartition> FatReadMount<D> {
+    /// Like [Self::with_volume] but allow an observer to consume up to
+    /// 256 consecutive sectors per command. A failed read retires the
+    /// mount. Always authenticate the returned contents before use.
+    pub fn with_paired_volume<T>(
+        &self, read: impl FnOnce(&mut FatVolume<'_>) -> Result<T, FsError>,
+    ) -> Result<(T, PairedReads), FsError> {
+        self.inner.access(None, |inner| {
+            let sectors = inner.epoch.sectors;
+            let mut pair = Paired { inner, reads: PairedReads::default() };
+            let mut volume = FatVolume::mount(&mut pair).map_err(error)?;
+            if volume.media.volume_sectors > sectors {
+                return Err(FsError::Unsupported);
+            }
+            let result = read(&mut volume)?;
+            Ok((result, pair.reads))
+        })
+    }
+}
+
+impl<D: PairedReadPartition> SectorDevice for Paired<'_, '_, D> {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.inner.read_sector(lba, out)
+    }
+
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        self.inner.read_sectors(lba, out)
+    }
+
+    fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+        false
+    }
+
+    fn preferred_read_sectors(&self) -> usize {
+        256
+    }
+
+    fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        let count = out.len() / SECTOR;
+        if count <= 128 {
+            if !self.inner.read_sectors_with_work(lba, out, work) {
+                out.fill(0);
+                return false;
+            }
+        } else {
+            let epoch = self.inner.epoch;
+            if count > 256 || !out.len().is_multiple_of(SECTOR)
+                || lba.checked_add(count as u32).is_none_or(|end| end > epoch.sectors)
+                || !self.inner.current()
+            {
+                out.fill(0);
+                return false;
+            }
+            let live = |current: &Arc<MediaEpoch>| epoch.live() && Arc::ptr_eq(current, epoch);
+            if !self.inner.device.read_pair_with_work(lba, out, work, &live)
+                || !self.inner.current()
+            {
+                epoch.retire();
+                out.fill(0);
+                return false;
+            }
+            self.reads.pairs += 1;
+        }
+        self.reads.commands += 1;
+        self.reads.sectors += count as u64;
+        true
+    }
+}

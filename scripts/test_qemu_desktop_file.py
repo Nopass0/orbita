@@ -316,6 +316,32 @@ class DesktopLaunch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stats(invalid, True)
 
+    def test_paired_usb_counts_must_match_the_contiguous_pinned_file_and_this_boot(self):
+        stats = API["transfer_stats"]
+        volume = "packages: acquisition bytes=51363840 "
+        marked = "desktop-volume: verified_transfer=true\n"
+        window = "desktop: load wayland "
+        pair = "packages: usb observed commands=392 pairs=392 sectors=100320\n"
+        report = "packages: pipeline bytes=51363840 cluster=34092 callback_bytes=51249152\n"
+        trace = RANGES.replace(volume, pair + report + volume).replace(window, marked + window)
+
+        def measure(log):
+            return stats(log, True, protected=True, usb_pair=True)
+
+        self.assertEqual(measure(trace)["system_usb"], dict(commands=392, pairs=392, sectors=100320))
+        for bad in (trace.replace(pair, ""), trace + pair, trace.replace(pair, "") + pair,
+                    trace.replace("51249152", "51314688"), trace.replace("100320", "100321"),
+                    trace.replace("commands=392", "commands=784"), trace.replace("pairs=392", "pairs=0"),
+                    trace.replace(marked, ""), trace.replace(pair, pair.rstrip() + " extra\n")):
+            with self.assertRaises(ValueError):
+                measure(bad)
+        with self.assertRaises(ValueError):
+            stats(trace, True, protected=True)
+        with self.assertRaises(ValueError):
+            stats(trace, True, usb_pair=True)
+        with self.assertRaises(ValueError):
+            stats(trace, False, protected=True, usb_pair=True)
+
     def test_protected_volume_overlaps_every_run_except_the_final_one(self):
         stats = API["transfer_stats"]
         report = "packages: pipeline bytes=51363840 cluster=34092 callback_bytes={}\n"

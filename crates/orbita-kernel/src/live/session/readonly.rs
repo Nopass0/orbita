@@ -164,8 +164,54 @@ impl ReadPartition for Partition {
     }
 }
 
+#[cfg(feature = "desktop-usb-pair")]
+fn physical_pair(first: u32, sectors: u32, lba: u32, len: usize) -> Option<u32> {
+    let head = physical(first, sectors, lba, 65536)?;
+    physical(first, sectors, lba.checked_add(128)?, len.checked_sub(65536)?)?;
+    Some(head)
+}
+
+#[cfg(feature = "desktop-usb-pair")]
+impl orbita_fs::fat::frozen::PairedReadPartition for Partition {
+    fn read_pair_with_work(
+        &mut self,
+        lba: u32,
+        dst: &mut [u8],
+        work: &mut dyn FnMut(),
+        live: &dyn Fn(&Arc<MediaEpoch>) -> bool,
+    ) -> bool {
+        let bsp = self.bsp;
+        let active = || current(bsp) && live(&self.epoch);
+        if let Some(at) = physical_pair(self.boot.first, self.boot.sectors, lba, dst.len())
+            && active()
+            && self.disk.read_pair_with_work(at, dst, work, &active).is_ok()
+            && active()
+        {
+            return true;
+        }
+        retire();
+        dst.fill(0);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop-usb-pair")]
+    #[test]
+    fn both_legs_must_fit_the_same_boot_partition() {
+        use super::physical_pair;
+        assert_eq!(physical_pair(2048, 65536, 65280, 131072), Some(67328));
+        assert_eq!(physical_pair(2048, 65536, 65407, 129 * 512), Some(67455));
+        assert_eq!(physical_pair(2048, 65536, 65281, 131072), None);
+        assert_eq!(physical_pair(2048, 65536, 65408, 129 * 512), None);
+        for len in [0, 65536, 65537, 131071, 131073, 257 * 512, usize::MAX] {
+            assert_eq!(physical_pair(2048, 65536, 0, len), None);
+        }
+        assert_eq!(physical_pair(2048, u32::MAX, u32::MAX - 128, 131072), None);
+        assert_eq!(physical_pair(u32::MAX - 128, 256, 0, 131072), None);
+    }
+
     use super::physical;
 
     #[test]

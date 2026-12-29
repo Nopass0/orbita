@@ -12,6 +12,8 @@ desktop-breakpoint = ["orbita-arch-x86_64/desktop-breakpoint"]
 archive-batch = []
 # Strictly read-only, fixed-medium BOT admission for a selected boot device.
 protected-usb = []
+# One fixed-medium READ(10) with two bounded bulk-IN transfers.
+protected-read-pair = ["protected-usb"]
 test-source-desktop-usb = ["protected-usb"]
 # Transfer completed AHCI pairs with an independently reserved replacement.
 paired-buffer = []

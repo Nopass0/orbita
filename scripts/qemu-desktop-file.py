@@ -153,11 +153,16 @@ def archive_counters(log, one, began, checked, frame):
         rows[stage] = dict(sectors=sectors, wait_ns=wait)
     return dict(index_bytes=INDEX[0], index_sha256=INDEX[1], archive=rows)
 
-def media_stats(qmp):
+def media_stats(qmp, *, operations=False):
     """QEMU independent device accounting, including all FAT metadata."""
     rows = [r["stats"] for r in qmp.call("query-blockstats") if r.get("device") == "pkg"]
     if len(rows) != 1 or rows[0]["wr_bytes"] != 0 or rows[0]["wr_operations"] != 0:
         raise ValueError("program disk was not kept read-only")
+    if operations:
+        values = rows[0].get("rd_bytes"), rows[0].get("rd_operations")
+        if any(type(n) is not int or n < 0 for n in values):
+            raise ValueError("missing read-only device statistics")
+        return values
     return rows[0]["rd_bytes"]
 
 
@@ -251,8 +256,11 @@ def summarize(log, changed, *, disk=False, usb=False, indexed=False, response=Fa
                 first_calls=calls, first_frames=frames, changed=round(changed, 5), clicks=1, pid=2)
 
 
-def transfer_stats(log, verified, *, protected=False):
+def transfer_stats(log, verified, *, protected=False, usb_pair=False):
     """Ensure reuse is explicit and bound to this cold system read."""
+    paired = "packages: usb observed"
+    if (usb_pair and not (protected and verified)) or log.count(paired) != int(usb_pair):
+        raise ValueError("missing or unexpected USB command counts")
     tag = "desktop-volume: verified_transfer="
     if not verified:
         if tag in log:
@@ -273,11 +281,22 @@ def transfer_stats(log, verified, *, protected=False):
     if log.count(token) != 1:
         raise ValueError("mismatched FAT entries for system transfer")
     active = int(match[2])
-    # The protected fixture uses 512-byte sectors and at most 128 of them
-    # per BOT request. Only the final run lacks a following DMA command.
-    if protected and (active % 512 or not 0 < SYSTEM[0] - active <= 128 * 512):
+    result = dict(verified_transfer=True, system_callback_bytes=active)
+    if usb_pair:
+        # The fixed test image places the pinned archive contiguously.
+        # Verify the exact final run as well as the total sector coverage.
+        sectors = SYSTEM[0] // 512
+        full, tail = divmod(sectors, 256)
+        commands, pairs = full + int(tail > 0), full + int(tail > 128)
+        counts = f"{paired} commands={commands} pairs={pairs} sectors={sectors}"
+        i = lines.index(reports[0])
+        if (SYSTEM[0] % 512 or not pairs or i < 1 or lines[i - 1] != counts
+                or SYSTEM[0] - active != (tail or 256) * 512):
+            raise ValueError("inconsistent USB archive commands or overlap")
+        result["system_usb"] = dict(commands=commands, pairs=pairs, sectors=sectors)
+    elif protected and (active % 512 or not 0 < SYSTEM[0] - active <= 128 * 512):
         raise ValueError("missing protected transfer overlap or invalid final run")
-    return dict(verified_transfer=True, system_callback_bytes=active)
+    return result
 
 
 def owner_activity(log, mode):
@@ -335,7 +354,7 @@ def checkpoints(out):
 
 
 def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False, fork=None,
-             indexed=False, response=False, archive_io=None, scheduler=None):
+             indexed=False, response=False, archive_io=None, scheduler=None, usb_pair=False):
     serial = root / "serial.log"
     key, command, capture, _ = actions(qmp, out, root, verifier, "desktop")
     gui["wait_ready"](serial, "software", 180)
@@ -401,7 +420,7 @@ def exercise(qmp, out, root, verifier, *, disk=None, owner=None, verified=False,
     result = summarize(final, changed, disk=bool(disk), usb=usb, indexed=indexed,
                        response=response, archive_io=archive_io, scheduler=scheduler)
     result.update(owner_activity(final, owner))
-    result.update(transfer_stats(final, verified, protected=usb))
+    result.update(transfer_stats(final, verified, protected=usb, usb_pair=usb_pair))
     result.update(fork_activity(final, fork))
     if disk:
         total = media_stats(qmp) - disk_before
@@ -425,6 +444,8 @@ def main():
     media = parser.add_mutually_exclusive_group()
     media.add_argument("--disk", action="store_true", help="require immutable FAT16 range reads")
     media.add_argument("--usb", action="store_true", help="boot the loader and source on one protected FAT32 USB disk")
+    parser.add_argument("--usb-pair", action="store_true",
+                        help="require measured paired READ(10) of the full protected USB archive")
     parser.add_argument("--owner", choices=("plain", "profile", "compact", "gdtr"),
                         help="verify the selected owner profile at the first frame")
     mode = parser.add_mutually_exclusive_group()
@@ -439,6 +460,8 @@ def main():
     parser.add_argument("--scheduler", choices=("plain", "repeat"),
                         help="compare startup FIFO handoffs on a fresh one-CPU KVM boot")
     args = parser.parse_args()
+    if args.usb_pair and (not args.usb or args.index is not None):
+        parser.error("--usb-pair requires --usb without --index")
     if args.scheduler and (args.cpu_accelerator != "kvm" or not args.disk or not args.verified_transfer
                            or args.owner != "compact" or not args.response or args.fork):
         parser.error("--scheduler needs KVM, --disk, --verified-transfer, --owner compact, --response and no --fork")
@@ -452,7 +475,7 @@ def main():
         exercise(*values, disk="usb" if args.usb else args.cpu_accelerator if args.disk else None,
                  owner=args.owner, verified=args.verified_transfer or (args.usb and args.index is None),
                  indexed=args.index is not None, fork=args.fork, response=args.response,
-                 archive_io=args.archive_io, scheduler=args.scheduler)
+                 archive_io=args.archive_io, scheduler=args.scheduler, usb_pair=args.usb_pair)
     try:
         run(args, trial, network=False, cpus=1, memory_mib=3072, private_medium=args.disk, usb_boot=args.usb)
     finally:

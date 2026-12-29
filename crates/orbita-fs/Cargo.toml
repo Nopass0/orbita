@@ -8,6 +8,8 @@ authors.workspace = true
 [features]
 # One optional large, contiguous transfer on a frozen file handle.
 archive-batch = []
+# Explicit observer-only transport for a protected archive.
+protected-read-pair = []
 
 [dependencies]
 spin.workspace = true
