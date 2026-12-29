@@ -299,7 +299,8 @@ def compare(out, variant, control_efi, trial_efi, *, run_button=False, full_syst
     return report
 
 
-def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False):
+def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_system=False, usb_pair=False,
+             emulated_cpu=False):
     serial = root / "serial.log"
     timed = sample is not None or run_button
     key, _, capture, _ = actions(qmp, out, root, verifier, "desktop" if sample else "files")
@@ -321,7 +322,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
             raise RuntimeError("release session changed")
         return log
 
-    deadline = time.monotonic() + 1100
+    deadline = time.monotonic() + (1800 if emulated_cpu else 1100)
     while WINDOW not in current():
         if time.monotonic() > deadline:
             raise TimeoutError("no native window")
@@ -356,7 +357,9 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
         down, up = tg.click_edges(qmp, *button[:2], before_release=verify_held)
     else:
         tg.welcome_input(qmp, *button[:2], quick=False)
-    deadline = time.monotonic() + 200
+    # Software emulation can take several minutes between accepted frames.
+    # Only extend the observation window. Do not repeat or stretch the click.
+    deadline = time.monotonic() + (520 if emulated_cpu else 200)
     while time.monotonic() < deadline:
         current()
         after = capture("after-click", settle=not timed)
@@ -441,7 +444,8 @@ def main():
         scenario = boot_trial(args)
     else:
         def scenario(qmp, out, root, verifier):
-            exercise(qmp, out, root, verifier, run_button=args.run_button, full_system=args.index is None)
+            exercise(qmp, out, root, verifier, run_button=args.run_button, full_system=args.index is None,
+                     emulated_cpu=args.cpu_accelerator == "tcg")
     run(args, scenario, network=False, cpus=1, memory_mib=3072, usb_boot=True)
 
 

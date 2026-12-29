@@ -428,3 +428,16 @@ jobs:
             target/source-proof/*/desktop-*.png
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
+      - name: Collect paired measurements and representative frames
+        if: success() && (inputs.release_pair != 'disabled' || inputs.scheduler_pair)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-pair-summary
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/source-proof/*/results.json
+            target/source-proof/*/checkpoints.json
+            target/source-proof/first-*/desktop-selected.png
+            target/source-proof/first-*/desktop-welcome.png
+            target/source-proof/first-*/desktop-after-click.png
