@@ -672,6 +672,7 @@ impl Resources {
                 };
                 if role == Role::Script
                     && let Some(original) = self.async_classics.get(&key)
+                        .or_else(|| self.late.extended(key))
                     && !original.matches(&doc.tree.nodes[i])
                 {
                     return false;
@@ -1026,6 +1027,7 @@ impl Resources {
             }
         }
         if !prefs.external {
+            self.revoke_foreign_scripts();
             for key in core::mem::take(&mut self.backgrounds.anonymous) {
                 self.backgrounds.images.remove(&key);
                 self.seen.remove(&(Role::Background, key));
@@ -1052,6 +1054,7 @@ impl Resources {
         }
         if !prefs.scripts {
             self.scripts.clear();
+            self.late.discard_scripts();
             self.async_classics.clear();
             self.imported = None;
         }
@@ -1080,6 +1083,7 @@ impl Resources {
         }
         self.scripts.clear();
         self.async_classics.clear();
+        self.late.discard_scripts();
         self.imported = None;
         self.preloads = Default::default();
         self.replies.clear();
@@ -1185,8 +1189,12 @@ impl Resources {
             });
         }
         matches!(req.role, Role::Fetch | Role::Import)
-            || doc.tree.index(req.key).is_some()
-                && self.seen.get(&(req.role, req.key)) == Some(&req.url)
+            || doc.tree.index(req.key).is_some_and(|i| {
+                req.role != Role::Script
+                    || self.late.extended(req.key).is_none_or(|original| {
+                        req.classic(doc) && original.matches(&doc.tree.nodes[i])
+                    })
+            }) && self.seen.get(&(req.role, req.key)) == Some(&req.url)
     }
 
     fn budget(&self) -> usize {
@@ -1665,7 +1673,11 @@ impl Resources {
             if classic {
                 self.select_script_budget(|| (sys.wide_classic_scripts(), sys.large_classic_scripts()));
             }
-            if self.used >= TOTAL && (!classic || self.classic_page_room() == 0) {
+            if self.used >= TOTAL && (!classic || self.classic_page_room() == 0)
+                || request.role == Role::Script
+                    && self.late.extended(request.key).is_some()
+                    && self.script_room(true) == 0
+            {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.total += 1;

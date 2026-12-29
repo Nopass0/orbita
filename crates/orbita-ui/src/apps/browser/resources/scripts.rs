@@ -73,12 +73,12 @@ impl Resources {
         sys: &mut dyn super::SystemPort,
         abort: bool,
     ) {
-        if self.async_classics.is_empty() {
+        if self.async_classics.is_empty() && self.late.idle() {
             return;
         }
         let keep = |r: &Request| {
             r.role != Role::Script
-                || !self.async_classics.contains_key(&r.key)
+                || !(self.async_classics.contains_key(&r.key) || self.late.contains(r.key))
                 || (!abort && self.seen.get(&(r.role, r.key)) == Some(&r.url))
         };
         self.queue.retain(keep);
@@ -90,6 +90,9 @@ impl Resources {
             sys.http_cancel(entry.ticket);
             false
         });
+        if abort {
+            self.late.discard_scripts();
+        }
     }
 
     pub(in crate::apps::browser) fn select_script_budget(
@@ -152,7 +155,7 @@ impl Resources {
         let Ok(integrity) = Integrity::parse(n.get("integrity")) else {
             return false;
         };
-        if !self.admit_late(Role::Script) {
+        if !self.admit_dynamic_request(n, anonymous) {
             return false;
         }
         self.seen.insert((Role::Script, n.key), url.clone());

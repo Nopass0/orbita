@@ -190,15 +190,26 @@ fn local_script_costs() {
 #[cfg(all(target_os = "linux", not(feature = "quickjs")))]
 #[test]
 fn v8_runs_sixteen_ordered_additions_after_full_parser_queue() {
+    ordered_additions(16);
+}
+
+#[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+#[test]
+fn v8_runs_two_windows_after_full_parser_queue_with_live_timers() {
+    ordered_additions(32);
+}
+
+#[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+fn ordered_additions(count: usize) {
+    let title = alloc::format!("Loaded {count}");
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut site = Site::default();
     site.files.insert(
         "https://example.test/site.css".into(),
         ("text/css", b"main{color:#234}".to_vec()),
     );
-    let mut html = String::from(
-        "<html><head><title>Waiting</title><link rel=stylesheet href=/site.css>",
-    );
+    let mut html =
+        String::from("<html><head><title>Waiting</title><link rel=stylesheet href=/site.css>");
     html.push_str(&"<script>globalThis.inlines=(globalThis.inlines||0)+1;</script>".repeat(11));
     for i in 0..109 {
         let name = alloc::format!("part-{i}.js");
@@ -209,7 +220,7 @@ fn v8_runs_sixteen_ordered_additions_after_full_parser_queue() {
         );
         html.push_str(&alloc::format!("<script src='/{name}'></script>"));
     }
-    for i in 0..16 {
+    for i in 0..count {
         let body = alloc::format!("if(globalThis.received++!=={i}) throw Error('order');");
         site.files.insert(
             alloc::format!("https://example.test/follow-{i}.js"),
@@ -217,21 +228,32 @@ fn v8_runs_sixteen_ordered_additions_after_full_parser_queue() {
         );
     }
     html.push_str(
-        r#"</head><body><main>Queue</main><script>
+        &r#"</head><body><main>Queue</main><script>
         if(inlines!==11||parts!==109)throw Error("missing dependency");
         globalThis.received=0;
         globalThis.loads=0;
-        for(let i=0;i<16;i++) {
+        const expected=SCRIPT_COUNT;
+        let during=false;
+        function pulse() {
+            if(loads>0 && loads<expected) during=true;
+            if(loads<expected) setTimeout(pulse,4);
+        }
+        if(expected>16) setTimeout(pulse,4);
+        for(let i=0;i<expected;i++) {
             const tag=document.createElement("script");
             tag.async=false;
             tag.setAttribute("src","/follow-"+i+".js");
             tag.onload=()=>{
                 if(loads++!==i)throw Error("load sequence");
-                if(loads===16&&received===16)document.title="Loaded 16";
+                if(loads===expected&&received===expected) {
+                    if(expected>16&&!during)throw Error("timer starved");
+                    document.title="Loaded "+loads;
+                }
             };
             document.head.appendChild(tag);
         }
-        </script></body></html>"#,
+        </script></body></html>"#
+            .replace("SCRIPT_COUNT", &alloc::format!("{count}")),
     );
     let mut sys = Broker {
         replay: Some(site),
@@ -247,17 +269,28 @@ fn v8_runs_sixteen_ordered_additions_after_full_parser_queue() {
         }
         tab.poll(&mut sys);
         assert_eq!(tab.session.fault, None);
-        if tab.document.title == "Loaded 16" {
+        if tab.document.title == title {
             break;
         }
     }
-    assert_eq!(sys.requests.len(), 126);
+    assert_eq!(sys.requests.len(), 110 + count);
     assert_eq!(sys.script_origins.len(), 1);
     assert_eq!(tab.session.errors, 0);
-    assert_eq!(tab.document.title, "Loaded 16");
+    assert_eq!(tab.document.title, title);
     assert_eq!(tab.session.initial_v8_errors(), Some([0, 0, 0, 121, 0, 0]));
     assert_eq!(
         tab.session.late_v8_counts(),
-        Some([16, 0, 0, 0, 0, 0, 16, 16, 0, 0])
+        Some([
+            count as u32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            count as u32,
+            count as u32,
+            0,
+            0
+        ])
     );
 }

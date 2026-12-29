@@ -441,8 +441,8 @@ mod tests {
         session.configure(&doc, true);
         assert_eq!((session.errors, session.script_count), (0, 27));
 
-        // Spend the remaining shared slots, reject an invalid URL, then
-        // use every dedicated ticket and try to exceed both limits.
+        // Spend the remaining shared slots and reject an invalid URL.
+        // The seventeenth classic must wait for the first window to move.
         html.push_str(&"<script>1</script>".repeat(5));
         html.push_str("<script src=file:///private></script>");
         for i in 0..17 {
@@ -461,7 +461,7 @@ mod tests {
             .collect();
         session.prepare_scripts(&mut r, &doc.tree, PAGE, added.clone());
         assert_eq!(session.script_count, MAX_SCRIPTS);
-        assert_eq!(r.admission_counts(), (126, 0));
+        assert_eq!(r.admission_counts(), (127, 0));
         for bytes in 1..=16 {
             r.respond_script(&mut doc, "text/javascript", 200, bytes);
         }
@@ -470,12 +470,28 @@ mod tests {
             .collect();
         assert_eq!(&sizes[..6], &[1, 1, 1, 1, 1, 0]);
         assert!(sizes[6..22].iter().copied().eq(1..=16));
-        assert_eq!(&sizes[22..], &[0, 0, 0]);
-        assert_eq!(session.errors, 4);
+        assert_eq!(sizes.len(), 23);
+        assert_eq!(sizes[22], 0); // inline, independent of the waiting script
+        r.respond_script(&mut doc, "text/javascript", 200, 17);
+        assert_eq!(
+            session
+                .next_script(&mut r, &doc.tree)
+                .unwrap()
+                .largest_source(),
+            17
+        );
+        assert_eq!(
+            session
+                .next_script(&mut r, &doc.tree)
+                .unwrap()
+                .largest_source(),
+            0
+        );
+        assert_eq!(session.errors, 3);
         assert!(r.scripts.is_empty());
         session.prepare_scripts(&mut r, &doc.tree, PAGE, added);
         assert!(session.next_script(&mut r, &doc.tree).is_none());
-        assert_eq!(r.admission_counts(), (126, 0));
+        assert_eq!(r.admission_counts(), (127, 0));
     }
 
     #[cfg(feature = "web-timing")]

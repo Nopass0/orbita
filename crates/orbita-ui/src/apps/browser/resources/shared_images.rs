@@ -25,6 +25,9 @@ impl Resources {
         // explicit front-of-queue media segment or import.
         let style = |r: &Request| matches!(r.role, Role::Sheet | Role::StyleImport);
         let asynchronous = |r: &Request| r.role == Role::Script && self.parser_async(r.key);
+        // A late classic waiting for a slot must not occupy an HTTP
+        // lane or delay independent work, including imports and fetches.
+        let eligible = |r: &Request| r.role != Role::Script || !self.late.held(r.key);
         let mix = self.queue.front().is_some_and(style)
             && self.loading.iter().filter(|a| style(&a.request)).take(2).count() == 2
             && self.loading.iter().filter(|a| a.request.role == Role::Script).take(2).count() < 2;
@@ -32,7 +35,7 @@ impl Resources {
             && let Some(index) = self
                 .queue
                 .iter()
-                .position(|r| r.role == Role::Script && !asynchronous(r))
+                .position(|r| r.role == Role::Script && !asynchronous(r) && eligible(r))
         {
             return self.queue.remove(index);
         }
@@ -55,7 +58,8 @@ impl Resources {
         // Preserve the decoder's one-job budget without occupying a second
         // HTTP slot for an image that is already in flight.
         let available = |request: &Request| {
-            !(full_async && asynchronous(request))
+            eligible(request)
+                && !(full_async && asynchronous(request))
                 && !(self.decode.is_some()
                     && matches!(request.role, Role::Image | Role::Poster | Role::Background))
                 && !self

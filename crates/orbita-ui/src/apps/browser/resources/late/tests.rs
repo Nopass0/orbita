@@ -130,7 +130,9 @@ fn cancellations_and_failures_do_not_replenish_or_share_late_tickets() {
     for _ in 0..SCRIPTS {
         assert!(r.queue_script(PAGE, scripts.next().unwrap()));
         let req = r.next_dispatch().unwrap();
+        let key = req.key;
         r.failed(req);
+        r.settle_script(key, doc.tree.index(key).map(|i| &doc.tree.nodes[i]));
     }
     let last = scripts.next().unwrap();
     assert!(!r.queue_script(PAGE, last));
@@ -142,6 +144,181 @@ fn cancellations_and_failures_do_not_replenish_or_share_late_tickets() {
         (REQUESTS + FETCHES + SCRIPTS, IMPORT_RESERVE + 1)
     );
     assert_eq!(r.attempts, REQUESTS);
+}
+
+#[test]
+fn waiting_classics_share_one_window_and_do_not_block_fetch_or_import() {
+    let mut r = full();
+    let html = "<script src=late.js></script>".repeat(SCRIPTS + 1);
+    let mut doc = Document::html(&html, true).unwrap();
+    let keys: alloc::vec::Vec<_> = doc
+        .tree
+        .nodes
+        .iter()
+        .filter(|node| node.script())
+        .map(|node| node.key)
+        .collect();
+    for &key in &keys[..SCRIPTS] {
+        assert!(r.queue_script(PAGE, &doc.tree.nodes[doc.tree.index(key).unwrap()]));
+    }
+    assert!(!r.queue_script(
+        PAGE,
+        &doc.tree.nodes[doc.tree.index(keys[SCRIPTS]).unwrap()]
+    ));
+    for &key in &keys[..WINDOW] {
+        let req = r.next_dispatch().unwrap();
+        assert_eq!(req.key, key);
+        let url = req.url.clone();
+        r.receive(&mut doc, req, 200, url, "text/javascript", b"1".to_vec());
+    }
+    // Verified bodies still occupy their slots while JS is busy.
+    assert_eq!(r.scripts.len(), WINDOW);
+    assert!(r.next_dispatch().is_none());
+    get(&mut r, 9, "/api");
+    r.module(PAGE, "/child.mjs");
+    assert_eq!(r.next_dispatch().unwrap().role, Role::Import);
+    assert_eq!(r.next_dispatch().unwrap().role, Role::Fetch);
+    assert!(r.next_dispatch().is_none());
+    for i in 0..WINDOW {
+        let key = keys[WINDOW - 1 - i];
+        r.scripts.remove(&key).unwrap();
+        assert!(r.settle_script(key, doc.tree.nodes.get(doc.tree.index(key).unwrap())));
+        let req = r.next_dispatch().unwrap();
+        assert_eq!(req.key, keys[WINDOW + i]);
+        r.failed(req);
+        assert!(r.next_dispatch().is_none());
+    }
+    assert_eq!(r.late.scripts, SCRIPTS);
+    assert_eq!(r.late.outstanding.len(), WINDOW);
+}
+
+#[test]
+fn a_queued_continuation_is_still_bound_to_the_node_and_its_original_integrity() {
+    let mut r = full();
+    let mut html = "<script src=late.js></script>".repeat(WINDOW);
+    html.push_str("<script type=module src=module.js></script>");
+    html.push_str("<script src=bad.js integrity=bad></script>");
+    html.push_str(
+        "<script src='https://other.example.org/forbidden' crossorigin=use-credentials></script>",
+    );
+    html.push_str("<script src=bound.js integrity='sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='></script>");
+    let mut doc = Document::html(&html, true).unwrap();
+    let mut scripts = doc.tree.nodes.iter().filter(|n| n.script());
+    for _ in 0..WINDOW {
+        assert!(r.queue_script(PAGE, scripts.next().unwrap()));
+    }
+    for _ in 0..3 {
+        assert!(!r.queue_script(PAGE, scripts.next().unwrap()));
+    }
+    assert_eq!(r.late.scripts, WINDOW);
+    let last = scripts.next().unwrap();
+    assert!(r.queue_script(PAGE, last));
+    let key = last.key;
+    for _ in 0..WINDOW {
+        let req = r.next_dispatch().unwrap();
+        let released = req.key;
+        r.failed(req);
+        assert!(r.settle_script(released, None));
+    }
+    let req = r.next_dispatch().unwrap();
+    assert_eq!(req.key, key);
+    assert!(r.current(&doc, &req));
+    let i = doc.tree.index(key).unwrap();
+    doc.tree.nodes[i]
+        .attrs
+        .retain(|(name, _)| name != "integrity");
+    assert!(!r.current(&doc, &req));
+    assert!(!r.settle_script(key, Some(&doc.tree.nodes[i])));
+    assert_eq!(r.late.scripts, WINDOW + 1);
+}
+
+#[test]
+fn continuations_stop_on_exhaustion_revocation_realm_failure_and_navigation() {
+    let html = "<script src=https://other.example.org/code.js></script>".repeat(SCRIPTS);
+    let doc = Document::html(&html, true).unwrap();
+    for action in 0..5 {
+        let mut r = full();
+        let mut nodes = doc.tree.nodes.iter().filter(|n| n.script());
+        for _ in 0..WINDOW {
+            assert!(r.queue_script(PAGE, nodes.next().unwrap()));
+        }
+        if action == 0 {
+            r.classic_bytes = r.script_budget().reserve();
+            r.script_bytes = r.classic_bytes + super::super::SCRIPT_BYTES;
+            assert!(!r.queue_script(PAGE, nodes.next().unwrap()));
+            assert_eq!(r.late.scripts, WINDOW);
+            continue;
+        }
+        for n in nodes {
+            assert!(r.queue_script(PAGE, n));
+        }
+        r.loading.push(Loading {
+            request: r.queue.pop_front().unwrap(),
+            method: "GET",
+            ticket: 2,
+            started: 0,
+        });
+        match action {
+            1 => r.cancel(&mut NullSystem),
+            2 => r.reconcile_async_scripts(&mut NullSystem, true),
+            3 => r.restrict(
+                &mut NullSystem,
+                Preferences {
+                    scripts: false,
+                    ..Default::default()
+                },
+            ),
+            _ => r.restrict(
+                &mut NullSystem,
+                Preferences {
+                    external: false,
+                    ..Default::default()
+                },
+            ),
+        }
+        assert!(r.next_dispatch().is_none());
+        assert!(!r.busy());
+        assert!(r.late.idle());
+        assert_eq!(r.late.scripts, SCRIPTS);
+        assert!(r.scripts.is_empty());
+    }
+}
+
+#[test]
+fn revoking_external_access_clears_ready_code_and_preserves_local_requests() {
+    let mut r = full();
+    let mut html = "<script src=https://other.example.org/code.js></script>".repeat(WINDOW);
+    html.push_str("<script src=local.js></script>");
+    let mut doc = Document::html(&html, true).unwrap();
+    for n in doc.tree.nodes.iter().filter(|n| n.script()) {
+        assert!(r.queue_script(PAGE, n));
+    }
+    let req = r.next_dispatch().unwrap();
+    let url = req.url.clone();
+    let key = req.key;
+    r.receive(&mut doc, req, 200, url, "text/javascript", b"1".to_vec());
+    assert!(r.scripts.contains_key(&key));
+    r.restrict(
+        &mut NullSystem,
+        Preferences {
+            scripts: true,
+            external: false,
+            ..Default::default()
+        },
+    );
+    assert!(!r.scripts.contains_key(&key));
+    assert!(!r.seen.contains_key(&(Role::Script, key)));
+    let local = r.next_dispatch().unwrap();
+    assert_eq!(local.url, format!("{PAGE}local.js"));
+    assert!(r.next_dispatch().is_none());
+    // A competing resource used the final byte after this request began.
+    // No response in a later window gets a separate page budget.
+    r.used = TOTAL;
+    let key = local.key;
+    let url = local.url.clone();
+    r.receive(&mut doc, local, 200, url, "text/javascript", b"2".to_vec());
+    assert!(!r.scripts.contains_key(&key));
+    assert_eq!(r.late.scripts, WINDOW + 1);
 }
 
 #[test]

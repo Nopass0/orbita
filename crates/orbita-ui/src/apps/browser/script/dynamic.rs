@@ -221,13 +221,15 @@ impl Session {
                 source,
                 ..
             } = self.dynamic.tasks.remove(index)?;
-            let Some(i) = tree.index(key) else {
+            let element = tree.index(key).map(|i| &tree.nodes[i]);
+            let external = matches!(source, Body::Remote);
+            let current = !external || r.settle_script(key, element);
+            let Some(element) = element else {
                 r.scripts.remove(&key);
                 continue;
             };
-            let element = &tree.nodes[i];
-            let external = matches!(source, Body::Remote);
-            let accepted = element.script()
+            let accepted = current
+                && element.script()
                 && !element.has("nomodule")
                 && (!external || !element.get("src").trim().is_empty())
                 && module == element.get("type").trim().eq_ignore_ascii_case("module");
