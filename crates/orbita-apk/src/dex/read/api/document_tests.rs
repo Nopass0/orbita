@@ -137,6 +137,8 @@ fn fragment(
                     && calls.first() == Some(&Call::Navigate(Navigation::Bundle(BundleOp::Init)))
                 {
                     intents::bundle::CLASS
+                } else if opcode == 0x22 && calls.first() == Some(&Call::File(FileOp::Init)) {
+                    crate::dex::files::FILE
                 } else if opcode == 0x22 {
                     intents::INTENT
                 } else {
@@ -436,6 +438,37 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     // viewer fragment. Neither is an Activity callback.
     use classes::capture::{self, Owner};
     let unit = Tables::read(&index.parts[0], &mut link::Budget::default()).unwrap();
+    // This release obtains its filename via a URI. It does not fetch
+    // ApplicationInfo. The null, file and content branches stay distinct.
+    assert!(
+        !unit
+            .methods
+            .iter()
+            .any(|m| unit.strings[m.name] == "getApplicationInfo")
+    );
+    let file_name = (
+        "La/g;",
+        "a",
+        "(Landroid/net/Uri;Landroid/content/ContentResolver;)Ljava/lang/String;",
+        0x24f8,
+    );
+    fragment(
+        &index,
+        file_name,
+        17..21,
+        &[],
+        &[Call::Navigate(Navigation::ReadUri(UriPart::Path))],
+    );
+    fragment(
+        &index,
+        file_name,
+        23..32,
+        &[],
+        &[Call::File(FileOp::Init), Call::File(FileOp::Name)],
+    );
+    assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 21).unwrap(), 0x0938);
+    assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 22).unwrap(), 65);
+    assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 32).unwrap(), 0x0811);
     for (name, owner, preference) in [("La/a;", "La/b;", true), ("La/d;", "La/f;", false)] {
         let class = index.find(name).unwrap();
         let binding = capture::read(&unit, class.offset(&unit.d).unwrap()).unwrap();

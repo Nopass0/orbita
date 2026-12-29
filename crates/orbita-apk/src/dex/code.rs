@@ -816,7 +816,21 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if match info.call {
-                        Call::FactoryInit | Call::ProviderInit => !matches!(code, 0x70 | 0x76),
+                        Call::FactoryInit
+                        | Call::ProviderInit
+                        | Call::File(FileOp::Init | FileOp::Child | FileOp::ChildText) => {
+                            !matches!(code, 0x70 | 0x76)
+                        }
+                        Call::Catalog(CatalogOp::Owner)
+                        | Call::File(
+                            FileOp::Files
+                            | FileOp::Cache
+                            | FileOp::Absolute
+                            | FileOp::Name
+                            | FileOp::Exists
+                            | FileOp::IsFile
+                            | FileOp::IsDirectory,
+                        ) => !matches!(code, 0x6e | 0x74),
                         Call::Fragment(op) => !op.accepts(code),
                         Call::ProviderContext => !matches!(code, 0x6e | 0x74),
                         Call::FactorySuper(_) => !matches!(code, 0x6f | 0x75),

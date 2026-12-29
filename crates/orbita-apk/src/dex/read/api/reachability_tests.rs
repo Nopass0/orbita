@@ -320,6 +320,73 @@ pub(super) fn class_loader(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let id = word(loader, 4);
     let mut left = SYMBOL_BYTES;
     let mut symbols = Symbols::checked(&unit.d, &mut left).unwrap();
+    // Inspect the original Application helper separately from the
+    // installer. Its recovery path is reached only if getFilesDir returned
+    // null ten times. No test call jumps around MultiDex or grants storage.
+    let app = index
+        .class("Lorg/telegram/messenger/ApplicationLoader;")
+        .unwrap()
+        .unwrap();
+    let dir = app.method("getFilesDirFixed", "()Ljava/io/File;").unwrap();
+    assert_eq!((app.file, dir.id, dir.code_units), (1, 9430, 48));
+    assert_eq!(
+        [word(dir, 1), word(dir, 2), word(dir, 3), word(dir, 4)],
+        [0x0113, 10, 0x1035, 14]
+    );
+    assert_eq!(
+        [
+            word(dir, 5),
+            word(dir, 6),
+            word(dir, 11),
+            word(dir, 12),
+            word(dir, 13)
+        ],
+        [0x0162, 771, 0x0138, 3, 0x0111]
+    );
+    assert_eq!(
+        [word(dir, 16), word(dir, 17), word(dir, 18)],
+        [0xf128, 0x0062, 771]
+    );
+    assert_eq!(
+        [word(dir, 25), word(dir, 26), word(dir, 27)],
+        [0x0254, 4, 0x031a]
+    );
+    assert_eq!(symbols.symbol(word(dir, 28)).unwrap(), "files");
+    for (pc, opcode, packed, owner, call) in [
+        (7, 0x106e, 1, CONTEXT, Call::File(FileOp::Files)),
+        (19, 0x106e, 0, CONTEXT, Call::Catalog(CatalogOp::Owner)),
+        (
+            29,
+            0x3070,
+            0x321,
+            crate::dex::files::FILE,
+            Call::File(FileOp::ChildText),
+        ),
+        (
+            32,
+            0x106e,
+            1,
+            crate::dex::files::FILE,
+            Call::File(FileOp::MakeDirs),
+        ),
+    ] {
+        assert_eq!((word(dir, pc), word(dir, pc + 2)), (opcode, packed));
+        let target = word(dir, pc + 1);
+        let (name, sig) = symbols
+            .signature(symbols.methods.at(target).unwrap())
+            .unwrap();
+        let receiver = unit.class(unit.methods[target].class).unwrap();
+        assert_eq!(receiver, owner);
+        assert_eq!(
+            Target::framework(receiver, false, &name, &sig)
+                .unwrap()
+                .call,
+            call
+        );
+    }
+    std::println!(
+        "verified getFilesDirFixed 9430: getFilesDir, ten-attempt fallback, own dataDir/files constructor, no execution"
+    );
     // The Activity service resolves the constructor and the same two
     // interface calls. This does not authorize running this installer:
     // it locks a static field and has eleven protected ranges.

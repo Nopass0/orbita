@@ -44,6 +44,7 @@ EXAMPLES = {
     "stepsbase": ("StepsBase", "PageActivity"),
     "launchbase": ("LaunchBase", "PageActivity"),
     "launchcount": ("LaunchCount", "CountActivity"),
+    "apkpaths": ("ApkPaths", "PathActivity"),
     "bootslots": ("BootSlots", "HomeActivity"),
     "sessionowner": ("SessionOwner", "HomeActivity"),
     "typenames": ("TypeNames", "NameActivity"),
@@ -180,6 +181,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "Helper.java")
         if example == "typenames":
             classes.append(source / "NameApplication.java")
+        if example == "apkpaths":
+            classes.append(source / "PathApplication.java")
         if example == "bootslots":
             classes.extend([source / "Session.java", source / "SessionApplication.java"])
         if example == "sessionowner":
@@ -230,7 +233,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "bootslots", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example == "capture":
             dex_classes.append(root / "actions/Open.class")
@@ -357,6 +360,8 @@ if __name__ == "__main__":
                          help="build an Application inheriting attachBaseContext and onCreate across DEX files")
     samples.add_argument("--launch-count", action="store_const", dest="example", const="launchcount",
                          help="build a launch counter with static Application helpers in classes2.dex")
+    samples.add_argument("--apk-paths", action="store_const", dest="example", const="apkpaths",
+                         help="use the current installed APK and files directory in Application callbacks")
     samples.add_argument("--boot-slots", action="store_const", dest="example", const="bootslots",
                          help="build typed Application and Context slots before the super callback")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",

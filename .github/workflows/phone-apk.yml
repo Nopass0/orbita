@@ -64,7 +64,7 @@ jobs:
             test_qemu_apk_members test_qemu_apk_devices test_qemu_apk_classpath \
             test_qemu_apk_typenames test_qemu_apk_sessionowner test_qemu_apk_defaults test_qemu_apk_logbook \
             test_qemu_apk_notesize test_qemu_apk_tune test_qemu_apk_palette test_qemu_apk_window test_qemu_apk_fragment \
-            test_qemu_apk_toolbar test_qemu_apk_bootslots
+            test_qemu_apk_toolbar test_qemu_apk_bootslots test_qemu_apk_apkpaths
       - name: Build the x86-64 UEFI phone and empty delivery disk
         if: matrix.arch == 'x86_64'
         env:

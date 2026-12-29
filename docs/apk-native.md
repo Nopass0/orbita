@@ -645,6 +645,55 @@ python3 -B scripts/qemu-apk-devices.py --arm --pocket --image "$IMAGE" --ram 768
 Сценарий передаёт браузеру [подписанный пример из репозитория](../crates/orbita-apk/tests/pocket/Pocket.apk).
 При самостоятельной сборке используется новый временный ключ.
 
+### Пути установленной программы при запуске Application
+
+После обязательного вызова родителя в `attachBaseContext` и `onCreate`
+приложение может получить собственный `Context.getApplicationInfo()`.
+Поле `sourceDir` указывает на `/data/app/<ID пакета>/base.apk`.
+При открытии проверяются текущая версия APK в OrbitaFS и профиль.
+Поле `dataDir` указывает на корень личного каталога. Чтение своей записи
+не открывает список установленных приложений.
+
+[Проверка типов при запуске](../crates/orbita-apk/src/dex/read/application/paths.rs)
+различает строку пути и объект `File`. Она допускает создание ссылки
+по полученному имени и чтение свойств файла. Открытие потоков, удаление,
+создание каталогов и перечисление их содержимого в этих обработчиках
+запрещены. Имена дочерних объектов повторно проверяются при вызове
+файловой службы. Приложение не получает путь к профилю Orbita.
+
+В примере [ApkPaths](../crates/orbita-apk/tests/apkpaths/PathApplication.java)
+метод `attachBaseContext` сохраняет имя собственного APK и признак чтения.
+Метод `onCreate` сохраняет путь `dataDir/files` и имя от `getFilesDir()`.
+[Activity](../crates/orbita-apk/tests/apkpaths/PathActivity.java)
+проверяет оба пути. Нажатие **Save header** копирует первые четыре байта
+пакета в `files/header.bin`. После второго открытия проверяются длина
+и заголовок ZIP. Кнопка **Clear** удаляет файл. Третье открытие проверяет
+удаление. [Гостевой сценарий](../scripts/qemu-apk-apkpaths.py) сверяет
+весь файл личного состояния с ожидаемыми байтами и журнал событий
+в пределах одной загрузки.
+
+```sh
+cargo test --locked -p orbita-apk --lib --features storage apkpaths_screen_
+python3 -m unittest discover -s scripts -p 'test_qemu_apk_apkpaths.py'
+python3 scripts/qemu-apk-apkpaths.py --arm --ram 768 --image "$IMAGE" \
+  --verifier target/release/examples/gui_workflow_disk --out target/apkpaths-arm
+python3 scripts/qemu-apk-apkpaths.py --out target/apkpaths-x64
+```
+
+В сценарии используется подписанный пример из репозитория. Для сборки
+отдельной копии с новым ключом подходит
+`scripts/build-android-example.py --tools "$SDK" --apk-paths --out target/ApkPaths.apk`.
+Контрольная сумма такой копии будет другой.
+
+В подписанном Telegram FOSS 49279 метод `getFilesDirFixed` до десяти раз
+вызывает `getFilesDir()`. При десяти пустых ответах собирает путь
+из `getApplicationInfo().dataDir` и строки `files`, затем вызывает
+`mkdirs()`. Проверка DEX сверяет эти места. На старте клиента
+[исключение MultiDex](telegram-foss.md) возникает раньше.
+В проверенном TextViewer имя берётся из URI. Для ветви `file` отдельно
+проверяются команды `Uri.getPath()`, `File(String)` и `File.getName()`.
+Эти проверки не предоставляют разрешение на чтение произвольного файла.
+
 ### Чтение собственного APK
 
 Установленное приложение может получить один и тот же путь через

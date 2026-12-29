@@ -1,0 +1,219 @@
+//! Exercise the actual installed file version and Android private store.
+//! Calls are made to Orbita services only. No DEX runs on the host.
+use super::*;
+use crate::dex::{CatalogOp, FileOp::*, Flavor, Member};
+use crate::{Package, storage};
+use Value::{Application, BaseContext, Int, Platform as S};
+use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+
+const APK: &[u8] = include_bytes!("../../../tests/apkpaths/ApkPaths.apk");
+const ID: &str = "dev.orbita.apkpaths";
+const INSTALLED: &str = "/home/user/Android/dev.orbita.apkpaths.apk";
+
+fn package() -> Package {
+    Package::inspect(APK.to_vec()).unwrap()
+}
+
+#[test]
+fn apkpaths_screen_matches_the_current_orbitafs_version_and_only_its_private_files() {
+    let block_size = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        1024,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    );
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    let pkg = package();
+    assert_eq!(pkg.info().id, ID);
+    assert_eq!(
+        package().bind_program(&Preferences::default()).err(),
+        Some(Error::Storage)
+    );
+    assert!(storage::preferences(&fs, &pkg).is_err());
+    storage::install(&mut fs, &pkg).unwrap();
+    let bytes = storage::snapshot(&fs, INSTALLED).unwrap();
+    assert_eq!(&bytes[..], APK);
+    let current = Package::inspect_snapshot(bytes).unwrap();
+    let prefs = storage::preferences(&fs, &current).unwrap();
+    let p = current.bind_program(&prefs).unwrap();
+    let mut s = State::initial_state(&p, Intent::new(p.entry), prefs, None, None).unwrap();
+    let mut b = Budget::new(&s).unwrap();
+    for actor in [BaseContext, Application] {
+        assert!(
+            s.catalog_call(&p, CatalogOp::Owner, &[actor], &mut b)
+                .is_err()
+        );
+        assert!(s.file_call(&p, Files, &[actor], &mut b).is_err());
+    }
+    let app = p.application.as_ref().unwrap();
+    s.application_super(
+        &p,
+        Call::AppAttach,
+        app.attach.unwrap(),
+        1,
+        &[Application, BaseContext],
+    )
+    .unwrap();
+    let owner = s
+        .catalog_call(&p, CatalogOp::Owner, &[BaseContext], &mut b)
+        .unwrap();
+    assert_eq!(owner, Value::ApplicationInfo(0));
+    let source = s
+        .package_field(&p, owner, Member::SourceDir, &mut b)
+        .unwrap();
+    assert_eq!(
+        source.string_ref(&p, &s).unwrap(),
+        "/data/app/dev.orbita.apkpaths/base.apk"
+    );
+    let apk = b.files.allocate(Flavor::File).unwrap();
+    s.file_call(&p, Init, &[apk, source], &mut b).unwrap();
+    assert_eq!(
+        s.file_call(&p, CanRead, &[apk], &mut b).unwrap(),
+        Some(Int(1))
+    );
+    assert_eq!(
+        s.file_call(&p, CanWrite, &[apk], &mut b).unwrap(),
+        Some(Int(0))
+    );
+    assert!(
+        s.file_call(&p, OpenInput, &[BaseContext, S("file")], &mut b)
+            .is_err()
+    );
+    let out = b.files.allocate(Flavor::Output).unwrap();
+    assert!(s.file_call(&p, StartOutput, &[out, apk], &mut b).is_err());
+    s.application_super(&p, Call::AppCreate, app.create.unwrap(), 1, &[Application])
+        .unwrap();
+    let current = s
+        .catalog_call(&p, CatalogOp::Owner, &[Application], &mut b)
+        .unwrap();
+    assert_eq!(owner, current);
+    let data = s
+        .package_field(&p, current, Member::DataDir, &mut b)
+        .unwrap();
+    assert_eq!(
+        data.string_ref(&p, &s).unwrap(),
+        "/data/user/0/dev.orbita.apkpaths"
+    );
+    let root = b.files.allocate(Flavor::File).unwrap();
+    for bad in [
+        S("../files"),
+        S("/files"),
+        S("files/.."),
+        S("shared_prefs"),
+        S("files//x"),
+    ] {
+        assert!(
+            s.file_call(&p, ChildText, &[root, data, bad], &mut b)
+                .is_err()
+        );
+    }
+    for base in [
+        S("/data/user/0/dev.orbita.other"),
+        S("/data/user/0/dev.orbita.apkpaths2"),
+        S(INSTALLED),
+        source,
+        apk,
+    ] {
+        assert!(
+            s.file_call(&p, ChildText, &[root, base, S("files")], &mut b)
+                .is_err()
+        );
+    }
+    assert!(
+        s.file_call(&p, Child, &[root, data, S("files")], &mut b)
+            .is_err()
+    );
+    s.file_call(&p, ChildText, &[root, data, S("files")], &mut b)
+        .unwrap();
+    let direct = s
+        .file_call(&p, Files, &[Application], &mut b)
+        .unwrap()
+        .unwrap();
+    for dir in [direct, root] {
+        let path = s.file_call(&p, Absolute, &[dir], &mut b).unwrap().unwrap();
+        assert_eq!(
+            path.string_ref(&p, &s).unwrap(),
+            "/data/user/0/dev.orbita.apkpaths/files"
+        );
+    }
+    assert!(!s.preferences.dirty);
+    use crate::dex::Access::{Apply, Edit, Open, PutFlag, PutText};
+    let store = s
+        .preference(&p, Open, &[Application, S("startup"), Int(0)], &mut b)
+        .unwrap()
+        .unwrap();
+    let editor = s.preference(&p, Edit, &[store], &mut b).unwrap().unwrap();
+    for (key, path) in [("apk", apk), ("directory", root), ("root", direct)] {
+        let value = s.file_call(&p, Absolute, &[path], &mut b).unwrap().unwrap();
+        s.preference(&p, PutText, &[editor, S(key), value], &mut b)
+            .unwrap();
+    }
+    let allowed = s.file_call(&p, CanRead, &[apk], &mut b).unwrap().unwrap();
+    s.preference(&p, PutFlag, &[editor, S("readable"), allowed], &mut b)
+        .unwrap();
+    s.preference(&p, Apply, &[editor], &mut b).unwrap();
+    let input = b.files.allocate(Flavor::Input).unwrap();
+    s.file_call(&p, StartInput, &[input, apk], &mut b).unwrap();
+    let header = b.new_bytes(Int(4)).unwrap();
+    assert_eq!(
+        s.file_call(&p, ReadBlock, &[input, header], &mut b)
+            .unwrap(),
+        Some(Int(4))
+    );
+    s.file_call(&p, CloseInput, &[input], &mut b).unwrap();
+    let file = b.files.allocate(Flavor::File).unwrap();
+    s.file_call(&p, Child, &[file, root, S("header.bin")], &mut b)
+        .unwrap();
+    s.file_call(&p, StartOutput, &[out, file], &mut b).unwrap();
+    s.file_call(&p, WriteBlock, &[out, header, Int(0), Int(4)], &mut b)
+        .unwrap();
+    s.file_call(&p, CloseOutput, &[out], &mut b).unwrap();
+    b.files.finish(&mut s.preferences).unwrap();
+    let mut a = Activity {
+        program: p,
+        state: s,
+        history: Vec::new(),
+        closed: false,
+        views: Vec::new(),
+        title: String::new(),
+    };
+    assert!(a.needs_save());
+    storage::save_preferences(&mut fs, &mut a).unwrap();
+    // Cross-check the independent phone predicate on actual OrbitaFS bytes.
+    use sha2::{Digest, Sha256};
+    const STATE: &str = "/home/user/Android/.storage/dev.orbita.apkpaths.prs";
+    assert_eq!(storage::snapshot(&fs, STATE).err(), Some(Error::Storage));
+    let raw = fs.file_version(STATE).unwrap();
+    assert_eq!(raw.len(), 265);
+    assert_eq!(
+        alloc::format!("{:x}", Sha256::digest(raw.as_slice())),
+        "0c3eea3978064b04b2f1b71860ad77c121e7506ad29059a74e143f228edd0fd5"
+    );
+    let saved = storage::preferences(&fs, &pkg).unwrap();
+    let files::tree::Node::File(bytes) = &saved.files["header.bin"] else {
+        panic!()
+    };
+    assert_eq!(&bytes[..], &APK[..4]);
+    assert_eq!(&bytes[..], b"PK\x03\x04");
+    assert_eq!(saved.files.len(), 1);
+    assert_eq!(&storage::snapshot(&fs, INSTALLED).unwrap()[..], APK);
+    storage::remove(&mut fs, &pkg).unwrap();
+    storage::install(&mut fs, &pkg).unwrap();
+    assert_eq!(
+        a.state
+            .file_call(&a.program, CanRead, &[apk], &mut b)
+            .unwrap(),
+        Some(Int(0))
+    );
+    let input = b.files.allocate(Flavor::Input).unwrap();
+    assert!(
+        a.state
+            .file_call(&a.program, StartInput, &[input, apk], &mut b)
+            .is_err()
+    );
+    assert_eq!(package().bind_program(&saved).err(), Some(Error::Changed));
+}

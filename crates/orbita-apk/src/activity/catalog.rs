@@ -157,8 +157,9 @@ impl State {
         };
         Ok(match (op, params) {
             (Manager, [This | Value::Application]) => Pm,
-            (Owner, [This | Value::Application])
-                if p.catalog.first().is_some_and(|v| v.id == p.package_name) =>
+            (Owner, [actor])
+                if self.local_context(p, *actor)
+                    && p.catalog.first().is_some_and(|v| v.id == p.package_name) =>
             {
                 App(0)
             }

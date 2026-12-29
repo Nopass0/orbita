@@ -367,6 +367,24 @@ impl State {
         Location::parse(&p.package_name, &s)
     }
 
+    // The framework passes the base Context to attachBaseContext only.
+    // It becomes usable after the verified super call and cannot reach an
+    // Activity or the general stream, mutation or package-list operations.
+    pub(super) fn local_context(&self, p: &Program, actor: Value) -> bool {
+        match actor {
+            Value::This => true,
+            Value::Application => self.application_bound,
+            Value::BaseContext => {
+                p.application.as_ref().is_some_and(|a| a.attach.is_some())
+                    && self.application_bound
+                    && !self.attached
+                    && !self.initialized
+                    && !self.created
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn file_call(
         &mut self,
         p: &Program,
@@ -380,7 +398,7 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
         let answer = match op {
-            CodePath if matches!(first, This | Value::Application) => {
+            CodePath if self.local_context(p, first) => {
                 if let Some(path) = p.code_path()? {
                     b.charge(path.len())?;
                     self.keep_text(&path, &mut b.live)?
@@ -388,13 +406,10 @@ impl State {
                     Int(0)
                 }
             }
-            DataDir
-                if matches!(first, This | Value::Application)
-                    && crate::valid_id(&p.package_name) =>
-            {
+            DataDir if self.local_context(p, first) && crate::valid_id(&p.package_name) => {
                 b.files.push(File(Location::Data))?
             }
-            Files | Cache if matches!(first, This | Value::Application) => b
+            Files | Cache if self.local_context(p, first) => b
                 .files
                 .push(File(Location::Stored(Path::root(op == Cache))))?,
             ContextList if matches!(first, This | Value::Application) => {
@@ -445,9 +460,13 @@ impl State {
                     _ => return Err(Bad.into()),
                 }
             }
-            Init | Child => {
-                let mut path = self.private_path(p, arg(1)?, b)?;
-                if op == Child {
+            Init | Child | ChildText => {
+                let base = arg(1)?;
+                if matches!(base, Value::Private(_) | Value::ListedFile(..)) != (op == Child) {
+                    return Err(Bad.into());
+                }
+                let mut path = self.private_path(p, base, b)?;
+                if op != Init {
                     let text = arg(2)?.string_ref(p, self)?;
                     b.charge(text.len())?;
                     path = path.child(&text)?;

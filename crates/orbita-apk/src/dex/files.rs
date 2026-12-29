@@ -25,6 +25,7 @@ pub(crate) enum FileOp {
     OpenOutput,
     Init,
     Child,
+    ChildText,
     ParentName,
     Parent,
     Name,
@@ -105,11 +106,8 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
             OpenOutput
         }
         (FILE, "<init>", "(Ljava/lang/String;)V") => Init,
-        (
-            FILE,
-            "<init>",
-            "(Ljava/io/File;Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/lang/String;)V",
-        ) => Child,
+        (FILE, "<init>", "(Ljava/io/File;Ljava/lang/String;)V") => Child,
+        (FILE, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V") => ChildText,
         (FILE, "getName", "()Ljava/lang/String;") => Name,
         (FILE, "getParent", "()Ljava/lang/String;") => ParentName,
         (FILE, "getParentFile", "()Ljava/io/File;") => Parent,

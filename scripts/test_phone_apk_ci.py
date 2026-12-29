@@ -185,13 +185,21 @@ class PhoneCi(unittest.TestCase):
         start = ((14, 17), (2, 2), (17, 21))
         self.assertEqual(calls, (*start, (13, 16), (17, 20), (13, 16), *start))
 
+    def test_original_apk_header_survives_only_until_private_file_is_deleted(self):
+        argv, frames, calls = ci.scenario("apkpaths")
+        self.assertEqual(argv, ["qemu-apk-apkpaths.py"])
+        self.assertEqual(frames, ("opened", "saved", "reopened", "cleared", "rechecked"))
+        start = ((51, 53), (2, 2))
+        self.assertEqual(calls, (*start, (54, 70), (76, 118), *start, (69, 108),
+                                 (50, 65), *start, (54, 70)))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

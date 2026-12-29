@@ -945,7 +945,14 @@ impl Package {
     /// Start with the owning profile's private preferences. A populated
     /// snapshot from another APK cannot be supplied to this application.
     pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
-        self.check_profile(&prefs)?;
+        let program = self.bind_program(&prefs)?;
+        Activity::new(program, prefs)
+    }
+
+    // Read-only admission. Tests can exercise the exact binding and services
+    // independently without executing an APK on the build machine.
+    fn bind_program(self, prefs: &Preferences) -> Result<dex::Program> {
+        self.check_profile(prefs)?;
         let program = self.program?;
         #[cfg(feature = "storage")]
         let program = {
@@ -960,7 +967,7 @@ impl Package {
         if program.reads_source {
             return Err(Error::Storage);
         }
-        Activity::new(program, prefs)
+        Ok(program)
     }
 }
 

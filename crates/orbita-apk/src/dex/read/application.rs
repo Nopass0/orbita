@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) mod owner;
+mod paths;
 mod preferences;
 pub(super) use preferences::guarded_preferences;
 
@@ -355,6 +356,8 @@ pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
     if matches!(
         target.call,
         Call::Preferences(Access::Open)
+            | Call::Catalog(CatalogOp::Owner)
+            | Call::File(FileOp::DataDir | FileOp::Files | FileOp::Cache | FileOp::CodePath)
             | Call::ApplicationContext
             | Call::GetClassLoader
             | Call::GetPackageName
@@ -561,16 +564,7 @@ fn body_with_contexts(
     mut helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     use Call::*;
-    #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    enum Kind {
-        #[default]
-        Other,
-        Context,
-        Null,
-        Literal,
-        Loader,
-        Class,
-    }
+    use paths::Kind;
     let mut values = [Kind::Other; MAX_REGISTERS];
     let mut mask = initialized;
     while mask != 0 {
@@ -591,9 +585,19 @@ fn body_with_contexts(
             Op::Const(dst, _) | Op::Literal { dst, .. } | Op::Math { dst, .. } => {
                 values[usize::from(dst)] = Kind::Other
             }
-            Op::Move(dst, src) => values[usize::from(dst)] = values[usize::from(src)],
+            Op::Move(dst, src) if values[usize::from(src)] != Kind::NewFile => {
+                values[usize::from(dst)] = values[usize::from(src)]
+            }
             Op::Result(dst) => values[usize::from(dst)] = previous,
             Op::Nop => {}
+            Op::PackageRead { .. }
+            | Op::NewPrivate(..)
+            | Op::Invoke {
+                target: Catalog(_) | File(_),
+                ..
+            } if matches!(kind, AppAttach | AppCreate) => {
+                result = paths::verify(op, &mut values)?;
+            }
             Op::StaticContext {
                 store: true,
                 register,

@@ -1065,6 +1065,14 @@ fn event_counter<'a>(
     program: &'a crate::dex::Program,
     sites: &'a [Vec<bool>],
 ) -> impl Fn(usize, &[bool]) -> (usize, usize) + 'a {
+    bounded_event_counter(program, sites, 64)
+}
+
+fn bounded_event_counter<'a>(
+    program: &'a crate::dex::Program,
+    sites: &'a [Vec<bool>],
+    limit: usize,
+) -> impl Fn(usize, &[bool]) -> (usize, usize) + 'a {
     use crate::dex::Call;
     // Sum gate sites on the specified D8 paths. A local call and its
     // callee's return both belong to the event that invoked the helper.
@@ -1073,7 +1081,7 @@ fn event_counter<'a>(
         let mut pending = vec![(entry, 0)];
         let (mut calls, mut steps) = (0, 0);
         while let Some((id, pc)) = pending.pop() {
-            assert!(steps < 64);
+            assert!(steps < limit);
             steps += 1;
             calls += usize::from(sites[id][pc]);
             let op = &program.methods[id].as_ref().unwrap().ops[pc];
@@ -1322,7 +1330,7 @@ fn signed_pocket_uses_the_owner_field_and_data_directory_in_both_native_images()
     assert!(!package.requests_installed_packages());
     let program = package.program.as_ref().unwrap();
     let services = inherited_services(program);
-    let mut counts = [0; 4];
+    let mut counts = [0; 5];
     for (slot, method) in program.methods.iter().enumerate() {
         let Some(body) = method else { continue };
         for (ip, op) in body.ops.iter().enumerate() {
@@ -1345,13 +1353,18 @@ fn signed_pocket_uses_the_owner_field_and_data_directory_in_both_native_images()
                     argc: 3,
                     ..
                 } => 3,
+                Op::Invoke {
+                    target: Call::File(FileOp::ChildText),
+                    argc: 3,
+                    ..
+                } => 4,
                 _ => continue,
             };
             assert!(services[slot][ip]);
             counts[index] += 1;
         }
     }
-    assert_eq!(counts, [1, 1, 2, 3]);
+    assert_eq!(counts, [1, 1, 2, 2, 1]);
 }
 
 #[test]
@@ -1924,4 +1937,84 @@ fn signed_bootslots_screen_keeps_the_super_order_and_secondary_context_helper() 
     let clicks = &p.xml_clicks[&home.init];
     assert_eq!(count(clicks["clear"], &[false]), (13, 16));
     assert_eq!(count(clicks["open"], &[false, false, true]), (17, 20));
+}
+
+#[test]
+fn signed_apkpaths_screen_authenticates_the_application_and_file_sites_on_both_targets() {
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/apkpaths/ApkPaths.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    assert!(!package.requests_installed_packages());
+    assert!(package.uses_preferences());
+    let p = package.program.as_ref().unwrap();
+    assert!(p.reads_source && p.reads_owner && !p.reads_catalog);
+    let app = p.application.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 140);
+    let home = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&home.init];
+    // The first three callbacks share one application event. Verify the
+    // exact native sites of both startup paths before counting the taps.
+    use crate::dex::{Call, CatalogOp, Member};
+    for (id, wanted) in [
+        (app.attach.unwrap(), Member::SourceDir),
+        (app.create.unwrap(), Member::DataDir),
+    ] {
+        let mut imports = [0; 2];
+        for (ip, op) in p.methods[id].as_ref().unwrap().ops.iter().enumerate() {
+            let at = match *op {
+                Op::Invoke {
+                    target: Call::Catalog(CatalogOp::Owner),
+                    argc: 1,
+                    ..
+                } => 0,
+                Op::PackageRead { member, .. } if member == wanted => 1,
+                _ => continue,
+            };
+            assert!(sites[id][ip]);
+            imports[at] += 1;
+        }
+        assert_eq!(imports, [1, 1]);
+    }
+    for (label, expected, entry, path) in [
+        ("init", (2, 2), app.init, &[][..]),
+        ("attach", (23, 24), app.attach.unwrap(), &[]),
+        ("create", (26, 27), app.create.unwrap(), &[]),
+        ("screen", (2, 2), home.init, &[]),
+        (
+            "ready",
+            (54, 70),
+            home.create,
+            &[false, false, false, true, false, true, true, true, false],
+        ),
+        (
+            "saved",
+            (76, 118),
+            clicks["save"],
+            &[
+                false, false, false, true, false, true, false, false, true, true, true, false,
+                false, false, false,
+            ],
+        ),
+        (
+            "opened",
+            (69, 108),
+            home.create,
+            &[
+                false, false, false, true, false, true, true, true, true, false, false, false,
+                false,
+            ],
+        ),
+        (
+            "cleared",
+            (50, 65),
+            clicks["clear"],
+            &[
+                false, false, false, true, false, true, true, false, true, false,
+            ],
+        ),
+    ] {
+        assert_eq!(count(entry, path), expected, "{label}");
+    }
 }
