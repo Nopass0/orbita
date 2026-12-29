@@ -1400,3 +1400,49 @@ fn signed_installed_apk_paths_and_reads_are_services_in_both_native_images() {
     }
     assert!(seen.into_iter().all(|present| present));
 }
+
+#[test]
+fn signed_members_monitors_and_both_button_outcomes_emit_native_service_sites() {
+    use crate::dex::{Call, GroupOp, SetOp};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/members/Members.apk").to_vec())
+            .unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let screen = &p.screens[&p.entry];
+    let clicks = &p.xml_clicks[&screen.init];
+    assert_eq!(count(screen.init, &[]), (5, 5));
+    assert_eq!(count(screen.create, &[]), (10, 12));
+    for (name, expected) in [("check", SetOp::Contains), ("add", SetOp::Add)] {
+        let id = clicks[name];
+        let m = p.methods[id].as_ref().unwrap();
+        let [
+            _,
+            Op::Monitor {
+                enter: true,
+                register: a,
+            },
+            _,
+            Op::Invoke {
+                target: Call::Group(GroupOp::SetInterface(kind)),
+                args,
+                ..
+            },
+            _,
+            Op::Monitor {
+                enter: false,
+                register: b,
+            },
+            ..,
+        ] = &m.ops[..]
+        else {
+            panic!()
+        };
+        assert_eq!((*kind, *a, *b), (expected, args[0], args[0]));
+        assert!(sites[id][1] && sites[id][3] && sites[id][5]);
+        assert_eq!(count(id, &[true]), (10, 11));
+        assert_eq!(count(id, &[false]), (10, 12));
+    }
+}

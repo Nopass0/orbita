@@ -49,6 +49,25 @@ impl Compiler<'_> {
         guard: Option<read::io::Pending>,
         _startup: bool,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
+        self.decode(guard, _startup, None)
+    }
+
+    pub(super) fn synchronized(
+        mut self,
+        scope: read::monitor::Pending,
+    ) -> Result<(Vec<Op>, Option<Guard>)> {
+        // Remove only the proven monitor cleanup. Shortening the code
+        // extent before decoding also rejects all jumps into the handler.
+        self.words = self.words.get(..scope.handler * 2).ok_or(Bad)?;
+        self.decode(None, false, Some(scope))
+    }
+
+    fn decode(
+        self,
+        guard: Option<read::io::Pending>,
+        _startup: bool,
+        scope: Option<read::monitor::Pending>,
+    ) -> Result<(Vec<Op>, Option<Guard>)> {
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
@@ -84,6 +103,10 @@ impl Compiler<'_> {
             let long = |value: Long| value.checked(self.registers).map(Op::Long);
             let op = match code {
                 0x00 if high == 0 => Op::Nop,
+                0x1d | 0x1e if scope.is_some() => Op::Monitor {
+                    enter: code == 0x1d,
+                    register: a()?,
+                },
                 0x01 | 0x07 => Op::Move(x()?, y()?),
                 0x02 | 0x08 => Op::Move(a()?, self.reg(take()?)?),
                 0x03 | 0x09 if high == 0 => Op::Move(self.reg(take()?)?, self.reg(take()?)?),
@@ -117,6 +140,7 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
+                            | Call::Group(GroupOp::SetInterface(_) | GroupOp::SetVirtual(_))
                             | Call::File(
                                 FileOp::Rename
                                     | FileOp::CanRead
@@ -403,6 +427,8 @@ impl Compiler<'_> {
                         Op::NewClient(a()?)
                     } else if ty == collections::ARRAY {
                         Op::NewGroup(a()?, GroupKind::List)
+                    } else if ty == collections::HASH_SET {
+                        Op::NewGroup(a()?, GroupKind::HashSet)
                     } else if ty == collections::ATOMIC {
                         Op::NewGroup(a()?, GroupKind::Atomic)
                     } else if let Some(kind) = ScalarKind::of(ty) {
@@ -918,6 +944,9 @@ impl Compiler<'_> {
                 }
                 _ => return Err(Bad),
             }
+        }
+        if let Some(scope) = scope {
+            scope.resolve(&starts, &ops, self.fields, self.registers, self.words)?;
         }
         let guard = guard.map(|g| g.resolve(&starts, &ops)).transpose()?;
         Ok((ops, guard))

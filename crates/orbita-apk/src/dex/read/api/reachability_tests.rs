@@ -320,6 +320,76 @@ pub(super) fn class_loader(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let id = word(loader, 4);
     let mut left = SYMBOL_BYTES;
     let mut symbols = Symbols::checked(&unit.d, &mut left).unwrap();
+    // The Activity service resolves the constructor and the same two
+    // interface calls. This does not authorize running this installer:
+    // it locks a static field and has eleven protected ranges.
+    let init = method(766);
+    let code = files.code_offset.unwrap();
+    assert_eq!(unit.d.u16(code + 6).unwrap(), 11);
+    assert_eq!((word(init, 5), word(init, 6)), (0x0069, 141));
+    assert_eq!(
+        (word(files, 0), word(files, 1), word(files, 2)),
+        (0x0062, 141, 0x001d)
+    );
+    assert_eq!(
+        (
+            word(files, 6),
+            word(files, 7),
+            word(files, 8),
+            word(files, 9),
+            word(files, 10)
+        ),
+        (0x010a, 0x0138, 4, 0x001e, 0x000e)
+    );
+    assert_eq!(
+        (
+            word(files, 14),
+            word(files, 15),
+            word(files, 16),
+            word(files, 17),
+            word(files, 18),
+            word(files, 19)
+        ),
+        (0x0160, 45, 0x0213, 20, 0x2137, 63)
+    );
+    assert_eq!(
+        (word(files, 163), word(files, 164), word(files, 165)),
+        (0x010d, 0x001e, 0x0127)
+    );
+    for (body, pc, opcode, packed, owner, expected) in [
+        (init, 2, 0x1070, 0, "Ljava/util/HashSet;", GroupOp::NewSet),
+        (
+            files,
+            3,
+            0x2072,
+            0x00a0,
+            "Ljava/util/Set;",
+            GroupOp::SetInterface(SetOp::Contains),
+        ),
+        (
+            files,
+            11,
+            0x2072,
+            0x00a0,
+            "Ljava/util/Set;",
+            GroupOp::SetInterface(SetOp::Add),
+        ),
+    ] {
+        assert_eq!((word(body, pc), word(body, pc + 2)), (opcode, packed));
+        let target = word(body, pc + 1);
+        let (name, sig) = symbols
+            .signature(symbols.methods.at(target).unwrap())
+            .unwrap();
+        let receiver = unit.class(unit.methods[target].class).unwrap();
+        assert_eq!(receiver, owner);
+        assert_eq!(
+            Target::framework(receiver, false, &name, &sig)
+                .unwrap()
+                .call,
+            Call::Group(expected)
+        );
+        assert!(expected.accepts_invoke(opcode as u8));
+    }
     let (name, proto) = symbols.signature(symbols.methods.at(id).unwrap()).unwrap();
     let ty = unit.class(unit.methods[id].class).unwrap();
     assert_eq!(ty, CONTEXT);

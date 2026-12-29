@@ -12,6 +12,8 @@ mod bundle;
 mod chooser;
 mod external;
 pub(super) use external::WebScope;
+#[cfg(test)]
+mod members_tests;
 mod share;
 pub use share::ShareText;
 mod uri;

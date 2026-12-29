@@ -4,6 +4,8 @@ use super::*;
 
 pub(super) const ARRAY: &str = "Ljava/util/ArrayList;";
 pub(super) const LIST: &str = "Ljava/util/List;";
+pub(super) const HASH_SET: &str = "Ljava/util/HashSet;";
+pub(super) const SET: &str = "Ljava/util/Set;";
 pub(super) const ATOMIC: &str = "Ljava/util/concurrent/atomic/AtomicReference;";
 
 pub(super) const NUMBER: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
@@ -65,13 +67,27 @@ impl ScalarOp {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroupKind {
     List,
+    HashSet,
     Atomic,
     Scalar(ScalarKind),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SetOp {
+    Add,
+    Contains,
+    Size,
+    Empty,
+    Remove,
+    Clear,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroupOp {
     New,
+    NewSet,
+    SetVirtual(SetOp),
+    SetInterface(SetOp),
     Capacity,
     Copy,
     Add,
@@ -101,13 +117,15 @@ impl GroupOp {
     pub(super) fn accepts_invoke(self, code: u8) -> bool {
         match self {
             Self::New
+            | Self::NewSet
             | Self::Capacity
             | Self::Copy
             | Self::NewRef
             | Self::Scalar(_, ScalarOp::Init) => {
                 matches!(code, 0x70 | 0x76)
             }
-            Self::Scalar(..) => matches!(code, 0x6e | 0x74),
+            Self::Scalar(..) | Self::SetVirtual(_) => matches!(code, 0x6e | 0x74),
+            Self::SetInterface(_) => matches!(code, 0x72 | 0x78),
             _ => !matches!(code, 0x70 | 0x76),
         }
     }
@@ -116,6 +134,23 @@ impl GroupOp {
 pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     use GroupOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
+        (HASH_SET, "<init>", "()V") => NewSet,
+        (SET | HASH_SET, name, signature) => {
+            let operation = match (name, signature) {
+                ("add", "(Ljava/lang/Object;)Z") => SetOp::Add,
+                ("contains", "(Ljava/lang/Object;)Z") => SetOp::Contains,
+                ("remove", "(Ljava/lang/Object;)Z") => SetOp::Remove,
+                ("size", "()I") => SetOp::Size,
+                ("isEmpty", "()Z") => SetOp::Empty,
+                ("clear", "()V") => SetOp::Clear,
+                _ => return None,
+            };
+            if owner == SET {
+                SetInterface(operation)
+            } else {
+                SetVirtual(operation)
+            }
+        }
         (ARRAY, "<init>", "()V") => New,
         (ARRAY, "<init>", "(I)V") => Capacity,
         (ARRAY, "<init>", "(Ljava/util/Collection;)V") => Copy,
@@ -263,6 +298,80 @@ mod scalar_tests {
                 counts[0],
                 counts[1]
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod set_tests {
+    use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn signed_members_java_inventory_uses_the_same_resolver() {
+        let bytes = include_bytes!("../../tests/members/Members.apk");
+        let report = crate::AndroidApi::inspect_java(bytes).unwrap();
+        assert_eq!(report.files, 1);
+        for key in [
+            "Ljava/util/HashSet;-><init>()V",
+            "Ljava/util/Set;->add(Ljava/lang/Object;)Z",
+            "Ljava/util/Set;->contains(Ljava/lang/Object;)Z",
+        ] {
+            assert_eq!(report.methods.get(key), Some(&true), "{key}");
+        }
+    }
+
+    #[test]
+    fn signed_members_set_methods_require_exact_owners_and_call_forms() {
+        for owner in [SET, HASH_SET] {
+            for (name, desc, count) in [
+                ("add", "(Ljava/lang/Object;)Z", 1),
+                ("contains", "(Ljava/lang/Object;)Z", 1),
+                ("remove", "(Ljava/lang/Object;)Z", 1),
+                ("size", "()I", 0),
+                ("isEmpty", "()Z", 0),
+                ("clear", "()V", 0),
+                ("<init>", "()V", 0),
+            ] {
+                let p = Proto {
+                    descriptor: desc.into(),
+                    count,
+                };
+                let target = resolve(owner, name, &p);
+                if owner == SET && name == "<init>" {
+                    assert!(target.is_none());
+                    continue;
+                }
+                let t = target.unwrap();
+                let Call::Group(op) = t.call else { panic!() };
+                assert_eq!(
+                    (t.argc, t.returns, t.is_static),
+                    (count + 1, !desc.ends_with(")V"), false)
+                );
+                for code in [0x6e, 0x6f, 0x70, 0x71, 0x72, 0x74, 0x75, 0x76, 0x77, 0x78] {
+                    let valid = if name == "<init>" {
+                        matches!(code, 0x70 | 0x76)
+                    } else if owner == SET {
+                        matches!(code, 0x72 | 0x78)
+                    } else {
+                        matches!(code, 0x6e | 0x74)
+                    };
+                    assert_eq!(op.accepts_invoke(code), valid);
+                }
+            }
+        }
+        for (owner, name, desc) in [
+            (SET, "contains", "(Ljava/lang/String;)Z"),
+            (SET, "add", "(Ljava/lang/Object;)V"),
+            (HASH_SET, "add", "(I)Z"),
+            ("Lapp/Set;", "add", "(Ljava/lang/Object;)Z"),
+            (SET, "get", "(I)Ljava/lang/Object;"),
+        ] {
+            let p = Proto {
+                descriptor: desc.into(),
+                count: 1,
+            };
+            assert!(resolve(owner, name, &p).is_none());
         }
     }
 }

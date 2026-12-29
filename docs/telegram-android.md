@@ -82,6 +82,23 @@ SHA-256 файла. Расхождение или отказ любой пров
 компонент для первого экрана. Вариант сборки, итоговый манифест, выбранный
 ABI и доступность отдельных сервисов нужно проверять у конкретного APK.
 
+### Подключение контекста в Standalone 13.4.6
+
+В [манифесте Standalone](https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj_AppStandalone/src/main/AndroidManifest.xml#L4)
+указан [ApplicationLoaderImpl](https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj_AppStandalone/src/main/java/org/telegram/messenger/ApplicationLoaderImpl.java#L33).
+Метод [attachBaseContext родителя](https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java#L74-L77)
+вызывает только реализацию суперкласса. В этой ревизии на данном
+пути нет [вызова установщика AndroidX из Telegram-FOSS](telegram-foss.md#условия-возврата-из-multidex).
+Gradle при этом формирует несколько DEX.
+
+В [onCreate](https://github.com/TelegramMessenger/Telegram-Android/blob/4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java#L268-L317)
+программа получает контекст приложения и проверяет, запущен ли отдельный
+процесс виджета. Основной процесс проходит через `AndroidUtilities`
+и далее вызывает `NativeLoader.initNativeLibs`. Для проверки по самому
+выпуску 74219 нужны сверка подписи, проверка итогового манифеста
+и разбор фактических методов в DEX. Изучение исходников не подтверждает
+возврат из этих методов или появление окна в Orbita.
+
 ## Telegram X для Android
 
 Взята универсальная сборка из

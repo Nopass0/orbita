@@ -60,6 +60,7 @@ EXAMPLES = {
     "returning": ("Returning", "ReturningActivity"),
     "queue": ("Queue", "QueueActivity"),
     "atomic": ("Tickets", "TicketActivity"),
+    "members": ("Members", "MemberActivity"),
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
@@ -281,6 +282,8 @@ if __name__ == "__main__":
                          help="build a launch counter with static Application helpers in classes2.dex")
     samples.add_argument("--session-owner", action="store_const", dest="example", const="sessionowner",
                          help="build two Activities sharing the Application context across DEX files")
+    samples.add_argument("--members", action="store_const", dest="example", const="members",
+                         help="build a signed Activity with a synchronized HashSet")
     samples.add_argument("--class-path", action="store_const", dest="example", const="classpath",
                          help="resolve class loader names across DEX files")
     samples.add_argument("--type-names", action="store_const", dest="example", const="typenames",

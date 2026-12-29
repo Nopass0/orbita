@@ -548,6 +548,9 @@ pub(super) fn read(
                     (false, collections::LIST | collections::ARRAY) if screen => {
                         Field::Group(GroupKind::List)
                     }
+                    (false, collections::SET | collections::HASH_SET) if screen => {
+                        Field::Group(GroupKind::HashSet)
+                    }
                     (false, collections::ATOMIC) if screen => Field::Group(GroupKind::Atomic),
                     (false, ty @ (collections::NUMBER | collections::FLAG)) if screen => {
                         Field::Group(GroupKind::Scalar(ScalarKind::of(ty).ok_or(Bad)?))

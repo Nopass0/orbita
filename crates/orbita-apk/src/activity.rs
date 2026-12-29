@@ -1246,6 +1246,7 @@ impl State {
             budget.reservation = Some(p.image.as_ref().ok_or(Bad)?.test_reserve()?);
         }
         let mut stack = vec![first];
+        let mut monitor = collections::Monitor::default();
         while budget.steps > 0 {
             let frame = stack.last_mut().ok_or(Bad)?;
             let method = p.methods[frame.method].as_ref().ok_or(Bad)?;
@@ -1289,6 +1290,13 @@ impl State {
                     all(target_os = "none", target_arch = "aarch64")
                 )))]
                 Op::Nop => {}
+                Op::Monitor { enter, register } => monitor.transition(
+                    enter,
+                    frame.method,
+                    frame.get(register)?,
+                    &self.groups,
+                    budget,
+                )?,
                 Op::DiscardException(reg) => {
                     if !core::mem::take(&mut frame.caught_exception) {
                         return Err(Bad);
@@ -1847,6 +1855,9 @@ impl State {
                             None
                         }
                         Call::Group(op) => {
+                            if !monitor.permits(frame.method, params) {
+                                return Err(Bad);
+                            }
                             frame.result = self.group_call(p, op, params, budget)?;
                             None
                         }
@@ -2040,6 +2051,9 @@ impl State {
                     }
                 }
                 Op::Return(_) | Op::WideReturn(_) => {
+                    if monitor.held() {
+                        return Err(Bad);
+                    }
                     let value = match op {
                         Op::Return(r) => r.map(|r| frame.get(r)).transpose()?,
                         Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),

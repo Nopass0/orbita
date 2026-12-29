@@ -2,7 +2,7 @@
 //! grants. Lists are flat, references are scoped to this Activity, and the
 //! Activity serializes events. No threads or host pointers are exposed.
 use super::*;
-use crate::dex::{CatalogOp, GroupKind as Kind, GroupOp as Op, ScalarKind, ScalarOp};
+use crate::dex::{CatalogOp, GroupKind as Kind, GroupOp as Op, ScalarKind, ScalarOp, SetOp};
 
 pub(super) const SLOTS: usize = 12;
 const ITEMS: usize = 64;
@@ -13,12 +13,61 @@ const ITEMS: usize = 64;
 enum Cell {
     Vacant,
     References(Vec<Value>),
+    // A list or an AtomicReference handle must never access set members.
+    Members(Vec<Value>),
     Scalar(ScalarKind, i32),
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Groups {
     cells: Vec<Cell>,
+}
+
+// One Activity runs one event at a time. Its set cannot be shared with
+// other Activities or threads. The lock lives on the event's Rust stack,
+// so any failure releases it and propagates the original error.
+#[derive(Default)]
+pub(super) struct Monitor(Option<(usize, u8)>);
+
+impl Monitor {
+    pub(super) fn transition(
+        &mut self,
+        enter: bool,
+        method: usize,
+        receiver: Value,
+        groups: &Groups,
+        budget: &Budget,
+    ) -> Result<()> {
+        let Value::Group(Kind::HashSet, id) = receiver else {
+            return Err(Bad);
+        };
+        if budget.groups.get(usize::from(id)) != Some(&true) {
+            return Err(Bad);
+        }
+        groups.ready(Kind::HashSet, id)?;
+        if enter {
+            if self.0.is_some() {
+                return Err(Bad);
+            }
+            self.0 = Some((method, id));
+        } else {
+            if self.0 != Some((method, id)) {
+                return Err(Bad);
+            }
+            self.0 = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn permits(&self, method: usize, args: &[Value]) -> bool {
+        self.0.is_none_or(|(owner, id)| {
+            method == owner && args.first() == Some(&Value::Group(Kind::HashSet, id))
+        })
+    }
+
+    pub(super) fn held(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 impl Groups {
@@ -44,7 +93,7 @@ impl Groups {
                     .iter()
                     .any(|v| matches!(v, Value::Group(_, i) if usize::from(*i) == id));
                 match slot {
-                    Cell::References(values) if live => Some(values),
+                    Cell::References(values) | Cell::Members(values) if live => Some(values),
                     _ => None,
                 }
             })
@@ -69,6 +118,7 @@ impl Groups {
                 Ok(())
             }
             (Kind::List | Kind::Atomic, Some(Cell::References(_))) => Ok(()),
+            (Kind::HashSet, Some(Cell::Members(_))) => Ok(()),
             _ => Err(Bad),
         }
     }
@@ -230,6 +280,18 @@ impl State {
                 return self.groups.scalar(id, actual, call, tail);
             }
             (Kind::Scalar(_), _) | (_, Scalar(..)) => return Err(Bad),
+            (Kind::HashSet, NewSet) if tail.is_empty() => {
+                let cell = self.groups.cells.get_mut(usize::from(id)).ok_or(Bad)?;
+                if !matches!(cell, Cell::Vacant) {
+                    return Err(Bad);
+                }
+                *cell = Cell::Members(Vec::new());
+                return Ok(None);
+            }
+            (Kind::HashSet, SetInterface(operation) | SetVirtual(operation)) => {
+                return self.members(p, id, operation, tail, b);
+            }
+            (Kind::HashSet, _) | (_, NewSet | SetInterface(_) | SetVirtual(_)) => return Err(Bad),
             (Kind::Atomic, _) => return self.atomic(id, op, tail),
             (Kind::List, _) => {}
         }
@@ -340,6 +402,67 @@ impl State {
             _ => return Err(Bad),
         };
         Ok(Some(result))
+    }
+
+    // A bounded flat set uses Java value equality for the same immutable
+    // elements as lists. No application hashCode or equals callback runs.
+    fn members(
+        &mut self,
+        p: &Program,
+        id: u8,
+        op: SetOp,
+        args: &[Value],
+        budget: &mut Budget,
+    ) -> Result<Option<Value>> {
+        use SetOp::*;
+        let slot = usize::from(id);
+        let Some(Cell::Members(values)) = self.groups.cells.get(slot) else {
+            return Err(Bad);
+        };
+        let len = values.len();
+        let found = match (op, args) {
+            (Size, []) => return Ok(Some(Value::Int(len as i32))),
+            (Empty, []) => return Ok(Some(Value::Int(i32::from(len == 0)))),
+            (Clear, []) => None,
+            (Contains | Add | Remove, &[v]) => {
+                let key = item(v)?;
+                budget.charge(len)?;
+                let mut index = None;
+                for (i, &old) in values.iter().enumerate() {
+                    if self.group_equals(p, budget, old, key)? {
+                        index = Some(i);
+                        break;
+                    }
+                }
+                index
+            }
+            _ => return Err(Bad),
+        };
+        let Some(Cell::Members(values)) = self.groups.cells.get_mut(slot) else {
+            return Err(Bad);
+        };
+        let changed = match (op, found) {
+            (Add, None) => {
+                if len >= ITEMS {
+                    return Err(Error::Budget);
+                }
+                budget.charge(1)?;
+                values.push(args[0]);
+                true
+            }
+            (Remove, Some(i)) => {
+                values.swap_remove(i);
+                true
+            }
+            (Clear, _) => {
+                budget.charge(len)?;
+                values.clear();
+                return Ok(None);
+            }
+            (Contains, _) => found.is_some(),
+            _ => false,
+        };
+        Ok(Some(Value::Int(i32::from(changed))))
     }
 
     fn atomic(&mut self, id: u8, op: Op, args: &[Value]) -> Result<Option<Value>> {

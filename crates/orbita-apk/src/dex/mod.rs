@@ -1,7 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
 mod collections;
-pub(crate) use collections::{GroupKind, GroupOp, ScalarKind, ScalarOp};
+pub(crate) use collections::{GroupKind, GroupOp, ScalarKind, ScalarOp, SetOp};
 mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
 mod catalog;
@@ -414,6 +414,10 @@ pub(super) enum Op {
     Startup(StartupOp),
     Nop,
     DiscardException(u8),
+    Monitor {
+        enter: bool,
+        register: u8,
+    },
     Move(u8, u8),
     Result(u8),
     WideResult(u8),

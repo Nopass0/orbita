@@ -29,6 +29,7 @@ mod inheritance;
 mod instances;
 pub(super) mod io;
 mod link;
+pub(super) mod monitor;
 mod registry;
 mod resource_ids;
 use super::*;
@@ -874,7 +875,32 @@ impl<'a> Tables<'a> {
             let outs = d.u16(p + 4)?;
             let count = d.word(p + 12)?;
             let tries = d.u16(p + 6)?;
-            if tries > 1
+            let synchronized = if tries == 2 {
+                // Resolve the local class index into this DEX's linked
+                // Activity. A same-numbered class in another DEX cannot
+                // grant permission to enter an event-scoped monitor.
+                let m = &methods[i];
+                let name = string(m.name)?;
+                let id = method_base + i;
+                !targets[i].is_static
+                    && protos[m.signature].descriptor == ONE_VIEW
+                    && !resource_inits.contains(&i)
+                    && clinit != Some(i)
+                    && screen_ids
+                        .get(&m.class)
+                        .and_then(|key| screens.get(key))
+                        .is_some_and(|screen| {
+                            screen.click == Some(id)
+                                || out
+                                    .xml_clicks
+                                    .get(&screen.init)
+                                    .and_then(|table| table.get(name))
+                                    == Some(&id)
+                        })
+            } else {
+                false
+            };
+            if (tries > 1 && !synchronized)
                 || outs > 6
                 || (outs == 6 && (resource_inits.contains(&i) || clinit == Some(i)))
                 || registers > MAX_REGISTERS
@@ -930,7 +956,7 @@ impl<'a> Tables<'a> {
                 arrays = arrays::decode(code, registers, &types, strings, &mut fields)?;
                 continue;
             }
-            let (mut ops, guard) = code::Compiler {
+            let compiler = code::Compiler {
                 owner: methods[i].class,
                 listeners: &handlers,
                 instances: &links.instances,
@@ -957,8 +983,13 @@ impl<'a> Tables<'a> {
                 returns: targets[i].returns,
                 wide_return: widths[methods[i].signature].result,
                 widths,
-            }
-            .compile(guard)?;
+            };
+            let (mut ops, guard) = if synchronized {
+                let region = monitor::parse(d, p + 16, count, registers)?;
+                compiler.synchronized(region)?
+            } else {
+                compiler.compile(guard)?
+            };
             if outs == 6 && !ops.iter().any(|op| matches!(op, Op::Query(_))) {
                 return Err(Error::Version);
             }
