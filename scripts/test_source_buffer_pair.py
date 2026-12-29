@@ -144,6 +144,96 @@ class Pair(unittest.TestCase):
             changes = results["commands"][tool]["median_joined_minus_split"]
             self.assertEqual(changes, dict.fromkeys(pair.intervals(pair.LEAVES), -2))
 
+    def test_stack_pair_requires_real_growth_counts_and_unmodified_reader(self):
+        case = fixtures.SbaseFirst.case()
+        out = self.args.out
+        out.mkdir()
+        parse = pair.SBASE["first_metrics"]
+        for profile in ("demand", "eager"):
+            reference = None
+            for stack in pair.STACKS:
+                old = "initial_bytes=32768 committed_bytes=65536 faults=1"
+                new = "initial_bytes=53248 committed_bytes=53248 faults=0"
+                text = trace("inline", profile)
+                if stack == "stack52":
+                    text = text.replace(old, new).replace("frames=15", "frames=20")
+                result = parse(text, case, True, profile, "inline", stack_trial=stack)
+                self.assertEqual(result["stack_trial"], stack)
+                self.assertEqual(result["reader_stack_bytes"], 8192)
+                usage = tuple(result[k] for k in pair.STACK_USAGE)
+                self.assertEqual(usage, (32768, 65536, 1) if stack == "stack32" else (53248, 53248, 0))
+                self.assertEqual(result["install_buffers"]["command"]["frames"], 15 if stack == "stack32" else 20)
+                (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+                (out / "serial.log").write_text(text)
+                fixed, row = pair.verify(out, case, profile, stack)
+                self.assertEqual(row["entry_to_return_us"], 200)
+                self.assertEqual(row["enter_to_present_us"], 18000)
+                if reference is None:
+                    reference = fixed
+                self.assertEqual(fixed, reference)
+                bad = [
+                    text.replace("frames=7", "frames=8"),
+                    text.replace("inline=3", "inline=2"),
+                    text.replace("faults=0", "faults=1") if stack == "stack52" else text.replace("faults=1", "faults=0"),
+                    text.replace("frames=20", "frames=15") if stack == "stack52" else text.replace("frames=15", "frames=20"),
+                    text.replace(new, old) if stack == "stack52" else text.replace(old, new),
+                    text.replace("pid=2 initial_", "pid=1 initial_"),
+                    text.replace("sample=2", "sample=1"),
+                    text.replace("committed_bytes=", "committed_bytes=0"),
+                ]
+                for invalid in bad:
+                    with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                        parse(invalid, case, True, profile, "inline", stack_trial=stack)
+                for buffers, leaves, mode in (("heap", None, stack), ("inline", "split", stack),
+                                              ("inline", None, "other"), ("inline", None, pair.STACKS[stack == "stack32"])):
+                    with self.assertRaises(ValueError):
+                        parse(text, case, True, profile, buffers, leaves, mode)
+                (out / "serial.log").write_text(text.replace("install_us=4900", "install_us=4800"))
+                with self.assertRaises(ValueError):
+                    pair.verify(out, case, profile, stack)
+
+    def test_stack_pair_reuses_only_input_and_preserves_intervals(self):
+        args = self.args
+        args.efi = args.efi.with_name("stack32")
+        args.efi.write_bytes(b"stack32")
+        args.stack_efi = args.efi.with_name("stack52")
+        args.stack_efi.write_bytes(b"stack52")
+        with self.assertRaises(ValueError):
+            pair.compare(args)
+        args.inline_efi = None
+        launches = []
+
+        def boot(guest, exercise, *, seed, cpus):
+            guest.out.mkdir(parents=True)
+            kw = exercise.keywords
+            self.assertEqual((kw["command_files"], kw["command_buffers"], kw["reader_leaves"]),
+                             ("demand", "inline", None))
+            self.assertEqual((guest.efi.name, guest.cpu_accelerator, cpus), (kw["stack_trial"], "kvm", 1))
+            self.assertTrue(seed.startswith("seed-source-sbase-cold="))
+            launches.append((kw["case"], kw["stack_trial"]))
+
+        def check(out, case, profile, policy):
+            self.assertEqual((case, policy), launches[-1])
+            return {"command": case}, dict.fromkeys(pair.intervals(pair.STACKS), 12 if policy == "stack32" else 8)
+
+        with patch.dict(pair.SBASE["DRIVER"], inspect=lambda pkg, embedded: self.assertTrue(embedded)), \
+                patch.dict(pair.SBASE, fixture=lambda archives, tool, root, **kwargs: tool), \
+                patch.object(pair.gui_fixture, "run", boot), patch.object(pair, "verify", check), \
+                patch("subprocess.run") as cpu, patch("builtins.print"):
+            pair.compare(args)
+            self.assertEqual(cpu.call_count, 18)
+            with self.assertRaises(FileExistsError):
+                pair.compare(args)
+        self.assertEqual(launches, [(tool, p) for _, tool, p in pair.schedule(pair.STACKS)])
+        results = json.loads((args.out / "stack-pairs.json").read_text())
+        self.assertEqual(results["command_buffers"], "inline")
+        self.assertEqual(set(results["kernel_sha256"]), set(pair.STACKS))
+        for tool in pair.TOOLS:
+            self.assertEqual([p for t, p in launches if t == tool],
+                             ["stack32", "stack52", "stack52", "stack32", "stack32", "stack52"])
+            changes = results["commands"][tool]["median_stack52_minus_stack32"]
+            self.assertEqual(changes, dict.fromkeys(pair.intervals(pair.STACKS), -4))
+
     def test_order_sign_and_medians(self):
         def row(value):
             return dict.fromkeys(pair.INTERVALS, value)

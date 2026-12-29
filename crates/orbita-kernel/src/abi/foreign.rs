@@ -1378,11 +1378,22 @@ fn execute(
     let mut joined = false;
     #[cfg(all(feature = "test-source-leaves-profile", not(feature = "test-source-leaves")))]
     let joined = false;
+    #[cfg(feature = "test-v2-stack-extent")]
+    let (mut stack_pages, mut stack_bytes) = (stack_pages, stack_bytes);
     #[cfg(feature = "test-v2-image")]
     let (initial, image_pages) = if fixed_shadows.is_some() {
         let owner = guard.direct.as_ref().ok_or("run: private console root required")?;
         let pages = scheduler::install_console_image(owner, program)
             .ok_or("run: private console image unavailable")?;
+        // Only v2_root::select's ordinary Linux x64 client can have this
+        // private fixed table. Budget after image installation and before
+        // attaching any stack page. A failed commit must still abort entry.
+        #[cfg(feature = "test-v2-stack-extent")]
+        if let Some(plan) = &mut stack_pages {
+            *plan = v2_stack::Pages::for_command(stack.data().len(), scheduler::available_frames())
+                .ok_or("run: invalid stack extent")?;
+            stack_bytes = plan.bytes();
+        }
         (install_stack(root, program, &stack, stack_bytes)?, Some(pages))
     } else {
         #[cfg(feature = "test-source-leaves")]

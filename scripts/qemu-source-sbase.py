@@ -78,7 +78,8 @@ def image_pages(raw):
     return extent
 
 
-def first_metrics(log, case, command_image, command_files=None, command_buffers=None, reader_leaves=None):
+def first_metrics(log, case, command_image, command_files=None, command_buffers=None,
+                  reader_leaves=None, stack_trial=None):
     """Admit one boot, one typed command and one matching presentation."""
     if log.count("UEFI entry reached") != 1 or case.data != FIRST_DATA:
         raise ValueError("missing clean boot or wrong terminal input")
@@ -119,9 +120,17 @@ def first_metrics(log, case, command_image, command_files=None, command_buffers=
                   dispatch_to_terminal_us=ready - begin, return_to_terminal_us=ready - returned,
                   enter_to_terminal_us=ready - enter, terminal_to_present_us=submitted - ready,
                   enter_to_present_us=submitted - enter, poll_to_present_us=submitted - poll)
-    # These pinned builds touch their read buffers on the first call.
-    growth = {"cat": (0, 0), "cksum": (32 << 10, 1), "wc": (32 << 10, 1)}
-    TIMING["command_stack"](log, "demand", True, result, demand_growth=growth[tool])
+    if stack_trial is not None and (stack_trial not in ("stack32", "stack52")
+            or not command_image or command_files not in ("demand", "eager")
+            or command_buffers != "inline" or reader_leaves is not None):
+        raise ValueError("invalid command stack comparison")
+    extent = stack_trial == "stack52"
+    # The original 32 KiB groups grow once on both formatted outputs.
+    # Reject a fallback to those groups when testing the 52 KiB suffix.
+    growth = (0, 0) if extent or tool == "cat" else (32 << 10, 1)
+    TIMING["command_stack"](log, "demand", True, result, demand_growth=growth, extent=extent)
+    if stack_trial is not None:
+        result["stack_trial"] = stack_trial
     TIMING["command_root"](log, True, True, result, compact=True)
     expected_pages = image_pages(case.program)
     if command_image:
@@ -133,7 +142,8 @@ def first_metrics(log, case, command_image, command_files=None, command_buffers=
     elif "v2-image:" in log:
         raise ValueError("unexpected command publication")
     TIMING["command_files"](log, command_files, True, result)
-    TIMING["command_buffers"](log, command_buffers, True, result, result, reader_leaves=reader_leaves)
+    TIMING["command_buffers"](log, command_buffers, True, result, result,
+                              reader_leaves=reader_leaves, extent=extent)
     if command_files:
         # Exact sizes for the three pinned fixtures. No fixture grows brk.
         count = 2 if tool == "wc" else 1
@@ -155,7 +165,8 @@ def first_metrics(log, case, command_image, command_files=None, command_buffers=
     return result
 
 
-def first(qmp, out, root, verifier, *, case, command_image, command_files, command_buffers, reader_leaves=None):
+def first(qmp, out, root, verifier, *, case, command_image, command_files, command_buffers,
+          reader_leaves=None, stack_trial=None):
     """No chmod, helper or output redirection precedes the first command."""
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False, first_command=True)
@@ -164,7 +175,7 @@ def first(qmp, out, root, verifier, *, case, command_image, command_files, comma
     log = serial.read_text(errors="replace")
     if not log.startswith(before):
         raise ValueError("terminal boot changed")
-    result = first_metrics(log, case, command_image, command_files, command_buffers, reader_leaves)
+    result = first_metrics(log, case, command_image, command_files, command_buffers, reader_leaves, stack_trial)
     persisted("sample", case.data)
     persisted("old", case.program)
     with (out / "results.json").open("x") as report:

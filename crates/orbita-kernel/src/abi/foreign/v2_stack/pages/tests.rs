@@ -150,3 +150,7 @@ fn all_group_spans_match_byte_coverage_with_scattered_existing_pages() {
         }
     }
 }
+
+#[cfg(feature = "test-v2-stack-extent")]
+#[path = "tests/extent.rs"]
+mod extent;

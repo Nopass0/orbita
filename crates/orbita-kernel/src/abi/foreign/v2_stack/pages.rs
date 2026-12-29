@@ -1,5 +1,6 @@
-//! One 2 MiB leaf table. The bitmap tracks complete groups of eight private
-//! pages. It is local to a stopped process and never shared between CPUs.
+//! One 2 MiB leaf table. Each bit tracks a complete group of private
+//! pages. The two highest groups may share a shifted boundary. The bitmap
+//! is local to a stopped process and never shared between CPUs.
 use core::{
     cell::Cell,
     sync::atomic::{AtomicU64, Ordering},
@@ -11,6 +12,8 @@ pub(crate) const SIZE: u64 = BLOCK * u64::BITS as u64;
 pub(crate) struct Pages {
     live: Cell<u64>,
     faults: Cell<u32>,
+    #[cfg(feature = "test-v2-stack-extent")]
+    extended: bool,
 }
 
 impl Pages {
@@ -21,11 +24,57 @@ impl Pages {
         Some(Self {
             live: Cell::new(u64::MAX << first),
             faults: Cell::new(0),
+            #[cfg(feature = "test-v2-stack-extent")]
+            extended: false,
         })
     }
 
+    /// Called once on an uninstalled private stack, after image publication.
+    /// Thirteen pages plus three ancestors fit one inline address buffer.
+    /// Leave the old geometry when even a full logical stack would not fit.
+    /// The fresh allocator still checks the actual budget at publication.
+    #[cfg(feature = "test-v2-stack-extent")]
+    pub(crate) fn for_command(arguments: usize, available: u64) -> Option<Self> {
+        let mut plan = Self::new(arguments)?;
+        plan.extended = (1..=4096).contains(&arguments) && available >= SIZE / 4096 + 3;
+        Some(plan)
+    }
+
+    #[inline]
+    fn extra(&self) -> u64 {
+        #[cfg(feature = "test-v2-stack-extent")]
+        if self.extended {
+            return 5 * 4096;
+        }
+        0
+    }
+
+    /// Group 63 grows downwards into group 62. All earlier boundaries,
+    /// the top of the stack and both guard regions remain fixed.
+    #[inline]
+    fn start(&self, group: u64) -> u64 {
+        group * BLOCK - if group == 63 { self.extra() } else { 0 }
+    }
+
+    #[inline]
+    fn group(&self, offset: u64) -> u64 {
+        #[cfg(feature = "test-v2-stack-extent")]
+        if offset >= self.start(63) {
+            return 63;
+        }
+        offset / BLOCK
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.live.get().count_ones()) * BLOCK
+        let live = self.live.get();
+        // The top group is always present. Once bit 62 becomes live,
+        // both groups again contribute exactly two blocks in total.
+        u64::from(live.count_ones()) * BLOCK
+            + if live & (1 << 62) == 0 {
+                self.extra()
+            } else {
+                0
+            }
     }
 
     pub(crate) fn faults(&self) -> u32 {
@@ -46,15 +95,17 @@ impl Pages {
         if len == 0 {
             return true;
         }
-        let first = offset / BLOCK;
-        let last = (end - 1) / BLOCK;
+        let first = self.group(offset);
+        let last = self.group(end - 1);
         let span = (u64::MAX << first) & (u64::MAX >> (63 - last));
         let mut missing = span & !self.live.get();
         while missing != 0 {
             let at = missing.trailing_zeros();
             let groups = (missing >> at).trailing_ones();
             let mask = (u64::MAX >> (64 - groups)) << at;
-            if !publish(u64::from(at) * BLOCK, u64::from(groups) * BLOCK) {
+            let start = self.start(u64::from(at));
+            let limit = self.start(u64::from(at + groups));
+            if !publish(start, limit - start) {
                 return false;
             }
             // Each publication is transactional. Retain prior successes on
@@ -68,7 +119,7 @@ impl Pages {
     /// A miss in an already-present group cannot be repaired by retrying.
     pub(crate) fn fault(&self, offset: u64, publish: impl FnMut(u64, u64) -> bool) -> bool {
         if offset >= SIZE
-            || self.live.get() & (1 << (offset / BLOCK)) != 0
+            || self.live.get() & (1 << self.group(offset)) != 0
             || !self.transfer(offset, 1, publish)
         {
             return false;

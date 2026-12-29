@@ -38,10 +38,10 @@ on:
         type: boolean
         default: false
       command_stack:
-        description: Measure the first command with an eager or demand-backed program stack
+        description: Measure the first command stack (pair compares 32 and 52 KiB with inline buffers)
         type: choice
         default: standard
-        options: [standard, eager, demand]
+        options: [standard, eager, demand, pair]
       reader:
         description: Test memory layout for the built-in user-mode reader
         type: choice
@@ -55,7 +55,7 @@ permissions:
 jobs:
   console:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (inputs.command_buffers == 'pair' || inputs.reader_leaves == 'pair') && 80 || 55 }}
+    timeout-minutes: ${{ (inputs.command_buffers == 'pair' || inputs.reader_leaves == 'pair' || inputs.command_stack == 'pair') && 80 || 55 }}
     env:
       COLD_PROFILE: ${{ inputs.cold_profile }}
       COMMAND_BUFFERS: ${{ inputs.command_buffers }}
@@ -64,6 +64,7 @@ jobs:
       FIRST_COMMAND: ${{ inputs.first_command }}
       TERMINAL_RETURN: ${{ inputs.terminal_return }}
       COMMAND_STACK: ${{ inputs.command_stack }}
+      STACK_PAIR: ${{ inputs.command_stack == 'pair' }}
       COMMAND_ROOT: ${{ inputs.command_root || inputs.command_fixed || inputs.command_image }}
       COMMAND_FIXED: ${{ inputs.command_fixed || inputs.command_image }}
       COMMAND_IMAGE: ${{ inputs.command_image }}
@@ -85,6 +86,10 @@ jobs:
           PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan test_source_buffer_pair
       - name: Select matching first-use measurements
         run: |
+          if [[ "$STACK_PAIR" = true && ( "$COMMAND_BUFFERS" != inline || "$READER_LEAVES" != standard ) ]]; then
+            echo "The stack pair requires command_buffers=inline and reader_leaves=standard" >&2
+            exit 2
+          fi
           case "$READER_LEAVES" in
             standard) ;;
             pair)
@@ -142,6 +147,11 @@ jobs:
           if [[ "$READER_LEAVES" = pair ]]; then
             cargo test --locked -p orbita-mm --lib --features source-leaves,console-image -- paging::direct::tests::reader
             policies=(split joined)
+          elif [[ "$STACK_PAIR" = true ]]; then
+            rustc --edition=2024 -Dwarnings --test --cfg 'feature="test-v2-stack-extent"' \
+              crates/orbita-kernel/src/abi/foreign/v2_stack/pages.rs -o target/test-command-stack
+            target/test-command-stack --test-threads=1
+            policies=(stack32 stack52)
           fi
           kernels=()
           for policy in "${policies[@]}"; do
@@ -149,7 +159,8 @@ jobs:
             case "$policy" in
               standard) ;;
               heap) selected+=,test-v2-buffers-profile ;;
-              inline) selected+=,test-v2-buffers ;;
+              inline|stack32) selected+=,test-v2-buffers ;;
+              stack52) selected+=,test-v2-buffers,test-v2-stack-extent ;;
               split) selected+=,test-v2-buffers,test-source-leaves-profile ;;
               joined) selected+=,test-v2-buffers,test-source-leaves-profile,test-source-leaves ;;
               *) exit 2 ;;
@@ -157,7 +168,7 @@ jobs:
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
               --features "$selected"
             efi=target/x86_64-orbita-uefi/release/orbita-kernel.efi
-            if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair ]]; then
+            if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
               cp "$efi" "target/buffers-$policy.efi"
               efi="target/buffers-$policy.efi"
             fi
@@ -167,7 +178,7 @@ jobs:
           python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
           sha256sum target/reader.img "${kernels[@]}" >target/source-proof/inputs.txt
       - name: Compare the same command on four new home volumes
-        if: inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair'
+        if: inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
         run: |
           dest=target/source-proof
           cold=()
@@ -210,10 +221,12 @@ jobs:
           curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
             "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
           python3 -B scripts/test_source_sbase.py --archives "$dir"
-          if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair ]]; then
+          if [[ "$COMMAND_BUFFERS" = pair || "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
             pair=(--efi target/buffers-heap.efi --inline-efi target/buffers-inline.efi)
             if [[ "$READER_LEAVES" = pair ]]; then
               pair=(--efi target/buffers-split.efi --joined-efi target/buffers-joined.efi)
+            elif [[ "$STACK_PAIR" = true ]]; then
+              pair=(--efi target/buffers-stack32.efi --stack-efi target/buffers-stack52.efi)
             fi
             sha256sum -c target/source-proof/inputs.txt
             python3 -B scripts/source_buffer_pair.py --archives "$dir" --command-files "$COLD_PROFILE" \
@@ -242,10 +255,12 @@ jobs:
       - name: Convert screenshots
         if: always()
         run: |
-          if [[ "$READER_LEAVES" = pair ]]; then
+          if [[ "$READER_LEAVES" = pair || "$STACK_PAIR" = true ]]; then
             # Six bounded terminal captures. Keep timings and digests separate.
+            policies=(split joined)
+            if [[ "$STACK_PAIR" = true ]]; then policies=(stack32 stack52); fi
             for tool in cat cksum wc; do
-              for policy in split joined; do
+              for policy in "${policies[@]}"; do
                 f=target/source-proof/first-$tool-1-$policy/source-sbase-$tool.ppm
                 ffmpeg -nostdin -loglevel error -threads 1 -i "$f" -frames:v 1 -threads 1 -n \
                   -vf 'scale=1280:900:force_original_aspect_ratio=decrease:flags=lanczos' "${f%.ppm}.png"
@@ -269,9 +284,10 @@ jobs:
             target/source-proof/comparison.json
             target/source-proof/buffer-pairs.json
             target/source-proof/reader-pairs.json
+            target/source-proof/stack-pairs.json
             target/source-proof/*/results.json
       - name: Keep comparison frames
-        if: always() && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair'
+        if: always() && inputs.command_buffers != 'pair' && inputs.reader_leaves != 'pair' && inputs.command_stack != 'pair'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: source-command-comparison

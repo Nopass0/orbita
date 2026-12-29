@@ -17,12 +17,14 @@ STACK = re.compile(r"v2-stack: pid=([1-9]\d{0,9}) initial_bytes=([1-9]\d{0,6}) "
                    r"install_us=(0|[1-9]\d{0,18}) setup_us=(0|[1-9]\d{0,18})")
 
 
-def command_stack(log, profile, source, trial, *, demand_growth=(0, 0)):
+def command_stack(log, profile, source, trial, *, demand_growth=(0, 0), extent=False):
     """Validate the actual target stack separately from the two-page reader.
 
     The four-syscall control never grows its stack. Real commands may
     supply an exact (additional bytes, faults) pair for the demand profile.
     """
+    if extent and (not source or profile != "demand" or demand_growth != (0, 0)):
+        raise ValueError("wrong extent workload")
     if profile is None:
         if "v2-stack:" in log:
             raise ValueError("unexpected stack profile")
@@ -38,7 +40,7 @@ def command_stack(log, profile, source, trial, *, demand_growth=(0, 0)):
     if not record:
         raise ValueError("malformed command stack measurement")
     pid, initial, committed, faults, install, setup = map(int, record.groups())
-    size = 32 << 10 if profile == "demand" else 2 << 20
+    size = (52 if extent else 32) << 10 if profile == "demand" else 2 << 20
     growth, count = demand_growth if profile == "demand" else (0, 0)
     if (pid != (2 if source else 1) or (initial, committed, faults) != (size, size + growth, count)
             or not install <= setup <= trial["dispatch_to_entry_us"]):
@@ -92,7 +94,7 @@ def command_install(log, requested, source, trial):
     trial.update(image_regions=3, image_pages=3, image_flushes=1)
 
 
-def command_buffers(log, profile, source, trial, reader, *, reader_leaves=None):
+def command_buffers(log, profile, source, trial, reader, *, reader_leaves=None, extent=False):
     """Verify the observed scratch allocations against the actual mapped extents."""
     count = log.count("v2-buffers:")
     if (log.count("source-leaves:") != int(reader_leaves is not None)
@@ -103,8 +105,10 @@ def command_buffers(log, profile, source, trial, reader, *, reader_leaves=None):
         if count:
             raise ValueError("unexpected scratch profile")
         return
+    if extent and (not source or profile != "inline" or reader_leaves is not None):
+        raise ValueError("wrong extent buffer profile")
     if (profile not in ("heap", "inline") or count != 1 + int(source)
-            or trial.get("fixed_tables") != 1 or trial.get("stack_initial_bytes") != 32768
+            or trial.get("fixed_tables") != 1 or trial.get("stack_initial_bytes") != (53248 if extent else 32768)
             or not 1 <= trial.get("image_regions", 0) <= 512
             or not 0 <= trial.get("fixed_shadows", -1) <= 512):
         raise ValueError("missing scratch records or different mappings")

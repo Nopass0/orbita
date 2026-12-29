@@ -18,6 +18,8 @@ SBASE = runpy.run_path(str(HERE / "qemu-source-sbase.py"))
 TOOLS = ("cat", "wc", "cksum")
 POLICIES = ("heap", "inline")
 LEAVES = ("split", "joined")
+STACKS = ("stack32", "stack52")
+STACK_USAGE = ("stack_initial_bytes", "stack_committed_bytes", "stack_faults")
 ORDERS = (POLICIES, POLICIES[::-1], POLICIES)
 INTERVALS = ("enter_to_dispatch_us", "enter_to_entry_us", "enter_to_return_us",
              "enter_to_terminal_us", "enter_to_present_us", "reader_prepare_us",
@@ -25,6 +27,8 @@ INTERVALS = ("enter_to_dispatch_us", "enter_to_entry_us", "enter_to_return_us",
 
 
 def intervals(policies):
+    if policies == STACKS:
+        return INTERVALS + ("entry_to_return_us",) + STACK_USAGE
     return INTERVALS + (("reader_root_us", "reader_install_us") if policies == LEAVES else ())
 
 
@@ -46,7 +50,9 @@ def verify(out, case, profile, policy):
     # observation. A second boot or late panic invalidates the whole pair.
     log = (out / "serial.log").read_text(errors="replace")
     leaves = policy if policy in LEAVES else None
-    result = SBASE["first_metrics"](log, case, True, profile, "inline" if leaves else policy, leaves)
+    stack = policy if policy in STACKS else None
+    buffers = "inline" if leaves or stack else policy
+    result = SBASE["first_metrics"](log, case, True, profile, buffers, leaves, stack)
     raw = (out / "results.json").read_bytes()
     if raw != (json.dumps(result, indent=2) + "\n").encode():
         raise ValueError(f"{out.name}: live and final observations disagree")
@@ -58,13 +64,20 @@ def verify(out, case, profile, policy):
         fixed.pop("reader_leaves")
         fixed["command_buffers"] = result["install_buffers"]["command"]
     result["enter_to_return_us"] = result["enter_to_dispatch_us"] + result["dispatch_to_return_us"]
-    return fixed, dict(results_sha256=hashlib.sha256(raw).hexdigest(),
-                       **{k: result[k] for k in intervals(LEAVES if leaves else POLICIES)})
+    if stack:
+        # first_metrics has independently checked all pages and counts.
+        # Preserve the reader's exact geometry across every launch.
+        for field in ("stack_trial", *STACK_USAGE):
+            fixed.pop(field)
+        fixed["reader_buffers"] = result["install_buffers"]["reader"]
+        result["entry_to_return_us"] = result["enter_to_return_us"] - result["enter_to_entry_us"]
+    keys = intervals(STACKS if stack else LEAVES if leaves else POLICIES)
+    return fixed, dict(results_sha256=hashlib.sha256(raw).hexdigest(), **{k: result[k] for k in keys})
 
 
 def summarize(pairs, policies=POLICIES):
     """Subtract the control within each pair, including the reversed round."""
-    if policies not in (POLICIES, LEAVES) or tuple(map(tuple, pairs)) != (policies, policies[::-1], policies):
+    if policies not in (POLICIES, LEAVES, STACKS) or tuple(map(tuple, pairs)) != (policies, policies[::-1], policies):
         raise ValueError("incomplete or reordered trials")
     before, after = policies
     keys = intervals(policies)
@@ -79,14 +92,18 @@ def compare(args):
     if args.cpu_accelerator != "kvm":
         raise ValueError("paired timings require KVM")
     joined = getattr(args, "joined_efi", None)
-    policies = LEAVES if joined else POLICIES
-    kernels = {policies[0]: args.efi, policies[1]: joined or args.inline_efi}
+    stack = getattr(args, "stack_efi", None)
+    if sum(path is not None for path in (stack, joined, args.inline_efi)) != 1:
+        raise ValueError("expected exactly one candidate kernel")
+    policies = STACKS if stack else LEAVES if joined else POLICIES
+    kernels = {policies[0]: args.efi, policies[1]: stack or joined or args.inline_efi}
     digests = {key: fingerprint(path) for key, path in kernels.items()}
     if len(set(digests.values())) != 2:
         raise ValueError("expected two distinct kernels")
     SBASE["DRIVER"]["inspect"](args.pkg, embedded=True)
-    report = args.out / ("reader-pairs.json" if joined else "buffer-pairs.json")
-    if report.exists() or any(args.out.glob("first-*")):
+    name = "stack" if stack else "reader" if joined else "buffer"
+    report = args.out / f"{name}-pairs.json"
+    if any(args.out.glob("*-pairs.json")) or any(args.out.glob("first-*")):
         raise FileExistsError("refusing to mix first-use trials with previous results")
     pairs = {tool: [{} for _ in ORDERS] for tool in TOOLS}
     reference = {}
@@ -103,8 +120,8 @@ def compare(args):
             print(f"Boot {boot}: {guest.out.name}", flush=True)
             subprocess.run(["bash", HERE / "qemu-ci-cpu.sh", "kvm"], check=True)
             exercise = partial(SBASE["first"], case=cases[tool], command_image=True,
-                               command_files=args.command_files, command_buffers="inline" if joined else policy,
-                               reader_leaves=policy if joined else None)
+                               command_files=args.command_files, command_buffers="inline" if joined or stack else policy,
+                               reader_leaves=policy if joined else None, stack_trial=policy if stack else None)
             # Only the immutable host files are shared. run creates a new
             # UEFI variable store, ESP, OrbitaFS volume and QEMU process.
             gui_fixture.run(guest, exercise, cpus=1,
@@ -116,7 +133,7 @@ def compare(args):
                 boot=boot, path=guest.out.name + "/results.json", **sample)
     results = dict(accelerator="kvm", cpus=1, command_files=args.command_files, kernel_sha256=digests,
                    commands={tool: summarize(pairs[tool], policies) for tool in TOOLS})
-    if joined:
+    if joined or stack:
         results["command_buffers"] = "inline"
     with report.open("x") as stream:
         json.dump(results, stream, indent=2)
@@ -129,5 +146,6 @@ if __name__ == "__main__":
     variant = parser.add_mutually_exclusive_group(required=True)
     variant.add_argument("--inline-efi", type=Path, help="compare heap with inline buffers")
     variant.add_argument("--joined-efi", type=Path, help="compare two inline reader installations")
+    variant.add_argument("--stack-efi", type=Path, help="compare 32 and 52 KiB initial private stacks")
     parser.add_argument("--command-files", choices=("eager", "demand"), required=True)
     compare(parser.parse_args())
