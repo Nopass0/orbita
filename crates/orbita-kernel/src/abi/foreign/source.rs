@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 // Only the measured profile links this immutable object. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(feature = "test-source-embedded")]
-static EMBEDDED: &[u8; 2537] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; 3334] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(feature = "test-source-embedded")]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(feature = "test-source-embedded"))]

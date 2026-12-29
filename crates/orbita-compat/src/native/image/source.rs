@@ -1,6 +1,7 @@
 //! Bounded, single-use reply from the pinned user-mode reader. Source files
 //! never go through the ORBIMG encoder. The reader can neither name a file
-//! nor supply bytes, pointers, imports, credentials or relocation callbacks.
+//! nor supply bytes, pointers, credentials or relocation callbacks. The
+//! catalog profile may select a bounded set of system IDs only.
 use super::{
     Arc, ConsoleImage, Cow, END, Error, LOW, PAGE, Platform, Program, Region, Result, Vec,
     PIE_LOAD, PIE_SPAN, check_payload, word,
@@ -105,7 +106,7 @@ impl Gate {
         self.step != Step::Failed
     }
 
-    /// Allow one table read and, only for linked profiles, four bounded
+    /// Allow one table read and, for a linked profile, at most four
     /// fields from a disjoint read-only mapping before the reply. The
     /// source is the same pinned stdin. No handle lookup or seek is involved.
     /// A denied range or failed user copy permanently closes the gate.
@@ -165,14 +166,14 @@ impl Gate {
             return Err(Error::Format);
         }
         #[cfg(feature = "source-dynamic")]
-        let linked = self.names.complete()?;
+        let imports = self.names.complete(word(reply.get(..HEADER).ok_or(Error::Format)?, 20))?;
         #[cfg(not(feature = "source-dynamic"))]
-        let linked = false;
-        let program = validate_plan(version, used, reply, self.extra, linked)?;
+        let imports = 0;
+        let program = validate_plan(version, used, reply, self.extra, imports)?;
         let image = ConsoleImage { version, program };
         #[cfg(feature = "source-dynamic")]
-        if linked {
-            let plan = LinkedImage::new(image, self.names)?;
+        if imports != 0 {
+            let plan = LinkedImage::new(image, self.names, imports)?;
             return Ok(run(Launch::Linked(plan), used));
         }
         Ok(run(Launch::Static(image), used))
@@ -187,15 +188,20 @@ fn validate_plan<'a>(
     used: usize,
     reply: &[u8],
     extra: Option<core::ops::Range<usize>>,
-    linked: bool,
+    imports: u16,
 ) -> Result<Program<'a>> {
     let relative = extra.is_some();
     let (head, body) = reply.split_at_checked(HEADER).ok_or(Error::Format)?;
     let count = word(head, 12) as usize;
     let nr = word(head, 16) as usize;
+    let profile = if imports > 1 {
+        3 | (u32::from(imports) << 8)
+    } else {
+        u32::from(relative) + u32::from(imports)
+    };
     if head[..8] != *b"ORBRNG\x01\x01"
-        || linked && !relative
-        || word(head, 20) != u32::from(relative) + u32::from(linked)
+        || imports != 0 && !relative
+        || word(head, 20) != profile
         || !(1..=MAX_AUX).contains(&count)
         || REQUEST + count * AUX != used
         || used > source.len()

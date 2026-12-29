@@ -328,8 +328,8 @@ _start:
     cmp %rdx, %rax
     jne .Lbad
 
-    /* Reserve the last 512 bytes for 64 tag values. All non-null tags
-     * must be unique. Use slots 38..40 for GNU_HASH, FLAGS_1, RELACOUNT. */
+    /* Reserve 64 slots. Only DT_NEEDED can repeat. Slots 38..43 hold
+     * GNU tags, 44..55 the direct import offsets, 56 their count. */
     lea 3584(%rsp), %r14
     mov %r14, %rdi
     xor %eax, %eax
@@ -338,7 +338,7 @@ _start:
     xor %r8d, %r8d
     lea (%rsp,%rdx), %r9
     /* The standalone profile still rejects every import. A separate
-     * linked profile requires exactly one dependency and version group.
+     * linked profile requires an exact set of known dependencies.
      * Neither accepts search paths, TEXTREL, FILTER, AUXILIARY or AUDIT. */
     movabs $0x1c35fb03ffc, %r10
     cmpq $0, 5080(%rsp)
@@ -385,11 +385,24 @@ _start:
 .Lslot:
     bt %rax, %r10
     jnc .Lbad
+    mov %rdx, %rcx
+    shr $32, %rcx                   /* All values must fit the narrow plan. */
+    jnz .Lbad
+    cmp $1, %eax
+    jne .Lunique
+    test %edx, %edx
+    jz .Lbad
+    mov 56*8(%r14), %ecx
+    cmp $12, %ecx
+    jae .Lbad
+    mov %rdx, 44*8(%r14,%rcx,8)
+    incl 56*8(%r14)
+    test %ecx, %ecx
+    jnz .Ltag
+.Lunique:
     bts %rax, %r8
     jc .Lbad
     mov %rdx, (%r14,%rax,8)
-    shr $32, %rdx                   /* All values must fit the narrow plan. */
-    jnz .Lbad
     jmp .Ltag
 .Lnull:
     test %rdx, %rdx
@@ -515,16 +528,15 @@ _start:
     movabs $0xe0000000062, %rcx
     cmp %rcx, %rax
     jne .Lbad
-    cmpq $1, 43*8(%r14)
-    jne .Lbad
+    mov 43*8(%r14), %eax
+    test %eax, %eax
+    jz .Lbad
+    cmp 56*8(%r14), %eax
+    ja .Lbad
     mov 32(%r13), %r15d
     mov 5*8(%r14), %rax
     add 10*8(%r14), %rax
     cmp %r15, %rax
-    ja .Lbad
-    mov 1*8(%r14), %rax
-    add $10, %rax
-    cmp 10*8(%r14), %rax
     ja .Lbad
     mov 42*8(%r14), %rax
     add $16, %rax
@@ -544,6 +556,12 @@ _start:
     mov $28, %ecx
     repe cmpsb
     jne .Lbad
+    cmpl $1, 56*8(%r14)
+    jne .Lcatalog
+    mov 1*8(%r14), %rax
+    add $10, %rax
+    cmp 10*8(%r14), %rax
+    ja .Lbad
     mov 5*8(%r14), %r10
     add 1*8(%r14), %r10
     mov $10, %edx
@@ -593,6 +611,177 @@ _start:
 .Lstandalone:
     mov %r12, %rdi
     jmp .Lsend
+
+.Lcatalog:
+    /* Canonical GNU layout only. The tail of dynstr, versym, verneed and
+     * its auxiliaries must fit before RELA in the same first R span.
+     * Read this single interval once, regardless of dependency count. */
+    mov 5*8(%r14), %rax
+    add 10*8(%r14), %rax
+    cmp 41*8(%r14), %rax
+    ja .Lbad
+    mov 41*8(%r14), %rax
+    add $2, %rax
+    cmp 42*8(%r14), %rax
+    ja .Lbad
+    mov 7*8(%r14), %rdx
+    cmp %r15, %rdx
+    ja .Lbad
+    cmp 42*8(%r14), %rdx
+    jbe .Lbad
+    mov 10*8(%r14), %rbx
+    xor %ecx, %ecx
+.Lminimum:
+    mov 44*8(%r14,%rcx,8), %rax
+    cmp 10*8(%r14), %rax
+    jae .Lbad
+    cmp %rbx, %rax
+    cmovb %rax, %rbx
+    inc %ecx
+    cmp 56*8(%r14), %ecx
+    jb .Lminimum
+    mov 5*8(%r14), %r15
+    add %rbx, %r15
+    sub %r15, %rdx
+    cmp $32, %rdx
+    jb .Lbad
+    cmp $3584, %rdx
+    ja .Lbad
+    mov %r15, %r10
+    metadata
+    lea (%rsp,%rdx), %rbp           /* End of the only readable buffer. */
+    mov 10*8(%r14), %rax
+    sub %rbx, %rax
+    cmpb $0, -1(%rsp,%rax)
+    jne .Lbad
+
+    /* Match exact NUL-terminated SONAMEs in the reader, never hand a
+     * path to the kernel. Reject a repeated name even at another offset. */
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+.Limport:
+    mov 44*8(%r14,%r9,8), %rax
+    mov 10*8(%r14), %rdx
+    sub %rax, %rdx
+    sub %rbx, %rax
+    add %rsp, %rax
+    xor %r10d, %r10d
+    lea .Lnames(%rip), %r11
+.Lcandidate:
+    movzbl (%r11), %ecx
+    test %ecx, %ecx
+    jz .Lbad
+    lea 1(%r11), %rdi
+    lea (%rdi,%rcx), %r11
+    cmp %rcx, %rdx
+    jb .Ldifferent
+    mov %rax, %rsi
+    repe cmpsb
+    je .Lmatched
+.Ldifferent:
+    inc %r10d
+    jmp .Lcandidate
+.Lmatched:
+    bts %r10d, %r8d
+    jc .Lbad
+    inc %r9d
+    cmp 56*8(%r14), %r9d
+    jb .Limport
+    test $1, %r8d                   /* libc remains mandatory. */
+    jz .Lbad
+
+    /* Each group belongs to a distinct direct import. Every byte of
+     * its header and contiguous auxiliary rows must be in this buffer. */
+    mov 42*8(%r14), %rsi
+    sub %r15, %rsi
+    add %rsp, %rsi
+    mov 43*8(%r14), %r9d
+.Lgroup:
+    lea 16(%rsi), %rdi
+    cmp %rbp, %rdi
+    ja .Lbad
+    cmpw $1, (%rsi)
+    jne .Lbad
+    cmpl $16, 8(%rsi)
+    jne .Lbad
+    mov 4(%rsi), %eax
+    xor %ecx, %ecx
+.Lowner_name:
+    cmp 44*8(%r14,%rcx,8), %rax
+    je .Lconsume_name
+    inc %ecx
+    cmp 56*8(%r14), %ecx
+    jb .Lowner_name
+    jmp .Lbad
+.Lconsume_name:
+    movq $-1, 44*8(%r14,%rcx,8)
+    movzwl 2(%rsi), %edx
+    lea -1(%rdx), %eax
+    cmp $63, %eax
+    ja .Lbad
+    shl $4, %edx
+    add %rdx, %rdi
+    cmp %rbp, %rdi
+    ja .Lbad
+    lea 16(%rdx), %eax
+    dec %r9d
+    jnz .Ldistance
+    xor %eax, %eax
+.Ldistance:
+    cmp 12(%rsi), %eax
+    jne .Lbad
+.Lauxiliary:
+    add $16, %rsi
+    mov 8(%rsi), %eax
+    test %eax, %eax
+    jz .Lbad
+    cmp 10*8(%r14), %eax
+    jae .Lbad
+    sub $16, %edx
+    jz .Lfinal_aux
+    cmpl $16, 12(%rsi)
+    jne .Lbad
+    jmp .Lauxiliary
+.Lfinal_aux:
+    cmpl $0, 12(%rsi)
+    jne .Lbad
+    mov %rdi, %rsi
+    test %r9d, %r9d
+    jnz .Lgroup
+    cmp %rbp, %rsi
+    jne .Lbad
+    shl $8, %r8d
+    or $3, %r8d                     /* 12-bit direct mask, profile 3. */
+    mov %r8d, 20(%r13)
+    jmp .Lstandalone
+
+.Lnames:
+    /* Stable bit positions. Keep in sync with store/linked/catalog.rs. */
+    .byte 10
+    .asciz "libc.so.6"
+    .byte 12
+    .asciz "libcap.so.2"
+    .byte 13
+    .asciz "libgmp.so.10"
+    .byte 11
+    .asciz "libjq.so.1"
+    .byte 10
+    .asciz "libm.so.6"
+    .byte 13
+    .asciz "libmpfr.so.6"
+    .byte 13
+    .asciz "libonig.so.5"
+    .byte 16
+    .asciz "libpcre2-8.so.0"
+    .byte 17
+    .asciz "libreadline.so.8"
+    .byte 16
+    .asciz "libselinux.so.1"
+    .byte 16
+    .asciz "libsigsegv.so.2"
+    .byte 14
+    .asciz "libtinfo.so.6"
+    .byte 0
 .Lpath:
     .asciz "/lib64/ld-linux-x86-64.so.2"
 .Llibc:

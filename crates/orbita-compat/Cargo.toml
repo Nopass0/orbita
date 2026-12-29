@@ -9,6 +9,7 @@ authors.workspace = true
 [features]
 source-plan = []
 source-dynamic = ["source-plan"]
+source-catalog = ["source-dynamic"]
 source-high-page = ["source-plan"]
 storage = ["dep:orbita-fs"]
 

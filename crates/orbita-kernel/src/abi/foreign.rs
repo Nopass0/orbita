@@ -946,7 +946,7 @@ pub(crate) fn linked(
     home: (orbita_fs::DesktopFiles<'_>, &str),
     records: &mut LaunchRecords,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
-    use orbita_linux_abi::runtime::console::linked::{Linked, SYSTEM_BYTES};
+    use orbita_linux_abi::runtime::console::linked::Linked;
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
     let pid = startup.pid;
@@ -964,6 +964,7 @@ pub(crate) fn linked(
         error
     })?;
     let verified = source::micros();
+    let system_bytes = command.system_bytes();
     #[cfg(feature = "test-source-disk")]
     let counts = command.disk_counts();
     let mut mapped = None;
@@ -974,7 +975,7 @@ pub(crate) fn linked(
     });
     if let Some(mapped) = mapped {
         orbita_platform::log_line_fmt(format_args!(
-            "source-linked: pid={pid} system_bytes={SYSTEM_BYTES} opened_us={opened} verified_us={verified} mapped_us={mapped}"
+            "source-linked: pid={pid} system_bytes={system_bytes} opened_us={opened} verified_us={verified} mapped_us={mapped}"
         ));
         #[cfg(feature = "test-source-disk")]
         orbita_platform::log_line_fmt(format_args!(

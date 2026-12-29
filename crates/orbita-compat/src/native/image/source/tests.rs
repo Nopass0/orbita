@@ -6,7 +6,7 @@ const HELLO: &[u8] = include_bytes!("../../../../tests/examples/hello.elf");
 const USED: usize = 64 + 4 * 56;
 
 fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'a>> {
-    validate_plan(source, used, reply, None, false)
+    validate_plan(source, used, reply, None, 0)
 }
 
 // Output for the three loaded regions of tests/examples/hello.elf.
@@ -402,6 +402,7 @@ fn linked_reader_requires_exact_exclusive_fields_and_separate_entry() {
         assert!(Arc::ptr_eq(&version, &launch.version()));
         assert_eq!(launch.regions(), 3);
         let Launch::Linked(main) = launch else { panic!() };
+        assert_eq!(main.imports(), 1);
         assert_eq!(main.auxiliary(), (main.origin() + 64, 4));
         let [first, code, data] = main.program().regions() else { panic!() };
         assert_eq!(first.initial(), (64, &version[64..392]));
@@ -448,4 +449,65 @@ fn linked_positional_fields_cannot_overlap_repeat_or_escape_the_source() {
         assert!(!g.read_extra(Some(&input), [0, 0, len, at, 0, 0], |_| false));
         assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
     }
+}
+
+#[cfg(feature = "source-dynamic")]
+#[test]
+fn packed_metadata_requires_the_catalog_and_excludes_extra_reads() {
+    let input = (Arc::new(vec![0; 0x2100]), USED);
+    for len in [31, 32, 328, 3584, 3585] {
+        let mut g = Gate::default();
+        assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+        assert!(g.accept(0, [0, 64, 224, 0, 0, 0]));
+        for (n, at) in [(32, 8192), (28, 288)] {
+            assert!(g.read_extra(Some(&input), [0, 0, n, at, 0, 0], |_| true));
+        }
+        let valid = cfg!(feature = "source-catalog") && (32..=3584).contains(&len);
+        let packed = [0, 0, len, 320, 0, 0];
+        assert_eq!(g.read_extra(Some(&input), packed, |_| valid), valid);
+        assert!(!g.read_extra(Some(&input), [0, 0, 16, 4096, 0, 0], |_| panic!()));
+        assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
+    }
+}
+
+#[cfg(feature = "source-catalog")]
+#[test]
+fn packed_reply_requires_a_known_mask_and_the_original_read_only_interval() {
+    let version = Arc::new(vec![0x27; 0x2100]);
+    let exchange = |profile: u32, n: u64, first: u32| {
+        let mut c = console(&version);
+        let mut data = Buffer([0; 5120]);
+        assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+        assert_eq!(c.linux(&mut data, 0, [0, 64, 224, 0, 0, 0]), Action::Resume(224));
+        for (len, at) in [(32, 8192), (28, 288), (n, 320)] {
+            assert_eq!(c.linux(&mut data, 17, [0, 0, len, at, 0, 0]), Action::Resume(len));
+        }
+        let mut reply = relative_reply();
+        for (at, word) in [(20, profile), (32, first), (36, first)] {
+            reply[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        data.0[4096..][..reply.len()].copy_from_slice(&reply);
+        let len = reply.len() as u64;
+        assert_eq!(c.linux(&mut data, 1, [1, 4096, len, 0, 0, 0]), Action::Resume(len));
+        assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+        c
+    };
+    for mask in [3, 0x101, 0xfff] {
+        let profile = 3 | mask << 8;
+        let c = exchange(profile, 328, 648);
+        assert_eq!(c.source_extra_bytes(), 32 + 28 + 328);
+        c.source_launch(0, |launch, used| {
+            let Launch::Linked(main) = launch else { panic!() };
+            assert_eq!(main.imports(), mask as u16);
+            assert_eq!(used, USED);
+            assert!(Arc::ptr_eq(&version, &main.version()));
+        }).unwrap();
+        assert!(exchange(profile, 328, 648).source_image(0, |_, _| panic!()).is_err());
+        assert!(exchange(profile, 328, 647).source_launch(0, |_, _| panic!()).is_err());
+        assert!(exchange(profile, 10, 648).source_launch(0, |_, _| panic!()).is_err());
+    }
+    for profile in [0, 1, 2, 3, 0x103, 0x203, 0x301, 0x307, 0x10_0103, u32::MAX] {
+        assert!(exchange(profile, 328, 648).source_launch(0, |_, _| panic!()).is_err());
+    }
+    assert_eq!(Arc::strong_count(&version), 1);
 }

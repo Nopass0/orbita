@@ -18,8 +18,10 @@ impl Metadata {
         }
         let valid = match self.0.iter().position(Option::is_none) {
             Some(0) => range.len() == 28,
-            Some(1) => range.len() == 10,
-            Some(2) => range.len() == 16 && range.start.is_multiple_of(8),
+            Some(1) => range.len() == 10
+                || cfg!(feature = "source-catalog") && (32..=3584).contains(&range.len()),
+            Some(2) => self.0[1].as_ref().is_some_and(|name| name.len() == 10)
+                && range.len() == 16 && range.start.is_multiple_of(8),
             Some(3) => {
                 self.0[2].as_ref().is_some_and(|header| header.end == range.start)
                     && (16..=1024).contains(&range.len()) && range.len().is_multiple_of(16)
@@ -34,10 +36,21 @@ impl Metadata {
         true
     }
 
-    pub(super) fn complete(&self) -> Result<bool> {
+    // Only a successful read of the exact metadata shape enables its
+    // matching profile. No ID becomes a guest-supplied pathname.
+    pub(super) fn complete(&self, profile: u32) -> Result<u16> {
         match self.0.iter().flatten().count() {
-            0 => Ok(false),
-            4 => Ok(true),
+            0 => Ok(0),
+            4 if profile == 2 => Ok(1),
+            #[cfg(feature = "source-catalog")]
+            2 if self.0[1].as_ref().is_some_and(|span| span.len() >= 32)
+                && profile & 0xff == 3 => {
+                let mask = profile >> 8;
+                if mask > 0xfff || mask & 1 == 0 || mask == 1 {
+                    return Err(Error::Format);
+                }
+                Ok(mask as u16)
+            }
             _ => Err(Error::Format),
         }
     }
@@ -49,10 +62,10 @@ impl Metadata {
 
 /// A validated linked main. Only the owning version and borrowed, checked
 /// spans are exposed. There is no conversion to a standalone console image.
-pub struct LinkedImage<'a>(pub(super) ConsoleImage<'a>);
+pub struct LinkedImage<'a>(pub(super) ConsoleImage<'a>, u16);
 
 impl<'a> LinkedImage<'a> {
-    pub(super) fn new(image: ConsoleImage<'a>, names: Metadata) -> Result<Self> {
+    pub(super) fn new(image: ConsoleImage<'a>, names: Metadata, imports: u16) -> Result<Self> {
         let first = image.program().regions().first().ok_or(Error::Layout)?;
         let (skip, data) = first.initial();
         if first.address() != PIE_LOAD || first.rights() != 1
@@ -62,7 +75,13 @@ impl<'a> LinkedImage<'a> {
         {
             return Err(Error::Layout);
         }
-        Ok(Self(image))
+        Ok(Self(image, imports))
+    }
+
+    /// Direct system component IDs from the pinned reader. Bit zero
+    /// identifies libc and is mandatory. This grants no disk authority.
+    pub fn imports(&self) -> u16 {
+        self.1
     }
 
     /// The reader's immutable original. Never replace it with a new open.

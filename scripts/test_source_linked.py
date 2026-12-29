@@ -23,7 +23,7 @@ native: source reader_pid=2 bytes=35544 header_bytes=848 regions=4 begin_us=1000
 source-extra: pid=2 bytes=646
 source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000
 source-code: pid=2 sparse_rx_bytes=4096
-source-reader: pid=2 embedded_bytes=2537
+source-reader: pid=2 embedded_bytes=3334
 """
 TRACE = READER + BODY + SUMMARY
 
@@ -61,7 +61,7 @@ class Evidence(unittest.TestCase):
                          ("opened_us=2800", "opened_us=2699"), ("end_us=15400", "end_us=8299"),
                          ("ready_us=2700", "ready_us=2699"), ("local_calls=16", "local_calls=32"),
                          ("prepare_ms=5", "prepare_ms=3"), ("reader=true", "reader=false"),
-                         ("embedded_bytes=2537", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
+                         ("embedded_bytes=3334", "embedded_bytes=1695"), ("free_bytes=8000", "free_bytes=4000")):
             with self.subTest(src=src), self.assertRaises(ValueError):
                 result(TRACE.replace(src, dst))
         for extra in ("PANIC:", "native: old command", "source-linked: pid=4", "desktop: load elf"):
@@ -107,6 +107,64 @@ class Evidence(unittest.TestCase):
                     marker.replace("1806336", "0")):
             with self.assertRaises(ValueError):
                 verify(sample.replace(marker, bad))
+
+    def test_catalog_case_checks_all_four_modules_and_the_seven_call_reader(self):
+        segment = (SUMMARY.replace("35544", "97048").replace("header_bytes=848", "header_bytes=792")
+                   .replace("bytes=646", "bytes=868"))
+        start = READER.replace("calls=9", "calls=7")
+        command = (BODY.replace("35544", "97048").replace("stdout=14", "stdout=19")
+                   .replace("system_bytes=2220792", "system_bytes=2803984"))
+        disk = "source-disk: pid=3 requests=12 sectors=5565 callback_bytes=2064384\n"
+        trace = start + command + disk + segment
+
+        def verify(log, mode="normal", batched=True):
+            return API["metrics"](log, embedded=True, reader_profile="both", mode=mode,
+                                  bc=True, batched=batched)
+
+        sample = verify(trace)
+        self.assertEqual(sample["command"], "bc")
+        self.assertEqual(sample["reader_input_bytes"], 1660)
+        self.assertEqual(sample["system_requests"], 12)
+        self.assertEqual(sample["system_bytes"], 2803984)
+        self.assertEqual(sample["stdout_bytes"], 19)
+        self.assertEqual(verify(trace.replace(disk, ""), batched=False)["reader_calls"], 7)
+        for original, modified in (("calls=7", "calls=9"), ("bytes=868", "bytes=710"),
+                                   ("header_bytes=792", "header_bytes=848"), ("97048", "76272"),
+                                   ("2803984", "2220792"), ("stdout=19", "stdout=14"),
+                                   ("requests=12", "requests=9"), ("5565", "5564"),
+                                   ("2064384", "1806336"), (disk, ""), (disk, disk * 2)):
+            with self.subTest(modified=modified), self.assertRaises(ValueError):
+                verify(trace.replace(original, modified))
+        denial = start + REFUSAL + segment
+        for mode in ("bad-readline", "bad-dependent"):
+            self.assertTrue(verify(denial, mode, False)["rejected_at_admission"])
+            for log in (trace, denial + command, denial + disk, denial.replace(REFUSAL, "")):
+                with self.assertRaises(ValueError):
+                    verify(log, mode, False)
+            with self.assertRaises(ValueError):
+                result(READER + REFUSAL + SUMMARY, mode)
+        with self.assertRaises(ValueError):
+            verify(denial, "bad-dependent")
+        with self.assertRaises(ValueError):
+            API["select"]("normal", True, True)
+
+    def test_catalog_order_pins_and_dependencies_agree_with_the_pinned_reader(self):
+        reader = (HERE / "fixtures/source-command/reader.S").read_text()
+        table = (HERE.parent / "crates/orbita-linux-abi/src/store/linked/catalog.rs").read_text()
+        raw = reader.split(".Lnames:", 1)[1].split(".Lpath:", 1)[0]
+        names = re.findall(r'\.byte (\d+)\s+\.asciz "([^"]+)"', raw)
+        entries = re.findall(r'library!\("([^"]+)", (\d+), 0x([0-9a-f]+), \[([^]]+)\]\)', table)
+        self.assertEqual(len(entries), 11)
+        self.assertEqual([name for _, name in names], ["libc.so.6"] + [row[0] for row in entries])
+        self.assertTrue(all(int(n) == len(name) + 1 for n, name in names))
+        self.assertEqual(len(set(name for _, name in names)), 12)
+        for name, length, dependencies, words in entries:
+            digest = bytes(int(word, 16) for word in re.findall(r"0x([a-f0-9]{2})", words))
+            self.assertEqual(len(digest), 32)
+            if name in ("libreadline.so.8", "libtinfo.so.6"):
+                key, mask = ("READLINE", 0x801) if name == "libreadline.so.8" else ("TINFO", 1)
+                self.assertEqual((int(length), digest.hex()), API[key])
+                self.assertEqual(int(dependencies, 16), mask)
 
     def test_dependency_pins_agree_with_the_native_consumer(self):
         store = HERE.parent / "crates/orbita-linux-abi/src/store/linked.rs"

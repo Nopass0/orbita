@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise unchanged GNU Hello or dd with independent system components on a disposable OrbitaFS volume."""
+"""Exercise unchanged GNU Hello, dd or bc with independent system components on a disposable OrbitaFS volume."""
 from hashlib import sha256
 import json
 from pathlib import Path
+from typing import NamedTuple
 import re
 import runpy
 import struct
@@ -14,13 +15,46 @@ DRIVER = runpy.run_path(str(HERE / "qemu-source-plan.py"))
 PROGRAM = (35544, "bfda3fef063414535d116a04689caf300568e0691318bcf255f932930508311b")
 DD = (76272, "77df5e24d6c8bb5e1736d1e21eb5b25699ba5215a797ee029fcf234a637c1619")
 DATA = b"Orbita linked copy\n" + bytes(range(256)) * 20
-# A different installed application supplies only the two system components.
+BC = (97048, "9f396ad00dff938ecfb98613b2802a7fbfa6e76024e931df3e50df872e8a263c")
+BC_INPUT = b"123456789 * 987654321\nquit\n"
+BC_OUTPUT = b"121932631112635269\n"
+# A different installed application supplies only the system components.
 # Its own main never enters the test volume.
 SYSTEM = (2268456, "aa96bf1dad7bb89846fd4fa33de199daf1932af6ecc640be016bca9fe2caf02d")
+GAWK = (5878126, "a9063d51cb82eb79eb058a014296fa1075a4f0970c2046c191d18090246aa479")
+READLINE = (362728, "a668abed1294db92e97c5cde93c48b4e7ebfee4917f6fc011b4043897dd425af")
+TINFO = (220464, "882ca9e666110885deb895c1cd3e52d1cc51b34d411197a2acfa1b64272fce12")
 LOADER = (225576, "44ef4855974518de0d724cbb73363d110cae78f959f8167f60d9379aebbac30a")
 LIBC = (1995216, "f46620555bc36dbc5dbbfc838379a935ddb16bddd8bfb90bb1417ead67651631")
 OUTPUT = b"Hello, world!\n"
 MODES = ("normal", "bad-loader", "bad-libc")
+CATALOG_MODES = MODES + ("bad-readline", "bad-dependent")
+MODULES = (
+    ("ld-orbita", "ld-orbita.orbimg", b"ld-linux-x86-64.so.2", LOADER, "bad-loader"),
+    ("libc", "libc.so.6.orbimg", b"libc.so.6", LIBC, "bad-libc"),
+    ("readline", "libreadline.so.8.orbimg", b"libreadline.so.8", READLINE, "bad-readline"),
+    ("tinfo", "libtinfo.so.6.orbimg", b"libtinfo.so.6", TINFO, "bad-dependent"),
+)
+
+
+class Case(NamedTuple):
+    name: str
+    executable: tuple
+    headers: int
+    extra: int
+    reader_calls: int
+    output: bytes
+    modules: tuple
+
+
+def select(mode, dd, bc):
+    if (dd and bc) or mode not in (CATALOG_MODES if bc else MODES):
+        raise ValueError("invalid command or refusal profile")
+    if bc:
+        return Case("bc", BC, 792, 868, 7, BC_OUTPUT, MODULES)
+    if dd:
+        return Case("dd", DD, 848, 710, 9, b"", MODULES[:2])
+    return Case("hello", PROGRAM, 848, 646, 9, OUTPUT, MODULES[:2])
 
 
 def checked(data, pin):
@@ -36,44 +70,48 @@ def input_file(path, pin):
         return checked(stream.read(pin[0] + 1), pin)
 
 
-def fixture(root, program, system, mode, *, dd=False):
+def fixture(root, program, system, mode, *, dd=False, bc=False):
     """Only copy the original command. A separate package supplies system files."""
-    if mode not in MODES:
-        raise ValueError("unknown test mode")
-    original = input_file(program, DD if dd else PROGRAM)
-    raw = input_file(system, SYSTEM)
-    if raw[:16] != struct.pack("<8sII", b"ORBIMG\x05\x01", SYSTEM[0], 3):
+    case = select(mode, dd, bc)
+    original = input_file(program, case.executable)
+    donor = GAWK if bc else SYSTEM
+    raw = input_file(system, donor)
+    names = ((b"gawk", b"ld-linux-x86-64.so.2", b"libc.so.6", b"libgmp.so.10",
+              b"libm.so.6", b"libmpfr.so.6", b"libreadline.so.8", b"libsigsegv.so.2", b"libtinfo.so.6")
+             if bc else (b"cat", b"ld-linux-x86-64.so.2", b"libc.so.6"))
+    if raw[:16] != struct.pack("<8sII", b"ORBIMG\x05\x01", donor[0], len(names)):
         raise ValueError("unexpected system component source")
     cursor = 16
-    members = []
-    for name in (b"cat", b"ld-linux-x86-64.so.2", b"libc.so.6"):
+    members = {}
+    for name in names:
         n, size = struct.unpack_from("<II", raw, cursor)
         cursor += 8
         if raw[cursor:cursor + n] != name:
             raise ValueError("unexpected native component")
         cursor += n
-        members.append(raw[cursor:cursor + size])
+        members[name] = memoryview(raw)[cursor:cursor + size]
         cursor += size
     if cursor != len(raw):
         raise ValueError("trailing system bytes")
-    loader = checked(members[1], LOADER)
-    libc = checked(members[2], LIBC)
-    if mode == "bad-loader":
-        loader = loader[:-1] + bytes([loader[-1] ^ 1])
-    if mode == "bad-libc":
-        libc = libc[:-1] + bytes([libc[-1] ^ 1])
-    for name, data in (("old", original), ("ld-orbita", loader), ("libc", libc)):
+    files = {"old": original}
+    for target, _, key, pin, corrupt in case.modules:
+        data = checked(bytes(members[key]), pin)
+        if mode == corrupt:
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        files[target] = data
+    for name, data in files.items():
         with (root / name).open("xb") as f:
             f.write(data)
-    if dd:
+    if dd or bc:
         with (root / "sample").open("xb") as f:
-            f.write(DATA)
-    return original, loader, libc
+            f.write(BC_INPUT if bc else DATA)
+    return tuple(files.values())
 
 
-def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
+def metrics(serial, *, embedded, reader_profile, mode, dd=False, bc=False, batched=False):
     """Validate the actual single-use reader, command and clock domains."""
-    if mode not in MODES or reader_profile not in DRIVER["PROFILES"] or batched and mode != "normal":
+    case = select(mode, dd, bc)
+    if reader_profile not in DRIVER["PROFILES"] or batched and mode != "normal":
         raise ValueError("unexpected linked test profile")
     if any(s in serial for s in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
         raise ValueError("unexpected launch or failure")
@@ -85,14 +123,16 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
             raise ValueError("missing, reordered or inconsistent linked marker")
         return tuple(map(int, match.groups()))
 
-    reader, = take(r"native: Linux ring3 pid=([1-9]\d*) calls=9 exit=0 load_ms=\d+ run_ms=\d+ "
-                   r"peak_threads=1 unknown=0")
+    reader, = take(rf"native: Linux ring3 pid=([1-9]\d*) calls={case.reader_calls} exit=0 "
+                   r"load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0")
     reader_prepare, reader_enter = take(
         f"native: console entry pid={reader} reader=true " + r"prepare_us=(\d+) entering_us=([1-9]\d*)")
-    program, extra, stdout = (DD, 710, b"") if dd else (PROGRAM, 646, OUTPUT)
-    result = dict(mode=mode, command="dd" if dd else "hello", program_sha256=program[1],
+    program, extra, stdout = case.executable, case.extra, case.output
+    lengths = [pin[0] for _, _, _, pin, _ in case.modules]
+    system_bytes = sum(lengths)
+    result = dict(mode=mode, command=case.name, program_sha256=program[1], reader_calls=case.reader_calls,
                   program_bytes=program[0], reader_profile=reader_profile,
-                  header_bytes=848, metadata_bytes=extra, reader_input_bytes=848 + extra,
+                  header_bytes=case.headers, metadata_bytes=extra, reader_input_bytes=case.headers + extra,
                   reader_prepare_us=reader_prepare, reader_enter_us=reader_enter)
     if mode == "normal":
         pid, calls = take(rf"native: linked command pid=([1-9]\d*) bytes={program[0]} sdk=0 network=offline "
@@ -105,18 +145,20 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
             if local > calls:
                 raise ValueError("impossible local call count")
         opened, verified, mapped = take(
-            f"source-linked: pid={pid} system_bytes={LOADER[0] + LIBC[0]} "
+            f"source-linked: pid={pid} system_bytes={system_bytes} "
             + r"opened_us=([1-9]\d*) verified_us=([1-9]\d*) mapped_us=([1-9]\d*)")
         if batched:
-            # These fixtures have consecutive chains with 504 payload bytes
-            # per sector. One loader batch and eight libc batches. The first
-            # seven full libc payloads are hashed in subsequent callbacks.
-            take(f"source-disk: pid={pid} requests=9 sectors=4407 callback_bytes=1806336")
-            result.update(system_requests=9, system_sectors=4407, callback_bytes=1806336)
+            # Consecutive chains, 504 bytes of payload per sector. Complete
+            # nonfinal 512-sector batches are hashed during the next read.
+            counts = [(n + 503) // 504 for n in lengths]
+            requests = sum((n + 511) // 512 for n in counts)
+            callbacks = (requests - len(counts)) * 512 * 504
+            take(f"source-disk: pid={pid} requests={requests} sectors={sum(counts)} callback_bytes={callbacks}")
+            result.update(system_requests=requests, system_sectors=sum(counts), callback_bytes=callbacks)
         if pid == reader or prepare_ms != prepare // 1000 or not opened < verified <= mapped <= finished:
             raise ValueError("invalid command, system read or elapsed time")
         result.update(command_calls=calls, command_prepare_us=prepare, command_run_ms=run_ms,
-                      system_bytes=LOADER[0] + LIBC[0], system_read_verify_us=verified - opened,
+                      system_bytes=system_bytes, system_read_verify_us=verified - opened,
                       mapping_us=mapped - verified, mapped_us=mapped, finished_us=finished,
                       stdout_sha256=sha256(stdout).hexdigest(), stdout_bytes=len(stdout),
                       command_exit_code=0, unsupported_calls=0)
@@ -129,7 +171,7 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
     if reader_profile in ("root", "both"):
         take(f"source-root: pid={reader} tables=3 supervisor_2m=8")
     begin, access, opening, reading, checking, ready = take(
-        f"native: source reader_pid={reader} bytes={program[0]} header_bytes=848 regions=4 "
+        f"native: source reader_pid={reader} bytes={program[0]} header_bytes={case.headers} regions=4 "
         + r"begin_us=([1-9]\d*) access_us=(\d+) reader_open_us=(\d+) reader_run_us=(\d+) "
         + r"check_us=(\d+) ready_us=([1-9]\d*)")
     take(f"source-extra: pid={reader} bytes={extra}")
@@ -138,7 +180,7 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
     if reader_profile in ("high", "both"):
         take(f"source-code: pid={reader} sparse_rx_bytes=4096")
     if embedded:
-        take(f"source-reader: pid={reader} embedded_bytes=2537")
+        take(f"source-reader: pid={reader} embedded_bytes=3334")
     if (records or ready > opened or initial % 16 or initial + free != 8192 or free < 5120
             or begin + access + opening + reading + checking != ready
             or not begin + access + opening <= reader_enter - reader_prepare <= reader_enter <= ready - checking):
@@ -154,11 +196,15 @@ def metrics(serial, *, embedded, reader_profile, mode, dd=False, batched=False):
     return result
 
 
-def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False, batched=False):
+def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode, dd=False, bc=False, batched=False):
+    case = select(mode, dd, bc)
     command, capture, persisted, serial, before = DRIVER["authorize"](
         qmp, out, root, verifier, check_renamed=False)
     # dd itself opens the source and destination, with no shell redirection.
-    command("./old if=sample of=clone status=none" if dd else "./old > answer")
+    if dd:
+        command("./old if=sample of=clone status=none")
+    else:
+        command("./old -q sample > answer" if bc else "./old > answer")
     command("echo $? > status")
     status = persisted("status").strip()
     if status != (b"0" if mode == "normal" else b"1"):
@@ -172,22 +218,26 @@ def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode,
             if b"clone" in listing.split(b"\0"):
                 raise ValueError("rejected command modified the guest desktop")
     elif mode == "normal":
-        persisted("answer", OUTPUT)
+        persisted("answer", case.output)
+    if bc:
+        persisted("sample", BC_INPUT)
     persisted("old", files[0])
-    for name, expected in zip(("ld-orbita.orbimg", "libc.so.6.orbimg"), files[1:]):
+    for (_, name, _, _, _), expected in zip(case.modules, files[1:], strict=True):
         actual = subprocess.check_output(
             [verifier, "read", root / "disk.img", "/system/lib/x86-64/" + name], timeout=15)
         if actual != expected:
             raise ValueError("system file changed")
     command("cat answer" if mode == "normal" and not dd else "cat status")
-    capture(("linked-dd-" if dd else "linked-") + mode)
+    capture(("linked-" if case.name == "hello" else f"linked-{case.name}-") + mode)
     serial_text = serial.read_text(errors="replace")
     if not serial_text.startswith(before) or serial_text.count("UEFI entry reached") != 1:
         raise ValueError("linked operation spans two boots")
     result = metrics(serial_text[len(before):], embedded=embedded, reader_profile=reader_profile,
-                     mode=mode, dd=dd, batched=batched)
+                     mode=mode, dd=dd, bc=bc, batched=batched)
     if dd and mode == "normal":
         result.update(copied_bytes=len(DATA), copy_sha256=sha256(DATA).hexdigest())
+    if bc:
+        result.update(sample_sha256=sha256(BC_INPUT).hexdigest(), sample_bytes=len(BC_INPUT))
     result.update(shell_status=int(status), system_sha256=[sha256(v).hexdigest() for v in files[1:]])
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_LINKED_PASS", json.dumps(result), flush=True)
@@ -196,20 +246,26 @@ def exercise(qmp, out, root, verifier, *, files, embedded, reader_profile, mode,
 if __name__ == "__main__":
     from gui_fixture import arguments, run
     parser = arguments(__doc__)
-    parser.add_argument("--program", type=Path, required=True, help="pinned raw x86-64 GNU Hello or dd")
-    parser.add_argument("--dd", action="store_true", help="use dd to create and write a new guest file")
-    parser.add_argument("--system", type=Path, required=True, help="pinned native cat.orbimg supplying only ld and libc")
-    parser.add_argument("--mode", choices=MODES, default="normal")
+    parser.add_argument("--program", type=Path, required=True, help="pinned raw x86-64 GNU Hello, dd or bc")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--dd", action="store_true", help="use dd to create and write a new guest file")
+    group.add_argument("--bc", action="store_true", help="require a script and an indirect catalog dependency")
+    parser.add_argument("--system", type=Path, required=True, help="native gawk.orbimg for bc, otherwise cat.orbimg")
+    parser.add_argument("--mode", choices=CATALOG_MODES, default="normal")
     parser.add_argument("--embedded", action="store_true", help="require built-in user reader and mode-only fixture")
     parser.add_argument("--batched", action="store_true", help="require the test-source-disk AHCI counters")
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
     if args.batched and args.mode != "normal":
         parser.error("--batched requires a complete system read")
+    if args.mode not in MODES and not args.bc:
+        parser.error("readline and indirect dependency tests require --bc")
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
-        files = fixture(directory, args.program, args.system, args.mode, dd=args.dd)
+        files = fixture(directory, args.program, args.system, args.mode, dd=args.dd, bc=args.bc)
+        seed = "seed-source-linked" + ("-bc" if args.bc else "-dd" if args.dd else "")
         run(args, lambda *a: exercise(*a, files=files, mode=args.mode, embedded=args.embedded,
-                                      reader_profile=args.reader_profile, dd=args.dd, batched=args.batched),
-            cpus=1, seed=("seed-source-linked-dd=" if args.dd else "seed-source-linked=") + str(directory))
+                                      reader_profile=args.reader_profile, dd=args.dd, bc=args.bc,
+                                      batched=args.batched),
+            cpus=1, seed=seed + "=" + str(directory))

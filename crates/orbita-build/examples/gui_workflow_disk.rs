@@ -155,7 +155,9 @@ fn main() {
             assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
             image.0.sync_all().unwrap();
         }
-        _ if action.starts_with("seed-source-linked=") || action.starts_with("seed-source-linked-dd=") => {
+        _ if action.starts_with("seed-source-linked=")
+            || action.starts_with("seed-source-linked-dd=")
+            || action.starts_with("seed-source-linked-bc=") => {
             // Only the raw executable and independent system components
             // enter this fresh volume. Never seed executable permission.
             let dir = std::path::Path::new(action.split_once('=').unwrap().1);
@@ -174,11 +176,19 @@ fn main() {
                 assert_eq!(fs.read_file(&mut image, "/home/user/sample").as_deref(), Some(data.as_slice()));
                 assert!(fs.read_file(&mut image, "/home/user/clone").is_none());
             }
-            for (name, target, max) in [
+            let mut files = vec![
                 ("old", "/home/user/old", 1 << 20),
                 ("ld-orbita", "/system/lib/x86-64/ld-orbita.orbimg", 225576),
                 ("libc", "/system/lib/x86-64/libc.so.6.orbimg", 1995216),
-            ] {
+            ];
+            if action.starts_with("seed-source-linked-bc=") {
+                files.extend([
+                    ("sample", "/home/user/sample", 8192),
+                    ("readline", "/system/lib/x86-64/libreadline.so.8.orbimg", 362728),
+                    ("tinfo", "/system/lib/x86-64/libtinfo.so.6.orbimg", 220464),
+                ]);
+            }
+            for (name, target, max) in files {
                 let input = dir.join(name);
                 assert!(input.symlink_metadata().unwrap().is_file());
                 let mut data = Vec::new();

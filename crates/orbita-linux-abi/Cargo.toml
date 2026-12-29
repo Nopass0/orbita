@@ -16,6 +16,8 @@ desktop-profile = ["dep:sha2"]
 source-dynamic = ["dep:sha2", "dep:orbita-compat"]
 # Read linked system components in batches with an incremental digest.
 source-disk = ["source-dynamic"]
+# Resolve IDs from the pinned user-mode reader to exact native dependencies.
+source-catalog = ["source-dynamic", "orbita-compat/source-catalog"]
 # Verify completed owned pairs without a second full block copy.
 paired-buffer = ["desktop-profile"]
 # Pinned, immutable sectors behind private Telegram file reads and mappings.

@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use orbita_compat::native::image::source::LinkedImage;
 use orbita_fs::{DesktopFiles, diskfs::{OrbitaDiskFs, SectorDevice}};
 
-/// Exact bytes read from the system volume on successful admission.
+/// Minimum system payload for a linked command, including the linker and libc.
 pub const SYSTEM_BYTES: usize = crate::store::linked::SYSTEM_BYTES;
 
 /// One foreground admission. The source plan and verified components
@@ -25,7 +25,7 @@ pub struct Linked<'a> {
 }
 
 impl<'a> Linked<'a> {
-    /// Begin the deadline before opening either pinned system component.
+    /// Begin the deadline before opening any pinned system component.
     pub fn open<D: SectorDevice>(
         main: LinkedImage<'a>, path: &str, fs: &OrbitaDiskFs, device: &mut D, budget_ms: u64,
     ) -> Result<Self, &'static str> {
@@ -35,8 +35,13 @@ impl<'a> Linked<'a> {
         let opened = Instant::now();
         let name = path.rsplit('/').next().filter(|s| valid_name(s)).ok_or("invalid command name")?;
         let path = format!("/usr/bin/{name}");
-        let system = System::open(fs, device)?;
+        let system = System::open(fs, device, main.imports())?;
         Ok(Self { opened, budget_ms, main, path, system })
+    }
+
+    /// Exact bytes of all verified system files in this admission.
+    pub fn system_bytes(&self) -> usize {
+        self.system.bytes()
     }
 
     /// Aggregate logical reads for the exact set of verified system components.

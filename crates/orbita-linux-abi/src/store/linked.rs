@@ -1,6 +1,6 @@
 //! The user-mode reader already checked the dependency profile. The kernel
-//! never resolves a client string on the system disk. Both exact components
-//! must be present on the selected volume, and every byte is pinned.
+//! never resolves a client string on the system disk. Each component
+//! must be present on the selected volume and pinned in full.
 use super::{Content, Store};
 use crate::{
     image::{command::{INTERPRETER, plan::Code}, validate_library},
@@ -9,6 +9,9 @@ use crate::{
 use alloc::sync::Arc;
 use orbita_fs::diskfs::{OrbitaDiskFs, SectorDevice};
 use sha2::{Digest, Sha256};
+
+#[cfg(feature = "source-catalog")]
+mod catalog;
 
 const LIBC: &str = "/usr/lib/x86_64-linux-gnu/libc.so.6";
 const UNAVAILABLE: &str = "run: verified system components unavailable";
@@ -88,23 +91,50 @@ impl Pin {
 pub(crate) struct System {
     linker: Arc<Code>,
     libc: Arc<Vec<u8>>,
+    #[cfg(feature = "source-catalog")]
+    extra: Vec<(&'static str, Arc<Vec<u8>>)>,
     #[cfg(feature = "source-disk")]
     pub(crate) counts: orbita_fs::diskfs::ScanCounts,
 }
 
 impl System {
     pub(crate) fn open<D: SectorDevice>(
-        fs: &OrbitaDiskFs, device: &mut D,
+        fs: &OrbitaDiskFs, device: &mut D, imports: u16,
     ) -> Result<Self, &'static str> {
+        #[cfg(feature = "source-catalog")]
+        let selected = catalog::required(imports)?;
+        #[cfg(not(feature = "source-catalog"))]
+        if imports != 1 {
+            return Err(UNAVAILABLE);
+        }
         let mut checks = Checks::default();
         let linker = Arc::new(Code::system_linker(checks.read(&LOADER, fs, device)?)?);
         let libc = checks.read(&C_LIBRARY, fs, device)?;
         validate_library(&libc)?;
+        #[cfg(feature = "source-catalog")]
+        let extra = {
+            let mut extra = Vec::new();
+            for library in selected {
+                let bytes = checks.read(&library.pin, fs, device)?;
+                validate_library(&bytes)?;
+                extra.push((library.guest, bytes));
+            }
+            extra
+        };
         Ok(Self {
             linker, libc,
+            #[cfg(feature = "source-catalog")]
+            extra,
             #[cfg(feature = "source-disk")]
             counts: checks.counts,
         })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        let size = SYSTEM_BYTES;
+        #[cfg(feature = "source-catalog")]
+        let size = size + self.extra.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        size
     }
 
     pub(crate) fn mount(self, path: &str, main: Arc<Vec<u8>>) -> Store {
@@ -114,6 +144,12 @@ impl System {
         fs.install(INTERPRETER, Content::program(&self.linker));
         fs.install(LIBC, Content::window(self.libc, 0..C_LIBRARY.len));
         for key in [path, INTERPRETER, LIBC] {
+            fs.modes.insert(key.into(), 0o555);
+        }
+        #[cfg(feature = "source-catalog")]
+        for (key, bytes) in self.extra {
+            let end = bytes.len();
+            fs.install(key, Content::window(bytes, 0..end));
             fs.modes.insert(key.into(), 0o555);
         }
         // /proc/self/exe may be read. No raw program, writable file, COW
@@ -164,13 +200,13 @@ mod tests {
         assert!(fs.write_file(&mut d, C_LIBRARY.path, &bytes));
         let before = d.reads;
         assert!(pin.read(&fs, &mut d).is_err());
-        assert!(System::open(&fs, &mut d).is_err());
+        assert!(System::open(&fs, &mut d, 1).is_err());
         assert_eq!(d.reads, before);
         assert!(fs.write_file(&mut d, pin.path, &bytes));
         let saved = pin.read(&fs, &mut d).unwrap();
         assert_eq!(*saved, bytes);
         // The real production pin rejects valid reads with the wrong size.
-        assert!(System::open(&fs, &mut d).is_err());
+        assert!(System::open(&fs, &mut d, 1).is_err());
         d.fail = true;
         assert!(pin.read(&fs, &mut d).is_err());
         d.fail = false;
@@ -189,6 +225,20 @@ mod tests {
     }
 
     #[test]
+    fn invalid_or_disabled_sets_do_not_touch_the_volume() {
+        let mut d = Device { data: vec![[0; SECTOR]; 4096], reads: 0, fail: false };
+        OrbitaDiskFs::format(&mut d, 4096).unwrap();
+        let fs = OrbitaDiskFs::mount(&mut d).unwrap();
+        let before = d.reads;
+        for invalid in [0, 2, 0x1001, u16::MAX] {
+            assert!(System::open(&fs, &mut d, invalid).is_err());
+        }
+        #[cfg(not(feature = "source-catalog"))]
+        assert!(System::open(&fs, &mut d, 3).is_err());
+        assert_eq!(d.reads, before);
+    }
+
+    #[test]
     fn only_a_standalone_unmodified_linker_can_reach_the_code_reader() {
         let volume = helper_fixture();
         let dir = Directory::read(&volume).unwrap();
@@ -204,6 +254,8 @@ mod tests {
         let source = Arc::new(vec![0x48; 8192]);
         let system = System {
             linker: Arc::new(code), libc: Arc::new(vec![0; C_LIBRARY.len]),
+            #[cfg(feature = "source-catalog")]
+            extra: vec![("/usr/lib/x86_64-linux-gnu/libm.so.6", Arc::new(vec![0xa5; 100]))],
             #[cfg(feature = "source-disk")]
             counts: Default::default(),
         };
@@ -211,6 +263,14 @@ mod tests {
         assert_eq!(fs.files[path].as_ptr(), source.as_ptr());
         assert_eq!(fs.code_file(path, false), Err(13));
         assert_eq!(fs.code_file(LIBC, false), Err(13));
+        #[cfg(feature = "source-catalog")]
+        {
+            let key = "/usr/lib/x86_64-linux-gnu/libm.so.6";
+            assert_eq!(fs.files[key].as_slice(), [0xa5; 100]);
+            assert_eq!(fs.modes[key], 0o555);
+            assert_eq!(fs.code_file(key, true), Err(13));
+            assert!(!fs.files.contains_key("/usr/lib/x86_64-linux-gnu/libtinfo.so.6"));
+        }
         assert_eq!(fs.code_file(INTERPRETER, false), Err(13));
         let original = fs.code_file(INTERPRETER, true).unwrap();
         assert_eq!(original.as_ptr(), linker.as_ptr());

@@ -33,7 +33,7 @@ class Embedded(unittest.TestCase):
         source = TOOLS["SOURCE"]
         raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
         image = bytes.fromhex(raw.decode("ascii"))
-        self.assertEqual(len(image), 2537)
+        self.assertEqual(len(image), 3334)
         self.assertEqual(image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(TOOLS["encode_hex"](image), raw)
         self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
@@ -101,14 +101,14 @@ class Counters(unittest.TestCase):
 
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
-        marker = "source-reader: pid=2 embedded_bytes=2537\n"
+        marker = "source-reader: pid=2 embedded_bytes=3334\n"
         log = TRACE + stack + marker
         result = CAPTURE(log, source=True, embedded=True)
-        self.assertEqual(result["embedded_reader_bytes"], 2537)
+        self.assertEqual(result["embedded_reader_bytes"], 3334)
         with self.assertRaises(ValueError):
             CAPTURE(log, source=True)
         for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
-                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("2537", "808")):
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("3334", "808")):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 CAPTURE(text, source=True, embedded=True)
 
@@ -447,6 +447,63 @@ class Reader(unittest.TestCase):
         for offset, fmt, *bad in changes:
             changed = bytearray(raw)
             struct.pack_into("<" + fmt, changed, offset, *bad)
+            with self.subTest(at=offset, value=bad):
+                self.assertEqual(self.consume(changed, 126), (used, b""))
+
+    @unittest.skipUnless(shutil.which("gcc") and Path("/lib64/ld-linux-x86-64.so.2").is_file(),
+                         "requires an x86-64 glibc toolchain")
+    def test_catalog_never_accepts_a_path_duplicate_name_or_detached_version_group(self):
+        # Only the pinned reader executes. Its output selects two numeric
+        # IDs and never embeds a source pathname, symbol or library address.
+        with tempfile.TemporaryDirectory() as root:
+            program = Path(root, "math")
+            source = b'#include <math.h>\nvolatile double x; int main(void){return sin(x)>0;}\n'
+            subprocess.run(["gcc", "-O2", "-fPIE", "-pie", "-Wl,-z,noexecstack",
+                            "-o", program, "-x", "c", "-", "-lm"], input=source, check=True)
+            raw = program.read_bytes()
+        headers, = struct.unpack_from("<H", raw, 56)
+        used = 64 + 56 * headers
+        rows = [struct.unpack_from("<II6Q", raw, i) for i in range(64, used, 56)]
+        dynamic, = (row for row in rows if row[0] == 2)
+        names, tags = {}, {}
+        for i in range(dynamic[2], dynamic[2] + dynamic[5], 16):
+            tag, value = struct.unpack_from("<QQ", raw, i)
+            if tag == 1:
+                names[value] = i
+            tags[tag] = i, value
+        dynstr, end = tags[5][1], tags[10][1]
+        entries = {raw[dynstr + n:].split(b"\0", 1)[0]: n for n in names}
+        self.assertEqual(set(entries), {b"libc.so.6", b"libm.so.6"})
+        libc, libm = entries[b"libc.so.6"], entries[b"libm.so.6"]
+        groups, n = tags[0x6fffffff]
+        self.assertEqual(n, 2)
+        versions, table = tags[0x6ffffffe]
+        first, distance = struct.unpack_from("<I4xI", raw, table + 4)
+        second = table + distance
+        rela, boundary = tags[7]
+        cursor, reply = self.consume(raw, 0)
+        self.assertEqual(cursor, used)
+        self.assertEqual(struct.unpack_from("<I", reply, 20), (3 | (1 | 1 << 4) << 8,))
+        self.assertEqual(len(reply), 24 + 20 * sum(row[0] == 1 for row in rows))
+        changes = [
+            (names[libm] + 8, "Q", libc), (names[libc] + 8, "Q", libm),
+            (names[libc] + 8, "Q", 0), (names[libm] + 8, "Q", end),
+            (names[libc] + 8, "Q", 1 << 32 | libc), (names[libm] + 8, "Q", end - 9),
+            (dynstr + libm, "10s", b"libc.so.6\0"), (dynstr + libc, "10s", b"libm.so.6\0"),
+            (dynstr + libm, "10s", b"../libm.x\0"), (dynstr + libc + 9, "B", 1),
+            (dynstr + end - 1, "B", 1), (tags[10][0] + 8, "Q", end + 4),
+            (tags[0x6ffffff0][0] + 8, "Q", table), (versions + 8, "Q", boundary),
+            (groups + 8, "Q", 0), (groups + 8, "Q", 1), (groups + 8, "Q", 3),
+            (table, "H", 0), (table + 2, "H", 0), (table + 2, "H", 65),
+            (table + 8, "I", 0), (table + 12, "I", 0), (table + 12, "I", distance + 16),
+            (table + 24, "I", 0), (table + 24, "I", end), (second + 4, "I", first),
+            (second + 4, "I", 1 << 31), (second + 12, "I", 16), (second + 2, "H", 64),
+            (boundary - 4, "I", 16), (rela + 8, "Q", boundary - 8),
+            (names[libc], "Q", 29), (names[libm], "Q", 15),
+        ]
+        for offset, fmt, bad in changes:
+            changed = bytearray(raw)
+            struct.pack_into("<" + fmt, changed, offset, bad)
             with self.subTest(at=offset, value=bad):
                 self.assertEqual(self.consume(changed, 126), (used, b""))
 
