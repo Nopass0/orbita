@@ -70,7 +70,7 @@ mod tests {
         m.record_call(21, Some(2));
         let initial = m.task_activity().unwrap();
         assert_eq!(m.resume_failure(false), m.tail.failure());
-        assert!(m.resume_failure(true).contains(" primary_fault=Main lookups=Access/Other group=Primary "));
+        assert!(m.resume_failure(true).contains(" primary_fault=Main lookups=Access/Home group=Primary "));
         // An ordinary syscall return does not preempt a runnable leader.
         // Request the same handoff as sched_yield before sampling its peer.
         m.rotate(&mut r, false).unwrap();
@@ -79,7 +79,7 @@ mod tests {
         m.rotate(&mut r, false).unwrap();
         assert_ne!(m.tid, m.family.local_pid());
         let text = m.resume_failure(true);
-        assert!(text.contains(" primary_fault=Worker lookups=Access/Other group=Primary "));
+        assert!(text.contains(" primary_fault=Worker lookups=Access/Home group=Primary "));
         assert!(text.contains(" recent M21/2 errors M21/2 main=Ready deadline=0 ready=2 "));
         assert!(!text.contains("secret-name") && !text.contains("private-leader"));
         assert_eq!(m.task_activity(), Some(initial));

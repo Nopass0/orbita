@@ -79,6 +79,58 @@ mod tests {
     use crate::store::Store;
 
     #[test]
+    fn access_matches_stat_for_real_character_devices_without_creating_a_file() {
+        let mut fs = Store::new();
+        fs.links.insert("/tmp/discard".into(), "/dev/null".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let before = m.fds.len();
+        for name in ["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty", "/tmp/discard"] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            for mode in 0..=7 {
+                let want = if mode & 1 != 0 { Err(13) } else { Ok(0) };
+                assert_eq!(m.files(21, [p, mode | (1 << 32), 0, 0, 0, 0]), want);
+                assert_eq!(m.files(269, [CWD as u64, p, mode, 0, 0, 0]), want);
+                assert_eq!(m.files(439, [CWD as u64, p, mode, 0x200, 0, 0]), want);
+            }
+            assert!(!m.fs.files.contains_key(name));
+        }
+        assert_eq!(m.fds.len(), before);
+        for (name, error) in [
+            ("/dev/null/", 20),
+            ("/dev/null/child", 20),
+            ("/dev/dri/renderD128", 2),
+            ("/dev/missing", 2),
+            ("/dev/dsp", 13),
+        ] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(m.files(21, [p, 0, 0, 0, 0, 0]), Err(error));
+        }
+    }
+
+    #[test]
+    fn faccessat2_checks_flags_before_lookup_and_can_inspect_a_dangling_link() {
+        let mut fs = Store::new();
+        fs.links.insert("/tmp/dangling".into(), "missing".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp\0dangling\0").unwrap();
+        let fd = m.files(2, [p, DIRECTORY, 0, 0, 0, 0]).unwrap();
+        for mode in 0..=7 {
+            assert_eq!(m.files(439, [fd, p + 5, mode, 0x100, 0, 0]), Ok(0));
+            assert_eq!(m.files(269, [fd, p + 5, mode, 0x100, 0, 0]), Err(2));
+        }
+        m.vm.write(p, b"/tmp/dangling/\0").unwrap();
+        assert_eq!(m.files(439, [fd, p, 0, 0x100, 0, 0]), Err(2));
+        m.vm.write(p, b"missing\0").unwrap();
+        assert_eq!(m.files(21, [p, 8, 0, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(269, [fd, p, 8, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(439, [fd, p, 0, 64, 0, 0]), Err(22));
+        assert_eq!(m.files(439, [fd, p, 0, 1 << 32, 0, 0]), Err(2));
+        assert_eq!(m.files(439, [fd, 0, 0, 0x1000, 0, 0]), Err(14));
+    }
+
+    #[test]
     fn directory_creation_errors_and_path_only_probes_do_not_modify_the_tree() {
         const CREATE: u64 = 64;
         const PATH: u64 = 0x20_0000;

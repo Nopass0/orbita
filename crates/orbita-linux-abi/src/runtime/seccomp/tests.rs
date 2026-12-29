@@ -189,6 +189,19 @@ fn descriptors_are_checked_before_attachment_and_never_borrowed() {
 }
 
 #[test]
+fn eventfd2_filter_observes_the_full_flags_register_before_int_conversion() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    call(&mut m, 157, SET).unwrap();
+    // Reject args[1] when its high word is 1, regardless of the low word.
+    install(&mut m, p, &decision(28, 1, ERRNO + 13), false).unwrap();
+    assert_eq!(call(&mut m, 290, [0, 1 << 32, 0, 0, 0, 0]), Err(13));
+    let fd = call(&mut m, 290, [0, 0x800, 0, 0, 0, 0]).unwrap();
+    assert_eq!(call(&mut m, 72, [fd, 3, 0, 0, 0, 0]), Ok(0x802));
+}
+
+#[test]
 fn action_queries_only_report_supported_actions() {
     let mut fs = Store::new();
     let mut m = Machine::new(&mut fs, false);

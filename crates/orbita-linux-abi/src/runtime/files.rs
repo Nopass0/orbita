@@ -1141,26 +1141,68 @@ impl Machine<'_> {
             19 | 20 => self.vector(fd, b, c, n == 20),
             21 | 269 | 439 => {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
+                // int mode and flags are narrowed only after the syscall filter.
+                // Real and effective ids coincide in the private credentials.
+                let requested = if n == 21 { b } else { c } & 0xffff_ffff;
+                let flags = if n == 439 { d as u32 } else { 0 };
+                const NOFOLLOW: u32 = 0x100;
+                const EACCESS: u32 = 0x200;
+                const EMPTY: u32 = 0x1000;
+                if requested & !7 != 0 || flags & !(NOFOLLOW | EACCESS | EMPTY) != 0 {
+                    return Err(22);
+                }
                 // faccessat2 accepts an empty string with AT_EMPTY_PATH,
                 // but still requires a non-null pathname pointer.
                 if p == 0 {
                     return Err(14);
                 }
-                let raw = self.at_name(dir, p, if n == 439 { d as u32 } else { 0 })?;
+                let raw = self.at_name(dir, p, flags)?;
+                if raw.is_empty() && self.fd(dir)?.desktop.is_some() {
+                    return self.desktop_access_fd(dir, requested);
+                }
                 let key = self.key(dir, &raw);
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 if key.is_err() {
                     self.probe_rejected_lookup(super::tail::Operation::Access, dir, &raw);
                 }
-                let key = self.resolve_proc(&key?)?;
+                let key = key?;
+                // Resolve the final component only when requested. A trailing
+                // slash still requires a directory, even on a dangling link.
+                if flags & NOFOLLOW != 0 && !raw.is_empty() && !lookup::directory_suffix(&raw) {
+                    let record = self.stat_record(dir, &raw, false)?;
+                    let mode = u16::from_le_bytes([record[24], record[25]]);
+                    if mode & 0o170000 == 0o120000 {
+                        return if (u64::from(mode) >> 6) & requested == requested {
+                            Ok(0)
+                        } else {
+                            Err(13)
+                        };
+                    }
+                }
+                let key = self.resolve_proc(&key)?;
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-                self.family.probe_file(super::tail::Operation::Access, &key);
+                self.family.probe_access(
+                    &key,
+                    requested,
+                    self.fs.links.get("/proc/self/exe").map(String::as_str),
+                );
                 if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
                     return Err(self.directory_error(&key));
                 }
-                let requested = if n == 21 { b } else { c };
                 if self.desktop_path(&key) {
                     return self.desktop_lookup(&key, requested).map(|_| 0);
+                }
+                // Device nodes appear in stat before the process has
+                // opened them. The permission probe must not create a file.
+                if lookup::character_device(&key) {
+                    if requested & 1 != 0 {
+                        return Err(13);
+                    }
+                    return self.check_owner(&key, requested).map(|_| 0);
+                }
+                if key == audio::PATH {
+                    self.audio_permission()?;
+                    return if requested & !2 == 0 { Ok(0) } else { Err(13) };
                 }
                 if key == userns::USER || key == PID {
                     return match requested {

@@ -121,9 +121,14 @@ fn current_acl_and_original_access_both_limit_reopen_after_replacement() {
     let rw = open(&mut fs, FILE, A::READ_WRITE);
     let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
     let read = rw.reopen(&view, A::READ).unwrap();
+    // Querying current permissions on a linked file does not add
+    // rights to the existing description.
+    assert_eq!(read.check_access(&view, A::WRITE), Ok(()));
+    assert_eq!(rw.check_access(&view, A::EXECUTE), Err(FsError::PermissionDenied));
     assert!(read.reopen(&view, A::WRITE).is_err());
     assert!(rw.reopen(&view, A::EXECUTE).is_err());
     rw.chmod(&mut view, 0o400).unwrap();
+    assert_eq!(rw.check_access(&view, A::WRITE), Err(FsError::PermissionDenied));
     assert!(rw.reopen(&view, A::WRITE).is_err());
     view.unlink_file(FILE).unwrap();
     let fresh = view
@@ -133,6 +138,9 @@ fn current_acl_and_original_access_both_limit_reopen_after_replacement() {
     assert!(read.reopen(&view, A::READ).is_ok());
     assert_eq!(rw.chmod(&mut view, 0o4755), Err(FsError::PermissionDenied));
     rw.chmod(&mut view, 0o200).unwrap();
+    assert_eq!(rw.check_access(&view, A::WRITE), Ok(()));
+    assert_eq!(read.check_access(&view, A::WRITE), Err(FsError::PermissionDenied));
+    assert_eq!(read.check_access(&view, A::READ), Err(FsError::PermissionDenied));
     assert!(read.reopen(&view, A::READ).is_err());
     assert!(rw.reopen(&view, A::READ).is_err());
     let write = rw.reopen(&view, A::WRITE).unwrap();
@@ -175,6 +183,8 @@ fn previous_folder_grants_and_previous_logins_cannot_reach_an_orphan() {
         Err(FsError::PermissionDenied)
     );
     assert_eq!(wide.read(&small_view, 0, 8), Err(FsError::InvalidHandle));
+    assert_eq!(wide.check_access(&small_view, A::NONE), Err(FsError::InvalidHandle));
+    assert_eq!(small.check_access(&small_view, A::READ), Err(FsError::PermissionDenied));
     assert!(fs.select_desktop_home(1001, [0; 16], false).is_err());
     assert!(
         wide.stat(&DesktopFiles::bind(&mut fs, 1000).unwrap())
@@ -184,6 +194,7 @@ fn previous_folder_grants_and_previous_logins_cannot_reach_an_orphan() {
     assert!(fs.desktop_orphans.is_empty());
     let other = DesktopFiles::bind(&mut fs, 1001).unwrap();
     assert_eq!(wide.read(&other, 0, 8), Err(FsError::InvalidHandle));
+    assert_eq!(wide.check_access(&other, A::NONE), Err(FsError::InvalidHandle));
     fs.select_desktop_home(1000, [0; 16], false).unwrap();
     let current = DesktopFiles::bind(&mut fs, 1000).unwrap();
     assert_eq!(wide.read(&current, 0, 8), Err(FsError::InvalidHandle));

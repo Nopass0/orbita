@@ -172,20 +172,24 @@ impl DesktopDescription {
         Ok(view.present(view.fs.desktop_orphans[index].node.metadata))
     }
 
-    /// Open the same regular file again through a trusted live descriptor.
-    /// The requested access must satisfy both the original grant and the
-    /// current ACL. Retain any Windows deletion veto. Never walk its old name.
-    pub fn reopen(&self, view: &DesktopFiles<'_>, access: AccessRequest) -> Result<Self, FsError> {
-        if self.handle.directory
-            || access.execute
-            || (!access.read && !access.write)
-            || (access.read && !self.handle.access.read)
-            || (access.write && !self.handle.access.write)
-        {
+    /// Query current permissions through an existing description without
+    /// reopening an obsolete name. The desktop mount supplies data only.
+    /// An orphan must additionally remain within the original grant.
+    pub fn check_access(
+        &self,
+        view: &DesktopFiles<'_>,
+        access: AccessRequest,
+    ) -> Result<(), FsError> {
+        if access.execute && !self.handle.directory {
             return Err(FsError::PermissionDenied);
         }
         if self.is_deleted() {
             let index = view.orphan_index(self)?;
+            if (access.read && !self.handle.access.read)
+                || (access.write && !self.handle.access.write)
+            {
+                return Err(FsError::PermissionDenied);
+            }
             let node = &view.fs.desktop_orphans[index].node;
             MemoryVolume::check_mode(
                 node,
@@ -198,6 +202,22 @@ impl DesktopDescription {
             let m = view.stat(self.handle)?;
             view.authorize(m.inode, access)?;
         }
+        Ok(())
+    }
+
+    /// Open the same regular file again through a trusted live descriptor.
+    /// The requested access must satisfy both the original grant and the
+    /// current ACL. Retain any Windows deletion veto. Never walk its old name.
+    pub fn reopen(&self, view: &DesktopFiles<'_>, access: AccessRequest) -> Result<Self, FsError> {
+        if self.handle.directory
+            || access.execute
+            || (!access.read && !access.write)
+            || (access.read && !self.handle.access.read)
+            || (access.write && !self.handle.access.write)
+        {
+            return Err(FsError::PermissionDenied);
+        }
+        self.check_access(view, access)?;
         let mut file = self.clone();
         file.handle.access = access;
         Ok(file)

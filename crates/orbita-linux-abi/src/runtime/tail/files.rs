@@ -8,6 +8,10 @@ pub(in crate::runtime) enum Operation {
     Open,
     Metadata,
     Access,
+    AccessRead,
+    AccessWrite,
+    AccessExec,
+    AccessMixed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -24,10 +28,80 @@ enum Target {
     Cpu,
     System,
     Device,
+    Program,
+    ProgramDir,
+    ProgramData,
+    Install,
+    Binary,
+    Library,
+    Shared,
+    Release,
+    Config,
+    Runtime,
+    Temporary,
+    Persistent,
+    Home,
+    Profile,
+    UserData,
+    UserCache,
     Other,
 }
 
 impl Target {
+    // Only access probes use the extra classes. Work on the existing
+    // resolved name and in-tree executable link. Neither survives here.
+    fn access(path: &str, program: Option<&str>) -> Self {
+        if let Some(image) = program {
+            if image == path {
+                return Self::Program;
+            }
+            if let Some((dir, _)) = image.rsplit_once('/')
+                && dir.starts_with("/opt/")
+                && (path == dir || path.strip_prefix(dir).is_some_and(|p| p.starts_with('/')))
+            {
+                return match path.rsplit_once('.') {
+                    Some((_, "pak" | "dat" | "bin" | "json")) => Self::ProgramData,
+                    Some((_, "so")) => Self::Library,
+                    _ => Self::ProgramDir,
+                };
+            }
+        }
+        match path {
+            "/etc/os-release" | "/usr/lib/os-release" | "/etc/lsb-release"
+            | "/etc/debian_version" => Self::Release,
+            "/dev/shm" | "/var/tmp" => Self::Temporary,
+            _ if path.starts_with("/dev/shm/") || path.starts_with("/var/tmp/") => Self::Temporary,
+            "/var/run" => Self::Runtime,
+            _ if path.starts_with("/var/run/") => Self::Runtime,
+            _ if path.starts_with("/home/") => {
+                let name = path.strip_prefix("/home/user/").unwrap_or(&path[6..]);
+                match name.split('/').next() {
+                    Some(".config") => Self::Profile,
+                    Some(".local") => Self::UserData,
+                    Some(".cache") => Self::UserCache,
+                    _ => Self::Home,
+                }
+            }
+            _ => match path.strip_prefix('/').and_then(|p| p.split('/').next()) {
+                Some("opt") => Self::Install,
+                Some("bin" | "sbin") => Self::Binary,
+                Some("lib" | "lib32" | "lib64") => Self::Library,
+                Some("usr") => match path.split('/').nth(2) {
+                    Some("bin" | "sbin") => Self::Binary,
+                    Some("lib" | "lib32" | "lib64") => Self::Library,
+                    Some("share") => Self::Shared,
+                    _ => Self::Install,
+                },
+                Some("home" | "root") => Self::Home,
+                Some("tmp") => Self::Temporary,
+                Some("run") => Self::Runtime,
+                Some("var") => Self::Persistent,
+                Some("etc") => Self::Config,
+                _ => Self::classify(path),
+            },
+        }
+    }
+
     fn classify(path: &str) -> Self {
         match path {
             "/proc" | "/proc/self" => Self::Proc,
@@ -95,7 +169,22 @@ impl History {
     }
 
     pub(in crate::runtime) fn observe(&mut self, op: Operation, path: &str) {
-        self.entries[self.next as usize] = Some((op, Target::classify(path)));
+        self.record(op, Target::classify(path));
+    }
+
+    pub(in crate::runtime) fn access(&mut self, path: &str, mask: u64, program: Option<&str>) {
+        let op = match mask as u32 {
+            0 => Operation::Access,
+            1 => Operation::AccessExec,
+            2 => Operation::AccessWrite,
+            4 => Operation::AccessRead,
+            _ => Operation::AccessMixed,
+        };
+        self.record(op, Target::access(path, program));
+    }
+
+    fn record(&mut self, op: Operation, target: Target) {
+        self.entries[self.next as usize] = Some((op, target));
         self.next = (self.next + 1) % self.entries.len() as u8;
     }
 }
@@ -135,6 +224,45 @@ impl fmt::Display for History {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn access_distinguishes_modes_and_mounts_without_user_supplied_strings() {
+        let mut history = History::default();
+        let image = "/opt/private/private";
+        for (name, mask) in [
+            (image, 1),
+            ("/opt/private/locales/secret.pak", 4),
+            ("/opt/private/secret", 0),
+            ("/opt/private-other/secret", 0),
+            ("/home/user/.config/secret", 2),
+            ("/home/.cache/private", 6),
+            ("/etc/os-release", 0),
+            ("/tmp/private", 4),
+        ] {
+            history.access(name, mask, Some(image));
+        }
+        assert_eq!(
+            history.to_string(),
+            concat!(
+                "AccessExec/Program,AccessRead/ProgramData,Access/ProgramDir,Access/Install,",
+                "AccessWrite/Profile,AccessMixed/UserCache,Access/Release,AccessRead/Temporary"
+            )
+        );
+        let mut history = History::default();
+        for path in [
+            "/usr/bin/private", "/usr/lib/private", "/lib64/private", "/usr/share/private",
+            "/home/.local/private", "/etc/private", "/var/run/private", "/var/private",
+        ] {
+            history.access(path, 0, None);
+        }
+        assert_eq!(
+            history.to_string(),
+            concat!(
+                "Access/Binary,Access/Library,Access/Library,Access/Shared,",
+                "Access/UserData,Access/Config,Access/Runtime,Access/Persistent"
+            )
+        );
+    }
 
     #[test]
     fn resource_and_control_categories_are_bounded_and_have_no_user_data() {

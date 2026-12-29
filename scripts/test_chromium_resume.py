@@ -62,6 +62,20 @@ class Resume(unittest.TestCase):
             self.assertNotIn("private", str(details))
             self.assertEqual(details["stderr_diagnostics"][0]["severity"], "error")
 
+    def test_access_class_and_mode_are_closed_sets_without_path_or_return_content(self):
+        classify = probe["child_activity"]
+        labels = ("AccessExec/Program", "AccessRead/ProgramData", "Access/ProgramDir", "Access/Install",
+                  "AccessWrite/Profile", "AccessMixed/UserCache", "Access/Release", "AccessRead/Temporary")
+        self.assertEqual(classify(",".join(labels)), {"lookups": list(labels)})
+        for target in ("Binary", "Library", "Shared", "Config", "Runtime", "Persistent", "Home",
+                       "UserData", "ProcOther", "Device", "Other"):
+            lookup = "Access/" + target
+            self.assertEqual(classify(lookup), {"lookups": [lookup]})
+        for raw in ("Open/Program", "AccessFile/Other", "Metadata/UserCache", "Access/ProgramDir/secret",
+                    "AccessRead/Home-secret", "Access/Release=version", "Access/Private", "AccessRead//tmp",
+                    "Access/Home," + ",".join(labels)):
+            self.assertIsNone(classify(raw))
+
     def test_primary_role_is_separate_from_leaf_group_call_history(self):
         killed = "Orbita OS: user-mode fault - killing process, kernel continues\r\n"
         tail = ("calls M21/2 C3 errors M21/2 primary_fault=Worker lookups=Access/Other"

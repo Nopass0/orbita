@@ -220,6 +220,11 @@ impl Family {
     }
 
     #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_access(&mut self, path: &str, mask: u64, program: Option<&str>) {
+        self.active.diagnostics.access(path, mask, program);
+    }
+
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
     pub(super) fn probe_capset(&mut self, denial: super::capabilities::Rejected) {
         self.active.diagnostics.capset = Some(denial);
     }

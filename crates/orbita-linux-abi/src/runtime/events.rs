@@ -611,7 +611,8 @@ impl Machine<'_> {
             253..=255 | 294 => self.inotify(n, a, b, c),
             283 | 286 | 287 => self.timerfd(n, a, b, c, d),
             284 | 290 => {
-                let flags = if n == 290 { b } else { 0 };
+                // The syscall takes an int. The filter already saw the full register.
+                let flags = if n == 290 { b & 0xffff_ffff } else { 0 };
                 if flags & !0x80801 != 0 {
                     return Err(22);
                 }
@@ -623,7 +624,8 @@ impl Machine<'_> {
                         })),
                         semaphore: flags & 1 != 0,
                     },
-                    flags | 2,
+                    // EFD_SEMAPHORE controls reads, not the file access mode.
+                    (flags & !1) | 2,
                 )
             }
             213 | 291 => {
@@ -891,6 +893,28 @@ mod tests {
                 assert_eq!(m.events.read(&mut m.vm, 77, p + 50, 1), Err(11));
                 assert!(!m.defer_local_io(0, [77, p + 50, 1, 0, 0, 0]));
             }
+        }
+    }
+
+    #[test]
+    fn eventfd2_takes_int_flags_and_keeps_semaphore_out_of_f_getfl() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        for high in [0, 1u64 << 32] {
+            for semaphore in [0, 1] {
+                let flags = high | 0x80800 | semaphore;
+                let fd = m.event_syscall(290, [high | 2, flags, 0, 0, 0, 0]).unwrap();
+                assert_eq!(m.files(72, [fd, 1, 0, 0, 0, 0]), Ok(1)); // F_GETFD
+                assert_eq!(m.files(72, [fd, 3, 0, 0, 0, 0]), Ok(0x802)); // F_GETFL
+                for _ in 0..=semaphore {
+                    assert_eq!(m.files(0, [fd, p, 8, 0, 0, 0]), Ok(8));
+                    assert_eq!(m.vm.word(p), Ok(2 - semaphore));
+                }
+                assert_eq!(m.files(0, [fd, p, 8, 0, 0, 0]), Err(11));
+                assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+            }
+            assert_eq!(m.event_syscall(290, [2, high | 2, 0, 0, 0, 0]), Err(22));
         }
     }
 

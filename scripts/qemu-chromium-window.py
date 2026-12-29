@@ -336,8 +336,11 @@ def task_activity(body, expected):
 
 def child_activity(raw):
     """Accept only kernel categories and compact syscall/errno summaries."""
-    entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
-             r"ProcOther|Drm|Cpu|System|Device|Other)")
+    generic = r"(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|ProcOther|Drm|Cpu|System|Device|Other)"
+    access = (r"(?:Program|ProgramDir|ProgramData|Install|Binary|Library|Shared|Release|Config|"
+              r"Runtime|Temporary|Persistent|Home|Profile|UserData|UserCache)")
+    entry = (rf"(?:(?:Open|Metadata)/{generic}|"
+             rf"Access(?:Read|Write|Exec|Mixed)?/(?:{generic}|{access}))")
     control = r"(?:None|Rights|Credentials|Both|Truncated|Closed)"
     fields = (rf"(none|{entry}(?:,{entry}){{0,7}})"
               r"(?: capset_denied=(SysAdminOnly|SysChrootOnly|OtherBits|OtherTask))?"

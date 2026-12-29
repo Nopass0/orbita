@@ -97,6 +97,20 @@ impl<'a> Machine<'a> {
         Ok(m)
     }
 
+    // AT_EMPTY_PATH checks the still-open object, even after unlink or
+    // a rename outside the old directory. Never start a fresh path walk.
+    pub(super) fn desktop_access_fd(&self, fd: i32, requested: u64) -> Result<u64> {
+        let file = self.fd(fd)?.desktop.as_ref().ok_or(9)?;
+        let view = self.desktop_files.as_ref().ok_or(9)?;
+        let request = Access {
+            read: requested & 4 != 0,
+            write: requested & 2 != 0,
+            execute: requested & 1 != 0,
+        };
+        file.check_access(view, request).map_err(errno)?;
+        Ok(0)
+    }
+
     pub(super) fn desktop_stat(&self, mut m: InodeMetadata) -> Result<[u8; 144]> {
         let uid = self.desktop_files.as_ref().ok_or(9)?.login_uid();
         let ns = self.family.userns();

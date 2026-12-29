@@ -62,7 +62,7 @@ mod tests {
             assert_eq!(m.family.pid(), 1);
             assert_eq!(
                 m.tail.child.unwrap().to_string(),
-                "Open/Proc,Metadata/TaskList,Access/Other"
+                "Open/Proc,Metadata/TaskList,Access/Home"
             );
         }
     }

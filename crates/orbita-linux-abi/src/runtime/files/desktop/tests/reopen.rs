@@ -70,3 +70,31 @@ fn proc_reopen_never_authorizes_directory_path_only_ungranted_or_revoked_access(
     assert_eq!(m.vm.read(p + 512, 10).unwrap(), b"from-shell");
     assert_eq!(m.mmap([0, 4096, 5, 2, fd, 0]), Err(1));
 }
+
+#[test]
+fn empty_access_checks_the_retained_inode_and_cannot_use_replacement_permissions() {
+    let mut fs = desktop();
+    let mut root = Store::new();
+    let (mut m, p) = process(&mut root, &mut fs);
+    let old = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+    let empty = p + 256;
+    m.vm.write(empty, b"\0").unwrap();
+    let read = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+    let dir = m.files(2, [p + 5, 65536, 0, 0, 0, 0]).unwrap();
+    assert_eq!(m.files(439, [dir, empty, 1, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [read, empty, 2, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [old, empty, 1, 0x1000, 0, 0]), Err(13));
+    assert_eq!(m.files(439, [old, empty, 6, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(21, [p, 0, 0, 0, 0, 0]), Err(2));
+    assert_eq!(m.files(439, [old, empty, 0, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [read, empty, 2, 0x1000, 0, 0]), Err(13));
+    assert_eq!(m.files(91, [old, 0o400, 0, 0, 0, 0]), Ok(0));
+    let new = m.files(2, [p, 66, 0o600, 0, 0, 0]).unwrap();
+    assert_eq!(m.files(439, [new, empty, 2, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [old, empty, 2, 0x1000, 0, 0]), Err(13));
+    assert_eq!(m.files(439, [old, empty, 4, 0x1000, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [old, empty, 1, 0x1000, 0, 0]), Err(13));
+    assert_eq!(m.files(3, [old, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(439, [old, empty, 0, 0x1000, 0, 0]), Err(9));
+}
