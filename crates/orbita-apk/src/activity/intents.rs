@@ -291,7 +291,7 @@ impl Budget {
 }
 
 impl State {
-    pub(super) fn begin(
+    fn initial_state(
         p: &Program,
         intent: Intent,
         preferences: Preferences,
@@ -299,7 +299,7 @@ impl State {
         running: Option<contexts::Slots>,
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
-        let mut state = Self {
+        Ok(Self {
             groups: Default::default(),
             provider: p.provider.as_ref().map(|_| {
                 if running.is_none() {
@@ -338,9 +338,26 @@ impl State {
             content: None,
             title: None,
             initialized: false,
+            // A nested Activity shares its existing bound Application.
+            // Without an override the platform binds the base context.
+            application_bound: running.is_some()
+                || p.application
+                    .as_ref()
+                    .is_none_or(|app| app.attach.is_none()),
             attached: false,
             created: false,
-        };
+        })
+    }
+
+    pub(super) fn begin(
+        p: &Program,
+        intent: Intent,
+        preferences: Preferences,
+        private_clip: Option<String>,
+        running: Option<contexts::Slots>,
+    ) -> Result<Self> {
+        let mut state = Self::initial_state(p, intent, preferences, private_clip, running)?;
+        let screen = state.screen;
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
         if running.is_none()
@@ -365,6 +382,9 @@ impl State {
                 budget = budget.next_application_phase(&state, steps)?;
                 let frame = Frame::new(p, id, &[Value::Application, Value::BaseContext])?;
                 state.run(p, frame, &mut budget)?;
+                if !state.application_bound {
+                    return Err(Bad);
+                }
             }
             if p.provider.is_some() {
                 budget = state.start_provider(p, budget, steps)?;
@@ -839,6 +859,90 @@ mod tests {
     use crate::Package;
 
     const JOT: &[u8] = include_bytes!("../../tests/jot/Jot.apk");
+
+    #[test]
+    fn signed_loader_bootstrap_requires_super_before_the_first_activity_without_running_apk() {
+        use Call::{AppAttach, ClassName, GetClassLoader, LoadClass};
+        use Value::{Application, BaseContext, PackageLoader, This};
+        let package = |bytes: &[u8]| {
+            let p = Package::inspect(bytes.to_vec()).unwrap();
+            p.installable().unwrap();
+            p
+        };
+        let initial = |p: &Program| {
+            State::initial_state(p, Intent::new(p.entry), Preferences::default(), None, None)
+                .unwrap()
+        };
+        let launch = package(include_bytes!("../../tests/launchcount/LaunchCount.apk"));
+        let p = launch.program.as_ref().unwrap();
+        let mut state = initial(p);
+        let mut b = Budget::new(&state).unwrap();
+        for caller in [Application, BaseContext, This] {
+            assert!(
+                state
+                    .platform(p, GetClassLoader, &[caller], &mut b)
+                    .is_err()
+            );
+        }
+        let method = p.application.as_ref().unwrap().attach.unwrap();
+        let args = [Application, BaseContext];
+        assert!(
+            state
+                .application_super(p, AppAttach, method, 2, &args)
+                .is_err()
+        );
+        assert!(
+            state
+                .application_super(p, AppAttach, method, 1, &[Application, This])
+                .is_err()
+        );
+        assert!(!state.application_bound);
+        state
+            .application_super(p, AppAttach, method, 1, &args)
+            .unwrap();
+        assert!(
+            state
+                .application_super(p, AppAttach, method, 1, &args)
+                .is_err()
+        );
+        for caller in [Application, BaseContext] {
+            assert_eq!(
+                state.platform(p, GetClassLoader, &[caller], &mut b),
+                Ok(Some(PackageLoader))
+            );
+        }
+        assert!(state.platform(p, GetClassLoader, &[This], &mut b).is_err());
+        assert!(!state.attached);
+
+        let lookup = package(include_bytes!("../../tests/classpath/ClassPath.apk"));
+        let p = lookup.program.as_ref().unwrap();
+        let mut state = initial(p);
+        let mut b = Budget::new(&state).unwrap();
+        let loader = state
+            .platform(p, GetClassLoader, &[Application], &mut b)
+            .unwrap()
+            .unwrap();
+        let name = "dev.orbita.classpath.Helper";
+        let key = Value::String(p.strings.iter().position(|s| s == name).unwrap() as u16);
+        let class = state
+            .platform(p, LoadClass, &[loader, key], &mut b)
+            .unwrap()
+            .unwrap();
+        let result = state
+            .platform(p, ClassName, &[class], &mut b)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.string_ref(p, &state).unwrap(), name);
+        for bad in [
+            [Application, key],
+            [This, key],
+            [loader, Value::Int(0)],
+            [loader, Value::Platform("android.app.Application")],
+        ] {
+            assert!(state.platform(p, LoadClass, &bad, &mut b).is_err());
+        }
+        assert!(!state.attached);
+    }
 
     #[test]
     fn inherited_application_reuses_one_executor_without_extending_its_step_budget() {

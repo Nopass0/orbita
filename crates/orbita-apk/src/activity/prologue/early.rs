@@ -1,11 +1,11 @@
 //! Event-private data for a checked static initializer. Object references
-//! are opaque native slots. No application path or environment is queried.
+//! are opaque native slots. Only a bound installation supplies path names.
 use super::*;
+use crate::dex::Member;
 use crate::dex::bootstrap::{Cell, Early, ObjectKind, Service};
 use alloc::collections::BTreeSet;
 
 const MAX_TEXT: usize = 512;
-const DYNAMIC: u16 = 0x8000;
 const MAX_OBJECTS: usize = 16;
 
 // A native process has no Java VM. Only properties actually supplied by
@@ -51,6 +51,7 @@ impl Tokens {
 
 enum Object {
     New(ObjectKind),
+    Path(Member),
     Failure(String),
     Set(BTreeSet<String>),
     Tokens(Tokens),
@@ -69,6 +70,7 @@ pub(super) enum Flow {
 
 pub(super) struct Runtime {
     objects: Vec<Object>,
+    paths: [Option<Value>; 2],
     strings: Vec<String>,
     fields: Vec<Cell>,
     writes: Vec<usize>,
@@ -81,6 +83,7 @@ impl Runtime {
     pub(super) fn new(early: &Early) -> Self {
         Self {
             objects: Vec::new(),
+            paths: [None; 2],
             strings: Vec::new(),
             fields: early.fields.iter().map(|f| f.value).collect(),
             writes: Vec::new(),
@@ -107,9 +110,9 @@ impl Runtime {
     }
     fn string<'a>(&'a self, early: &'a Early, value: Value) -> Result<&'a str> {
         Ok(match value {
-            Value::String(idx) if idx >= DYNAMIC => {
-                self.strings.get(usize::from(idx - DYNAMIC)).ok_or(Bad)?
-            }
+            // DEX literals use every bit of their u16 index. Keep strings
+            // issued by this event in a separate reference namespace.
+            Value::NewString(idx) => self.strings.get(usize::from(idx)).ok_or(Bad)?,
             Value::String(idx) => early.literals.get(&idx).ok_or(Bad)?,
             Value::Platform(s) => s,
             _ => return Err(Bad),
@@ -119,24 +122,61 @@ impl Runtime {
         if s.len() > MAX_TEXT || self.strings.len() >= 32 {
             return Err(Error::Budget);
         }
-        let index = DYNAMIC + self.strings.len() as u16;
+        let index = self.strings.len() as u8;
         self.strings.push(s);
-        Ok(Value::String(index))
+        Ok(Value::NewString(index))
     }
+    fn read_path(&mut self, plan: &Bootstrap, member: Member, actor: Value) -> Result<Value> {
+        if actor != Value::ApplicationInfo(0) {
+            return Err(Bad);
+        }
+        installed(plan)?;
+        let (slot, path): (usize, fn(&str) -> Result<String>) = match member {
+            Member::SourceDir => (0, files::source_path),
+            Member::DataDir => (1, files::data_dir),
+            _ => return Err(Bad),
+        };
+        if let Some(value) = self.paths[slot] {
+            return Ok(value);
+        }
+        let value = self.save(path(&plan.package)?)?;
+        self.paths[slot] = Some(value);
+        Ok(value)
+    }
+
+    fn checked_files(&mut self, source: Value, data: Value) -> Result<()> {
+        if !matches!(self.object(source)?, Object::Path(Member::SourceDir))
+            || !matches!(self.object(data)?, Object::Path(Member::DataDir))
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+
     fn invoke(&mut self, early: &Early, service: Service, args: &[Value]) -> Result<Output> {
         let value = match (service, args) {
             // No class loading, file capability or synthetic exception
             // is supplied on behalf of an unavailable local dependency.
             (
-                Service::UnlinkedLookup
+                Service::Lookup
+                | Service::Owner
+                | Service::Warning
                 | Service::UnlinkedFiles
                 | Service::Detail
-                | Service::ErrorLog
-                | Service::Init(ObjectKind::Path),
+                | Service::ErrorLog,
                 _,
             ) => return Err(Error::Framework),
             (Service::Init(kind), [receiver, rest @ ..]) => {
                 let object = match (kind, rest) {
+                    // Only a string value just obtained from the same
+                    // ApplicationInfo can create either opaque File.
+                    (ObjectKind::Path, [value]) if self.paths[0] == Some(*value) => {
+                        Object::Path(Member::SourceDir)
+                    }
+                    (ObjectKind::Path, [value]) if self.paths[1] == Some(*value) => {
+                        Object::Path(Member::DataDir)
+                    }
+                    (ObjectKind::Path, _) => return Err(Error::Framework),
                     (ObjectKind::Failure, [message]) => {
                         Object::Failure(self.string(early, *message)?.into())
                     }
@@ -324,6 +364,31 @@ impl Runtime {
     }
 }
 
+// Revalidate every use. A probe on a detached file is never an
+// installation. Removal, replacement and logout revoke the same view
+// as getPackageCodePath in the regular Activity service.
+fn installed(plan: &Bootstrap) -> Result<()> {
+    let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
+    if crate::installed_path(&plan.package).as_deref() != Some(attach.source.path.as_str()) {
+        return Err(Error::Storage);
+    }
+    #[cfg(feature = "storage")]
+    {
+        let size = attach
+            .installed
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .with_bytes(|bytes| bytes.len())
+            .map_err(|_| Error::Changed)?;
+        if size != attach.source.size {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "storage"))]
+    Err(Error::Storage)
+}
+
 impl Event<'_> {
     pub(super) fn early_step(
         &mut self,
@@ -341,6 +406,9 @@ impl Event<'_> {
         if !matches!(op, Op::Result(_)) {
             frame.result = None;
         }
+        if id == early.hook || early.lookup == Some(id) {
+            self.checked_context()?;
+        }
         let runtime = self.early.as_mut().ok_or(Bad)?;
         match op {
             Op::Label(dst, key) if early.literals.contains_key(&key) => {
@@ -352,6 +420,30 @@ impl Event<'_> {
             }
             Op::Startup(StartupOp::ReadStatic { dst, field, opcode }) if id == early.hook => {
                 frame.put(dst, runtime.read(early, field, opcode)?);
+            }
+            Op::Startup(StartupOp::ReadMember {
+                dst,
+                receiver,
+                field,
+            }) if id == early.hook => {
+                let member = *early.members.get(&field).ok_or(Bad)?;
+                let value = runtime.read_path(self.plan, member, frame.get(receiver)?)?;
+                frame.put(dst, value);
+            }
+            Op::Startup(StartupOp::Range { first, method }) if id == early.hook => {
+                if early.services.get(&usize::from(method)) != Some(&Service::UnlinkedFiles)
+                    || frame.get(first)? != Value::Application
+                {
+                    return Err(Bad);
+                }
+                installed(self.plan)?;
+                runtime.checked_files(
+                    frame.get(first.checked_add(1).ok_or(Bad)?)?,
+                    frame.get(first.checked_add(2).ok_or(Bad)?)?,
+                )?;
+                // Local extraction, locks and loader patching are not linked.
+                // Never convert a refusal to a catchable Java success path.
+                return Err(Error::Framework);
             }
             Op::Startup(StartupOp::Throw(src, unit)) if id == early.hook => {
                 runtime.throw(frame.get(src)?, unit)?;
@@ -386,7 +478,29 @@ impl Event<'_> {
                 for (v, r) in input.iter_mut().zip(args) {
                     *v = frame.get(r)?;
                 }
-                if to == early.predicate {
+                if early.lookup == Some(to) {
+                    if id != early.hook
+                        || input != [Value::Application]
+                        || !early
+                            .handler
+                            .as_ref()
+                            .is_some_and(|guard| guard.first + 1 == frame.ip)
+                    {
+                        return Err(Bad);
+                    }
+                    frame.result = self.invoke(to, input, depth + 1)?;
+                    if frame.result != Some(Value::ApplicationInfo(0)) {
+                        return Err(Bad);
+                    }
+                } else if early.lookup == Some(id)
+                    && early.services.get(&to) == Some(&Service::Owner)
+                {
+                    if input != [Value::Application] || frame.ip != 1 {
+                        return Err(Bad);
+                    }
+                    installed(self.plan)?;
+                    frame.result = Some(Value::ApplicationInfo(0));
+                } else if to == early.predicate {
                     if id != early.initializer || input.len() != 1 {
                         return Err(Bad);
                     }
@@ -417,6 +531,14 @@ impl Event<'_> {
             }
             Op::Return(None) if id == early.initializer || id == early.hook => {
                 return Ok(Flow::Return(None));
+            }
+            Op::Return(Some(r)) if early.lookup == Some(id) && !frame.caught_exception => {
+                let owner = frame.get(r)?;
+                if owner != Value::ApplicationInfo(0) || frame.ip != 3 {
+                    return Err(Bad);
+                }
+                installed(self.plan)?;
+                return Ok(Flow::Return(Some(owner)));
             }
             Op::Return(Some(r)) if id == early.predicate && !frame.caught_exception => {
                 let result = frame.get(r)?;
@@ -539,12 +661,117 @@ mod tests {
         assert_eq!(r.failure(), Ok((31, "value -23")));
     }
     #[test]
+    fn issued_paths_never_alias_high_dex_string_ids() {
+        let mut e = Early::default();
+        let path = "/data/app/dev.orbita.application/base.apk";
+        for key in [0, 0x8000, u16::MAX] {
+            e.literals.insert(key, path.into());
+        }
+        let mut r = Runtime::new(&e);
+        let source = r.save(path.into()).unwrap();
+        r.paths[0] = Some(source);
+        for key in [0, 0x8000, u16::MAX] {
+            let literal = Value::String(key);
+            assert_ne!(source, literal);
+            assert_eq!(r.string(&e, literal), Ok(path));
+            let file = r.allocate(ObjectKind::Path).unwrap();
+            assert!(
+                r.invoke(&e, Service::Init(ObjectKind::Path), &[file, literal])
+                    .is_err()
+            );
+        }
+        assert_eq!(r.string(&e, source), Ok(path));
+        initialized(&e, &mut r, ObjectKind::Path, &[source]);
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn verified_probe_paths_are_owner_only_and_revoked_without_executing_apk() {
+        use crate::{Package, storage};
+        use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+        const APP: &[u8] = include_bytes!("../../../tests/application/Application.apk");
+        let block = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block,
+            8192,
+            FsCapabilities {
+                block_size: block,
+                features: &[],
+            },
+        );
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let package = Package::inspect(APP.to_vec()).unwrap();
+        storage::install(&mut fs, &package).unwrap();
+        fs.replace_file_path("/home/user/probe.apk", APP).unwrap();
+        let line = "apk-prologue --attach Android/dev.orbita.application.apk";
+        let revision = fs.revision();
+        let detached = storage::prepare_probe(
+            &mut fs,
+            1000,
+            "/home/user",
+            "apk-prologue --attach probe.apk",
+        )
+        .unwrap();
+        let e = Early::default();
+        let mut r = Runtime::new(&e);
+        let actor = Value::ApplicationInfo(0);
+        assert_eq!(
+            r.read_path(&detached, Member::SourceDir, actor),
+            Err(Error::Storage)
+        );
+        let plan = storage::prepare_probe(&mut fs, 1000, "/home/user", line).unwrap();
+        assert_eq!(fs.revision(), revision);
+        assert!(storage::prepare_probe(&mut fs, 1001, "/home/user", line).is_err());
+        assert!(
+            r.read_path(&plan, Member::SourceDir, Value::ApplicationInfo(1))
+                .is_err()
+        );
+        assert!(
+            r.read_path(&plan, Member::DataDir, Value::Application)
+                .is_err()
+        );
+        let source = r.read_path(&plan, Member::SourceDir, actor).unwrap();
+        let data = r.read_path(&plan, Member::DataDir, actor).unwrap();
+        assert_eq!(
+            r.string(&e, source),
+            Ok("/data/app/dev.orbita.application/base.apk")
+        );
+        assert_eq!(
+            r.string(&e, data),
+            Ok("/data/user/0/dev.orbita.application")
+        );
+        assert_eq!(r.read_path(&plan, Member::SourceDir, actor), Ok(source));
+        let a = initialized(&e, &mut r, ObjectKind::Path, &[source]);
+        let b = initialized(&e, &mut r, ObjectKind::Path, &[data]);
+        assert!(r.checked_files(a, b).is_ok());
+        assert!(r.checked_files(b, a).is_err());
+        let other = r.allocate(ObjectKind::Path).unwrap();
+        assert!(
+            r.invoke(
+                &e,
+                Service::Init(ObjectKind::Path),
+                &[
+                    other,
+                    Value::Platform("/data/user/0/dev.orbita.application")
+                ]
+            )
+            .is_err()
+        );
+        storage::remove(&mut fs, &package).unwrap();
+        storage::install(&mut fs, &package).unwrap();
+        for member in [Member::DataDir, Member::SourceDir] {
+            assert_eq!(r.read_path(&plan, member, actor), Err(Error::Changed));
+        }
+    }
+
+    #[test]
     fn unlinked_services_cannot_win_by_synthesizing_a_catch() {
         let e = Early::default();
         let mut r = Runtime::new(&e);
         for s in [
             Service::UnlinkedFiles,
-            Service::UnlinkedLookup,
+            Service::Lookup,
             Service::ErrorLog,
             Service::Detail,
         ] {

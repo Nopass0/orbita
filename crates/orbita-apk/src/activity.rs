@@ -598,6 +598,8 @@ struct State {
     content: Option<usize>,
     title: Option<Value>,
     initialized: bool,
+    // Application.attachBaseContext finishes before Activity construction.
+    application_bound: bool,
     attached: bool,
     created: bool,
 }
@@ -732,6 +734,32 @@ impl Frame {
 }
 
 impl State {
+    fn application_super(
+        &mut self,
+        p: &Program,
+        target: Call,
+        method: usize,
+        ip: usize,
+        params: &[Value],
+    ) -> Result<()> {
+        let app = p.application.as_ref().ok_or(Bad)?;
+        let valid = if target == Call::AppAttach {
+            params == [Value::Application, Value::BaseContext]
+        } else {
+            params == [Value::Application]
+        };
+        if !valid || !app.terminal(target, method) || ip != 1 {
+            return Err(Bad);
+        }
+        if target == Call::AppAttach {
+            if self.application_bound {
+                return Err(Bad);
+            }
+            self.application_bound = true;
+        }
+        Ok(())
+    }
+
     fn object(&self, i: usize) -> Result<&Object> {
         self.objects.get(i).filter(|v| v.ready).ok_or(Bad)
     }
@@ -1784,15 +1812,7 @@ impl State {
                             None
                         }
                         Call::AppInit | Call::AppAttach | Call::AppCreate => {
-                            let app = p.application.as_ref().ok_or(Bad)?;
-                            let valid = if target == Call::AppAttach {
-                                params == [Value::Application, Value::BaseContext]
-                            } else {
-                                params == [Value::Application]
-                            };
-                            if !valid || !app.terminal(target, frame.method) || frame.ip != 1 {
-                                return Err(Bad);
-                            }
+                            self.application_super(p, target, frame.method, frame.ip, params)?;
                             None
                         }
                         Call::ListenerInit(id) => {

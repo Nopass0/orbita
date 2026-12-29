@@ -1,6 +1,6 @@
 //! Initialize the declaring class before a static Context call. The class,
 //! helper, field names and property keys all come from authenticated DEX.
-//! Other methods under the Context hook remain non-callable dependencies.
+//! Link the private ApplicationInfo helper. The installer remains unlinked.
 use super::*;
 
 #[path = "early_check.rs"]
@@ -59,9 +59,11 @@ pub(crate) enum Service {
     AppendInt,
     Detail,
     ErrorLog,
-    // These declarations are checked, but not linked. A call to either is
-    // a hard refusal. No Java exception can turn that refusal into success.
-    UnlinkedLookup,
+    // Lookup is a linked private method. It always re-enters native code.
+    Lookup,
+    Owner,
+    Warning,
+    // Its caller is checked, but the installer remains a link boundary.
     UnlinkedFiles,
 }
 impl Service {
@@ -83,6 +85,7 @@ impl Service {
             (FAILURE, "<init>", "(Ljava/lang/String;)V") => Init(ObjectKind::Failure),
             (FILE, "<init>", "(Ljava/lang/String;)V") => Init(ObjectKind::Path),
             (EXCEPTION, "getMessage", "()Ljava/lang/String;") => Detail,
+            (LOG, "w", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I") => Warning,
             (LOG, "e", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I") => ErrorLog,
             (LOG, "i", "(Ljava/lang/String;Ljava/lang/String;)I") => Info,
             _ => return None,
@@ -91,9 +94,12 @@ impl Service {
     fn opcode(self) -> u8 {
         match self {
             Self::Init(_) => 0x70,
-            Self::Info | Self::Decimal | Self::Property | Self::UnlinkedLookup | Self::ErrorLog => {
-                0x71
-            }
+            Self::Info
+            | Self::Decimal
+            | Self::Property
+            | Self::Lookup
+            | Self::ErrorLog
+            | Self::Warning => 0x71,
             Self::UnlinkedFiles => 0x77,
             _ => 0x6e,
         }
@@ -129,6 +135,9 @@ pub(crate) struct Early {
     pub initializer: usize,
     pub predicate: usize,
     pub hook: usize,
+    pub lookup: Option<usize>,
+    pub lookup_catch: Option<Catch>,
+    pub members: BTreeMap<u16, Member>,
     pub sdk: Option<(u16, i32)>,
     pub fields: Vec<FieldCell>,
     pub literals: BTreeMap<u16, String>,
@@ -142,7 +151,7 @@ pub(crate) struct Early {
 }
 impl Early {
     pub(crate) fn has(&self, id: usize) -> bool {
-        id == self.initializer || id == self.predicate || id == self.hook
+        id == self.initializer || id == self.predicate || id == self.hook || self.lookup == Some(id)
     }
     #[cfg(test)]
     pub(crate) fn permits(&self, id: usize, entry: usize, trap: usize, cost: usize) -> bool {
@@ -162,7 +171,15 @@ impl Early {
             .any(|&(_, writes)| changed & !writes == 0)
     }
     pub(super) fn complete(&self) -> Result<()> {
-        if !self.called || self.catch.is_none() || self.handler.is_none() || self.writes.is_empty()
+        if !self.called
+            || self.lookup.is_none()
+            || self.lookup_catch.is_none()
+            || self.members.len() != 2
+            || !self.members.values().any(|m| *m == Member::SourceDir)
+            || !self.members.values().any(|m| *m == Member::DataDir)
+            || self.catch.is_none()
+            || self.handler.is_none()
+            || self.writes.is_empty()
         {
             Err(Error::Framework)
         } else {
@@ -222,12 +239,13 @@ pub(super) fn select(
     let mut services = BTreeMap::new();
     let mut initializer = None;
     let mut predicate = None;
+    let mut lookup_id = None;
     for (id, m) in unit.methods.iter().enumerate() {
         let class_name = unit.class(m.class)?;
         if class_name != owner
             && !matches!(
                 class_name,
-                HASH | TOKENS | BUILDER | SYSTEM | INT | LOG | EXCEPTION | FAILURE | FILE
+                HASH | TOKENS | BUILDER | SYSTEM | INT | LOG | EXCEPTION | FAILURE | FILE | CONTEXT
             )
         {
             continue;
@@ -261,7 +279,7 @@ pub(super) fn select(
             let method = class.method(&name, &proto.descriptor).ok_or(Bad)?;
             let lookup = proto.descriptor == LOOKUP;
             let kind = if lookup {
-                Service::UnlinkedLookup
+                Service::Lookup
             } else {
                 Service::UnlinkedFiles
             };
@@ -273,6 +291,23 @@ pub(super) fn select(
                 || targets[id].call != Call::Initializer
             {
                 return Err(Error::Framework);
+            }
+            if lookup {
+                if lookup_id.replace(id).is_some()
+                    || bodies
+                        .insert(
+                            id,
+                            Body {
+                                code: method.code_offset.ok_or(Bad)?,
+                                access: method.access,
+                                bootstrap: None,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err(Bad);
+                }
+                unit.strings[m.name] = name;
             }
             services.insert(id, kind);
             targets[id] = Target {
@@ -310,7 +345,23 @@ pub(super) fn select(
             unit.strings[m.name] = name;
             (argc, true, result)
         } else {
-            let Some(kind) = Service::exact(class_name, &name, &proto.descriptor) else {
+            let kind = if class_name == CONTEXT {
+                // Share exactly the installed ApplicationInfo import. Never
+                // treat a PackageManager overload as this context's owner.
+                let Some(target) = crate::dex::catalog::resolve(class_name, false, &name, &proto)
+                else {
+                    continue;
+                };
+                if target.call != Call::Catalog(CatalogOp::Owner) {
+                    continue;
+                }
+                if target.is_static || !target.returns || target.argc != 1 {
+                    return Err(Bad);
+                }
+                Service::Owner
+            } else if let Some(kind) = Service::exact(class_name, &name, &proto.descriptor) {
+                kind
+            } else {
                 continue;
             };
             if services.values().any(|k| *k == kind) {
@@ -341,6 +392,9 @@ pub(super) fn select(
         initializer: initializer.ok_or(Bad)?,
         predicate: predicate.ok_or(Error::Framework)?,
         hook: pending.id,
+        lookup: lookup_id,
+        lookup_catch: None,
+        members: BTreeMap::new(),
         sdk: None,
         handler: None,
         services,

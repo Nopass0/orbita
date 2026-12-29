@@ -112,6 +112,30 @@ pub(super) fn migration(
     Ok(Some((name, Arc::new(bytes))))
 }
 
+// Keep the diagnostic independent of launch state. It receives no record
+// contents or file API, only a revocable view of the bytes just verified.
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(super) fn checked_probe_source(
+    fs: &MemoryVolume,
+    id: &str,
+    digest: [u8; 32],
+    bytes: &Arc<Vec<u8>>,
+) -> Result<orbita_fs::FileVersionView> {
+    installed(fs, id)?;
+    if let Some(saved) = record(fs, &path(id)?)? {
+        decode(read(fs, saved)?, id, Some(digest))?;
+    }
+    fs.watch_file_version(&installed_path(id).ok_or(Error::Storage)?, bytes)
+        .and_then(|watch| watch.open())
+        .map_err(|_| Error::Changed)
+}
+
 /// Bind a private state snapshot only after the explicit launch decision.
 /// The SHA-256 here identifies the entire reviewed APK, not its publisher.
 pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {

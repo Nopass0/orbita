@@ -269,7 +269,12 @@ impl Bootstrap {
                 || !(params..=MAX_REGISTERS).contains(&registers)
                 || params != usize::from(targets[id].argc)
                 || d.u16(code + 6)?
-                    != usize::from(hook || plan.early.as_ref().is_some_and(|e| e.predicate == id))
+                    != usize::from(
+                        hook || plan
+                            .early
+                            .as_ref()
+                            .is_some_and(|e| e.predicate == id || e.lookup == Some(id)),
+                    )
                 || outs > if hook { 6 } else { 4 }
                 || plan
                     .bindings

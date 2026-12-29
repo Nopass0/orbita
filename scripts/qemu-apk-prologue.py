@@ -74,7 +74,9 @@ def methods(attach):
 def totals(arm, attach=False):
     code = 1748 if arm else 1269
     if attach:
-        code += 88 + 1792 + 1864 if arm else 62 + 1380 + 1321
+        # The linked ApplicationInfo helper is present in the image.
+        # SDK_INT remains zero, so it never appears in the executed trace.
+        code += 88 + 1792 + 1864 + 252 if arm else 62 + 1380 + 1321 + 179
     return code, sum(m[3] for m in methods(attach)), sum(m[4] for m in methods(attach))
 
 

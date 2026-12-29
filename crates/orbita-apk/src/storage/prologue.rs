@@ -4,7 +4,7 @@ use crate::dex::bootstrap::{Bootstrap, Origin};
 use orbita_fs::{AccessRequest, DesktopFiles};
 type Check<T> = core::result::Result<T, SignatureError>;
 
-fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Bootstrap> {
+pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Bootstrap> {
     let arg = line.strip_prefix("apk-prologue ").ok_or(Error::Storage)?;
     let (arg, attach) = arg
         .strip_prefix("--attach ")
@@ -59,10 +59,24 @@ fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Boot
         Ok(source) => link(&mut |at, out| source.read_at(at, out).ok()),
         Err(FsError::Unsupported) => {
             let bytes = version(fs, &path, size)?;
-            link(&mut |at, out| {
+            let mut plan = link(&mut |at, out| {
                 out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
                 Some(out.len())
-            })
+            })?;
+            // Bind only the literal, already installed version. Selecting the
+            // same signed bytes elsewhere must not acquire its identity.
+            if let Some(a) = &mut plan.attach
+                && bytes.len() <= MAX_APK
+                && installed_path(&plan.package).as_deref() == Some(path.as_str())
+            {
+                a.installed = Some(state::checked_probe_source(
+                    fs,
+                    &plan.package,
+                    plan.verified.file_sha256,
+                    &bytes,
+                )?);
+            }
+            Ok(plan)
         }
         Err(_) => Err(Error::Storage.into()),
     }

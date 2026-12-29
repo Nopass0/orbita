@@ -117,7 +117,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     );
     assert_eq!(pending.owner, "Landroidx/multidex/MultiDex;");
     assert_eq!(pending.name, "install");
-    assert_eq!(bound.bindings.len(), 14);
+    assert_eq!(bound.bindings.len(), 15);
     let early = bound.early.as_ref().unwrap();
     assert_eq!((early.initializer, early.predicate), (766, 782));
     assert_eq!(early.fields.len(), 11);
@@ -164,7 +164,62 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
 
     assert_eq!(early.hook, pending.id);
     assert_eq!(early.sdk, Some((45, 0)));
-    assert!(!bound.bindings.iter().any(|b| matches!(b.id, 772 | 776)));
+    assert!(!bound.bindings.iter().any(|b| matches!(b.id, 772 | 777)));
+    assert_eq!(early.lookup, Some(776));
+    let owner = bound.bindings.iter().position(|b| b.id == 776).unwrap();
+    let row = &bound.bindings[owner];
+    assert_eq!((row.offset, row.units), (0x59088, 15));
+    assert_eq!(row.name, "getApplicationInfo");
+    let helper = bound.methods[owner].take().unwrap();
+    let words = unit.d.at(row.offset + 16, row.units * 2).unwrap();
+    let catch = early.lookup_catch.as_ref().unwrap();
+    assert_eq!((catch.first, catch.limit, catch.handler), (0, 2, 3));
+    assert_eq!(early.members[&5], Member::SourceDir);
+    assert_eq!(early.members[&4], Member::DataDir);
+    assert!(early.permits(776, 0, 0, 1));
+    assert!(early.permits(776, 1, 1, 1));
+    assert!(early.permits(776, 2, 2, 1));
+    assert!(!early.permits(776, 0, 3, 1));
+    assert!(!early.permits(776, 0, 2, 3));
+    for (at, wrong) in [
+        (
+            0,
+            Op::Invoke {
+                target: Call::Local(92),
+                argc: 1,
+                args: [0; 5],
+            },
+        ),
+        (2, Op::Return(Some(1))),
+        (3, Op::Startup(StartupOp::Catch(2))),
+        (7, Op::Const(1, 1)),
+    ] {
+        let mut ops = helper.ops.clone();
+        ops[at] = wrong;
+        assert!(
+            early
+                .clone()
+                .verify(&unit, 776, row.offset, 4, words, &ops)
+                .is_err()
+        );
+    }
+    for (at, wrong) in [(0, 0x71), (6, 0x0a), (8, 0x0f), (20, 0x6e), (28, 0x0f)] {
+        let mut bytes = words.to_vec();
+        bytes[at] = wrong;
+        assert!(
+            early
+                .clone()
+                .verify(&unit, 776, row.offset, 4, &bytes, &helper.ops)
+                .is_err()
+        );
+    }
+    let mut sites = vec![true; 9];
+    sites[7] = false;
+    let sizes = crate::native::method_sizes(helper, sites);
+    std::println!("verified ApplicationInfo lookup 776 sizes={sizes:?}");
+    assert_eq!(sizes, (179, 252));
+    reachability::class_loader(&index, &unit);
+
     let row = bound
         .bindings
         .iter()

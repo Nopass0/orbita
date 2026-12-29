@@ -213,7 +213,20 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
     assert!(e.allows(hook, 9, 49, 3, 1 << 2));
     assert!(!e.allows(hook, 9, 49, 3, 1 << 1));
     assert!(!e.allows(hook, 9, 49, 3, 1 << 8));
-    assert_eq!(service(ops[11], &[8]), Service::UnlinkedLookup);
+    assert_eq!(service(ops[11], &[8]), Service::Lookup);
+    let target = local(ops[11], &[8]);
+    assert_eq!(Some(target), e.lookup);
+    let lookup = &body(plan, target).ops;
+    assert_eq!(service(lookup[0], &[3]), Service::Owner);
+    assert_eq!(service(lookup[6], &[1, 2, 0]), Service::Warning);
+    assert!(matches!(
+        &lookup[1..4],
+        [
+            Op::Result(0),
+            Op::Return(Some(0)),
+            Op::Startup(StartupOp::Catch(0))
+        ]
+    ));
     // Both fields in the signed method must resolve to the exact Android
     // contracts used by installed programs, even on the unselected edge.
     let fields: Vec<_> = ops
@@ -275,4 +288,63 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
     std::println!(
         "verified null property → false field 133 → SDK {level} < {minimum} → pc 102..139 outside try; no lookup, installer, catch or caller return"
     );
+}
+
+// A signature on the primary DEX is not authority to patch a loader.
+// Verify the actual call and instanceof targets even on the unlinked path.
+pub(super) fn class_loader(index: &DexIndex<'_>, unit: &Tables<'_>) {
+    let owner = "Landroidx/multidex/MultiDex;";
+    let class = index.class(owner).unwrap().unwrap();
+    let method = |id| class.methods.iter().find(|m| m.id == id).unwrap();
+    let files = method(772);
+    let loader = method(777);
+    assert_eq!(files.name, "doInstallation");
+    assert_eq!(loader.name, "getDexClassloader");
+    assert_eq!(
+        loader.signature,
+        "(Landroid/content/Context;)Ljava/lang/ClassLoader;"
+    );
+    assert_eq!((loader.access, loader.code_units), (0xa, 42));
+    let word = |m: &DexMethod, pc: usize| {
+        assert!(pc < m.code_units);
+        unit.d.u16(m.code_offset.unwrap() + 16 + 2 * pc).unwrap()
+    };
+    assert_eq!(
+        [word(files, 81), word(files, 82), word(files, 83)],
+        [0x1071, 777, 9]
+    );
+    assert_eq!(
+        [word(loader, 3), word(loader, 5), word(loader, 6)],
+        [0x106e, 5, 0x020c]
+    );
+    let id = word(loader, 4);
+    let mut left = SYMBOL_BYTES;
+    let mut symbols = Symbols::checked(&unit.d, &mut left).unwrap();
+    let (name, proto) = symbols.signature(symbols.methods.at(id).unwrap()).unwrap();
+    let ty = unit.class(unit.methods[id].class).unwrap();
+    assert_eq!(ty, CONTEXT);
+    assert_eq!(
+        Target::framework(ty, false, &name, &proto).unwrap().call,
+        Call::GetClassLoader
+    );
+    assert_eq!(
+        [
+            word(loader, 8),
+            word(loader, 9),
+            word(loader, 10),
+            word(loader, 11),
+            word(loader, 12),
+            word(loader, 13)
+        ],
+        [0x0360, 45, 0x0413, 14, 0x4334, 7]
+    );
+    for (at, expected) in [
+        (14, "Ldalvik/system/BaseDexClassLoader;"),
+        (19, "Ldalvik/system/DexClassLoader;"),
+        (23, "Ldalvik/system/PathClassLoader;"),
+    ] {
+        assert_eq!(word(loader, at), 0x2320);
+        assert_eq!(unit.class(word(loader, at + 1)).unwrap(), expected);
+        assert!(index.find(expected).is_none());
+    }
 }

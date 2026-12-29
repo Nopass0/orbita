@@ -14,6 +14,10 @@ pub(crate) struct Origin {
 }
 pub(crate) struct Attachment {
     pub source: Origin,
+    // Only an exact, already installed resident allocation can supply
+    // package paths. A signed file selected from Downloads has no view.
+    #[cfg(feature = "storage")]
+    pub installed: Option<orbita_fs::FileVersionView>,
     pub method: Option<usize>,
     pub pending: Option<Pending>,
 }
@@ -44,6 +48,8 @@ pub(super) fn select(
     }
     let mut attach = Attachment {
         source,
+        #[cfg(feature = "storage")]
+        installed: None,
         method: None,
         pending: None,
     };

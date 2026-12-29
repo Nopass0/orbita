@@ -62,6 +62,10 @@ fn merge(inputs: &mut [Option<State>], at: usize, state: State) -> Result<()> {
 // Keep the original instruction boundaries. A mismatched object/scalar
 // opcode, branch into a result or handler, or an uncharged cycle is invalid.
 fn starts(ops: &[Op], words: &[u8]) -> Result<Vec<usize>> {
+    boundaries(ops, words, false)
+}
+
+fn boundaries(ops: &[Op], words: &[u8], reference: bool) -> Result<Vec<usize>> {
     let mut result = Vec::new();
     let mut at = 0;
     for (ip, &op) in ops.iter().enumerate() {
@@ -76,13 +80,14 @@ fn starts(ops: &[Op], words: &[u8]) -> Result<Vec<usize>> {
             return Err(Bad);
         }
         at += match (op, *words.get(2 * at).ok_or(Bad)?) {
+            (Op::Return(Some(_)), 0x11) if reference => 1,
+            (Op::Return(Some(_)), 0x0f) if !reference => 1,
             (Op::Startup(StartupOp::Throw(..)), 0x27)
             | (Op::Nop, 0)
             | (Op::Const(..), 0x12)
             | (Op::Move(..), 0x01 | 0x07)
             | (Op::Result(_), 0x0a | 0x0c)
             | (Op::Return(None), 0x0e)
-            | (Op::Return(Some(_)), 0x0f)
             | (Op::Goto(_), 0x28)
             | (Op::Startup(StartupOp::Catch(_)), 0x0d) => 1,
             (Op::Startup(StartupOp::ReadStatic { .. }), 0x60 | 0x63)
@@ -212,7 +217,7 @@ fn context_region(
     else {
         return Err(Bad);
     };
-    if services.get(lookup) != Some(&Service::UnlinkedLookup)
+    if services.get(lookup) != Some(&Service::Lookup)
         || services.get(&usize::from(*method)) != Some(&Service::UnlinkedFiles)
     {
         return Err(Error::Framework);
@@ -222,32 +227,16 @@ fn context_region(
 
 // The public compatibility profile is the only source of platform
 // constants. Resolve the exact symbolic field, never a local field number.
-fn framework_field(
-    unit: &Tables<'_>,
-    symbols: &mut Symbols<'_, '_>,
-    field: u16,
-    member: bool,
-) -> Result<Option<i32>> {
+fn framework_field(unit: &Tables<'_>, symbols: &mut Symbols<'_, '_>, field: u16) -> Result<Field> {
     let d = &unit.d;
     let row = Table::read(d, 80, 8)?.at(usize::from(field))?;
     let owner = unit.class(d.u16(row)?)?;
     let ty = unit.class(d.u16(row + 2)?)?;
     let name = symbols.symbol(d.word(row + 4)?)?;
-    if member {
-        // Match the same owner, field and descriptor as the installed
-        // package service. A successful link never grants the probe a path.
-        if matches!(
-            crate::dex::catalog::field(owner, &name, ty),
-            Some(Field::Package(Member::SourceDir | Member::DataDir))
-        ) {
-            return Ok(None);
-        }
-    } else if owner == VERSION
-        && let Some(Field::Static(value)) = crate::device::field(owner, &name, ty)
-    {
-        return Ok(Some(value));
+    if owner == VERSION {
+        return crate::device::field(owner, &name, ty).ok_or(Error::Framework);
     }
-    Err(Error::Framework)
+    crate::dex::catalog::field(owner, &name, ty).ok_or(Error::Framework)
 }
 
 fn preserves_new(op: Op, state: &State) -> bool {
@@ -274,6 +263,63 @@ impl Early {
         words: &[u8],
         ops: &[Op],
     ) -> Result<()> {
+        if self.lookup == Some(id) {
+            let positions = boundaries(ops, words, true)?;
+            let guard = region(unit, code, words.len() / 2, ops, &positions, FAILURE)?;
+            // The helper may return only its own Context's ApplicationInfo.
+            // Check both the typed catch and the alternative null return.
+            // A denied native request is never a Java exception.
+            let [
+                Op::Invoke {
+                    target: Call::Local(owner),
+                    argc: 1,
+                    args: receiver,
+                },
+                Op::Result(result),
+                Op::Return(Some(returned)),
+                Op::Startup(StartupOp::Catch(caught)),
+                Op::Label(tag, title),
+                Op::Label(msg, warning),
+                Op::Invoke {
+                    target: Call::Local(log),
+                    argc: 3,
+                    args,
+                },
+                Op::Const(zero, 0),
+                Op::Return(Some(null)),
+            ] = ops
+            else {
+                return Err(Error::Framework);
+            };
+            let byte = |i: usize| words[2 * positions[i]];
+            if (guard.first, guard.limit, guard.handler) != (0, 2, 3)
+                || byte(0) != 0x6e
+                || byte(1) != 0x0c
+                || byte(6) != 0x71
+                || words[1] != 0x10
+                || words[5] != 0
+                || words[4] & 0xf0 != 0
+                || words[2 * positions[6] + 1] != 0x30
+                || words[2 * positions[6] + 5] & 0xf0 != 0
+                || self.services.get(owner) != Some(&Service::Owner)
+                || self.services.get(log) != Some(&Service::Warning)
+                || usize::from(receiver[0]) + 1 != registers
+                || result != returned
+                || zero != null
+                || tag == msg
+                || caught == tag
+                || caught == msg
+                || args[..3] != [*tag, *msg, *caught]
+            {
+                return Err(Bad);
+            }
+            let mut work = TEXT;
+            let mut symbols = Symbols::checked(&unit.d, &mut work)?;
+            literal(&mut symbols, &mut self.literals, *title)?;
+            literal(&mut symbols, &mut self.literals, *warning)?;
+            self.lookup_catch = Some(guard);
+            return self.trace(id, ops);
+        }
         let positions = starts(ops, words)?;
         let init = id == self.initializer;
         let mut first = [Unset; MAX_REGISTERS];
@@ -389,7 +435,9 @@ impl Early {
                     field,
                     opcode: 0x60,
                 }) if hook => {
-                    let value = framework_field(unit, &mut symbols, field, false)?.ok_or(Bad)?;
+                    let Field::Static(value) = framework_field(unit, &mut symbols, field)? else {
+                        return Err(Error::Framework);
+                    };
                     if self
                         .sdk
                         .replace((field, value))
@@ -407,7 +455,18 @@ impl Early {
                     if state[usize::from(receiver)] != Info {
                         return Err(Bad);
                     }
-                    framework_field(unit, &mut symbols, field, true)?;
+                    let Field::Package(member @ (Member::SourceDir | Member::DataDir)) =
+                        framework_field(unit, &mut symbols, field)?
+                    else {
+                        return Err(Error::Framework);
+                    };
+                    if self
+                        .members
+                        .insert(field, member)
+                        .is_some_and(|old| old != member)
+                    {
+                        return Err(Bad);
+                    }
                     state[usize::from(dst)] = Text;
                 }
                 Op::Startup(StartupOp::Range { first, method }) if hook && protected => {
@@ -470,7 +529,7 @@ impl Early {
                         }
                         merge(&mut inputs, c.handler, state)?;
                     }
-                    if self.services.get(&to) == Some(&Service::UnlinkedLookup) && !protected {
+                    if self.services.get(&to) == Some(&Service::Lookup) && !protected {
                         return Err(Bad);
                     }
                     result = self.call(init, to, byte, &args[..n], &mut state)?;
@@ -572,7 +631,7 @@ impl Early {
             (Service::AppendInt, [Object(Builder), Int | Bool | Zero]) => Object(Builder),
             (Service::ErrorLog, [Text, Text, Caught]) => Int,
             (Service::Detail, [Caught]) => MaybeText,
-            (Service::UnlinkedLookup, [Context]) => MaybeInfo,
+            (Service::Lookup, [Context]) => MaybeInfo,
             (Service::Property, [Text]) => MaybeText,
             (Service::More, [Object(Tokens)]) => Bool,
             (Service::Next, [Object(Tokens)]) => Text,

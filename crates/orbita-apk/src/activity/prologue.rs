@@ -1,7 +1,8 @@
 //! Test image only. Run the linked factory and construct one Application.
 //! The same native process, opaque handles, trap sites and fuel accounting
-//! are used as for Activity events. This module has no filesystem handle,
-//! live Context services, provider registry, permissions, network, JNI or UI callbacks.
+//! are used as for Activity events. A resident installation may expose
+//! its own path names through a revocable version view. No file operations,
+//! provider registry, permission grants, network, JNI or UI callbacks.
 use super::*;
 use crate::{
     dex::{
@@ -45,8 +46,8 @@ enum Phase {
 }
 
 // Every attached Context is a borrow of the authenticated package and
-// the original user-owned file identity. No child receives a path, uid,
-// fingerprint or filesystem/service callback in a register.
+// the original user-owned file identity. No child receives a desktop
+// path, uid, fingerprint or filesystem/service callback in a register.
 struct Context<'a> {
     package: &'a str,
     source: &'a Origin,

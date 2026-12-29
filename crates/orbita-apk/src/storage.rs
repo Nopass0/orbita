@@ -9,6 +9,8 @@ use super::*;
     )
 ))]
 mod prologue;
+#[cfg(test)]
+pub(crate) use prologue::prepare as prepare_probe;
 mod state;
 use orbita_fs::{FsError, MemoryVolume};
 #[cfg(all(

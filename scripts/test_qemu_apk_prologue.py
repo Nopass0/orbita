@@ -67,8 +67,8 @@ class Prologue(unittest.TestCase):
     def test_attach_requires_a_partial_caller_and_real_stop(self):
         for arm in (False, True):
             prefix = trace(arm)[:2 + int(arm)]
-            event = ("ARM64 APK EL0 code=5492 calls=68 steps=80" if arm else
-                     "native: Android ring3 pid=7 code=4032 calls=68 steps=80 elapsed_ms=8")
+            event = ("ARM64 APK EL0 code=5744 calls=68 steps=80" if arm else
+                     "native: Android ring3 pid=7 code=4211 calls=68 steps=80 elapsed_ms=8")
             rows = ["APK prologue " + row for row in probe["expected"](arm, True)]
             log = "\n".join([*prefix, event, *rows])
             validate = probe["validate"]
@@ -76,6 +76,9 @@ class Prologue(unittest.TestCase):
             self.assertEqual((result["methods"], result["completed"]), (10, 8))
             self.assertEqual((result["calls"], result["steps"]), (68, 80))
             self.assertEqual(result["stores"], 10)
+            with self.assertRaises(RuntimeError):
+                validate(log.replace("code=5744", "code=5492").replace("code=4211", "code=4032"),
+                         arm, attach=True)
             with self.assertRaises(RuntimeError):
                 validate(log, arm)
             for before, after in [("completed=8", "completed=9"), ("entered=10", "entered=9"),

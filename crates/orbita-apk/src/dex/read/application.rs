@@ -490,9 +490,9 @@ fn no_helpers(_: usize) -> Result<()> {
     Err(Error::Framework)
 }
 
-/// Straight-line bootstrap code has no merging paths. Track only the
-/// registers proven to hold this Application or its base Context. A
-/// method descriptor alone cannot turn a zero or a String into a Context.
+/// Straight-line bootstrap code has no merging paths. Keep application
+/// contexts, class loaders and classes distinct across moves and results.
+/// Only actual Context values may reach the existing private helpers.
 fn body_ops(
     kind: Call,
     registers: usize,
@@ -501,30 +501,67 @@ fn body_ops(
     mut helper: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     use Call::*;
-    let mut context = [false; MAX_REGISTERS];
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    enum Kind {
+        #[default]
+        Other,
+        Context,
+        Literal,
+        Loader,
+        Class,
+    }
+    let mut values = [Kind::Other; MAX_REGISTERS];
     let first = registers.checked_sub(params).ok_or(Bad)?;
-    context.get_mut(first..registers).ok_or(Bad)?.fill(true);
-    let mut result = false;
+    values
+        .get_mut(first..registers)
+        .ok_or(Bad)?
+        .fill(Kind::Context);
+    let mut result = Kind::Other;
     for (index, &op) in body.iter().enumerate() {
         let previous = core::mem::take(&mut result);
         match op {
-            Op::Const(dst, _)
-            | Op::Label(dst, _)
-            | Op::Literal { dst, .. }
-            | Op::Math { dst, .. } => context[usize::from(dst)] = false,
-            Op::Move(dst, src) => context[usize::from(dst)] = context[usize::from(src)],
-            Op::Result(dst) => context[usize::from(dst)] = previous,
+            Op::Label(dst, _) => values[usize::from(dst)] = Kind::Literal,
+            Op::Const(dst, _) | Op::Literal { dst, .. } | Op::Math { dst, .. } => {
+                values[usize::from(dst)] = Kind::Other
+            }
+            Op::Move(dst, src) => values[usize::from(dst)] = values[usize::from(src)],
+            Op::Result(dst) => values[usize::from(dst)] = previous,
             Op::Nop => {}
             Op::StaticContext {
                 store: true,
                 register,
                 ..
-            } if kind == AppCreate && context[usize::from(register)] => {}
+            } if kind == AppCreate && values[usize::from(register)] == Kind::Context => {}
+            // The exact super call was checked by Methods::validate.
+            // No constructor or helper can manufacture a loader reference.
+            Op::Invoke {
+                target: GetClassLoader,
+                argc: 1,
+                args,
+            } if matches!(kind, AppAttach | AppCreate)
+                && values[usize::from(args[0])] == Kind::Context =>
+            {
+                result = Kind::Loader
+            }
+            Op::Invoke {
+                target: LoadClass,
+                argc: 2,
+                args,
+            } if values[usize::from(args[0])] == Kind::Loader
+                && values[usize::from(args[1])] == Kind::Literal =>
+            {
+                result = Kind::Class
+            }
+            Op::Invoke {
+                target: ClassName,
+                argc: 1,
+                args,
+            } if values[usize::from(args[0])] == Kind::Class => {}
             Op::Invoke {
                 target: GetPackageName | Preferences(Access::Open),
                 args,
                 ..
-            } if context[usize::from(args[0])] => {}
+            } if values[usize::from(args[0])] == Kind::Context => {}
             Op::Invoke {
                 target: Preferences(Access::Open),
                 ..
@@ -540,18 +577,20 @@ fn body_ops(
                 args,
                 argc: 1,
             } if kind == AppCreate
-                && context[usize::from(args[0])]
+                && values[usize::from(args[0])] == Kind::Context
                 && !matches!(body.get(index + 1), Some(Op::Result(_))) => {}
             Op::Invoke {
                 target: ApplicationContext,
                 args,
                 ..
-            } if kind == AppCreate && context[usize::from(args[0])] => result = true,
+            } if kind == AppCreate && values[usize::from(args[0])] == Kind::Context => {
+                result = Kind::Context
+            }
             Op::Invoke {
                 target: Local(id),
                 argc: 1,
                 args,
-            } if context[usize::from(args[0])] => helper(id)?,
+            } if values[usize::from(args[0])] == Kind::Context => helper(id)?,
             _ => return Err(Error::Framework),
         }
     }
@@ -878,6 +917,50 @@ mod tests {
             (LEAF, 1, "<init>"),
         ] {
             assert_eq!(helper(owner, class, name, 9, signature), None);
+        }
+    }
+
+    #[test]
+    fn signed_loader_bootstrap_tracks_context_loader_literal_and_result_separately() {
+        use Call::*;
+        let load = Op::Invoke {
+            target: LoadClass,
+            argc: 2,
+            args: [0, 1, 0, 0, 0],
+        };
+        let mut path = [
+            call(GetClassLoader, 3),
+            Op::Result(0),
+            Op::Label(1, 7),
+            load,
+            Op::Result(2),
+            call(ClassName, 2),
+        ];
+        let check = |ops: &[Op]| body_ops(AppAttach, 5, 2, ops, no_helpers);
+        assert!(check(&path).is_ok());
+        path[0] = call(GetClassLoader, 4);
+        assert!(check(&path).is_ok());
+        assert!(body_ops(AppCreate, 5, 1, &path, no_helpers).is_ok());
+        assert!(body_ops(AppInit, 5, 1, &path, no_helpers).is_err());
+        for (index, bad) in [
+            (0, call(GetClassLoader, 0)),
+            (1, Op::Const(0, 0)),
+            (1, Op::Move(0, 3)),
+            (2, Op::Const(1, 0)),
+            (2, Op::Move(1, 0)),
+            (3, call(GetClassLoader, 0)),
+            (3, call(ApplicationContext, 0)),
+            (4, Op::Move(2, 0)),
+            (5, call(ClassName, 1)),
+        ] {
+            let mut wrong = path;
+            wrong[index] = bad;
+            assert!(check(&wrong).is_err());
+        }
+        for forged in [0, 1, 2] {
+            let mut extra = path.to_vec();
+            extra.push(call(Local(22), forged));
+            assert!(body_ops(AppAttach, 5, 2, &extra, |_| Ok(())).is_err());
         }
     }
 

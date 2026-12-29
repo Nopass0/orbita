@@ -17,7 +17,7 @@ enum Location {
 const PREFIX: &str = "/data/user/0/";
 const APPS: &str = "/data/app/";
 
-fn source_path(package: &str) -> Result<String> {
+pub(super) fn source_path(package: &str) -> Result<String> {
     if !crate::valid_id(package) {
         return Err(Bad);
     }
