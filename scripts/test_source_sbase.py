@@ -123,7 +123,7 @@ class SbaseFirst(unittest.TestCase):
             start += "v2-image: pid=2 regions=4 pages=6 image_flushes=1\n"
         run = TRACE.replace("pid=2", "pid=1").replace("pid=3", "pid=2").replace("stdout=23", "stdout=21")
         return start + run + (
-            "source-reader: pid=1 embedded_bytes=3371\n"
+            "source-reader: pid=1 embedded_bytes=3934\n"
             "source-root: pid=1 tables=3 supervisor_2m=8\n"
             "source-code: pid=1 sparse_rx_bytes=4096\n"
             "shell-clock: direct begin_us=800 returned_us=18200\n"

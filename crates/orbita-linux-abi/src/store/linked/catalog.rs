@@ -23,7 +23,7 @@ macro_rules! library {
     };
 }
 
-// Bit positions 1..13 follow the reader's exact SONAME list. The masks
+// Bit positions 1..15 follow the reader's exact SONAME list. The masks
 // include only direct dependencies. The fixed linker is not a mask bit.
 const LIBRARIES: &[Library] = &[
     library!("libcap.so.2", 47288, 0x001, [
@@ -106,7 +106,24 @@ const LIBRARIES: &[Library] = &[
         0xd1, 0xbf, 0x17, 0x92, 0x19, 0x15, 0xfe, 0xc7,
         0x00, 0x7e, 0x05, 0xd2, 0x49, 0x01, 0x2d, 0xd1,
     ]),
+    #[cfg(feature = "source-window")]
+    library!("libgcc_s.so.1", 182856, 0x001, [
+        0xc2, 0x08, 0x68, 0xc4, 0x6c, 0xbf, 0x18, 0xd6,
+        0x13, 0xb9, 0x72, 0xc8, 0x89, 0xc7, 0x5c, 0x1e,
+        0xfb, 0x05, 0x9e, 0xdc, 0xd0, 0x73, 0x99, 0xc3,
+        0x3f, 0xff, 0x4d, 0x2e, 0x57, 0x56, 0x9d, 0x29,
+    ]),
+    #[cfg(feature = "source-window")]
+    library!("libpthread.so.0", 14408, 0x001, [
+        0x99, 0x44, 0xf6, 0xb3, 0xc8, 0x62, 0x96, 0x2d,
+        0xfe, 0x1d, 0xff, 0xfb, 0x36, 0x4a, 0x0f, 0x4e,
+        0xd1, 0x85, 0x56, 0x21, 0x82, 0x69, 0x5e, 0x1f,
+        0x31, 0xf1, 0xb2, 0x05, 0x74, 0xd4, 0xdf, 0xf6,
+    ]),
 ];
+
+// Compute in u32, including the full-width 16-bit profile.
+const KNOWN: u16 = ((2u32 << LIBRARIES.len()) - 1) as u16;
 
 fn selected(mask: u16) -> impl Iterator<Item = &'static Library> {
     LIBRARIES.iter().enumerate().filter_map(move |(i, item)| {
@@ -115,7 +132,6 @@ fn selected(mask: u16) -> impl Iterator<Item = &'static Library> {
 }
 
 fn closure(mut mask: u16) -> Result<u16, &'static str> {
-    const KNOWN: u16 = (2 << LIBRARIES.len()) - 1;
     // A pass must add at least one previously absent bit or terminate.
     // Cycles and shared dependencies cannot cause a second disk read.
     for _ in 0..=LIBRARIES.len() {
@@ -148,7 +164,9 @@ mod tests {
         assert_eq!(closure(0x021), Ok(0x025)); // mpfr -> gmp
         #[cfg(feature = "source-window")]
         assert_eq!(closure(0x2001), Ok(0x3001)); // wayland-client -> ffi
-        for mask in 0u16..(2 << LIBRARIES.len()) {
+        #[cfg(feature = "source-window")]
+        assert_eq!(closure(0xc001), Ok(0xc001)); // libgcc_s and libpthread
+        for mask in 0..=KNOWN {
             if mask & 1 == 0 {
                 assert!(required(mask).is_err());
                 continue;
@@ -161,9 +179,12 @@ mod tests {
                 assert_eq!(lib.needs & set, lib.needs);
             }
         }
-        for invalid in [(2 << LIBRARIES.len()) | 1, 0x4001, 0x8001, u16::MAX] {
-            assert!(required(invalid).is_err());
+        if KNOWN < u16::MAX {
+            for invalid in [KNOWN.saturating_add(2), 0x4001, 0x8001, u16::MAX] {
+                assert!(required(invalid).is_err());
+            }
         }
+        assert!(required(0xfffe).is_err());
     }
 
     #[test]
@@ -178,6 +199,6 @@ mod tests {
             assert!(LIBRARIES[..i].iter().all(|other| other.guest != lib.guest));
             total += lib.pin.len;
         }
-        assert_eq!(total, if cfg!(feature = "source-window") { 7_268_616 } else { 7_143_848 });
+        assert_eq!(total, if cfg!(feature = "source-window") { 7_465_880 } else { 7_143_848 });
     }
 }

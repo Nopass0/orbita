@@ -33,7 +33,7 @@ class Embedded(unittest.TestCase):
         source = TOOLS["SOURCE"]
         raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
         image = bytes.fromhex(raw.decode("ascii"))
-        self.assertEqual(len(image), 3371)
+        self.assertEqual(len(image), 3934)
         self.assertEqual(image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(TOOLS["encode_hex"](image), raw)
         self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
@@ -117,14 +117,14 @@ class Counters(unittest.TestCase):
 
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
-        marker = "source-reader: pid=2 embedded_bytes=3371\n"
+        marker = "source-reader: pid=2 embedded_bytes=3934\n"
         log = TRACE + stack + marker
         result = CAPTURE(log, source=True, embedded=True)
-        self.assertEqual(result["embedded_reader_bytes"], 3371)
+        self.assertEqual(result["embedded_reader_bytes"], 3934)
         with self.assertRaises(ValueError):
             CAPTURE(log, source=True)
         for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
-                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("3371", "808")):
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("3934", "808")):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 CAPTURE(text, source=True, embedded=True)
 

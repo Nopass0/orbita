@@ -14,9 +14,9 @@ const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/deskt
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
-const SOURCE_SHA256: &str = "4f4c52205357b280ff5acab457ddefe3811491da5e34ad4578e1302b11cfffc8";
+const SOURCE_SHA256: &str = "aba523c12f6aeafc020fbb8f23509d91049036edb0651bc4c1b89ea4fcb43421";
 
-fn verified(source: &str, hex: &str) -> Option<[u8; 3371]> {
+fn verified(source: &str, hex: &str) -> Option<[u8; 3934]> {
     check(source, hex, pin::READER_DIGEST)
 }
 
@@ -76,7 +76,7 @@ mod tests {
         let image = check::<3300>(SOURCE, LARGE, id).unwrap();
         assert_eq!(&image[..8], b"ORBIMG\x02\x01");
         assert!(check::<3300>(SOURCE, LARGE, pin::READER_DIGEST).is_none());
-        assert!(check::<3371>(SOURCE, HEX, id).is_none());
+        assert!(check::<3934>(SOURCE, HEX, id).is_none());
         assert!(verified(SOURCE, LARGE).is_none());
     }
 

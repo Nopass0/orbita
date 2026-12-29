@@ -18,7 +18,7 @@ native: source reader_pid=1 bytes=31328 header_bytes=848 regions=4 begin_us=1000
 source-extra: pid=1 bytes=981
 source-stack: pid=1 committed_bytes=8192 initial_bytes=240 free_bytes=7952
 source-code: pid=1 sparse_rx_bytes=4096
-source-reader: pid=1 embedded_bytes=3371
+source-reader: pid=1 embedded_bytes=3934
 """
 ADMIT = "source-window: pid=2 system_bytes=2345560 opened_us=2800 verified_us=4700\n"
 DISK = "source-disk: pid=2 requests=11 sectors=4656 callback_bytes=1806336\n"
@@ -129,10 +129,10 @@ class SourceWindow(unittest.TestCase):
 
     def test_inconsistent_time_identity_checks_bytes_or_input_are_rejected(self):
         for original, wrong in [
-            ("calls=7", "calls=9"), ("bytes=31328", "bytes=3371"), ("header_bytes=848", "header_bytes=792"),
+            ("calls=7", "calls=9"), ("bytes=31328", "bytes=3934"), ("header_bytes=848", "header_bytes=792"),
             ("unknown=0", "unknown=1"), ("reader=true", "reader=false"), ("pid=2", "pid=1"),
             ("ready_us=2700", "ready_us=2701"), ("prepare_us=800", "prepare_us=801"),
-            ("free_bytes=7952", "free_bytes=4000"), ("embedded_bytes=3371", "embedded_bytes=3334"),
+            ("free_bytes=7952", "free_bytes=4000"), ("embedded_bytes=3934", "embedded_bytes=3334"),
             ("bytes=981", "bytes=646"), ("opened_us=2800", "opened_us=2500"),
             ("verified_us=4700", "verified_us=2000"), ("frame_us=17000", "frame_us=1699"),
             ("system_bytes=2345560", "system_bytes=2220792"), ("requests=11", "requests=9"),
@@ -166,9 +166,9 @@ class SourceWindow(unittest.TestCase):
     def test_ffi_and_wayland_pins_match_the_native_mount(self):
         path = HERE.parent / "crates/orbita-linux-abi/src/store/linked/catalog.rs"
         entries = re.findall(r'library!\("([^"]+)", (\d+), 0x([0-9a-f]+), \[([^]]+)\]\)', path.read_text())
-        self.assertEqual(len(entries), 13)
+        self.assertEqual(len(entries), 15)
         for (name, size, needs, words), (_, _, expected, pin, _), mask in zip(
-                entries[-2:], API["COMPONENTS"][-2:], [1, 0x1001], strict=True):
+                entries[11:13], API["COMPONENTS"][-2:], [1, 0x1001], strict=True):
             digest = bytes(int(item, 16) for item in re.findall(r"0x([0-9a-f]{2})", words))
             self.assertEqual((int(size), digest.hex()), pin)
             self.assertEqual((name.encode(), int(needs, 16)), (expected, mask))

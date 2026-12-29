@@ -241,13 +241,38 @@ mod tests {
         assert!(pin.read(&fs, &mut d).is_err());
     }
 
+    #[cfg(feature = "source-window")]
+    #[test]
+    fn split_layout_libraries_reject_same_length_substitutes_on_orbitafs() {
+        let mut d = Device { data: vec![[0; SECTOR]; 4096], reads: 0, fail: false };
+        OrbitaDiskFs::format(&mut d, 4096).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut d).unwrap();
+        let mut seen = 0;
+        for lib in catalog::required(0xc001).unwrap() {
+            let pin = &lib.pin;
+            let mut bytes = vec![0x57; pin.len];
+            assert!(fs.write_file(&mut d, pin.path, &bytes));
+            let control = Pin {
+                path: pin.path, len: bytes.len(), digest: Sha256::digest(&bytes).into(),
+            };
+            assert_eq!(*control.read(&fs, &mut d).unwrap(), bytes);
+            assert_eq!(pin.read(&fs, &mut d).unwrap_err(), UNAVAILABLE);
+            bytes[pin.len - 1] ^= 1;
+            assert!(fs.write_file(&mut d, pin.path, &bytes));
+            assert_eq!(control.read(&fs, &mut d).unwrap_err(), UNAVAILABLE);
+            assert_eq!(pin.read(&fs, &mut d).unwrap_err(), UNAVAILABLE);
+            seen += 1;
+        }
+        assert_eq!(seen, 2);
+    }
+
     #[test]
     fn invalid_or_disabled_sets_do_not_touch_the_volume() {
         let mut d = Device { data: vec![[0; SECTOR]; 4096], reads: 0, fail: false };
         OrbitaDiskFs::format(&mut d, 4096).unwrap();
         let fs = OrbitaDiskFs::mount(&mut d).unwrap();
         let before = d.reads;
-        for invalid in [0, 2, 0x4001, u16::MAX] {
+        for invalid in [0, 2, 0x4000, 0xfffe] {
             assert!(System::open(&fs, &mut d, invalid).is_err());
         }
         #[cfg(not(feature = "source-catalog"))]

@@ -16,8 +16,8 @@
     .equ catalog_size, 15
 .else
     .equ file_bound, 1 << 20
-    .equ count_slot, 58
-    .equ catalog_size, 14
+    .equ count_slot, 60
+    .equ catalog_size, 16
 .endif
 .section .text
 .global _start
@@ -97,6 +97,9 @@ _start:
     xor %r14d, %r14d
     xor %r15d, %r15d                /* Optional static TLS template. */
     xor %ebp, %ebp                  /* Optional PIE dynamic table. */
+.ifndef ORBITA_DESKTOP
+    movb $0, 5072(%rsp)             /* Last LOAD owns a control table. */
+.endif
     movq $0, 5080(%rsp)             /* Interpreter offset. */
     movq $0, 5088(%rsp)             /* PHDR row. */
 .ifdef ORBITA_DESKTOP
@@ -335,6 +338,13 @@ _start:
     jb .Lowner
     jmp .Lbad
 .Lowned:
+.ifndef ORBITA_DESKTOP
+    lea 20(%rsi), %rax
+    cmp %rdi, %rax
+    jne 1f
+    movb $1, 5072(%rsp)             /* DYNAMIC or TLS in final LOAD. */
+1:
+.endif
     test %rbp, %rbp
     jz .Lreply
     cmp %rbp, %r15
@@ -549,6 +559,17 @@ _start:
     jnz .Lbad
     jmp .Lbyte_span
 .Lword:
+.ifndef ORBITA_DESKTOP
+    cmp $4, %ecx                    /* SysV hash words are Elf64_Word. */
+    je .Luint32
+    cmp $42, %ecx                   /* Elf64_Verneed has 4-byte alignment. */
+    jne .Ldouble_word
+.Luint32:
+    test $3, %ebx
+    jnz .Lbad
+    jmp .Lbyte_span
+.Ldouble_word:
+.endif
     test $7, %ebx
     jnz .Lbad
 .Lbyte_span:
@@ -576,12 +597,59 @@ _start:
     mov 8(%rsi), %edx
     add %rdx, %rax
     cmp %r9, %rax
+.ifdef ORBITA_DESKTOP
     jae .Lnext_rule
+.else
+    jb .Lnext_span
+    lea 20(%rsi), %rax
+    cmp %r12, %rax
+    jne .Lnext_rule
+    movb $1, 5072(%rsp)             /* GOT or array in final LOAD. */
+    jmp .Lnext_rule
+.endif
 .Lnext_span:
     add $20, %rsi
     cmp %r12, %rsi
     jb .Lspan
+.ifdef ORBITA_DESKTOP
     jmp .Lbad                       /* Never follow a client pointer. */
+.else
+    /* A post-link tool may move the dynamic symbols into a dedicated
+     * trailing data load. This permits no metadata read from that load.
+     * Require its full symbol count from the SysV hash after the bounded
+     * version read. Only the linker in the new process uses the symbols. */
+    cmpb $6, (%r10)
+    jne .Lbad
+    cmpl $5, 16(%r13)
+    jne .Lbad
+    cmpl $5, 60(%r13)               /* Exactly R, RX, RW, RW, RW. */
+    jne .Lbad
+    cmpl $6, 80(%r13)
+    jne .Lbad
+    cmpl $6, 100(%r13)
+    jne .Lbad
+    cmpl $6, -4(%r12)
+    jne .Lbad
+    mov -12(%r12), %edx
+    cmp -8(%r12), %edx
+    jne .Lbad
+    mov -20(%r12), %eax
+    sub %rax, %rbx
+    jb .Lbad
+    sub %rbx, %rdx
+    jb .Lbad
+    cmp $24, %rdx
+    jb .Lbad
+    cmpq $0, 5080(%rsp)
+    je .Lbad
+    cmpl $2, count_slot*8(%r14)
+    jb .Lbad
+    mov 5*8(%r14), %rax
+    cmp 42*8(%r14), %rax            /* Reverse layout only. */
+    jbe .Lbad
+    mov %rdx, 61*8(%r14)
+    jmp .Lnext_rule
+.endif
 .Lnext_rule:
     add $4, %r10
     jmp .Lrule
@@ -692,13 +760,39 @@ _start:
     jmp .Lsend
 
 .Lcatalog:
-    /* Canonical GNU layout only. The tail of dynstr, versym, verneed and
+    /* In the canonical GNU layout, the tail of dynstr, versym, verneed and
      * its auxiliaries must fit before RELA in the same R span.
      * Read this single interval once, regardless of dependency count. */
     mov 5*8(%r14), %rax
     add 10*8(%r14), %rax
     cmp 41*8(%r14), %rax
+.ifdef ORBITA_DESKTOP
     ja .Lbad
+.else
+    jbe .Lgnu_order
+    /* LLD puts versions first, then hashes and dynstr. Read the
+     * contiguous interval [VERNEED, end of dynstr) exactly once.
+     * VERSYM and the hash must remain in the same initial R span. */
+    cmp 7*8(%r14), %rax
+    ja .Lbad
+    mov %rax, %rdx
+    mov 42*8(%r14), %r15
+    mov 41*8(%r14), %rax
+    add $2, %rax
+    cmp %r15, %rax
+    ja .Lbad
+    mov 38*8(%r14), %rax
+    cmp %r15, %rax
+    jbe .Lbad
+    add $16, %rax
+    cmp 5*8(%r14), %rax
+    ja .Lbad
+    mov %r15, %rbx
+    sub 5*8(%r14), %rbx             /* Negative dynstr bias, file-bounded. */
+    sub %r15, %rdx
+    jmp .Lbounded
+.Lgnu_order:
+.endif
     mov 41*8(%r14), %rax
     add $2, %rax
     cmp 42*8(%r14), %rax
@@ -722,6 +816,7 @@ _start:
     mov 5*8(%r14), %r15
     add %rbx, %r15
     sub %r15, %rdx
+.Lbounded:
     cmp $32, %rdx
     jb .Lbad
     cmp $3584, %rdx
@@ -729,6 +824,47 @@ _start:
     mov %r15, %r10
     metadata
     lea (%rsp,%rdx), %rbp           /* End of the only readable buffer. */
+.ifndef ORBITA_DESKTOP
+    test %rbx, %rbx
+    jns .Lstrings
+    mov 38*8(%r14), %rax
+    sub %r15, %rax
+    lea (%rsp,%rax), %rbp           /* First hash bounds the version lists. */
+    cmpq $0, 61*8(%r14)
+    je .Lstrings
+    cmpb $0, 5072(%rsp)             /* Dedicated to data, no other tables. */
+    jne .Lbad
+    /* The moved table must contain all nchain complete Elf64_Sym
+     * records. The hash header and both arrays must precede dynstr.
+     * The read above and all dereferences below stay in the R span. */
+    mov 4*8(%r14), %rcx
+    mov 38*8(%r14), %rax
+    add $16, %rax
+    cmp %rax, %rcx
+    jb .Lbad
+    lea 8(%rcx), %rdx
+    cmp 5*8(%r14), %rdx
+    ja .Lbad
+    sub %r15, %rcx
+    mov (%rsp,%rcx), %eax
+    test %eax, %eax
+    jz .Lbad
+    mov 4(%rsp,%rcx), %ecx
+    test %ecx, %ecx
+    jz .Lbad
+    add %rcx, %rax
+    lea (%rdx,%rax,4), %rdx
+    cmp 5*8(%r14), %rdx
+    ja .Lbad
+    mov 41*8(%r14), %rax
+    lea (%rax,%rcx,2), %rax
+    cmp %r15, %rax
+    ja .Lbad
+    imul $24, %rcx, %rcx
+    cmp 61*8(%r14), %rcx
+    ja .Lbad
+.Lstrings:
+.endif
     mov 10*8(%r14), %rax
     sub %rbx, %rax
     cmpb $0, -1(%rsp,%rax)
@@ -742,6 +878,9 @@ _start:
     mov 44*8(%r14,%r9,8), %rax
     mov 10*8(%r14), %rdx
     sub %rax, %rdx
+.ifndef ORBITA_DESKTOP
+    jbe .Lbad                       /* LLD order bypasses .Lminimum. */
+.endif
     sub %rbx, %rax
     add %rsp, %rax
     xor %r10d, %r10d
@@ -832,12 +971,29 @@ _start:
     test %r9d, %r9d
     jnz .Lgroup
     cmp %rbp, %rsi
+.ifdef ORBITA_DESKTOP
     jne .Lbad
+.else
+    je .Lversions_done
+    test %rbx, %rbx
+    jns .Lbad
+    mov %rbp, %rax
+    sub %rsi, %rax
+    cmp $7, %rax
+    ja .Lbad
+.Lalignment:
+    cmpb $0, (%rsi)
+    jne .Lbad
+    inc %rsi
+    cmp %rbp, %rsi
+    jne .Lalignment
+.Lversions_done:
+.endif
     shl $8, %r8d
 .ifdef ORBITA_DESKTOP
     or $4, %r8d                     /* Distinct desktop catalog, profile 4. */
 .else
-    or $3, %r8d                     /* 14-bit direct mask, profile 3. */
+    or $3, %r8d                     /* 16-bit direct mask, profile 3. */
 .endif
     mov %r8d, 20(%r13)
     jmp .Lstandalone
@@ -907,6 +1063,10 @@ _start:
     .asciz "libffi.so.8"
     .byte 23
     .asciz "libwayland-client.so.0"
+    .byte 14
+    .asciz "libgcc_s.so.1"
+    .byte 16
+    .asciz "libpthread.so.0"
     .byte 0
 .endif
 .Lpath:
