@@ -319,6 +319,8 @@ fn validate(
 
 #[cfg(feature = "source-desktop-tool")]
 mod tool;
+#[cfg(feature = "source-desktop-crashpad")]
+pub mod crashpad;
 #[cfg(feature = "source-desktop-disk")]
 mod disk;
 #[cfg(feature = "source-desktop-extra")]

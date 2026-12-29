@@ -15,6 +15,10 @@ on:
         type: boolean
         description: Also bind the exact Discord updater executable (requires resources)
         default: false
+      crashpad:
+        type: boolean
+        description: Bind the exact Yandex crash handler and owner (requires resources)
+        default: false
       reexec:
         type: boolean
         description: Allow the active process to exec the exact selected USB file again
@@ -42,6 +46,9 @@ jobs:
           components: rust-src
       - name: Install test tools and check KVM
         run: |
+          if [[ "${{ inputs.crashpad }}" == true ]]; then
+            [[ "${{ inputs.app }}" == yandex && "${{ inputs.resources }}" == true ]]
+          fi
           if [[ "${{ inputs.tools }}" == true ]]; then
             [[ "${{ inputs.app }}" == discord && "${{ inputs.resources }}" == true ]]
           fi
@@ -53,7 +60,14 @@ jobs:
             qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
-            test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure
+            test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad
+      - name: Check private browser helper layout and parent binding
+        if: inputs.crashpad
+        run: |
+          cargo test --locked --lib -p orbita-compat \
+            --features source-desktop-crashpad,source-desktop-tool -- crashpad desktop::tests::disk::tool
+          cargo test --locked --lib -p orbita-linux-abi \
+            --features source-crashpad,source-reexec -- crashpad runtime::process::selected:: parked::tests::resources::tools::
       - name: Check selected executable ownership, rollback and child waiting
         if: inputs.reexec
         run: |
@@ -129,7 +143,16 @@ jobs:
                 features+=,desktop-usb-tools
               fi
               ;;
-            yandex) features+=,desktop-usb-extra ;;
+            yandex)
+              features+=,desktop-usb-extra
+              if [[ "${{ inputs.crashpad }}" == true ]]; then
+                bin="$RUNNER_TEMP/browser-release"
+                python3 -B scripts/desktop_release.py yandex "$bin" --with-crashpad
+                export ORBITA_DESKTOP_TOOL_PAGES="$bin/crashpad.pages"
+                export ORBITA_DESKTOP_OWNER_PAGES="$bin/browser.pages"
+                features+=,desktop-usb-crashpad
+              fi
+              ;;
             *) exit 2 ;;
           esac
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
@@ -141,6 +164,7 @@ jobs:
           options=()
           if [[ "${{ inputs.resources }}" == true ]]; then options+=(--resources); fi
           if [[ "${{ inputs.tools }}" == true ]]; then options+=(--updater-root "$RUNNER_TEMP/discord-release"); fi
+          if [[ "${{ inputs.crashpad }}" == true ]]; then options+=(--crashpad-root "$RUNNER_TEMP/browser-release"); fi
           if [[ "$APP" == yandex ]]; then
             options+=(--system target/desktop.tar --index target/desktop.idx --extra target/extra)
           fi

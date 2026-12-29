@@ -17,6 +17,8 @@ pub(crate) use usb::{attach, disk_source, report};
 pub(crate) use usb::program_data;
 #[cfg(feature = "desktop-usb-tools")]
 pub(crate) use usb::program_tool;
+#[cfg(feature = "desktop-usb-crashpad")]
+pub(crate) use usb::program_crashpad;
 #[cfg(feature = "desktop-usb-work")]
 pub(crate) use usb::program_counts;
 

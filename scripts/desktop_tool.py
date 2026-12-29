@@ -1,8 +1,9 @@
-"""Identities for one reviewed, unmodified launcher and its private second executable.
+"""Identities for reviewed, unmodified applications and their private executables.
 
 The package digest and version are checked before opening either member. Page
 digests are input to the kernel build only. They are never trusted from USB.
 """
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -14,13 +15,45 @@ TOOL_PIN = (9_678_384, "1fa17fe714efff36cf0d1c5334d2c4c897a73408c19df0eeb2f11646
 TABLE_PIN = (75_616, "d7cdf777f8d45fea45c2f08c4375bb982fbdbc6cfe207cb709f2a5585fd225e3")
 
 
+@dataclass(frozen=True)
+class Pair:
+    """An exact executable pair with build-only integrity tables."""
+
+    owner: str
+    name: str
+    pages: str
+    parent_pin: tuple[int, str]
+    tool_pin: tuple[int, str]
+    table_pin: tuple[int, str]
+    owner_table: tuple[str, tuple[int, str]] | None = None
+
+
+BROWSER = Pair(
+    "yandex_browser", "chrome_crashpad_handler", "crashpad.pages",
+    (307_981_736, "09ad38a3baa91ca668e28d17e072d199488b698078440ce35b8a4521d342205c"),
+    (1_724_304, "6ee7bfa598761dcb3a2fd87444b494de206a279f5ca9c54d0c87133075a4389d"),
+    (13_472, "83215fd39691b6d6730bbdd65514d920dac400c33bcc71e2cfe9daa496097315"),
+    ("browser.pages", (2_406_112, "5216541750f5f87cb1b21aac5ea424be0584c82ead2e49eea960fa90ba25a9ea")),
+)
+
+
+def for_owner(owner):
+    """Resolve reviewed pairs by the exact on-media executable name."""
+    if owner == PARENT:
+        return Pair(PARENT, NAME, PAGES, PARENT_PIN, TOOL_PIN, TABLE_PIN)
+    if owner == BROWSER.owner:
+        return BROWSER
+    raise ValueError("unapproved program owner")
+
+
 def binding(programs, tools):
-    """Return the only permitted binding. Never use a caller-supplied relative path."""
-    if len(programs) != 1 or programs[0].name != PARENT or len(tools) != 1:
+    """Return the fixed paths for a single selected pair."""
+    if len(programs) != 1 or len(tools) != 1:
         raise ValueError("expected one approved launcher and one private executable")
+    pair = for_owner(programs[0].name)
     owner, name, source = tools[0]
-    if (owner, name) != (PARENT, NAME) or not isinstance(source, Path):
+    if (owner, name) != (pair.owner, pair.name) or not isinstance(source, Path):
         raise ValueError("unapproved launcher or private executable")
-    parent_key = "/programs/" + PARENT
-    child_key = parent_key + ".tools/" + NAME
-    return (source, child_key), {parent_key: PARENT_PIN, child_key: TOOL_PIN}
+    parent_key = "/programs/" + pair.owner
+    child_key = parent_key + ".tools/" + pair.name
+    return (source, child_key), {parent_key: pair.parent_pin, child_key: pair.tool_pin}

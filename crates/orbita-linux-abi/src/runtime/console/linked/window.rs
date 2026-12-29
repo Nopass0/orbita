@@ -211,6 +211,35 @@ impl SourceWindow {
         Ok(self)
     }
 
+    /// Bind a page-verified browser and handler to the same mounted system.
+    #[cfg(feature = "source-crashpad")]
+    pub fn with_crashpad(
+        mut self, fs: &orbita_fs::MemoryVolume, uid: u32, path: &str, name: &str,
+        child: orbita_compat::native::image::source::crashpad::Handler,
+    ) -> Result<Self, &'static str> {
+        use crate::store::desktop::file::resources::tools::Queued;
+        use orbita_compat::native::image::source::crashpad::{OWNER, HANDLER, BROWSER_BYTES};
+        let Libraries::Desktop(system) = &self.system else { return Err(INVALID) };
+        let parent = self.main.disk_source().ok_or(INVALID)?;
+        let image = child.image();
+        let child_extra = image.supplement().ok_or(INVALID)?;
+        let extra = system.supplement().ok_or(INVALID)?;
+        if self.tool.is_some() || self.resources.is_some()
+            || self.name != OWNER || path.strip_prefix("/programs/") != Some(OWNER) || name != HANDLER
+            || parent.range_failed() || parent.range_len() != Some(BROWSER_BYTES)
+            || !Arc::ptr_eq(parent, &fs.file_source(path).map_err(|_| INVALID)?)
+            || Arc::ptr_eq(parent, image.source()) || image.source().range_failed()
+            || system.archive().is_none_or(|base| base.range_failed() || Arc::ptr_eq(base, image.source()))
+            || extra.archive().range_failed() || !Arc::ptr_eq(child_extra.archive(), extra.archive())
+            || !Arc::ptr_eq(child_extra.index(), extra.index())
+        {
+            return Err(INVALID);
+        }
+        let main = Main::from_disk(image)?;
+        self.tool = Some(Box::new(Queued::new(fs, uid, OWNER, HANDLER, main).map_err(|_| INVALID)?));
+        Ok(self)
+    }
+
     /// A selected helper still needs the private namespace even without data.
     #[cfg(feature = "source-tools")]
     pub fn has_source_tool(&self) -> bool { self.tool.is_some() }

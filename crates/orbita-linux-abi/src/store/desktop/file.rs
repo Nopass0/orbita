@@ -169,7 +169,7 @@ impl DesktopFile {
 }
 
 impl Reader for DesktopFile {
-    #[cfg(feature = "source-reexec")]
+    #[cfg(any(feature = "source-reexec", feature = "source-crashpad"))]
     fn owns_source(&self, source: &Arc<dyn FileSource>) -> bool {
         Arc::ptr_eq(source, &self.source) && self.authorized()
     }

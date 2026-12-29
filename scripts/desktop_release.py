@@ -76,10 +76,14 @@ def _transfer(stream, item, size, output):
             raise ValueError("oversized release member")
 
 
-def copy_member(package, entry, size, output, *, data=None, directory=None):
+def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None):
     """Stream one executable and an optional fixed manifest without extracting archive paths."""
-    found = False
     key = PurePosixPath(entry.removeprefix("/"))
+    pending = {key: size}
+    if pair:
+        if pair.owner != key.name or pair.parent_pin[0] != size:
+            raise ValueError("unexpected parent program")
+        pending[key.with_name(pair.name)] = pair.tool_pin[0]
     # Paths come from the compiled-in inventory only. A flat temporary
     # filename also avoids traversal and user-supplied ancestor directories.
     expected = {key.parent / name: (i, length)
@@ -87,7 +91,6 @@ def copy_member(package, entry, size, output, *, data=None, directory=None):
     seen = set()
 
     def visit(path, item, stream):
-        nonlocal found
         if path in expected:
             i, length = expected[path]
             if (path in seen or not item.isreg() or item.issparse() or item.mode & 0o6111
@@ -97,50 +100,69 @@ def copy_member(package, entry, size, output, *, data=None, directory=None):
                 _transfer(stream, item, length, dest)
             seen.add(path)
             return
-        if path != key:
+        if path != key and not (pair and path == key.with_name(pair.name)):
             return
-        if (found or not item.isreg() or item.size != size or not item.mode & 0o111
+        length = pending.pop(path, None)
+        if (length is None or not item.isreg() or item.size != length or not item.mode & 0o111
                 or item.mode & 0o6000 or item.issparse()):
             raise ValueError("unexpected executable member")
-        _transfer(stream, item, size, output)
-        found = True
+        if path == key:
+            _transfer(stream, item, length, output)
+        else:
+            with (directory / pair.name).open("xb") as dest:
+                _transfer(stream, item, length, dest)
 
     deb.archive_members(package, visit)
     if seen != expected.keys():
         raise ValueError("missing data member")
-    if not found:
+    if pending:
         raise ValueError("no pinned executable")
 
 
-def copy_tool(package, entry, root):
-    """Separate executable selection. Hash the actual member, including a short last page."""
-    if (entry != upstream.DISCORD_PROGRAM or (root / "program").stat().st_size != private.PARENT_PIN[0]
-            or deb.digest(root / "program") != private.PARENT_PIN[1]):
+def write_pages(program, pin, table, table_pin):
+    """Verify actual bytes, including the short last page, before publishing the pair."""
+    with program.open("rb") as source, table.open("xb") as output:
+        report = upstream.program_pages(source, source.read(20), pin[0], output)
+    if (report["sha256"] != pin[1]
+            or (report["pages"] * 32, report["page_table_sha256"]) != table_pin):
+        raise ValueError("unreviewed executable or page table")
+
+
+def publish_pair(pair, root, folder):
+    """Keep tables in the build directory, separate from the USB executable tree."""
+    program = root / "program"
+    if pair.owner_table:
+        name, pin = pair.owner_table
+        write_pages(program, pair.parent_pin, root / name, pin)
+    elif (program.stat().st_size, deb.digest(program)) != pair.parent_pin:
         raise ValueError("unexpected parent program")
-    child = root / private.NAME
-    with child.open("xb") as output:
-        copy_member(package, str(PurePosixPath(entry).with_name(private.NAME)), private.TOOL_PIN[0], output)
-    with child.open("rb") as source, (root / private.PAGES).open("xb") as table:
-        report = upstream.program_pages(source, source.read(20), private.TOOL_PIN[0], table)
-    if (report["sha256"] != private.TOOL_PIN[1]
-            or (report["pages"] * 32, report["page_table_sha256"]) != private.TABLE_PIN):
-        raise ValueError("unreviewed private executable or page table")
+    write_pages(root / pair.name, pair.tool_pin, root / pair.pages, pair.table_pin)
+    binaries = folder / (pair.owner + ".tools")
+    binaries.mkdir()
+    (binaries / pair.name).hardlink_to(root / pair.name)
+    (folder / pair.pages).hardlink_to(root / pair.pages)
+    if pair.owner_table:
+        (folder / name).hardlink_to(root / name)
 
 
 def tools_for(app, program):
     """Accept the fixed pair from a private staging directory, never a wildcard."""
-    directory = program.parent / (private.PARENT + ".tools")
-    child = directory / private.NAME
-    if (app != private.PARENT or program.name != app or directory.is_symlink()
-            or not directory.is_dir() or child.is_symlink() or not child.is_file()
-            or child.stat().st_size != private.TOOL_PIN[0]):
+    if program.name != PurePosixPath(PROGRAMS[app][2]).name:
+        raise ValueError("unexpected parent program")
+    pair = private.for_owner(program.name)
+    directory = program.parent / (pair.owner + ".tools")
+    child = directory / pair.name
+    if (directory.is_symlink() or not directory.is_dir() or child.is_symlink()
+            or not child.is_file() or child.stat().st_size != pair.tool_pin[0]):
         raise ValueError("unexpected private executable")
-    return [(app, private.NAME, child)]
+    return [(pair.owner, pair.name, child)]
 
 
-def download(app, folder, *, resources=False, tools=False):
+def download(app, folder, *, resources=False, tools=False, crashpad=False):
     if tools and (app != private.PARENT or not resources):
         raise ValueError("private executable requires the reviewed Discord launch with data")
+    if crashpad and (app != "yandex" or not resources):
+        raise ValueError("crash handler requires the reviewed browser with data")
     digest, size, entry, length = PROGRAMS[app]
     url, hosts, package_name = upstream.OFFICIAL[app]
     path = folder / Path(entry).name
@@ -163,14 +185,11 @@ def download(app, folder, *, resources=False, tools=False):
             if (info.get("Package"), info.get("Architecture")) != (package_name, "amd64"):
                 raise ValueError("different desktop package")
         manifest = DATA[app] if resources else {}
+        pair = private.for_owner(path.name) if tools or crashpad else None
         with (root / "program").open("xb") as out:
-            copy_member(package, entry, length, out, data=manifest, directory=root)
-        if tools:
-            copy_tool(package, entry, root)
-            binaries = folder / (path.name + ".tools")
-            binaries.mkdir()
-            (binaries / private.NAME).hardlink_to(root / private.NAME)
-            (folder / private.PAGES).hardlink_to(root / private.PAGES)
+            copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair)
+        if pair:
+            publish_pair(pair, root, folder)
         # The optional target is a fresh directory in this test's temporary
         # root. A failed or partial copy must never produce an executable.
         if manifest:
@@ -204,9 +223,14 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--tool", type=Path)
     parser.add_argument("--fetch", action="store_true")
-    parser.add_argument("--with-updater", action="store_true",
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--with-crashpad", action="store_true",
+                         help="include the reviewed Yandex data, crash handler and both build-only tables")
+    options.add_argument("--with-updater", action="store_true",
                         help="include the reviewed Discord launcher data, executable and build-only digests")
     args = parser.parse_args()
+    if args.with_crashpad and args.profile != "yandex":
+        parser.error("--with-crashpad is restricted to the reviewed Yandex release")
     if args.with_updater and args.profile != private.PARENT:
         parser.error("--with-updater is restricted to the reviewed Discord release")
     if args.profile == "runtime":
@@ -217,5 +241,6 @@ if __name__ == "__main__":
         if args.cache or args.tool or args.fetch:
             parser.error("supply only the release name and new output directory")
         args.out.mkdir()
-        program = download(args.profile, args.out, resources=args.with_updater, tools=args.with_updater)
+        program = download(args.profile, args.out, resources=args.with_updater or args.with_crashpad,
+                           tools=args.with_updater, crashpad=args.with_crashpad)
         print(program.name, program.stat().st_size, deb.digest(program))

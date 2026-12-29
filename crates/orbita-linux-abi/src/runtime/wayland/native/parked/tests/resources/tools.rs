@@ -4,6 +4,9 @@ use super::*;
 use crate::store::desktop::file::tests::disk::checked;
 use crate::store::desktop::file::resources::tools::Queued;
 
+#[cfg(feature = "source-crashpad")]
+mod crashpad;
+
 const TOOL: &str = "/programs/.player.tools/worker";
 const GUEST: &str = "/opt/player/worker";
 

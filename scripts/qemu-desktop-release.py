@@ -116,7 +116,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins):
     frames, samples = [], []
     deadline = start + 45_000_000_000
     saw_window = None
-    setup = desktop_setup.Setup(initial["selected"], start) if any(".tools/" in key for key in pins) else None
+    setup = None
+    if app == release.private.PARENT and any(".tools/" in key for key in pins):
+        setup = desktop_setup.Setup(initial["selected"], start)
 
     def record(label=None):
         name = f"{len(frames):02}"
@@ -196,7 +198,8 @@ def verify_inputs(pins, app, program, resources, tools=()):
         raise ValueError("incomplete program data")
     if tools:
         (source, path), locks = release.private.binding([program], tools)
-        if (not resources or app != release.private.PARENT or expected[key] != locks[key]
+        if (not resources or program.name != Path(release.PROGRAMS[app][2]).name
+                or expected[key] != locks[key]
                 or release.deb.digest(source) != locks[path][1]):
             raise ValueError("incorrect executable pair")
         expected[path] = locks[path]
@@ -207,7 +210,7 @@ def verify_inputs(pins, app, program, resources, tools=()):
 def boot(args, program):
     pins = {}
     resources = release.resources_for(args.app, program) if args.resources else []
-    tools = release.tools_for(args.app, program) if args.updater_root else []
+    tools = release.tools_for(args.app, program) if args.updater_root or args.crashpad_root else []
 
     def media(image):
         if pins:
@@ -229,11 +232,17 @@ if __name__ == "__main__":
                         help="add only the selected release's reviewed data files")
     for flag in ("--system", "--index", "--extra"):
         parser.add_argument(flag, type=Path)
-    parser.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
+    roots = parser.add_mutually_exclusive_group()
+    roots.add_argument("--crashpad-root", type=Path, help="folder created by desktop_release.py --with-crashpad")
+    roots.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
     args = parser.parse_args()
     if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
         parser.error("only Yandex needs the two complete indexed volumes")
-    if args.updater_root:
+    if args.crashpad_root:
+        if args.app != "yandex" or not args.resources:
+            parser.error("--crashpad-root requires Yandex and --resources")
+        boot(args, args.crashpad_root / release.private.BROWSER.owner)
+    elif args.updater_root:
         if args.app != release.private.PARENT or not args.resources:
             parser.error("--updater-root requires Discord and --resources")
         boot(args, args.updater_root / release.private.PARENT)

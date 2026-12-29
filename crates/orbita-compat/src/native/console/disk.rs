@@ -87,6 +87,15 @@ impl Console {
         Ok((plan, input.used))
     }
 
+    /// Restrict a normal four-span helper to one browser's existing system.
+    #[cfg(feature = "source-desktop-crashpad")]
+    pub fn desktop_crashpad_launch(
+        self, status: i32, extra: &DesktopSupplement,
+    ) -> Result<crate::native::image::source::crashpad::Handler> {
+        let (gate, input, reply) = self.disk_reply(status)?;
+        gate.finish_crashpad(input.source, input.size, input.used, &reply, extra)
+    }
+
     fn disk_plan(
         self, status: i32,
         #[cfg(feature = "source-desktop-extra")] open: impl FnOnce() -> Option<DesktopSupplement>,

@@ -24,7 +24,7 @@ mod selected;
 use selected::Selected;
 
 pub(crate) trait Reader {
-    #[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+    #[cfg(all(any(feature = "source-reexec", feature = "source-crashpad"), not(target_os = "orbita")))]
     fn owns_source(&self, _source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool { false }
     #[cfg(all(feature = "source-index-reads", not(target_os = "orbita")))]
     fn index_reads(&self) -> Option<super::desktop::index::reads::Report> { None }
@@ -92,7 +92,7 @@ pub(crate) struct Member {
 }
 
 impl Member {
-    #[cfg(all(feature = "source-reexec", not(target_os = "orbita")))]
+    #[cfg(all(any(feature = "source-reexec", feature = "source-crashpad"), not(target_os = "orbita")))]
     pub(crate) fn owns_source(&self, source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool {
         self.ready.get().is_none() && self.reader.owns_source(source)
     }

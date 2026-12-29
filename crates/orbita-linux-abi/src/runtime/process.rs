@@ -949,6 +949,8 @@ impl Machine<'_> {
                 &self.fs, self.resource_access.as_ref(), &requested, &literal, &key,
             )? {
                 if self.fs.command(&key).is_some() { return Err(13); }
+                #[cfg(feature = "source-crashpad")]
+                if !files.authorizes_caller(&self.fs, &self.vm) { return Err(13); }
                 return self.exec_resolved(
                     regs, key, alloc::borrow::Cow::Borrowed(&args), env, Some(plan),
                 );

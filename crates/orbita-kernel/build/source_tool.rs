@@ -1,81 +1,130 @@
-//! The private test profile accepts the page digests of one reviewed
-//! upstream helper. The build never embeds the helper, the DEB or a plan.
+//! Private child digests are pinned independently of the boot medium.
+//! The build never embeds an executable, its package or a load plan.
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::Read, path::{Path, PathBuf}};
 
+#[cfg(all(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
+compile_error!("select one desktop USB helper profile per build");
+
 // Discord 1.0.177 amd64, /usr/share/discord/updater_bootstrap.
 // Source SHA-256 1fa17fe714efff36cf0d1c5334d2c4c897a73408c19df0eeb2f1164689ad740a.
-// The digest below binds every original page and its position, with no
-// padding on the final page. Never accept a hash supplied by the medium.
-const PAGES: usize = 2363 * 32;
-const PIN: &str = "d7cdf777f8d45fea45c2f08c4375bb982fbdbc6cfe207cb709f2a5585fd225e3";
+#[cfg(not(feature = "desktop-usb-crashpad"))]
+const TOOL: Table = Table {
+    bytes: 9_678_384,
+    pin: "d7cdf777f8d45fea45c2f08c4375bb982fbdbc6cfe207cb709f2a5585fd225e3",
+};
 
-fn verified(table: &[u8], expected: &str) -> bool {
-    table.len() == PAGES && format!("{:x}", Sha256::digest(table)) == expected
+// A disk-backed browser also needs its own table. Each digest covers
+// exactly one original page, with no padding on the last one.
+#[cfg(feature = "desktop-usb-crashpad")]
+const OWNER: Table = Table {
+    bytes: 307_981_736,
+    pin: "5216541750f5f87cb1b21aac5ea424be0584c82ead2e49eea960fa90ba25a9ea",
+};
+#[cfg(feature = "desktop-usb-crashpad")]
+const TOOL: Table = Table {
+    bytes: 1_724_304,
+    pin: "83215fd39691b6d6730bbdd65514d920dac400c33bcc71e2cfe9daa496097315",
+};
+
+struct Table {
+    bytes: usize,
+    pin: &'static str,
+}
+
+impl Table {
+    const fn len(&self) -> usize {
+        self.bytes.div_ceil(4096) * 32
+    }
+
+    fn stage(&self, out: &Path, key: &str, name: &str) {
+        println!("cargo:rerun-if-env-changed={key}");
+        let path = PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("missing {key}")));
+        let pages = input(&path, self.len()).expect("expected an absolute, regular desktop page table");
+        assert!(verified(&pages, self.len(), self.pin), "{key} does not match the pinned release");
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::write(out.join(name), pages).expect("stage desktop page table");
+    }
+}
+
+fn verified(table: &[u8], size: usize, expected: &str) -> bool {
+    table.len() == size && format!("{:x}", Sha256::digest(table)) == expected
 }
 
 // As for the system modules, never interpolate an unchecked pathname
 // into a Cargo directive. Limit the read even if the file grows.
-fn input(path: &Path) -> Option<Vec<u8>> {
+fn input(path: &Path, size: usize) -> Option<Vec<u8>> {
     if !path.is_absolute() || path.to_str()?.contains(['\r', '\n']) {
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() != PAGES as u64 {
+    if !meta.is_file() || meta.len() != size as u64 {
         return None;
     }
-    let mut pages = Vec::with_capacity(PAGES + 1);
-    fs::File::open(path).ok()?.take((PAGES + 1) as u64).read_to_end(&mut pages).ok()?;
-    (pages.len() == PAGES).then_some(pages)
+    let mut pages = Vec::with_capacity(size + 1);
+    fs::File::open(path).ok()?.take((size + 1) as u64).read_to_end(&mut pages).ok()?;
+    (pages.len() == size).then_some(pages)
 }
 
 pub(super) fn stage(out: &Path) {
-    const KEY: &str = "ORBITA_DESKTOP_TOOL_PAGES";
-    println!("cargo:rerun-if-env-changed={KEY}");
-    let path = PathBuf::from(env::var_os(KEY).expect("desktop-usb-tools requires ORBITA_DESKTOP_TOOL_PAGES"));
-    let pages = input(&path).expect("expected an absolute, regular desktop tool page table");
-    assert!(verified(&pages, PIN), "desktop tool page table does not match the pinned release");
-    println!("cargo:rerun-if-changed={}", path.display());
-    fs::write(out.join("desktop-tool-pages"), pages).expect("stage desktop tool page table");
+    TOOL.stage(out, "ORBITA_DESKTOP_TOOL_PAGES", "desktop-tool-pages");
+    #[cfg(feature = "desktop-usb-crashpad")]
+    OWNER.stage(out, "ORBITA_DESKTOP_OWNER_PAGES", "desktop-owner-pages");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PAGES: usize = TOOL.len();
+
     #[test]
     fn exact_length_order_and_digest_are_required() {
         let mut bytes = vec![0u8; PAGES];
         bytes[0] = 1;
         let own = format!("{:x}", Sha256::digest(&bytes));
-        assert!(verified(&bytes, &own));
-        assert!(!verified(&bytes, PIN));
+        assert!(verified(&bytes, PAGES, &own));
+        assert!(!verified(&bytes, PAGES, TOOL.pin));
         bytes.swap(0, 32);
-        assert!(!verified(&bytes, &own));
+        assert!(!verified(&bytes, PAGES, &own));
         let short = &bytes[..PAGES - 1];
-        assert!(!verified(short, &format!("{:x}", Sha256::digest(short))));
+        assert!(!verified(short, PAGES, &format!("{:x}", Sha256::digest(short))));
+    }
+
+    #[cfg(feature = "desktop-usb-crashpad")]
+    #[test]
+    fn handler_and_browser_tables_are_not_interchangeable() {
+        assert_eq!((TOOL.len(), OWNER.len()), (13_472, 2_406_112));
+        for table in [TOOL, OWNER] {
+            assert_eq!(table.pin.len(), 64);
+            assert!(table.pin.bytes().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_ne!(TOOL.pin, OWNER.pin);
+        let short = vec![0; TOOL.len()];
+        let digest = format!("{:x}", Sha256::digest(&short));
+        assert!(!verified(&short, OWNER.len(), &digest));
     }
 
     #[test]
     fn only_bounded_literal_inputs_can_reach_the_digest_check() {
-        assert!(input(Path::new("relative")).is_none());
+        assert!(input(Path::new("relative"), PAGES).is_none());
         let root = env::temp_dir().join(format!("orbita-source-tool-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let file = root.join("pages");
-        assert!(input(&root).is_none());
+        assert!(input(&root, PAGES).is_none());
         for size in [PAGES - 1, PAGES, PAGES + 1] {
             fs::write(&file, vec![0; size]).unwrap();
-            assert_eq!(input(&file).is_some(), size == PAGES);
+            assert_eq!(input(&file, PAGES).is_some(), size == PAGES);
         }
         #[cfg(unix)]
         {
             fs::write(&file, vec![0; PAGES]).unwrap();
             let alias = root.join("alias");
             std::os::unix::fs::symlink(&file, &alias).unwrap();
-            assert!(input(&alias).is_none());
+            assert!(input(&alias, PAGES).is_none());
             let line = root.join("pages\nsecond");
             fs::rename(&file, &line).unwrap();
-            assert!(input(&line).is_none());
+            assert!(input(&line, PAGES).is_none());
         }
         fs::remove_dir_all(root).unwrap();
     }

@@ -32,6 +32,15 @@ impl Queued {
         let disk = format!("/programs/.{owner}.tools/{name}");
         let guest = format!("/opt/{owner}/{name}");
         let source = main.disk_source().ok_or(DENIED)?.clone();
+        #[cfg(feature = "source-crashpad")]
+        {
+            use orbita_compat::native::image::source::crashpad::{OWNER, HANDLER, HANDLER_BYTES};
+            if (owner.eq_ignore_ascii_case(OWNER) || name.eq_ignore_ascii_case(HANDLER))
+                && (owner != OWNER || name != HANDLER || source.range_len() != Some(HANDLER_BYTES))
+            {
+                return Err(DENIED);
+            }
+        }
         let input = Input::bind(fs, uid, disk, guest, source, true)?;
         let folder = fs.stat_path_nofollow(parent(&input.disk)).map_err(|_| DENIED)?.inode;
         Ok(Self { uid, epoch: fs.desktop_epoch(), folder, input, main })
@@ -108,6 +117,34 @@ impl Bound {
             }
         }
         Ok(())
+    }
+
+    /// This disk-backed pair also needs its original namespace owner,
+    /// active executable mapping and authenticated system. A compact client
+    /// keeps its existing independently verified tool policy.
+    #[cfg(feature = "source-crashpad")]
+    pub(crate) fn authorizes_caller(&self, store: &Store, vm: &crate::memory::Memory) -> bool {
+        use orbita_compat::native::image::source::crashpad::{BROWSER_BYTES, OWNER};
+        let main = &self.plan.main;
+        if main.disk.strip_prefix("/programs/") != Some(OWNER) { return true; }
+        let Some(tool) = &self.plan.tool else { return false };
+        let parent = main.guest.as_str();
+        if main.len != BROWSER_BYTES || !main.current()
+            || store.resolve(parent).as_deref() != Ok(parent)
+            || store.files.contains_key(parent) || store.links.contains_key(parent)
+            || store.dirs.contains(parent) || store.hardlinks.contains_key(parent)
+            || store.command_images.contains_key(parent) || store.modes.get(parent) != Some(&0o555)
+            || !store.pending.owner.as_ref().is_some_and(|owner| owner.owns_source(&main.source))
+            || !store.pending.files.get(parent).is_some_and(|file| file.owns_source(&main.source))
+            || !store.pending.system.as_ref().is_some_and(|system| system.authorized())
+        {
+            return false;
+        }
+        match store.links.get("/proc/self/exe").map(|s| s.as_str()) {
+            Some(active) if active == parent => vm.active_source(&main.source),
+            Some(active) if active == tool.input.guest => vm.active_source(&tool.input.source),
+            _ => false,
+        }
     }
 
     pub(crate) fn program(

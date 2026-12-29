@@ -28,10 +28,12 @@ type Mount = FatReadMount<Partition>;
 mod resources;
 #[cfg(feature = "desktop-usb-resources")]
 pub(crate) use resources::program_data;
-#[cfg(feature = "desktop-usb-tools")]
+#[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
 mod tools;
 #[cfg(feature = "desktop-usb-tools")]
 pub(crate) use tools::program_tool;
+#[cfg(feature = "desktop-usb-crashpad")]
+pub(crate) use tools::program_crashpad;
 
 #[cfg(feature = "desktop-usb-extra")]
 mod supplement;
@@ -144,7 +146,7 @@ struct Catalog {
     extra: Option<System>,
     #[cfg(feature = "desktop-usb-resources")]
     data: resources::Registered,
-    #[cfg(feature = "desktop-usb-tools")]
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     tool: Option<tools::Registered>,
     entries: Vec<Program>,
 }
@@ -305,7 +307,7 @@ struct Inventory {
     entries: Vec<(String, FatDirEntry)>,
     #[cfg(feature = "desktop-usb-resources")]
     data: Vec<resources::Item>,
-    #[cfg(feature = "desktop-usb-tools")]
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     tool: Option<FatDirEntry>,
 }
 
@@ -320,10 +322,10 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     let mut entries = Vec::new();
     #[cfg(feature = "desktop-usb-resources")]
     let mut folders = Vec::new();
-    #[cfg(feature = "desktop-usb-tools")]
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     let mut tool = None;
     for entry in fat.list_dir("/programs").map_err(|_| FsError::NotFound)? {
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         if entry.is_dir && entry.name.to_ascii_lowercase().ends_with(".tools") {
             if tool.replace(entry).is_some() { return Err(FsError::Corrupted); }
             continue;
@@ -367,11 +369,11 @@ fn inventory(fat: &mut FatVolume<'_>) -> Result<Inventory, FsError> {
     let system = if large { Some(archive(fat)?) } else { None };
     #[cfg(feature = "desktop-usb-resources")]
     let data = resources::discover(fat, folders, &entries)?;
-    #[cfg(feature = "desktop-usb-tools")]
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     let tool = tool.map(|dir| tools::discover(fat, dir, &entries)).transpose()?;
     Ok(Inventory {
         system, entries,
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool,
         #[cfg(feature = "desktop-usb-resources")]
         data,
@@ -408,14 +410,14 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     }
     let Inventory {
         system: entry, entries: programs,
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool: child,
         #[cfg(feature = "desktop-usb-resources")]
         data: items,
     } = mount.with_volume(inventory)?;
     #[cfg(feature = "desktop-usb-resources")]
     let mut data = resources::Registered::default();
-    #[cfg(feature = "desktop-usb-tools")]
+    #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
     let mut tool = None;
     fs.create_dir_all("/system")?;
     fs.create_dir_all("/programs")?;
@@ -451,7 +453,11 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             #[cfg(feature = "desktop-r128")]
             let file = file.with_program_pairs();
             let file = Arc::new(file);
-            let checked = install(fs, &path, item.size as usize, 0o555, file.clone())?;
+            #[cfg(not(feature = "desktop-usb-crashpad"))]
+            let source = file.clone();
+            #[cfg(feature = "desktop-usb-crashpad")]
+            let source = tools::owner_source(&path, child.is_some(), file.clone())?;
+            let checked = install(fs, &path, item.size as usize, 0o555, source)?;
             entries.push(Program {
                 path,
                 checked,
@@ -460,7 +466,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         }
         #[cfg(feature = "desktop-usb-resources")]
         data.install(fs, mount, items)?;
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         if let Some(entry) = child {
             tool = Some(tools::register(fs, mount, entry)?);
         }
@@ -470,7 +476,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
         Ok(())
     })();
     if let Err(e) = result {
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         if let Some(tool) = tool { tool.rollback(fs); }
         #[cfg(feature = "desktop-usb-resources")]
         data.rollback(fs);
@@ -492,7 +498,7 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
     // Only the boot processor, before handing the volume to the desktop.
     CATALOG.call_once(|| Catalog {
         system,
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         tool,
         #[cfg(feature = "desktop-usb-extra")]
         extra,

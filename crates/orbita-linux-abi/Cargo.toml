@@ -39,6 +39,8 @@ archive-batch = ["source-desktop-index", "orbita-fs/archive-batch"]
 source-resources = ["source-desktop-disk"]
 # An executable may have a separately admitted, immutable child. Data remains non-executable.
 source-tools = ["source-resources", "source-system", "orbita-compat/source-desktop-tool"]
+# An explicitly paired disk-backed browser and one verified reporting helper.
+source-crashpad = ["source-tools", "source-desktop-extra", "orbita-compat/source-desktop-crashpad"]
 source-desktop-disk = ["source-desktop-pages", "orbita-compat/source-desktop-disk"]
 # Retain the selected file plan only for direct exec by its active image.
 source-reexec = ["source-desktop-disk"]

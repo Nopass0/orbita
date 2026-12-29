@@ -34,6 +34,11 @@ desktop-usb-fast = [
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
 # One explicitly pinned, independently verified subordinate program.
 desktop-usb-tools = ["desktop-usb-resources", "orbita-linux-abi/source-tools"]
+# Independently pinned, range-verified browser and its sole crash reporter.
+desktop-usb-crashpad = [
+    "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",
+    "orbita-compat/source-desktop-crashpad",
+]
 # Optional direct re-exec of the already admitted, read-only application.
 desktop-usb-reexec = ["desktop-usb-files", "orbita-linux-abi/source-reexec"]
 # Share only the verified FAT mirror snapshot on first requests for private data.

@@ -166,6 +166,32 @@ pub(crate) fn attach_tool(
         .map_err(String::from)
 }
 
+// The large, page-verified browser uses the same selected supplemental
+// archive for its private child. No compact runtime is opened or mounted.
+#[cfg(feature = "desktop-usb-crashpad")]
+pub(crate) fn attach_crashpad(
+    fs: &mut MemoryVolume, uid: u32, path: &str, program: SourceWindow,
+) -> Result<SourceWindow, String> {
+    let version = program.disk_source().ok_or(DENIED)?;
+    let selected = crate::boot::packages::desktop::program_crashpad(fs, uid, path, version)
+        .map_err(|_| "source tool parent unavailable")?;
+    let Some((name, source)) = selected else { return Ok(program) };
+    let extra = program.application_supplement().ok_or(DENIED)?;
+    let size = source.range_len().ok_or(DENIED)?;
+    let (_pid, status, console) = read_plan(uid, Input::Disk(source.clone()), size, micros())?;
+    #[cfg(feature = "desktop-usb-outcome")]
+    log_record_fmt(format_args!(
+        "desktop-source: tool reader={_pid} status={status} bytes={size}",
+    ));
+    let child = console.desktop_crashpad_launch(status, extra)
+        .map_err(|_| "source tool reader refused")?;
+    if source.range_failed() || !Arc::ptr_eq(&source, child.image().source()) {
+        return Err(DENIED.into());
+    }
+    check_file(fs, uid, path, version)?;
+    program.with_crashpad(fs, uid, path, name, child).map_err(String::from)
+}
+
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 fn check_file(
     fs: &mut MemoryVolume, uid: u32, path: &str, source: &Arc<dyn orbita_fs::FileSource>,

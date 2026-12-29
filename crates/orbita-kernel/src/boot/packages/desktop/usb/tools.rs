@@ -6,16 +6,25 @@ use super::{
     Mount, Program, String, Vec, disk_source, format, install,
 };
 use orbita_fs::{AccessRequest, InodeId};
+#[cfg(feature = "desktop-usb-tools")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop-usb-crashpad")]
+use orbita_compat::native::image::source::crashpad::{
+    OWNER, HANDLER as NAME, BROWSER_BYTES as OWNER_BYTES, HANDLER_BYTES as SIZE,
+};
 
 mod pages;
 
-// Test profile for an explicitly acquired, pinned package. Neither file
-// is embedded. The parent is already resident when it selects the tool.
+// Only the compact Discord parent is authenticated as a complete buffer.
+#[cfg(feature = "desktop-usb-tools")]
 const OWNER: &str = "discord";
+#[cfg(feature = "desktop-usb-tools")]
 const NAME: &str = "updater_bootstrap";
+#[cfg(feature = "desktop-usb-tools")]
 const OWNER_BYTES: usize = 398_448;
+#[cfg(feature = "desktop-usb-tools")]
 const SIZE: usize = 9_678_384;
+#[cfg(feature = "desktop-usb-tools")]
 const OWNER_DIGEST: [u8; 32] = [
     0xbe, 0xa0, 0xdd, 0x24, 0x73, 0x43, 0xc7, 0x21, 0x68, 0x95, 0x78, 0x49, 0x22, 0x84, 0x57, 0x16,
     0xaf, 0x34, 0x0d, 0x7a, 0xa3, 0x72, 0xf0, 0x0b, 0xcf, 0xbe, 0xdf, 0x2f, 0x51, 0x38, 0xfb, 0x23,
@@ -106,6 +115,7 @@ impl Registered {
     }
 }
 
+#[cfg(feature = "desktop-usb-tools")]
 pub(crate) fn program_tool(
     fs: &mut MemoryVolume, uid: u32, path: &str, bytes: &[u8],
 ) -> Result<Option<(&'static str, Arc<dyn FileSource>)>, FsError> {
@@ -119,4 +129,41 @@ pub(crate) fn program_tool(
         return Err(FsError::PermissionDenied);
     }
     Ok(Some((NAME, tool.selected(fs, uid)?)))
+}
+
+#[cfg(feature = "desktop-usb-crashpad")]
+const OWNER_PAGES: &[u8; OWNER_BYTES.div_ceil(4096) * 32] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/desktop-owner-pages"));
+
+// Wrap the parent before publishing its inode. All metadata, page faults,
+// ordinary reads and re-exec encounters must use the same verified bytes.
+#[cfg(feature = "desktop-usb-crashpad")]
+pub(super) fn owner_source(
+    path: &str, paired: bool, raw: Arc<dyn FileSource>,
+) -> Result<Arc<dyn FileSource>, FsError> {
+    if paired && path.strip_prefix("/programs/") == Some(OWNER) {
+        return Ok(Arc::new(pages::Verified::new(raw, OWNER_PAGES, OWNER_BYTES)?));
+    }
+    Ok(raw)
+}
+
+#[cfg(feature = "desktop-usb-crashpad")]
+pub(crate) fn program_crashpad(
+    fs: &mut MemoryVolume, uid: u32, path: &str, version: &Arc<dyn FileSource>,
+) -> Result<Option<(&'static str, Arc<dyn FileSource>)>, FsError> {
+    if path.strip_prefix("/programs/") != Some(OWNER) { return Ok(None); }
+    let catalog = CATALOG.get().ok_or(FsError::Unsupported)?;
+    let Some(tool) = &catalog.tool else { return Ok(None) };
+    let selected = orbita_compat::native::image::source::desktop_source(fs, uid, path)?;
+    if !Arc::ptr_eq(&disk_source(fs, path)?, &selected)
+        || !Arc::ptr_eq(&selected, version) || version.range_failed()
+        || version.range_len() != Some(OWNER_BYTES)
+    {
+        return Err(FsError::PermissionDenied);
+    }
+    let child = tool.selected(fs, uid)?;
+    if Arc::ptr_eq(&child, version) {
+        return Err(FsError::PermissionDenied);
+    }
+    Ok(Some((NAME, child)))
 }

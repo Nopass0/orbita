@@ -35,7 +35,7 @@ impl Memory {
         self.primary.as_ref()?.file.group_probe()
     }
 
-    #[cfg(feature = "source-reexec")]
+    #[cfg(any(feature = "source-reexec", feature = "source-crashpad"))]
     pub(crate) fn active_source(&self, source: &alloc::sync::Arc<dyn orbita_fs::FileSource>) -> bool {
         self.parked == 0 && self.primary.as_ref().is_some_and(|m| m.file.owns_source(source))
     }

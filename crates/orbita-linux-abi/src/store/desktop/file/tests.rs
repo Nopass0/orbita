@@ -53,7 +53,7 @@ pub(crate) mod disk {
     }
 }
 
-#[cfg(feature = "source-reexec")]
+#[cfg(any(feature = "source-reexec", feature = "source-crashpad"))]
 pub(crate) fn mounted(path: &str, source: Arc<dyn FileSource>) -> Store {
     use crate::image::command::{INTERPRETER, tests::helper_fixture};
     let (mut fs, _) = Store::from_command(Arc::new(helper_fixture())).unwrap();

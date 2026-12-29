@@ -53,7 +53,7 @@ impl Pending {
         let items = crate::boot::packages::desktop::program_data(fs, &self.path)
             .map_err(|_| "source data registration lost")?;
         let empty = items.is_empty();
-        #[cfg(feature = "desktop-usb-tools")]
+        #[cfg(any(feature = "desktop-usb-tools", feature = "desktop-usb-crashpad"))]
         let empty = empty && !self.program.has_source_tool();
         if empty { return Ok(self.program); }
         let compact = match &self.authority {
@@ -97,6 +97,8 @@ pub(crate) fn start_mounted(
         #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
         &mut completed,
     )?;
+    #[cfg(feature = "desktop-usb-crashpad")]
+    let program = crate::abi::foreign::source::desktop::attach_crashpad(fs, uid, path, program)?;
     #[cfg(feature = "desktop-usb-profile")]
     let profile = Timing::disk(began, boundaries, micros(), program.system_bytes());
     #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
