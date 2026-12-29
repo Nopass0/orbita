@@ -41,6 +41,42 @@ fn opaque_row(pixels: &mut Vec<u32>, bytes: &[u8]) -> bool {
     true
 }
 
+// Blend four premultiplied BGRA samples at a time. Equal to over_backing
+// even for invalid premultiplication (overbright channels must saturate).
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline]
+fn blend_row(pixels: &mut Vec<u32>, bytes: &[u8]) {
+    use core::arch::x86_64::*;
+
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    let count = blocks.len() * 4;
+    let dst = &mut pixels.spare_capacity_mut()[..count];
+    // SAFETY: SSE2 only. Each block reads and writes 16 nonoverlapping
+    // bytes. The checked destination slice covers exactly four spare
+    // words per input block. All these words are initialized before
+    // changing the length. Unaligned loads and stores are intentional.
+    unsafe {
+        let weights = _mm_setr_epi16(30, 26, 24, 255, 30, 26, 24, 255);
+        let blend = |dim| {
+            // For v = 255*q + r <= 65025, the high half of
+            // (v + 128) * 257 is q + (r >= 128), i.e. round(v/255).
+            let v = _mm_mullo_epi16(dim, weights);
+            _mm_mulhi_epu16(_mm_add_epi16(v, _mm_set1_epi16(128)), _mm_set1_epi16(257))
+        };
+        for (src, out) in blocks.iter().zip(dst.as_chunks_mut::<4>().0) {
+            let data = _mm_loadu_si128(src.as_ptr().cast());
+            let dim = _mm_sub_epi32(_mm_set1_epi32(255), _mm_srli_epi32::<24>(data));
+            let pair = _mm_or_si128(dim, _mm_slli_epi32::<16>(dim));
+            let lo = blend(_mm_unpacklo_epi32(pair, pair));
+            let hi = blend(_mm_unpackhi_epi32(pair, pair));
+            let pixel = _mm_adds_epu8(data, _mm_packus_epi16(lo, hi));
+            _mm_storeu_si128(out.as_mut_ptr().cast(), pixel);
+        }
+        pixels.set_len(pixels.len() + count);
+    }
+    pixels.extend(tail.chunks_exact(4).map(over_backing));
+}
+
 impl BitmapWallpaper {
     /// Copy the visible rows of a frozen BGRA or BGRX window directly to
     /// the compositor. The slice begins at the crop origin and ends with
@@ -73,6 +109,9 @@ impl BitmapWallpaper {
             }
             let source = visible.chunks_exact(4);
             if has_alpha {
+                #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+                blend_row(&mut pixels, visible);
+                #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
                 pixels.extend(source.map(over_backing));
             } else {
                 pixels.extend(
@@ -148,6 +187,29 @@ mod tests {
                     BitmapWallpaper::from_window_bgra(w as u32, 3, stride, true, data).unwrap();
                 assert_eq!(&frame.pixels[..], &expected);
                 assert_eq!(frame.dimensions(), (w, 3));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_alpha_matches_each_channel_across_lanes_padding_and_tails() {
+        for width in [3, 4, 5, 6, 7, 16, 31, 32, 127, 932] {
+            for offset in 0..16 {
+                let stride = 4 * width + 12;
+                let mut source = vec![0xcc; offset + stride * 3 + 4 * width];
+                let data = &mut source[offset..];
+                let mut expected = Vec::new();
+                for (y, row) in data.chunks_mut(stride).enumerate() {
+                    for (x, p) in row[..4 * width].chunks_exact_mut(4).enumerate() {
+                        let a = (x * 53 + y * 71 + offset) as u8;
+                        p.copy_from_slice(&[a ^ 0x7e, 255 - a, x as u8, a]);
+                        expected.push(over_backing(p));
+                    }
+                }
+                let frame =
+                    BitmapWallpaper::from_window_bgra(width as u32, 4, stride, true, data).unwrap();
+                assert_eq!(&frame.pixels[..], &expected);
+                assert!(frame.opaque);
             }
         }
     }
