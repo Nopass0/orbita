@@ -27,7 +27,7 @@ pub(super) fn extract<'a>(body: &'a [u8], batch: &mut Batch) -> Result<&'a [u8],
 
 /// PROTOSITE01 is optional only when the preceding trailer is absent or
 /// the original reply budget is exhausted. Codes are frozen by ApiMisses::Site.
-pub(super) fn site(body: &[u8], read: bool) -> Result<(&[u8], Option<[u16; 4]>), Fault> {
+pub(super) fn site(body: &[u8], read: bool, filter: bool) -> Result<(&[u8], Option<[u16; 4]>), Fault> {
     const LENGTH: usize = 6;
     if body.last() != Some(&0xfa) {
         if body.last() == Some(&0xfb) && HEADER + 4 + body.len() + LENGTH <= V8_REPLY_LIMIT {
@@ -41,7 +41,8 @@ pub(super) fn site(body: &[u8], read: bool) -> Result<(&[u8], Option<[u16; 4]>),
     if rest.last() != Some(&0xfb)
         || access > 13
         || binding > 8
-        || (stop > 9 && !(read && access == 6 && binding == 6 && stop <= 18 && member == 0))
+        || (stop > 9 && !(read && access == 6 && binding == 6 && member == 0
+            && (stop <= 18 || (filter && stop <= 23))))
         || member > 683
         || (member != 0 && !matches!(access, 2 | 7 | 8))
     {
@@ -277,6 +278,9 @@ mod tests {
         fn prototype_read(&self) -> bool {
             true
         }
+        fn prototype_filter(&self) -> bool {
+            true
+        }
         fn send(&mut self, data: Vec<u8>) -> bool {
             assert_eq!(data[8], BATCH);
             let startup = if self.misses { 0x5e } else if self.clues { 0x58 } else { 0x40 };
@@ -289,6 +293,7 @@ mod tests {
             assert_eq!(data[9], expected);
             assert_eq!(data[11] & 0x80 != 0, self.site && self.misses && expected != 1);
             assert_eq!(data[11] & 0x40 != 0, self.site && self.misses && expected != 1);
+            assert_eq!(data[11] & 0x20 != 0, self.site && self.misses && expected != 1);
             true
         }
         fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
@@ -349,18 +354,18 @@ mod tests {
     fn prototype_site_rejects_wrong_context_unknown_codes_and_lost_trailers() {
         let valid = [0xfb, 7, 1, 4, 47, 2, 0xfa];
         let codes = [7, 1, 4, 559];
-        assert_eq!(site(&valid, false).unwrap(), (&valid[..1], Some(codes)));
+        assert_eq!(site(&valid, false, false).unwrap(), (&valid[..1], Some(codes)));
         for (index, value) in [(0, 0xfc), (1, 14), (2, 9), (3, 10), (5, 3), (1, 3)] {
             let mut bad = valid;
             bad[index] = value;
-            assert!(site(&bad, false).is_err());
+            assert!(site(&bad, false, false).is_err());
         }
-        assert!(site(&valid[1..], false).is_err());
-        assert!(site(&[0xfa], false).is_err());
-        assert!(site(&[0xfb], false).is_err());
+        assert!(site(&valid[1..], false, false).is_err());
+        assert!(site(&[0xfa], false, false).is_err());
+        assert!(site(&[0xfb], false, false).is_err());
         let full = alloc::vec![0xfb; V8_REPLY_LIMIT - HEADER - 4 - 5];
-        assert_eq!(site(&full, false).unwrap(), (&full[..], None));
-        assert!(site(&full[1..], false).is_err());
+        assert_eq!(site(&full, false, false).unwrap(), (&full[..], None));
+        assert!(site(&full[1..], false, false).is_err());
         let mut batch = Batch::default();
         assert!(save_site(&mut batch, codes).is_err());
         batch.cost.errors.api_misses = Some([1, 0, 0, 0]);
@@ -373,12 +378,27 @@ mod tests {
     fn prototype_read_reasons_require_exact_negotiated_context() {
         for stop in 10..=18 {
             let data = [0xfb, 6, 6, stop, 0, 0, 0xfa];
-            assert!(site(&data, false).is_err());
-            assert_eq!(site(&data, true).unwrap().1, Some([6, 6, u16::from(stop), 0]));
+            assert!(site(&data, false, false).is_err());
+            assert_eq!(site(&data, true, false).unwrap().1, Some([6, 6, u16::from(stop), 0]));
             for (index, value) in [(1, 2), (2, 7), (3, 19), (4, 1)] {
                 let mut bad = data;
                 bad[index] = value;
-                assert!(site(&bad, true).is_err());
+                assert!(site(&bad, true, false).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn filter_reasons_are_opt_in_and_never_carry_an_identifier() {
+        for stop in 19..=23 {
+            let data = [0xfb, 6, 6, stop, 0, 0, 0xfa];
+            assert!(site(&data, false, true).is_err());
+            assert!(site(&data, true, false).is_err());
+            assert_eq!(site(&data, true, true).unwrap().1, Some([6, 6, u16::from(stop), 0]));
+            for (index, value) in [(1, 2), (2, 7), (3, 24), (4, 1)] {
+                let mut bad = data;
+                bad[index] = value;
+                assert!(site(&bad, true, true).is_err());
             }
         }
     }

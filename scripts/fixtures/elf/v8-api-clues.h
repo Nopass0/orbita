@@ -60,7 +60,7 @@ class ApiClues {
     }
 
 public:
-    void enable_site(bool enabled, bool read) { misses.enable_site(enabled, read); }
+    void enable_site(bool enabled, bool read, bool filter) { misses.enable_site(enabled, read, filter); }
     void installed(v8::Isolate *vm, Context ctx) { misses.installed(vm, ctx); }
     void script() {
         if (ordinal != 0xffff) ++ordinal;

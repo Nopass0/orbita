@@ -31,6 +31,8 @@ pub struct ScriptProtocols {
     pub prototype_site: bool,
     /// Optional reason a computed global index produced no candidate.
     pub prototype_read: bool,
+    /// Optional distinctions between present properties and unsafe lookup chains.
+    pub prototype_filter: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -69,6 +71,7 @@ impl ScriptProtocols {
             misses,
             prototype_site,
             prototype_read,
+            prototype_filter,
             console,
             client,
         } = self;
@@ -85,6 +88,7 @@ impl ScriptProtocols {
             && misses
             && prototype_site
             && prototype_read
+            && prototype_filter
             && console
             && client
     }
@@ -110,6 +114,7 @@ impl ScriptProtocols {
                     b"OBV1:APIMISS0001" => protocols.misses = true,
                     b"OBV1:PROTOSITE01" => protocols.prototype_site = true,
                     b"OBV1:PROTOREAD01" => protocols.prototype_read = true,
+                    b"OBV1:PROTOFILT01" => protocols.prototype_filter = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -127,6 +132,7 @@ impl ScriptProtocols {
         protocols.misses &= protocols.receiver;
         protocols.prototype_site &= protocols.misses;
         protocols.prototype_read &= protocols.prototype_site;
+        protocols.prototype_filter &= protocols.prototype_read;
         protocols
     }
 }
@@ -270,6 +276,8 @@ mod tests {
         let misses = b"OBV1:APIMISS0001";
         let site = b"OBV1:PROTOSITE01";
         let read = b"OBV1:PROTOREAD01";
+        let filter = b"OBV1:PROTOFILT01";
+        assert!(!scan(&[segment(filter, 1)]).prototype_filter);
         assert!(!scan(&[segment(read, 1)]).prototype_read);
         assert!(!scan(&[segment(site, 1), segment(misses, 1)]).prototype_site);
         let before = [segment(old, 1), segment(marker, 1), segment(timing, 1),
@@ -290,8 +298,10 @@ mod tests {
                 segment(b"OBV1:CLASSIC12MB", 1),
                 segment(site, 1),
                 segment(read, 1),
+                segment(filter, 1),
             ]);
             assert_eq!(current.found_all(), flags == 1);
+            assert_eq!(current.prototype_filter, flags == 1);
             assert_eq!(current.prototype_read, flags == 1);
             assert_eq!(current.prototype_site, flags == 1);
             let other = scan(&[
@@ -304,6 +314,13 @@ mod tests {
                 segment(marker, 1), segment(globals, 1), segment(clues, 1),
                 segment(receiver, 1), segment(misses, 1), segment(site, 1), segment(read, flags),
             ]);
+            assert!(!old_site.prototype_filter);
+            let enhanced = scan(&[
+                segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                segment(receiver, 1), segment(misses, 1), segment(site, 1), segment(read, 1),
+                segment(filter, flags),
+            ]);
+            assert_eq!(enhanced.prototype_filter, flags == 1);
             assert!(old_site.prototype_site);
             assert_eq!(old_site.prototype_read, flags == 1);
             assert!(other.misses);

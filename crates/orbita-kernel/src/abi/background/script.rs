@@ -147,6 +147,10 @@ impl V8Port for Browser {
     fn prototype_read(&self) -> bool {
         self.2.prototype_read
     }
+    #[cfg(feature = "web-online-trace")]
+    fn prototype_filter(&self) -> bool {
+        self.2.prototype_filter
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

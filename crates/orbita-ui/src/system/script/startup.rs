@@ -20,7 +20,7 @@ pub(super) struct Fragment {
     sequence: u32,
     last: bool,
     options: u8,
-    prototype_site: bool,
+    prototype_options: u8,
     scripts: u32,
     #[cfg(feature = "web-timing")]
     largest: u32,
@@ -50,11 +50,14 @@ impl Fragment {
         let last = flags & 1 != 0;
         let inspected = flags & 0x80 != 0;
         let encoded = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
-        let prototype_site = encoded & 0x8000 != 0;
-        let count = encoded & 0x7fff;
+        // The three high bits request progressively more precise diagnostics.
+        // In particular PROTOREAD01 must not add 16384 to the command count.
+        let prototype_options = packet[11] & 0xe0;
+        let count = encoded & 0x1fff;
         if flags & !(0x81 | V8_EXCEPTION_KINDS | V8_STARTUP_TIMING | V8_REFERENCE_GLOBALS
                      | V8_API_CLUES | V8_API_RECEIVER | V8_API_MISSES) != 0
-            || (prototype_site && flags & V8_API_MISSES == 0)
+            || !matches!(prototype_options, 0 | 0x80 | 0xc0 | 0xe0)
+            || (prototype_options != 0 && flags & V8_API_MISSES == 0)
             || (flags & V8_API_MISSES != 0 && flags & V8_API_RECEIVER == 0)
             || (flags & V8_API_RECEIVER != 0 && flags & V8_API_CLUES == 0)
             || (flags & V8_API_CLUES != 0 && flags & V8_REFERENCE_GLOBALS == 0)
@@ -96,7 +99,7 @@ impl Fragment {
             sequence,
             last,
             options: flags & !1,
-            prototype_site,
+            prototype_options,
             scripts,
             #[cfg(feature = "web-timing")]
             largest,
@@ -113,7 +116,7 @@ impl Fragment {
         let Some(next) = self.sequence.checked_add(1).and_then(|n| Self::batch(packet, n)) else {
             return false;
         };
-        if next.options != self.options || next.prototype_site != self.prototype_site {
+        if next.options != self.options || next.prototype_options != self.prototype_options {
             return false;
         }
         *self = next;

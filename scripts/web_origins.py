@@ -297,9 +297,12 @@ def prototype_site(log, document, names):
              "argument_slot", "filtered", "limit", "clipped_syntax")
     # PROTOREAD01 narrows an unresolved computed lookup, never a site
     # spelling or a property value. The last miss may be unrelated.
+    # PROTOFILT01 only adds reasons, never a key in the member slot.
     reads = ("observer_inactive", "no_missing_read", "name_budget", "trace_budget",
              "last_name_unlisted", "stack_unavailable", "context_mismatch",
-             "initializer_mismatch", "candidate_filtered")
+             "initializer_mismatch", "candidate_filtered",
+             "present_after_install", "present_at_exception", "proxy_in_chain",
+             "prototype_depth_limit", "presence_check_failed")
     if (access, binding, member) == (6, 6, 0) and 10 <= stop < 10 + len(reads):
         return dict(use=uses[6], binding=bindings[6], stop="expression", member=None,
                     computed_read=reads[stop - 10])

@@ -19,7 +19,7 @@ class ExceptionKinds {
     v8::Global<v8::Value> prototypes[Other - Reference];
     const bool globals;
     U32 mask[2]{};
-    const bool clues, receiver, misses, site, read;
+    const bool clues, receiver, misses, site, read, filter;
     ApiClues api;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
@@ -80,12 +80,14 @@ class ExceptionKinds {
         return Other;
     }
 public:
-    ExceptionKinds(bool globals, bool clues, bool receiver, bool misses, bool site, bool read)
-        : globals(globals), clues(clues), receiver(receiver), misses(misses), site(site), read(read) {
-        api.enable_site(site, read);
+    ExceptionKinds(bool globals, bool clues, bool receiver, bool misses, bool site, bool read, bool filter)
+        : globals(globals), clues(clues), receiver(receiver), misses(misses), site(site), read(read),
+          filter(filter) {
+        api.enable_site(site, read, filter);
     }
     bool site_enabled() const { return site; }
     bool read_enabled() const { return read; }
+    bool filter_enabled() const { return filter; }
     bool misses_enabled() const { return misses; }
     void installed(v8::Isolate *vm, Context ctx) { if (misses) api.installed(vm, ctx); }
     bool receiver_enabled() const { return receiver; }

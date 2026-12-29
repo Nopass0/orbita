@@ -454,7 +454,10 @@ public:
             // PROTOREAD01 only. The last miss might be unrelated to the
             // exception. Do not turn a failed correlation into a name.
             ReadInactive, ReadNone, ReadNameBudget, ReadTraceBudget, ReadUnlisted,
-            ReadStack, ReadContext, ReadShape, ReadFiltered
+            ReadStack, ReadContext, ReadShape, ReadFiltered,
+            // PROTOFILT01 distinguishes a real property from a failed
+            // absence check. These results never publish a property ID.
+            ReadInstalled, ReadAtThrow, ReadProxy, ReadDepth, ReadFailure
         };
         Access access = None;
         Binding binding = Unknown;
@@ -1063,36 +1066,47 @@ public:
     };
 
 private:
-    bool enabled = false, with_site = false, with_read = false;
+    bool enabled = false, with_site = false, with_read = false, with_filter = false;
     Site site;
-    bool absent[interfaces]{};
+    // Unresolved means no exclusion. Keep the first refusal even when a
+    // nearby spelling and the observed index both nominate the same code.
+    Site::Stop excluded[interfaces]{};
     std::uint16_t codes[4]{};
     unsigned count = 0;
 
-    // No ordinary Get(), no implicit conversion, no accessor calls. Ignore
-    // proxy or unusually deep prototype chains instead of testing them.
-    static bool missing(v8::Isolate *vm, Context ctx, unsigned id) {
+    // No Get(), conversion, accessor or proxy traps. A stock Window already
+    // needs four visits. Allow four more ordinary prototypes on explicit
+    // request, but still require a terminal null for every accepted miss.
+    Site::Stop exclusion(v8::Isolate *vm, Context ctx, unsigned id, Site::Stop present) const {
         Text key;
-        if (!v8::String::NewFromUtf8(vm, api_names[id - 1]).ToLocal(&key)) return false;
+        if (!v8::String::NewFromUtf8(vm, api_names[id - 1]).ToLocal(&key)) return Site::ReadFailure;
         Value object = ctx->Global();
-        for (int depth = 0; depth < 4; ++depth) {
-            if (!object->IsObject() || object->IsProxy()) return false;
+        const int limit = with_filter ? 8 : 4;
+        for (int depth = 0; depth < limit; ++depth) {
+            if (!object->IsObject()) return Site::ReadFailure;
+            if (object->IsProxy()) return Site::ReadProxy;
             auto target = object.As<v8::Object>();
-            if (target->HasRealNamedProperty(ctx, key).FromMaybe(true)) return false;
+            bool found;
+            if (!target->HasRealNamedProperty(ctx, key).To(&found)) return Site::ReadFailure;
+            if (found) return present;
             object = target->GetPrototype();
-            if (object.IsEmpty()) return false;
-            if (object->IsNull()) return true;
+            if (object.IsEmpty()) return Site::ReadFailure;
+            if (object->IsNull()) return Site::Unresolved;
         }
-        return false;
+        return Site::ReadDepth;
     }
 public:
-    void enable_site(bool enabled, bool read) { with_site = enabled; with_read = read; }
+    void enable_site(bool enabled, bool read, bool filter) {
+        with_site = enabled;
+        with_read = read;
+        with_filter = filter;
+    }
     void installed(v8::Isolate *vm, Context ctx) {
         v8::HandleScope local(vm);
         using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
         NoScript guard(vm, NoScript::THROW_ON_FAILURE);
         for (unsigned i = 0; i < interfaces; ++i)
-            absent[i] = missing(vm, ctx, i + 1);
+            excluded[i] = exclusion(vm, ctx, i + 1, Site::ReadInstalled);
         enabled = true;
     }
 
@@ -1105,9 +1119,14 @@ public:
         Text source;
         if (message.IsEmpty() || !message->GetSource(ctx).ToLocal(&source)) return;
         auto candidate = [&](unsigned id) {
-            if (!id || id > interfaces || count == std::size(codes) || !absent[id - 1]) return;
-            absent[id - 1] = false; // visit each code at most once
-            if (missing(vm, ctx, id)) codes[count++] = std::uint16_t(id);
+            if (!id || id > interfaces || count == std::size(codes)) return;
+            auto &reason = excluded[id - 1];
+            if (reason != Site::Unresolved) return;
+            reason = exclusion(vm, ctx, id, Site::ReadAtThrow);
+            if (reason == Site::Unresolved) {
+                reason = Site::Filtered; // already reported, visit each code only once
+                codes[count++] = std::uint16_t(id);
+            }
         };
         Text frames[3] = {source};
         int positions[3] = {message->GetStartPosition()};
@@ -1149,8 +1168,14 @@ public:
         if (binding.slot) site.stop = Site::Caller;
         if ((binding.id || keys.count) && !count) site.stop = Site::Filtered;
         if (with_read && !count && site.access == Site::Create &&
-            site.binding == Site::GlobalIndex && site.stop == Site::Expression)
+            site.binding == Site::GlobalIndex && site.stop == Site::Expression) {
             site.stop = read ? read->status(offset, keys.exact) : Site::ReadInactive;
+            if (with_filter && read && site.stop == Site::ReadFiltered) {
+                const auto id = read->code();
+                const auto reason = id && id <= interfaces ? excluded[id - 1] : Site::ReadFailure;
+                site.stop = reason >= Site::ReadInstalled ? reason : Site::ReadFailure;
+            }
+        }
     }
 
     void finish(Bytes &response) const {
@@ -1191,5 +1216,10 @@ static const char read_protocol[] = "OBV1:PROTOREAD01";
 static_assert(sizeof(read_protocol) - 1 == 16);
 // Bit 14, meaningful only in addition to PROTOSITE01.
 constexpr Byte kApiRead = 0x40;
+__attribute__((used,retain,aligned(16)))
+static const char filter_protocol[] = "OBV1:PROTOFILT01";
+static_assert(sizeof(filter_protocol) - 1 == 16);
+// Bit 13 requests precise refusal reasons within the existing site trailer.
+constexpr Byte kApiFilter = 0x20;
 #endif
 } // namespace orbita

@@ -400,6 +400,69 @@ def check_read_detail(worker):
     require(not run(worker, bytes(malformed) + REPLY), "read protocol without use-site")
 
 
+def check_filter_detail(worker):
+    flags = FLAGS | CLUES | RECEIVER | MISSES
+
+    def extended(seq, bits, steps, mask=0x60):
+        data = bytearray(site_request(seq, bits, steps))
+        data[15] |= mask
+        return bytes(data)
+
+    # One extra prototype is enough to exhaust the legacy four visits.
+    # Change a property after a real index read via the page's own lookup
+    # of Object.create. Diagnostics must not invoke a getter or proxy trap.
+    helpers = """function known(){return 'No'+'de'}
+        function unknown(){return 'XPath'+'Result'}
+        function add(n) {
+            let p=Window.prototype;
+            while(n-->0) p=Object.create(p);
+            Object.setPrototypeOf(window,p)
+        }
+        function effect(fn) {
+            const create=Object.create;
+            Object.defineProperty(Object,'create',{configurable:true,get(){
+                Object.defineProperty(Object,'create',{value:create,configurable:true,writable:true});
+                fn();
+                return create;
+            }});
+        }
+        let touched=0;"""
+    setup = BOOT + [(0, helpers)] + [(0, "1")] * 7
+    before = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+    before += bytes([1, 0xfc])
+    for prefix, key, code, stop in (
+        ("", "unknown", 320, 0),
+        ("add(1);", "unknown", 320, 0),
+        ("add(4);", "unknown", 320, 0),
+        ("add(5);", "unknown", 0, 22),
+        ("add(64);", "unknown", 0, 22),
+        ("delete window[known()];", "known", 0, 19),
+        # Defining the property on window itself triggers a newer observation.
+        ("effect(()=>Object.defineProperty(window,unknown(),{get(){++touched}}));", "unknown", 0, 16),
+        ("effect(()=>Object.defineProperty(EventTarget.prototype,unknown(),{get(){++touched}}));",
+         "unknown", 0, 20),
+        ("effect(()=>Object.setPrototypeOf(window,new Proxy(Window.prototype,"
+         "{getPrototypeOf(){++touched;throw 1}})));", "unknown", 0, 21),
+    ):
+        script = prefix + f"const x=window[{key}()];Object.create(x.prototype)"
+        steps = [(0, script), (0, "if(touched)throw 1")]
+        for option in (0x40, 0x60):
+            # Without PROTOFILT01 retain the old failure category and bound.
+            legacy = option == 0x40 and bool(prefix) and stop != 16
+            actual_id, reason = (0, 18) if legacy else (code, stop)
+            expected = before + struct.pack("<4HB", actual_id, 0, 0, 0, 0xfb)
+            expected += struct.pack("<3BHB", 0 if actual_id else 6, 0 if actual_id else 6, reason, 0, 0xfa)
+            first = extended(1, flags, setup, option) + REPLY
+            data = run(worker, first + extended(2, flags | FLUSH, steps, option))
+            require(data == LOOKUP + done(1) + done(2, 1, expected),
+                    f"unexpected global-property filter result {reason}")
+    for start, end in ((0x40, 0x60), (0x60, 0x40)):
+        data = extended(1, flags, setup, start) + REPLY + extended(2, flags | FLUSH, [], end)
+        require(run(worker, data) == LOOKUP + done(1), "filter changed between fragments")
+    require(not run(worker, extended(1, flags, BOOT, 0x20) + REPLY), "filter without read")
+    require(not run(worker, extended(1, flags, BOOT + [(0, "1")] * 1022)), "filter relaxed step limit")
+
+
 def check_observed_read(worker):
     # The same anonymous script-9 failure as in the browser. Define the key
     # suppliers in a different script so no literal is near the throw.
@@ -663,6 +726,8 @@ def check(worker):
             check_capacity(worker, misses=True, site=True)
             if image.find(b"OBV1:PROTOREAD01") % 16 == 0:
                 check_read_detail(worker)
+                if image.find(b"OBV1:PROTOFILT01") % 16 == 0:
+                    check_filter_detail(worker)
     check_order(worker)
     check_clues(worker)
     check_fragments(worker)

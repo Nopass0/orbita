@@ -880,12 +880,14 @@ class OriginTests(TestCase):
                          dict(use="member", binding="global_index", stop="clipped_syntax", member=None))
         for code, why in enumerate(("observer_inactive", "no_missing_read", "name_budget", "trace_budget",
                                     "last_name_unlisted", "stack_unavailable", "context_mismatch",
-                                    "initializer_mismatch", "candidate_filtered"), 10):
+                                    "initializer_mismatch", "candidate_filtered",
+                                    "present_after_install", "present_at_exception", "proxy_in_chain",
+                                    "prototype_depth_limit", "presence_check_failed"), 10):
             detail = row.replace("7 1 4 559", f"6 6 {code} 0")
             self.assertEqual(first(empty + detail + end)["prototype_site"],
                              dict(use="object_create", binding="global_index", stop="expression",
                                   member=None, computed_read=why))
-        for bad in ("6 6 19 0", "6 6 10 1", "6 6 10 0 private", "6 1 10 0", "2 6 10 0",
+        for bad in ("6 6 24 0", "6 6 19 1", "6 1 23 0", "6 6 10 1", "6 6 10 0 private", "6 1 10 0", "2 6 10 0",
                     "14 1 4 559", "7 9 4 559", "7 1 10 559", "7 1 4 684", "6 1 4 559",
                     "-1 1 4 559", "7 1 4 559 private", "7 1 4", "7 1 04 559"):
             self.assertEqual(first(empty + row.replace("7 1 4 559", bad) + end), old)

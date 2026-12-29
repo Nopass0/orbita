@@ -323,6 +323,9 @@ pub trait V8Port: Send {
     /// Fixed reasons for a missing computed key after an unresolved site.
     #[cfg(feature = "web-timing")]
     fn prototype_read(&self) -> bool { false }
+    /// Numeric reasons why a correlated interface did not pass both absence checks.
+    #[cfg(feature = "web-timing")]
+    fn prototype_filter(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.

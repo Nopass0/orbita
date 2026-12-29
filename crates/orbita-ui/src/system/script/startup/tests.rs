@@ -83,6 +83,27 @@ fn prototype_site_requires_misses_and_a_stable_request_on_all_fragments() {
 }
 
 #[test]
+fn prototype_flags_are_nested_stable_and_separate_from_step_counts() {
+    for options in (0..=7).map(|n| n << 5) {
+        let mut start = START.to_vec();
+        start[9] = 0x5e;
+        start[11] = options;
+        let accepted = cfg!(feature = "web-timing") && matches!(options, 0 | 0x80 | 0xc0 | 0xe0);
+        assert_eq!(Fragment::first(&start).is_some(), accepted);
+        if accepted {
+            for flags in [0, 0x80, 0xc0, 0xe0] {
+                let mut next = NEXT.to_vec();
+                next[9] = start[9];
+                next[11] = flags;
+                assert_eq!(Fragment::first(&start).unwrap().advance(&next), flags == options);
+            }
+        }
+        start[11] |= 0x04;
+        assert!(Fragment::first(&start).is_none());
+    }
+}
+
+#[test]
 fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
     let mut start = START.to_vec();
     start[9] = 0x40;
