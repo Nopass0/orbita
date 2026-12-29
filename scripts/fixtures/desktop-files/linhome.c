@@ -73,11 +73,33 @@ static int commit_prefix(long fd, unsigned long bytes) {
 }
 #endif
 
+#ifdef TIMESTAMP_PROBE
+/* Linux x86-64 utimensat(fd, NULL, times, 0). The access instant
+ * deliberately falls one nanosecond before the Unix epoch. */
+static int stamp(long fd) {
+    long times[4] = {-1, 999999999, 1720001234, 123456789};
+    register long flags __asm__("r10") = 0;
+    long result, st[18];
+    __asm__ volatile ("syscall" : "=a"(result)
+                      : "a"(280L), "D"(fd), "S"(0L), "d"((long)times), "r"(flags)
+                      : "rcx", "r11", "memory");
+    if (result) return 61;
+    if (invoke(5, fd, (long)st, 0)) return 62;
+    for (int i = 0; i < 4; i++)
+        if (times[i] != st[9 + i]) return 63;
+    return 0;
+}
+#endif
+
 static int save(void) {
     static const char input[] = "deskseed";
     static const char output[] = "linresult";
     static const char prefix[] = "linux:";
-#ifdef ALLOCATION_PROBE
+#if defined(TIMESTAMP_PROBE) && defined(ALLOCATION_PROBE)
+    static const char message[] = "linux reserved and verified timestamps\n";
+#elif defined(TIMESTAMP_PROBE)
+    static const char message[] = "linux verified timestamps\n";
+#elif defined(ALLOCATION_PROBE)
     static const char message[] = "linux reserved and saved\n";
 #else
     static const char message[] = "linux saved\n";
@@ -108,6 +130,10 @@ static int save(void) {
 #ifdef ALLOCATION_PROBE
     rc = commit_prefix(fd, sizeof(prefix)-1 + n);
     if (rc) return rc;
+#endif
+#ifdef TIMESTAMP_PROBE
+    int checked = stamp(fd);
+    if (checked) return checked;
 #endif
     if (invoke(74, fd, 0, 0)) return 17; /* fsync */
     if (invoke(3, fd, 0, 0)) return 18;

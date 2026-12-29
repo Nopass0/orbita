@@ -94,7 +94,19 @@ def check(log, pe_bytes=None, stack_profile=None):
     return results
 
 
-def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None, allocate=False):
+def timestamp_results(results, allocate):
+    # Both success lines are checked against files on the guest's own
+    # disk. The programs only emit them after checking the time fields.
+    if results["Linux"]["calls"] < (19 if allocate else 12) or results["Windows"]["calls"] < 12:
+        raise AssertionError("missing timestamp operations")
+    results["Linux"]["checked_unix_ns"] = [-1, 1_720_001_234_123_456_789]
+    results["Windows"]["checked_filetime"] = [
+        116_444_736_000_000_000 + ns // 100 for ns in results["Linux"]["checked_unix_ns"]
+    ]
+
+
+def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
+             allocate=False, timestamps=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
 
@@ -123,9 +135,14 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
     verify("deskseed", data)
     inputs = []
     linux_report = b"linux reserved and saved\n" if allocate else b"linux saved\n"
+    windows_report = b"windows saved\r\n"
+    if timestamps:
+        linux_report = (b"linux reserved and verified timestamps\n" if allocate
+                        else b"linux verified timestamps\n")
+        windows_report = b"windows verified FILETIME\r\n"
     for program, tag, prefix, report in [
         ("linhome", "lin", b"linux:", linux_report),
-        (windows, "win", b"windows:", b"windows saved\r\n"),
+        (windows, "win", b"windows:", windows_report),
     ]:
         if search and tag == "win":
             # Only the two names returned by the live directory search
@@ -152,6 +169,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         if results["Linux"]["calls"] < 17:
             raise AssertionError("Linux skipped file allocation or stat checks")
         results["Linux"]["reserved_through"] = 8193
+    if timestamps:
+        timestamp_results(results, allocate)
     if search:
         if results["Windows"]["calls"] < 23:
             raise AssertionError("Win64 skipped directory search or file I/O")
@@ -167,15 +186,19 @@ if __name__ == "__main__":
                         help="require only the original /pkg/winhome.exe for the Windows step")
     parser.add_argument("--search", action="store_true",
                         help="use a --raw-pe --search disk and verify both discovered files")
+    parser.add_argument("--timestamps", action="store_true",
+                        help="check signed nanoseconds on Linux and 100 ns FILETIME on the same Win64 inode")
     parser.add_argument("--allocate", action="store_true",
                         help="require --allocate disk, reservation checks and a trimmed result")
     parser.add_argument("--stack-profile", choices=("eager", "demand"),
                         help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
     options = parser.parse_args()
+    if options.search and options.timestamps:
+        parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
     source, pe_bytes = inspect(options.pkg, options.raw_pe)
     run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes,
                                        search=options.search, stack_profile=options.stack_profile,
-                                       allocate=options.allocate),
+                                       allocate=options.allocate, timestamps=options.timestamps),
         seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)

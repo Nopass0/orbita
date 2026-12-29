@@ -5,6 +5,7 @@ CreateFileW
 ReadFile
 WriteFile
 GetFileSizeEx
+GetFileInformationByHandle
 CloseHandle
 GetStdHandle
 ExitProcess

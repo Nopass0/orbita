@@ -39,6 +39,18 @@ class DesktopFilesTest(unittest.TestCase):
             with self.subTest(order=order), self.assertRaises(AssertionError):
                 probe["check"]("\n".join(self.lines[i] for i in order), 2048)
 
+    def test_timestamp_probe_requires_both_programs_and_floors_before_the_epoch(self):
+        verify = probe["timestamp_results"]
+        for allocate, required in [(False, 12), (True, 19)]:
+            for linux, windows in [(required-1, 12), (required, 11)]:
+                with self.assertRaises(AssertionError):
+                    verify({"Linux": {"calls": linux}, "Windows": {"calls": windows}}, allocate)
+            result = {"Linux": {"calls": required}, "Windows": {"calls": 12}}
+            verify(result, allocate)
+            self.assertEqual(result["Linux"]["checked_unix_ns"][0], -1)
+            self.assertEqual(result["Windows"]["checked_filetime"],
+                             [116444735999999999, 133644748341234567])
+
     def test_stack_report_matches_the_exact_process_and_deep_page_touches(self):
         check = probe["check"]
         for mode, sizes in (("eager", (2097152, 2097152)), ("demand", (425984, 196608))):

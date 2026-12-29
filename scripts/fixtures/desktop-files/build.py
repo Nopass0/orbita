@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--raw-pe", action="store_true",
                         help="deliver the original Win64 executable instead of a Windows ORBIMG")
+    parser.add_argument("--timestamps", action="store_true",
+                        help="check signed nanoseconds on Linux and 100 ns FILETIME on the same Win64 inode")
     parser.add_argument("--allocate", action="store_true",
                         help="reserve, extend and trim the real desktop file before Win64 reads it")
     parser.add_argument("--stack-probe", action="store_true",
@@ -33,6 +35,8 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--link", default="lld-link")
     args = parser.parse_args()
+    if args.search and args.timestamps:
+        parser.error("--timestamps uses the Win64 reader, --search selects a different program")
     if args.search and not args.raw_pe:
         parser.error("--search requires --raw-pe")
     if args.move and not args.search:
@@ -48,6 +52,8 @@ def main():
 
         flags = ["-c", "-Oz", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
                  "-fno-stack-protector", "-fno-asynchronous-unwind-tables"]
+        if args.timestamps:
+            flags.append("-DTIMESTAMP_PROBE")
         if args.stack_probe:
             flags.append("-DSTACK_PROBE")
         linux = ["-DALLOCATION_PROBE"] if args.allocate else []
