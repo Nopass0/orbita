@@ -1,5 +1,5 @@
 //! One bounded rectangle parser for COUNTIF and numeric aggregates.
-use super::{Address, Answer, CalcError, Parser, RANGE, Value, finite};
+use super::{Address, Answer, CalcError, MAX_RANGE_CELLS, Parser, Value, finite};
 
 pub(super) struct Range {
     first: Address,
@@ -33,7 +33,7 @@ impl Parser<'_, '_> {
             };
             let width = u32::from(first.column.abs_diff(last.column)) + 1;
             let height = first.row.abs_diff(last.row) + 1;
-            if width.saturating_mul(height) > RANGE {
+            if width.saturating_mul(height) > MAX_RANGE_CELLS {
                 return Err(CalcError::Limit);
             }
             return Ok(Some(Range { first, last }));

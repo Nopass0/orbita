@@ -5,9 +5,11 @@ The test writes exclusively to a new directory, without launching a GUI.
 """
 import argparse
 import csv
+from io import BytesIO
 import os
 from pathlib import Path
 import subprocess
+import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 import docx
@@ -129,6 +131,49 @@ def exchange_file(exchange, source, dest):
         require(archive.testzip() is None, "member CRC mismatch")
 
 
+def shared_formulas(exchange, folder):
+    # openpyxl reads shared expressions but writes ordinary ones. Encode one
+    # rectangular group per sheet with the same index and stale cached values.
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    book = Workbook()
+    book.create_sheet("Другой")
+    for factor, sheet in enumerate(book, start=1):
+        sheet.append([2, 5, 7])
+        sheet.append([3, 9, f"=(SUM($A2:A2)+B$1+$A$1)*{factor}", "=0"])
+        sheet.append([11, 13, "=0", "=0"])
+    raw = BytesIO()
+    book.save(raw)
+    source, result = folder / "shared.xlsx", folder / "orbita-shared.xlsx"
+    with ZipFile(raw) as old, ZipFile(source, "x") as new:
+        for part in old.infolist():
+            data = old.read(part)
+            if part.filename.startswith("xl/worksheets/sheet"):
+                page = ET.fromstring(data)
+                for cell in page.iter(ns + "c"):
+                    formula = cell.find(ns + "f")
+                    if formula is None:
+                        continue
+                    formula.attrib.update(t="shared", si="0")
+                    if cell.get("r") == "C2":
+                        formula.set("ref", "C2:D3")
+                    else:
+                        formula.text = None
+                    cell.find(ns + "v").text = "-999"
+                data = ET.tostring(page, encoding="utf-8")
+            new.writestr(part, data)
+    exchange_file(exchange, source, result)
+    original = load_workbook(source)
+    formulas = load_workbook(result)
+    values = load_workbook(result, data_only=True)
+    require(original.sheetnames == formulas.sheetnames == values.sheetnames, "shared sheet names")
+    for factor, sheet in enumerate(original, start=1):
+        for pos, expected in {"C2": 10, "D2": 21, "C3": 18, "D3": 33}.items():
+            cell = formulas[sheet.title][pos]
+            require(cell.data_type == "f" and cell.value == sheet[pos].value, f"translated {pos}")
+            require(values[sheet.title][pos].value == expected * factor, f"stale cache at {pos}")
+    print("OFFICE_SHARED_PASS two sheets, 8 formulas, recalculated caches", flush=True)
+
+
 def edit_slides(exchange, folder):
     def geometry(shape):
         return shape.left, shape.top, shape.width, shape.height
@@ -222,13 +267,36 @@ def check_guest(folder):
     print("GUEST_PPTX_PASS 2 slides, title and body on slides, layout and master")
 
 
+def check_ranges(folder):
+    path = folder / "Workbook-001.xlsx"
+    values = load_workbook(path, data_only=True).active
+    expected = [("Trip", "Qty", "Price", "Total"), ("Noon", 7, 10, 70),
+                ("Evening", 7, 6, 42), ("Morning", 12, 3, 36), ("Total", None, None, 148)]
+    require(list(values.values) == expected, "incorrect stable row order or computed totals")
+    sheet = load_workbook(path).active
+    for row in range(2, 5):
+        require(sheet[f"D{row}"].value == f"=B{row}*C{row}", "wrong relative reference")
+    require(sheet["D5"].value == "=SUM(D2:D4)", "formula outside selection changed")
+    rows = [[str(v) if v is not None else "" for v in row] for row in expected]
+    for n, result in enumerate(([rows[0], rows[3], rows[1], rows[2], rows[4]],
+                                rows, rows + [[""] * 4] + rows[1:4]), 1):
+        with (folder / f"Sheet-{n:03}.csv").open(encoding="utf-8", newline="") as source:
+            require(list(csv.reader(source)) == result, f"wrong exported rows in sheet {n}")
+    print("OFFICE_RANGE_READBACK_PASS XLSX and three CSV exports")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--guest", type=Path, help="directory produced by qemu-office.py")
+    parser.add_argument("--ranges", type=Path, help="directory produced by qemu-office.py --ranges")
     parser.add_argument("--exchange", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--ssconvert", help="Gnumeric ssconvert executable for the guest editing test")
     args = parser.parse_args()
+    if args.ranges:
+        if any((args.guest, args.exchange, args.out, args.ssconvert)):
+            parser.error("--ranges reads one existing directory")
+        return check_ranges(args.ranges)
     if args.ssconvert:
         if not (args.exchange and args.guest and args.out):
             parser.error("--ssconvert requires --guest, --exchange and a new --out folder")
@@ -252,6 +320,7 @@ def main():
         verify(dest)
         print(f"OFFICE_INTEROP_PASS {ext} {dest.stat().st_size} bytes", flush=True)
     edit_slides(args.exchange, args.out)
+    shared_formulas(args.exchange, args.out)
 
 
 if __name__ == "__main__":

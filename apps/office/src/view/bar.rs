@@ -34,6 +34,22 @@ impl View {
         if !notice.is_empty() {
             return notice.into();
         }
+        if let Some(range) = page.cells() {
+            let (a, b) = (range.first(), range.last());
+            let mut info = format!(
+                "{range}    ·    {} × {}",
+                b.row - a.row + 1,
+                b.column - a.column + 1
+            );
+            if let Some(key) = page.sort_column() {
+                let by = self.lang("Сортировка по", "Sort by");
+                info.push_str(&format!(
+                    "    ·    {by} {}    (Ctrl+K)",
+                    Address::label(key)
+                ));
+            }
+            return info;
+        }
         if page.loaded && !page.modified() {
             return self
                 .lang(
@@ -120,7 +136,7 @@ impl View {
                 "‹  Sheet",
                 "Sheet  ›",
                 "+  Sheet",
-                "Σ  Sum",
+                "Sum",
                 "Average",
                 "Minimum",
                 "Maximum",
@@ -130,7 +146,7 @@ impl View {
                 "‹  Лист",
                 "Лист  ›",
                 "+  Лист",
-                "Σ  Сумма",
+                "Сумма",
                 "Среднее",
                 "Минимум",
                 "Максимум",
@@ -223,7 +239,21 @@ impl View {
                 }
                 Hit::Tool(i) => {
                     label = self.tools(page)[i].into();
-                    if desk.active == 0 {
+                    if let Some(key) = page.sort_column()
+                        && i < 3
+                    {
+                        label = match i {
+                            0 => self.lang("↑ По возр.", "↑ Ascending").into(),
+                            1 => self.lang("↓ По убыв.", "↓ Descending").into(),
+                            _ => format!(
+                                "{} {}",
+                                self.lang("Столбец", "Column"),
+                                Address::label(key)
+                            ),
+                        };
+                        s.color = accent;
+                        strong = i == 2;
+                    } else if desk.active == 0 {
                         let f = page.state.face;
                         strong = i == 1;
                         italic = i == 2;

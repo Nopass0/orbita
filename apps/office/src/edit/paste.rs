@@ -23,6 +23,10 @@ impl Page {
             return;
         }
         self.change(false, |state| {
+            if let Some(range) = state.range() {
+                state.cell = range.first();
+                state.reset_range();
+            }
             let File::Book(book) = &mut state.file else {
                 unreachable!()
             };

@@ -1,10 +1,12 @@
 //! Sparse worksheets with local arithmetic and a bounded formula evaluator.
 mod csv;
 mod formula;
+mod rows;
 mod xlsx;
 
 use crate::{Error, Result};
-pub use formula::{CalcError, Calculation, Value};
+pub use formula::{CalcError, Calculation, MAX_RANGE_CELLS, Value};
+pub use rows::CellRange;
 use std::collections::BTreeMap;
 
 /// Maximum nonempty cells per workbook.

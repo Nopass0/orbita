@@ -5,12 +5,14 @@ mod condition;
 mod ranges;
 
 use super::{Address, Cell, MAX_FORMULA, Sheet};
+pub(super) use condition::order;
 use condition::{Comparison, Criterion};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DEPTH: u8 = 24;
-const RANGE: u32 = 4096;
+/// Maximum positions in one local formula range, counting blank cells.
+pub const MAX_RANGE_CELLS: u32 = 4096;
 const VISITS: u32 = 131_072;
 // Count UTF-16 units after unescaping quotes, for both Excel string
 // constants and COUNTIF criteria obtained from referenced cells.
@@ -169,6 +171,64 @@ pub(super) fn permitted(source: &str) -> bool {
     }
     .run(0)
     .is_ok()
+}
+
+// Walk the same tokens as validation, including unselected IF arms. Quoted
+// text, escaped quotes and exponents that look like addresses stay intact.
+pub(super) fn translate(source: &str, rows: i32, columns: i16) -> crate::Result<String> {
+    use crate::Error;
+    let mut p = Parser {
+        input: source,
+        calc: None,
+    };
+    let mut out = String::with_capacity(source.len());
+    while let Some(&first) = p.input.as_bytes().first() {
+        let start = p.input;
+        match first {
+            b'"' => {
+                p.input = &start[1..];
+                p.literal().map_err(|_| Error::Unsupported)?;
+            }
+            b'0'..=b'9' | b'.' => {
+                p.number().map_err(|_| Error::Unsupported)?;
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'$' => {
+                let token = p.token();
+                if let Some(at) = Address::parse(token) {
+                    let prefix = token.trim_end_matches(|c: char| c.is_ascii_digit());
+                    let fixed_row = prefix.ends_with('$');
+                    let fixed_col = prefix.starts_with('$');
+                    let row = at
+                        .row
+                        .checked_add_signed(if fixed_row { 0 } else { rows })
+                        .ok_or(Error::Unsupported)?;
+                    let column = at
+                        .column
+                        .checked_add_signed(if fixed_col { 0 } else { columns })
+                        .ok_or(Error::Unsupported)?;
+                    Address::new(row, column).ok_or(Error::Unsupported)?;
+                    if column == at.column {
+                        out.push_str(prefix);
+                    } else {
+                        let mut label = Address::label(column);
+                        if prefix.as_bytes()[0].is_ascii_lowercase() {
+                            label.make_ascii_lowercase();
+                        }
+                        out.push_str(&label);
+                        if fixed_row {
+                            out.push('$');
+                        }
+                    }
+                    out.push_str(&row.to_string());
+                    continue;
+                }
+            }
+            _ if first.is_ascii() => p.input = &start[1..],
+            _ => return Err(Error::Unsupported),
+        }
+        out.push_str(&start[..start.len() - p.input.len()]);
+    }
+    Ok(out)
 }
 
 struct Parser<'w, 'c> {

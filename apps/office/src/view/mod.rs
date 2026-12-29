@@ -119,7 +119,8 @@ impl View {
             appearance,
             custom: None,
             font: Font::new(FONT, 470)?,
-            bold: Font::new(FONT, 720)?,
+            // Onest at 720 leaves broken contours on 7 and v in small labels.
+            bold: Font::new(FONT, 680)?,
             hits: vec![],
         })
     }

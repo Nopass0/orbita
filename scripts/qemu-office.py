@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Exercise all Orbita Office editors on a disposable disk with real input."""
+from functools import partial
 import io
 import re
 import time
 from zipfile import ZipFile
 from xml.etree import ElementTree as XML
 
-from gui_fixture import actions, arguments, gui, run, touch
+from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 
 
 def office_view(frame):
@@ -43,13 +44,77 @@ def slide_fields(tree):
     return fields
 
 
-def exercise(qmp, out, root, verifier):
+def check_ranges(qmp, serial, xy, key, type_text, click, tool, capture, saved):
+    """Exercise range operations separately on a fresh disk."""
+    click(333, 32)
+    type_text("Trip\tQty\tPrice\tTotal\n")
+    for row, values in enumerate(("Morning\t12\t3", "Noon\t7\t10", "Evening\t7\t6"), start=2):
+        click(156, 229 + (row - 1)*34)
+        type_text(f"{values}\t=B{row}*C{row}\n")
+    click(156, 365)
+    type_text("Total\n")
+    click(551, 263)
+    key("shift", "down")
+    key("shift", "down")
+    tool(3)
+    capture("range-sum")
+    key("ret")
+
+    # A2:D4 excludes both the header and total. Change the key from A to B.
+    move_pointer(qmp, *xy(156, 263))
+    for down in (True, False):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        time.sleep(0.25)
+        if down:
+            for point in [(286, 297), (551, 331)]:
+                move_pointer(qmp, *xy(*point))
+                time.sleep(0.15)
+    gui["wait_for_gui_cycles"](serial, 2)
+    tool(2)
+    capture("range-selected")
+    tool(0)
+    capture("range-sorted")
+    book = saved("Workbook-001.xlsx")
+    sheet = part(book, "xl/worksheets/sheet1.xml")
+    for cell, source, value in [("D2", "B2*C2", "70"), ("D3", "B3*C3", "42"),
+                                ("D4", "B4*C4", "36"), ("D5", "SUM(D2:D4)", "148")]:
+        node = sheet.find(f".//{{*}}c[@r='{cell}']")
+        if (node is None or node.findtext("{*}f") != source or node.findtext("{*}v") != value):
+            raise ValueError(f"wrong formula or value after sorting {cell}")
+
+    header, total = b"Trip,Qty,Price,Total\r\n", b"Total,,,148\r\n"
+    morning = b"Morning,12,3,36\r\n"
+    tied = b"Noon,7,10,70\r\nEvening,7,6,42\r\n"
+    key("ctrl", "z")
+    saved("Sheet-001.csv", export=True, expected=header + morning + tied + total)
+    key("ctrl", "y")
+    sorted_rows = header + tied + morning + total
+    saved("Sheet-002.csv", export=True, expected=sorted_rows)
+    key("ctrl", "c")
+    gui["wait_for_gui_cycles"](serial, 2)
+    click(156, 433)
+    key("ctrl", "v")
+    capture("range-pasted")
+    saved("Sheet-003.csv", export=True, expected=sorted_rows + b",,,\r\n" + tied + morning)
+    key("alt", "f4")
+    until = time.monotonic() + 60
+    while time.monotonic() < until:
+        exits = re.findall(r"desktop job office exit=(\d+)", serial.read_text(errors="replace"))
+        if exits == ["0"]:
+            print("OFFICE_RANGES_PASS stable numeric sort, relative references, undo, redo, clipboard", flush=True)
+            return
+        time.sleep(0.25)
+    raise RuntimeError("expected one clean Office exit")
+
+
+def exercise(qmp, out, root, verifier, *, ranges=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "office")
 
     def type_text(text):
         special = {
             " ": ("spc",), ".": ("dot",), "\n": ("ret",), "\t": ("tab",),
+            "*": ("shift", "8"),
             "=": ("equal",), "(": ("shift", "9"), ")": ("shift", "0"),
             '"': ("shift", "apostrophe"), ",": ("comma",), ":": ("shift", "semicolon"),
             "<": ("shift", "comma"), ">": ("shift", "dot"), "/": ("slash",),
@@ -96,6 +161,9 @@ def exercise(qmp, out, root, verifier):
 
     def tool(n):
         click(78 + 124*n, 92)
+
+    if ranges:
+        return check_ranges(qmp, serial, xy, key, type_text, click, tool, capture, saved)
 
     tool(0)
     type_text("North Harbor\n")
@@ -203,4 +271,7 @@ def exercise(qmp, out, root, verifier):
 
 
 if __name__ == "__main__":
-    run(arguments(__doc__).parse_args(), exercise, memory_mib=1024, cpus=3)
+    parser = arguments(__doc__)
+    parser.add_argument("--ranges", action="store_true", help="exercise sheet selections on a fresh disk")
+    args = parser.parse_args()
+    run(args, partial(exercise, ranges=args.ranges), memory_mib=1024, cpus=3)

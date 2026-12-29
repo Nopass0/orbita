@@ -145,3 +145,163 @@ fn save_shortcut_and_late_button_release_make_one_verified_copy() {
     std::fs::remove_file(saved).unwrap();
     std::fs::remove_dir(&tmp).unwrap();
 }
+
+#[test]
+fn drag_and_toolbar_sort_keep_the_selected_rows_in_both_palettes() {
+    use orbita_sdk::sys::appearance::{Language, Theme};
+    for (theme, language) in [
+        (Theme::Dark, Language::Russian),
+        (Theme::Light, Language::English),
+    ] {
+        let mut v = View::new(Appearance { theme, language }).unwrap();
+        let mut e = Editor::new(crate::open(["book".into()].into_iter()).unwrap());
+        e.desk
+            .edit()
+            .paste("Trip\tQty\r\nMorning\t12\r\nNoon\t7\r\nEvening\t7");
+        v.paint(&mut e.desk, "", None);
+        let frame = |e: &mut Editor, v: &View, input| send(e, v, CanvasInput::Frame(input));
+        frame(&mut e, &v, FrameInput::Press { x: 285, y: 331 });
+        frame(&mut e, &v, FrameInput::Move { x: 156, y: 296 });
+        assert_eq!(e.desk.page().cells().unwrap().to_string(), "A3:B4");
+        v.paint(&mut e.desk, "", None);
+        frame(&mut e, &v, FrameInput::Release { x: 156, y: 263 });
+        assert_eq!(e.desk.page().cells().unwrap().to_string(), "A2:B4");
+        for x in [326, 78] {
+            v.paint(&mut e.desk, "", None);
+            frame(&mut e, &v, FrameInput::Press { x, y: 92 });
+            frame(&mut e, &v, FrameInput::Release { x, y: 92 });
+        }
+        assert_eq!(e.desk.page().sort_column(), Some(2));
+        assert_eq!(
+            e.desk.page().copy_selection().unwrap(),
+            "Noon\t7\r\nEvening\t7\r\nMorning\t12"
+        );
+        send(
+            &mut e,
+            &v,
+            CanvasInput::Key {
+                key: CanvasKey::Letter('z'),
+                ctrl: true,
+                shift: false,
+            },
+        );
+        assert_eq!(
+            e.desk.page().copy_selection().unwrap(),
+            "Morning\t12\r\nNoon\t7\r\nEvening\t7"
+        );
+    }
+}
+
+#[test]
+fn range_drag_respects_a_bad_draft_and_a_stale_release() {
+    let mut v = View::new(Appearance::default()).unwrap();
+    let mut e = Editor::new(crate::open(["book".into()].into_iter()).unwrap());
+    e.desk.edit().insert("=A+");
+    v.paint(&mut e.desk, "", None);
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Press { x: 156, y: 263 }),
+    );
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Move { x: 285, y: 331 }),
+    );
+    assert_eq!(e.desk.page().draft.as_deref(), Some("=A+"));
+    assert!(e.desk.page().warning.is_some());
+    assert!(e.desk.page().cells().is_none());
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Key {
+            key: CanvasKey::Escape,
+            ctrl: false,
+            shift: false,
+        },
+    );
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Release { x: 285, y: 331 }),
+    );
+    assert_eq!(e.desk.page().state.cell, Address::parse("A1").unwrap());
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Press { x: 156, y: 263 }),
+    );
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Move { x: 285, y: 331 }),
+    );
+    send(&mut e, &v, CanvasInput::Text('9'));
+    send(
+        &mut e,
+        &v,
+        CanvasInput::Frame(FrameInput::Release { x: 410, y: 262 }),
+    );
+    assert_eq!(e.desk.page().state.cell, Address::parse("B4").unwrap());
+    assert!(e.desk.page().cells().is_none());
+    assert_eq!(e.desk.page().text(), "9");
+}
+
+#[test]
+fn the_largest_rectangle_only_paints_visible_positions_and_rejects_an_oversized_cut() {
+    let mut v = View::new(Appearance::default()).unwrap();
+    let mut e = Editor::new(crate::open(["book".into()].into_iter()).unwrap());
+    e.desk.edit().paste("10\t20\n30\t40");
+    let before = e.desk.page().state.file.clone();
+    let (start, end) = (
+        Address::parse("A1").unwrap(),
+        Address::parse("XFD1048576").unwrap(),
+    );
+    for (a, b) in [(start, end), (end, start)] {
+        e.desk.edit().drag_cells(a, b);
+        v.paint(&mut e.desk, "", None);
+        assert_eq!(e.desk.page().cells().unwrap().area(), 1u64 << 34);
+        send(
+            &mut e,
+            &v,
+            CanvasInput::Key {
+                key: CanvasKey::Letter('x'),
+                ctrl: true,
+                shift: false,
+            },
+        );
+        assert_eq!(e.desk.page().state.file, before);
+        assert!(e.notice.contains("4096"));
+    }
+}
+
+#[test]
+fn a_range_formula_is_visible_in_its_empty_target_before_enter() {
+    let mut v = View::new(Appearance::default()).unwrap();
+    let mut e = Editor::new(crate::open(["book".into()].into_iter()).unwrap());
+    e.desk.edit().paste("10\n12");
+    e.desk.edit().pick_cell(Address::parse("A3").unwrap());
+    v.paint(&mut e.desk, "", None);
+    let interior = |v: &View| {
+        let width = v.frame.bounds().w as usize;
+        (287..307)
+            .flat_map(|y| {
+                let start = (width * y + 104) * 3;
+                &v.frame.bytes()[start..start + 110 * 3]
+            })
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let blank = interior(&v);
+    e.desk
+        .edit()
+        .drag_cells(Address::parse("A1").unwrap(), Address::parse("A2").unwrap());
+    e.desk.edit().tool(3);
+    assert_eq!(e.desk.page().draft.as_deref(), Some("=SUM(A1:A2)"));
+    assert_eq!(e.desk.page().state.cell, Address::parse("A3").unwrap());
+    v.paint(&mut e.desk, "", None);
+    assert!(blank != interior(&v));
+    e.desk.edit().key(CanvasKey::Escape, false, false);
+    v.paint(&mut e.desk, "", None);
+    assert!(blank == interior(&v));
+}

@@ -25,7 +25,10 @@ impl Page {
             }
             File::Book(book) => {
                 let count = book.sheets.len();
+                let sorting = self.sort_column().is_some();
                 match tool {
+                    0 | 1 if sorting => self.sort_rows(tool == 1),
+                    2 if sorting => self.cycle_column(),
                     0 | 1 => self.step(tool == 1, count),
                     2 if self.commit() => {
                         self.change(false, |state| {
@@ -45,6 +48,8 @@ impl Page {
                                 })
                                 .ok_or(Error::Limit)?;
                             state.index = book.sheets.len();
+                            state.anchor = None;
+                            state.sort_key = None;
                             book.sheets.push(Sheet::new(&name));
                             state.cell = Address { row: 1, column: 1 };
                             state.pos = Pos::default();
@@ -122,6 +127,10 @@ impl Page {
 
     fn quick_formula(&mut self, command: &str) {
         if self.draft.is_some() && !self.commit() {
+            return;
+        }
+        if let Some(range) = self.cells() {
+            self.range_formula(range, command);
             return;
         }
         let active = self.state.cell;

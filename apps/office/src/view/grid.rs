@@ -104,6 +104,9 @@ impl View {
         let cols = (r.w - index_w - 36) / 119;
         let col_w = (r.w - index_w - 36) / cols;
         let active = page.state.cell;
+        let range = page.cells();
+        let (first, last) = range.map_or((active, active), |r| (r.first(), r.last()));
+        let key = page.sort_column().unwrap_or(active.column);
         page.row = page
             .row
             .min(active.row)
@@ -121,14 +124,14 @@ impl View {
         for col in 0..cols {
             let c = page.column + col;
             let area = Rect::new(x + index_w + col * col_w, y, col_w, row_h);
-            if active.column == c {
+            if (first.column..=last.column).contains(&c) {
                 self.fill(area.inset(1), 3, selected);
             }
             self.label(
                 area,
                 &Address::label(c),
                 17,
-                if c == active.column { primary } else { muted },
+                if c == key { primary } else { muted },
                 true,
                 true,
             );
@@ -137,7 +140,7 @@ impl View {
         for row in 0..rows {
             let n = page.row + u32::from(row);
             let line = Rect::new(x, y + (row + 1) * row_h, index_w, row_h);
-            if n == active.row {
+            if (first.row..=last.row).contains(&n) {
                 self.fill(line.inset(1), 3, selected);
             }
             self.label(
@@ -156,24 +159,27 @@ impl View {
                 };
                 let cell = Rect::new(x + index_w + col_w * col, line.y, col_w, row_h);
                 self.hits.push((cell, Hit::Cell(at)));
-                if at == active {
+                if at == active || range.is_some_and(|r| r.contains(at)) {
                     self.fill(cell.inset(1), 0, selected);
-                    highlight = Some(cell);
+                    if at == active {
+                        highlight = Some(cell);
+                    }
                 }
-                let Some(src) = sheet.cells.get(&at) else {
+                let (text, formula, val) = if at == active
+                    && let Some(draft) = &page.draft
+                {
+                    // A newly proposed formula belongs to an empty cell and
+                    // must be visible before Enter, as in the formula bar.
+                    (draft.clone(), draft.starts_with('='), Value::Blank)
+                } else if let Some(src) = sheet.cells.get(&at) {
+                    let val = calc.value(at);
+                    (val.to_string(), matches!(src, Cell::Formula(_)), val)
+                } else {
                     continue;
                 };
-                let formula = matches!(src, Cell::Formula(_));
-                let val = calc.value(at);
-                let mut text = val.to_string();
                 let mut color = if formula { primary } else { ink };
                 if matches!(val, Value::Error(_)) {
                     color = self.tone("warning");
-                }
-                if at == active
-                    && let Some(s) = &page.draft
-                {
-                    text = s.clone();
                 }
                 let font = if formula { &self.bold } else { &self.font };
                 let width = font.measure(18, &text).ceil() as u16;
@@ -198,6 +204,26 @@ impl View {
                 0,
                 edge,
             );
+        }
+        if let Some(range) = range {
+            let (a, b) = (range.first(), range.last());
+            let left = x + index_w + a.column.saturating_sub(page.column) * col_w;
+            let top = y + row_h + a.row.saturating_sub(page.row) as u16 * row_h;
+            let right = x + index_w + (b.column + 1 - page.column).min(cols) * col_w;
+            let bottom = y + row_h + (b.row + 1 - page.row).min(u32::from(rows)) as u16 * row_h;
+            // Off-screen edges stay open to signal a larger selection.
+            if a.column >= page.column {
+                self.fill(Rect::new(left, top, 2, bottom - top), 0, primary);
+            }
+            if a.row >= page.row {
+                self.fill(Rect::new(left, top, right - left, 2), 0, primary);
+            }
+            if b.column < page.column + cols {
+                self.fill(Rect::new(right - 2, top, 2, bottom - top), 0, primary);
+            }
+            if b.row < page.row + u32::from(rows) {
+                self.fill(Rect::new(left, bottom - 2, right - left, 2), 0, primary);
+            }
         }
         if let Some(area) = highlight {
             self.fill(Rect::new(area.x, area.y, area.w, 2), 0, primary);

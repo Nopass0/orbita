@@ -157,6 +157,8 @@ impl File {
 
 #[cfg(test)]
 mod tests {
+    mod shared;
+
     use super::*;
     use orbita_zip::{Archive, Writer};
 

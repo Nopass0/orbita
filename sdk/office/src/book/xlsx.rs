@@ -1,4 +1,6 @@
 //! Transitional SpreadsheetML with both shared strings and inline text.
+mod shared;
+
 use super::*;
 use crate::{
     Kind,
@@ -48,16 +50,29 @@ fn strings(input: &Input<'_>, path: &str) -> Result<Vec<String>> {
     Ok(shared)
 }
 
-fn cell(node: Node<'_, '_>, shared: &[String]) -> Result<Option<Cell>> {
-    if let Some(f) = child(node, S, "f") {
-        if !matches!(f.attribute("t"), None | Some("normal")) {
-            return Err(Error::Unsupported);
+fn cell<'a>(
+    node: Node<'a, '_>,
+    shared: &[String],
+    at: Address,
+    groups: &mut shared::Groups<'a>,
+) -> Result<Option<Cell>> {
+    let mut formulas = node.children().filter(|n| n.has_tag_name((S, "f")));
+    if let Some(f) = formulas.next() {
+        if formulas.next().is_some() || f.children().any(|n| !n.is_text()) {
+            return Err(Error::Format);
         }
-        let text = f.text().ok_or(Error::Format)?;
-        if !formula::permitted(text) {
-            return Err(Error::Unsupported);
-        }
-        return Ok(Some(Cell::Formula(text.into())));
+        let text = match f.attribute("t") {
+            None | Some("normal") => {
+                let text = f.text().ok_or(Error::Format)?;
+                if !formula::permitted(text) {
+                    return Err(Error::Unsupported);
+                }
+                text.to_owned()
+            }
+            Some("shared") => groups.expand(f, at)?,
+            _ => return Err(Error::Unsupported),
+        };
+        return Ok(Some(Cell::Formula(text)));
     }
     if node.attribute("t") == Some("inlineStr") {
         return Ok(Some(Cell::Text(literal(
@@ -106,6 +121,7 @@ impl Sheet {
         }
         let grid = child(root, S, "sheetData").ok_or(Error::Format)?;
         let mut sheet = Self::new(name);
+        let mut groups = shared::Groups::default();
         let mut last_row = 0u32;
         for row in grid.children().filter(|n| n.has_tag_name((S, "row"))) {
             let r = match row.attribute("r") {
@@ -127,7 +143,7 @@ impl Sheet {
                     return Err(Error::Format);
                 }
                 last_column = at.column;
-                if let Some(value) = cell(c, shared)? {
+                if let Some(value) = cell(c, shared, at, &mut groups)? {
                     usage.cells += 1;
                     usage.bytes += value.bytes()?;
                     if usage.cells > MAX_CELLS || usage.bytes > MAX_TEXT {
@@ -387,7 +403,12 @@ mod tests {
         let shared = vec![literal(child(root, S, "si").unwrap()).unwrap()];
         assert_eq!(shared[0], "Первый текст");
         assert_eq!(
-            cell(child(root, S, "c").unwrap(), &shared),
+            cell(
+                child(root, S, "c").unwrap(),
+                &shared,
+                Address::new(1, 1).unwrap(),
+                &mut shared::Groups::default()
+            ),
             Err(Error::Format)
         );
     }

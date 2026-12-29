@@ -36,6 +36,7 @@ impl Page {
                         _ => 3,
                     });
                 }
+                'k' if self.sort_column().is_some() => self.cycle_column(),
                 'm' if matches!(self.state.file, File::Slides(_)) => self.tool(2),
                 _ => {}
             }
@@ -44,6 +45,7 @@ impl Page {
         if code == Escape {
             self.draft = None;
             if matches!(self.state.file, File::Book(_)) {
+                self.state.reset_range();
                 self.state.pos = Pos::default();
             } else {
                 self.state.pos.anchor = self.state.pos.head;
@@ -51,17 +53,26 @@ impl Page {
             return;
         }
         if matches!(self.state.file, File::Book(_)) {
+            if ctrl && shift && matches!(code, Up | Down) && self.sort_column().is_some() {
+                self.sort_rows(code == Down);
+                return;
+            }
             if matches!(code, Enter | Tab | Up | Down | PageUp | PageDown)
                 || (self.draft.is_none() && matches!(code, Left | Right | Home | End))
             {
+                let extend = shift && self.draft.is_none() && !matches!(code, Enter | Tab);
                 if self.commit() {
+                    if extend {
+                        self.state.anchor.get_or_insert(self.state.cell);
+                    } else {
+                        self.state.reset_range();
+                    }
                     self.move_cell(code, shift);
                 }
                 return;
             }
             if self.draft.is_none() && matches!(code, Delete | Backspace) {
-                self.insert("");
-                self.commit();
+                self.erase_selection();
                 return;
             }
         }

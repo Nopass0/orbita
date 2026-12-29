@@ -92,6 +92,13 @@ impl Editor {
                 if matches!(self.pressed, Some(Hit::Text(_))) {
                     return self.extend(hit);
                 }
+                if let (Some(Hit::Cell(start)), Some(Hit::Cell(end))) = (self.pressed, hit) {
+                    let moved = self.desk.edit().drag_cells(start, end);
+                    if moved {
+                        self.notice.clear();
+                    }
+                    return moved;
+                }
                 let next = hit.filter(|h| {
                     matches!(
                         h,
@@ -116,6 +123,10 @@ impl Editor {
                     Some(hit) if Some(hit) == current => {
                         self.activate(hit, home, view.en);
                         true
+                    }
+                    Some(Hit::Cell(start)) if let Some(Hit::Cell(end)) = current => {
+                        self.notice.clear();
+                        self.desk.edit().drag_cells(start, end)
                     }
                     _ => false,
                 }
@@ -157,24 +168,20 @@ impl Editor {
             } if !page.show => match c {
                 's' => self.save(home, shift, view.en),
                 'c' | 'x' if !shift => {
-                    let selected = page.selection();
-                    if !selected.is_empty() {
-                        if selected.len() > orbita_sdk::abi::nr::VIEW_COPY_LIMIT {
-                            self.notice = if view.en {
-                                "Selection exceeds 4096 bytes"
-                            } else {
-                                "Выделено больше 4096 байт"
-                            }
-                            .into();
-                            return true;
+                    let Ok(selected) = page.copy_selection() else {
+                        self.notice = if view.en {
+                            "Selection exceeds 4096 bytes"
+                        } else {
+                            "Выделено больше 4096 байт"
                         }
+                        .into();
+                        return true;
+                    };
+                    if !selected.is_empty() {
                         let copied = orbita_sdk::view::copy_text(&selected);
                         self.clipboard = selected;
                         if c == 'x' && copied {
-                            page.insert("");
-                            if matches!(page.state.file, orbita_office::File::Book(_)) {
-                                page.commit();
-                            }
+                            page.erase_selection();
                         }
                         self.notice = match (copied, view.en) {
                             (true, true) => "Copied",

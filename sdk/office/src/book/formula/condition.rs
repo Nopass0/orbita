@@ -42,29 +42,33 @@ impl Comparison {
     }
 
     pub(super) fn compare(self, left: Value<'_>, right: Value<'_>) -> Result<bool, CalcError> {
-        use Value::*;
-        // A blank reference takes the other operand's empty value. Otherwise
-        // numbers sort before text and text before Booleans.
-        let order = match (left, right) {
-            (Error(e), _) | (_, Error(e)) => return Err(e),
-            (Blank, Blank) => Ordering::Equal,
-            (Bool(a), Bool(b)) => a.cmp(&b),
-            (Bool(a), Blank) => a.cmp(&false),
-            (Blank, Bool(b)) => false.cmp(&b),
-            (Bool(_), _) => Ordering::Greater,
-            (_, Bool(_)) => Ordering::Less,
-            (Number(a), Number(b)) => a.partial_cmp(&b).ok_or(CalcError::Number)?,
-            (Number(a), Blank) => a.partial_cmp(&0.).ok_or(CalcError::Number)?,
-            (Blank, Number(b)) => 0f64.partial_cmp(&b).ok_or(CalcError::Number)?,
-            (Number(_), _) => Ordering::Less,
-            (_, Number(_)) => Ordering::Greater,
-            _ => text_order(
-                &left.as_text().unwrap_or_default(),
-                &right.as_text().unwrap_or_default(),
-            ),
-        };
-        Ok(self.test(order))
+        Ok(self.test(order(left, right)?))
     }
+}
+
+pub(in crate::book) fn order(left: Value<'_>, right: Value<'_>) -> Result<Ordering, CalcError> {
+    use Value::*;
+    // A blank reference takes the other operand's empty value. Otherwise
+    // numbers sort before text and text before Booleans.
+    let order = match (left, right) {
+        (Error(e), _) | (_, Error(e)) => return Err(e),
+        (Blank, Blank) => Ordering::Equal,
+        (Bool(a), Bool(b)) => a.cmp(&b),
+        (Bool(a), Blank) => a.cmp(&false),
+        (Blank, Bool(b)) => false.cmp(&b),
+        (Bool(_), _) => Ordering::Greater,
+        (_, Bool(_)) => Ordering::Less,
+        (Number(a), Number(b)) => a.partial_cmp(&b).ok_or(CalcError::Number)?,
+        (Number(a), Blank) => a.partial_cmp(&0.).ok_or(CalcError::Number)?,
+        (Blank, Number(b)) => 0f64.partial_cmp(&b).ok_or(CalcError::Number)?,
+        (Number(_), _) => Ordering::Less,
+        (_, Number(_)) => Ordering::Greater,
+        _ => text_order(
+            &left.as_text().unwrap_or_default(),
+            &right.as_text().unwrap_or_default(),
+        ),
+    };
+    Ok(order)
 }
 
 fn text_order(a: &str, b: &str) -> Ordering {

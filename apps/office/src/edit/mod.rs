@@ -2,6 +2,7 @@
 mod action;
 mod keys;
 mod paste;
+mod range;
 pub mod text;
 use orbita_office::{Error, File, Kind, Result, book::Address, document::Face};
 use std::collections::VecDeque;
@@ -31,6 +32,8 @@ pub struct State {
     pub face: Face,
     pub index: usize,
     pub cell: Address,
+    anchor: Option<Address>,
+    sort_key: Option<u16>,
     revision: u64,
 }
 
@@ -42,6 +45,8 @@ impl State {
             face: Face::default(),
             index: 0,
             cell: Address { row: 1, column: 1 },
+            anchor: None,
+            sort_key: None,
             revision: 0,
         };
         state.select(0, false);
@@ -212,6 +217,7 @@ impl Page {
     pub fn select(&mut self, at: usize, extend: bool) {
         self.break_group();
         if matches!(self.state.file, File::Book(_)) && self.draft.is_none() {
+            self.state.reset_range();
             self.draft = Some(self.state.all());
         }
         self.state
@@ -224,6 +230,7 @@ impl Page {
         }
         if matches!(self.state.file, File::Book(_)) {
             let first = self.draft.is_none();
+            self.state.reset_range();
             let draft = self.draft.get_or_insert_with(String::new);
             if first {
                 self.state.pos = Pos::default();
@@ -265,6 +272,7 @@ impl Page {
     }
     pub fn pick_cell(&mut self, cell: Address) {
         if self.commit() {
+            self.state.reset_range();
             self.state.cell = cell;
         }
     }
@@ -272,6 +280,7 @@ impl Page {
         if !self.commit() {
             return;
         }
+        self.state.reset_range();
         self.state.index = index;
         self.state.cell = Address { row: 1, column: 1 };
         self.state.pos = Pos::default();
