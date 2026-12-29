@@ -7,7 +7,11 @@ use orbita_mobile::Direction;
 
 impl Android {
     pub(super) fn sync_display(&mut self, cx: &AppCx, main: Rect) {
-        let (area, width) = runner::viewport(main);
+        let running = match &self.page {
+            Page::Running { activity, .. } => Some(activity),
+            _ => None,
+        };
+        let (area, width, _) = runner::viewport(cx, main, running);
         let (width, height) = if self.web.is_some() {
             let design = cx.ui.views.packages;
             (main.w, (main.h - design.control - design.gap).max(1.))
@@ -61,7 +65,8 @@ impl Android {
             return Ok(());
         };
         let now = cx.ui.now;
-        if !cx.focused
+        if editors.menu_scroll.is_some()
+            || !cx.focused
             || !now.is_finite()
             || self.web.is_some()
             || self.link.is_some()

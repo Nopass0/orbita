@@ -24,9 +24,18 @@ impl State {
             return Err(Bad);
         }
         if !store {
-            if !matches!(self.fragments.transaction, Transaction::Committed(_))
-                || !self.fragments.in_view(plan, frame.method)
-            {
+            let allowed = match slot {
+                FragmentField::MenuItem => {
+                    self.fragments.creating_menu(plan, frame.method)
+                        || self.fragments.selecting(plan, frame.method)
+                }
+                _ => {
+                    (matches!(self.fragments.transaction, Transaction::Committed(_))
+                        && self.fragments.in_view(plan, frame.method))
+                        || self.fragments.selecting(plan, frame.method)
+                }
+            };
+            if !allowed {
                 return Err(Bad);
             }
             frame.put(register, *self.fields.get(index).ok_or(Bad)?);
@@ -34,6 +43,13 @@ impl State {
         }
         let value = frame.get(register)?;
         match (slot, value, self.fragments.phase) {
+            (FragmentField::MenuItem, Value::MenuItem(id), Phase::CreatingMenu)
+                if self.fragments.creating_menu(plan, frame.method) =>
+            {
+                self.fragments.options.item_id(p, id)?;
+            }
+            (FragmentField::MenuItem, Value::Int(0), Phase::CreatingMenu)
+                if self.fragments.creating_menu(plan, frame.method) => {}
             (FragmentField::String, Value::String(id), Phase::Ready)
                 if frame.method == plan.init
                     && p.strings.get(usize::from(id)).is_some()

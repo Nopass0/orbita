@@ -1,5 +1,5 @@
 //! Android controls are clipped to the untrusted activity surface. A button
-//! dispatches only its own numeric reference to the isolated interpreter.
+//! dispatches only its own numeric reference to the protected APK event.
 use super::*;
 mod choice;
 mod feedback;
@@ -7,6 +7,7 @@ pub(super) use feedback::Feedback;
 mod layout;
 mod list;
 mod meter;
+mod options;
 mod paragraphs;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget, WindowTheme};
@@ -31,6 +32,7 @@ pub(super) struct Editors {
     rejected_until: f64,
     previous: Option<(u64, f32)>,
     tracking: Option<u64>,
+    pub(super) menu_scroll: Option<f32>,
 }
 
 fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
@@ -38,6 +40,16 @@ fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
 }
 
 impl Editors {
+    pub(super) fn menu(&mut self, cx: &mut AppCx, activity: &mut Activity, open: bool) {
+        self.menu_scroll = open.then_some(0.);
+        self.tracking = None;
+        self.previous = None;
+        activity.reset_keys();
+        cx.ui.active = None;
+        cx.ui.focus = None;
+        cx.ui.hide_keyboard = true;
+    }
+
     pub(super) fn unavailable(&mut self, cx: &AppCx) {
         let message = cx.settings.language.text(
             "Приложение для передачи недоступно",
@@ -200,12 +212,19 @@ pub(super) struct Images<'a> {
     pub attachment: Option<&'a crate::system::Thumbnail>,
 }
 
-pub(super) fn viewport(r: Rect) -> (Rect, f32) {
+pub(super) fn viewport(cx: &AppCx, r: Rect, app: Option<&Activity>) -> (Rect, f32, Option<Rect>) {
     let area = Rect {
         h: (r.h - 42.).max(1.),
         ..r
     };
-    (area, (area.w - 14.).clamp(1., 442.))
+    let width = (area.w - 14.).clamp(1., 442.);
+    if app.is_some_and(|a| a.options().next().is_some()) {
+        let style = cx.ui.views.packages;
+        let (content, bar) = options::split(area, width, style.compact_height, style.compact_gap);
+        (content, width, Some(bar))
+    } else {
+        (area, width, None)
+    }
 }
 
 pub(super) fn draw(
@@ -262,7 +281,18 @@ pub(super) fn draw(
         if rejected { t.danger } else { t.ink_muted },
         0.5,
     );
-    let (area, width) = viewport(r);
+    let (area, width, bar) = viewport(cx, r, Some(app));
+    let mut toggle = None;
+    if let Some(bar) = bar {
+        if options::toggle(cx, bar, sequence, editors.menu_scroll.is_some()) {
+            toggle = Some(Event::ToggleOptions);
+        }
+        if let Some(scroll) = &mut editors.menu_scroll {
+            return toggle.or(options::draw(cx, area, width, sequence, app, scroll));
+        }
+    } else {
+        editors.menu_scroll = None;
+    }
     let [start, before, end, _] = app.insets().map(f32::from);
     let grid = app.arrange_grid((width - s.inset * 2. - start - end).max(1.) as u16);
     let mut captions = core::mem::take(&mut editors.captions);
@@ -557,7 +587,7 @@ pub(super) fn draw(
     }
     editors.captions = captions;
     editors.frame = layers;
-    event
+    toggle.or(event)
 }
 
 #[test]

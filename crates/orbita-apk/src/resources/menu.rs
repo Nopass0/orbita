@@ -4,11 +4,11 @@ use super::*;
 use xml::{Attrs, Value, Visitor};
 
 pub(super) const MAX_MENUS: usize = 8;
-const MAX_ITEMS: usize = 32;
+const MAX_ITEMS: usize = u32::BITS as usize;
 
-pub(super) struct Entry {
-    id: u32,
-    title: u16,
+pub(crate) struct Entry {
+    pub(crate) id: u32,
+    pub(crate) title: u16,
     icon: Option<u32>,
     if_room: bool,
 }
@@ -54,8 +54,16 @@ impl<'a> MenuItem<'a> {
 }
 
 impl Resources {
+    pub(crate) fn menu_entries(&self, resource: u32) -> Result<&[Entry]> {
+        let items = self.menus.get(&resource).ok_or(Bad)?;
+        if !(1..=MAX_ITEMS).contains(&items.len()) {
+            return Err(Bad);
+        }
+        Ok(items)
+    }
+
     pub(crate) fn options_menu(&self, resource: u32) -> Result<OptionsMenu<'_>> {
-        let source = self.menus.get(&resource).ok_or(Bad)?;
+        let source = self.menu_entries(resource)?;
         let mut items = Vec::with_capacity(source.len());
         for entry in source {
             let title = self.text(entry.title)?;

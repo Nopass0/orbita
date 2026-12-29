@@ -14,6 +14,7 @@ pub(in crate::dex::read) fn declaration(
     }
     match unit.class(d.u16(field + 2)?)? {
         STRING => Ok(FragmentField::String),
+        "Landroid/view/MenuItem;" => Ok(FragmentField::MenuItem),
         VIEW => Ok(FragmentField::View(None)),
         ty @ (SCROLL | TEXT | BUTTON) => Ok(FragmentField::View(Some(Node::from_class(ty)?))),
         _ => Err(Unsupported),

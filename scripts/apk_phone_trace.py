@@ -111,6 +111,13 @@ def same_review(frame, installed):
     return fraction(frame, installed, SHEET, 35) < 0.022
 
 
+def tap_point(at):
+    """Keep the pointer outside text, unless a step names a specific control."""
+    if isinstance(at, tuple):
+        return at
+    return (340 if at == 944 else 405), at
+
+
 def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, visible, marker,
              snapshot=None):
     def serial():
@@ -125,7 +132,7 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
         snapshot("review")
     tap(phone, 340, 944, 2)
     wait()
-    reopens = sum(y == 944 for _, y, *_ in steps) > 1
+    reopens = sum(tap_point(at)[1] == 944 for _, at, *_ in steps) > 1
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022
                             and (not reopens or open_controls(f) is not None))
     require(read(saved) == read(source) == expected, "installed APK differs")
@@ -134,7 +141,8 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
         snapshot("installed")
 
     masks, history, sequence = {}, [], ()
-    for name, y, screen, status, group in steps:
+    for name, point, screen, status, group in steps:
+        x, y = tap_point(point)
         if y == 944 and history:
             # An explicit second Open starts a fresh Activity in this boot.
             tap(phone, 36, 90, 2)
@@ -142,9 +150,9 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
             phone.frame(name + "-review", lambda f: same_review(f, installed))
             require(read(saved) == read(source) == expected, "package changed on return")
             audit(serial(), arm, sequence)
+        previous_count = len(sequence)
         sequence += group
-        # Keep the pointer outside the text windows.
-        tap(phone, 340 if y == 944 else 405, y, 2)
+        tap(phone, x, y, 2)
 
         def ready(frame):
             # A tap can leave the screen unchanged. Require its own
@@ -160,7 +168,7 @@ def exercise(phone, read, wait, expected, *, arm, source, saved, digest, steps, 
         for label, mask in found.items():
             masks.setdefault(label, mask)
         history.append({"frame": name, "screen": screen, "status": status,
-                        "status_pixels": len(found[status]), "events": [r[1:] for r in records[-len(group):]]})
+                        "status_pixels": len(found[status]), "events": [r[1:] for r in records[previous_count:]]})
         if snapshot:
             history[-1]["private_state"] = snapshot(name)
             audit(serial(), arm, sequence)

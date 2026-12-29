@@ -1018,7 +1018,12 @@ impl<'a> Tables<'a> {
                 wide_return: widths[methods[i].signature].result,
                 widths,
             };
-            let (mut ops, guard) = if synchronized {
+            let (mut ops, guard) = if fragment.as_ref().is_some_and(|f| f.is_selection(i)) {
+                if synchronized || guard.is_some() {
+                    return Err(Error::Framework);
+                }
+                compiler.selector()?
+            } else if synchronized {
                 let region = monitor::parse(d, p + 16, count, registers)?;
                 compiler.synchronized(region)?
             } else {

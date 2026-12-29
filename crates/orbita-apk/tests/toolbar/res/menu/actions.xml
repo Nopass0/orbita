@@ -1,0 +1,5 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/page_apply" android:title="Apply" />
+    <item android:id="@+id/page_masked" android:title="Extra action" />
+    <item android:id="@+id/page_reset" android:title="Reset title" />
+</menu>

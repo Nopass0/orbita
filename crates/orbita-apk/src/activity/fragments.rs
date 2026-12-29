@@ -3,6 +3,7 @@
 //! nor the application surface exposes a half-created view.
 use super::*;
 use crate::dex::{Fragment as Plan, FragmentOp};
+mod options;
 mod slots;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -13,6 +14,8 @@ enum Phase {
     Await(FragmentOp),
     Ready,
     Inflating(usize),
+    CreatingMenu,
+    Selecting,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -32,6 +35,7 @@ enum Transaction {
 pub(super) struct Manager {
     phase: Phase,
     transaction: Transaction,
+    options: options::Options,
 }
 
 impl Manager {
@@ -169,12 +173,28 @@ impl State {
                     plan.created
                 }
                 (Resume, [Fragment]) => plan.resume,
+                (CreateMenu, [Fragment, Value::Menu, Value::MenuInflater])
+                    if self.fragments.options.requested
+                        && matches!(self.fragments.transaction, Transaction::Committed(_)) =>
+                {
+                    plan.options
+                }
                 _ => None,
             };
             if expected != Some(frame.method) || frame.ip != 1 {
                 return Err(Bad);
             }
-            self.fragments.phase = Phase::Ready;
+            self.fragments.phase = if op == CreateMenu {
+                Phase::CreatingMenu
+            } else {
+                Phase::Ready
+            };
+            return Ok(None);
+        }
+        if matches!(op, HasOptions | InflateMenu | FindItem | ShowItem | ItemId) {
+            frame.result = self
+                .fragments
+                .option_call(p, plan, frame.method, op, args)?;
             return Ok(None);
         }
         if matches!(self.fragments.transaction, Transaction::Committed(_)) && args == [Fragment] {
@@ -283,6 +303,11 @@ impl Sequence {
         }
         match (state.fragments.phase, result) {
             (Phase::Ready, None) => {}
+            (Phase::CreatingMenu, None)
+                if self.next == 6 && state.fragments.options.inflated.is_some() =>
+            {
+                state.fragments.phase = Phase::Ready;
+            }
             (Phase::Inflating(first), Some(Value::Object(root)))
                 if root == first
                     && state.object(root)?.detached
@@ -312,6 +337,16 @@ impl Sequence {
                 3 => (self.plan.created, Created, &created_args[..]),
                 4 => (self.plan.resume, Resume, &[Fragment][..]),
                 5 => {
+                    if state.fragments.options.requested != self.plan.options.is_some() {
+                        return Err(Bad);
+                    }
+                    (
+                        self.plan.options,
+                        CreateMenu,
+                        &[Fragment, Value::Menu, Value::MenuInflater][..],
+                    )
+                }
+                6 => {
                     let root = self.root.ok_or(Bad)?;
                     if state.frame_host()? != self.host || !state.object(root)?.detached {
                         return Err(Bad);

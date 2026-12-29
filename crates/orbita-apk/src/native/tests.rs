@@ -1856,3 +1856,27 @@ fn signed_fields_screen_typed_fragment_members_compile_on_both_targets() {
     assert_eq!(count(page.view, &[]), (9, 12));
     assert_eq!(count(page.created.unwrap(), &[]), (5, 5));
 }
+
+#[test]
+fn signed_toolbar_screen_uses_the_same_menu_callbacks_on_both_targets() {
+    let pkg = crate::Package::inspect(include_bytes!("../../tests/toolbar/Toolbar.apk").to_vec())
+        .unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (13, 16));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(count(page.create.unwrap(), &[]), (3, 4));
+    assert_eq!(count(page.view, &[]), (7, 10));
+    assert_eq!(count(page.options.unwrap(), &[]), (8, 11));
+    let select = page.select.unwrap();
+    assert_eq!(count(select, &[false]), (8, 11));
+    assert_eq!(count(select, &[true, false]), (8, 14));
+    assert_eq!(count(select, &[true, true, false]), (6, 14));
+    assert_eq!(count(select, &[true, true, true]), (3, 11));
+    assert_eq!(count(p.xml_clicks[&home.init]["next"], &[]), (4, 4));
+}

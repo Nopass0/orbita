@@ -49,7 +49,7 @@ impl Compiler<'_> {
         guard: Option<read::io::Pending>,
         _startup: bool,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
-        self.decode(guard, _startup, None)
+        self.decode(guard, _startup, None, false)
     }
 
     pub(super) fn synchronized(
@@ -59,7 +59,11 @@ impl Compiler<'_> {
         // Remove only the proven monitor cleanup. Shortening the code
         // extent before decoding also rejects all jumps into the handler.
         self.words = self.words.get(..scope.handler * 2).ok_or(Bad)?;
-        self.decode(None, false, Some(scope))
+        self.decode(None, false, Some(scope), false)
+    }
+
+    pub(super) fn selector(self) -> Result<(Vec<Op>, Option<Guard>)> {
+        self.decode(None, false, None, true)
     }
 
     fn decode(
@@ -67,6 +71,7 @@ impl Compiler<'_> {
         guard: Option<read::io::Pending>,
         _startup: bool,
         scope: Option<read::monitor::Pending>,
+        selector: bool,
     ) -> Result<(Vec<Op>, Option<Guard>)> {
         let relocated = self.listeners.get(&self.owner).filter(|h| h.relocated);
         let count = self.words.len() / 2;
@@ -136,6 +141,8 @@ impl Compiler<'_> {
                                             | FragmentOp::HostActivity
                                             | FragmentOp::HostResources
                                             | FragmentOp::Defaults
+                                            | FragmentOp::FindItem
+                                            | FragmentOp::ShowItem
                                     )
                                     | Call::GetInflater
                                     | Call::InflateDetached
@@ -170,7 +177,7 @@ impl Compiler<'_> {
                     ops.last(),
                     Some(Op::Invoke {
                         target: Call::Instance(..)
-                            | Call::Fragment(FragmentOp::Commit)
+                            | Call::Fragment(FragmentOp::Commit | FragmentOp::ItemId)
                             | Call::DebugLog
                             | Call::ContentEquals
                             | Call::Strings(StringOp::ParseDecimal)
@@ -194,7 +201,7 @@ impl Compiler<'_> {
                 {
                     return Err(Bad);
                 }
-                0x11 if member.is_some() => return Err(Bad),
+                0x11 if member.is_some() || selector => return Err(Bad),
                 0x0a | 0x0c if previous == Some(false) => Op::Result(a()?),
                 0x0b if previous == Some(true) => {
                     self.reg(high + 1)?;

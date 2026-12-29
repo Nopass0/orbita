@@ -170,13 +170,21 @@ class PhoneCi(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.FRAGMENTS["inputs"]("other")
 
+    def test_toolbar_needs_all_native_actions_and_back_is_a_shell_event(self):
+        argv, frames, calls = ci.scenario("toolbar")
+        self.assertEqual(argv, ["qemu-apk-toolbar.py"])
+        self.assertEqual((len(frames), len(set(frames))), (15, 15))
+        self.assertEqual(frames[1:4], ("initial-menu", "back-to-page", "open-again"))
+        self.assertEqual(calls, ((2, 2), (33, 43), (8, 11), (8, 14), (6, 14),
+                                 (4, 4), (8, 11), (2, 2), (33, 43)))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields"))
+                                    "choice", "caption", "fields", "toolbar"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

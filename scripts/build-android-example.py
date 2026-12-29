@@ -34,6 +34,7 @@ EXAMPLES = {
     "choice": ("Choice", "ChoiceActivity"),
     "caption": ("Caption", "CaptionActivity"),
     "fields": ("Fields", "FieldsActivity"),
+    "toolbar": ("Toolbar", "ToolbarActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -116,7 +117,7 @@ SECONDARY = {
 
 def android_classpath(tools, example):
     sdk = tools / "android.jar"
-    if example not in {"detached", "fragment", "args", "choice", "caption", "fields"}:
+    if example not in {"detached", "fragment", "args", "choice", "caption", "fields", "toolbar"}:
         return sdk
     # javac resolves both LayoutInflater.inflate overloads even though the
     # fixture uses the resource ID. This library is never a D8 input.
@@ -150,7 +151,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes = [source / f"{name}.java"]
         if example == "capture":
             classes.append(source / "Open.java")
-        if example in {"fragment", "args", "caption", "fields"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar"}:
             classes.append(source / "ReaderFragment.java")
         if example == "choice":
             classes.append(source / "Page.java")
@@ -229,7 +230,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                        else [classes_dir / f"{name}.class"])
         if example == "capture":
             dex_classes.append(root / "actions/Open.class")
-        if example in {"fragment", "args", "caption", "fields"}:
+        if example in {"fragment", "args", "caption", "fields", "toolbar"}:
             dex_classes.append(classes_dir / "ReaderFragment.class")
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
@@ -310,6 +311,8 @@ if __name__ == "__main__":
     samples = parser.add_mutually_exclusive_group()
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
+    samples.add_argument("--toolbar", action="store_const", dest="example", const="toolbar",
+                         help="exercise an XML menu and Fragment selection callbacks")
     samples.add_argument("--fields", action="store_const", dest="example", const="fields",
                          help="bind an inflated page and button to Fragment fields")
     samples.add_argument("--caption", action="store_const", dest="example", const="caption",

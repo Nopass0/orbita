@@ -438,3 +438,174 @@ fn fields_screen_keeps_view_handles_inside_the_detached_fragment_page() {
             .is_err()
     );
 }
+
+#[test]
+fn toolbar_screen_uses_only_live_handles_and_visible_ids() {
+    use crate::dex::FragmentField as Slot;
+    use Value::{Menu, MenuInflater, MenuItem};
+    const XML: i32 = 0x7f03_0000;
+    const APPLY: i32 = HOST + 2;
+    const EXTRA: i32 = HOST + 3;
+    const RESET: i32 = HOST + 4;
+    let (p, mut s, mut screen) = prepare_from(include_bytes!("../../../tests/toolbar/Toolbar.apk"));
+    let plan = p.fragment.unwrap();
+    let slot = |kind| {
+        p.fields
+            .iter()
+            .position(|f| *f == Field::Fragment(kind))
+            .unwrap()
+    };
+    let extra = slot(Slot::MenuItem);
+    let button = slot(Slot::View(Some(Node::Button)));
+    queue(&p, &mut s, &mut screen);
+    let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+    let mut create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let enable = [Fragment, Int(1)];
+    create.ip = 1;
+    assert!(
+        s.fragment_call(&p, &mut create, HasOptions, &enable)
+            .is_err()
+    );
+    s.fragment_call(&p, &mut create, Create, &[Fragment, Int(0)])
+        .unwrap();
+    assert!(
+        s.fragment_call(&p, &mut screen, HasOptions, &enable)
+            .is_err()
+    );
+    assert!(
+        s.fragment_call(&p, &mut create, HasOptions, &[Fragment, Int(0)])
+            .is_err()
+    );
+    s.fragment_call(&p, &mut create, HasOptions, &enable)
+        .unwrap();
+    assert!(
+        s.fragment_call(&p, &mut create, HasOptions, &enable)
+            .is_err()
+    );
+    let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+    let host = s.find(HOST).unwrap();
+    let root = s
+        .framework(
+            &p,
+            Call::InflateDetached,
+            &[Inflater, Int(LAYOUT + 1), host, Int(0)],
+            &mut 0,
+        )
+        .unwrap()
+        .unwrap();
+    let label = s
+        .framework(&p, Call::FindDescendant, &[root, Int(LABEL)], &mut 0)
+        .unwrap()
+        .unwrap();
+    view.put(3, label);
+    s.fragment_field(&p, &mut view, button, (1, 3), true)
+        .unwrap();
+    assert!(
+        s.fragment_field(&p, &mut view, extra, (1, 3), true)
+            .is_err()
+    );
+    let mut menu = seq.advance(&mut s, &p, Some(root)).unwrap().unwrap();
+    let inflate = [MenuInflater, Int(XML), Menu];
+    assert!(
+        s.fragment_call(&p, &mut menu, InflateMenu, &inflate)
+            .is_err()
+    );
+    menu.ip = 1;
+    s.fragment_call(&p, &mut menu, CreateMenu, &[Fragment, Menu, MenuInflater])
+        .unwrap();
+    assert!(seq.advance(&mut s, &p, None).is_err());
+    assert!(
+        s.fragment_call(&p, &mut menu, InflateMenu, &[Inflater, Int(XML), Menu])
+            .is_err()
+    );
+    assert!(
+        s.fragment_call(
+            &p,
+            &mut menu,
+            InflateMenu,
+            &[MenuInflater, Int(LAYOUT), Menu]
+        )
+        .is_err()
+    );
+    s.fragment_call(&p, &mut menu, InflateMenu, &inflate)
+        .unwrap();
+    assert!(
+        s.fragment_call(&p, &mut menu, InflateMenu, &inflate)
+            .is_err()
+    );
+    s.fragment_call(&p, &mut menu, FindItem, &[Menu, Int(LABEL)])
+        .unwrap();
+    assert_eq!(menu.result, Some(Int(0)));
+    s.fragment_call(&p, &mut menu, FindItem, &[Menu, Int(EXTRA)])
+        .unwrap();
+    assert_eq!(menu.result, Some(MenuItem(1)));
+    menu.put(2, MenuItem(32));
+    assert!(
+        s.fragment_field(&p, &mut menu, extra, (1, 2), true)
+            .is_err()
+    );
+    menu.put(2, MenuItem(1));
+    s.fragment_field(&p, &mut menu, extra, (1, 2), true)
+        .unwrap();
+    for args in [
+        [MenuItem(32), Int(0)],
+        [MenuItem(1), Int(2)],
+        [This, Int(0)],
+    ] {
+        assert!(s.fragment_call(&p, &mut menu, ShowItem, &args).is_err());
+    }
+    s.fragment_call(&p, &mut menu, ShowItem, &[MenuItem(1), Int(0)])
+        .unwrap();
+    assert_eq!(menu.result, Some(MenuItem(1)));
+    assert!(s.visible(&p).is_err());
+    assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+    assert!(
+        s.fragment_call(&p, &mut menu, ShowItem, &[MenuItem(1), Int(1)])
+            .is_err()
+    );
+    let (views, title) = s.visible(&p).unwrap();
+    let mut app = Activity {
+        program: p,
+        state: s,
+        views,
+        title,
+        closed: false,
+        history: Vec::new(),
+    };
+    assert_eq!(
+        app.options().collect::<Vec<_>>(),
+        [(APPLY as u32, "Apply"), (RESET as u32, "Reset title")]
+    );
+    for id in [EXTRA, LABEL, XML] {
+        assert!(app.option_frame(id as u32).is_err());
+    }
+    // Prepare a real protected frame but only drive its host services here.
+    let (mut candidate, mut pick) = app.option_frame(APPLY as u32).unwrap();
+    let p = &app.program;
+    assert_eq!(Some(pick.method), plan.select);
+    assert_eq!(pick.get(4), Ok(MenuItem(0)));
+    candidate
+        .fragment_call(p, &mut pick, ItemId, &[MenuItem(0)])
+        .unwrap();
+    assert_eq!(pick.result, Some(Int(APPLY)));
+    candidate
+        .fragment_field(p, &mut pick, button, (3, 4), false)
+        .unwrap();
+    assert_eq!(pick.get(4), Ok(label));
+    candidate
+        .fragment_field(p, &mut pick, extra, (3, 4), false)
+        .unwrap();
+    assert_eq!(pick.get(4), Ok(MenuItem(1)));
+    assert!(
+        candidate
+            .fragment_field(p, &mut pick, extra, (3, 4), true)
+            .is_err()
+    );
+    candidate
+        .fragment_call(p, &mut pick, ShowItem, &[MenuItem(1), Int(1)])
+        .unwrap();
+    assert!(app.option_frame(EXTRA as u32).is_err());
+    app.closed = true;
+    assert_eq!(app.options().count(), 0);
+    assert!(app.option_frame(APPLY as u32).is_err());
+}

@@ -141,6 +141,8 @@ enum Event {
     Remove,
     Confirm,
     Click(usize),
+    ToggleOptions,
+    SelectOption(u32),
     LongClick(usize),
     Seek(usize, u16, bool),
     Input(usize, String),
@@ -620,6 +622,21 @@ impl Android {
         let before = activity.depth();
         let mut handoff = None;
         match event {
+            Event::ToggleOptions => {
+                let open = editors.menu_scroll.is_none();
+                if !open || activity.options().next().is_some() {
+                    editors.menu(cx, activity, open);
+                }
+                return Ok(());
+            }
+            Event::SelectOption(id) if editors.menu_scroll.is_some() => {
+                activity.select_option(id)?;
+                editors.menu(cx, activity, false);
+            }
+            Event::Back if editors.menu_scroll.is_some() => {
+                editors.menu(cx, activity, false);
+                return Ok(());
+            }
             Event::Click(i) => match activity.click_for_handoff(i) {
                 Ok(value) => handoff = value,
                 Err(Error::TargetUnavailable) => {
@@ -705,6 +722,15 @@ impl Android {
     fn event(&mut self, cx: &mut AppCx, event: Event) {
         if self.link.is_some()
             || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some() || activity.media_request().is_some())
+        {
+            return;
+        }
+        // A foreground options sheet owns the whole APK input surface.
+        if matches!(&self.page,Page::Running {editors,..} if editors.menu_scroll.is_some())
+            && !matches!(
+                event,
+                Event::Back | Event::ToggleOptions | Event::SelectOption(_)
+            )
         {
             return;
         }
@@ -870,7 +896,12 @@ impl Android {
                     self.set(Page::Failed(e));
                 }
             }
-            Event::LongClick(_) | Event::Click(_) | Event::Seek(..) | Event::Keys(_)
+            Event::LongClick(_)
+            | Event::Click(_)
+            | Event::Seek(..)
+            | Event::Keys(_)
+            | Event::ToggleOptions
+            | Event::SelectOption(_)
                 if cx.ui.now >= self.armed_at && cx.focused =>
             {
                 if let Err(e) = self.dispatch(cx, event) {
@@ -1053,7 +1084,10 @@ impl Android {
                     web.draw(cx, main, activity, editors);
                     None
                 } else {
-                    if self.receiver.is_some() && activity.accepts_drop() {
+                    if editors.menu_scroll.is_none()
+                        && self.receiver.is_some()
+                        && activity.accepts_drop()
+                    {
                         cx.ui.drop_android(main, cx.wid);
                     }
                     runner::draw(
@@ -1082,7 +1116,10 @@ impl Android {
             event = Some(Event::Back)
         } else if event.is_none()
             && cx.ui.now >= self.armed_at
-            && let Page::Running { activity, .. } = &mut self.page
+            && let Page::Running {
+                activity, editors, ..
+            } = &mut self.page
+            && editors.menu_scroll.is_none()
         {
             event = keys::collect(cx, activity);
         }

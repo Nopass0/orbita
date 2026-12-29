@@ -2,12 +2,15 @@
 //! Lifecycle methods are not ordinary invoke targets.
 use super::*;
 use Error::Framework as Unsupported;
+mod options;
 mod route;
 pub(super) mod slots;
 
 pub(super) const CLASS: &str = "Landroid/app/Fragment;";
 const MANAGER: &str = "Landroid/app/FragmentManager;";
 const TRANSACTION: &str = "Landroid/app/FragmentTransaction;";
+const CREATE_MENU: &str = "(Landroid/view/Menu;Landroid/view/MenuInflater;)V";
+const SELECT: &str = "(Landroid/view/MenuItem;)Z";
 const ATTACH: &str = "(Landroid/app/Activity;)V";
 const VIEW_CREATED: &str = "(Landroid/view/View;Landroid/os/Bundle;)V";
 const INFLATE: &str =
@@ -30,15 +33,22 @@ pub(crate) enum FragmentOp {
     Create,
     Created,
     Resume,
+    HasOptions,
+    CreateMenu,
+    InflateMenu,
+    FindItem,
+    ShowItem,
+    ItemId,
 }
 
 impl FragmentOp {
     pub(in crate::dex) fn accepts(self, opcode: u8) -> bool {
         match self {
             Self::Init | Self::BaseInit => matches!(opcode, 0x70 | 0x76),
-            Self::Attach | Self::Create | Self::Created | Self::Resume => {
+            Self::Attach | Self::Create | Self::Created | Self::Resume | Self::CreateMenu => {
                 matches!(opcode, 0x6f | 0x75)
             }
+            Self::FindItem | Self::ItemId | Self::ShowItem => matches!(opcode, 0x72 | 0x78),
             _ => matches!(opcode, 0x6e | 0x74),
         }
     }
@@ -73,6 +83,12 @@ pub(in crate::dex) fn fragment_import(
         (CLASS, "onCreate", BUNDLE) => Create,
         (CLASS, "onViewCreated", VIEW_CREATED) => Created,
         (CLASS, "onResume", "()V") => Resume,
+        (CLASS, "setHasOptionsMenu", "(Z)V") => HasOptions,
+        (CLASS, "onCreateOptionsMenu", CREATE_MENU) => CreateMenu,
+        ("Landroid/view/MenuInflater;", "inflate", "(ILandroid/view/Menu;)V") => InflateMenu,
+        ("Landroid/view/Menu;", "findItem", "(I)Landroid/view/MenuItem;") => FindItem,
+        ("Landroid/view/MenuItem;", "getItemId", "()I") => ItemId,
+        ("Landroid/view/MenuItem;", "setVisible", "(Z)Landroid/view/MenuItem;") => ShowItem,
         _ => return None,
     };
     Some(Target {
@@ -81,7 +97,16 @@ pub(in crate::dex) fn fragment_import(
         argc: p.count + 1,
         returns: matches!(
             op,
-            Manager | Begin | Replace | Commit | GetArguments | HostActivity | HostResources
+            Manager
+                | Begin
+                | Replace
+                | Commit
+                | GetArguments
+                | HostActivity
+                | HostResources
+                | FindItem
+                | ItemId
+                | ShowItem
         ),
     })
 }
@@ -95,12 +120,15 @@ pub(crate) struct Fragment {
     pub created: Option<usize>,
     pub resume: Option<usize>,
     pub defaults: Option<usize>,
+    pub options: Option<usize>,
+    pub select: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hook {
     Super(FragmentOp),
     View,
+    Select,
     Defaults,
 }
 
@@ -140,7 +168,7 @@ impl Definition {
         }
         let count = d.leb(&mut p)?;
         let slots = slots::read(unit, owner, &mut p, instances)?;
-        if !(1..=6).contains(&count) {
+        if !(1..=8).contains(&count) {
             return Err(Unsupported);
         }
         let mut hooks = BTreeMap::new();
@@ -160,6 +188,10 @@ impl Definition {
                     (false, 1 | 0x11, "onCreateView", INFLATE) => Hook::View,
                     (false, 1 | 0x11, "onViewCreated", VIEW_CREATED) => Hook::Super(Created),
                     (false, 1 | 0x11, "onResume", "()V") => Hook::Super(Resume),
+                    (false, 1 | 0x11, "onCreateOptionsMenu", CREATE_MENU) => {
+                        Hook::Super(CreateMenu)
+                    }
+                    (false, 1 | 0x11, "onOptionsItemSelected", SELECT) => Hook::Select,
                     (false, 0x11, name, "()Landroid/content/SharedPreferences;")
                         if !name.is_empty() && !name.starts_with('<') =>
                     {
@@ -212,7 +244,16 @@ impl Definition {
                 .iter()
                 .find_map(|(&id, &h)| (h == wanted).then_some(base + id))
         };
+        let options = find(Hook::Super(CreateMenu));
+        let select = find(Hook::Select);
+        if options.is_some() != select.is_some()
+            || (options.is_some() && find(Hook::Super(Create)).is_none())
+        {
+            return Err(Unsupported);
+        }
         Ok(Fragment {
+            options,
+            select,
             init: find(Hook::Super(BaseInit)).ok_or(Unsupported)?,
             attach: find(Hook::Super(Attach)),
             create: find(Hook::Super(Create)),
@@ -233,6 +274,7 @@ impl Definition {
                         target.call,
                         Call::Fragment(
                             FragmentOp::SetArguments
+                                | FragmentOp::HasOptions
                                 | FragmentOp::GetArguments
                                 | FragmentOp::HostActivity
                                 | FragmentOp::HostResources
@@ -249,8 +291,12 @@ impl Definition {
             },
             is_static: false,
             argc: p.count + 1,
-            returns: matches!(h, Hook::View | Hook::Defaults),
+            returns: matches!(h, Hook::View | Hook::Defaults | Hook::Select),
         })
+    }
+
+    pub fn is_selection(&self, id: usize) -> bool {
+        self.hooks.get(&id) == Some(&Hook::Select)
     }
 
     pub fn verify(
@@ -310,6 +356,9 @@ impl Definition {
             }
             return Ok(());
         };
+        if hook == Hook::Select {
+            return options::selection(&self.slots, ops, registers, params);
+        }
         if hook == Hook::Defaults {
             return verify_defaults(ops, registers, params);
         }
@@ -336,9 +385,19 @@ impl Definition {
                         .map(|&r| usize::from(r))
                         .eq(start..registers)
                     || !matches!(last, Op::Return(None))
-                    || !matches!(kind, BaseInit | Created) && !rest.is_empty()
+                    || !matches!(kind, BaseInit | Created | Create | CreateMenu) && !rest.is_empty()
                 {
                     return Err(Unsupported);
+                }
+                if kind == CreateMenu {
+                    return options::inflate(&self.slots, start, rest);
+                }
+                if kind == Create {
+                    let enabled = self
+                        .hooks
+                        .values()
+                        .any(|&hook| hook == Hook::Super(CreateMenu));
+                    return options::enable(start, rest, enabled);
                 }
                 if kind == BaseInit {
                     return slots::initializers(&self.slots, start, rest);
@@ -359,7 +418,10 @@ impl Definition {
                     field,
                     ..
                 } if usize::from(*actor) == registers.checked_sub(params).ok_or(Bad)?
-                    && self.slots.contains_key(field)
+                    && self
+                        .slots
+                        .get(field)
+                        .is_some_and(|s| *s != FragmentField::MenuItem)
                     && (!*store
                         || (hook == Hook::View
                             && inflate

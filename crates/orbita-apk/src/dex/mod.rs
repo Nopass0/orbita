@@ -200,6 +200,7 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FragmentField {
+    MenuItem,
     String,
     View(Option<Node>),
 }

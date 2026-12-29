@@ -460,6 +460,45 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         &[""],
         &[Call::Fragment(FragmentOp::BaseInit)],
     );
+    // Read the real request and all six MenuItem stores. Stop before
+    // the URI-dependent helper. This does not register a partial screen.
+    use FragmentOp as F;
+    fragment(
+        &index,
+        ("La/f;", "onCreate", "(Landroid/os/Bundle;)V", 0x1f18),
+        0..8,
+        &[],
+        &[Call::Fragment(F::Create), Call::Fragment(F::HasOptions)],
+    );
+    let mut menu = vec![
+        Call::Fragment(F::CreateMenu),
+        Call::Fragment(F::InflateMenu),
+    ];
+    menu.extend([Call::Fragment(F::FindItem); 6]);
+    fragment(
+        &index,
+        (
+            "La/f;",
+            "onCreateOptionsMenu",
+            "(Landroid/view/Menu;Landroid/view/MenuInflater;)V",
+            0x1f38,
+        ),
+        0..62,
+        &[],
+        &menu,
+    );
+    fragment(
+        &index,
+        (
+            "La/f;",
+            "onOptionsItemSelected",
+            "(Landroid/view/MenuItem;)Z",
+            0x1874,
+        ),
+        0..8,
+        &[],
+        &[Call::Fragment(F::ItemId)],
+    );
     // Actual detached inflation and four lookups in the same fragment.
     // The host does not attach this tree or call any lifecycle method.
     let view = (
@@ -768,7 +807,6 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         (name.as_str(), proto.descriptor.as_str()),
         ("getFragmentManager", "()Landroid/app/FragmentManager;")
     );
-    use FragmentOp as F;
     // Original manager and transaction tail. No URI, fragment receiver,
     // SDK level, menu callback or lifecycle completion is supplied.
     fragment(&index, activity, 60..64, &[], &[Call::Fragment(F::Manager)]);
