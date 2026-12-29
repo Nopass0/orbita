@@ -652,6 +652,12 @@ impl Session {
                         phase.role_us[0], phase.role_us[1], phase.worker_wait_us[0],
                         phase.queued_full_us, phase.main_with_ready_peer_us,
                     ));
+                    let [timer, stopped, deferred, invalid, failed, blocked, other, pid_tid,
+                        tid_pid, pid_time, time_pid, tid_time, time_tid, time_time, misc, abab]
+                        = profile.repeat_misses;
+                    report.line(format_args!(
+                        "linux: Wayland misses first timer={timer} stopped={stopped} deferred={deferred} invalid={invalid} failed={failed} blocked={blocked} other={other} pid_tid={pid_tid} tid_pid={tid_pid} pid_time={pid_time} time_pid={time_pid} tid_time={tid_time} time_tid={time_tid} time_time={time_time} misc={misc} abab={abab}"
+                    ));
                 }
                 report.line(format_args!(
                     "linux: Wayland runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} forks={} max_anon_bytes={} top={:?}",

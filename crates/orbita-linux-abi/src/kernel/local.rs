@@ -5,11 +5,44 @@ use orbita_abi::context::linux::{Linux, Reply};
 const LIMIT: u16 = 64;
 const SECOND: u64 = 1_000_000_000;
 
+/// Ordinary builds return only the number of successful same-root replies.
+#[cfg(not(feature = "repeat-profile"))]
+pub type LocalReplies = u16;
+
+/// One stopped frame's reply count and the last two local numbers of a
+/// full batch. No arguments, user addresses or results are retained.
+#[cfg(feature = "repeat-profile")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LocalReplies {
+    count: u16,
+    pub(crate) tail: [u8; 2],
+}
+
+#[cfg(feature = "repeat-profile")]
+impl LocalReplies {
+    /// After the first successful local reply, an image fault disables
+    /// further local service. Never combine two different batches.
+    pub fn checked_add(self, next: Self) -> Option<Self> {
+        match (self.count, next.count) {
+            (0, _) => Some(next),
+            (_, 0) => Some(self),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count_only(count: u16) -> Self {
+        Self { count, tail: [0; 2] }
+    }
+}
+
 /// Labels and number of successful replies since the last scheduler stop.
 /// Rebuild after every full return, including a change of thread or process.
 pub struct LocalCalls {
     labels: Linux,
     completed: u16,
+    #[cfg(feature = "repeat-profile")]
+    tail: [u8; 2],
 }
 
 impl LocalCalls {
@@ -18,6 +51,8 @@ impl LocalCalls {
         Self {
             labels,
             completed: 0,
+            #[cfg(feature = "repeat-profile")]
+            tail: [0; 2],
         }
     }
 
@@ -39,6 +74,21 @@ impl LocalCalls {
         self.completed
     }
 
+    /// Return the accounting for this stopped entry along with its CPU time.
+    pub fn snapshot(&self) -> LocalReplies {
+        #[cfg(feature = "repeat-profile")]
+        return LocalReplies { count: self.completed, tail: self.tail };
+        #[cfg(not(feature = "repeat-profile"))]
+        self.completed
+    }
+
+    /// Read the same reply count in ordinary and diagnostic kernels.
+    pub fn count(batch: LocalReplies) -> u16 {
+        #[cfg(feature = "repeat-profile")]
+        let batch = batch.count;
+        batch
+    }
+
     /// Compute one reply. The kernel supplies the monotonic clock in
     /// nanoseconds. It must validate the full destination
     /// before writing and return false without modifying it on failure.
@@ -49,7 +99,15 @@ impl LocalCalls {
         now: impl FnOnce() -> u64,
         write: impl FnOnce(u64, &[u8]) -> bool,
     ) -> Option<u64> {
-        self.with_wall(number, args, now, || (super::services()?.wall_ns)(), write)
+        let result = self.with_wall(number, args, now, || (super::services()?.wall_ns)(), write);
+        // Only successful replies 63 and 64 can form a contiguous ABAB
+        // with the following two real traps on the very same worker.
+        #[cfg(feature = "repeat-profile")]
+        if result.is_some() && (LIMIT - 1..=LIMIT).contains(&self.completed) {
+            self.tail[usize::from(self.completed - (LIMIT - 1))] =
+                u8::try_from(number).unwrap_or_default();
+        }
+        result
     }
 
     fn with_wall(
@@ -130,6 +188,28 @@ fn pair(seconds: u64, fraction: u64) -> [u8; 16] {
 mod tests {
     use super::*;
     use crate::memory::{Memory, PAGE};
+
+    #[cfg(feature = "repeat-profile")]
+    #[test]
+    fn full_reply_tail_counts_only_successes_and_survives_an_empty_retry() {
+        let mut batch = LocalCalls::new(Linux::new(1, 17, 0).unwrap());
+        for _ in 0..62 {
+            assert_eq!(batch.reply(104, [0; 3], || 0, |_, _| false), Some(1000));
+        }
+        assert_eq!(batch.snapshot().tail, [0; 2]);
+        assert_eq!(batch.reply(228, [1, 8, 0], || 1, |_, _| false), None);
+        assert_eq!(batch.reply(39, [0; 3], || 0, |_, _| false), Some(1));
+        assert_eq!(batch.reply(186, [0; 3], || 0, |_, _| false), Some(17));
+        let full = batch.snapshot();
+        assert_eq!(full.tail, [39, 186]);
+        assert_eq!(LocalCalls::count(full), LIMIT);
+        assert_eq!(batch.reply(104, [0; 3], || 0, |_, _| false), None);
+        assert_eq!(batch.snapshot(), full);
+        let empty = LocalReplies::default();
+        assert_eq!(empty.checked_add(full), Some(full));
+        assert_eq!(full.checked_add(empty), Some(full));
+        assert_eq!(full.checked_add(full), None);
+    }
 
     #[test]
     fn exact_budget_requires_a_scheduler_stop_and_new_labels() {

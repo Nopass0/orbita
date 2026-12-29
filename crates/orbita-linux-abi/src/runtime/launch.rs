@@ -52,6 +52,13 @@ pub struct LaunchProfile {
     /// completed short FIFO transfers and those won by the primary leader.
     #[cfg(feature = "repeat-profile")]
     pub repeat: [u16; 5],
+    /// Exclusive reasons an issued short entry did not match. In order:
+    /// timer, other stop, I/O retry, wrong owner or local count, error,
+    /// blocked call, other nonlocal call, PID→TID, TID→PID, PID→time,
+    /// time→PID, TID→time, time→TID, time→time, other local transition.
+    /// Slot 15 counts the subset with two adjacent identical AB pairs.
+    #[cfg(feature = "repeat-profile")]
+    pub repeat_misses: [u16; 16],
     /// Linux syscall handlers, including retries of deferred operations.
     pub dispatch: u64,
     /// Wayland service and the notification pump, outside syscall handlers.
@@ -221,7 +228,71 @@ pub(super) enum Repeat {
     Leader,
 }
 
+#[cfg(feature = "repeat-profile")]
+pub(super) enum Miss {
+    Timer,
+    Stopped,
+    Deferred,
+    Invalid,
+    Failed,
+    Blocked,
+    Other,
+    PidTid,
+    TidPid,
+    PidTime,
+    TimePid,
+    TidTime,
+    TimeTid,
+    TimeTime,
+    OtherLocal,
+    Abab,
+}
+
+#[cfg(feature = "repeat-profile")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Offer {
+    pub worker: u64,
+    pub number: u64,
+    pub tail: [u8; 2],
+}
+
 impl Monitor {
+    #[cfg(feature = "repeat-profile")]
+    pub(super) fn missed(&mut self, event: Miss) {
+        if let Some(active) = &mut self.active {
+            let count = &mut active.report.repeat_misses[event as usize];
+            *count = count.saturating_add(1);
+        }
+    }
+
+    #[cfg(feature = "repeat-profile")]
+    pub(super) fn repeat_stop(&mut self, stop: Option<crate::kernel::Stop>) {
+        use crate::kernel::Stop;
+        match stop {
+            Some(Stop::Syscall) => {}
+            Some(Stop::Timer) => self.missed(Miss::Timer),
+            _ => self.missed(Miss::Stopped),
+        }
+    }
+
+    #[cfg(feature = "repeat-profile")]
+    pub(super) fn other_local(&mut self, offer: Offer, number: u64) {
+        let transition = match (offer.number, number) {
+            (39, 186) => Miss::PidTid,
+            (186, 39) => Miss::TidPid,
+            (39, 96 | 201 | 228 | 229) => Miss::PidTime,
+            (96 | 201 | 228 | 229, 39) => Miss::TimePid,
+            (186, 96 | 201 | 228 | 229) => Miss::TidTime,
+            (96 | 201 | 228 | 229, 186) => Miss::TimeTid,
+            (96 | 201 | 228 | 229, 96 | 201 | 228 | 229) => Miss::TimeTime,
+            _ => Miss::OtherLocal,
+        };
+        self.missed(transition);
+        if offer.number != number && offer.tail.map(u64::from) == [offer.number, number] {
+            self.missed(Miss::Abab);
+        }
+    }
+
     #[cfg(feature = "repeat-profile")]
     pub(super) fn repeat(&mut self, event: Repeat) {
         if let Some(active) = &mut self.active {

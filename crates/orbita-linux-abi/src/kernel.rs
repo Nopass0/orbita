@@ -6,7 +6,7 @@ use orbita_abi::context::{Registers, linux::Linux};
 use spin::Once;
 
 mod local;
-pub use local::LocalCalls;
+pub use local::{LocalCalls, LocalReplies};
 pub mod tcp;
 
 /// Why the isolated ring-3 process returned to the scheduler.
@@ -62,7 +62,7 @@ impl CpuTime {
 }
 
 /// Stop reason, completed local replies and time for this CPU alone.
-pub type Entry = (Stop, u16, CpuTime);
+pub type Entry = (Stop, LocalReplies, CpuTime);
 
 /// Independently validated windows. The gap is never eligible, and an
 /// image write cannot be handled as demand allocation for a stack.

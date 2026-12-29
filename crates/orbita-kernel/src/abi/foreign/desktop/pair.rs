@@ -224,7 +224,7 @@ fn attempt(current: &mut abi::Registers, peer: &mut abi::Registers) -> PairResul
     *peer = context::registers(saved, returned.fs_base);
     PairResult::Completed {
         current: reason,
-        local,
+        local: super::LocalCalls::count(local),
         peer: peer_stop,
         overlap: interval.overlap(completion.interval) != 0,
         cpu: [bsp_time, super::kernel::CpuTime {

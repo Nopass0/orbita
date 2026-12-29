@@ -946,7 +946,7 @@ impl<'a> Machine<'a> {
             }
             // A retry resumes an earlier blocking call. It has no reply batch.
             #[cfg(not(feature = "tools"))]
-            let mut local_replies = 0;
+            let mut local_replies = crate::kernel::LocalReplies::default();
             #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
             let mut repeat = None;
             if !self.tasks.take_io_retry() {
@@ -1017,6 +1017,7 @@ impl<'a> Machine<'a> {
                     self.launch.charge(self.family.pid(), self.tid, cpu);
                     self.family.charge_cpu(&mut self.local, cpu);
                     local_replies = completed;
+                    let completed = crate::kernel::LocalCalls::count(completed);
                     #[cfg(feature = "launch-profile")]
                     if matches!(stop, Stop::Timer | Stop::Syscall) {
                         self.launch.entry(
@@ -1029,6 +1030,10 @@ impl<'a> Machine<'a> {
                     }
                     stop
                 });
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                if repeat.is_some() {
+                    self.launch.repeat_stop(reason);
+                }
                 match reason {
                     Some(Stop::Timer) => {
                         if let Some(stats) = &mut self.metrics {
@@ -1074,6 +1079,10 @@ impl<'a> Machine<'a> {
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
             let Some(result) = self.dispatch(regs, args) else {
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                if repeat.is_some() {
+                    self.launch.missed(launch::Miss::Deferred);
+                }
                 launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                 continue;
             };
@@ -1101,6 +1110,10 @@ impl<'a> Machine<'a> {
                 }
             }
             if let Some(code) = self.exit {
+                #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
+                if repeat.is_some() {
+                    self.launch.missed(launch::Miss::Stopped);
+                }
                 self.flush(true);
                 if self.family.pid() == 1 {
                     return Ok(Some(code));

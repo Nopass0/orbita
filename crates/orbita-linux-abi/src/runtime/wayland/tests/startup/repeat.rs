@@ -1,6 +1,6 @@
 //! Full local batches and genuine dispatch stops on the stopped thread queue.
 use super::*;
-use crate::kernel::LocalCalls;
+use crate::kernel::{LocalCalls, LocalReplies};
 
 fn worker(m: &mut Machine<'_>, r: &mut Registers, tid: u64) {
     m.clock_origin = Some(0);
@@ -28,7 +28,7 @@ fn full(m: &mut Machine<'_>, r: &mut Registers, tid: u64) {
     r.rax = 186;
     r.rax = m.dispatch(r, [0; 6]).unwrap().unwrap();
     assert_eq!(r.rax, tid);
-    m.after_syscall(r, calls.completed(), 186, true).unwrap();
+    m.after_entry(r, calls.snapshot(), 186, true, None).unwrap();
     assert_eq!(m.tid, 1);
 }
 
@@ -48,14 +48,17 @@ fn full_batch_buys_at_most_one_real_trap_and_the_budget_never_grows() {
         full(&mut m, &mut r, tid);
         resume_worker(&mut m, &mut r, tid);
         let offer = m.take_repeat(m.linux_labels().is_some());
-        assert_eq!(offer, REPEAT_HANDOFF.then_some((tid, 186)));
+        assert_eq!(
+            offer.map(|key| (key.worker, key.number, key.tail)),
+            REPEAT_HANDOFF.then_some((tid, 186, [186; 2]))
+        );
         assert_eq!(m.take_repeat(true), None);
         if let Some(key) = offer {
             r.rip += 2;
             let pc = r.rip;
             r.rax = 186;
             r.rax = m.dispatch(&mut r, [0; 6]).unwrap().unwrap();
-            m.after_entry(&mut r, 0, 186, true, Some(key)).unwrap();
+            m.after_entry(&mut r, LocalReplies::default(), 186, true, Some(key)).unwrap();
             assert_eq!(m.tid, 1);
             resume_worker(&mut m, &mut r, tid);
             assert_eq!((r.rip, r.rax), (pc, tid));
@@ -136,6 +139,7 @@ fn timer_error_or_different_call_cannot_transfer_or_rearm() {
         resume_worker(&mut m, &mut r, tid);
         let offer = m.take_repeat(true).unwrap();
         if case == 0 {
+            m.launch.repeat_stop(Some(crate::kernel::Stop::Timer));
             m.rotate(&mut r, true).unwrap();
             resume_worker(&mut m, &mut r, tid);
         } else {
@@ -145,12 +149,15 @@ fn timer_error_or_different_call_cannot_transfer_or_rearm() {
                 3 => (0, 1, true),
                 _ => (1, 186, true),
             };
-            m.after_entry(&mut r, completed, number, ok, Some(offer))
+            m.after_entry(&mut r, LocalReplies::count_only(completed), number, ok, Some(offer))
                 .unwrap();
         }
         assert_eq!(m.tid, tid);
         assert_eq!(m.take_repeat(true), None);
-        assert_eq!(m.launch.finish().unwrap().repeat, [1, 1, 0, 0, 0]);
+        let stats = m.launch.finish().unwrap();
+        assert_eq!(stats.repeat, [1, 1, 0, 0, 0]);
+        assert_eq!(stats.repeat_misses[[0, 4, 8, 6, 3][case]], 1);
+        assert_eq!(stats.repeat_misses.iter().sum::<u16>(), 1);
     }
 }
 
@@ -165,8 +172,86 @@ fn any_earlier_peer_runs_before_the_main_thread() {
     let third = m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
     resume_worker(&mut m, &mut r, tid);
     let offer = m.take_repeat(true).unwrap();
-    m.after_entry(&mut r, 0, 186, true, Some(offer)).unwrap();
+    m.after_entry(&mut r, LocalReplies::default(), 186, true, Some(offer)).unwrap();
     assert_eq!(m.tid, third);
     assert_eq!(m.take_repeat(true), None);
     assert_eq!(m.launch.finish().unwrap().repeat, [1, 1, 1, 1, 0]);
+}
+
+#[cfg(feature = "repeat-handoff")]
+#[test]
+fn two_alternating_pairs_are_diagnostic_only_and_need_the_exact_batch_suffix() {
+    for (suffix, abab) in [([39, 186], 1), ([186, 39], 0), ([39, 39], 0)] {
+        let mut fs = Store::new();
+        let (mut m, _stream, mut r, tid) = launch(&mut fs);
+        worker(&mut m, &mut r, tid);
+        let mut calls = LocalCalls::new(m.linux_labels().unwrap());
+        for n in (0..62).map(|_| 104).chain(suffix) {
+            assert!(calls.reply(n, [0; 3], || 0, |_, _| false).is_some());
+            r.rip += 2;
+        }
+        r.rip += 2;
+        r.rax = 39;
+        r.rax = m.dispatch(&mut r, [0; 6]).unwrap().unwrap();
+        assert_eq!(r.rax, 1);
+        m.after_entry(&mut r, calls.snapshot(), 39, true, None).unwrap();
+        assert_eq!(m.tid, 1);
+        resume_worker(&mut m, &mut r, tid);
+        let offer = m.take_repeat(true).unwrap();
+        r.rip += 2;
+        r.rax = 186;
+        r.rax = m.dispatch(&mut r, [0; 6]).unwrap().unwrap();
+        m.after_entry(&mut r, LocalReplies::default(), 186, true, Some(offer)).unwrap();
+        assert_eq!((m.tid, r.rax), (tid, tid));
+        assert_eq!(m.take_repeat(true), None);
+        let stats = m.launch.finish().unwrap();
+        assert_eq!(stats.repeat, [1, 1, 0, 0, 0]);
+        assert_eq!(stats.repeat_misses[7], 1);
+        assert_eq!(stats.repeat_misses[..15].iter().sum::<u16>(), 1);
+        assert_eq!(stats.repeat_misses[15], abab);
+    }
+}
+
+#[cfg(feature = "repeat-handoff")]
+#[test]
+fn an_issued_entry_has_one_reason_and_unsuccessful_calls_never_match_the_pair() {
+    for (slot, n, ok, count) in [
+        (3, 39, true, 1), (4, 39, false, 0), (6, 1, true, 0), (8, 39, true, 0),
+        (11, 228, true, 0), (14, 104, true, 0),
+    ] {
+        let mut fs = Store::new();
+        let (mut m, _stream, mut r, tid) = launch(&mut fs);
+        worker(&mut m, &mut r, tid);
+        full(&mut m, &mut r, tid);
+        resume_worker(&mut m, &mut r, tid);
+        let mut key = m.take_repeat(true).unwrap();
+        m.launch.repeat_stop(Some(crate::kernel::Stop::Syscall));
+        key.tail = [186, 39];
+        m.after_entry(&mut r, LocalReplies::count_only(count), n, ok, Some(key)).unwrap();
+        assert_eq!(m.tid, tid);
+        let stats = m.launch.finish().unwrap();
+        assert_eq!(stats.repeat_misses[slot], 1);
+        assert_eq!(stats.repeat_misses[..15].iter().sum::<u16>(), 1);
+        assert_eq!(stats.repeat_misses[15], u16::from(slot == 8));
+    }
+}
+
+#[cfg(feature = "repeat-handoff")]
+#[test]
+fn interrupted_worker_cannot_supply_a_pair_for_the_next_entry() {
+    use crate::kernel::Stop;
+    for stop in [Some(Stop::UserFault), Some(Stop::Breakpoint), None] {
+        let mut fs = Store::new();
+        let (mut m, _stream, mut r, tid) = launch(&mut fs);
+        worker(&mut m, &mut r, tid);
+        full(&mut m, &mut r, tid);
+        resume_worker(&mut m, &mut r, tid);
+        assert!(m.take_repeat(true).is_some());
+        m.launch.repeat_stop(stop);
+        assert_eq!(m.take_repeat(true), None);
+        let stats = m.launch.finish().unwrap();
+        assert_eq!(stats.repeat, [1, 1, 0, 0, 0]);
+        assert_eq!(stats.repeat_misses[1], 1);
+        assert_eq!(stats.repeat_misses.iter().sum::<u16>(), 1);
+    }
 }

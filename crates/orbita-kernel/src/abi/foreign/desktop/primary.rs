@@ -90,7 +90,7 @@ pub(super) fn enter(
     // No callback or interruptible work separates this check from the
     // very first validation below. Only this one duplicate can be omitted.
     let mut owner = gate::CheckedRoot::begin(|| page_owner())?;
-    let mut completed = 0u16;
+    let mut completed = kernel::LocalReplies::default();
     let mut cpu = kernel::CpuTime::default();
     loop {
         // Consume the first-entry marker before arming. Every timer and
@@ -109,7 +109,7 @@ pub(super) fn enter(
             return None;
         }
         completed = completed.checked_add(count)?;
-        if completed != 0 {
+        if LocalCalls::count(completed) != 0 {
             // A fault must not renew the per-entry local reply budget.
             labels = None;
         }

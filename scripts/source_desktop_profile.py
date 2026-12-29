@@ -119,16 +119,21 @@ def archive_transfers(log, policy, frame, archive):
 def scheduler_activity(log, policy, calls, elapsed):
     """Prove one bounded, pre-configure scheduling experiment on real stops."""
     marker = "linux: Wayland scheduler"
+    miss_marker = "linux: Wayland misses"
     if policy is None:
-        if marker in log:
+        if marker in log or miss_marker in log:
             raise ValueError("unrequested scheduler profile")
         return {}
     if policy not in ("plain", "repeat"):
         raise ValueError("unknown scheduler policy")
     data = counters(log, "scheduler", "repeat eligible issued matched handed leader "
                     "configure_main_us configure_workers_us queued_us queued_full_us peer_us")
+    local_transitions = "pid_tid tid_pid pid_time time_pid tid_time time_tid time_time misc"
+    misses = counters(log, "misses", "timer stopped deferred invalid failed blocked other "
+                      + local_transitions + " abab")
     leader = counters(log, "leader", "turns batches limit")
     local = re.findall(r"^linux: Wayland local first calls=(0|[1-9][0-9]{0,19})$", log, re.M)
+    ticks = re.findall(r"^linux: Wayland first elapsed_ms=\d+ calls=\d+ timers=(0|[1-9][0-9]{0,19}) ", log, re.M)
     # Keep only stage totals. Validate the trailing fixed-width numeric
     # histogram too, without copying any unparsed serial payload.
     runtime = "linux: Wayland runtime us first "
@@ -139,20 +144,28 @@ def scheduler_activity(log, policy, calls, elapsed):
                + r" top=\[" + pair + "(?:, " + pair + r"){7}\]")
     durations = re.findall("^" + pattern + "$", log, re.M)
     sequence = ["source-window: frame_us=", "linux: Wayland first ", "linux: Wayland leader first ",
-                "linux: Wayland local first ", marker, runtime, "desktop: native window opened wayland "]
+                "linux: Wayland local first ", marker, miss_marker, runtime,
+                "desktop: native window opened wayland "]
     places = [log.find(tag) for tag in sequence]
-    if (len(durations) != 1 or len(local) != 1 or places != sorted(places)
+    if (len(durations) != 1 or len(local) != 1 or len(ticks) != 1 or places != sorted(places)
             or any(log.count(tag) != 1 for tag in sequence)):
         raise ValueError("missing or displaced scheduler accounting")
     totals = dict(zip(fields, map(int, durations[0]), strict=True))
-    for name, row in (("scheduler", data), ("leader", leader)):
+    for name, row in (("scheduler", data), ("leader", leader), ("misses", misses)):
         line = f"linux: Wayland {name} first " + " ".join(f"{key}={n}" for key, n in row.items())
         if line not in log.splitlines():
             raise ValueError("noncanonical scheduler record")
-    local_calls = int(local[0])
+    local_calls, timers = int(local[0]), int(ticks[0])
     batches, handed = leader["batches"], data["handed"]
     normal = batches - handed
     repeat = policy == "repeat"
+    # Each issued short entry has exactly one outcome. ABAB is a subset
+    # of successful different local calls. It cannot count as a handoff.
+    distinct = sum(misses[key] for key in local_transitions.split())
+    rejected = sum(misses.values()) - misses["abab"]
+    # Exit and fault stops need not contribute a dispatch. Other consumed
+    # short offers, including deferrals, have a real trap in first_calls.
+    trapped = data["issued"] - misses["timer"] - misses["stopped"]
     # Each early handoff is preceded by a distinct full 64-reply batch.
     # The baseline observes the same opportunities without changing policy.
     if (data["repeat"] != int(repeat) or leader["limit"] != 128 or leader["turns"] > 512
@@ -160,7 +173,10 @@ def scheduler_activity(log, policy, calls, elapsed):
             or not 0 < data["eligible"] <= normal <= batches <= leader["limit"]
             or data["issued"] != (data["eligible"] if repeat else 0)
             or not int(repeat) <= data["leader"] <= handed <= data["matched"] <= data["issued"]
+            or data["issued"] != data["matched"] + rejected or misses["invalid"]
+            or misses["abab"] > distinct or not misses["timer"] <= timers < 2**64
             or not normal * 64 <= local_calls <= calls - batches
+            or local_calls + normal + trapped > calls
             or not data["queued_full_us"] <= data["queued_us"] <= data["configure_workers_us"]
             or data["peer_us"] > data["configure_main_us"]
             or not 0 < data["configure_main_us"] + data["configure_workers_us"] <= totals["enter"]
@@ -168,10 +184,10 @@ def scheduler_activity(log, policy, calls, elapsed):
             or any(n >= 2**64 for n in totals.values())):
         # A rejected run has no results.json. Keep enough aggregate integers
         # to diagnose a missed handoff without exposing the guest serial log.
-        values = dict(data, **leader, local_calls=local_calls, calls=calls,
-                      elapsed_us=elapsed, enter_us=totals["enter"], forks=totals["forks"])
+        values = dict(data, **leader, **misses, local_calls=local_calls, calls=calls,
+                      elapsed_us=elapsed, enter_us=totals["enter"], forks=totals["forks"], timers=timers)
         if not all(type(n) is int and 0 <= n < 2**64 for n in values.values()):
             raise ValueError("out-of-range scheduler counters")
         summary = " ".join(f"{k}={n}" for k, n in values.items())
         raise ValueError(f"inconsistent scheduler handoff, timer or CPU counters ({policy}) {summary}")
-    return dict(scheduler=dict(data, **leader, local_calls=local_calls), runtime_us=totals)
+    return dict(scheduler=dict(data, **leader, **misses, local_calls=local_calls), runtime_us=totals)

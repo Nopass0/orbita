@@ -6,7 +6,7 @@ use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use alloc::collections::VecDeque;
 use crate::time::Duration;
 #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
-use super::launch::Repeat;
+use super::launch::{Miss, Offer, Repeat};
 
 // Keep the paired controls and the parallel scheduler independent.
 #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
@@ -80,10 +80,10 @@ pub(super) struct Tasks {
     // qualify. Consume this on the next selection, even if it fails.
     #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
     after_batch: Option<u64>,
-    // (worker, syscall) for one ordinary return from the leader. Never
+    // One full worker batch for an ordinary return from the leader. Never
     // across a process switch, wait, desktop boundary or different peer.
     #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
-    repeat: Option<(u64, u64)>,
+    repeat: Option<Offer>,
     reschedule: bool,
     extended: bool,
     exiting: Option<i32>,
@@ -634,12 +634,12 @@ impl Machine<'_> {
     // can use it. A timer, fault or deferred operation consumes this chance
     // without affecting any future entry. A queued signal always wins.
     #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
-    pub(super) fn take_repeat(&mut self, local: bool) -> Option<(u64, u64)> {
+    pub(super) fn take_repeat(&mut self, local: bool) -> Option<Offer> {
         if self.tid == 1 {
             return None;
         }
         let key = self.tasks.repeat.take()?;
-        if !local || key.0 != self.tid || self.family.pid() != 1
+        if !local || key.worker != self.tid || self.family.pid() != 1
             || self.tasks.reschedule || self.family.rotate
             || self.exit.is_some() || self.tasks.exiting.is_some()
             || self.tasks.wait.is_some() || self.local.ready_signals() != 0
@@ -666,6 +666,8 @@ impl Machine<'_> {
         number: u64,
         success: bool,
     ) -> core::result::Result<(), String> {
+        #[cfg(feature = "repeat-profile")]
+        let completed = crate::kernel::LocalReplies::count_only(completed);
         self.after_entry(r, completed, number, success, #[cfg(feature = "repeat-profile")] None)
     }
 
@@ -677,19 +679,33 @@ impl Machine<'_> {
     pub(super) fn after_entry(
         &mut self,
         r: &mut Registers,
-        completed: u16,
+        batch: crate::kernel::LocalReplies,
         number: u64,
         success: bool,
-        #[cfg(feature = "repeat-profile")] repeat: Option<(u64, u64)>,
+        #[cfg(feature = "repeat-profile")] repeat: Option<Offer>,
     ) -> core::result::Result<(), String> {
         use crate::kernel::LocalCalls;
 
+        let completed = LocalCalls::count(batch);
         #[cfg(feature = "repeat-profile")]
         let early = super::wayland::REPEAT_HANDOFF && completed == 0 && success
-            && repeat == Some((self.tid, number)) && LocalCalls::accepts(number);
+            && repeat.is_some_and(|key| key.worker == self.tid && key.number == number)
+            && LocalCalls::accepts(number);
         #[cfg(feature = "repeat-profile")]
         if early {
             self.launch.repeat(Repeat::Matched);
+        } else if let Some(key) = repeat {
+            if completed != 0 || key.worker != self.tid || self.family.pid() != 1 {
+                self.launch.missed(Miss::Invalid);
+            } else if !success {
+                self.launch.missed(Miss::Failed);
+            } else if self.tasks.wait.is_some() {
+                self.launch.missed(Miss::Blocked);
+            } else if !LocalCalls::accepts(number) {
+                self.launch.missed(Miss::Other);
+            } else {
+                self.launch.other_local(key, number);
+            }
         }
         #[cfg(not(feature = "repeat-profile"))]
         let early = false;
@@ -727,7 +743,7 @@ impl Machine<'_> {
                         self.launch.repeat(Repeat::Leader);
                     }
                 } else if offer && self.tid == 1 {
-                    self.tasks.repeat = Some((worker, number));
+                    self.tasks.repeat = Some(Offer { worker, number, tail: batch.tail });
                 }
                 // No bypass of an earlier peer or of an already ready
                 // second thread, including a partially retried I/O call.
@@ -912,7 +928,7 @@ impl Machine<'_> {
                 #[cfg(all(feature = "repeat-profile", not(feature = "tools")))]
                 if let Some(key) = repeat {
                     let next = &self.tasks.pending[i];
-                    if key.0 == next.tid && next.wait.is_none() && !next.was_blocked
+                    if key.worker == next.tid && next.wait.is_none() && !next.was_blocked
                         && next.local.ready_signals() == 0
                     {
                         self.tasks.repeat = Some(key);

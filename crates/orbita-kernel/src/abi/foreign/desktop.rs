@@ -550,7 +550,7 @@ fn run_frame(
     root: u64,
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
-) -> Option<(u64, u16, kernel::CpuTime)> {
+) -> Option<(u64, kernel::LocalReplies, kernel::CpuTime)> {
     let frame = context::frame_for(root, regs);
     *LOCAL.lock() = labels.map(|labels| (LocalCalls::new(labels), 0));
     STOP_TICK.store(0, Ordering::Relaxed);
@@ -575,7 +575,7 @@ fn run_frame(
         fs
     };
     let (completed, local) = LOCAL.lock().take()
-        .map_or((0, 0), |(batch, ticks)| (batch.completed(), ticks));
+        .map_or((kernel::LocalReplies::default(), 0), |(batch, ticks)| (batch.snapshot(), ticks));
     let time = kernel::CpuTime::from_ticks(
         start,
         STOP_TICK.load(Ordering::Relaxed),
