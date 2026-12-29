@@ -62,8 +62,28 @@ impl ParkedDesktop {
         grant: DesktopGrant,
         fs: &mut MemoryVolume,
     ) -> Result<Self, WindowFailure> {
+        Self::with_grant(grant, fs, |files| Desktop::command(program, args, Some(files)))
+    }
+
+    /// Start an unconverted offline client in one explicitly granted folder.
+    /// Only the identity-bound grant survives between scheduled turns.
+    #[cfg(all(feature = "source-window", not(target_os = "orbita")))]
+    pub fn open_source_in(
+        program: crate::runtime::console::linked::SourceWindow,
+        args: &[String],
+        grant: DesktopGrant,
+        fs: &mut MemoryVolume,
+    ) -> Result<Self, WindowFailure> {
+        Self::with_grant(grant, fs, |files| Desktop::source(program, args, Some(files)))
+    }
+
+    fn with_grant<'a>(
+        grant: DesktopGrant,
+        fs: &'a mut MemoryVolume,
+        open: impl FnOnce(DesktopFiles<'a>) -> Result<Desktop<'a>, String>,
+    ) -> Result<Self, WindowFailure> {
         let files = grant.bind(fs).map_err(|_| WindowFailure::Revoked)?;
-        let active = Desktop::command(program, args, Some(files)).map_err(WindowFailure::Client)?;
+        let active = open(files).map_err(WindowFailure::Client)?;
         Ok(Self {
             app: Some(active.with_home(None)),
             access: Access::Folder(grant),

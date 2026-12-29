@@ -26,11 +26,11 @@ MODES = ("normal", "noexec", "bad-ffi", "bad-wayland")
 NAME = WAYLAND["NAME"]
 
 
-def fixture(root, program, system, mode):
+def fixture(root, program, system, mode, *, client=CLIENT):
     """Seed only the original client and the exact system module closure."""
     if mode not in MODES:
         raise ValueError("unknown source window fixture")
-    files = {"old": LINK["input_file"](program, CLIENT)}
+    files = {"old": LINK["input_file"](program, client)}
     donor = LINK["input_file"](system, DONOR)
     if donor[:16] != struct.pack("<8sII", b"ORBIMG\x05\x01", len(donor), 5):
         raise ValueError("unexpected system package")
@@ -55,24 +55,63 @@ def fixture(root, program, system, mode):
     return files
 
 
-def metrics(log, *, mode, embedded, reader_profile, batched, changed=0):
-    """Tie the private reader to one display, one real client frame and its own Escape exit."""
-    if (mode not in MODES or reader_profile not in PLAN["PROFILES"] or mode != "normal" and batched
+def selected_tile(shot):
+    """Locate the single highlighted tile after a literal find in a fresh 1080p Files window."""
+    width, height, pixels = shot
+    if (width, height) != (1920, 1080) or len(pixels) != width * height * 3:
+        raise ValueError("expected the standard 1080p desktop")
+
+    def accent(x, y):
+        i = 3 * (y * width + x)
+        r, g, b = pixels[i:i + 3]
+        return 15 <= r <= 55 and 32 <= g <= 75 and 60 <= b <= 120 and g - r >= 8 and b - g >= 19
+
+    matches = []
+    # Probe both margins of each column, outside icons and most captions.
+    # Never infer an index from the number of files or silently click twice.
+    for x in (760, 889, 1018):
+        rows = [y for y in range(290, 725) if accent(x - 45, y) and accent(x + 45, y)]
+        if 65 <= len(rows) <= 118 and rows[-1] - rows[0] <= 118:
+            matches.append((x, rows[len(rows) // 2]))
+    if len(matches) != 1:
+        raise ValueError("Files has no unique full-size selection")
+    return matches[0]
+
+
+def from_explorer(qmp, serial, key, capture):
+    """Open Files, find the unmodified home file and activate it with a real double-click."""
+    from gui_fixture import gui, move_pointer, touch
+    gui["wait_ready"](serial, "software", 180)
+    move_pointer(qmp, 1770, 120)
+    key("ctrl", "shift", "n")
+    capture("files")
+    key("ctrl", "f")
+    key("ctrl", "a")
+    for char in NAME:
+        key("minus" if char == "-" else char)
+    target = selected_tile(capture("files-selected"))
+    before = serial.read_text(errors="replace")
+    if any(line.startswith(("native:", "source-", "shell-clock:", "desktop: builtin terminal",
+                            "desktop: files source", "desktop: load wayland")) for line in before.splitlines()):
+        raise ValueError("unexpected shell or executable before the Files gesture")
+    touch(qmp, *target, twice=True)
+    return before
+
+
+def check_boot(log, reader_profile, batched, rejected):
+    if (reader_profile not in PLAN["PROFILES"] or rejected and batched
             or log.count("UEFI entry reached") != 1
             or any(word in log for word in (*WAYLAND["BAD"], "compat offloaded", "linux: command",
                                              "linux: Wayland file bytes=", "native: ORBIMG"))):
         raise ValueError("unexpected boot or command")
-    result = dict(mode=mode, program=NAME, program_bytes=CLIENT[0], program_sha256=CLIENT[1],
-                  reader_profile=reader_profile, first_command=True)
+
+
+def admission(log, *, size, metadata, embedded, reader_profile, batched, rejected=False):
+    """Verify one reader and one system-module closure before a private client's first frame."""
+    check_boot(log, reader_profile, batched, rejected)
     records = [line for line in log.splitlines() if line.startswith(("native:", "source-"))]
-    if mode != "normal" and (changed or any(word in log for word in (
-            "desktop: load wayland", "desktop: native window opened wayland",
-            "desktop job wayland", "linux: Wayland"))):
-        raise ValueError("rejected source acquired a desktop job")
-    if mode == "noexec":
-        if records:
-            raise ValueError("non-executable command ran a reader")
-        return dict(result, rejected_before_reader=True)
+    result = {}
+    pid = None
 
     def take(pattern):
         found = re.fullmatch(pattern, records.pop(0)) if records else None
@@ -80,7 +119,7 @@ def metrics(log, *, mode, embedded, reader_profile, batched, changed=0):
             raise ValueError("missing, duplicated or invalid source window marker")
         return tuple(map(int, found.groups()))
 
-    if mode != "normal":
+    if rejected:
         opened, refused = take(r"source-window: rejected stage=admission opened_us=([1-9]\d*) refused_us=([1-9]\d*)")
         if refused < opened:
             raise ValueError("invalid system refusal time")
@@ -91,10 +130,10 @@ def metrics(log, *, mode, embedded, reader_profile, batched, changed=0):
     if reader_profile in ("root", "both"):
         take(f"source-root: pid={reader} tables=3 supervisor_2m=8")
     begin, access, opening, reading, checking, ready = take(
-        f"native: source reader_pid={reader} bytes={CLIENT[0]} header_bytes=848 regions=4 "
+        f"native: source reader_pid={reader} bytes={size} header_bytes=848 regions=4 "
         + r"begin_us=([1-9]\d*) access_us=(\d+) reader_open_us=(\d+) reader_run_us=(\d+) "
         + r"check_us=(\d+) ready_us=([1-9]\d*)")
-    take(f"source-extra: pid={reader} bytes=981")
+    take(f"source-extra: pid={reader} bytes={metadata}")
     initial, free = take(rf"source-stack: pid={reader} committed_bytes=8192 initial_bytes=([1-9]\d*) free_bytes=([1-9]\d*)")
     if reader_profile in ("high", "both"):
         take(f"source-code: pid={reader} sparse_rx_bytes=4096")
@@ -104,42 +143,109 @@ def metrics(log, *, mode, embedded, reader_profile, batched, changed=0):
             or begin + access + opening + reading + checking != ready
             or not begin + access + opening <= entered - prepare <= entered <= ready - checking):
         raise ValueError("invalid reader clock or stack")
-    result.update(reader_pid=reader, reader_calls=7, reader_input_bytes=1829, header_bytes=848,
-                  metadata_bytes=981, source_begin_us=begin, access_us=access, reader_open_us=opening,
+    result.update(reader_pid=reader, reader_calls=7, reader_input_bytes=848 + metadata, header_bytes=848,
+                  metadata_bytes=metadata, source_begin_us=begin, access_us=access, reader_open_us=opening,
                   reader_run_us=reading, reader_prepare_us=prepare, reader_enter_us=entered,
                   check_us=checking, ready_us=ready)
-    if mode == "normal":
+    if not rejected:
         pid, opened, verified = take(
             r"source-window: pid=([1-9]\d*) system_bytes=2345560 opened_us=([1-9]\d*) verified_us=([1-9]\d*)")
         if batched:
             take(f"source-disk: pid={pid} requests=11 sectors=4656 callback_bytes=1806336")
             result.update(system_requests=11, system_sectors=4656, callback_bytes=1806336)
         frame, = take(r"source-window: frame_us=([1-9]\d*)")
-        row, = WAYLAND["check"](log, 1, NAME)
-        keys = [line for line in log.splitlines() if line.startswith("linux: Wayland keyboard stop")]
-        if (keys != ["linux: Wayland keyboard stop strokes=1"] or not .012 < changed <= 1
-                or reader == pid or pid != row["pid"] or not opened < verified <= frame):
-            raise ValueError("unconfirmed client activity, clock or process identity")
+        if reader == pid or not opened < verified <= frame:
+            raise ValueError("invalid admission clock or PID")
         order = [log.index(marker) for marker in (
-            "desktop: load wayland pid=", "source-window: pid=", "linux: Wayland mapped private root",
-            "source-window: frame_us=", "linux: Wayland view presented ",
-            "desktop: native window opened wayland pid=", "linux: Wayland keyboard stop",
-            "desktop job wayland exit=0 ")]
+            "desktop: load wayland pid=", "native: Linux ring3 pid=", "source-window: pid=",
+            "linux: Wayland mapped private root", "source-window: frame_us=",
+            "linux: Wayland view presented ", "desktop: native window opened wayland pid=")]
         if order != sorted(order):
             raise ValueError("reordered display lifecycle")
-        result.update(window=row, escape_strokes=1, changed_fraction=round(changed, 5),
-                      system_bytes=2345560, system_read_verify_us=verified - opened,
+        result.update(system_bytes=2345560, system_read_verify_us=verified - opened,
                       verified_to_frame_us=frame - verified, source_to_frame_us=frame - begin,
                       accepted_frame_us=frame)
     if records or opened < ready:
         raise ValueError("unexpected second launch or premature system access")
+    return pid, result
+
+
+def system_proof(root, verifier, files):
+    """Reopen each component after the window exits. No guest path may name host files."""
+    for target, name, _, _, _ in COMPONENTS:
+        actual = subprocess.check_output(
+            [verifier, "read", root / "disk.img", "/system/lib/x86-64/" + name], timeout=15)
+        if actual != files[target]:
+            raise ValueError("system component changed after boot")
+    return [sha256(files[key]).hexdigest() for key, *_ in COMPONENTS]
+
+
+def metrics(log, *, mode, embedded, reader_profile, batched, changed=0, files_gesture=False):
+    """Tie the private reader to one display, one real client frame and its own Escape exit."""
+    if mode not in MODES:
+        raise ValueError("unknown source window mode")
+    result = dict(mode=mode, program=NAME, program_bytes=CLIENT[0], program_sha256=CLIENT[1],
+                  reader_profile=reader_profile, first_command=True)
+    records = [line for line in log.splitlines() if line.startswith(("native:", "source-"))]
+    events = [line for line in log.splitlines() if line.startswith("desktop: files source")]
+    if not files_gesture and events:
+        raise ValueError("unexpected Files activation during a shell launch")
+    if files_gesture:
+        status = {"normal": "queued", "noexec": "access"}.get(mode, "unavailable")
+        event = re.fullmatch(
+            rf"desktop: files source {status} pid=(\d+) request_us=([1-9]\d*)", events[0],
+        ) if len(events) == 1 else None
+        if not event or "desktop: builtin terminal" in log or "shell-clock:" in log:
+            raise ValueError("expected one Files launch without a terminal or shell")
+        selected_pid, request = map(int, event.groups())
+        confirmed = log.index(events[0])
+        if ((mode == "normal") != (selected_pid > 0)
+                or any(log.index(line) > confirmed for line in records
+                       if not line.startswith("source-window: frame_us="))):
+            raise ValueError("Files gesture preceded source verification or had an invalid PID")
+        result.update(launch_via="files", activation_us=request)
+    if mode != "normal" and (changed or any(word in log for word in (
+            "desktop: load wayland", "desktop: native window opened wayland",
+            "desktop job wayland", "linux: Wayland"))):
+        raise ValueError("rejected source acquired a desktop job")
+    if mode == "noexec":
+        check_boot(log, reader_profile, batched, True)
+        if records:
+            raise ValueError("non-executable command ran a reader")
+        return dict(result, rejected_before_reader=True)
+
+    pid, measurements = admission(log, size=CLIENT[0], metadata=981, embedded=embedded,
+                                  reader_profile=reader_profile, batched=batched, rejected=mode != "normal")
+    result.update(measurements)
+    if files_gesture:
+        begin = result["source_begin_us"]
+        if request > begin:
+            raise ValueError("reader ran before the Files gesture")
+        result.update(activation_to_source_us=begin - request)
+    if mode == "normal":
+        row, = WAYLAND["check"](log, 1, NAME)
+        keys = [line for line in log.splitlines() if line.startswith("linux: Wayland keyboard stop")]
+        if (keys != ["linux: Wayland keyboard stop strokes=1"] or not .012 < changed <= 1
+                or pid != row["pid"] or not log.index("desktop: native window opened wayland pid=")
+                < log.index("linux: Wayland keyboard stop") < log.index("desktop job wayland exit=0 ")):
+            raise ValueError("unconfirmed client activity, clock or process identity")
+        if files_gesture:
+            if pid != selected_pid or log.index(events[0]) > log.index("linux: Wayland mapped private root"):
+                raise ValueError("wrong or delayed Files admission")
+            result.update(activation_to_frame_us=result["accepted_frame_us"] - request)
+        result.update(window=row, escape_strokes=1, changed_fraction=round(changed, 5))
     return result
 
 
-def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile, batched):
-    command, capture, persisted, serial, before = PLAN["authorize"](
-        qmp, out, root, verifier, check_renamed=False, first_command=True)
-    key, _, _, _ = WAYLAND["actions"](qmp, out, root, verifier, "source")
+def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile, batched, files_gesture=False):
+    key, _, capture, persisted = WAYLAND["actions"](qmp, out, root, verifier, "source")
+    if files_gesture:
+        serial = root / "serial.log"
+        before = from_explorer(qmp, serial, key, capture)
+    else:
+        command, capture, persisted, serial, before = PLAN["authorize"](
+            qmp, out, root, verifier, check_renamed=False, first_command=True)
+        command("bg --window ./" + NAME)
 
     def wait(marker):
         deadline = time.monotonic() + 150
@@ -154,7 +260,6 @@ def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile,
             time.sleep(.25)
         raise RuntimeError(f"missing {marker}, see the private serial log")
 
-    command("bg --window ./" + NAME)
     ratio = 0
     if mode == "normal":
         wait("desktop: native window opened wayland pid=")
@@ -169,6 +274,9 @@ def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile,
         key("esc")
         wait("desktop job wayland exit=0 ")
         capture("window-closed")
+    elif files_gesture:
+        wait("desktop: files source ")
+        capture("window-" + mode)
     else:
         command("echo $? > status")
         if persisted("status").strip() != b"1":
@@ -178,14 +286,9 @@ def exercise(qmp, out, root, verifier, *, files, mode, embedded, reader_profile,
     if not log.startswith(before):
         raise ValueError("source window boot changed")
     result = metrics(log, mode=mode, embedded=embedded, reader_profile=reader_profile,
-                     batched=batched, changed=ratio)
+                     batched=batched, changed=ratio, files_gesture=files_gesture)
     persisted(NAME, files["old"])
-    for target, name, _, _, _ in COMPONENTS:
-        actual = subprocess.check_output(
-            [verifier, "read", root / "disk.img", "/system/lib/x86-64/" + name], timeout=15)
-        if actual != files[target]:
-            raise ValueError("system component changed after boot")
-    result.update(system_sha256=[sha256(files[key]).hexdigest() for key, *_ in COMPONENTS])
+    result.update(system_sha256=system_proof(root, verifier, files))
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_WINDOW_PASS", json.dumps(result), flush=True)
 
@@ -198,6 +301,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=MODES, default="normal")
     parser.add_argument("--embedded", action="store_true", help="expect the embedded reader")
     parser.add_argument("--batched", action="store_true", help="check the test-source-disk counters")
+    parser.add_argument("--files", action="store_true", help="double-click the real file in Files without a terminal")
     PLAN["reader_arguments"](parser)
     args = parser.parse_args()
     if args.batched and args.mode != "normal":
@@ -208,5 +312,6 @@ if __name__ == "__main__":
         files = fixture(directory, args.program, args.system, args.mode)
         seed = "seed-source-window-denied=" if args.mode == "noexec" else "seed-source-window="
         run(args, lambda *a: exercise(*a, files=files, mode=args.mode, embedded=args.embedded,
-                                      reader_profile=args.reader_profile, batched=args.batched),
+                                      reader_profile=args.reader_profile, batched=args.batched,
+                                      files_gesture=args.files),
             cpus=1, seed=seed + str(directory))

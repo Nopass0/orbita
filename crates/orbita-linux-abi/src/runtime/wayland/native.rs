@@ -152,14 +152,7 @@ impl Desktop<'static> {
     pub fn open_source(
         program: crate::runtime::console::linked::SourceWindow, arguments: &[String],
     ) -> Result<Self, String> {
-        let (mut fs, path, main) = program.into_parts();
-        let args = crate::runtime::console::argv(path, arguments)?;
-        let env = command_environment(&mut fs);
-        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
-        crate::runtime::console::Capture::watch_window(&mut machine);
-        Self::prepare_with(machine, &args, false, env, false, |machine, args, env| {
-            main.enter(machine, args, env)
-        })
+        Self::source(program, arguments, None)
     }
 
     /// Prepare a command in the supplied private tree. `preview` reserves
@@ -188,6 +181,27 @@ impl Desktop<'static> {
 }
 
 impl<'a> Desktop<'a> {
+    /// Keep the library tree private while binding only the selected home.
+    /// Bind before loading the program so initial cwd and HOME agree.
+    #[cfg(all(feature = "source-window", not(target_os = "orbita")))]
+    fn source(
+        program: crate::runtime::console::linked::SourceWindow,
+        arguments: &[String],
+        home: Option<orbita_fs::DesktopFiles<'a>>,
+    ) -> Result<Self, String> {
+        let (mut fs, path, main) = program.into_parts();
+        let args = crate::runtime::console::argv(path, arguments)?;
+        let mut env = command_environment(&mut fs);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        if let Some(home) = home {
+            machine.bind_files(home, "/home/user", &mut env);
+        }
+        crate::runtime::console::Capture::watch_window(&mut machine);
+        Self::prepare_with(machine, &args, false, env, false, |machine, args, env| {
+            main.enter(machine, args, env)
+        })
+    }
+
     fn command(
         program: &crate::image::command::WindowProgram,
         arguments: &[String],

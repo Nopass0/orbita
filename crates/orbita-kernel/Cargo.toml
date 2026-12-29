@@ -15,7 +15,7 @@ test-source-disk = ["test-source-dynamic", "orbita-linux-abi/source-disk"]
 # Permit additional, individually pinned libraries on the system volume.
 test-source-catalog = ["test-source-dynamic", "orbita-linux-abi/source-catalog", "orbita-compat/source-catalog"]
 # Queue checked source files on the existing private Wayland desktop.
-test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "orbita-shell/source-window", "orbita-compat/source-window"]
+test-source-window = ["test-source-catalog", "orbita-linux-abi/source-window", "orbita-shell/source-window", "orbita-compat/source-window", "orbita-ui/source-window"]
 # The same single-use ring-3 reader, pinned and packaged by the kernel build.
 test-source-embedded = ["test-source-plan", "dep:sha2"]
 # Only the pinned source reader may use a private supervisor-only APP chain.

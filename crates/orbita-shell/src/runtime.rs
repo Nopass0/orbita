@@ -322,10 +322,11 @@ pub trait ShellHost {
     /// Submit a pinned home executable to the one-shot reader. The host
     /// must verify this exact version and the owner's execution rights.
     /// There is no fallback to a package or inherited directory authority.
+    /// An explicit directory is passed separately and rebound on each turn.
     #[cfg(feature = "source-window")]
     fn start_source_window(
         &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
-        _version: Arc<Vec<u8>>, _args: &[String],
+        _version: Arc<Vec<u8>>, _args: &[String], _folder: Option<orbita_fs::DesktopGrant>,
     ) -> Result<(i32, String), String> {
         Err("bg: source window unavailable".into())
     }
@@ -2497,14 +2498,51 @@ mod file_command_tests {
         assert!(!host.background);
     }
 
+    #[cfg(feature = "source-window")]
+    #[test]
+    fn raw_window_gets_only_a_literal_selected_directory_and_no_extra_argument() {
+        let mut fs = volume();
+        fs.create_dir_all("/home/user/app data").unwrap();
+        let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        fs.create_file_path("/home/user/client", raw).unwrap();
+        fs.create_file_path("/home/user/app data/selected", b"ok").unwrap();
+        fs.create_file_path("/home/user/outside", b"private").unwrap();
+        fs.create_symlink_path("/home/user/alias", "/home/user/app data").unwrap();
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let mut host = ManualTestHost::default();
+        for path in [
+            "/home/user", "/home/user/", "/home/user/alias", "/home/user/app data/..",
+            "/home/user/./app data", "/home/user/outside", "/home/user/missing", "app data",
+        ] {
+            let command = format!("bg --window-home '{path}' /home/user/client");
+            assert_ne!(run_with_host(&mut fs, &mut host, &command).0, 0, "{path}");
+            assert!(host.launched.is_none() && !host.background);
+        }
+        let original = fs.file_version("/home/user/client").unwrap();
+        let command = "bg --window-home '/home/user/app data' /home/user/client 'one argument'";
+        assert_eq!(run_with_host(&mut fs, &mut host, command), (0, "selected directory".into()));
+        assert!(Arc::ptr_eq(host.launched.as_ref().unwrap(), &original));
+        assert!(!host.background);
+    }
+
     impl ShellHost for ManualTestHost {
         #[cfg(feature = "source-window")]
         fn start_source_window(
-            &mut self, _: &ShellEnvironment, _: &mut MemoryVolume,
-            path: &str, version: Arc<Vec<u8>>, args: &[String],
+            &mut self, _: &ShellEnvironment, fs: &mut MemoryVolume,
+            path: &str, version: Arc<Vec<u8>>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
         ) -> Result<(i32, String), String> {
             assert!(self.background);
             assert_eq!(path, "/home/user/client");
+            if let Some(folder) = folder {
+                let files = folder.bind(fs).unwrap();
+                let read = orbita_fs::AccessRequest { read: true, write: false, execute: false };
+                assert!(files.lookup("/home/user/selected", read).is_ok());
+                assert!(files.lookup("/home/user/outside", read).is_err());
+                assert!(files.lookup("/home/user/client", read).is_err());
+                assert_eq!(args, ["one argument"]);
+                assert!(self.launched.replace(version).is_none());
+                return Ok((0, "selected directory".into()));
+            }
             assert_eq!(args, ["two words", "--tcp"]);
             assert!(self.launched.replace(version).is_none());
             Ok((0, "private display".into()))

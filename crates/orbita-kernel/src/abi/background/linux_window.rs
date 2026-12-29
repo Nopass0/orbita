@@ -720,7 +720,7 @@ impl Session {
                         Admission::Private => {
                             ParkedDesktop::isolated(window.open_private(args, volume)?)
                         }
-                        Admission::Folder(grant) => match ParkedDesktop::open_in(window.ready()?, args, grant, volume) {
+                        Admission::Folder(grant) => match window.open_in(args, grant, volume) {
                             Ok(app) => app,
                             Err(WindowFailure::Revoked) => return self.revoke(),
                             Err(WindowFailure::Client(error)) => return Err(error),

@@ -30,9 +30,16 @@ mod frames {
         inner: alloc::boxed::Box<dyn SystemPort>,
         calls: Rc<Cell<(usize, usize)>>,
         image_reads: Rc<Cell<usize>>,
+        #[cfg(feature = "source-window")]
+        selection_reads: Rc<Cell<usize>>,
     }
 
     impl SystemPort for CountingSystem {
+        #[cfg(feature = "source-window")]
+        fn pick_source_window(&mut self, path: &str) -> Option<crate::system::source_window::Selection> {
+            self.selection_reads.set(self.selection_reads.get()+1);
+            self.inner.pick_source_window(path)
+        }
         fn info(&self) -> crate::system::SysInfo { self.inner.info() }
         fn exec(&mut self, line: &str) -> crate::system::ExecOutput { self.inner.exec(line) }
         fn exec_at(&mut self, cwd: &mut String, line: &str) -> crate::system::ExecOutput { self.inner.exec_at(cwd, line) }
@@ -67,6 +74,8 @@ mod frames {
         ui: Ui,
         calls: Rc<Cell<(usize, usize)>>,
         image_reads: Rc<Cell<usize>>,
+        #[cfg(feature = "source-window")]
+        selection_reads: Rc<Cell<usize>>,
     }
 
     impl Harness {
@@ -77,11 +86,18 @@ mod frames {
             sys.write_file("/home/user/файл.txt", b"unchanged").unwrap();
             let calls = Rc::new(Cell::new((0, 0)));
             let image_reads = Rc::new(Cell::new(0));
+            #[cfg(feature = "source-window")]
+            let selection_reads = Rc::new(Cell::new(0));
             let mut sys = alloc::boxed::Box::new(CountingSystem {
                 inner: sys, calls: calls.clone(), image_reads: image_reads.clone(),
+                #[cfg(feature = "source-window")]
+                selection_reads: selection_reads.clone(),
             });
             let app = ExplorerApp::new("/home/user", sys.as_mut());
-            Self { app, sys, ui: Ui::new(), calls, image_reads }
+            Self { app, sys, ui: Ui::new(), calls, image_reads,
+                #[cfg(feature = "source-window")]
+                selection_reads,
+            }
         }
 
         fn frame(&mut self, keys: &[(Key, bool)], text: &str, focused: bool) -> Vec<Request> {
@@ -395,6 +411,22 @@ mod frames {
         assert_eq!(h.app.tags.icon(Tag::Work), Icon::IDownload);
         let tags = Tags::decode(&h.sys.read_file(tags::FILE).unwrap());
         assert_eq!(tags.icon(Tag::Work), Icon::IDownload);
+    }
+
+    #[cfg(feature = "source-window")]
+    #[test]
+    fn finding_a_program_looks_it_up_only_when_the_selection_changes() {
+        let mut h = Harness::new();
+        h.sys.write_file("/home/user/weston-simple-shm", b"plain file").unwrap();
+        h.app.reload(h.sys.as_mut());
+        assert_eq!(h.selection_reads.get(), 0);
+        assert!(h.frame(&[(Key::Char('f'), true)], "weston", true).is_empty());
+        assert_eq!(h.selection_reads.get(), 1);
+        assert!(h.frame(&[], "-simple", true).is_empty());
+        for _ in 0..5 { assert!(h.frame(&[], "", true).is_empty()); }
+        assert!(h.frame(&[], "-absent", true).is_empty());
+        assert!(h.app.selected.is_none() && h.app.source.is_none());
+        assert_eq!(h.selection_reads.get(), 1);
     }
 
     #[test]

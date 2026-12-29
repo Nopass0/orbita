@@ -1,5 +1,5 @@
-//! Incremental filename lookup in the current listing. Does not issue
-//! filesystem calls or rebuild every entry when the query changes.
+//! Incremental lookup in the current listing. Only an actual selection
+//! change can inspect a local executable, without reloading the folder.
 
 use super::{AppCx, ExplorerApp};
 use crate::{geom::Rect, icons::Icon, input::Key, tokens::text, ui::TextEdit};
@@ -47,7 +47,11 @@ impl ExplorerApp {
             let index = (1..=count)
                 .map(|step| if back { (from + count - step) % count } else { (from + step) % count })
                 .find(|&i| self.entries[i].name.to_lowercase().contains(&query));
+            #[cfg(feature = "source-window")]
+            let changed = self.selected != index || self.picked.len() != 1 || previous.is_empty();
             self.select_one(index);
+            #[cfg(feature = "source-window")]
+            if changed { self.pick_source(cx); }
             self.reveal_selection = true;
         }
         if self.selected.is_none() {

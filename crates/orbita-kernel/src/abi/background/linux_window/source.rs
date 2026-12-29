@@ -1,6 +1,6 @@
 //! A private source admission retains no disk handle or live login borrow.
 //! The authenticated reader has already exited when the job is queued.
-use super::{Arc, Box, Desktop, MemoryVolume, String, Vec, file::Window, queue_window};
+use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window, queue_window};
 use crate::abi::foreign::source::{launch, micros};
 use orbita_compat::native::image::source::{Launch, authorize};
 use orbita_fs::diskfs::OrbitaDiskFs;
@@ -15,14 +15,14 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub(super) fn open(
-        self: Box<Self>, fs: &mut MemoryVolume, args: &[String],
-    ) -> Result<Desktop<'static>, String> {
+    pub(super) fn admit(
+        self: Box<Self>, fs: &mut MemoryVolume,
+    ) -> Result<SourceWindow, String> {
         // Between queueing and the first root switch the owner may have
         // revoked execute permission, renamed or replaced the original.
         authorize(fs, self.uid, &self.path, &self.program.version())
             .map_err(|_| "source window permission revoked")?;
-        Desktop::open_source(self.program, args)
+        Ok(self.program)
     }
 }
 
@@ -33,6 +33,7 @@ pub(crate) fn start_source(
     uid: u32,
     fs: &mut MemoryVolume,
     (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
+    grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
     // The clock and reader markers use the same clock as the first actual
     // snapshot. Charges for module verification and queueing stay separate.
@@ -61,7 +62,7 @@ pub(crate) fn start_source(
             name: program.name().into(),
             pending: Some(Box::new(Pending { uid, path: path.into(), program })),
         };
-        queue_window(window, args, uid, fs, None)
+        queue_window(window, args, uid, fs, grant)
     })?;
     let (opened, verified, bytes) = counters;
     log_record_fmt(format_args!(

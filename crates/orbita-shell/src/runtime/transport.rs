@@ -113,23 +113,26 @@ pub(super) fn window(
         Ok(source) => source,
         Err(reason) => return CommandResult::err(reason, None),
     };
-    #[cfg(feature = "source-window")]
-    if let Some(version) = source.local_source() {
-        if folder.is_some() || !path.starts_with("/home/user/") || path.ends_with(".orbimg")
-            || name.split('/').any(|part| part == "..")
-        {
-            return CommandResult::err("bg: expected an explicit private home executable", None);
-        }
-        return result(true, name, host.start_source_window(env, fs, &path, version, args));
-    }
     // The folder is an explicit shell operand, never an environment variable
     // or a program argument. Do not normalize a path into a broader grant.
     let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
-    let folder = match folder.map(|path| orbita_fs::DesktopGrant::select(fs, uid, path)).transpose() {
+    let grant = match folder.map(|path| orbita_fs::DesktopGrant::select(fs, uid, path)).transpose() {
         Ok(selected) => selected,
         Err(_) => return CommandResult::err("bg: desktop folder unavailable", None),
     };
-    result(true, name, host.open_window(env, fs, source, args, folder))
+    #[cfg(feature = "source-window")]
+    if let Some(version) = source.local_source() {
+        if !path.starts_with("/home/user/") || path.ends_with(".orbimg")
+            || name.split('/').any(|part| part == "..")
+        {
+            return CommandResult::err("bg: expected an explicit home executable", None);
+        }
+        if folder.is_some_and(|p| !p.starts_with("/home/user/")) {
+            return CommandResult::err("bg: choose a directory inside your home", None);
+        }
+        return result(true, name, host.start_source_window(env, fs, &path, version, args, grant));
+    }
+    result(true, name, host.open_window(env, fs, source, args, grant))
 }
 
 const CONSOLE_UNAVAILABLE: &str =

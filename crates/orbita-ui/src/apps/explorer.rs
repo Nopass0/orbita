@@ -59,6 +59,8 @@ pub struct ExplorerApp {
     scroll: f32,
     usage: (u64, u64),
     context: Target,
+    #[cfg(feature = "source-window")]
+    source: Option<crate::system::source_window::Selection>,
     tag: Option<Tag>,
     tags: Tags,
     thumbnails: previews::Previews,
@@ -104,6 +106,8 @@ impl ExplorerApp {
             scroll: 0.0,
             usage: (0, 0),
             context: Target::Background,
+            #[cfg(feature = "source-window")]
+            source: None,
             tag: None,
             tags: Tags::default(),
             thumbnails: previews::Previews::default(),
@@ -153,6 +157,8 @@ impl ExplorerApp {
             }
         }
         // Indices only identify entries within one fresh listing.
+        #[cfg(feature = "source-window")]
+        { self.source = None; }
         self.thumbnails = previews::Previews::default();
         self.touch_start = None;
         self.stats = self.entries.iter().fold((0,0u64), |(folders,size), e| {
@@ -197,10 +203,25 @@ impl ExplorerApp {
     }
 
     fn select_one(&mut self, index: Option<usize>) {
+        #[cfg(feature = "source-window")]
+        if index != self.selected { self.source = None; }
         self.selected = index;
         self.anchor = index;
         self.picked.clear();
         self.picked.extend(index);
+    }
+
+    /// Classify the selected item once. Painting, hovering and activation
+    /// never resolve a new version of a previously selected path.
+    #[cfg(feature = "source-window")]
+    fn pick_source(&mut self, cx: &mut AppCx) {
+        self.source = None;
+        if !cx.ui.touch && self.picked.len() == 1
+            && let Some(item) = self.selected.and_then(|index| self.entries.get(index))
+            && !item.is_dir && !item.name.contains('.')
+        {
+            self.source = cx.sys.pick_source_window(&join_path(&self.path, &item.name));
+        }
     }
 
     fn pick(&mut self, i: usize, ctrl: bool, shift: bool) {
@@ -243,8 +264,19 @@ impl ExplorerApp {
         if e.is_dir {
             self.go(&full, cx.sys);
         } else {
-            open_document(full, cx.requests);
+            self.open_from_files(full, cx);
         }
+    }
+
+    fn open_from_files(&mut self, path: String, cx: &mut AppCx) {
+        #[cfg(feature = "source-window")]
+        if let Some(selection) = self.source.as_mut()
+            .filter(|s| !cx.ui.touch && self.picked.len() == 1 && s.matches(&path))
+        {
+            selection.failure = cx.sys.start_picked_source(&path, selection).err();
+            return;
+        }
+        open_document(path, cx.requests);
     }
 
     /// Тело проводника.
@@ -267,6 +299,8 @@ impl ExplorerApp {
             if compact {return;}
         }
         let show_status = d.status || self.location_error().is_some() || self.find.is_some();
+        #[cfg(feature = "source-window")]
+        let show_status = show_status || self.source.is_some();
         let (main_area, status) = rest.split_bottom(if show_status { 32. } else { 0. });
         let info_w = if compact {0.} else {d.inspector_width(main_area.w,main_area.h)};
         let (main_area, info) = main_area.split_right(info_w);
@@ -294,6 +328,8 @@ impl ExplorerApp {
                         };
                         self.reveal_selection=true;
                         self.pick(next,false,k.mods.shift);
+                        #[cfg(feature = "source-window")]
+                        if k.mods.shift { self.source = None; } else { self.pick_source(cx); }
                     }
                     Key::Enter => {
                         if let Some(s) = self.selected {
@@ -306,6 +342,8 @@ impl ExplorerApp {
                     }
                     Key::Delete => self.delete_selected(cx),
                     Key::Char('a') if k.mods.ctrl && n > 0 => {
+                        #[cfg(feature = "source-window")]
+                        { self.source = None; }
                         self.picked = (0..n).collect();
                         self.selected = self.selected.or(Some(0));
                         self.anchor = self.selected;
@@ -346,7 +384,7 @@ impl ExplorerApp {
             },
             Some(Action::Open) => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
-                Target::File { path, .. } => open_document(path, cx.requests),
+                Target::File { path, .. } => self.open_from_files(path, cx),
                 Target::Background => {}
             },
             Some(Action::ShareWithApp) => if let Some(path) = target.path() {

@@ -187,11 +187,19 @@ fn main() {
             || action.starts_with("seed-source-linked-dd=")
             || action.starts_with("seed-source-linked-bc=")
             || action.starts_with("seed-source-window=")
+            || action.starts_with("seed-source-folder=")
             || action.starts_with("seed-source-window-denied=") => {
-            // Only the original command and pinned system files enter
-            // this volume. A window runs as the first shell command.
-            let window = action.starts_with("seed-source-window");
-            let client = if window { "/home/user/weston-simple-shm" } else { "/home/user/old" };
+            // No converted main or setup command. The folder variant
+            // includes two data files, one inside the grant and one outside.
+            let folder = action.starts_with("seed-source-folder=");
+            let window = action.starts_with("seed-source-window") || folder;
+            let client = if folder {
+                "/home/user/orb-folder"
+            } else if window {
+                "/home/user/weston-simple-shm"
+            } else {
+                "/home/user/old"
+            };
             let dir = std::path::Path::new(action.split_once('=').unwrap().1);
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test directory");
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
@@ -219,6 +227,12 @@ fn main() {
                     ("wayland", "/system/lib/x86-64/libwayland-client.so.0.orbimg", 77192),
                 ]);
             }
+            if folder {
+                files.extend([
+                    ("seed", "/home/user/grant/seed", 9),
+                    ("outer", "/home/user/outer", 7),
+                ]);
+            }
             if action.starts_with("seed-source-linked-bc=") {
                 files.extend([
                     ("sample", "/home/user/sample", 8192),
@@ -235,7 +249,7 @@ fn main() {
                 assert!(fs.write_file(&mut image, target, &data));
                 assert_eq!(fs.read_file(&mut image, target).as_deref(), Some(data.as_slice()));
             }
-            if action.starts_with("seed-source-window=") {
+            if folder || action.starts_with("seed-source-window=") {
                 save_launch_mode(&mut fs, &mut image, &[client]);
             }
             image.0.sync_all().unwrap();

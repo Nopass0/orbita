@@ -52,6 +52,56 @@ class SourceWindow(unittest.TestCase):
         self.assertEqual(result["system_requests"], 11)
         self.assertNotIn("system_requests", check(TRACE.replace(DISK, ""), batched=False))
 
+    def test_real_files_gesture_bound_to_the_source_pid_and_frame(self):
+        launch = "desktop: files source queued pid=2 request_us=900\n"
+        trace = TRACE.replace(DISPLAY, launch + DISPLAY)
+
+        def files(log, mode="normal"):
+            return API["metrics"](log, mode=mode, embedded=True, reader_profile="both",
+                                  batched=mode == "normal", changed=.0712 if mode == "normal" else 0,
+                                  files_gesture=True)
+
+        ok = files(trace.replace("\n", "\r\n"))
+        self.assertEqual((ok["launch_via"], ok["activation_to_source_us"]), ("files", 100))
+        self.assertEqual(ok["activation_to_frame_us"], 16100)
+        with self.assertRaises(ValueError):
+            check(trace)
+        for bad in (TRACE, trace + launch, trace + "desktop: builtin terminal opened window=5\n",
+                    trace + "shell-clock: foreground\n", trace.replace("request_us=900", "request_us=1001"),
+                    trace.replace("queued pid=2", "queued pid=3"),
+                    trace.replace("queued pid=2", "access pid=0"),
+                    BOOT + launch + TRACE[len(BOOT):], TRACE + launch):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                files(bad)
+        denied = "desktop: files source access pid=0 request_us=901\n"
+        refused = denied.replace("access", "unavailable")
+        self.assertTrue(files(BOOT + denied, "noexec")["rejected_before_reader"])
+        for mode in ("bad-ffi", "bad-wayland"):
+            self.assertTrue(files(BOOT + REFUSE + READER + refused, mode)["rejected_at_admission"])
+            for wrong in (denied, launch, "", refused * 2):
+                with self.assertRaises(ValueError):
+                    files(BOOT + REFUSE + READER + wrong, mode)
+        for wrong in (refused, denied + READER, denied + DISPLAY, "", denied * 2):
+            with self.assertRaises(ValueError):
+                files(BOOT + wrong, "noexec")
+
+    def test_double_click_requires_one_visible_selected_file(self):
+        pixels = bytearray(1920 * 1080 * 3)
+        shot = (1920, 1080, pixels)
+        select = API["selected_tile"]
+        for invalid in (shot, (1080, 1920, pixels), (1920, 1080, b"")):
+            with self.assertRaises(ValueError):
+                select(invalid)
+        for x in (760, 1018):
+            for y in range(490, 590):
+                for col in (x - 45, x + 45):
+                    i = (1920 * y + col) * 3
+                    pixels[i:i + 3] = bytes([32, 48, 81])
+            if x == 760:
+                self.assertEqual(select(shot), (760, 540))
+        with self.assertRaises(ValueError):
+            select(shot)
+
     def test_missing_duplicated_or_disordered_markers_never_count_as_activity(self):
         for marker in TRACE.splitlines(keepends=True):
             for copy in ["", marker * 2]:

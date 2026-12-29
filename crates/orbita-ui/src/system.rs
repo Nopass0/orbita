@@ -12,6 +12,8 @@
 extern crate alloc;
 
 mod file_snapshot;
+#[cfg(feature = "source-window")]
+pub mod source_window;
 pub mod vpn;
 /// Bounded document-worker messages and cancellation.
 pub mod script;
@@ -498,6 +500,16 @@ pub trait SystemPort {
     /// a process loader return None to support the in-memory UI emulator.
     /// The reserved ID ties early exit and cancellation to the initiating window.
     fn start_window(&mut self, _name: &str, _arg: Option<&str>, _reserved: u64) -> Option<Result<u32, String>> { None }
+
+    /// Keep only the identity of the file selected explicitly in Files.
+    #[cfg(feature = "source-window")]
+    fn pick_source_window(&mut self, _path: &str) -> Option<source_window::Selection> { None }
+
+    /// Consume one Files gesture. No command line, network, or folder grant.
+    #[cfg(feature = "source-window")]
+    fn start_picked_source(
+        &mut self, _path: &str, _selection: &source_window::Selection,
+    ) -> Result<u32, source_window::Failure> { Err(source_window::Failure::Unavailable) }
 
     /// Launch the registered Telegram once with outbound public TCP. Only
     /// the dedicated user action may request this. No package argument,

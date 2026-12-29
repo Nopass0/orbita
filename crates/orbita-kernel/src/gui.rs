@@ -318,6 +318,43 @@ impl SystemPort for KernelPort {
         crate::abi::linux_window::icon(name)
     }
 
+    #[cfg(feature = "test-source-window")]
+    fn pick_source_window(&mut self, path: &str) -> Option<orbita_ui::system::source_window::Selection> {
+        // SAFETY: Files callbacks run on the BSP during desktop.frame with
+        // exclusive volume access. No reference survives the gesture.
+        let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        orbita_ui::system::source_window::Selection::capture(unsafe { &mut *self.k.fs }, uid, path)
+    }
+
+    #[cfg(feature = "test-source-window")]
+    fn start_picked_source(
+        &mut self, path: &str, selection: &orbita_ui::system::source_window::Selection,
+    ) -> Result<u32, orbita_ui::system::source_window::Failure> {
+        use orbita_ui::system::source_window::Failure;
+        let request = crate::abi::foreign::source::micros();
+        let result = (|| {
+            // SAFETY: same exclusive GUI boundary as execute_shell. The
+            // disk and RAM volume are disjoint and borrowed for this call.
+            let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+            let fs = unsafe { &mut *self.k.fs };
+            let version = selection.resolve(fs, uid, path)?;
+            let (system, disk, _) = unsafe { &mut *self.k.disk }.as_mut().ok_or(Failure::Unavailable)?;
+            crate::abi::linux_window::start_source(path, version, &[], uid, fs, (&*system, disk), None)
+                .map_err(|_| Failure::Unavailable)
+        })();
+        let pid = result.unwrap_or(0);
+        let status = match result {
+            Ok(_) => "queued",
+            Err(Failure::Changed) => "changed",
+            Err(Failure::Access) => "access",
+            Err(Failure::Unavailable) => "unavailable",
+        };
+        orbita_platform::log_record_fmt(format_args!(
+            "desktop: files source {status} pid={pid} request_us={request}",
+        ));
+        result
+    }
+
     fn start_telegram_online(&mut self, reserved: u64) -> Option<Result<u32, String>> {
         Some(self.start_telegram(reserved, true))
     }

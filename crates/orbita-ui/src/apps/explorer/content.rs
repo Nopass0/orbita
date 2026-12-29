@@ -361,6 +361,12 @@ impl ExplorerApp {
             if !start || ctrl || shift || !self.picked.contains(&i) {
                 self.pick(i, ctrl, shift);
             }
+            // Select once on the first press. Never resolve a fresh file
+            // at the same path on the second half of a double-click.
+            #[cfg(feature = "source-window")]
+            if open.is_none() || cx.ui.touch {
+                if ctrl || shift { self.source = None; } else { self.pick_source(cx); }
+            }
             if start && self.picked.contains(&i) {
                 let names=self.picked.iter().filter_map(|&pos|self.entries.get(pos))
                     .map(|entry|entry.name.clone()).collect();
@@ -385,12 +391,24 @@ impl ExplorerApp {
                 .map_or(Target::Background, |e| {
                     Target::entry(join_path(&self.path, &e.name), e, cx.sys.nearby().is_some_and(|l| l.status().online), cx.ui.has_file_recipients())
                 });
-            cx.ui.open_keyboard_popup(
-                ctx_id,
-                cx.ui.mouse,
-                254.,
-                self.context.items_in(&self.tags, lang),
-            );
+            let items = self.context.items_in(&self.tags, lang);
+            #[cfg(feature = "source-window")]
+            let items = {
+                let mut items = items;
+                if let Some(source) = &self.source
+                    && self.context.path().is_some_and(|p| source.matches(p))
+                    && self.context.choice(0) == Some(Action::Open)
+                    && let Some(item) = items.first_mut()
+                {
+                    item.label = if source.permitted() {
+                        lang.text("Запустить в окне", "Run in window")
+                    } else {
+                        lang.text("Открыть", "Open")
+                    }.into();
+                }
+                items
+            };
+            cx.ui.open_keyboard_popup(ctx_id, cx.ui.mouse, 254., items);
         }
         if let Some(choice) = cx.ui.take_popup_path(ctx_id) {
             self.context_action(choice, cx);
@@ -411,6 +429,10 @@ impl ExplorerApp {
         );
         let mut y;
         let mut open = false;
+        #[cfg(feature = "source-window")]
+        let mut action = None;
+        #[cfg(not(feature = "source-window"))]
+        let action: Option<(&str, Icon)> = None;
         let name;
         let values;
         let mut tagline = None;
@@ -429,8 +451,18 @@ impl ExplorerApp {
             y = icon_zone.bottom();
             name = e.name.as_str();
             let path = join_path(&self.path, &e.name);
+            let kind = local_kind(e, lang);
+            #[cfg(feature = "source-window")]
+            let kind = if let Some(source) = self.source.as_ref().filter(|s| !cx.ui.touch && s.matches(&path)) {
+                if source.permitted() {
+                    action = Some((lang.text("Запустить", "Run"), Icon::IPlay));
+                }
+                lang.text("Программа Linux", "Linux program")
+            } else {
+                kind
+            };
             values = [
-                (lang.text("Тип", "Kind"), String::from(local_kind(e, lang))),
+                (lang.text("Тип", "Kind"), String::from(kind)),
                 (
                     lang.text("Размер", "Size"),
                     if e.is_dir {
@@ -549,10 +581,10 @@ impl ExplorerApp {
                 .button(
                     cx.id("info-open"),
                     button,
-                    lang.text("Открыть", "Open"),
+                    action.map_or(lang.text("Открыть", "Open"), |(text, _)| text),
                     ButtonKind::Primary,
                     ButtonSize::Md,
-                    None,
+                    action.map(|(_, icon)| icon),
                 )
                 .clicked
             {
@@ -596,6 +628,17 @@ impl ExplorerApp {
         }
         if let Some(err) = self.location_error() {
             cx.ui.p.text_in(area, &text::BODY_SM, err, t.danger, 0.);
+            return;
+        }
+        #[cfg(feature = "source-window")]
+        if !cx.ui.touch && let Some(reason) = self.source.as_ref().and_then(|s| s.failure) {
+            use crate::system::source_window::Failure;
+            let message = match reason {
+                Failure::Changed => lang.text("Файл изменился. Выберите его снова.", "File changed. Select it again."),
+                Failure::Access => lang.text("Нет разрешения на запуск файла.", "No permission to run this file."),
+                Failure::Unavailable => lang.text("Приложение или его библиотеки недоступны.", "Application or libraries unavailable."),
+            };
+            cx.ui.p.text_in(area, &text::BODY_SM, message, t.warning, 0.);
             return;
         }
         let summary = if !self.picked.is_empty() {

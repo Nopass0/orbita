@@ -198,15 +198,15 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     #[cfg(feature = "test-source-window")]
     fn start_source_window(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
-        path: &str, source: Arc<Vec<u8>>, args: &[String],
+        path: &str, source: Arc<Vec<u8>>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
     ) -> Result<(i32, String), String> {
         if self.background != Some(true) {
             return Err("Wayland requires a desktop background job".into());
         }
-        let uid = env.login_uid().unwrap_or(1000);
+        let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
         let (disk_fs, disk) = self.system_disk.as_mut().ok_or("bg: system components unavailable")?;
         let pid = crate::abi::linux_window::start_source(
-            path, source, args, uid, fs, (&**disk_fs, &mut **disk),
+            path, source, args, uid, fs, (&**disk_fs, &mut **disk), folder,
         )?;
         Ok((0, format!("wayland started pid={pid}")))
     }

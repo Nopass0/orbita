@@ -1,6 +1,6 @@
 //! Keep a large package transfer off the synchronous shell launch path.
 //! The owner is the original desktop job. No staging file or second task.
-use super::{Desktop, MemoryVolume, String, WindowProgram};
+use super::{Desktop, DesktopGrant, MemoryVolume, ParkedDesktop, String, WindowFailure, WindowProgram};
 use orbita_shell::{WindowRead, WindowSource};
 
 pub(super) enum Window {
@@ -44,7 +44,7 @@ impl Window {
             Self::Checked(program) => Ok(program),
             Self::Loading { .. } => Err("incomplete window file"),
             #[cfg(feature = "test-source-window")]
-            Self::Source { .. } => Err("a source window cannot receive a folder grant"),
+            Self::Source { .. } => Err("a source window has no v5 package"),
         }
     }
 
@@ -62,9 +62,22 @@ impl Window {
         #[cfg(feature = "test-source-window")]
         if let Self::Source { pending, .. } = self {
             let launch = pending.take().ok_or("source window already started")?;
-            return launch.open(_volume, args);
+            return Desktop::open_source(launch.admit(_volume)?, args);
         }
         Desktop::open_command(self.ready()?, args)
+    }
+
+    pub(super) fn open_in(
+        &mut self, args: &[String], grant: DesktopGrant, volume: &mut MemoryVolume,
+    ) -> Result<ParkedDesktop, WindowFailure> {
+        #[cfg(feature = "test-source-window")]
+        if let Self::Source { pending, .. } = self {
+            let launch = pending.take().ok_or(WindowFailure::Revoked)?;
+            let program = launch.admit(volume).map_err(|_| WindowFailure::Revoked)?;
+            return ParkedDesktop::open_source_in(program, args, grant, volume);
+        }
+        let program = self.ready().map_err(|error| WindowFailure::Client(error.into()))?;
+        ParkedDesktop::open_in(program, args, grant, volume)
     }
 
     pub(super) fn advance(&mut self) -> Result<bool, &'static str> {
