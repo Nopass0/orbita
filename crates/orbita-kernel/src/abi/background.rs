@@ -202,6 +202,10 @@ fn launch(
         #[cfg(feature = "v8-runtime")]
         worker,
     )?;
+    #[cfg(feature = "desktop-usb-profile")]
+    let mut job = job;
+    #[cfg(feature = "desktop-usb-profile")]
+    if let Some(session) = job.linux.as_mut() { session.profile_queued(pid); }
     JOBS.lock().push_back(job);
     Ok(pid)
 }
@@ -1154,7 +1158,12 @@ pub(crate) fn sync_windows(
                 let (w, h) = image.dimensions();
                 orbita_platform::log_line_fmt(format_args!("desktop: media image {w}x{h}"));
             }
-            updated |= view.present_frame(image);
+            let presented = view.present_frame(image);
+            updated |= presented;
+            #[cfg(feature = "desktop-usb-profile")]
+            if presented && let Some(session) = job.linux.as_mut() {
+                session.profile_presented(b.owner);
+            }
         }
         if let Some(pref) = b.preference.take() {
             let _ = Desktop::shell_command(&mut desktop.settings, &pref);

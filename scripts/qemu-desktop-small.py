@@ -13,6 +13,7 @@ import runpy
 import time
 
 import desktop_usb
+import desktop_usb_profile as profile
 from gui_fixture import actions, arguments, changed, run
 
 USB = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-usb.py")))
@@ -72,6 +73,19 @@ def motion(first, later, center):
     return changed(first, later, (x-160, y-160, x+160, y+160))
 
 
+def stationary_motion(capture):
+    """Use a separate, fixed-position pair after the shell opening transition."""
+    for _ in range(5):
+        still = capture("stable")
+        center = window(still)
+        if center is None:
+            continue
+        ratio = motion(still, capture("moving"), center)
+        if ratio > .12:
+            return center, ratio
+    raise ValueError("no animation inside the stationary Weston client")
+
+
 def lifecycle(before, running, after):
     """Require one release job between the Files gesture and a single Escape."""
     USB["cold"](before)
@@ -103,7 +117,7 @@ def verify_reads(baseline, observed):
     return size, count
 
 
-def exercise(qmp, out, root, verifier, *, path, pins):
+def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "small")
     before, target = USB["select"](qmp, serial, key, capture, name=path.name, run_button=True)
@@ -133,24 +147,34 @@ def exercise(qmp, out, root, verifier, *, path, pins):
             break
     else:
         raise TimeoutError("no Weston frame on the desktop")
-    for _ in range(5):
-        second = capture("moving")
-        ratio = motion(first, second, center)
-        if ratio > .12:
-            break
-    else:
-        raise ValueError("no animation inside the Weston client")
+    # Keep the first visible sample and time even if the window was still
+    # scaling. Only compare stationary frames for the animation assertion.
+    first_center = center
+    first_bytes, first_operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
+    center, ratio = stationary_motion(capture)
     running = serial.read_text(errors="replace")
     USB["boot_state"](running)
     pressed = time.monotonic_ns()
     key("esc")
     wait(EXIT, 60)
-    closed = capture("closed")
-    gone = time.monotonic_ns()
-    if window(closed) or not start < released < opened < visible < pressed < gone:
+    exited = time.monotonic_ns()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        closed = capture("closed", settle=False)
+        gone = time.monotonic_ns()
+        if window(closed) is None:
+            break
+    else:
+        raise TimeoutError("window remained visible after exit")
+    if not start < released < opened < visible < pressed < exited <= gone:
         raise ValueError("window remained open or host observations reordered")
-    pid = lifecycle(before, running, serial.read_text(errors="replace"))
+    final = serial.read_text(errors="replace")
+    pid = lifecycle(before, running, final)
+    modules = sum(pin[0] for _, _, _, pin, _ in USB["FILES"]["COMPONENTS"])
+    guest = profile.read(before, running, pid, 0, modules, expected=usb_profile, final=final)
     reads, operations = verify_reads(baseline, DISK["media_stats"](qmp, operations=True))
+    if reads < first_bytes or operations < first_operations:
+        raise ValueError("USB statistics went backwards after the first frame")
     medium = root / "packages.img"
     BUILD["require_archive_only"](desktop_usb.partition(medium), embedded=BUILD["VOLUME"] not in pins)
     for name, pin in pins.items():
@@ -161,10 +185,15 @@ def exercise(qmp, out, root, verifier, *, path, pins):
                   launched_from="files", run_clicks=1, escape_strokes=1, exit=0, network=False,
                   device_writes=0, device_reads_after_selection_bytes=reads,
                   device_read_operations_after_selection=operations,
-                  center=center, changed_fraction=round(ratio, 5),
+                  device_reads_through_first_frame_bytes=first_bytes,
+                  device_read_operations_through_first_frame=first_operations,
+                  first_center=first_center, center=center, changed_fraction=round(ratio, 5),
                   host_observed_ns=dict(press_to_window_log=opened-start, run_hold=released-start,
                                         press_to_first_frame=visible-start,
-                                        release_to_first_frame=visible-released, escape_to_closed=gone-pressed))
+                                        release_to_first_frame=visible-released,
+                                        escape_to_exit_log=exited-pressed, escape_to_closed=gone-pressed))
+    if guest:
+        report["guest_start"] = guest
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print("DESKTOP_SMALL_FILES_PASS", json.dumps(report), flush=True)
 
@@ -192,12 +221,16 @@ def boot_trial(args):
         pins.update(expected)
 
     args.pkg = media
-    return lambda *a: exercise(*a, path=path, pins=pins)
+    return lambda *a: exercise(*a, path=path, pins=pins, usb_profile=getattr(args, "usb_profile", False))
 
 
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", type=Path, help="optionally include the pinned desktop.tar")
+    parser.add_argument("--usb-profile", action="store_true",
+                        help="verify launch stages for a client using only embedded libraries")
     args = parser.parse_args()
+    if args.usb_profile and args.system is not None:
+        parser.error("--usb-profile requires a client-only USB medium")
     run(args, boot_trial(args), network=False, cpus=1, memory_mib=3072, usb_boot=True)

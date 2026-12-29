@@ -137,6 +137,7 @@ fn check_file(
 #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
 pub(crate) fn open_file(
     fs: &mut MemoryVolume, uid: u32, path: &str, version: Arc<dyn orbita_fs::FileSource>,
+    #[cfg(feature = "desktop-usb-profile")] boundaries: &mut [u64; 2],
 ) -> Result<SourceWindow, String> {
     let began = micros();
     check_file(fs, uid, path, &version)?;
@@ -160,6 +161,8 @@ pub(crate) fn open_file(
     #[cfg(feature = "test-source-desktop-volume")]
     let reused = system.reused_transfer();
     let program = SourceWindow::application_file(image, path, system)?;
+    #[cfg(feature = "desktop-usb-profile")]
+    { *boundaries = [checked, loaded]; }
     if cfg!(feature = "test-kit") {
         log_record_fmt(format_args!(
             "desktop-source: reader={pid} prefix={prefix} regions={regions} imports={imports} system_bytes={} checked_us={checked} loaded_us={loaded} ready_us={}",

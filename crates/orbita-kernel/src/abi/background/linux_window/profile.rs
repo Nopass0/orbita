@@ -1,0 +1,77 @@
+//! Per-launch USB timings. Observe the actual live owner, never a global
+//! "last launch". No file, argument, frame or app-controlled text is retained.
+mod timing;
+
+use super::{Session, Source, file::Window};
+use crate::abi::foreign::source::micros;
+pub(super) use timing::Timing;
+
+impl Window {
+    fn timeline(&mut self) -> Option<&mut Timing> {
+        match self {
+            Self::Source { profile, .. } => profile.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn profile_checked(&mut self, start: u64) {
+        if let Some(t) = self.timeline() {
+            t.checking(start);
+            t.opening(micros());
+        }
+    }
+
+    pub(super) fn profile_mapped(&mut self) {
+        if let Some(t) = self.timeline() {
+            t.mapped(micros());
+        }
+    }
+}
+
+impl Source {
+    fn timeline(&mut self) -> Option<&mut Timing> {
+        match self {
+            Self::Window(window, ..) => window.timeline(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn profile_turn(&mut self, start: Option<u64>) {
+        if let Some(start) = start
+            && let Some(t) = self.timeline()
+        {
+            t.turn(start, micros());
+        }
+    }
+
+    pub(super) fn profile_begin(&mut self) -> Option<u64> {
+        self.timeline().map(|_| micros())
+    }
+
+    pub(super) fn profile_accepted(&mut self) {
+        if let Some(t) = self.timeline() {
+            t.accepted(micros());
+        }
+    }
+}
+
+impl Session {
+    pub(in crate::abi::background) fn profile_queued(&mut self, pid: u32) {
+        if let Some(t) = self.source.timeline() {
+            t.queued(pid, micros());
+        }
+    }
+
+    /// Only after NativeView accepts a real frame of the same owner. This
+    /// point precedes desktop composition, scanout and external observation.
+    pub(in crate::abi::background) fn profile_presented(&mut self, owner: u32) {
+        let Source::Window(Window::Source { profile, .. }, ..) = &mut self.source else {
+            return;
+        };
+        if let Some(mut t) = profile.take()
+            && let Some(receipt) = t.presented(owner, self.frames, micros())
+        {
+            orbita_platform::log_record_fmt(format_args!("{receipt}"));
+        }
+    }
+}

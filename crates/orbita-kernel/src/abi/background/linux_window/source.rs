@@ -2,8 +2,10 @@
 //! The authenticated reader has already exited when the job is queued.
 use super::{Arc, Box, DesktopGrant, MemoryVolume, String, Vec, file::Window, queue_window};
 use crate::abi::foreign::source::{Authority, launch};
-#[cfg(feature = "test-source-window")]
+#[cfg(any(feature = "test-source-window", feature = "desktop-usb-profile"))]
 use crate::abi::foreign::source::micros;
+#[cfg(feature = "desktop-usb-profile")]
+use super::profile::Timing;
 use orbita_compat::native::image::source::Launch;
 #[cfg(not(feature = "desktop-source-window"))]
 use orbita_fs::diskfs::OrbitaDiskFs;
@@ -44,6 +46,8 @@ pub(crate) fn start_mounted(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String], uid: u32,
     fs: &mut MemoryVolume, grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
+    #[cfg(feature = "desktop-usb-profile")]
+    let began = micros();
     #[cfg(feature = "desktop-usb-files")]
     if source.range_len().is_some_and(|len| len < orbita_compat::MAX_FILE) {
         use orbita_compat::native::image::source::CompactFile;
@@ -51,18 +55,37 @@ pub(crate) fn start_mounted(
             .map_err(|_| "bg: mounted program unavailable")?;
         let file = CompactFile::read(fs, uid, path, source, &boot)
             .map_err(|_| "bg: cannot read selected program")?;
-        return start_client(path, file.bytes(), args, uid, fs, grant, Authority::Usb(file));
+        return start_client(
+            path, file.bytes(), args, uid, fs, grant, Authority::Usb(file),
+            #[cfg(feature = "desktop-usb-profile")]
+            Some((began, micros())),
+        );
     }
-    let program = crate::abi::foreign::source::desktop::open_file(fs, uid, path, source)?;
-    queue_desktop(path, program, args, uid, fs, grant)
+    #[cfg(feature = "desktop-usb-profile")]
+    let mut boundaries = [0; 2];
+    let program = crate::abi::foreign::source::desktop::open_file(
+        fs, uid, path, source,
+        #[cfg(feature = "desktop-usb-profile")]
+        &mut boundaries,
+    )?;
+    #[cfg(feature = "desktop-usb-profile")]
+    let profile = Timing::disk(began, boundaries, micros(), program.system_bytes());
+    queue_desktop(
+        path, program, args, uid, fs, grant,
+        #[cfg(feature = "desktop-usb-profile")]
+        Some(Box::new(profile)),
+    )
 }
 
 #[cfg(any(feature = "test-source-desktop", feature = "desktop-usb-files"))]
 fn queue_desktop(
     path: &str, program: SourceWindow, args: &[String], uid: u32, fs: &mut MemoryVolume,
     grant: Option<DesktopGrant>,
+    #[cfg(feature = "desktop-usb-profile")] profile: Option<Box<Timing>>,
 ) -> Result<u32, String> {
     let window = Window::Source {
+        #[cfg(feature = "desktop-usb-profile")]
+        profile,
         name: program.name().into(),
         pending: Some(Box::new(Pending { uid, path: path.into(), program, authority: None })),
     };
@@ -87,13 +110,19 @@ pub(crate) fn start_source(
         || orbita_compat::native::image::source::mounted_program(path)
     {
         let program = crate::abi::foreign::source::desktop::open(fs, uid, path, version)?;
-        return queue_desktop(path, program, args, uid, fs, grant);
+        return queue_desktop(
+            path, program, args, uid, fs, grant,
+            #[cfg(feature = "desktop-usb-profile")]
+            None,
+        );
     }
     start_client(
         path, version, args, uid, fs,
         #[cfg(not(feature = "desktop-source-window"))]
         (system, disk),
         grant, Authority::Home,
+        #[cfg(feature = "desktop-usb-profile")]
+        None,
     )
 }
 
@@ -102,6 +131,7 @@ fn start_client(
     #[cfg(not(feature = "desktop-source-window"))]
     (system, disk): (&OrbitaDiskFs, &mut crate::disk::SystemDisk),
     grant: Option<DesktopGrant>, authority: Authority,
+    #[cfg(feature = "desktop-usb-profile")] compact: Option<(u64, u64)>,
 ) -> Result<u32, String> {
     // The clock and reader markers use the same clock as the first actual
     // snapshot. Charges for module verification and queueing stay separate.
@@ -113,7 +143,7 @@ fn start_client(
         let Launch::Linked(main) = entry else {
             return Err("bg: expected a linked Wayland client".into());
         };
-        #[cfg(feature = "test-source-window")]
+        #[cfg(any(feature = "test-source-window", feature = "desktop-usb-profile"))]
         let opened = micros();
         #[cfg(all(feature = "test-source-disk", not(feature = "desktop-source-window")))]
         let disk = &mut crate::disk::LinkedReader(disk);
@@ -135,6 +165,10 @@ fn start_client(
             counts = Some(program.disk_counts());
         }
         let window = Window::Source {
+            #[cfg(feature = "desktop-usb-profile")]
+            profile: compact.map(|(began, resident)| Box::new(
+                Timing::compact(began, resident, opened, micros(), program.system_bytes())
+            )),
             name: program.name().into(),
             pending: Some(Box::new(Pending {
                 uid, path: path.into(), program, authority: Some(authority),

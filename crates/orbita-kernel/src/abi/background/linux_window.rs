@@ -3,6 +3,8 @@
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
 mod file;
+#[cfg(feature = "desktop-usb-profile")]
+mod profile;
 #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
 mod source;
 #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
@@ -843,6 +845,8 @@ impl Session {
                         },
                         Admission::Started => return Err("window admission consumed".into()),
                     };
+                    #[cfg(feature = "desktop-usb-profile")]
+                    window.profile_mapped();
                     #[cfg(all(feature = "command-pages", feature = "test-kit"))]
                     if let Some(pages) = app.command_pages() {
                         log_line_fmt(format_args!(
@@ -959,10 +963,14 @@ impl Session {
         } else {
             None
         };
+        #[cfg(feature = "desktop-usb-profile")]
+        let usb_turn = if self.frames == 0 { self.source.profile_begin() } else { None };
         #[cfg(feature = "test-kit")]
         let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
         #[cfg(not(feature = "test-kit"))]
         let step = app.advance_canvas(volume, core::slice::from_ref(&event), 12);
+        #[cfg(feature = "desktop-usb-profile")]
+        self.source.profile_turn(usb_turn);
         #[cfg(feature = "test-owner-profile")]
         drop(owner_turn);
         let step = match step {
@@ -1012,6 +1020,8 @@ impl Session {
                 show(&self.source)?;
             }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
+                #[cfg(feature = "desktop-usb-profile")]
+                if self.frames == 0 { self.source.profile_accepted(); }
                 // Only an accepted snapshot can seed a later partial update.
                 app.recycle(frame);
                 self.frames += 1;

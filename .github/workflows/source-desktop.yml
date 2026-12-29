@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Compare real Files launches on protected USB (requires disk and usb, leave test options off)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -214,7 +214,14 @@ jobs:
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
-          if [[ "$RELEASE_PAIR" == compact-names ]]; then
+          if [[ "$RELEASE_PAIR" == compact-profile || "$RELEASE_PAIR" == usb-profile ]]; then
+            PYTHONPATH=scripts python3 -B -m unittest test_desktop_usb_profile
+            rustc --edition=2024 -Dwarnings --test crates/orbita-kernel/src/abi/background/linux_window/profile/timing.rs \
+              -o target/usb-startup-tests
+            target/usb-startup-tests --test-threads=1
+          fi
+          if [[ "$RELEASE_PAIR" == compact-names || "$RELEASE_PAIR" == compact-profile ]]; then
+            if [[ "$RELEASE_PAIR" == compact-profile ]]; then features+=,desktop-usb-profile; fi
             cargo test --locked -p orbita-compat --lib --features source-window,source-desktop-disk
             cargo test --locked -p orbita-shell --lib --features source-desktop-disk
             cargo test --locked -p orbita-ui --lib --no-default-features --features source-desktop-disk -- source_window
@@ -225,6 +232,7 @@ jobs:
           fi
           control=base
           case "$RELEASE_PAIR" in
+            usb-profile) extra=desktop-usb-profile ;;
             gdtr) extra=desktop-owner-gdtr ;;
             cow) extra=desktop-private-fork ;;
             gdtr-cow) extra=desktop-owner-gdtr,desktop-private-fork ;;
@@ -263,8 +271,10 @@ jobs:
               raise ValueError("identical release kernels")
           PYTHON
       - name: Open the same Debian Weston client under two names on fresh USB boots
-        if: inputs.release_pair == 'compact-names'
+        if: inputs.release_pair == 'compact-names' || inputs.release_pair == 'compact-profile'
         run: |
+          measure=()
+          if [[ "$RELEASE_PAIR" == compact-profile ]]; then measure+=(--usb-profile); fi
           package=weston_14.0.2-1_amd64.deb
           curl -fLSs --retry 3 "https://deb.debian.org/debian/pool/main/w/weston/$package" -o "target/$package"
           echo "cb2cddfc082a6f14d15e4682cdbb9778439f9b89123ed41356f108ccb3ebb48e  target/$package" | sha256sum -c -
@@ -276,10 +286,10 @@ jobs:
           for program in "$original" target/shm; do
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-small.py --cpu-accelerator kvm \
-              --efi target/desktop-compact.efi --program "$program" --out "target/source-proof/${program##*/}"
+              --efi target/desktop-compact.efi --program "$program" --out "target/source-proof/${program##*/}" "${measure[@]}"
           done
       - name: Verify and copy the unmodified release executable
-        if: inputs.release_pair != 'compact-names'
+        if: inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile'
         run: |
           python3 -B - <<'PY'
           from pathlib import Path
@@ -300,7 +310,7 @@ jobs:
                   raise ValueError("missing Telegram executable")
           PY
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile'
         run: |
           mkdir target/source-proof
           control=base
@@ -309,6 +319,7 @@ jobs:
             local sample="$1-$2"
             local -a measure=()
             if [[ "$RELEASE_PAIR" == usb-pair ]]; then measure+=(--usb-pair); fi
+            if [[ "$2" == usb-profile ]]; then measure+=(--usb-profile); fi
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-desktop-usb.py --cpu-accelerator kvm --run-button --program target/Telegram \
               --efi "target/desktop-$2.efi" --system target/desktop.tar --full-system \
@@ -473,7 +484,7 @@ jobs:
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
       - name: Collect paired measurements and representative frames
-        if: success() && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names') || inputs.scheduler_pair)
+        if: success() && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-pair-summary

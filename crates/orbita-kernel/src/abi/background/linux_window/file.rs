@@ -12,6 +12,8 @@ pub(super) enum Window {
     Checked(WindowProgram),
     #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
     Source {
+        #[cfg(feature = "desktop-usb-profile")]
+        profile: Option<alloc::boxed::Box<super::profile::Timing>>,
         name: String,
         pending: Option<alloc::boxed::Box<super::source::Pending>>,
     },
@@ -69,8 +71,13 @@ impl Window {
     ) -> Result<Desktop<'static>, String> {
         #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
         if let Self::Source { pending, .. } = self {
+            #[cfg(feature = "desktop-usb-profile")]
+            let checking = crate::abi::foreign::source::micros();
             let launch = pending.take().ok_or("source window already started")?;
-            return Desktop::open_source(launch.admit(_volume)?, args);
+            let program = launch.admit(_volume)?;
+            #[cfg(feature = "desktop-usb-profile")]
+            self.profile_checked(checking);
+            return Desktop::open_source(program, args);
         }
         Desktop::open_command(self.ready()?, args)
     }
@@ -80,8 +87,12 @@ impl Window {
     ) -> Result<ParkedDesktop, WindowFailure> {
         #[cfg(any(feature = "test-source-window", feature = "desktop-source-window"))]
         if let Self::Source { pending, .. } = self {
+            #[cfg(feature = "desktop-usb-profile")]
+            let checking = crate::abi::foreign::source::micros();
             let launch = pending.take().ok_or(WindowFailure::Revoked)?;
             let program = launch.admit(volume).map_err(|_| WindowFailure::Revoked)?;
+            #[cfg(feature = "desktop-usb-profile")]
+            self.profile_checked(checking);
             return ParkedDesktop::open_source_in(program, args, grant, volume);
         }
         let program = self.ready().map_err(|error| WindowFailure::Client(error.into()))?;

@@ -25,6 +25,8 @@ desktop-usb-files = [
     "orbita-compat/source-desktop-disk", "orbita-shell/source-desktop-disk",
     "orbita-ui/source-desktop-disk",
 ]
+# Numeric guest stages for one actual USB activation, emitted after NativeView accepts pixels.
+desktop-usb-profile = ["desktop-usb-files"]
 # Optional two-stage READ(10) on the protected USB system archive only.
 desktop-usb-pair = ["orbita-hw/protected-read-pair", "orbita-fs/protected-read-pair"]
 # Optional low-memory profile. Verify each requested library page against

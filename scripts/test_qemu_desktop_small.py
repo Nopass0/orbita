@@ -91,6 +91,22 @@ class SmallRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             API["window"]((1920, 1080, b""))
 
+    def test_opening_motion_is_not_client_motion(self):
+        measure = API["stationary_motion"]
+        first = frame(1, cy=552)
+        stable = frame(2)
+        moving = frame(102)
+        # The first pair moves by the two pixels observed on the USB boot.
+        # A resized window alone must not pass. Save two complete later frames.
+        capture = Mock(side_effect=[first, stable, stable, moving])
+        center, ratio = measure(capture)
+        self.assertEqual(center, (926, 550))
+        self.assertGreater(ratio, .12)
+        self.assertEqual(capture.call_args_list, [call("stable"), call("moving")] * 2)
+        for pair in ((first, stable), (stable, stable)):
+            with self.assertRaisesRegex(ValueError, "stationary"):
+                measure(Mock(side_effect=list(pair) * 5))
+
     def test_only_the_original_payload_or_its_alias_on_the_boot_medium(self):
         prepare = API["boot_trial"]
         with TemporaryDirectory() as temp:
@@ -147,23 +163,33 @@ class SmallRelease(unittest.TestCase):
 
             key = Mock(side_effect=esc)
             press_run = Mock(side_effect=press)
-            capture = Mock(side_effect=["first", "moving", "closed"])
+            capture = Mock(side_effect=["first", "stable", "moving", "closing", "closed"])
             run = Mock(return_value=(key, None, capture, None))
             path = PurePosixPath("/programs/shm")
             pins = {str(path): API["PROGRAM"], BUILD["LOADER"]: (3, "efi")}
             readback = Mock(side_effect=lambda _, name: pins[name])
-            with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 551), None]),
+            with patch.dict(exercise.__globals__, actions=run, print=Mock(), window=Mock(side_effect=[(930, 553), (930, 551), (930, 551), None]),
                             motion=Mock(return_value=.85)), patch.dict(
                     USB, press_run=press_run, select=Mock(return_value=(BOOT, (1214, 701)))), patch.dict(
-                    DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4)])), patch.dict(
+                    DISK, media_stats=Mock(side_effect=[(0, 0), (32768, 4), (65536, 5)])), patch.dict(
                     BUILD, readback=readback, require_archive_only=Mock()):
                 exercise(qmp, root, root, None, path=path, pins=pins)
             press_run.assert_called_once_with(qmp, (1214, 701), serial, BOOT)
             key.assert_called_once_with("esc")
             self.assertEqual(capture.call_args_list,
-                             [call("first", settle=False), call("moving"), call("closed")])
+                             [call("first", settle=False), call("stable"), call("moving"),
+                              call("closed", settle=False), call("closed", settle=False)])
             self.assertEqual([e.args[1] for e in readback.call_args_list], list(pins))
-            self.assertEqual(json.loads((root / "results.json").read_text())["program"], str(path))
+            report = json.loads((root / "results.json").read_text())
+            self.assertEqual(report["program"], str(path))
+            self.assertEqual(report["first_center"], [930, 553])
+            self.assertEqual(report["center"], [930, 551])
+            self.assertEqual(report["device_reads_through_first_frame_bytes"], 32768)
+            self.assertEqual(report["device_reads_after_selection_bytes"], 65536)
+            self.assertEqual(report["device_read_operations_through_first_frame"], 4)
+            self.assertEqual(report["device_read_operations_after_selection"], 5)
+            times = report["host_observed_ns"]
+            self.assertLessEqual(times["escape_to_exit_log"], times["escape_to_closed"])
 
 
 def mock_gui():
