@@ -8,8 +8,8 @@ struct Outcome<'a>(&'a Tail, &'a History);
 #[derive(Default)]
 pub(super) struct Launch {
     missing: Option<[u16; 3]>,
-    child: Option<[u8; 9]>,
-    main: Option<[u8; 9]>,
+    child: Option<[u8; 10]>,
+    main: Option<[u8; 10]>,
 }
 
 #[cfg(not(feature = "tools"))]
@@ -27,14 +27,14 @@ impl Tail {
 
     pub(in crate::runtime) fn first_fault(
         &mut self, primary: bool, leader: bool, phase: u8,
-        [kind, access, target, stack]: [u8; 4], [level, domain, reason]: [u8; 3],
+        [kind, access, target, stack]: [u8; 4], [level, domain, reason, topic]: [u8; 4],
     ) {
         let row = if primary { &mut self.launch.main } else { &mut self.launch.child };
         // A confirmed sentinel can lack a hardware observation. Never
         // guess a vector or conflate a primary denial with a #PF.
         let kind = if kind == 0 { 8 } else { kind };
         row.get_or_insert([
-            role(primary, leader), phase, kind, access, target, stack, level, domain, reason,
+            role(primary, leader), phase, kind, access, target, stack, level, domain, reason, topic,
         ]);
     }
 }
@@ -80,11 +80,23 @@ impl fmt::Display for Outcome<'_> {
         f.write_str(" errors=")?;
         self.0.errors.numbers(f, 8)?;
         f.write_str(" files=")?;
-        self.1.numbers(f)?;
+        self.1.numbers(f, 8)?;
         let launch = &self.0.launch;
         field(f, "missing", &launch.missing)?;
         field(f, "child_fault", &launch.child)?;
-        field(f, "main_fault", &launch.main)
+        field(f, "main_fault", &launch.main)?;
+        // The parent can continue for many turns after a child faults.
+        // Read only the first frozen group's own rings, in chronological
+        // order. Their rows need not identify the same member thread.
+        if launch.child.is_some() && let Some(snapshot) = &self.0.snapshots[0] {
+            let (errors, files) = snapshot.failure();
+            f.write_str(" ce=")?;
+            errors.numbers(f, 2)?;
+            f.write_str(" cf=")?;
+            files.numbers(f, 2)
+        } else {
+            f.write_str(" ce=- cf=-")
+        }
     }
 }
 
@@ -98,7 +110,7 @@ mod tests {
     fn neither_unknown_calls_nor_user_paths_reach_the_report() {
         let mut tail = Tail::default();
         let mut files = History::default();
-        assert_eq!(tail.outcome(&files).to_string(), "terminal=0 recent=- errors=- files=- missing=- child_fault=- main_fault=-");
+        assert_eq!(tail.outcome(&files).to_string(), "terminal=0 recent=- errors=- files=- missing=- child_fault=- main_fault=- ce=- cf=-");
         files.observe(Operation::Open, "/home/user/private-49177.conf");
         files.observe(Operation::Metadata, "/opt/example/locales/fr.pak");
         tail.push(257, true, true, Some(2));
@@ -107,7 +119,7 @@ mod tests {
         tail.terminal = 2;
         let report = tail.outcome(&files).to_string();
         assert!(report.starts_with("terminal=2 recent=1/257/2/2,4/512/255/1 errors=1/257/2/2,4/512/255/1 files=1/"));
-        assert!(report.contains("/1,2/") && report.ends_with("/3 missing=- child_fault=- main_fault=-"));
+        assert!(report.contains("/1,2/") && report.ends_with("/3 missing=- child_fault=- main_fault=- ce=- cf=-"));
         assert!(!report.contains("private") && !report.contains("49177"));
     }
 
@@ -118,21 +130,54 @@ mod tests {
         let mut tail = Tail::default();
         tail.first_missing(444, false, true, 1);
         tail.first_missing(101, true, false, 2);
-        tail.first_fault(false, false, 1, [4, 2, 1, 5], [0; 3]);
-        tail.first_fault(false, true, 2, [1, 0, 0, 5], [1, 1, 1]);
+        tail.first_fault(false, false, 1, [4, 2, 1, 5], [0; 4]);
+        tail.first_fault(false, true, 2, [1, 0, 0, 5], [1, 1, 1, 1]);
         for n in 0..70 {
             tail.push(n, true, true, Some(2));
         }
-        tail.first_fault(true, true, 3, [2, 0, 0, 5], [1, 4, 3]);
+        tail.first_fault(true, true, 3, [2, 0, 0, 5], [1, 4, 3, 0]);
         tail.terminal = 2;
         let text = tail.outcome(&files).to_string();
-        assert!(text.ends_with(" missing=3/444/1 child_fault=4/1/4/2/1/5/0/0/0 main_fault=1/3/2/0/0/5/1/4/3"));
+        assert!(text.ends_with(" missing=3/444/1 child_fault=4/1/4/2/1/5/0/0/0/0 main_fault=1/3/2/0/0/5/1/4/3/0 ce=- cf=-"));
 
         let mut other = Tail::default();
         other.first_missing(u64::MAX, true, true, 1);
-        other.first_fault(true, false, 1, [0; 4], [0; 3]);
+        other.first_fault(true, false, 1, [0; 4], [0; 4]);
         let text = other.outcome(&files).to_string();
-        assert!(text.ends_with(" missing=1/512/1 child_fault=- main_fault=2/1/8/0/0/0/0/0/0"));
+        assert!(text.ends_with(" missing=1/512/1 child_fault=- main_fault=2/1/8/0/0/0/0/0/0/0 ce=- cf=-"));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn frozen_group_survives_a_second_fault_and_all_parent_ring_rotations() {
+        use crate::runtime::{process::pids::Scope, tail::Activity};
+        let mut tail = Tail::default();
+        let mut first = Activity::default();
+        let mut child = History::default();
+        for nr in 0..12 {
+            first.push(tail.push(nr, true, false, Some(22)));
+            child.observe(Operation::Open, "/home/user/private-49177.conf");
+        }
+        first.push(tail.push(257, false, false, Some(2)));
+        first.push(tail.push(59, true, false, Some(2)));
+        first.push(tail.push(1, true, false, None));
+        child.observe(Operation::Open, "/proc/self/status");
+        child.observe(Operation::Metadata, "/home/user/private-49177.json");
+        tail.first_fault(false, true, 1, [2, 0, 0, 5], [1, 19, 1, 1]);
+        tail.record_fault(child, &first, Scope::ROOT, false, true);
+        let mut next = Activity::default();
+        next.push(tail.push(38, false, false, Some(22)));
+        tail.first_fault(false, false, 1, [3, 0, 0, 5], [0; 4]);
+        tail.record_fault(History::default(), &next, Scope::ROOT, false, false);
+        for nr in 100..170 {
+            tail.push(nr, true, true, Some(13));
+        }
+        let result = tail.outcome(&History::default()).to_string();
+        assert!(result.ends_with(
+            " child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=- ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/0/2"
+        ), "{result}");
+        assert!(!result.contains("49177"));
+        assert!(!result.contains("private"));
     }
 
     #[test]

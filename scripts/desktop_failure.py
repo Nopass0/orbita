@@ -23,6 +23,11 @@ REASONS = (None, "Missing", "Gone", "NotDirectory", "Denied", "Forbidden", "Inva
            "Retry", "Connect", "Timeout", "Check", "Other")
 
 
+TOPICS = (None, "Execute", "Zygote", "Sandbox", "Namespace", "SharedMemory",
+          "IcuData", "V8Snapshot", "Launch", "WorkingDirectory", "Descriptor",
+          "ResourceBundle", "CrashReporter", "Library", "ProfileLock", "Proc")
+
+
 def number(text, maximum=MASK):
     if not NUMBER.fullmatch(text) or int(text) > maximum:
         raise ValueError("bad numeric field")
@@ -49,7 +54,7 @@ def rows(value, name):
     return result
 
 
-def event(value, name, receipt):
+def event(value, name, receipt, *, details=False):
     """A bounded numeric code indexes a local vocabulary. No client strings."""
     if value == "-":
         return None
@@ -57,6 +62,7 @@ def event(value, name, receipt):
     if name == "missing":
         role, syscall, phase = [number(v, n) for v, n in zip(parts, (4, 512, 4), strict=True)]
     else:
+        topic = number(parts.pop(), len(TOPICS)-1) if details else 0
         limits = (4, 4, 8, 3, 5, 5, 4, 19, 19)
         role, phase, kind, access, target, stack, level, domain, reason = [
             number(v, n) for v, n in zip(parts, limits, strict=True)
@@ -70,6 +76,7 @@ def event(value, name, receipt):
     if ((name == "child_fault") != (role >= 3)
             or name == "main_fault" and role + 1 != receipt["terminal"]
             or not kind or target not in ZONE or stack not in ZONE
+            or topic and level != 1
             or not bool(level) == bool(domain) == bool(reason)):
         raise ValueError("invalid failure domain, owner or exception class")
     if kind in (4, 5):
@@ -86,7 +93,23 @@ def event(value, name, receipt):
                   target=ZONE[target], stack=ZONE[stack])
     if level:
         result["last_stderr"] = dict(level=LEVELS[level], domain=DOMAINS[domain], reason=REASONS[reason])
+        if topic:
+            result["last_stderr"]["topic"] = TOPICS[topic]
     return result
+
+
+def child_rows(tokens, child):
+    """Use the first faulted group's frozen records, never the parent's tail."""
+    errors, files = tokens
+    if not errors.startswith("ce=") or not files.startswith("cf="):
+        raise ValueError("unexpected child fields")
+    failed = rows(errors[3:], "errors")
+    lookups = rows(files[3:], "files")
+    if (max(len(failed), len(lookups)) > 2 or any(item[0] < 3 for item in failed)
+            or child is None and (failed or lookups)):
+        raise ValueError("inconsistent child history")
+    if child is not None:
+        child.update(errors=failed, files=lookups)
 
 
 def parse(line, job):
@@ -98,8 +121,12 @@ def parse(line, job):
     receipt = {}
     tokens = line[len(PREFIX):].split(" ")
     fields = (*COUNTERS, "recent", "errors", "files")
-    # Older kernels end after files. A new receipt is accepted only with
-    # all three fields in order, including explicit absence markers.
+    # Recognize only complete revisions. Legacy records end after files
+    # or after main_fault. Extended faults have one extra numeric topic.
+    tail = tokens[len(fields):]
+    details = len(tail) == len(EVENTS) + 2
+    if tail and not details and len(tail) != len(EVENTS):
+        raise ValueError("partial failure receipt")
     for key, token in zip(fields, tokens[:len(fields)], strict=True):
         name, _, value = token.partition("=")
         if name != key:
@@ -114,12 +141,14 @@ def parse(line, job):
             or bool(receipt["used"]) != bool(receipt["read"] or receipt["mapped"])
             or bool(receipt["opens"]) != bool(receipt["opened"])):
         raise ValueError("inconsistent failure receipt")
-    if len(tokens) > len(fields):
-        for key, token in zip(EVENTS, tokens[len(fields):], strict=True):
+    if tail:
+        for key, token in zip(EVENTS, tail[:len(EVENTS)], strict=True):
             name, _, value = token.partition("=")
             if name != key:
                 raise ValueError("unknown failure detail")
-            receipt[key] = event(value, key, receipt)
+            receipt[key] = event(value, key, receipt, details=details)
+        if details:
+            child_rows(tail[len(EVENTS):], receipt["child_fault"])
         if (bool(receipt["missing"]) != bool(receipt["unsupported"])
                 or bool(receipt["main_fault"]) != (receipt["terminal"] in (2, 3))
                 or receipt["children"] and not receipt["child_fault"]

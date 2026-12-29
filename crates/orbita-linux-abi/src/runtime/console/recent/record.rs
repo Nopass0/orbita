@@ -46,6 +46,12 @@ pub(super) fn classify(bytes: &[u8], clipped: bool, joined: bool) -> Tag {
     Tag::Log(level, domain(source), reason(msg))
 }
 
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+mod fatal;
+
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+pub(super) use fatal::fatal_topic;
+
 fn digits(s: &str) -> bool {
     (1..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }

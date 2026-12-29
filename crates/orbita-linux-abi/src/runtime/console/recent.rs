@@ -74,20 +74,20 @@ impl Capture {
     // Only the most recent completed stderr write by this exact task.
     // Never infer anything from a sibling, a fragment or older output.
     #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
-    pub(in crate::runtime) fn failure_codes(&self, pid: u64, tid: u64) -> [u8; 3] {
-        let Some(w) = &self.recent.last else { return [0; 3] };
+    pub(in crate::runtime) fn failure_codes(&self, pid: u64, tid: u64) -> [u8; 4] {
+        let Some(w) = &self.recent.last else { return [0; 4] };
         if !self.window || self.before_trap || !self.recent.latest || w.pid != pid
             || w.tid != tid || w.joined || w.len > WINDOW_TAIL || w.len > self.err.len()
         {
-            return [0; 3];
+            return [0; 4];
         }
         let data = &self.err[self.err.len() - w.len..];
-        if !data.ends_with(b"\n") { return [0; 3]; }
+        if !data.ends_with(b"\n") { return [0; 4]; }
         let record::Tag::Log(level, domain, reason) = record::classify(data, false, false) else {
-            return [0; 3];
+            return [0; 4];
         };
         // Positions are part of the numeric launch receipt. Unknown labels
-        // do not expand the vocabulary and suppress the entire triple.
+        // do not expand the vocabulary and suppress the entire record.
         let code = |word: &str, allowed: &[&str]| {
             allowed.iter().position(|&value| value == word).map(|i| i as u8 + 1)
         };
@@ -103,8 +103,11 @@ impl Capture {
             "Retry", "Connect", "Timeout", "Check", "Other",
         ]);
         match (level, domain, reason) {
-            (Some(l), Some(d), Some(r)) => [l, d, r],
-            _ => [0; 3],
+            (Some(l), Some(d), Some(r)) => {
+                let topic = if l == 1 { record::fatal_topic(data) } else { 0 };
+                [l, d, r, topic]
+            }
+            _ => [0; 4],
         }
     }
 
@@ -146,19 +149,19 @@ fn failure_codes_require_a_complete_latest_write_from_the_stopped_task() {
     c.begin_call();
     let out = c.write(Channel::Error, wire);
     c.finish_write(19, 31, 20, out);
-    assert_eq!(c.failure_codes(19, 31), [1, 5, 14]);
-    assert_eq!(c.failure_codes(19, 99), [0; 3]);
-    assert_eq!(c.failure_codes(99, 31), [0; 3]);
+    assert_eq!(c.failure_codes(19, 31), [1, 5, 14, 0]);
+    assert_eq!(c.failure_codes(19, 99), [0; 4]);
+    assert_eq!(c.failure_codes(99, 31), [0; 4]);
     c.begin_call();
-    assert_eq!(c.failure_codes(19, 31), [0; 3]);
+    assert_eq!(c.failure_codes(19, 31), [0; 4]);
     for bytes in [&wire[..wire.len()-1], &wire[..], b"private-id-49177\n", b"\xff\n"] {
         c.begin_call();
         let out = c.write(Channel::Error, bytes);
         c.finish_write(19, 31, 1, out);
-        assert_eq!(c.failure_codes(19, 31), [0; 3]);
+        assert_eq!(c.failure_codes(19, 31), [0; 4]);
     }
     c.begin_call();
     let out = c.write(Channel::Output, wire);
     c.finish_write(19, 31, 1, out);
-    assert_eq!(c.failure_codes(19, 31), [0; 3]);
+    assert_eq!(c.failure_codes(19, 31), [0; 4]);
 }

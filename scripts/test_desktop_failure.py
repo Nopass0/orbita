@@ -9,6 +9,8 @@ ROW = ("usb-failure: pid=2 error=1 calls=1930 unsupported=1 children=1 clients=0
        "commits=0 opened=4 used=4 opens=4 read=0 mapped=44655040 terminal=2 "
        "recent=1/1/0/1 errors=1/257/2/3 files=1/1/0")
 EVENTS = " missing=3/444/1 child_fault=3/1/4/2/1/5/0/0/0 main_fault=1/1/2/0/0/5/1/5/14"
+DETAILS = (" missing=1/444/1 child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=1/1/2/0/0/5/1/1/19/2"
+           " ce=4/257/2/1,3/59/2/1 cf=1/1/0,2/9/2")
 FAULT = EXIT.replace("exit=1 ", "exit=139 ")
 
 
@@ -88,10 +90,56 @@ class LaunchStop(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse(wire.replace("main_fault=2/3", "main_fault=2/4") + "1/0/0/5/0/0/0")
 
+    def test_only_first_child_history_and_closed_fatal_topic(self):
+        data = TRIAL["observe"]("", LOAD + ROW + DETAILS + "\n" + FAULT)["failure"]
+        first = data["child_fault"]
+        self.assertEqual(first["errors"], [[4, 257, 2, 1], [3, 59, 2, 1]])
+        self.assertEqual(first["files"], [[1, 1, 0], [2, 9, 2]])
+        self.assertEqual(first["last_stderr"], dict(level="Fatal", domain="Other",
+                                                    reason="Missing", topic="Execute"))
+        self.assertEqual(data["main_fault"]["last_stderr"]["topic"], "Zygote")
+        self.assertNotIn("errors", data["main_fault"])
+        self.assertEqual(data["errors"], [[1, 257, 2, 3]])
+        self.assertEqual(data["files"], [[1, 1, 0]])
+        for i, topic in enumerate(failure.TOPICS):
+            details = DETAILS.replace("1/19/1/1 ", f"1/19/1/{i} ")
+            stderr = parse(ROW + details)["child_fault"]["last_stderr"]
+            self.assertEqual(stderr.get("topic"), topic)
+        self.assertNotIn("topic", parse(ROW + EVENTS)["main_fault"]["last_stderr"])
+
+    def test_child_rows_reject_incomplete_unrelated_or_unbounded_data(self):
+        wire = ROW + DETAILS
+        for before, after in [
+            (" ce=", " cf="), (" ce=", " errors="), (" ce=", " ce=4/123/2/1,"),
+            (" cf=", " cf=1/1/0,"), ("2/9/2", "2/9/11"), ("4/257/2", "1/257/2"),
+            ("4/257/2", "2/257/2"), ("4/257/2", "4/257/0"), ("4/257/2", "4/513/2"),
+            ("3/59/2/1", "3/59/2/256"), ("1/19/1/1 ", "1/19/1 "),
+            ("1/19/1/1 ", "1/19/1/16 "), ("1/19/1/1 ", "2/19/1/1 "),
+            ("1/19/1/1 ", "0/0/0/1 "), ("1/19/1/1 ", "1/19/1/private-49177 "),
+            (" cf=", " cf=private-49177"), (" ce=", " ce=private-49177"),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, wire)
+                with self.assertRaises(ValueError) as err:
+                    parse(wire.replace(before, after))
+                self.assertNotIn("49177", str(err.exception))
+        for suffix in (DETAILS.split(" cf=")[0], DETAILS.split(" ce=")[0],
+                       EVENTS + " ce=- cf=-", DETAILS + " unexpected=0"):
+            with self.assertRaises(ValueError):
+                parse(ROW + suffix)
+        no_child = ROW.replace("children=1", "children=0")
+        tail = DETAILS.replace("3/1/2/0/0/5/1/19/1/1", "-")
+        with self.assertRaises(ValueError):
+            parse(no_child + tail)
+        result = parse(no_child + tail.split(" ce=")[0] + " ce=- cf=-")
+        self.assertIsNone(result["child_fault"])
+
     def test_maximum_size_remains_within_the_existing_record_limit(self):
         longest = failure.PREFIX + " ".join(f"{k}={failure.MASK}" for k in failure.COUNTERS)
         for key, entry, count in (("recent", "4/512/255/255", 12),
                                   ("errors", "4/512/255/255", 8), ("files", "7/9/10", 8)):
             longest += f" {key}=" + ",".join([entry] * count)
         longest += " missing=4/512/4 child_fault=4/4/5/3/5/5/4/19/19 main_fault=2/4/5/3/5/5/4/19/19"
+        longest = longest.replace("/4/19/19", "/1/19/19/15")
+        longest += " ce=4/512/255/255,4/512/255/255 cf=7/9/10,7/9/10"
         self.assertLessEqual(len(longest), 896)

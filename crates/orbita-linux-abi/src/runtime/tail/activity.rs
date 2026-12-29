@@ -75,6 +75,13 @@ pub(super) struct Snapshot {
     threaded: bool,
 }
 
+#[cfg(feature = "source-outcome")]
+impl Snapshot {
+    pub(super) fn failure(&self) -> (&Recent<4>, &History) {
+        (&self.activity.errors, &self.files)
+    }
+}
+
 impl Tail {
     pub(in crate::runtime) fn record_fault(
         &mut self,

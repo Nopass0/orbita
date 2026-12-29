@@ -52,10 +52,10 @@ fn kind(path: &str) -> u8 {
 }
 
 impl History {
-    pub(in crate::runtime) fn numbers(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    pub(in crate::runtime) fn numbers(&self, f: &mut fmt::Formatter<'_>, limit: usize) -> fmt::Result {
         use Target::*;
         let mut separator = "";
-        for i in 0..self.entries.len() {
+        for i in self.entries.len().saturating_sub(limit)..self.entries.len() {
             let index = (self.next as usize + i) % self.entries.len();
             let Some((op, target)) = self.entries[index] else { continue };
             let mode = op.mode();

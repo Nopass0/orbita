@@ -1055,7 +1055,7 @@ impl<'a> Machine<'a> {
                         let phase = self.outcome_phase();
                         let pid = self.family.pid();
                         let writer = self.capture.as_ref()
-                            .map_or([0; 3], |c| c.failure_codes(pid, self.tid));
+                            .map_or([0; 4], |c| c.failure_codes(pid, self.tid));
                         self.tail.first_fault(
                             pid == 1, self.tid == self.family.local_pid(), phase, completed.fault, writer,
                         );
