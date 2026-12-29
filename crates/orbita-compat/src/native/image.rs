@@ -87,11 +87,43 @@ pub fn prepare<T>(source: &Arc<Vec<u8>>, run: impl FnOnce(ConsoleImage<'_>) -> T
     Ok(run(ConsoleImage { version: source, program }))
 }
 
+/// A desktop command may run a console program or request review. A
+/// windowed image never exposes an executable or an import gate here.
+pub enum DesktopPe<'a> {
+    /// The ordinary checked command with its original immutable source.
+    Console(ConsoleImage<'a>),
+    /// Open the trusted Packages sheet. Only its owner may approve a
+    /// separately pinned version and bind the dialog to that invocation.
+    Review,
+}
+
+/// Classify an explicit Win64 desktop command without serializing an image.
+/// The selected profile, including relocations and page protections, must
+/// validate before the caller can request even a window review.
+pub fn desktop_pe(source: &Arc<Vec<u8>>) -> Result<DesktopPe<'_>> {
+    if !source.starts_with(b"MZ") {
+        return Err(Error::Format);
+    }
+    let (plan, pe64) = super::Plan::read_native(source)?;
+    let dialog = plan.dialog();
+    let program = Program::from_plan(source, plan, pe64, dialog, false)?;
+    if dialog {
+        return Ok(DesktopPe::Review);
+    }
+    Ok(DesktopPe::Console(ConsoleImage {
+        version: source,
+        program: check_console_pe(program)?,
+    }))
+}
+
 // Program::parse validates PE headers, relative addresses, relocation sites,
 // imports, TLS and the private TEB. Apply the same console limits as v2 to
 // the resulting typed plan without encoding and decoding all its sections.
 pub(super) fn direct_pe(bytes: &[u8]) -> Result<Program<'_>> {
-    let program = Program::parse(bytes)?;
+    check_console_pe(Program::parse(bytes)?)
+}
+
+fn check_console_pe(program: Program<'_>) -> Result<Program<'_>> {
     if program.platform != Platform::Windows || program.ia32() {
         return Err(Error::Architecture);
     }
@@ -335,6 +367,30 @@ mod tests {
                 }
             }).unwrap();
         }
+    }
+
+    #[test]
+    fn only_fully_validated_win64_dialogs_can_request_desktop_review() {
+        let source = Arc::new(include_bytes!("../../tests/examples/window.exe").to_vec());
+        assert!(matches!(desktop_pe(&source), Ok(DesktopPe::Review)));
+        assert!(matches!(prepare(&source, |_| panic!()), Err(Error::WindowRequired)));
+        let mut invalid = source.as_ref().clone();
+        // The original imports still request USER32, but the fixed image
+        // can no longer be rebased into the private Win64 address range.
+        let flags = word(&invalid, 0x3c) as usize + 24 + 70;
+        invalid[flags] &= !0x40;
+        assert!(matches!(desktop_pe(&Arc::new(invalid)), Err(Error::Layout)));
+        let x86 = Arc::new(include_bytes!("../../tests/examples/window32.exe").to_vec());
+        assert!(matches!(desktop_pe(&x86), Err(Error::Architecture)));
+        for bytes in [import(WIN64).unwrap(), LINUX.to_vec(), b"MZ".to_vec()] {
+            assert!(desktop_pe(&Arc::new(bytes)).is_err());
+        }
+        let raw = Arc::new(WIN64.to_vec());
+        let DesktopPe::Console(image) = desktop_pe(&raw).unwrap() else { panic!() };
+        assert!(Arc::ptr_eq(&image.version(), &raw));
+        let p = direct_pe(&raw).unwrap();
+        assert_eq!(image.program().entry(), p.entry());
+        assert_eq!(image.program().imports(), p.imports());
     }
 
     #[test]

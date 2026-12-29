@@ -154,6 +154,16 @@ impl<'a> Program<'a> {
 
     fn profile_for(bytes: &'a [u8], dialog: bool, ia32: bool) -> Result<Self> {
         let (plan, pe64) = Plan::read_native(bytes)?;
+        Self::from_plan(bytes, plan, pe64, dialog, ia32)
+    }
+
+    fn from_plan(
+        bytes: &'a [u8],
+        plan: Plan<'a>,
+        pe64: Option<PeFile64<'a>>,
+        dialog: bool,
+        ia32: bool,
+    ) -> Result<Self> {
         if plan.word != if ia32 { 4 } else { 8 } || ia32 && plan.platform != Platform::Windows {
             return Err(Error::Architecture);
         }

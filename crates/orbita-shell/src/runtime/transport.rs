@@ -1,7 +1,7 @@
 //! Resolve x86-64 console executables without shell re-tokenisation, staging
 //! their bytes in the terminal or looking up another application by name.
 use super::{
-    Arc, CommandResult, ConsoleOutput, MemoryVolume, ShellEnvironment, ShellHost, String, Vec,
+    Arc, CommandResult, ConsoleOutput, Launch, MemoryVolume, ShellEnvironment, ShellHost, String, Vec,
     format, run_result,
 };
 use orbita_abi::image::command;
@@ -143,15 +143,16 @@ fn bundle(
 }
 
 pub(super) fn path(
-    env: &ShellEnvironment,
+    env: &mut ShellEnvironment,
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     path: &str,
     data: Arc<Vec<u8>>,
     args: &[String],
-    background: bool,
+    launch: Launch,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Option<CommandResult> {
+    let background = launch == Launch::Background;
     if data.starts_with(&command::MAGIC) {
         if !background && command::Directory::read(&data).is_err() {
             return Some(CommandResult::err(
@@ -178,12 +179,26 @@ pub(super) fn path(
     if !imported && !data.starts_with(b"MZ") {
         return None;
     }
-    if !background
-        && let Ok(Some(execution)) = image::prepare(&data, |image| {
-            host.exec_console(env, fs, path, image, args, stdin)
-        })
-    {
-        return Some(streams(path, execution));
+    if !background {
+        let execution = if launch == Launch::DesktopFile && !imported
+            && args.is_empty() && stdin.is_none() && orbita_compat::user_path(path)
+        {
+            match image::desktop_pe(&data) {
+                Ok(image::DesktopPe::Review) => {
+                    // Only the literal path crosses this boundary. Packages
+                    // checks and pins its own snapshot before displaying it.
+                    return Some(super::compat::desktop_review(env, fs, path));
+                }
+                Ok(image::DesktopPe::Console(plan)) => host.exec_console(env, fs, path, plan, args, stdin),
+                Err(_) => None,
+            }
+        } else {
+            image::prepare(&data, |plan| host.exec_console(env, fs, path, plan, args, stdin))
+                .ok().flatten()
+        };
+        if let Some(execution) = execution {
+            return Some(streams(path, execution));
+        }
     }
     if imported {
         return Some(CommandResult::err(CONSOLE_UNAVAILABLE, None));

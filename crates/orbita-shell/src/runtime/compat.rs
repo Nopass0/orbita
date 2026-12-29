@@ -59,6 +59,57 @@ pub fn interactive_compat_job(
     }))
 }
 
+// Shape alone cannot start a window. The file must also pass the
+// native Win64 validator and a separate review by the desktop owner.
+pub(super) fn line_launch(env: &ShellEnvironment, script: &ShellScript) -> Launch {
+    if env.interactive_accounts
+        && let [pipeline] = &script.pipelines[..]
+        && let [command] = &pipeline.commands[..]
+        && command.assignments.is_empty()
+        && command.redirects.is_empty()
+        && let Some(name) = &command.name
+    {
+        let file = match (name.word.as_str(), &command.args[..]) {
+            ("run", [file]) => file.word.as_str(),
+            (path, []) if path.starts_with("./") || path.starts_with('/') => path,
+            _ => return Launch::Foreground,
+        };
+        if file.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+            && !file.contains(['$', '`', '\n', '\r'])
+            && !file.split('/').any(|part| part == "..")
+        {
+            return Launch::DesktopFile;
+        }
+    }
+    Launch::Foreground
+}
+
+pub(super) fn desktop_review(
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    path: &str,
+) -> CommandResult {
+    // Check the signed-in owner, including directory traversal and ACLs.
+    // Aliases, elevated files and desktop-private paths are rejected.
+    let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+    let access = orbita_fs::DesktopFiles::bind(fs, uid)
+        .and_then(|home| home.lookup(path, orbita_fs::AccessRequest::READ));
+    if !access.is_ok_and(|m| m.is_file()) {
+        return CommandResult::err(Error::Storage.describe(false), None);
+    }
+    request_review(env, path.into())
+}
+
+fn request_review(env: &mut ShellEnvironment, path: String) -> CommandResult {
+    if !orbita_compat::user_path(&path) {
+        return CommandResult::err(Error::Storage.describe(false), None);
+    }
+    match env.request_ui("compat", &[path]) {
+        Ok(()) => CommandResult::ok(String::from("compat: review in Packages"), None),
+        Err(e) => CommandResult::err(e, None),
+    }
+}
+
 pub(super) fn command(
     env: &mut ShellEnvironment,
     fs: &mut MemoryVolume,
@@ -116,16 +167,7 @@ pub(super) fn command(
                 Err(e) => CommandResult::err(&format!("compat import: {e:?}"), None),
             }
         }
-        "open" if tail.is_empty() => {
-            let path = resolve_path(env.cwd(), file);
-            if !orbita_compat::user_path(&path) {
-                return CommandResult::err(Error::Storage.describe(false), None);
-            }
-            match env.request_ui("compat", &[path]) {
-                Ok(()) => CommandResult::ok(String::from("compat: review in Packages"), None),
-                Err(e) => CommandResult::err(e, None),
-            }
-        }
+        "open" if tail.is_empty() => request_review(env, resolve_path(env.cwd(), file)),
         "inspect" if tail.is_empty() => {
             let path = resolve_path(env.cwd(), file);
             if orbita_compat::user_path(&path)
@@ -296,6 +338,89 @@ mod tests {
         let (code, text) = run(&mut env, &mut fs, "compat run window.exe");
         assert_eq!(code, 1);
         assert!(text.contains(Error::WindowRequired.describe(false)));
+    }
+
+    const WINDOW: &[u8] = include_bytes!("../../../orbita-compat/tests/examples/window.exe");
+
+    #[test]
+    fn an_interactive_win64_file_queues_one_owner_review_without_a_console() {
+        let (mut env, mut fs) = setup();
+        let path = "/home/user/Ask Me.EXE";
+        fs.create_file_path(path, WINDOW).unwrap();
+        let original = fs.file_version(path).unwrap();
+        assert_ne!(run(&mut env, &mut fs, "run 'Ask Me.EXE'").0, 0);
+        assert!(env.take_ui_action().is_none());
+        env.enable_account_controls();
+        for line in [
+            "run 'Ask Me.EXE'",
+            "run './Ask Me.EXE'",
+            "'./Ask Me.EXE'",
+            "'/home/user/Ask Me.EXE'",
+        ] {
+            let (status, text) = run(&mut env, &mut fs, line);
+            assert_eq!(status, 0, "{line}: {text}");
+            assert!(text.contains("review in Packages") && !text.contains("exited"));
+            assert_eq!(env.take_ui_action(), Some(("compat".into(), vec![path.into()])));
+            assert!(env.take_ui_action().is_none());
+        }
+        assert!(Arc::ptr_eq(&original, &fs.file_version(path).unwrap()));
+        assert!(fs.stat_path("/home/user/Ask Me.orbimg").is_err());
+        assert_eq!(run(&mut env, &mut fs, "run 'Ask Me.EXE'").0, 0);
+        env.leave_account();
+        assert!(env.take_ui_action().is_none());
+    }
+
+    #[test]
+    fn windows_review_is_not_inherited_by_scripts_redirects_or_ambiguous_commands() {
+        let (mut env, mut fs) = setup();
+        env.enable_account_controls();
+        env.set_var("APP", "ask.exe");
+        fs.create_file_path("/home/user/ask.exe", WINDOW).unwrap();
+        fs.create_file_path("/home/user/run.sh", b"run ask.exe\n").unwrap();
+        for line in [
+            "run ask.exe arg", "./ask.exe arg", "bg ask.exe", "APP=x run ask.exe",
+            "run ask.exe < hello", "run ask.exe > out", "run ask.exe >> out",
+            "run ask.exe | cat", "cat hello | run ask.exe", "echo ok; run ask.exe",
+            "run ask.exe || echo error", "echo ok && ./ask.exe", "echo $(run ask.exe)",
+            "run $APP", "run ../user/ask.exe", "sh run.sh", "./run.sh", "run hello.exe",
+        ] {
+            run(&mut env, &mut fs, line);
+            assert!(env.take_ui_action().is_none(), "{line}");
+        }
+        ShellRuntime::new().execute_script_text(
+            &mut env, &mut fs, &mut CapturedOutput::default(), &mut NoopShellHost, "run ask.exe",
+        ).unwrap();
+        assert!(env.take_ui_action().is_none());
+        assert_eq!(run(&mut env, &mut fs, "run ask.exe").0, 0);
+        assert!(env.take_ui_action().is_some());
+    }
+
+    #[test]
+    fn desktop_review_rejects_aliases_private_data_and_ineligible_plans() {
+        let (mut env, mut fs) = setup();
+        env.enable_account_controls();
+        for folder in ["/home/user/folder", "/home/user/.browser-engine", "/pkg"] {
+            fs.create_dir_all(folder).unwrap();
+            fs.create_file_path(&format!("{folder}/ask.exe"), WINDOW).unwrap();
+        }
+        fs.create_symlink_path("/home/user/file.exe", "folder/ask.exe").unwrap();
+        fs.create_symlink_path("/home/user/link", "folder").unwrap();
+        fs.create_file_path("/home/user/multi.exe", WINDOW).unwrap();
+        fs.create_hard_link_path("/home/user/multi.exe", "/home/user/other.exe").unwrap();
+        fs.create_file_path("/home/user/denied.exe", WINDOW).unwrap();
+        fs.set_permissions_path("/home/user/denied.exe", orbita_fs::InodePermissions(0)).unwrap();
+        fs.create_file_path("/home/user/invalid.exe", b"MZ").unwrap();
+        fs.create_file_path("/home/user/ask.orbimg", WINDOW).unwrap();
+        fs.create_file_path("/home/user/w32.exe",
+            include_bytes!("../../../orbita-compat/tests/examples/window32.exe")).unwrap();
+        for file in [
+            "file.exe", "link/ask.exe", "multi.exe", "other.exe", "denied.exe",
+            ".browser-engine/ask.exe", "/pkg/ask.exe", "invalid.exe", "ask.orbimg", "w32.exe",
+        ] {
+            let (status, _) = run(&mut env, &mut fs, &format!("run {file}"));
+            assert_ne!(status, 0, "{file}");
+            assert!(env.take_ui_action().is_none(), "{file}");
+        }
     }
 
     #[test]

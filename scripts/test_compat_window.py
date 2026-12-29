@@ -12,6 +12,22 @@ with patch.object(sys, "path", [str(HERE), *sys.path]):
 
 
 class WindowFixture(unittest.TestCase):
+    def test_direct_win64_commands_and_source_integrity(self):
+        from hashlib import sha256
+
+        command = window["review_command"]
+        for name in ("window.exe", "w64devkit.exe", "nsis.exe"):
+            self.assertEqual(command(name, False), "compat open " + name)
+            self.assertEqual(command(name, True), "run " + name)
+            self.assertEqual(command(name, True, bare=True), "./" + name)
+        self.assertEqual(command("window32.exe", False, bare=True), "compat open window32.exe")
+        data = b"MZ input"
+        digest = sha256(data).hexdigest()
+        with patch("builtins.print"):
+            window["check_source"]({"sample": data}.__getitem__, "sample", digest)
+        with self.assertRaisesRegex(RuntimeError, "executable changed"):
+            window["check_source"](lambda _: data + b"x", "sample", digest)
+
     def test_wrong_size_digest_and_links_stop_before_guest_media_creation(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

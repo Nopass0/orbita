@@ -3,7 +3,9 @@
 
 Use tests/examples/window.rs by default, or the verified upstream
 W64DevKit launcher in --launcher mode, or the verified NSIS GUI preview in
---wizard mode. No host program runs guest code.
+--wizard mode. Use --direct to request the Win64 review from a literal
+file command with no preliminary guest inspection or import. No host
+program runs guest code.
 """
 from hashlib import sha256
 from pathlib import Path
@@ -161,7 +163,18 @@ def finish_launcher(qmp, serial, capture, review):
     verify_guest(serial)
 
 
-def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False):
+def review_command(name, direct, bare=False):
+    if direct:
+        return ("./" if bare else "run ") + name
+    return "compat open " + name
+
+
+def check_source(persisted, name, expected):
+    require(sha256(persisted(name)).hexdigest() == expected, "source executable changed")
+    print("DIRECT_WIN64_REVIEW_PASS", name, expected, flush=True)
+
+
+def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False, direct=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -174,10 +187,18 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
                      **{"hold-time": hold})
         gui["type_console_text"](text, send)
 
-    def command(text):
+    def command(text, shot=None):
         type_text(text)
+        if shot:
+            capture(shot)
         key("ret")
         gui["wait_for_gui_cycles"](serial, 2)
+
+    def open_review(name, label, bare=False):
+        line = review_command(name, direct, bare)
+        print("Review command:", line, flush=True)
+        command(line, label + "-command" if direct else None)
+        return capture(label + "-review")
 
     def copied_answer(label, expected):
         # The input consists only of our fixed arithmetic/cancel strings.
@@ -195,13 +216,13 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
     marker = "compat offloaded to AP worker"
     area = (675, 379, 1215, 724)
     if wizard:
-        command("compat inspect nsis.exe > report")
-        report = persisted("report")
-        require(all(item in report for item in (
-            b"USER32", b"DialogBoxParamW", b"CreateDialogParamW", b"SetWindowTextW",
-            b"requires compat open")), "unexpected dialog imports")
-        command("compat open nsis.exe")
-        review = capture("wizard-review")
+        if not direct:
+            command("compat inspect nsis.exe > report")
+            report = persisted("report")
+            require(all(item in report for item in (
+                b"USER32", b"DialogBoxParamW", b"CreateDialogParamW", b"SetWindowTextW",
+                b"requires compat open")), "unexpected dialog imports")
+        review = open_review("nsis.exe", "wizard")
         log = serial.read_text(errors="replace")
         require(marker not in log and "native: Windows" not in log, "premature execution")
         touch(qmp, 1024, 755)
@@ -227,24 +248,27 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         check_wizard(serial.read_text(errors="replace"), controls, done=True)
         require(re.search(r"\b0\b", status), "unexpected preview exit status")
         verify_guest(serial)
+        if direct:
+            check_source(persisted, "nsis.exe", WIZARD)
         print("NSIS_WIN32_DIALOG_PASS", flush=True)
         return
     if launcher:
-        command("compat inspect w64devkit.exe > report")
-        report = persisted("report")
-        require(b"USER32" in report and b"MessageBoxW" in report and b"CreateProcessW" in report,
-                "unexpected PE profile")
-        command("compat open w64devkit.exe")
-        review = capture("launcher-review")
+        if not direct:
+            command("compat inspect w64devkit.exe > report")
+            report = persisted("report")
+            require(b"USER32" in report and b"MessageBoxW" in report and b"CreateProcessW" in report,
+                    "unexpected PE profile")
+        review = open_review("w64devkit.exe", "launcher")
         log = serial.read_text(errors="replace")
         require(marker not in log and "native: Windows" not in log, "premature execution")
         finish_launcher(qmp, serial, capture, review)
+        if direct:
+            check_source(persisted, "w64devkit.exe", LAUNCHER)
         print("W64DEVKIT_LAUNCHER_DIALOG_PASS", flush=True)
         return
 
     for label, accept, expected in (("accepted", True, b"6 x 7 = 42"), ("cancelled", False, b"Cancelled")):
-        command("compat open window32.exe" if x86 else "compat open window.exe")
-        review = capture(label + "-review")
+        review = open_review("window32.exe" if x86 else "window.exe", label, bare=not accept)
         previous = [] if accept else [0]
         check_dialog(serial.read_text(errors="replace"), previous, x86=x86)
         if accept:
@@ -262,6 +286,9 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         copied_answer(label, expected)
     capture("verified")
     verify_guest(serial)
+    if direct:
+        sample = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/examples/window.exe"
+        check_source(persisted, "window.exe", sha256(sample.read_bytes()).hexdigest())
     print("COMPAT_USER32_MESSAGEBOX_PASS", flush=True)
 
 
@@ -277,18 +304,21 @@ if __name__ == "__main__":
     profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
+    parser.add_argument("--direct", action="store_true", help="type a literal Win64 file command and approve its review")
     args = parser.parse_args()
+    if args.x86 and args.direct:
+        parser.error("--direct requires a Win64 image")
     if args.wizard:
         with TemporaryDirectory(prefix="orbita-nsis-") as temp:
             work = Path(temp)
             prepare_wizard(args.wizard, work)
-            run(args, lambda *a: exercise(*a, wizard=True),
+            run(args, lambda *a: exercise(*a, wizard=True, direct=args.direct),
                 cpus=2, seed="seed-wizard=" + str(work.resolve()))
     elif args.launcher:
         with TemporaryDirectory(prefix="orbita-win32-") as temp:
             work = Path(temp)
             prepare_launcher(args.launcher, work)
-            run(args, lambda *a: exercise(*a, launcher=True),
+            run(args, lambda *a: exercise(*a, launcher=True, direct=args.direct),
                 cpus=2, seed="seed-launcher=" + str(work.resolve()))
     else:
-        run(args, lambda *a: exercise(*a, x86=args.x86), cpus=2, seed="seed-window")
+        run(args, lambda *a: exercise(*a, x86=args.x86, direct=args.direct), cpus=2, seed="seed-window")

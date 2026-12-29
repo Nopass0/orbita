@@ -463,7 +463,10 @@ impl ShellRuntime {
             env.history.push(input.to_string());
         }
         match self.parser.parse_script(input) {
-            Ok(script) => self.execute_script(env, fs, output, host, &script),
+            Ok(script) => {
+                let launch = compat::line_launch(env, &script);
+                self.execute_substituted(env, fs, output, host, &script, 0, launch);
+            }
             Err(error) => {
                 output.write_line(&format!("parse error: {:?}", error));
                 output.set_status("parse error");
@@ -493,12 +496,12 @@ impl ShellRuntime {
         host: &mut dyn ShellHost,
         script: &ShellScript,
     ) {
-        self.execute_substituted(env, fs, output, host, script, 0);
+        self.execute_substituted(env, fs, output, host, script, 0, Launch::Foreground);
     }
 
     /// Depth-carrying executor: pipelines inside `$( … )` substitutions
     /// run through here so nested substitutions stay bounded.
-    pub(crate) fn execute_substituted<O: ShellOutput>(
+    fn execute_substituted<O: ShellOutput>(
         &self,
         env: &mut ShellEnvironment,
         fs: &mut MemoryVolume,
@@ -506,6 +509,7 @@ impl ShellRuntime {
         host: &mut dyn ShellHost,
         script: &ShellScript,
         depth: u32,
+        launch: Launch,
     ) {
         for pipeline in &script.pipelines {
             // `&&` / `||` statement chaining (scripting language).
@@ -518,7 +522,9 @@ impl ShellRuntime {
             let last_index = pipeline.commands.len().saturating_sub(1);
             for (index, command) in pipeline.commands.iter().enumerate() {
                 let final_stage = index == last_index;
-                let result = self.execute_command_at_depth(env, fs, host, command, stdin.take(), depth);
+                let result = self.execute_command_at_depth(
+                    env, fs, host, command, stdin.take(), depth, launch,
+                );
                 env.last_status = result.status;
                 if let Some(message) = result.diagnostic.as_deref() {
                     output.diagnostic(message);
@@ -563,6 +569,7 @@ impl ShellRuntime {
         command: &SimpleCommand,
         pipeline_input: Option<Arc<Vec<u8>>>,
         depth: u32,
+        launch: Launch,
     ) -> CommandResult {
         let mut scoped = env.vars.clone();
         for assignment in &command.assignments {
@@ -660,17 +667,17 @@ impl ShellRuntime {
             }
             "run" if matches!(&args[..], [app, flag, ..] if app == "browser" && flag == "--js") =>
                 javascript::run(env, fs, host, &args[2..], stdin),
-            "run" => command_run(env, fs, host, &args, false, stdin),
+            "run" => command_run(env, fs, host, &args, launch, stdin),
             profile if transport::profile(profile) => {
                 let mut literal = Vec::with_capacity(args.len() + 1);
                 literal.push(name.word.clone());
                 literal.extend(args);
-                command_run(env, fs, host, &literal, false, stdin)
+                command_run(env, fs, host, &literal, Launch::Foreground, stdin)
             }
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
                 launch.extend(args.iter().cloned());
-                command_run(env, fs, host, &launch, false, stdin)
+                command_run(env, fs, host, &launch, Launch::Foreground, stdin)
             }
             "js" => javascript::run(env, fs, host, &args, stdin),
             "ports" => {
@@ -682,7 +689,8 @@ impl ShellRuntime {
                     && host.background(true);
                 let mut launch = Vec::from([String::from("browser"), String::from("--ports")]);
                 launch.extend(args.iter().skip(usize::from(wait)).cloned());
-                let mut result = command_run(env, fs, host, &launch, background, stdin);
+                let mode = if background { Launch::Background } else { Launch::Foreground };
+                let mut result = command_run(env, fs, host, &launch, mode, stdin);
                 if background {
                     host.background(false);
                     if result.status == 0 { result.stdout.extend_from_slice(b"\nports: jobs"); }
@@ -705,7 +713,7 @@ impl ShellRuntime {
                 if !host.background(true) {
                     return CommandResult::err("bg: desktop unavailable", None);
                 }
-                let result = command_run(env, fs, host, &args, true, stdin);
+                let result = command_run(env, fs, host, &args, Launch::Background, stdin);
                 host.background(false);
                 result
             }
@@ -735,7 +743,7 @@ impl ShellRuntime {
                     #[cfg(feature = "source-plan")]
                     let begin = host.direct_start_us();
                     if let Ok(data) = fs.file_version(&path)
-                        && let Some(result) = transport::path(env, fs, host, &path, data, &args, false, stdin)
+                        && let Some(result) = transport::path(env, fs, host, &path, data, &args, launch, stdin)
                     {
                         #[cfg(feature = "source-plan")]
                         if let Some(begin) = begin {
@@ -1703,14 +1711,23 @@ fn pkg_remove_one(fs: &mut MemoryVolume, host: &mut dyn ShellHost, persistent: b
 // Native applications (`run`, `ps`) and live networking (`ping`, `netcfg`).
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    Foreground,
+    Background,
+    // One literal, interactive command. Never inherited by a script.
+    DesktopFile,
+}
+
 fn command_run(
     env: &mut ShellEnvironment,
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
-    background: bool,
+    mode: Launch,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> CommandResult {
+    let background = mode == Launch::Background;
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
     };
@@ -1752,7 +1769,7 @@ fn command_run(
     if (explicit || !desktop)
         && let Ok(data) = fs.file_version(&direct)
         && (explicit || data.starts_with(b"ORBIMG") || data.starts_with(b"\x7fELF"))
-        && let Some(result) = transport::path(env, fs, host, &direct, data, &args[1..], background, stdin.clone())
+        && let Some(result) = transport::path(env, fs, host, &direct, data, &args[1..], mode, stdin.clone())
     {
         return result;
     }
@@ -1770,7 +1787,7 @@ fn command_run(
         let mut launch = Vec::from([String::from(package)]);
         launch.extend(page.map(String::from));
         launch.extend(args[1..].iter().cloned());
-        return command_run(env, fs, host, &launch, background, stdin);
+        return command_run(env, fs, host, &launch, mode, stdin);
     }
     let candidates = [
         direct,
@@ -2202,7 +2219,9 @@ fn expand_arg_with_substitution(
         let inner: String = chars[index + 2..end].iter().collect();
         let mut captured = CapturedOutput::default();
         if let Ok(script) = runtime.parser.parse_script(&inner) {
-            runtime.execute_substituted(env, fs, &mut captured, host, &script, depth + 1);
+            runtime.execute_substituted(
+                env, fs, &mut captured, host, &script, depth + 1, Launch::Foreground,
+            );
             let text = captured.text.trim_end_matches('\n');
             // Multi-line output collapses to spaces (sh semantics).
             out.push_str(&text.replace('\n', " "));
@@ -3026,6 +3045,31 @@ mod file_command_tests {
             assert_ne!(status, 0);
             assert!(out.contains("ORBIMG"));
         }
+    }
+
+    #[test]
+    fn desktop_pe_routes_only_console_programs_to_the_live_volume() {
+        let mut fs = volume();
+        fs.create_dir_all("/home/user").unwrap();
+        fs.create_file_path("/home/user/tool.exe",
+            include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        fs.create_file_path("/home/user/ask.exe",
+            include_bytes!("../../orbita-compat/tests/examples/window.exe")).unwrap();
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
+        env.enable_account_controls();
+        env.set_cwd("/home/user");
+        let mut host = ManualTestHost { console: true, console_write: Some("receipt"), ..Default::default() };
+        let runtime = ShellRuntime::new();
+        let mut out = CapturedOutput::default();
+        runtime.execute_line(&mut env, &mut fs, &mut out, &mut host, "run ask.exe");
+        assert_eq!(env.last_status(), 0);
+        assert!(host.launched.is_none() && fs.stat_path("/home/user/receipt").is_err());
+        assert!(env.take_ui_action().is_some());
+        runtime.execute_line(&mut env, &mut fs, &mut out, &mut host, "run tool.exe");
+        assert_eq!(env.last_status(), 27);
+        assert!(env.take_ui_action().is_none());
+        assert!(Arc::ptr_eq(&host.launched.unwrap(), &fs.file_version("/home/user/tool.exe").unwrap()));
+        assert_eq!(fs.read_file_path("/home/user/receipt").unwrap(), b"/home/user/tool.exe");
     }
 
     #[test]

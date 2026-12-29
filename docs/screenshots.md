@@ -1,5 +1,20 @@
 # Галерея Orbita OS
 
+<a id="dec29-win64-file"></a>
+## 29 декабря · Оконный файл Win64 из терминала
+
+| Проверка перед запуском | Диалог приложения | Ответ |
+|---|---|---|
+| ![Проверка файла](media/orbita-dec29-win-review.webp) | ![Вызов MessageBoxW](media/orbita-dec29-win-dialog.webp) | ![Результат вычисления](media/orbita-dec29-win-result.webp) |
+
+QEMU x86-64, TCG, два процессора, GOP 1920×1080, масштаб 100%.
+Сценарий `scripts/qemu-compat-window.py --direct` вызывает `run window.exe`,
+затем `./window.exe`. В первом случае ввод подтверждён, во втором отменён.
+Проверены ответы программы в окне и на диске, восстановление после диалога
+и неизменность исходного PE. В отдельном запуске оригинальный
+[W64DevKit 2.12.1](media/orbita-dec29-win-devkit.webp) открыл диалог
+о невозможности запуска оболочки и завершился с кодом 2.
+
 <a id="dec29-telegram-folder"></a>
 ## 29 декабря · Telegram Desktop с папкой в OrbitaFS
 
