@@ -12,6 +12,7 @@ import re
 import runpy
 import time
 
+import desktop_opening
 import desktop_usb
 import desktop_usb_fat as fat
 import desktop_usb_profile as profile
@@ -181,6 +182,7 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
             time.sleep(interval)
         raise TimeoutError(f"missing {marker}")
 
+    early = desktop_opening.Opening() if usb_profile and reader_sample is None else None
     wait(USB["WINDOW"], 240)
     opened = time.monotonic_ns()
     deadline = time.monotonic() + 60
@@ -188,6 +190,8 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
     while time.monotonic() < deadline:
         first, sample_time = capture("first", settle=False, timed=True)
         visible = sample_time.finish
+        if early is not None:
+            early.add(first, sample_time)
         center = window(first)
         if center:
             break
@@ -250,6 +254,8 @@ def exercise(qmp, out, root, verifier, *, path, pins, usb_profile=False, sample=
                                         escape_to_exit_log=exited-pressed, escape_to_closed=gone-pressed))
     frame_timing.add(report, events)
     fat.frame_bounds(report)
+    if early is not None:
+        report["opening"] = early.report(out, start, released, visible, first_center)
     if delivery:
         size = delivery["image_bytes"]
         if BUILD["identify"](medium, size) != (size, delivery["image_sha256"]):

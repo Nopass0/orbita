@@ -79,8 +79,10 @@ class Startup(unittest.TestCase):
                     return small.BOOT, (1214, 701)
 
                 restored = Mock(return_value=True)
-                capture = Mock(side_effect=["files", ("miss", ft.Sample(15, 20)),
-                                            ("first", ft.Sample(40, 60)), "stable", "moving",
+                sharp = small.frame(12, 930, 553)
+                dim = bytes(sharp[2]).translate(bytes(int(c*.84) for c in range(256)))
+                capture = Mock(side_effect=["files", ((1920, 1080, dim), ft.Sample(15, 20)),
+                                            (sharp, ft.Sample(40, 60)), "stable", "moving",
                                             ("closed", ft.Sample(95, 105))])
                 actions = Mock(return_value=(None, None, capture, None))
                 qmp = Mock()
@@ -101,6 +103,10 @@ class Startup(unittest.TestCase):
                 self.assertEqual(report["guest_start"]["accepted_us"], 115)
                 # No ordering can be inferred across guest microseconds and host nanoseconds.
                 self.assertEqual(report["host_observed_ns"]["press_to_first_frame"], 59)
+                self.assertEqual(report["opening"]["press"]["upper_ns"], 19)
+                self.assertEqual(report["opening"]["release"]["upper_ns"], 18)
+                self.assertEqual(report["opening"]["strict_lag_ns"], 40)
+                self.assertEqual(small.gui_fixture.gui["read_ppm"](root / "small-opening.ppm")[2], dim)
                 event = report["host_frame_bounds"]["events"]["release_to_first_frame"]
                 self.assertEqual(event, dict(lower_ns=13, previous_end_ns=18, accepted_start_ns=38, upper_ns=58))
 

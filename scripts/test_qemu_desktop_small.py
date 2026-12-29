@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
+import desktop_opening as opening
 import frame_timing as ft
 import gui_fixture
 
@@ -93,6 +94,43 @@ class SmallRelease(unittest.TestCase):
         self.assertEqual(API["motion"](first, pointer, center), 0)
         with self.assertRaises(ValueError):
             API["window"]((1920, 1080, b""))
+
+    def test_opening_retains_a_faded_surface_separately_from_the_strict_sample(self):
+        settled = frame(0)
+        # Opacity at the start of the desktop animation is 84%.
+        dim = bytes(settled[2]).translate(bytes(int(c*.84) for c in range(256)))
+        faded = 1920, 1080, dim
+        self.assertIsNone(API["window"](faded))
+        self.assertEqual(opening.disc(faded, (926, 550)), (926, 550))
+        self.assertIsNone(opening.disc(frame(0, rings=False), (926, 550)))
+        self.assertIsNone(opening.disc((1920, 1080, b"\xff"*len(dim)), (926, 550)))
+        samples = opening.Opening()
+        samples.add((1920, 1080, bytes(len(dim))), ft.Sample(15, 18))
+        samples.add(faded, ft.Sample(20, 23))
+        samples.add(settled, ft.Sample(26, 30))
+        with TemporaryDirectory() as folder:
+            result = samples.report(Path(folder), 1, 11, 30, (926, 550))
+            self.assertEqual(result["strict_lag_ns"], 7)
+            self.assertEqual(result["press"], dict(lower_ns=14, previous_end_ns=17,
+                                                    accepted_start_ns=19, upper_ns=22))
+            self.assertEqual(result["release"]["upper_ns"], 12)
+            image = gui_fixture.gui["read_ppm"](Path(folder) / "small-opening.ppm")
+            self.assertEqual(image, faded)
+
+    def test_opening_never_infers_a_timestamp_from_a_discarded_frame(self):
+        image = frame(120)
+        samples = opening.Opening()
+        for i in range(20):
+            samples.add(image, ft.Sample(10+i*2, 11+i*2))
+        self.assertEqual(len(samples.saved), 8)
+        with TemporaryDirectory() as folder:
+            result = samples.report(Path(folder), 1, 2, 49, (926, 550))
+            self.assertEqual(result["discarded"], 12)
+            self.assertEqual(result["press"]["lower_ns"], 0)
+            self.assertIsNone(result["press"]["previous_end_ns"])
+            self.assertEqual(result["press"]["upper_ns"], 34)
+            with self.assertRaises(ValueError):
+                samples.report(Path(folder), 1, 2, 28, (926, 550))
 
     def test_opening_motion_is_not_client_motion(self):
         measure = API["stationary_motion"]
