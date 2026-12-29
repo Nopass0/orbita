@@ -456,7 +456,71 @@ public:
         Stop stop = Unresolved;
         std::uint16_t member = 0;
     };
+    // IDs only. Candidates are still checked against the baseline and
+    // current global object before any of the four output slots is used.
+    struct Keys {
+        std::uint16_t ids[16]{};
+        unsigned count = 0;
+    };
 private:
+    static bool inline_callback(View args) {
+        args = trim(args);
+        const bool function = args.starts_with("function");
+        if (function) args = trim(slice(args, 8));
+        const auto end = args.find(function ? ")" : "=>");
+        if (end == View::npos) return false;
+        auto first = trim(slice(args, 0, end));
+        if (function) {
+            if (!first.starts_with('(')) return false;
+            first = trim(slice(first, 1));
+        } else if (first.starts_with('(') && first.ends_with(')')) {
+            first = trim(slice(first, 1, first.size() - 2));
+        }
+        return identifier(first) && trim(slice(args, end + (function ? 1 : 2))).starts_with('{');
+    }
+
+    // Array callbacks receive elements, not the function argument of the
+    // forEach/map call. Only accept a direct array of known literal names,
+    // followed by an inline, single-parameter callback. Do not read JS
+    // values or invoke getters. An earlier, unrelated literal is no clue.
+    static bool element_keys(View prefix, View call, bool clipped, Site &site, Keys &keys) {
+        const auto open = call.find('(');
+        if (open == View::npos) return false;
+        auto method = trim(slice(call, 0, open));
+        prefix = trim(prefix);
+        if (method.empty()) method = pop_word(prefix);
+        if (method.starts_with('.')) method.remove_prefix(1);
+        else {
+            if (!prefix.ends_with('.')) return false;
+            prefix.remove_suffix(1);
+        }
+        if (method != "forEach" && method != "map") return false;
+        auto reject = [&](Site::Stop reason) {
+            site.stop = reason;
+            keys.count = 0;
+            return true;
+        };
+        if (!inline_callback(slice(call, open + 1))) return reject(Site::Expression);
+        const auto array = trim(prefix);
+        if (!array.ends_with(']')) return reject(Site::Scope);
+        const auto begin = array.rfind('[');
+        if (begin == View::npos) return reject(clipped ? Site::ClippedSyntax : Site::Syntax);
+        const auto prior = trim(slice(array, 0, begin));
+        if (prior.empty() && clipped) return reject(Site::ClippedSyntax);
+        if (!prior.empty() && View(";{(=,:").find(prior.back()) == View::npos)
+            return reject(Site::Expression);
+        auto items = slice(array, begin + 1, array.size() - begin - 2);
+        while (true) {
+            if (keys.count == std::size(keys.ids)) return reject(Site::Limit);
+            const auto comma = items.find(',');
+            const auto id = literal(slice(items, 0, comma));
+            if (!id) return reject(Site::Expression);
+            keys.ids[keys.count++] = std::uint16_t(id);
+            if (comma == View::npos) return true;
+            items.remove_prefix(comma + 1);
+        }
+    }
+
     static unsigned quoted_member(View s, char close) {
         s = trim(s);
         if (!s.starts_with('"') && !s.starts_with('\'')) return 0;
@@ -644,7 +708,8 @@ public:
     // Called only when the narrow scan found no candidates. Offsets and
     // lengths stay in UTF-16 code units, even for non-ASCII documents.
     template<typename Copy>
-    static Alias follow(int length, int position, Alias incoming, Copy copy, Site *site = nullptr) {
+    static Alias follow(int length, int position, Alias incoming, Copy copy, Site *site = nullptr,
+                        Keys *keys = nullptr) {
         if (position < 0 || position >= length || incoming.id) return {};
         constexpr int before = 4096, after = 192;
         const int left = std::min(position, before);
@@ -662,6 +727,9 @@ public:
         View prefix(ascii, left);
         if (incoming.slot) {
             const View call(ascii + left, right);
+            if (site && keys && site->binding == Site::GlobalIndex && incoming.key &&
+                incoming.slot == 1 && !incoming.host_slot && !incoming.member &&
+                element_keys(prefix, call, left != position, *site, *keys)) return {};
             if (incoming.host_slot) {
                 if (!global_name(argument(call, incoming.host_slot))) {
                     if (site) site->stop = Site::ArgumentSlot;
@@ -671,7 +739,14 @@ public:
             }
             const auto value = argument(call, incoming.slot);
             if (value.empty()) {
-                if (site) site->stop = Site::ArgumentSlot;
+                if (site) {
+                    const auto open = call.find('(');
+                    site->stop = Site::ArgumentSlot;
+                    if (open != View::npos && trim(slice(call, open + 1)).starts_with("..."))
+                        site->stop = Site::Expression;
+                    else if (right < length - position && call.find(')') == View::npos)
+                        site->stop = Site::ClippedSyntax;
+                }
                 return {};
             }
             return resolve(prefix, value, incoming.key, site, left != position);
@@ -755,14 +830,16 @@ public:
             slot = scan(frames[i]->Length(), positions[i], i != 0, copy(frames[i]), candidate, slot);
         if (count) return;
         Alias binding;
+        Keys keys;
         for (int i = 0; i < used; ++i) {
             binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]),
-                             with_site ? &site : nullptr);
+                             with_site ? &site : nullptr, &keys);
             if (!binding.slot) break;
         }
         candidate(binding.id);
+        for (unsigned i = 0; i < keys.count; ++i) candidate(keys.ids[i]);
         if (binding.slot) site.stop = Site::Caller;
-        if (binding.id && !count) site.stop = Site::Filtered;
+        if ((binding.id || keys.count) && !count) site.stop = Site::Filtered;
     }
 
     void finish(Bytes &response) const {

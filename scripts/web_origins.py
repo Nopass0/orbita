@@ -111,7 +111,7 @@ V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01]
 V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_GROUP = re.compile(r"web-online: v8-group ([0-9]{1,20}) ([1-9][0-9]{0,19})")
 V8_END = re.compile(
-    r"web-online: v8-end ([0-3]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})"
+    r"web-online: v8-end ([0-6]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})"
     r"(?: stop ([1-7]) ([0-6]) ([0-3]) ([0-5]) ([0-5]) ([0-9]|[12][0-9]|3[01]))?")
 STOP_STAGES = (None, "entry_guard", "image_install", "resume_frame", "process_state",
                "reported_status", "fault_sentinel", "cpu_exception")
@@ -120,7 +120,8 @@ FAULT_KINDS = (None, "invalid_opcode", "breakpoint_gate", "general_protection",
 FAULT_ACCESS = (None, "read", "write", "execute")
 FAULT_ZONES = (None, "low_page", "below_stack", "stack_low", "stack", "other")
 VM_EVENTS = ("mmap_no_memory", "mprotect_no_memory", "access_denied", "brk_refused", "mapping_exit")
-EXIT_CLASSES = ("returned", "exit_125", "exit_139", "other")
+EXIT_CLASSES = ("returned", "exit_125", "exit_139", "other", "exit_121", "exit_122", "exit_123")
+V8_CALLBACKS = {"4": "heap_oom", "5": "non_heap_oom", "6": "fatal_error"}
 WIRE_PHASES = ("waiting", "batch_delivered", "callback_pending", "callback_resumed", "done",
                "worker_invalid", "worker_capacity", "malformed", "request_rejected", "reply_rejected")
 WIRE_CALLS = ("url", "css", "entropy", "canvas", "resolve", "load", "pause")
@@ -370,17 +371,24 @@ def terminal_worker(log, document):
                   late_scripts_done=late, late_largest_done=late_max, late_exceptions=errors,
                   last_service=WIRE_CALLS[service - 16] if service else None,
                   callbacks=dict(zip(WIRE_CALLS, calls, strict=True)))
+    callback = V8_CALLBACKS.get(end[1])
+    if callback and end[4] != "5":
+        # A callback exits explicitly. No hardware fault, sentinel, partial
+        # event, or older worker with exit 139 can establish that diagnosis.
+        return None
     if end[4] is not None:
         stage, kind, access, target, stack, events = map(int, end.groups()[3:])
         hardware = stage == 7
         paging = kind in (4, 5)
-        if (end[1] != "2" or bool(kind) != hardware or bool(stack) != hardware
+        if ((not callback and end[1] != "2") or bool(kind) != hardware or bool(stack) != hardware
                 or bool(access) != paging or bool(target) != paging):
             return None
         result["stop"] = dict(
             stage=STOP_STAGES[stage], exception=FAULT_KINDS[kind], access=FAULT_ACCESS[access],
             target=FAULT_ZONES[target], stack=FAULT_ZONES[stack],
             vm_events=[name for i, name in enumerate(VM_EVENTS) if events & (1 << i)])
+        if callback:
+            result["stop"]["callback"] = callback
     return result
 
 

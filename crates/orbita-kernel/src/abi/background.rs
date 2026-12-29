@@ -658,15 +658,19 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
         #[cfg(feature = "web-online-trace")]
         if let Some(trace) = bridge.script.as_ref().and_then(|worker| worker.trace.as_ref()) {
             // One snapshot per browser worker. No serial I/O in its hot path.
+            // Only the native, observed document worker owns the reserved
+            // V8 callback exits. Never infer an OOM from a CPU exception.
+            let stop = job.resident.as_ref().and_then(|r| r.stop_trace());
             let exit = match status {
                 0 => 0,
                 125 => 1,
                 139 => 2,
+                121 if stop.is_some() => 4,
+                122 if stop.is_some() => 5,
+                123 if stop.is_some() => 6,
                 _ => 3,
             };
-            if status == 139
-                && let Some(stop) = job.resident.as_ref().and_then(|r| r.stop_trace())
-            {
+            if matches!(exit, 2 | 4..=6) && let Some(stop) = stop {
                 orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace} stop {stop}"));
             } else {
                 orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace}"));

@@ -344,6 +344,41 @@ static Site site_at(std::u16string text) {
     return site;
 }
 
+static void test_literal_callbacks() {
+    auto keys = [](std::u16string source, Alias incoming = {0, 1, true}) {
+        const auto mark = source.find(u'#');
+        assert(mark != Source::npos);
+        source.erase(mark, 1);
+        Site site;
+        site.binding = Site::GlobalIndex;
+        orbita::ApiMisses::Keys result;
+        orbita::ApiMisses::follow(int(source.size()), int(mark), incoming,
+            [&](int offset, int count, std::uint16_t *out) {
+                assert(offset >= 0 && count > 0 && count <= 256);
+                assert(size_t(offset + count) <= source.size());
+                std::copy_n(source.data() + offset, count, out);
+            }, &site, &result);
+        return result;
+    };
+    unsigned code = 0;
+    for (View name : orbita::api_names) {
+        ++code;
+        const std::u16string token(name.begin(), name.end());
+        const auto result = keys(u"['" + token + u"'].#forEach(k=>{");
+        assert(result.count == unsigned(code <= 320));
+        if (result.count) assert(result.ids[0] == code);
+    }
+    const auto found = keys(u"['Node','XPathResult'].map#(function (k) {");
+    assert(found.count == 2 && found.ids[0] == 203 && found.ids[1] == 320);
+    for (const auto *value : {u"names['XPathResult'].#map(k=>{", u"['XPathResult',secret].#map(k=>{",
+                              u"['XPathResult'].#map(fn)", u"['XPathResult'].#forEach((a,b)=>{",
+                              u"['XPathResult'].#map(k=>k)", u"['XPathResult'].#other(k=>{",
+                              u"['XPathResult'+'X'].#map(k=>{", u"['XPathResult'].#map(...[k=>{"})
+        assert(!keys(value).count);
+    for (Alias alias : {Alias{0, 2, true}, Alias{0, 1, false}, Alias{0, 1, true, 2}})
+        assert(!keys(u"['XPathResult'].#forEach(k=>{", alias).count);
+}
+
 static void test_site() {
     // Exhaust every possible member and require complete, exact spellings.
     unsigned code = 0;
@@ -376,6 +411,7 @@ static void test_site() {
 
 int main() {
     test_site();
+    test_literal_callbacks();
     test_binding_context();
     test_declaration_lists();
     test_aliases();

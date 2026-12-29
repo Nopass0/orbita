@@ -231,6 +231,26 @@ fn picture_and_source_reflect_live_image_and_media_candidates() {
 }
 
 #[test]
+fn text_markup_interfaces_follow_live_attributes_and_the_correct_prototype() {
+    let body = concat!(
+        "<br><hr><data></data><time></time><dl></dl>",
+        "<ins></ins><del></del><q></q><blockquote></blockquote>",
+    );
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let program = include_str!("../script/tests/text_interfaces.js");
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &["'separators'", "'values'", "'edits'", "'quotes'"]
+    } else {
+        &[""]
+    };
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
+}
+
+#[test]
 fn parent_node_is_a_read_only_live_link_across_moves_and_snapshots() {
     let body = "<section><article><em></em></article></section>";
     let program = include_str!("../script/tests/parent_node.js");

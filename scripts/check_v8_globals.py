@@ -401,6 +401,32 @@ def check_site(worker):
         out = run(worker, first + second + site_request(3, flags | FLUSH, later))
         require(out == LOOKUP + done(1) + done(2, 1) + done(3, 1, old + tail),
                 f"wrong prototype use or exposed field in offline case {index}")
+    # An array callback receives the element, not the source of its body.
+    # Check the complete reply, including no accessor invocation by V8 probes.
+    body = "const x=window[k];return Object.create(x.prototype);"
+    for prefix, suffix, ids, stop in (
+        ('["Node","XPathResult","WebGLTexture"].map((k)=>{', '})', [320, 302], 0),
+        ('["XPathResult","XPathResult"].forEach(function(k){', '})', [320], 0),
+        ('["UnknownFixture","XPathResult"].forEach(k=>{', '})', [], 4),
+        ('["XPathResult"+"X"].forEach(k=>{', '})', [], 4),
+        ('const names=["XPathResult"];names.forEach(k=>{', '})', [], 2),
+        ('window.XPathResult=undefined;["XPathResult"].forEach(k=>{', '})', [], 7),
+        ('let n=0;Object.defineProperty(window,"XPathResult",{get(){++n}});'
+         '["XPathResult"].forEach(k=>{', '})', [], 7),
+        ('[' + ','.join(['"XPathResult"'] * 17) + '].forEach(k=>{', '})', [], 8),
+        ('function f(k){', '}f(...["XPathResult"])', [], 4),
+        ('function f(k){', '}f("' + 'x' * 210 + '")', [], 9),
+        ('function f(k){', '}f()', [], 6),
+    ):
+        steps = [(0, prefix + body + suffix)]
+        if prefix.startswith("let n=0;"):
+            steps.append((0, "if(n!==1)throw 1"))
+        first = site_request(1, flags, BOOT + [(0, "1")] * 8) + REPLY
+        expected = DOM + kinds(types=1) + mask(0) + clues(0, 9 << 16 | 3 << 12 | 573)
+        expected += bytes([1, 0xfc]) + struct.pack("<4HB", *(ids + [0] * (4 - len(ids))), 0xfb)
+        expected += struct.pack("<3BHB", 0 if ids else 6, 0 if ids else 6, stop, 0, 0xfa)
+        observed = run(worker, first + site_request(2, flags | FLUSH, steps))
+        require(observed == LOOKUP + done(1) + done(2, 1, expected), "incorrect array callback hint")
     # No secondary hints for hits, another operation or a different receiver.
     for src in ("let x=window.XPathResult;x.prototype", "let x;x.prototype=1",
                 "let x;x.querySelector", "window.privateMissing.prototype", "1"):

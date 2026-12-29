@@ -312,6 +312,27 @@ class OriginTests(TestCase):
         wrong_group = end.replace(" 81 ", " 82 ")
         self.assertNotIn("v8_terminal", diagnostics(start + wrong_group + " stop 7 4 2 2 3 0"))
 
+    def test_callback_is_a_reported_native_exit_for_one_document_only(self):
+        start = (WORKER + "web-online: v8-group 2 81\n" + PUBLICATION
+                 + "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n")
+        template = "web-online: v8-end {} 81 1 5 4 1 5717377 1 157911 0 0 0 0 0 0 0 0 0"
+        suffix = " stop 5 0 0 0 0 10"
+        for code, name in ((4, "heap_oom"), (5, "non_heap_oom"), (6, "fatal_error")):
+            end = template.format(code)
+            result = diagnostics(start + end + suffix)["v8_terminal"]
+            self.assertEqual(result["exit"], f"exit_{117 + code}")
+            self.assertEqual(result["stop"]["callback"], name)
+            self.assertEqual(result["stop"]["vm_events"], ["mprotect_no_memory", "brk_refused"])
+            self.assertEqual(result["completed_flushes"], 4)
+            for bad in (end, end + " stop 7 2 0 0 3 0", end + " stop 6 0 0 0 0 0",
+                        end + " stop 5 2 0 0 0 0", end + suffix + " secret",
+                        end.replace(" 81 ", " 82 ") + suffix, (end + suffix + "\n") * 2):
+                self.assertNotIn("v8_terminal", diagnostics(start + bad))
+        for code in (2, 3):
+            old = template.format(code) + (suffix if code == 2 else "")
+            self.assertNotIn("callback", diagnostics(start + old)["v8_terminal"].get("stop", {}))
+        self.assertNotIn("v8_terminal", diagnostics(start + template.format(7) + suffix))
+
     def test_observation_requires_publication_and_stays_with_its_document(self):
         from unittest.mock import Mock, patch
         serial = Mock()

@@ -860,6 +860,52 @@ htmlInterface("h1 h2 h3 h4 h5 h6",HTMLHeadingElement,[],["align"]);
 htmlInterface("meta",HTMLMetaElement,[],["name","httpEquiv","content","media","scheme"]);
 htmlInterface("base",HTMLBaseElement,["href"],["target"]);
 htmlInterface("title",HTMLTitleElement,["text"]);
+class HTMLBRElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLDataElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLTimeElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLHRElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get noShade(){return this.hasAttribute("noshade");}
+    set noShade(value){
+        if(value) this.setAttribute("noshade","");
+        else this.removeAttribute("noshade");
+    }
+}
+class HTMLDListElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get compact(){return this.hasAttribute("compact");}
+    set compact(value){
+        if(value) this.setAttribute("compact","");
+        else this.removeAttribute("compact");
+    }
+}
+// ins/del and q/blockquote have distinct prototypes but share the cite
+// URL reflection rules. Resolving an attribute never requests a resource.
+function citation(node) {
+    const raw=node.getAttribute("cite");
+    return raw===null?"":URL.parse(raw,node.baseURI)?.href??raw;
+}
+function setCitation(node,value) {
+    node.setAttribute("cite",`${value}`.replace(/[\uD800-\uDFFF]/gu,"\uFFFD"));
+}
+class HTMLModElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get cite(){return citation(this);}
+    set cite(value){setCitation(this,value);}
+}
+class HTMLQuoteElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get cite(){return citation(this);}
+    set cite(value){setCitation(this,value);}
+}
+htmlInterface("br",HTMLBRElement,[],["clear"]);
+htmlInterface("hr",HTMLHRElement,["noShade"],["align","color","size","width"]);
+htmlInterface("data",HTMLDataElement,[],["value"]);
+htmlInterface("time",HTMLTimeElement,[],["dateTime"]);
+htmlInterface("dl",HTMLDListElement,["compact"]);
+htmlInterface("ins del",HTMLModElement,["cite"],["dateTime"]);
+htmlInterface("q blockquote",HTMLQuoteElement,["cite"]);
+
 // Resource selection stays in the native picture and media loaders. Expose
 // the same attributes to scripts without fetching or trusting a candidate.
 class HTMLPictureElement extends Element { constructor(){throw TypeError("Illegal constructor");} }

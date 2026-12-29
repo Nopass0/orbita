@@ -3,6 +3,9 @@
 #include <libplatform/libplatform.h>
 #include "v8-codec.h"
 #include "v8-source-owner.h"
+#if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
+#include "v8-worker-failure.h"
+#endif
 #include "v8-sources.inc"
 #ifdef ORBITA_V8_STATIC
 #include "v8-exceptions.h"
@@ -389,6 +392,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     if (!v8::V8::Initialize()) return 1;
     orbita::Buffers buffers;
     v8::Isolate::CreateParams params;
+#if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
+    orbita::failure::configure(params, argc);
+#endif
     params.array_buffer_allocator = &buffers;
     params.constraints.set_max_old_generation_size_in_bytes(32u << 20);
     params.constraints.set_max_young_generation_size_in_bytes(2u << 20);
