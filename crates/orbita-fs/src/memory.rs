@@ -12,6 +12,7 @@ use source::FileData;
 
 use alloc::collections::BTreeMap;
 mod mirror;
+pub(crate) use mirror::HomeAttributes;
 pub(crate) mod profile;
 use alloc::sync::Arc;
 use alloc::string::{String, ToString};

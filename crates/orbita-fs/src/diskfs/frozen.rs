@@ -65,7 +65,7 @@ impl<D: ReadPartition + 'static> FrozenOrbitaFs<D> {
             roots,
             include,
             None,
-            |ram, parent, name, inode, mode| {
+            |ram, parent, name, inode, home| {
                 let size = inode.size as usize;
                 if inode.kind != INODE_KIND_FILE || !self.disk.live() {
                     return None;
@@ -80,7 +80,7 @@ impl<D: ReadPartition + 'static> FrozenOrbitaFs<D> {
                                 .map_err(|_| FsError::Corrupted)
                         })
                         .ok()?;
-                    return ram.mirror_file(parent, name, bytes.into(), mode).ok();
+                    return ram.mirror_file(parent, name, bytes.into(), home).ok();
                 }
                 if !self.fs.valid_first(inode) {
                     return None;
@@ -92,7 +92,7 @@ impl<D: ReadPartition + 'static> FrozenOrbitaFs<D> {
                     map: Once::new(),
                     invalid: AtomicBool::new(false),
                 });
-                ram.mirror_source(parent, name, size, file, mode).ok()
+                ram.mirror_source(parent, name, size, file, home).ok()
             },
         )
     }

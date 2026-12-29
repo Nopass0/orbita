@@ -50,8 +50,9 @@ impl MemoryVolume {
         let times = updated(node.metadata.times, now_ns, chosen);
         if times != node.metadata.times {
             self.revision = self.revision.wrapping_add(1);
+            // The mirror compares dates independently. Changing only
+            // dates must not invalidate a confirmed version of the data.
             node.metadata.times = times;
-            node.metadata.generation = self.revision;
         }
         Ok(())
     }

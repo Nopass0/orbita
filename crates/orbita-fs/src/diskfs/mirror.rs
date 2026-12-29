@@ -27,14 +27,14 @@ pub struct MirrorReport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Dir,
-    File(InodeId, u64),
+    File(InodeId, u64, crate::FileTimes),
 }
 impl Node {
     fn from_meta(meta: InodeMetadata) -> Option<Self> {
         if meta.is_directory() {
             Some(Self::Dir)
         } else if meta.is_file() {
-            Some(Self::File(meta.inode, meta.generation))
+            Some(Self::File(meta.inode, meta.generation, meta.times))
         } else {
             None
         }
@@ -95,10 +95,10 @@ impl OrbitaDiskFs {
             failed: false,
         });
         let result = self.restore_tree(ram, roots, include, Some(&mut mirror),
-            |ram, parent, name, inode, mode| {
+            |ram, parent, name, inode, home| {
                 let limit = ram.space_stats().free_bytes().min(usize::MAX as u64) as usize;
                 let bytes = self.read_inode_checked(device, inode, limit).ok()?;
-                ram.mirror_file(parent, name, bytes.into(), mode).ok()
+                ram.mirror_file(parent, name, bytes.into(), home).ok()
             });
         self.mirror = Some(mirror);
         result
@@ -112,7 +112,7 @@ impl OrbitaDiskFs {
         roots: &[&str],
         include: fn(&str) -> bool,
         mut ledger: Option<&mut Mirror>,
-        mut file: impl FnMut(&mut MemoryVolume, InodeId, &str, &Inode, Option<u16>) -> Option<InodeMetadata>,
+        mut file: impl FnMut(&mut MemoryVolume, InodeId, &str, &Inode, Option<HomeAttributes>) -> Option<InodeMetadata>,
     ) -> MirrorReport {
         let mut result = MirrorReport::default();
         let mut children = BTreeMap::<usize, Vec<usize>>::new();
@@ -161,12 +161,14 @@ impl OrbitaDiskFs {
                 } else {
                     // Preserve exact UTF-8 entry names. The shell path
                     // parser trims components and can select another file.
-                    let mode = inode.home_mode.filter(|_| writable && path.starts_with("/home/"));
-                    let Some(meta) = file(ram, ram_parent, &name, inode, mode) else {
+                    let home = (writable && path.starts_with("/home/")
+                        && (inode.home_mode.is_some() || inode.home_times != crate::FileTimes::default()))
+                        .then_some(HomeAttributes { mode: inode.home_mode, times: inode.home_times });
+                    let Some(meta) = file(ram, ram_parent, &name, inode, home) else {
                         result.failed += 1;
                         continue;
                     };
-                    Node::File(meta.inode, meta.generation)
+                    Node::File(meta.inode, meta.generation, meta.times)
                 };
                 if writable && let Some(mirror) = ledger.as_deref_mut() {
                     mirror.remember(self, path, restored, slot);
@@ -415,9 +417,35 @@ impl Mirror {
             self.remember(fs, job.path.clone(), Node::Dir, created);
             return Ok(true);
         }
-        let data = if let Some(Node::File(inode, _)) = job.target {
+        let home = match job.target {
+            Some(Node::File(id, ..)) if path.starts_with("/home/") && name.len() <= 56 => {
+                ram.mirror_home_attributes(id)
+            }
+            _ => HomeAttributes::default(),
+        };
+        let data = if let Some(node @ Node::File(inode, generation, _)) = job.target {
             if previous.is_some_and(|i| i.kind != INODE_KIND_FILE) {
                 return Err(());
+            }
+            // Matching confirmed id, generation, slot and version mean
+            // only dates differ. Preserve the payload and every link.
+            if let (Some(index), Some(old), Some(record)) = (slot, previous, self.confirmed.get(path))
+                && let Node::File(id, version, _) = record.ram
+                && (id, version) == (inode, generation)
+            {
+                if fs.pending_install.as_ref().is_some_and(|p| p.protects(index, &old)) {
+                    return Err(());
+                }
+                let times = if old.home_mode.is_none() { home.times } else { Default::default() };
+                if old.home_times != times {
+                    fs.inodes[index].home_times = times;
+                    if !fs.flush_inode(dev, index) {
+                        fs.inodes[index] = old;
+                        return Err(());
+                    }
+                }
+                self.remember(fs, job.path.clone(), node, index);
+                return Ok(true);
             }
             ram.regular_file_range(inode, 0, usize::MAX)
                 .map_err(|_| ())?
@@ -452,13 +480,7 @@ impl Mirror {
                 .or_else(|| fs.inodes.iter().position(|i| i.valid == 0))
                 .ok_or(())?;
             let chain = core::mem::take(&mut job.edit.chain);
-            let home_mode = match node {
-                Node::File(id, _) if path.starts_with("/home/") && name.len() <= 56 => {
-                    ram.mirror_home_mode(id)
-                }
-                _ => None,
-            };
-            let dest = Destination { slot: index, parent, name, home_mode };
+            let dest = Destination { slot: index, parent, name, home };
             if !fs.commit_replacement(dev, dest, data.len(), &chain, &job.edit.old) {
                 return Err(());
             }

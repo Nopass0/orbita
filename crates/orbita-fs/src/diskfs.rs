@@ -18,6 +18,8 @@ pub mod manual_packages;
 mod edit;
 mod names;
 mod read;
+mod times;
+use crate::memory::HomeAttributes;
 pub use read::ScanCounts;
 pub mod mirror;
 pub mod frozen;
@@ -67,6 +69,8 @@ pub struct Inode {
     /// Optional ordinary mode of a mirrored home file. Legacy entries have
     /// no mode, as do files issued by raw disk writers and package installs.
     pub home_mode: Option<u16>,
+    /// Validated optional dates for a mirrored, ordinary home file.
+    pub home_times: crate::FileTimes,
     pub valid: u32,
     pub size: u32,
     pub first_block: u32,
@@ -81,6 +85,7 @@ impl Inode {
     fn empty() -> Self {
         Self {
             home_mode: None,
+            home_times: crate::FileTimes::default(),
             valid: 0,
             size: 0,
             first_block: 0,
@@ -124,7 +129,7 @@ pub fn transfer_fits(lba: u32, bytes: usize) -> bool {
 
 /// Inode identity and final name published together after data writes.
 struct Destination<'a> {
-    home_mode: Option<u16>,
+    home: HomeAttributes,
     slot: usize,
     parent: usize,
     name: &'a str,
@@ -542,7 +547,7 @@ impl OrbitaDiskFs {
             };
             index += n;
         }
-        self.commit_replacement(device, Destination { slot, parent, name, home_mode: None }, data.len(), &chain, &old_chain)
+        self.commit_replacement(device, Destination { slot, parent, name, home: HomeAttributes::default() }, data.len(), &chain, &old_chain)
     }
 
     // Do not coalesce past a non-contiguous allocation or the caller's slice.
@@ -570,12 +575,13 @@ impl OrbitaDiskFs {
         &mut self, device: &mut D, target: Destination<'_>,
         size: usize, chain: &[u32], old_chain: &[u32],
     ) -> bool {
-        let Destination { slot, parent, name, home_mode } = target;
+        let Destination { slot, parent, name, home } = target;
         let mut inode = Inode::empty();
         inode.valid = 1;
         inode.size = size as u32;
         if name.len() <= inode.name.len() {
-            inode.home_mode = home_mode;
+            inode.home_mode = home.mode;
+            inode.home_times = home.times;
         }
         inode.first_block = chain.first().copied().unwrap_or(0);
         inode.kind = INODE_KIND_FILE;
@@ -983,6 +989,8 @@ fn encode_inode(inode: &Inode) -> [u8; INODE_SIZE] {
         out[86..88].copy_from_slice(&(!mode).to_le_bytes());
         let check = crate::portable::crc32(&out[..88]);
         out[88..92].copy_from_slice(&check.to_le_bytes());
+    } else {
+        times::encode(inode, &mut out);
     }
     out
 }
@@ -1000,6 +1008,7 @@ fn decode_inode(bytes: &[u8]) -> Inode {
     };
     Inode {
         home_mode,
+        home_times: times::decode(bytes).unwrap_or_default(),
         valid: u32::from_le_bytes(bytes[..4].try_into().unwrap_or([0; 4])),
         size: u32::from_le_bytes(bytes[4..8].try_into().unwrap_or([0; 4])),
         first_block: u32::from_le_bytes(bytes[8..12].try_into().unwrap_or([0; 4])),

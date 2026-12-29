@@ -2,6 +2,13 @@
 //! Carry that parent inode through restore and scan. Re-parsing the path as
 //! shell input would trim spaces and could select a different object.
 use super::*;
+use crate::FileTimes;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HomeAttributes {
+    pub mode: Option<u16>,
+    pub times: FileTimes,
+}
 
 impl MemoryVolume {
     pub(crate) fn mirror_root(&self) -> InodeId {
@@ -29,15 +36,24 @@ impl MemoryVolume {
         Ok(entry.inode)
     }
 
-    // Only an ordinary, unaliased user file can carry mode metadata.
-    // Never infer a grant from an extension, an executable header or a name.
-    pub(crate) fn mirror_home_mode(&self, inode: InodeId) -> Option<u16> {
-        let n = self.node(inode).ok()?;
+    // Permissions have priority. Older readers require zero padding
+    // after a mode record, including for a non-executable private file.
+    pub(crate) fn mirror_home_attributes(&self, inode: InodeId) -> HomeAttributes {
+        let Ok(n) = self.node(inode) else {
+            return HomeAttributes::default();
+        };
         let m = n.metadata;
         let bits = m.permissions.0;
-        (m.is_file() && (1000..u32::MAX).contains(&m.uid)
-            && bits <= 0o777 && bits != 0o644 && n.acl.is_none()
-            && !self.aliases.get(&inode).is_some_and(|a| !a.is_empty())).then_some(bits)
+        if !m.is_file() || !(1000..u32::MAX).contains(&m.uid) || bits > 0o777
+            || n.acl.is_some() || self.aliases.get(&inode).is_some_and(|a| !a.is_empty())
+        {
+            return HomeAttributes::default();
+        }
+        if bits == 0o644 {
+            HomeAttributes { mode: None, times: m.times }
+        } else {
+            HomeAttributes { mode: Some(bits), times: FileTimes::default() }
+        }
     }
 
     pub(crate) fn mirror_file(
@@ -45,9 +61,9 @@ impl MemoryVolume {
         parent: InodeId,
         name: &str,
         data: Arc<Vec<u8>>,
-        mode: Option<u16>,
+        home: Option<HomeAttributes>,
     ) -> Result<InodeMetadata, FsError> {
-        self.mirror_body(parent, name, FileData::Resident(data), mode)
+        self.mirror_body(parent, name, FileData::Resident(data), home)
     }
 
     pub(crate) fn mirror_source(
@@ -56,9 +72,9 @@ impl MemoryVolume {
         name: &str,
         size: usize,
         source: Arc<dyn FileSource>,
-        mode: Option<u16>,
+        home: Option<HomeAttributes>,
     ) -> Result<InodeMetadata, FsError> {
-        self.mirror_body(parent, name, FileData::deferred(size, source), mode)
+        self.mirror_body(parent, name, FileData::deferred(size, source), home)
     }
 
     fn mirror_body(
@@ -66,7 +82,7 @@ impl MemoryVolume {
         parent: InodeId,
         name: &str,
         data: FileData,
-        mode: Option<u16>,
+        home: Option<HomeAttributes>,
     ) -> Result<InodeMetadata, FsError> {
         let existing = self.lookup_child(parent, name)?;
         if let Some(inode) = existing {
@@ -84,10 +100,14 @@ impl MemoryVolume {
         let inode = self.replace_version_at(parent, name, existing, data.len(), || Ok(data))?;
         // An on-disk mode must never replace the permissions of a preloaded
         // system object. Explicit mode restoration applies on creation only.
-        if let Some(mode) = mode.filter(|_| existing.is_none()) {
+        if let Some(home) = home.filter(|_| existing.is_none()) {
             let n = self.node_mut(inode)?;
-            n.metadata.permissions = InodePermissions(mode);
-            n.metadata.mode = FileMode(0o100000 | u32::from(mode));
+            if let Some(mode) = home.mode {
+                n.metadata.permissions = InodePermissions(mode);
+                n.metadata.mode = FileMode(0o100000 | u32::from(mode));
+            } else {
+                n.metadata.times = home.times;
+            }
         }
         Ok(self.node(inode)?.metadata)
     }

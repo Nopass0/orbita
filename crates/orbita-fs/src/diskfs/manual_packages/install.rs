@@ -119,7 +119,7 @@ impl<D: SectorDevice> ManualPackageStore<'_, D> {
         if !self.fs.commit_replacement(
             self.device,
             crate::diskfs::Destination {
-                home_mode: None,
+                home: Default::default(),
                 slot,
                 parent: job.parent,
                 name: &job.file,
