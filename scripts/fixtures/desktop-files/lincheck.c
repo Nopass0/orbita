@@ -8,7 +8,11 @@
 
 static int check(void) {
     static const char prefix[] = "windows:linux:";
-    static char message[] = INFO_FIELDS "linux verified Win64 dates and size\n";
+    static char message[] = INFO_FIELDS
+#ifdef WIN_TREE_PROBE
+        "linux verified tree receipt and cleanup\n"
+#endif
+        "linux verified Win64 dates and size\n";
     unsigned char seed[17], data[31];
     long st[18];
 #ifdef STACK_PROBE
@@ -30,6 +34,17 @@ static int check(void) {
         if (data[i] != prefix[i]) return 107;
     for (int i = 0; i < 16; ++i)
         if (data[14+i] != seed[i]) return 108;
+#ifdef WIN_TREE_PROBE
+    /* stat must report ENOENT. Interrupted I/O or permission errors fail. */
+    long gone[18];
+    if (invoke(4, (long)"prior", (long)gone, 0) != -2 ||
+        invoke(4, (long)"tree/stage", (long)gone, 0) != -2) return 43;
+    fd = invoke(2, (long)"/home/user/tree/kept/receipt", 0, 0);
+    if (fd < 0 || invoke(0, fd, (long)data, sizeof(data)) != 16 ||
+        invoke(3, fd, 0, 0)) return 44;
+    for (int i = 0; i < 16; ++i)
+        if (data[i] != seed[15-i]) return 45;
+#endif
     info_report(message, st[8] * 512UL,
                 116444736000000000ULL + st[13] * 10000000ULL + st[14] / 100);
     return invoke(1, 1, (long)message, sizeof(message)-1) == sizeof(message)-1 ? 0 : 109;

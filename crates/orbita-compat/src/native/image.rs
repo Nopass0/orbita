@@ -473,6 +473,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn directory_and_delete_imports_append_stable_ids_with_stdcall_widths() {
+        check_windows_import("CreateDirectoryA", WinCall::CreateDirectoryA, 92, 8);
+        check_windows_import("CreateDirectoryW", WinCall::CreateDirectoryW, 93, 8);
+        check_windows_import("RemoveDirectoryA", WinCall::RemoveDirectoryA, 94, 4);
+        check_windows_import("RemoveDirectoryW", WinCall::RemoveDirectoryW, 95, 4);
+        check_windows_import("DeleteFileA", WinCall::DeleteFileA, 96, 4);
+        check_windows_import("DeleteFileW", WinCall::DeleteFileW, 97, 4);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {

@@ -7,7 +7,9 @@ receives it as an argument or via stdin. Capture the terminal after each
 native invocation, and open the independent home disk to verify every file.
 With --reboot a second instance boots with clean firmware and the same
 home disk. With --win-info the independent Linux reader runs after reboot.
-Otherwise only the Linux writer runs in the first boot.
+With --win-tree the PE removes a persisted Linux file and its directory
+before the Linux reader verifies the new directory tree. Without --win-info
+only the Linux writer runs in the first boot of a --reboot test.
 """
 import json
 import re
@@ -169,14 +171,35 @@ def resize_results(windows, report, length, timestamps):
     windows.update(extended_to=8193, restored_to=length, checked_zero_tail=2)
 
 
-def info_results(results, win_report, linux_report, resize):
+def tree_results(results, seed, cache, receipt, listing, resize, allocate):
+    # Four Linux calls create and populate the old directory on disk.
+    # The PE makes 28 more calls including failing operations and their
+    # GetLastError checks. The reader requires two ENOENTs and a fresh read.
+    home = listing["/home/user"].split(b"\0")
+    if (not re.fullmatch(rb"[0-9a-f]{16}", seed) or cache != seed or receipt != seed[::-1]
+            or home[-1] or b"prior" in home or home.count(b"tree") != 1
+            or listing["/home/user/tree"] != b"kept\0"
+            or listing["/home/user/tree/kept"] != b"receipt\0"
+            or results["Linux"]["calls"] < (23 if allocate else 16)
+            or results["Windows"]["calls"] < (64 if resize else 55)
+            or results["LinuxReader"]["calls"] < 14):
+        raise AssertionError("missing tree operations, stale names or incorrect receipt")
+    results["Linux"]["created"] = "/home/user/prior/cache"
+    for name in ("Windows", "LinuxReader"):
+        results[name].update(receipt="/home/user/tree/kept/receipt", receipt_bytes=len(receipt),
+                             removed_directories=["/home/user/prior", "/home/user/tree/stage"])
+
+
+def info_results(results, win_report, linux_report, resize, tree=False):
     # The two applications independently encode the allocated byte count
     # and metadata change time. Compare all bits, including after a reboot.
     suffix = b" resized 8193 and restored" if resize else b""
-    match = re.fullmatch(rb"([0-9a-f]{16}) ([0-9a-f]{16})\n"
-                         rb"windows verified FILETIME basic and standard" + suffix + rb"\r\n",
+    win_tree = rb"windows verified tree cleanup\r\n" if tree else b""
+    linux_tree = b"linux verified tree receipt and cleanup\n" if tree else b""
+    match = re.fullmatch(rb"([0-9a-f]{16}) ([0-9a-f]{16})\n" + win_tree
+                         + rb"windows verified FILETIME basic and standard" + suffix + rb"\r\n",
                          win_report)
-    if (not match or linux_report != win_report[:34] + b"linux verified Win64 dates and size\n"
+    if (not match or linux_report != win_report[:34] + linux_tree + b"linux verified Win64 dates and size\n"
             or results["Windows"]["calls"] < (36 if resize else 27)
             or results["LinuxReader"]["calls"] < 9):
         raise AssertionError(f"file information checks failed: {win_report!r}, {linux_report!r}")
@@ -188,7 +211,8 @@ def info_results(results, win_report, linux_report, resize):
 
 
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
-             allocate=False, timestamps=False, win_resize=False, phase=None, reader_bytes=None):
+             allocate=False, timestamps=False, win_resize=False, win_tree=False,
+             phase=None, reader_bytes=None):
     serial = root / "serial.log"
     reading = phase == "read"
     win_info = reader_bytes is not None
@@ -207,9 +231,9 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         key("ret")
         gui["wait_for_gui_cycles"](serial, 1, timeout=100)
 
-    def verify(name, expected):
+    def verify(name, expected, *, output=None):
         data = persisted(name, expected)
-        (out / f"{name}.txt").write_bytes(data)
+        (out / f"{output or name}.txt").write_bytes(data)
 
     gui["wait_ready"](serial, "software", 300)
     key("ctrl", "alt", "t")
@@ -225,6 +249,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         if win_info:
             persisted("winresult", b"windows:" + data)
             persisted("winreport", (out / "winreport.txt").read_bytes())
+            if win_tree:
+                persisted("tree/kept/receipt", seed.encode("ascii")[::-1])
     else:
         seed = secrets.token_hex(8)
         command(f"echo {seed} > deskseed")
@@ -266,6 +292,11 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
         verify(f"{tag}report", None if win_info and tag == "win" else report)
+        if win_tree:
+            if tag == "lin":
+                verify("prior/cache", seed.encode("ascii"), output="prior-cache")
+            else:
+                verify("tree/kept/receipt", seed.encode("ascii")[::-1], output="receipt")
         if phase == "write" and (not win_info or tag == "win"):
             return
     if win_info:
@@ -288,7 +319,13 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
                        len((out / "winresult.txt").read_bytes()), timestamps)
     if win_info:
         info_results(results, (out / "winreport.txt").read_bytes(),
-                     (out / "checkreport.txt").read_bytes(), win_resize)
+                     (out / "checkreport.txt").read_bytes(), win_resize, win_tree)
+    if win_tree:
+        listing = {name: subprocess.check_output([verifier, "list", root / "disk.img", name],
+                                                 timeout=5)
+                   for name in ("/home/user", "/home/user/tree", "/home/user/tree/kept")}
+        tree_results(results, seed.encode("ascii"), (out / "prior-cache.txt").read_bytes(),
+                     (out / "receipt.txt").read_bytes(), listing, win_resize, allocate)
     if search:
         if results["Windows"]["calls"] < 23:
             raise AssertionError("Win64 skipped directory search or file I/O")
@@ -312,6 +349,8 @@ if __name__ == "__main__":
                         help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
     parser.add_argument("--win-info", action="store_true",
                         help="compare Win64 file information with a final Linux fstat")
+    parser.add_argument("--win-tree", action="store_true",
+                        help="verify Win64 directory creation and cleanup from Linux, requires --win-info")
     parser.add_argument("--win-resize", action="store_true",
                         help="require the Win64 resize, zero-fill and truncate probe")
     parser.add_argument("--reboot", action="store_true",
@@ -323,6 +362,8 @@ if __name__ == "__main__":
         parser.error("--search requires --raw-pe")
     if options.win_resize and (options.search or not options.raw_pe):
         parser.error("--win-resize requires --raw-pe without --search")
+    if options.win_tree and not options.win_info:
+        parser.error("--win-tree requires --win-info")
     if options.win_info and not (options.raw_pe and options.timestamps):
         parser.error("--win-info requires --raw-pe and --timestamps")
     source, pe_bytes, reader_bytes = inspect_packages(options.pkg, options.raw_pe, options.win_info)
@@ -331,7 +372,8 @@ if __name__ == "__main__":
         return lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, phase=phase,
                                      search=options.search, stack_profile=options.stack_profile,
                                      allocate=options.allocate, timestamps=options.timestamps,
-                                     win_resize=options.win_resize, reader_bytes=reader_bytes)
+                                     win_resize=options.win_resize, win_tree=options.win_tree,
+                                     reader_bytes=reader_bytes)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,

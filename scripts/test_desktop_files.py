@@ -195,3 +195,53 @@ class DesktopFilesTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             probe["check"](log.replace("v2-stack: pid=3", "missing"), 2048,
                            "demand", reader_bytes=1263)
+
+    def test_tree_requires_independent_win_and_linux_reports(self):
+        verify = probe["info_results"]
+        fields = b"0000000000001000 01db03c212345678\n"
+        win_note = b"windows verified tree cleanup\r\n"
+        linux_note = b"linux verified tree receipt and cleanup\n"
+        reader = fields + linux_note + b"linux verified Win64 dates and size\n"
+        result = {"Windows": {"calls": 64}, "LinuxReader": {"calls": 14}}
+        for resize in [False, True]:
+            suffix = b" resized 8193 and restored" if resize else b""
+            line = fields + win_note + b"windows verified FILETIME basic and standard" + suffix + b"\r\n"
+            verify(result, line, reader, resize, True)
+            for win, linux, tree in [
+                (line, reader, False),
+                (line.replace(win_note, b""), reader, True),
+                (line, reader.replace(linux_note, b""), True),
+                (line, reader.replace(linux_note, 2 * linux_note), True),
+                (line.replace(b"1000 ", b"2000 "), reader, True),
+            ]:
+                with self.subTest(win=win, linux=linux, tree=tree), self.assertRaises(AssertionError):
+                    verify(result, win, linux, resize, tree)
+
+    def test_tree_requires_a_fresh_receipt_clean_disk_and_all_three_call_counts(self):
+        verify = probe["tree_results"]
+        seed = b"0123456789abcdef"
+        home, tree, kept = "/home/user", "/home/user/tree", "/home/user/tree/kept"
+        listing = {home: b"deskseed\0tree\0winreport\0", tree: b"kept\0", kept: b"receipt\0"}
+        for resize, win in [(False, 55), (True, 64)]:
+            for allocate, lin in [(False, 16), (True, 23)]:
+                def counts(linux=lin, windows=win, reader=14):
+                    return {"Linux": {"calls": linux}, "Windows": {"calls": windows},
+                            "LinuxReader": {"calls": reader}}
+                result = counts()
+                verify(result, seed, seed, seed[::-1], listing, resize, allocate)
+                self.assertEqual(result["Linux"]["created"], home + "/prior/cache")
+                self.assertEqual(result["Windows"]["receipt"], kept + "/receipt")
+                self.assertEqual(result["LinuxReader"]["removed_directories"],
+                                 [home + "/prior", tree + "/stage"])
+                for bad in [counts(linux=lin-1), counts(windows=win-1), counts(reader=13)]:
+                    with self.assertRaises(AssertionError):
+                        verify(bad, seed, seed, seed[::-1], listing, resize, allocate)
+                    self.assertNotIn("receipt", bad["Windows"])
+                for name, data in [(home, b"prior\0tree\0"), (home, b"deskseed\0"),
+                                   (home, b"tree\0tree\0"), (tree, b"kept\0stage\0"),
+                                   (kept, b""), (kept, b"receipt\0probe\0")]:
+                    with self.subTest(name=name, data=data), self.assertRaises(AssertionError):
+                        verify(counts(), seed, seed, seed[::-1], {**listing, name: data}, resize, allocate)
+        for data, old, new in [(seed, seed, seed), (seed, b"", seed[::-1]), (b"", b"", b"")]:
+            with self.assertRaises(AssertionError):
+                verify(counts(), data, old, new, listing, resize, allocate)

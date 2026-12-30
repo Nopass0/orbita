@@ -32,6 +32,12 @@ pub(super) enum Api {
     MoveFileW,
     MoveFileExA,
     MoveFileExW,
+    CreateDirectoryA,
+    CreateDirectoryW,
+    RemoveDirectoryA,
+    RemoveDirectoryW,
+    DeleteFileA,
+    DeleteFileW,
     GetFileAttributesA,
     GetFileAttributesExA,
     GetFileInformationByHandle,
@@ -86,6 +92,10 @@ impl Api {
             | Self::Runtime(_) => 0,
             Self::GetFileType
             | Self::SetEndOfFile
+            | Self::RemoveDirectoryA
+            | Self::RemoveDirectoryW
+            | Self::DeleteFileA
+            | Self::DeleteFileW
             | Self::SetLastError
             | Self::CloseHandle
             | Self::FindClose
@@ -98,6 +108,8 @@ impl Api {
             | Self::GetFileSizeEx
             | Self::MoveFileA
             | Self::MoveFileW
+            | Self::CreateDirectoryA
+            | Self::CreateDirectoryW
             | Self::GetFileInformationByHandle
             | Self::ArgvW
             | Self::DirectoryW
@@ -227,6 +239,12 @@ impl Api {
             b"MoveFileW" => Self::MoveFileW,
             b"MoveFileExA" => Self::MoveFileExA,
             b"MoveFileExW" => Self::MoveFileExW,
+            b"CreateDirectoryA" => Self::CreateDirectoryA,
+            b"CreateDirectoryW" => Self::CreateDirectoryW,
+            b"RemoveDirectoryA" => Self::RemoveDirectoryA,
+            b"RemoveDirectoryW" => Self::RemoveDirectoryW,
+            b"DeleteFileA" => Self::DeleteFileA,
+            b"DeleteFileW" => Self::DeleteFileW,
             b"GetFileAttributesA" => Self::GetFileAttributesA,
             b"GetFileAttributesExA" => Self::GetFileAttributesExA,
             b"GetFileInformationByHandle" => Self::GetFileInformationByHandle,
@@ -279,6 +297,12 @@ impl Api {
             Self::MoveFileW => "MoveFileW",
             Self::MoveFileExA => "MoveFileExA",
             Self::MoveFileExW => "MoveFileExW",
+            Self::CreateDirectoryA => "CreateDirectoryA",
+            Self::CreateDirectoryW => "CreateDirectoryW",
+            Self::RemoveDirectoryA => "RemoveDirectoryA",
+            Self::RemoveDirectoryW => "RemoveDirectoryW",
+            Self::DeleteFileA => "DeleteFileA",
+            Self::DeleteFileW => "DeleteFileW",
             Self::GetFileAttributesA => "GetFileAttributesA",
             Self::GetFileAttributesExA => "GetFileAttributesExA",
             Self::GetFileInformationByHandle => "GetFileInformationByHandle",
@@ -526,8 +550,17 @@ impl Console {
                 self.last_error = a as u32;
                 Ok(Reply::Value(0))
             }
-            // A reviewed document, pipe or detached console cannot rename a live file.
-            Api::MoveFileA | Api::MoveFileW | Api::MoveFileExA | Api::MoveFileExW => self.failure(5),
+            // A document, pipe or detached console has no authority over live names.
+            Api::MoveFileA
+            | Api::MoveFileW
+            | Api::MoveFileExA
+            | Api::MoveFileExW
+            | Api::CreateDirectoryA
+            | Api::CreateDirectoryW
+            | Api::RemoveDirectoryA
+            | Api::RemoveDirectoryW
+            | Api::DeleteFileA
+            | Api::DeleteFileW => self.failure(5),
             // The only possible file is the user-selected immutable snapshot.
             Api::CreateFileW | Api::CreateFileA => {
                 self.open_document(mem, args, sp, api == Api::CreateFileW)

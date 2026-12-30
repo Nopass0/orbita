@@ -6,6 +6,7 @@ use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeM
 
 mod information;
 mod moves;
+mod names;
 #[cfg(test)]
 mod path_tests;
 mod search;
@@ -204,6 +205,12 @@ impl Files {
             | Api::MoveFileW
             | Api::MoveFileExA
             | Api::MoveFileExW
+            | Api::CreateDirectoryA
+            | Api::CreateDirectoryW
+            | Api::RemoveDirectoryA
+            | Api::RemoveDirectoryW
+            | Api::DeleteFileA
+            | Api::DeleteFileW
             | Api::DirectoryW
             | Api::Process(ProcessCall::FullPath | ProcessCall::SetCurrent)
             | Api::GetFileAttributesA
@@ -475,6 +482,14 @@ impl Files {
             }
             Api::MoveFileA | Api::MoveFileW | Api::MoveFileExA | Api::MoveFileExW => {
                 return self.move_file(mem, home, api, args);
+            }
+            Api::CreateDirectoryA
+            | Api::CreateDirectoryW
+            | Api::RemoveDirectoryA
+            | Api::RemoveDirectoryW
+            | Api::DeleteFileA
+            | Api::DeleteFileW => {
+                return self.change_entry(mem, home, api, a, b);
             }
             Api::CreateFileA | Api::CreateFileW => {
                 let name = text(mem, a, api == Api::CreateFileW)?;

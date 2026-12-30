@@ -106,10 +106,18 @@ static int write_bytes(HANDLE file, const char *data, DWORD length) {
     return WriteFile(file, data, length, &written, 0) && written == length;
 }
 
+#ifdef WIN_TREE_PROBE
+#include "tree_probe.h"
+#endif
+
 static DWORD save(void) {
     static const char prefix[] = "windows:";
 #ifdef WIN_INFO_PROBE
-    static char message[] = INFO_FIELDS "windows verified FILETIME basic and standard"
+    static char message[] = INFO_FIELDS
+#ifdef WIN_TREE_PROBE
+        "windows verified tree cleanup\r\n"
+#endif
+        "windows verified FILETIME basic and standard"
 #else
     static const char message[] =
 #ifdef TIMESTAMP_PROBE
@@ -174,6 +182,10 @@ static DWORD save(void) {
     DWORD status = check_saved_times(bytes, n, 0);
 #endif
     if (status) return status;
+#endif
+#ifdef WIN_TREE_PROBE
+    DWORD tree = check_tree(bytes, n);
+    if (tree) return tree;
 #endif
     return write_bytes(GetStdHandle(-11), message, sizeof(message)-1) ? 0 : 29;
 }

@@ -126,6 +126,12 @@ table! {
     SetFileTime => SetFileTime,
     SetEndOfFile => SetEndOfFile,
     InformationEx => GetFileInformationByHandleEx,
+    CreateDirectoryA => CreateDirectoryA,
+    CreateDirectoryW => CreateDirectoryW,
+    RemoveDirectoryA => RemoveDirectoryA,
+    RemoveDirectoryW => RemoveDirectoryW,
+    DeleteFileA => DeleteFileA,
+    DeleteFileW => DeleteFileW,
 }
 
 impl WinCall {

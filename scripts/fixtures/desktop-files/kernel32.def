@@ -23,3 +23,9 @@ SetFileTime
 SetFilePointerEx
 SetEndOfFile
 GetFileInformationByHandleEx
+CreateDirectoryA
+CreateDirectoryW
+RemoveDirectoryA
+RemoveDirectoryW
+DeleteFileA
+DeleteFileW

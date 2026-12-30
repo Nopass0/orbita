@@ -7,7 +7,7 @@ const ALREADY_EXISTS: u32 = 183;
 
 // DOS devices are not regular files, even with an extension. Do not
 // silently publish data under a device name on the Orbita volume.
-fn device(component: &str) -> bool {
+pub(super) fn device(component: &str) -> bool {
     let stem = component
         .split('.')
         .next()

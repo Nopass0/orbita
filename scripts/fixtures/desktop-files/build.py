@@ -27,6 +27,8 @@ def main():
                         help="also set and re-read Win64 times, requires --timestamps --raw-pe")
     parser.add_argument("--win-info", action="store_true",
                         help="compare Win64 handle information with Linux fstat, requires --win-times")
+    parser.add_argument("--win-tree", action="store_true",
+                        help="create and remove entries shared with both Linux commands, requires --win-info")
     parser.add_argument("--win-resize", action="store_true",
                         help="extend, inspect and truncate the Win64 output, requires --raw-pe")
     parser.add_argument("--allocate", action="store_true",
@@ -41,6 +43,8 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--link", default="lld-link")
     args = parser.parse_args()
+    if args.win_tree and not args.win_info:
+        parser.error("--win-tree requires --win-info")
     if args.win_info and not args.win_times:
         parser.error("--win-info requires --win-times")
     if args.win_times and not (args.timestamps and args.raw_pe):
@@ -68,6 +72,8 @@ def main():
             flags.append("-DTIMESTAMP_PROBE")
         if args.stack_probe:
             flags.append("-DSTACK_PROBE")
+        if args.win_tree:
+            flags.append("-DWIN_TREE_PROBE")
         linux = ["linhome"]
         if args.win_info:
             linux.append("lincheck")
