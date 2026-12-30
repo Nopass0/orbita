@@ -132,6 +132,8 @@ desktop-rx128-near = ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"]
 desktop-tcp-pair = ["desktop-r128", "orbita-linux-abi/source-tcp-pair"]
 # Explicit network launch only. Overlap consecutive pairs within one turn.
 desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
+# One admission only. No permission or process is cached.
+desktop-tcp-reuse = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-reuse"]
 desktop-r128-profile = [
     "desktop-group-profile", "orbita-fs/protected-file-pair",
     "orbita-linux-abi/source-r128-profile",

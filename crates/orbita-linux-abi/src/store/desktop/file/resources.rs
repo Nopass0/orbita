@@ -187,6 +187,8 @@ impl Plan {
                 file: DesktopFile {
                     source: input.source.clone(), len: input.len, root,
                     failed: Cell::new(false), scratch: Cell::default(),
+                    #[cfg(feature = "source-tcp-reuse")]
+                    startup: None,
                 },
                 header: OnceCell::new(),
                 #[cfg(feature = "source-resource-reuse")]

@@ -159,3 +159,47 @@ fn pair_errors_retirement_and_length_changes_prevent_both_retry_and_fallback() {
         assert_eq!(SourceTcp::new(&LOCAL, file).unwrap().percent(), 0);
     }
 }
+
+#[cfg(feature = "source-tcp-reuse")]
+#[test]
+fn admission_alone_can_publish_a_complete_window_and_never_carries_it_over() {
+    let _guard = SUCCESS.lock();
+    for pair in [Pair::Complete, Pair::Split] {
+        let disk = Program::new(pair);
+        let file: Arc<dyn FileSource> = disk.clone();
+        let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        check.startup = Startup::new(&file, 65_540..500_000, 700_011..LOCAL.len, usize::MAX);
+        assert_eq!(disk.bytes.load(SeqCst), 0);
+        assert!(!check.advance(|| 0).unwrap());
+        assert!(check.advance(|| 0).unwrap());
+        let window = check.admit_capture("Local", &file).unwrap().unwrap();
+        assert!(window.matches(&file));
+        assert_eq!(disk.bytes.load(SeqCst), LOCAL.len);
+        let again = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        assert!(again.admit_capture("Local", &file).unwrap().is_none());
+        assert_eq!(disk.bytes.load(SeqCst), LOCAL.len);
+    }
+}
+
+#[cfg(feature = "source-tcp-reuse")]
+#[test]
+fn retained_prefixes_never_override_revocation_or_a_tail_digest_mismatch() {
+    let _guard = SUCCESS.lock();
+    for pair in [Pair::WrongSecondHalf, Pair::Removed, Pair::Changed, Pair::Short] {
+        let disk = Program::new(pair);
+        let file: Arc<dyn FileSource> = disk.clone();
+        let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+        check.startup = Startup::new(&file, 4..64, 80..144, usize::MAX);
+        while let Ok(false) = check.advance(|| 0) {}
+        assert!(check.admit_capture("Local", &file).is_err());
+    }
+    let corrupt = Arc::new(Disk { corrupt: true, ..Disk::default() });
+    let file: Arc<dyn FileSource> = corrupt.clone();
+    let mut check = SourceTcp::new(&LOCAL, file.clone()).unwrap();
+    check.startup = Startup::new(&file, 4..64, 80..144, usize::MAX);
+    assert!(!check.advance(|| 0).unwrap());
+    assert!(check.startup.as_ref().unwrap().matches(&file));
+    assert_eq!(check.advance(|| 0), Err(DENIED));
+    assert!(check.admit_capture("Local", &file).is_err());
+    assert_eq!(corrupt.reads.load(SeqCst), LOCAL.len);
+}

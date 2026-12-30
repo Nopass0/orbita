@@ -12,6 +12,15 @@ impl Memory {
         spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
     ) -> core::result::Result<u64, u64> {
         let file = DesktopFile::open(version).map_err(|e| e as u64)?;
+        self.map_open_desktop_file(size, file, spans)
+    }
+
+    pub(crate) fn map_open_desktop_file(
+        &mut self,
+        size: u64,
+        file: DesktopFile,
+        spans: impl ExactSizeIterator<Item = (u64, u64, u32, u64, Range<usize>)>,
+    ) -> core::result::Result<u64, u64> {
         self.map_desktop_checked(size, Version::File(Rc::new(file)), spans).map_err(|e| e as u64)
     }
 }

@@ -7,6 +7,9 @@ use core::ops::Range;
 #[cfg(feature = "source-resources")]
 use alloc::boxed::Box;
 
+#[cfg(feature = "source-tcp-reuse")]
+use crate::store::desktop::file::{DesktopFile, reuse::Startup};
+
 const WAYLAND_CLIENT: u16 = 1 << 13;
 const INVALID: &str = "invalid source window";
 
@@ -43,6 +46,8 @@ pub(crate) struct Main {
     auxiliary: (u64, u64),
     #[cfg(feature = "source-desktop-pages")]
     deferred: bool,
+    #[cfg(feature = "source-tcp-reuse")]
+    startup: Option<alloc::sync::Weak<Startup>>,
 }
 
 impl Main {
@@ -56,6 +61,8 @@ impl Main {
         let last = spans.last().ok_or(INVALID)?;
         let size = last.offset.checked_add(last.size).ok_or(INVALID)?;
         Ok(Self {
+            #[cfg(feature = "source-tcp-reuse")]
+            startup: None,
             version: Version::File(image.source().clone()), spans, size,
             origin: image.origin(), entry: image.entry(), auxiliary: image.auxiliary(), deferred: true,
         })
@@ -116,6 +123,8 @@ impl Main {
             });
         }
         Ok(Self {
+            #[cfg(feature = "source-tcp-reuse")]
+            startup: None,
             version: Version::Resident(version), spans, size, origin, entry: program.entry(), auxiliary,
             #[cfg(feature = "source-desktop-pages")]
             deferred: false,
@@ -130,6 +139,12 @@ impl Main {
             });
             let base = match &self.version {
                 Version::Resident(version) => vm.map_desktop(self.size, version.clone(), spans),
+                #[cfg(feature = "source-tcp-reuse")]
+                Version::File(file) if self.startup.is_some() => {
+                    let mut input = DesktopFile::open(file.clone()).map_err(|_| INVALID)?;
+                    input.startup = self.startup.clone();
+                    vm.map_open_desktop_file(self.size, input, spans)
+                }
                 #[cfg(feature = "source-desktop-disk")]
                 Version::File(file) => vm.map_desktop_file(self.size, file.clone(), spans),
             }.map_err(|_| "desktop mapping failed")?;
@@ -335,6 +350,17 @@ impl SourceWindow {
         })
     }
 
+    #[cfg(feature = "source-tcp-reuse")]
+    pub(in crate::runtime) fn initial_ranges(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let span = |rights| self.main.spans.iter().find(|s| s.rights == rights).map(|s| s.data.clone());
+        Some((span(1)?, span(3)?))
+    }
+
+    #[cfg(feature = "source-tcp-reuse")]
+    pub(in crate::runtime) fn retain_initial(&mut self, data: &Arc<Startup>) {
+        self.main.startup = Some(Arc::downgrade(data));
+    }
+
     /// Check the queued disk identity without materializing the file.
     #[cfg(feature = "source-desktop-disk")]
     pub fn disk_source(&self) -> Option<&Arc<dyn orbita_fs::FileSource>> {
@@ -532,6 +558,8 @@ mod tests {
         ];
         let main = Main {
             version: Version::Resident(version), size: 5 * PAGE, origin: 0, entry: 0x200, auxiliary: (64, 7),
+            #[cfg(feature = "source-tcp-reuse")]
+            startup: None,
             spans, deferred: true,
         };
         let mut vm = Memory::default();

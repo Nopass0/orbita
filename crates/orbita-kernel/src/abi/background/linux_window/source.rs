@@ -96,6 +96,12 @@ pub(crate) fn start_mounted_tcp(
         #[cfg(all(feature = "desktop-source-reader-root", feature = "desktop-usb-profile"))]
         &mut None,
     )?;
+    #[cfg(feature = "desktop-tcp-reuse")]
+    let check = {
+        let mut check = check;
+        check.retain_startup(&program, crate::ALLOCATOR.stats().free_bytes);
+        check
+    };
     let window = Window::Source {
         #[cfg(feature = "desktop-usb-profile")]
         profile: None,

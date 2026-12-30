@@ -151,3 +151,38 @@ fn long_writable_segment_streams_without_touching_full_rx_or_read_only_pages() {
     assert_eq!(vm.read(base + start as u64 + RW as u64, 4).unwrap(), [0; 4]);
     assert_eq!(vm.read(base + size - 1, 1).unwrap(), [0]);
 }
+
+#[cfg(feature = "source-tcp-reuse")]
+#[test]
+fn retained_disk_ranges_populate_private_bytes_and_r_faults_without_seeding_rx() {
+    use crate::store::desktop::file::{DesktopFile, reuse::Startup};
+    use orbita_fs::FileSource;
+    let raw = Synthetic::new(1 << 20);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let mut window = Startup::new(&file, spans()[1].4.clone(), spans()[2].4.clone(), usize::MAX).unwrap();
+    let bytes = source();
+    for (n, chunk) in bytes.chunks(CHUNK).enumerate() {
+        window.collect(n * CHUNK, chunk).unwrap();
+    }
+    let captured = Arc::new(window);
+    let mut input = DesktopFile::open(file).unwrap();
+    input.startup = Some(Arc::downgrade(&captured));
+    let mut vm = Memory::default();
+    let base = vm.map_open_desktop_file(SIZE, input, spans().into_iter()).unwrap();
+    assert_eq!(raw.totals(), (2, P - 64 + 17));
+    assert_eq!(vm.read(base + 81 * PAGE, 448).unwrap(), [0; 448]);
+    assert_eq!(vm.read(base + 81 * PAGE + 448, 4).unwrap(), [81; 4]);
+    assert_eq!(vm.read(base + 83 * PAGE + 71, 4).unwrap(), [0; 4]);
+    let (rx, ro) = (base + 20 * PAGE, base + 42 * PAGE);
+    assert!(!vm.fault_primary(ro, 20));
+    assert!(vm.fault_primary(ro, 4));
+    assert_eq!(vm.read(ro, 1).unwrap(), [43]);
+    assert_eq!(raw.totals().0, 2);
+    assert!(vm.write(ro, b"x").is_err() && !vm.executable_at(ro));
+    assert!(vm.fault_primary(rx, 20));
+    assert_eq!(raw.totals().0, 3);
+    assert!(vm.executable_at(rx));
+    drop(captured);
+    assert!(vm.fault_primary(base + 77 * PAGE, 4));
+    assert!(raw.totals().0 > 3);
+}

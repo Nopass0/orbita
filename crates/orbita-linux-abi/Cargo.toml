@@ -70,6 +70,8 @@ source-rx128-near = ["source-r128-seq"]
 source-tcp-pair = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
 # Hash only completed pairs during the next protected read.
 source-tcp-work = ["source-tcp-pair", "orbita-fs/protected-file-work"]
+# Keep bounded R/RW ranges only until the first frame of this admission.
+source-tcp-reuse = ["source-tcp-pair"]
 source-r128-profile = ["launch-groups"]
 # Count issued groups independently of activation, without a PTE pass.
 launch-groups = ["launch-profile", "source-desktop-disk"]

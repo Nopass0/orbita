@@ -11,6 +11,9 @@ use orbita_fs::FileSource;
 #[cfg(feature = "source-resources")]
 pub(crate) mod resources;
 
+#[cfg(feature = "source-tcp-reuse")]
+pub(crate) mod reuse;
+
 pub(crate) const CHUNK: usize = 64 << 10;
 const MAX_COPY: usize = 1 << 20;
 const IO: i32 = 5;
@@ -34,17 +37,28 @@ pub(crate) struct DesktopFile {
     len: usize,
     failed: Cell<bool>,
     scratch: Cell<Vec<u8>>,
+    #[cfg(feature = "source-tcp-reuse")]
+    pub(crate) startup: Option<alloc::sync::Weak<reuse::Startup>>,
 }
 
 impl DesktopFile {
     pub(crate) fn open(source: Arc<dyn FileSource>) -> Result<Self> {
         let root = owner().filter(|r| *r != 0).ok_or(IO)?;
         let len = source.range_len().filter(|n| (1 << 20..=MAX_DESKTOP_FILE).contains(n)).ok_or(22)?;
-        Ok(Self { source, root, len, failed: Cell::new(false), scratch: Cell::default() })
+        Ok(Self {
+            source, root, len, failed: Cell::new(false), scratch: Cell::default(),
+            #[cfg(feature = "source-tcp-reuse")]
+            startup: None,
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    #[cfg(feature = "source-tcp-reuse")]
+    fn retained(&self) -> Option<Arc<reuse::Startup>> {
+        self.startup.as_ref()?.upgrade().filter(|data| data.matches(&self.source))
     }
 
     // Release all borrows before the source can issue a sector read.
@@ -52,6 +66,17 @@ impl DesktopFile {
     pub(super) fn read(&self, mut offset: usize, mut out: &mut [u8]) -> Result<()> {
         if offset.checked_add(out.len()).is_none_or(|end| end > self.len) || !self.authorized() {
             return Err(IO);
+        }
+        #[cfg(feature = "source-tcp-reuse")]
+        if let Some(data) = self.retained()
+            && let Some(hit) = data.get(&(offset..offset + out.len()))
+        {
+            out.copy_from_slice(hit);
+            if !self.authorized() {
+                out.fill(0);
+                return Err(IO);
+            }
+            return Ok(());
         }
         while !out.is_empty() {
             // Keep subsequent chunks sector aligned even after an unaligned
@@ -131,6 +156,15 @@ impl DesktopFile {
         }
         if !span.start.is_multiple_of(512) {
             return Ok(None);
+        }
+        #[cfg(feature = "source-tcp-reuse")]
+        if let Some(data) = self.retained()
+            && let Some(hit) = data.get(&span)
+        {
+            if !self.authorized() {
+                return Err(IO);
+            }
+            return install(hit).map(Some);
         }
         let mut bytes = self.scratch.take();
         if bytes.len() < WIDE {

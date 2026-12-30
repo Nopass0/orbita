@@ -1,0 +1,95 @@
+use super::super::{DesktopFile, IO, TEST_ROOT, tests::Synthetic};
+use super::*;
+use core::sync::atomic::Ordering::Relaxed;
+
+#[test]
+fn plan_is_bounded_lazy_and_rejects_low_memory_or_invalid_spans() {
+    let raw = Synthetic::new(80 << 20);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let make = |ro, rw, free| Startup::new(&file, ro, rw, free);
+    let ro = 4096..33 << 20;
+    let rw = 35 << 20..76 << 20;
+    assert!(make(ro.clone(), rw.clone(), MIN_FREE - 1).is_none());
+    assert!(make(0..0, 1..2, MIN_FREE).is_none());
+    assert!(make(64..512, 256..2048, MIN_FREE).is_none());
+    assert!(make(64..512, 512..usize::MAX, MIN_FREE).is_none());
+    let mut plan = make(ro.clone(), rw.clone(), MIN_FREE).unwrap();
+    assert_eq!(plan.pieces[0].range, ro.start..ro.start + READ_ONLY);
+    assert_eq!(plan.pieces[1].range, rw.start..rw.start + WRITABLE);
+    assert!(plan.pieces.iter().all(|p| p.bytes.capacity() == 0));
+    assert!(plan.collect(usize::MAX, &[42]).is_none());
+    assert!(plan.collect(ro.start + 1, &[42]).is_none());
+    assert!(!plan.matches(&file));
+    assert_eq!(raw.totals(), (0, 0));
+}
+
+fn attach() -> (Arc<Synthetic>, Arc<Startup>, DesktopFile) {
+    let raw = Synthetic::new(2 << 20);
+    let file: Arc<dyn FileSource> = raw.clone();
+    let mut plan = Startup::new(&file, 8192..262_144, 270_011..378_905, MIN_FREE).unwrap();
+    let mut bytes = alloc::vec![0; 512 << 10];
+    for (index, b) in bytes.iter_mut().enumerate() {
+        *b = (index / 4096 + 1) as u8;
+    }
+    for (n, data) in bytes.chunks(65_531).enumerate() {
+        plan.collect(n * 65_531, data).unwrap();
+    }
+    let captured = Arc::new(plan);
+    assert!(captured.matches(&file));
+    assert!(!captured.matches(&(Synthetic::new(2 << 20) as Arc<dyn FileSource>)));
+    let mut input = DesktopFile::open(file).unwrap();
+    input.startup = Some(Arc::downgrade(&captured));
+    (raw, captured, input)
+}
+
+#[test]
+fn hits_cross_arbitrary_transfer_boundaries_and_misses_read_the_original() {
+    let (raw, captured, input) = attach();
+    assert_eq!(input.copy(65_535..65_538).unwrap(), [16, 17, 17]);
+    assert_eq!(input.copy(270_011..270_012).unwrap(), [66]);
+    assert_eq!(input.copy(378_903..378_905).unwrap(), [93, 93]);
+    assert_eq!(raw.totals(), (0, 0));
+    assert_eq!(input.copy(8191..8193).unwrap(), [2, 3]);
+    assert_eq!(input.copy(378_903..378_906).unwrap(), [93, 93, 93]);
+    assert_eq!(raw.totals(), (2, 5));
+    drop(captured);
+    assert_eq!(input.copy(65_535..65_538).unwrap(), [16, 17, 17]);
+    assert_eq!(raw.totals(), (3, 8));
+}
+
+#[test]
+fn cached_bytes_are_unavailable_after_owner_change_or_media_loss() {
+    for kind in 0..3 {
+        let (raw, _captured, input) = attach();
+        match kind {
+            0 => TEST_ROOT.set(Some(8192)),
+            1 => raw.len.store(1 << 20, Relaxed),
+            _ => {
+                raw.fail.store(1, Relaxed);
+                assert_eq!(input.copy(0..4), Err(IO));
+            }
+        }
+        assert_eq!(input.copy(65_535..65_538), Err(IO));
+        TEST_ROOT.set(Some(4096));
+        raw.len.store(2 << 20, Relaxed);
+        assert_eq!(input.copy(65_535..65_538), Err(IO));
+        assert_eq!(raw.totals().0, usize::from(kind == 2));
+    }
+}
+
+#[cfg(feature = "source-r128")]
+#[test]
+fn a_complete_pair_uses_the_window_only_while_the_same_file_is_live() {
+    let (raw, captured, input) = attach();
+    let copy = || input.visit_primary_pair(131_072..262_144, |x| Ok((x.len(), x[0], x[131_071])));
+    assert_eq!(copy(), Ok(Some((131_072, 33, 64))));
+    assert_eq!(raw.totals(), (0, 0));
+    drop(captured);
+    assert_eq!(copy(), Ok(None));
+    let (raw, _captured, input) = attach();
+    raw.len.store(0, Relaxed);
+    assert_eq!(
+        input.visit_primary_pair(131_072..262_144, |_| Ok(1)),
+        Err(IO)
+    );
+}

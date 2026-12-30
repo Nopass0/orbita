@@ -5,6 +5,8 @@
 mod online;
 #[cfg(all(feature = "source-desktop-disk", not(any(feature = "tools", target_os = "orbita"))))]
 pub use online::SourceTcp;
+#[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+use crate::store::desktop::file::reuse::Startup;
 mod parked;
 pub use parked::{ParkedDesktop, WindowFailure};
 
@@ -98,6 +100,8 @@ pub struct Statistics {
 pub struct Desktop<'a> {
     machine: Machine<'a>,
     regs: Registers,
+    #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+    startup: Option<(alloc::sync::Arc<Startup>, Instant)>,
     shown: Option<Rc<(u32, u32)>>,
     visibility: Visibility,
     closing: Option<Instant>,
@@ -274,6 +278,8 @@ impl<'a> Desktop<'a> {
         Ok(Self {
             machine,
             regs,
+            #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+            startup: None,
             shown: None,
             visibility: Visibility::default(),
             closing: None,
@@ -395,6 +401,12 @@ impl<'a> Desktop<'a> {
         result.parked = self.machine.waiting_for_events;
         let display = self.machine.display.as_mut().ok_or("display closed")?;
         result.frame = display.frame.take_window(&mut self.shown);
+        #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some((_, until)) = &self.startup
+            && (result.frame.is_some() || self.done.is_some() || Instant::now() >= *until)
+        {
+            self.startup = None;
+        }
         if let Some(owner) = &self.shown {
             if result.frame.is_some() {
                 display.focus_keys(owner)?;
@@ -762,6 +774,8 @@ mod tests {
         let mut desktop = Desktop {
             machine,
             regs,
+            #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
+            startup: None,
             shown: None,
             visibility: Visibility::default(),
             closing: None,

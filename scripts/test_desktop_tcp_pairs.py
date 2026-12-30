@@ -98,6 +98,31 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new owner"):
             series.summary(self.root, self.hashes, policies)
 
+    def test_reuse_compares_only_the_first_scan_and_records_an_independent_reopen(self):
+        policies = series.REUSE
+        paths = {p: self.root / p for p in policies}
+        paths["reuse"].write_text("reuse")
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            report = self.record(sample, policy, online)
+            if online and policy == "reuse":
+                report["runs"][0].update(read_bytes=426 << 20, read_operations=7700)
+            (directory / "results.json").write_text(json.dumps(report))
+        stats = series.summary(self.root, self.hashes, policies)
+        self.assertEqual((stats["control"], stats["variant"]), policies)
+        self.assertEqual(stats["paired_median"]["read_bytes"], -(24 << 20))
+        self.assertEqual(stats["paired_median"]["read_operations"], -300)
+        self.assertEqual(stats["paired_median"]["reopen_read_bytes"], 0)
+        self.assertEqual(stats["paired_median"]["reopen_read_operations"], 0)
+        path = self.root / "third-reuse/results.json"
+        report = json.loads(path.read_text())
+        report["runs"][1]["network"] = True
+        path.write_text(json.dumps(report))
+        with self.assertRaises(ValueError):
+            series.summary(self.root, self.hashes, policies)
+
     def test_work_uses_the_pair_as_control_and_rejects_a_release_in_either_role(self):
         policies = series.OVERLAP
         paths = {p: self.root / p for p in policies}
@@ -195,6 +220,14 @@ class Pairs(unittest.TestCase):
                          [build, trial, convert, failed, save])
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-hold'" in s],
                          [build, trial, convert, failed, save])
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-reuse'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertNotIn("desktop-tcp-reuse", kernel["desktop-usb-release"])
+        self.assertEqual(kernel["desktop-tcp-reuse"], [flag, "orbita-linux-abi/source-tcp-reuse"])
+        self.assertEqual(abi["source-tcp-reuse"], ["source-tcp-pair"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-reuse", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --reuse-efi target/desktop-files-tcp-reuse.efi", trial)
+        self.assertIn("policies=(pair reuse)", trial)
         self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-usb-hold"], ["desktop-usb-files"])
         self.assertIn("cargo desktop-usb --features desktop-usb-hold", build)
@@ -229,6 +262,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-pair'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-work'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-hold'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-reuse'", group)
 
 
 if __name__ == "__main__":

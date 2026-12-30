@@ -14,6 +14,11 @@ use spin::Mutex;
 #[cfg(feature = "source-tcp-work")]
 mod work;
 
+#[cfg(feature = "source-tcp-reuse")]
+use super::Startup;
+#[cfg(feature = "source-tcp-reuse")]
+mod reuse;
+
 const DENIED: &str = "network application identity unavailable";
 const CHUNK: usize = 64 << 10;
 #[cfg(feature = "source-tcp-pair")]
@@ -56,6 +61,8 @@ pub struct SourceTcp {
     buffer: Vec<u8>,
     #[cfg(feature = "source-tcp-work")]
     prior: work::Prior,
+    #[cfg(feature = "source-tcp-reuse")]
+    startup: Option<Startup>,
     hash: Sha256,
     failed: bool,
 }
@@ -91,6 +98,8 @@ impl SourceTcp {
             buffer: Vec::new(),
             #[cfg(feature = "source-tcp-work")]
             prior: work::Prior::default(),
+            #[cfg(feature = "source-tcp-reuse")]
+            startup: None,
             hash: Sha256::new(),
             failed: false,
         })
@@ -176,6 +185,14 @@ impl SourceTcp {
             if !self.source_live() {
                 return Err(DENIED);
             }
+            #[cfg(feature = "source-tcp-reuse")]
+            if let Some(window) = &mut self.startup
+                && window.collect(self.read, &self.buffer[..len]).is_none()
+            {
+                // Allocation failure only disables reuse. Still hash each
+                // completed byte of the original transfer exactly once.
+                self.startup = None;
+            }
             self.read += len;
             #[cfg(feature = "source-tcp-work")]
             self.prior
@@ -229,6 +246,9 @@ impl Desktop<'static> {
         check: SourceTcp,
         dial: crate::kernel::tcp::Connect,
     ) -> Result<Self, String> {
+        #[cfg(feature = "source-tcp-reuse")]
+        let (program, startup) = check.admit_window(program)?;
+        #[cfg(not(feature = "source-tcp-reuse"))]
         check.admit(program.name(), program.disk_source().ok_or(DENIED)?)?;
         #[cfg(feature = "source-tools")]
         if program.has_source_tool() {
@@ -238,6 +258,11 @@ impl Desktop<'static> {
         #[cfg(feature = "source-resources")]
         if app.machine.fs.resources.is_some() {
             return Err(DENIED.into());
+        }
+        #[cfg(feature = "source-tcp-reuse")]
+        if let Some(data) = startup {
+            use crate::time::{Duration, Instant};
+            app.startup = Some((data, Instant::now() + Duration::from_secs(5)));
         }
         app.machine.dial = Some(dial);
         app.machine.ip = crate::runtime::ip::Policy::Client;
