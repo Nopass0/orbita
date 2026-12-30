@@ -3,6 +3,8 @@ use super::*;
 use crate::context::Registers;
 
 mod batch;
+#[cfg(feature = "initial-paint")]
+mod paint;
 #[cfg(all(
     feature = "batch-turn",
     not(any(feature = "parallel-quantum", feature = "baseline-rotation",
@@ -73,6 +75,13 @@ fn only_a_connected_interactive_leader_gets_two_consecutive_turns() {
     }
     begin(&mut m, &stream);
     m.rotate(&mut r, true).unwrap();
+    #[cfg(feature = "initial-paint")]
+    if super::super::paint::ENABLED {
+        assert_eq!((m.tid, turns(&m)), (1, 5));
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.tid, turns(&m)), (tid, 5));
+        return;
+    }
     assert_eq!((m.tid, turns(&m)), (tid, 4));
 }
 

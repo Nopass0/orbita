@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-initial-paint, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|release-initial-paint|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -372,7 +372,7 @@ jobs:
                 cargo test --locked -p orbita-hw --lib --features protected-csw -- usb_storage::
               fi
               ;;
-            fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker)
+            fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|release-initial-paint)
               command -v mshowfat
               if [[ "$variant" == fast-r128-seq || "$variant" == fast-seq-worker ]]; then
                 cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage::
@@ -383,6 +383,8 @@ jobs:
                 if [[ "$variant" == fast-seq-worker ]]; then
                   cargo test --locked -p orbita-linux-abi --lib --features source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series -- memory::desktop::tests wayland::tests::startup
                 fi
+              elif [[ "$variant" == release-initial-paint ]]; then
+                cargo test --locked -p orbita-linux-abi --lib --features source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,initial-paint -- wayland::tests::startup runtime::unix::receipt
               elif [[ "$variant" == fast-archive-links ]]; then
                 cargo test --locked -p orbita-fs --lib --features protected-archive-links -- fat::
               elif [[ "$variant" == fast-fork-scalar ]]; then
@@ -574,7 +576,7 @@ jobs:
               suffix=-smp
             fi
             # Check again after FAT construction, just before exec on both sides.
-            if [[ ( "$variant" == fast-archive-quad || "$variant" == fast-r128-seq || "$variant" == fast-seq-worker ) && "$RUNNER_ARCH" == X64 ]]; then
+            if [[ ( "$variant" == fast-archive-quad || "$variant" == fast-r128-seq || "$variant" == fast-seq-worker || "$variant" == release-initial-paint ) && "$RUNNER_ARCH" == X64 ]]; then
               measure+=(--qemu "$GITHUB_WORKSPACE/scripts/qemu-ci-kvm.sh")
             fi
             bash scripts/qemu-ci-cpu.sh kvm

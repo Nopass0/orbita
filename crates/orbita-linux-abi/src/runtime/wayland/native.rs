@@ -62,7 +62,7 @@ pub struct Statistics {
     pub notifications: u32,
     /// Connections to the private display.
     pub clients: u64,
-    /// Additional leader timer turns before the first top-level configure.
+    /// Additional leader timer turns during startup, at most 512 per display.
     pub leader_turns: u16,
     /// Completed worker handoffs at full local batches before initial configure.
     pub batch_handoffs: u16,

@@ -224,7 +224,7 @@ RANKS = ("first", "second", "third")
 MEDIA_POLICIES = cases.MEDIA_POLICIES
 MEASURED = cases.MEASURED
 WORKING = ("usb-work", "usb-touch")
-POLICIES = ("base", cases.FAST_FULL, *cases.PAIRS)
+POLICIES = ("base", *cases.FULL_CONTROLS, *cases.PAIRS)
 FIELDS = ("press_to_window_log", "press_to_welcome", "press_to_stable_welcome",
           "button_press_to_login", "button_release_to_login")
 
@@ -624,7 +624,7 @@ def exercise(qmp, out, root, verifier, *, sample=None, run_button=False, full_sy
     CLIENT["check_media"](volume, indexed=not full_system)
     if full_system:
         BUILD["require_archive_only"](volume)
-    if policy in cases.ARCHIVE_MODES or policy in cases.FULL_TRIALS:
+    if policy in (*cases.ARCHIVE_MODES, *cases.FULL_CONTROLS, *cases.FULL_TRIALS):
         report.update(common_fat=index_check.allocation(root / "packages.img", CLIENT, shared_index=shared_index),
                       system_files=index_check.metadata(CLIENT, not full_system))
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -700,7 +700,7 @@ def main():
                         help="run a separate second-CPU series and require kernel worker receipts")
     for trial in cases.FULL_TRIALS:
         parser.add_argument(cases.PAIRS[trial].switch, action="store_true",
-                            help=f"compare {trial} with the fast full archive on a matched layout")
+                            help=f"compare {trial} with {cases.PAIRS[trial].control} on a matched layout")
     parser.add_argument("--index-reads-pair", action="store_true",
                         help="compare identical indexed systems with read counters in one kernel")
     parser.add_argument("--fast-index-pair", action="store_true",

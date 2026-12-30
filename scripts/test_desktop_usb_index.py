@@ -282,10 +282,26 @@ class Summary(unittest.TestCase):
                     5, 6, 7, 8, sample=("first-" + name, "a"*64), full_system=True,
                     run_button=True, usb_pair=True, check_cpus=2)
 
-    def check_full_pair(self, trial, flag, feature):
+    def test_initial_paint_uses_the_current_release_on_both_sides(self):
+        trial, flag, control = cases.INITIAL_PAINT, "--release-initial-paint", cases.RELEASE_FULL
+        self.check_full_pair(trial, flag, "desktop-initial-paint", control=control, common=cases.RELEASE)
+        self.assertIn(control, API["POLICIES"])
+        self.assertEqual(API["control_policy"](trial), control)
+        for name in (FULL, cases.FAST_SEQ_WORKER, "base"):
+            self.assertFalse(cases.valid_sample(name, {flag}, run=True, full=True, profile=False))
+        for name in (trial, control):
+            self.assertFalse(cases.valid_sample(name, {"--fast-seq-worker"}, run=True, full=True, profile=False))
+        crates = Path(__file__).resolve().parents[1] / "crates"
+        kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
+        self.assertEqual(kernel[cases.RELEASE], [cases.FAST, "desktop-r128-seq", "desktop-worker-series"])
+        self.assertEqual(kernel["desktop-initial-paint"],
+                         ["desktop-source-window", "orbita-linux-abi/initial-paint"])
+        self.assertNotIn("desktop-initial-paint", kernel[cases.FAST])
+
+    def check_full_pair(self, trial, flag, feature, *, control=FULL, common=cases.FAST):
         self.assertEqual(cases.fields(trial),
-                         (trial, FULL, cases.FAST, feature, flag, "-", "1"))
-        for policy in [trial, FULL]:
+                         (trial, control, common, feature, flag, "-", "1"))
+        for policy in [trial, control]:
             self.assertTrue(cases.valid_sample(policy, {flag}, run=True, full=True, profile=False))
             for options, run, full, profile in [
                 (set(), True, True, False), ({flag, "--usb-pair"}, True, True, False),
@@ -297,18 +313,26 @@ class Summary(unittest.TestCase):
 
         efi = self.root / trial
         efi.write_bytes(trial.encode())
+        baseline = self.root / control
+        if control != FULL:
+            baseline.write_bytes(control.encode())
         for rank in API["RANKS"]:
             target = self.root / f"{rank}-{trial}"
             target.mkdir()
             data = json.loads((self.root / f"{rank}-{FULL}/results.json").read_text())
+            if control != FULL:
+                folder = self.root / f"{rank}-{control}"
+                folder.mkdir()
+                data.update(sample=folder.name, efi_sha256=sha256(baseline.read_bytes()).hexdigest())
+                (folder / "results.json").write_text(json.dumps(data))
             data.update(sample=target.name, efi_sha256=sha256(efi.read_bytes()).hexdigest(),
                         device_read_operations_after_selection=999)
             sample = target / "results.json"
             sample.write_text(json.dumps(data))
-        args = self.root, trial, self.root / FULL, efi
+        args = self.root, trial, baseline, efi
         options = dict(run_button=True, full_system=True)
         report = self.compare(*args, **options)
-        self.assertEqual(report["system_index_by_policy"], {FULL: False, trial: False})
+        self.assertEqual(report["system_index_by_policy"], {control: False, trial: False})
         self.assertEqual(report["device_pair"]["paired_median"], dict(bytes=0, operations=-1))
         data["common_fat"]["program"][0] += 1
         sample.write_text(json.dumps(data))

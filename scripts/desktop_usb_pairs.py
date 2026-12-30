@@ -20,6 +20,9 @@ COW = "desktop-private-fork"
 MEDIA = "desktop-media-gdtr"
 BOTH = f"{OWNER},{COW}"
 FAST = "desktop-usb-fast"
+RELEASE = "desktop-usb-release"
+RELEASE_FULL = "release-full"
+INITIAL_PAINT = "release-initial-paint"
 COMBINED = "base-gdtr-cow-media"
 WITH_AP = COMBINED + "-smp"
 FAST_FULL = "fast-full"
@@ -40,7 +43,7 @@ FAST_SEQ_WORKER = "fast-seq-worker"
 SEQ_WORKER_AP = FAST_SEQ_WORKER + "-smp"
 SMP_PAIRS = {WITH_AP: COMBINED, SEQ_WORKER_AP: FAST_SEQ_WORKER}
 FULL_TRIALS = (FAST_PORT, FAST_WORKER, FAST_SERIES, FAST_ARCHIVE_PAIR, FAST_ARCHIVE_QUAD,
-               FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ, FAST_SEQ_WORKER)
+               FAST_FORK_SCALAR, FAST_ARCHIVE_LINKS, FAST_R128_SEQ, FAST_SEQ_WORKER, INITIAL_PAINT)
 
 # All names are internal constants. The caller can only select one row.
 # Compact media have their own disk, command and acceptance criteria.
@@ -70,10 +73,12 @@ PAIRS = {
     FAST_ARCHIVE_QUAD: Pair("desktop-usb-quad", FAST_FULL, FAST, "--fast-archive-quad"),
     FAST_FORK_SCALAR: Pair("desktop-fork-scalar", FAST_FULL, FAST, "--fast-fork-scalar"),
     FAST_SEQ_WORKER: Pair("desktop-r128-seq,desktop-worker-series", FAST_FULL, FAST, "--fast-seq-worker"),
+    INITIAL_PAINT: Pair("desktop-initial-paint", RELEASE_FULL, RELEASE, "--release-initial-paint"),
     FAST_R128_SEQ: Pair("desktop-r128-seq", FAST_FULL, FAST, "--fast-r128-seq"),
     FAST_ARCHIVE_LINKS: Pair("desktop-usb-links", FAST_FULL, FAST, "--fast-archive-links"),
 }
 
+FULL_CONTROLS = tuple(dict.fromkeys(PAIRS[trial].control for trial in FULL_TRIALS))
 MEASURED = tuple(name for name, pair in PAIRS.items() if pair.profile)
 MEDIA_POLICIES = tuple(name for name, pair in PAIRS.items()
                        if name in FULL_TRIALS or pair.extra == FAST or MEDIA in pair.extra.split(","))
@@ -100,7 +105,7 @@ def valid_sample(name, switches, *, profile, full, run):
     for trial in FULL_TRIALS:
         option = PAIRS[trial].switch
         if name == trial or option in switches:
-            return (name in (FAST_FULL, trial) and run and full is True and not profile
+            return (name in (PAIRS[trial].control, trial) and run and full is True and not profile
                     and switches == {option})
     if name in ARCHIVE_MODES or any(PAIRS[v].switch in switches for v in ARCHIVE_TRIALS):
         return (run and not profile and full is (name == FAST_FULL)

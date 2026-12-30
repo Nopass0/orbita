@@ -29,6 +29,8 @@ mod keyboard;
 mod keymap;
 mod objects;
 mod outputs;
+#[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+mod paint;
 mod pointer;
 mod preview;
 #[cfg(feature = "tools")]
@@ -122,8 +124,17 @@ impl Display {
             return false;
         }
         let Some(stats) = self.frame.metrics.as_deref_mut() else { return false };
-        if stats.initial_configure || stats.commits != 0 || stats.leader_turns >= 512 {
+        if stats.commits != 0 || stats.leader_turns >= 512 {
             return false;
+        }
+        if stats.initial_configure {
+            #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+            let painting = !_after_batch && self.clients.iter_mut().any(Client::take_paint_turn);
+            #[cfg(not(all(feature = "initial-paint", not(feature = "tools"))))]
+            let painting = false;
+            if !painting {
+                return false;
+            }
         }
         stats.leader_turns += 1;
         #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
@@ -333,6 +344,8 @@ struct Client {
     interactive: bool,
     client_frame: bool,
     current: u32,
+    #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+    paint: Option<paint::Paint>,
     grab: Option<pointer::Grab>,
 }
 
@@ -354,6 +367,8 @@ impl Client {
             interactive: false,
             client_frame: false,
             current: 0,
+            #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+            paint: None,
             grab: None,
         }
     }

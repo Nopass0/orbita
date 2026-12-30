@@ -89,6 +89,8 @@ desktop-usb-outcome = [
     "desktop-usb-profile", "orbita-linux-abi/source-outcome",
     "orbita-arch-x86_64/private-fault-summary",
 ]
+# Let the first interactive window finish painting after reading its configure.
+desktop-initial-paint = ["desktop-source-window", "orbita-linux-abi/initial-paint"]
 # One numeric keyboard receipt for the already presented USB desktop owner.
 desktop-usb-key-proof = [
     "desktop-usb-outcome", "orbita-ui/source-key-proof", "orbita-linux-abi/source-key-proof",

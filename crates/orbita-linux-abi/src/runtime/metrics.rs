@@ -208,7 +208,7 @@ pub(super) struct Frames {
     pub(super) connected: u64,
     // At least one initial xdg_surface.configure was queued for a top-level.
     pub(super) initial_configure: bool,
-    // At most one extra timer turn per regular leader turn before configure.
+    // At most one extra timer turn per regular leader turn during startup.
     pub(super) leader_turns: u16,
     #[cfg(not(feature = "tools"))]
     pub(super) batch_handoffs: u16,

@@ -94,6 +94,8 @@ impl Client {
                     frame.invalidate_damage();
                 }
                 if core::mem::take(&mut s.detach) {
+                    #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+                    self.end_paint(r.id);
                     if let Some(old) = s.owner.take() {
                         self.unfocus(r.id, &old)?;
                         self.surface_outputs(r.id, false)?;
@@ -134,6 +136,10 @@ impl Client {
                     }
                     event(&mut self.output, shell, 0, &[Word(serial)])?;
                     if let Some(stats) = &mut frame.metrics {
+                        #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+                        if !stats.initial_configure && stats.commits == 0 {
+                            self.first_configure(r.id);
+                        }
                         stats.initial_configure = true;
                     }
                 }
@@ -170,6 +176,8 @@ impl Client {
                             }
                         }
                         image.owner = s.owner.clone();
+                        #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+                        self.end_paint(r.id);
                         #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
                         frame.turn.committed(s.owner.as_ref());
                         #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
@@ -293,6 +301,8 @@ impl Client {
                 let old = s.owner.take();
                 s.ready = false;
                 s.configure = None;
+                #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
+                self.end_paint(base);
                 if let Some(old) = old {
                     self.unfocus(base, &old)?;
                     self.surface_outputs(base, false)?;
