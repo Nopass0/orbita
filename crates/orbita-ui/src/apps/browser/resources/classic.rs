@@ -219,16 +219,17 @@ mod tests {
             assert!(matches!(r.imported.take(), Some(None)));
             assert!(r.queue.is_empty());
             assert_eq!(r.admission_counts(), (REQUESTS + extra, remaining));
-            // Neither fetch nor late script tickets funded the initial batch.
-            for role in [Role::Fetch, Role::Script] {
-                for _ in 0..16 {
+            // The initial batch spends neither late allowance. Count lifetime
+            // tickets here. Only 16 scripts may be dispatched at a time.
+            for (role, limit) in [(Role::Fetch, 16), (Role::Script, 32)] {
+                for _ in 0..limit {
                     assert!(r.admit_late(role));
                 }
                 assert!(!r.admit_late(role));
             }
             let (ordinary, imports) = r.admission_counts();
-            assert_eq!(ordinary + imports, 144 + extra.saturating_sub(48));
-            assert!(ordinary + imports <= 160);
+            assert_eq!(ordinary + imports, 160 + extra.saturating_sub(48));
+            assert!(ordinary + imports <= 176);
         }
     }
 
