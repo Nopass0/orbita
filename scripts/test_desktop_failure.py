@@ -14,6 +14,27 @@ DETAILS = (" missing=1/444/1 child_fault=3/1/2/0/0/5/1/19/1/1 main_fault=1/1/2/0
 FAULT = EXIT.replace("exit=1 ", "exit=139 ")
 
 
+class KernelStop(unittest.TestCase):
+    def test_only_complete_bounded_allocation_layouts_contribute_numbers(self):
+        start = "Orbita OS: allocation failure "
+        for size, align in ((1, 1), (200000, 4096), ((1 << 63)-1, 1)):
+            line = f"{start}size={size} align={align}\r\n"
+            self.assertEqual(failure.kernel_stop(LOAD+line+WINDOW),
+                             (LOAD, dict(kind="allocation", size=size, align=align)))
+        for bad in ("", "size=4 align=4", "size=01 align=8\n", "size=4 align=0\n",
+                    "size=7 align=3\n", "size=6 align=2 private\n",
+                    f"size={(1 << 63)-1} align=2\n", f"size={1 << 64} align=4\n"):
+            self.assertEqual(failure.kernel_stop(LOAD+start+bad), (LOAD, dict(kind="allocation")))
+
+    def test_kernel_halt_precedes_later_report_text_and_is_always_fatal(self):
+        self.assertEqual(failure.kernel_stop(LOAD+WINDOW), (LOAD+WINDOW, None))
+        for mark, kind in failure.KERNEL_FAULTS.items():
+            log = LOAD+WINDOW+mark+" private details PANIC: key\n"+EXIT
+            self.assertEqual(failure.kernel_stop(log), (LOAD+WINDOW, dict(kind=kind)))
+            with self.assertRaisesRegex(ValueError, "kernel fault"):
+                TRIAL["observe"]("", log)
+
+
 def parse(text):
     return failure.parse(text, dict(pid=2))
 

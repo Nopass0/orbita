@@ -1702,22 +1702,18 @@ impl ShellOutput for BootConsole {
 
 #[alloc_error_handler]
 fn alloc_error(layout: Layout) -> ! {
-    let mut message = String::new();
-    let _ = write!(
-        &mut message,
+    // Do not allocate a second buffer after the allocator has failed.
+    platform::log_line_fmt(format_args!(
         "Orbita OS: allocation failure size={} align={}",
         layout.size(),
         layout.align()
-    );
-    platform::log_line(&message);
+    ));
     platform::halt_forever()
 }
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-    let mut message = String::new();
-    let _ = write!(&mut message, "Orbita OS panic: {info}");
-    platform::log_line(&message);
+    platform::log_line_fmt(format_args!("Orbita OS panic: {info}"));
     platform::halt_forever()
 }
 

@@ -27,7 +27,7 @@ INDEX = (int(INDEX_SIZE), INDEX_HASH)
 DIRECTORY = "/system/desktop.idx"
 MAIN = "/programs/Telegram"
 LIBRARIES = "/system/desktop.tar"
-STOP = ("PANIC:", "Exception Type", "desktop job wayland exit=", "desktop: load telegram",
+STOP = (*gui["GUEST_FAILURES"], "desktop job wayland exit=", "desktop: load telegram",
         "linux: Telegram mapped", "source-window: rejected", "desktop-volume: unavailable",
         "desktop-disk: refused ", "desktop-disk: failed ", "desktop-disk: stage=refused ")
 

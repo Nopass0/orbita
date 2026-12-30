@@ -72,6 +72,7 @@ class DesktopLaunch(unittest.TestCase):
                          ("time_us=22120", "time_us=0")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 summarize(TRACE.replace(old, new), .3)
+        self.assertTrue({"Orbita OS panic", "Orbita OS: allocation failure"}.issubset(API["STOP"]))
         for extra in [*API["STOP"], "desktop-source: reader=", "desktop-reader:", TRACE]:
             with self.assertRaises(ValueError):
                 summarize(TRACE + extra, .3)

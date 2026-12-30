@@ -41,7 +41,7 @@ def observe(before, after, *, final=False):
     if not after.startswith(before) or desktop_child_report.LOADING in before:
         raise ValueError("session changed or earlier startup receipt")
     data = after[len(before):]
-    if "PANIC:" in data or "Exception Type" in data:
+    if any(mark in after for mark in desktop_failure.KERNEL_FAULTS):
         raise ValueError("kernel fault")
     if any(mark in data for mark in ("desktop: load telegram", "desktop: load elf ",
                                      "desktop: builtin terminal", "desktop: files source ", "compat offloaded")):
@@ -166,7 +166,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
 
     while len(frames) < limit:
         i = len(frames)
-        running = serial.read_text(errors="replace")
+        running, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
         job = observe(before, running)
         if "mount_ms" in job and saw_window is None:
             saw_window = time.monotonic_ns() - start
@@ -175,6 +175,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
             if setup is None and browser is None:
                 deadline = min(deadline, start + saw_window + 4_000_000_000)
         frame, sample = record()
+        if halt:
+            break
         if saw_window is not None and dialog is None:
             samples.append(round(changed(initial["selected"], frame, (435, 205, 1485, 895)), 5))
         if time.monotonic_ns() >= deadline:
@@ -235,7 +237,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     (out / "release-last.ppm").hardlink_to(out / f"release-{len(frames)-1:02}.ppm")
     # The public recording remains useful even if a later receipt is rejected.
     (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
-    after = serial.read_text(errors="replace")
+    after, halt = desktop_failure.kernel_stop(serial.read_text(errors="replace"))
     desktop_usb.require_protected(after, sectors=sectors)
     job = observe(before, after, final=True)
     if "startup" in job and page is None:
@@ -257,6 +259,22 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   vendor_sha256=release.PROGRAMS[app][0],
                   private_executable=any(".tools/" in key for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
+
+    def save():
+        try:
+            if trace is not None:
+                report["usb_reads"] = trace.result(pins, sectors, reads)
+        finally:
+            # A malformed private trace must not destroy the launch evidence.
+            (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
+
+    if halt:
+        # A kernel halt is terminal even if an earlier frame looked valid.
+        # Some later application receipts may never have been emitted.
+        report.update(result="kernel_stopped", kernel_stop=halt,
+                      interaction_confirmed=False, navigation_confirmed=False)
+        save()
+        raise ValueError(f"kernel stopped during desktop launch ({halt['kind']})")
     verified = desktop_child_report.widget(before, after, job, widget, file_reads=widget_file,
                                             file_maps=widget_map)
     mappings = desktop_child_report.widget_maps(before, after, job, widget, verified)
@@ -299,12 +317,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         # Report the earlier failure, not an address-field error. No mouse
         # gesture or page evidence is admissible without a mounted owner.
         result = report["result"] = status(job, samples)
-    try:
-        if trace is not None:
-            report["usb_reads"] = trace.result(pins, sectors, reads)
-    finally:
-        # A malformed private trace must not destroy the launch evidence.
-        (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
+    save()
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
     # A nonzero vendor exit is separately reported. No result implies a completed install.

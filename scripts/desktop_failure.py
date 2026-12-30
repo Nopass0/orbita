@@ -37,6 +37,33 @@ ERROR_TOPICS = dict(enumerate((
 ), start=32))
 
 
+KERNEL_FAULTS = {"Orbita OS panic": "panic", "PANIC:": "panic", "Exception Type": "exception",
+                 "Orbita OS: allocation failure": "allocation"}
+LAYOUT = re.compile(r"Orbita OS: allocation failure size=([1-9][0-9]{0,18}) align=([1-9][0-9]{0,18})")
+
+
+def kernel_stop(log):
+    """Keep only the prefix before the first fatal marker and a closed category.
+
+    Even partial or noncanonical messages are fatal. Only a complete native
+    allocation layout may contribute numbers. Never export panic text.
+    """
+    found = [(log.index(mark), kind) for mark, kind in KERNEL_FAULTS.items() if mark in log]
+    if not found:
+        return log, None
+    pos, kind = min(found)
+    report = dict(kind=kind)
+    if kind == "allocation":
+        line, end, _ = log[pos:].partition("\n")
+        match = LAYOUT.fullmatch(line.removesuffix("\r"))
+        if end and match:
+            size, align = map(int, match.groups())
+            rounded = (size + align - 1) & -align
+            if align & (align - 1) == 0 and rounded < 1 << 63:
+                report.update(size=size, align=align)
+    return log[:pos], report
+
+
 def number(text, maximum=MASK):
     if not NUMBER.fullmatch(text) or int(text) > maximum:
         raise ValueError("bad numeric field")

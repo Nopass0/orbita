@@ -174,7 +174,9 @@ class Lifecycle(unittest.TestCase):
                    "terminal=2 recent=- errors=- files=-\n")
         for rows, result in (("", "not_admitted"), (LOAD+mode, "no_window"),
                              (LOAD+mode+failure, "failed_before_window"),
-                             (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited")):
+                             (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited"),
+                             (LOAD+"Orbita OS: allocation failure size=524288 align=16\n", "kernel_stopped"),
+                             (LOAD+mode+WINDOW+"Orbita OS panic: private details\n", "kernel_stopped")):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 activity = "Orbita OS: gui stats updates_per_s=3\n"
@@ -208,11 +210,22 @@ class Lifecycle(unittest.TestCase):
                                                  release.private.WIDGET_PATH: [10, 10]}),
                       patch.object(ns["time"], "monotonic_ns", return_value=66_000_000_000),
                       patch("builtins.print"),
-                      self.assertRaisesRegex(ValueError, "upstream browser launch unconfirmed")):
+                      self.assertRaisesRegex(ValueError, "kernel stopped" if result == "kernel_stopped"
+                                             else "upstream browser launch unconfirmed")):
                     trial(qmp, root, root, None, app="yandex", program=program, pins=pins,
                           first_run=True, offline_page=True, jitless=True, widget_file=True, widget_map=True)
                 report = json.loads((root / "results.json").read_text())
                 self.assertEqual(report["result"], result)
+                if result == "kernel_stopped":
+                    self.assertFalse(report["interaction_confirmed"] or report["navigation_confirmed"])
+                    self.assertEqual(report["kernel_stop"], dict(kind="panic") if WINDOW in rows else
+                                     dict(kind="allocation", size=524288, align=16))
+                    self.assertEqual(report["job"]["pid"], 2)
+                    self.assertEqual(report["usb_reads"]["tail"], [] if WINDOW in rows else [[1, 0, 1]])
+                    self.assertNotIn("private details", str(report))
+                    self.assertTrue((root / "capture.ffconcat").is_file())
+                    qmp.call.assert_not_called()
+                    continue
                 self.assertIs(report["jitless_requested"], True if rows else None)
                 self.assertIsNone(report["private_widget"]["payload_verified"])
                 self.assertIsNone(report["window_log_ns"])
