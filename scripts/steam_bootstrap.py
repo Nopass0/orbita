@@ -8,6 +8,8 @@ import lzma
 import struct
 import tarfile
 
+import steam_runtime as runtime
+
 PINS = {
     "steam-installer": ("1:1.0.0.83~ds-3", 61_644,
                         "f71e9406349f43fd86563e99b893d89f46a9d8d83a439aade6bc3efb60c685e4"),
@@ -94,13 +96,19 @@ def executable(header, size):
                 interpreter=loader, load_segments=loads)
 
 
-def identity(archive, item):
+def identity(archive, item, *, client=False):
+    if client and item.size != runtime.SIZE:
+        raise ValueError("wrong inner Steam client size")
     if item.issym() or item.islnk():
         return dict(format="link")
     if (item.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or item.issparse()
             or item.mode & 0o6000 or not item.mode & 0o100 or not 0 < item.size <= 64 << 20):
         raise ValueError("invalid Steam executable member")
     with archive.extractfile(item) as src:
+        if client:
+            data = runtime.client(src)
+            return dict(bytes=len(data), sha256=runtime.DIGEST, **executable(data[:65536], len(data)),
+                        **runtime.describe(data))
         header = src.read(65536)
         h = hashlib.sha256(header)
         total = len(header)
@@ -115,22 +123,28 @@ def identity(archive, item):
 def bootstrap(source):
     stream = XzReader(source)
     files = {}
+    names = runtime.Names()
     try:
         with tarfile.open(fileobj=stream, mode="r|") as archive:
             for index, item in enumerate(archive):
                 if index >= 32768:
                     raise ValueError("excessive Steam bootstrap entries")
                 key = item.name.removeprefix("./")
+                names.observe(key, item)
                 if key not in FILES:
                     continue
                 if key in files:
                     raise ValueError("ambiguous Steam bootstrap member")
-                files[key] = identity(archive, item)
+                files[key] = identity(archive, item, client=key == runtime.CLIENT)
         # tarfile may stop at the first end marker, before the XZ checksum.
         while stream.read(65536):
             pass
     except (tarfile.TarError, lzma.LZMAError, EOFError) as exc:
         raise ValueError("invalid Steam bootstrap stream") from exc
+    client = files.get(runtime.CLIENT)
+    if not client or "needed" not in client:
+        raise ValueError("missing regular Steam client")
+    client["name_matches"] = names.report(client["needed"])
     return dict(unpacked=stream.total, files=files)
 
 
@@ -162,6 +176,7 @@ def inspect(package, info, archive_members, digest):
 
     archive_members(package, accept)
     if (report.get("script", {}).get("format") != "script"
-            or (not is_debian and "link" not in report) or digest(package) != info["sha256"]):
+            or (not is_debian and ("link" not in report or "archive" not in report))
+            or digest(package) != info["sha256"]):
         raise ValueError("inconsistent Steam package")
     return report

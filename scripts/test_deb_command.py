@@ -1,6 +1,7 @@
 """Host-only DEB checks. No package program or maintainer script is run."""
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
+import hashlib
 import json
 import lzma
 import struct
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 import deb_command as dc
 import steam_bootstrap as steam
+import steam_runtime as runtime
 
 
 ENTRY = PurePosixPath("usr/share/discord/Discord")
@@ -316,8 +318,13 @@ class TestSelection(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
     def test_launcher_links_never_grant_entry_or_expose_unrelated_members(self):
+        data = self.steam_dynamic()
         boot = tar(record("./steam.sh", b"#!/bin/bash\n", 0o755),
-                   record("ubuntu12_32/steam", self.steam_header(32), 0o755),
+                   record("ubuntu12_32/steam", data, 0o755),
+                   record("ubuntu12_32/lib/libtest.so.3", b"library"),
+                   record("ubuntu12_32/lib/libc.so.6", link="other.so"),
+                   record("ubuntu12_64/libstdc++.so.6", b"unrelated"),
+                   record("ubuntu12_32/../libstdc++.so.6", b"unrelated"),
                    record("ubuntu12_64/steam", link="/host/private"),
                    record("private-name", b"private-value", 0o755))
         deb(self.deb, record("usr/bin/steam", link="../lib/steam/bin_steam.sh"),
@@ -326,7 +333,9 @@ class TestSelection(unittest.TestCase):
             name="steam-launcher")
         self.assertNotIn("steam", self.invoke())  # this file is not pinned
         pin = ("1.2.3", self.deb.stat().st_size, dc.digest(self.deb))
-        with patch.dict(steam.PINS, {"steam-launcher": pin}):
+        with (patch.dict(steam.PINS, {"steam-launcher": pin}),
+              patch.object(runtime, "SIZE", len(data)),
+              patch.object(runtime, "DIGEST", hashlib.sha256(data).hexdigest())):
             report = self.invoke()
             self.assertNotIn("private", json.dumps(report["steam"]))
             self.assertEqual(report["steam"]["link"], "/usr/bin/steam")
@@ -335,6 +344,9 @@ class TestSelection(unittest.TestCase):
             self.assertEqual(files["ubuntu12_64/steam"], {"format": "link"})
             self.assertEqual(files["ubuntu12_32/steam"]["format"], "i386")
             self.assertEqual(files["steam.sh"]["format"], "script")
+            self.assertEqual(files["ubuntu12_32/steam"]["name_matches"],
+                             dict(regular=["libtest.so.3"], links_only=["libc.so.6"],
+                                  absent=["ld-linux.so.2", "libstdc++.so.6"]))
             self.assertNotIn("steam", self.invoke("--program", "/usr/bin/steam"))
             self.assertNotIn("steam", self.invoke("--output", str(self.root / "steam.orbimg")))
         self.assertEqual(list(self.root.iterdir()), [self.deb])
@@ -355,6 +367,40 @@ class TestSelection(unittest.TestCase):
             struct.pack_into("<I4xQ16xQ", data, 120, 3, 256, len(interp))
         data[256:256 + len(interp)] = interp
         return bytes(data)
+
+    @classmethod
+    def steam_dynamic(cls):
+        data = bytearray(cls.steam_header(32))
+        struct.pack_into("<I", data, 24, 0x400100)
+        struct.pack_into("<HHH", data, 40, 52, 32, 3)
+        runtime.PROGRAM.pack_into(data, 52, 1, 0, 0x400000, 0, 512, 512, 5, 4096)
+        runtime.PROGRAM.pack_into(data, 84, 3, 256, 0x400100, 0, 19, 19, 4, 1)
+        runtime.PROGRAM.pack_into(data, 116, 2, 300, 0x40012C, 0, 48, 48, 6, 4)
+        names = b"\0libtest.so.3\0libc.so.6\0libstdc++.so.6\0"
+        data[360:360 + len(names)] = names
+        for i, pair in enumerate([(5, 0x400168), (10, len(names)), (1, 1), (1, 14), (1, 24), (0, 0)]):
+            runtime.DYNAMIC.pack_into(data, 300 + i * 8, *pair)
+        return bytes(data)
+
+    def test_steam_dynamic_pointers_are_file_backed_and_client_pinned(self):
+        data = self.steam_dynamic()
+        with patch.object(runtime, "SIZE", len(data)), patch.object(runtime, "DIGEST", hashlib.sha256(data).hexdigest()):
+            self.assertEqual(runtime.client(BytesIO(data)), data)
+            for value in (data[:-1], data + b"!", data[:-1] + b"!"):
+                with self.assertRaises(ValueError):
+                    runtime.client(BytesIO(value))
+        info = runtime.describe(data)
+        self.assertEqual(info["needed"], ["libc.so.6", "libstdc++.so.6", "libtest.so.3"])
+        self.assertEqual(info["executable_segments"], 1)
+        self.assertEqual(info["writable_executable_segments"], 0)
+        for pos, value in ((4, 2), (18, 62), (24, 0x900000), (28, 500), (72, 10), (76, 4),
+                           (120, 301), (124, 0x400126), (132, 47), (256, 1), (304, 360),
+                           (308, 5), (312, 0x40000), (320, 0x010101), (340, 1), (361, 47)):
+            damaged = bytearray(data)
+            struct.pack_into("<I", damaged, pos, value)
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                runtime.describe(damaged)
+        self.assertEqual(runtime.describe(data[:76] + b"\x07" + data[77:])["writable_executable_segments"], 1)
 
     def test_steam_reports_the_inner_client_abi_and_checks_table_bounds(self):
         for bits, path in ((32, "/lib/ld-linux.so.2"), (64, "/lib64/ld-linux-x86-64.so.2")):
@@ -400,7 +446,8 @@ class TestSelection(unittest.TestCase):
                 inspect(*items)
         with self.assertRaises(ValueError):
             inspect(link(), script(), digest="0" * 64)
-        self.assertEqual(inspect(link(), script())["script"]["shell"], "/bin/bash")
+        with self.assertRaises(ValueError):
+            inspect(link(), script())  # the archive is missing
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
     def test_steam_deb_launcher_is_never_a_native_client(self):
