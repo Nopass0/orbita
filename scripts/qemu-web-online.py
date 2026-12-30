@@ -446,6 +446,8 @@ def main():
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
     p.add_argument("--check-playback", choices=("request", "frames"),
                    help="observe a Play request or try the native Play shortcut once and require motion")
+    p.add_argument("--watch-button", action="store_true",
+                   help="on a recorded cold YouTube watch page, press only the recognized play control")
     p.add_argument("--record-navigation", action="store_true",
                    help="save a silent MP4 of one fixed desktop site (requires ffmpeg)")
     p.add_argument("--origin-site", choices=("both", "youtube", "twitch"), default="both",
@@ -478,6 +480,10 @@ def main():
     if args.check_playback == "frames" and (
             args.phone or args.proxy or args.ca or args.observe_after < 10):
         p.error("frame checks require a direct desktop guest and at least 10 s of observation")
+    if args.watch_button and not (
+            args.record_navigation and args.origin_site == "youtube"
+            and args.check_playback == "frames" and args.observe_after >= 20):
+        p.error("--watch-button needs a single recorded YouTube frame check and at least 20 seconds")
     if args.record_navigation:
         from web_recording import validate
         try:

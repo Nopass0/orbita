@@ -1,4 +1,4 @@
-"""Observe fixed public pages. Only a bounded native media shortcut is available on request."""
+"""Observe fixed public pages. The recorded watch-button test requires separate opt-in."""
 
 import hashlib
 import json
@@ -13,7 +13,7 @@ from web_v8 import COMMITTED, FAILED, PINNED, STARTED
 SCRIPT_GUEST = {"cpus": 2, "memory_mib": 3072}
 HOSTS = ("www.youtube.com", "www.twitch.tv")
 # A short spoken clip and a public space agency's channel. No account,
-# arbitrary URL, stream selection, coordinate clicks or script injection.
+# arbitrary URL, stream selection, user-defined coordinates or script injection.
 WATCH = ("/watch?v=jNQXAC9IVRw", "/nasa")
 
 
@@ -950,15 +950,21 @@ def try_native_play(serial, offset, report, started, seconds, play):
                         sent_after_ms=round(elapsed * 1000, 2))
 
 
-def observe_after_publication(serial, offset, report, seconds, play=None):
+def observe_after_publication(serial, offset, report, seconds, play=None, *, watch=None):
     """Keep initial JS verdicts immutable. The optional native Play is inside the deadline."""
     if not seconds or report["settle"]["status"] not in ("published", "published_with_errors"):
         return
     document = report["sample"]["script_sample"]["document"]
     started = time.monotonic()
-    control = None
-    if play is not None:
+    control = button = None
+    if watch is not None:
+        from web_watch_button import attempt
+        def fresh():
+            return diagnostics(guest_log(serial)[offset:], report["ticket"])
+        button = attempt(*watch, report, fresh, started, seconds)
+    elif play is not None:
         control = try_native_play(serial, offset, report, started, seconds, play)
+    if watch is not None or play is not None:
         time.sleep(max(0, started + seconds - time.monotonic()))
     else:
         time.sleep(seconds)
@@ -966,7 +972,9 @@ def observe_after_publication(serial, offset, report, seconds, play=None):
     elapsed = time.monotonic() - started
     latest = diagnostics(log, report["ticket"])
     after = dict(document=document, window_s=seconds, observed_ms=round(elapsed * 1000, 2))
-    if control:
+    if button is not None:
+        after["watch_button"] = button
+    elif control:
         after["play_key"] = control
     report["after_publication"] = after
     page = latest.get("page_sample")
@@ -1153,7 +1161,8 @@ def probe(qmp, out, root, verifier, args, open_browser):
             (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
             if args.observe_after:
                 observe_after_publication(serial, len(before), report, args.observe_after,
-                                          key if args.check_playback == "frames" else None)
+                                          key if args.check_playback == "frames" else None,
+                                          watch=(qmp, root) if getattr(args, "watch_button", False) else None)
                 if args.check_playback:
                     report["play_check"] = play_check(report)
                 (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")

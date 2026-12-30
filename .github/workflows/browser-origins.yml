@@ -7,6 +7,10 @@ on:
         type: choice
         options: [control, pulse, inline]
         default: control
+      watch_button:
+        description: 'Only record one cold watch page and press the recognized Play button, if visible'
+        type: boolean
+        default: false
       record_navigation:
         description: 'Save silent public page recordings from separate fresh guests for one day'
         type: boolean
@@ -17,6 +21,8 @@ on:
       - .github/workflows/browser-origins.yml
       - scripts/web_origins.py
       - scripts/test_web_origins.py
+      - scripts/web_watch_button.py
+      - scripts/test_web_watch_button.py
       - scripts/web_recording.py
       - scripts/test_web_recording.py
       - scripts/qemu-web-online.py
@@ -42,7 +48,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf acl
       - name: Install the silent screen recorder
-        if: github.event_name == 'workflow_dispatch' && inputs.record_navigation
+        if: github.event_name == 'workflow_dispatch' && (inputs.record_navigation || inputs.watch_button)
         run: sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
@@ -73,23 +79,31 @@ jobs:
         run: |
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings test_web_recording \
-            test_web_codec_refusals test_web_request_refusals
+            test_web_codec_refusals test_web_request_refusals test_web_watch_button
       - name: Check cold navigations and transitions on the default guest network
         timeout-minutes: 42
         env:
-          RECORD_NAVIGATION: ${{ github.event_name == 'workflow_dispatch' && inputs.record_navigation }}
+          WATCH_BUTTON: ${{ github.event_name == 'workflow_dispatch' && inputs.watch_button }}
+          RECORD_NAVIGATION: ${{ github.event_name == 'workflow_dispatch' && (inputs.record_navigation || inputs.watch_button) }}
         run: |
           set -euo pipefail
           failed=0
           accel=auto
-          for mode in origins watch-pages; do
+          modes=(origins watch-pages)
+          sites=(youtube twitch both)
+          if [[ "$WATCH_BUTTON" == true ]]; then
+            modes=(watch-pages)
+            sites=(youtube)
+          fi
+          for mode in "${modes[@]}"; do
             observation=(--observe-after 15)
             if [ "$mode" = watch-pages ]; then
               # First observe autoplay. Only the browser's visible video can
               # receive a Play key. Require real frame submissions on one decoder.
               observation=(--observe-after 30 --check-playback frames)
             fi
-            for site in youtube twitch both; do
+            if [[ "$WATCH_BUTTON" == true ]]; then observation+=(--watch-button); fi
+            for site in "${sites[@]}"; do
               # Never re-request a page in this run after a cold HTTP 429.
               if [ "$site" = both ] && grep -qs '"status": 429' target/public/"$mode"-*/origins.json; then
                 echo "Skipping repeated navigation after rate limit"
@@ -119,8 +133,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
           path: target/public/*/origins.json
-      - name: Save only the four requested silent guest clips
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.record_navigation
+      - name: Save only requested silent guest clips
+        if: always() && github.event_name == 'workflow_dispatch' && (inputs.record_navigation || inputs.watch_button)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: browser-public-navigation
