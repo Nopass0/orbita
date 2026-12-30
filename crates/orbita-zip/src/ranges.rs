@@ -160,7 +160,7 @@ pub fn android_manifest_at(
 }
 
 /// Ceiling for a seekable APK manifest report. This does not
-/// change the limits of a borrowed Index, application preview or installer.
+/// change the limits of a borrowed Index or an installable archive.
 pub const MAX_MANIFEST_REPORT: usize = 512 * 1024 * 1024;
 const REPORT_ENTRIES: usize = 32_768;
 const REPORT_DIRECTORY: usize = 4 * 1024 * 1024;

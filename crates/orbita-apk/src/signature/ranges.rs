@@ -2,7 +2,7 @@
 use super::{CHUNK, Digest, Invalid, Sha256, Signature, Vec, block_start, rolling, signer};
 use crate::{Error, Info};
 
-const TRANSFER: usize = 64 * 1024;
+pub(super) const TRANSFER: usize = 64 * 1024;
 // An additional memory bound for the whole block, including padding
 // and any independent schemes. The existing v2 signer limit still applies.
 const MAX_BLOCK: usize = 1024 * 1024;
@@ -60,6 +60,47 @@ fn buffer(size: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+// Both the static verifier and the installer preview use the same envelope
+// limits, signer policy and corrected end record.
+pub(super) struct Sections {
+    start: usize,
+    block: Vec<u8>,
+    footer: [u8; 24],
+    tail: Vec<u8>,
+    pub(super) check: rolling::Check,
+}
+
+pub(super) fn sections(
+    size: usize,
+    zip: orbita_zip::Layout,
+    mut exact: impl FnMut(usize, &mut [u8]) -> Result<()>,
+) -> Result<Sections> {
+    let mut footer = [0; 24];
+    let end = zip.central.checked_sub(footer.len()).ok_or(Invalid)?;
+    exact(end, &mut footer)?;
+    let start = block_start(&footer, zip)?;
+    if zip.central - start > MAX_BLOCK {
+        return Err(Error::Limit.into());
+    }
+    let mut block = buffer(end - start)?;
+    exact(start, &mut block)?;
+    let (wanted, certificate) = signer(&block)?;
+    let mut tail = buffer(size - zip.eocd)?;
+    exact(zip.eocd, &mut tail)?;
+    // The verifier adjusts the EOCD copy. Preserve the original for
+    // the ordinary file digest, which also covers the signing block.
+    let mut adjusted = buffer(tail.len())?;
+    adjusted.copy_from_slice(&tail);
+    let check = rolling::Check::with_tail(adjusted, zip, start, wanted, certificate)?;
+    Ok(Sections {
+        start,
+        block,
+        footer,
+        tail,
+        check,
+    })
+}
+
 impl Signature {
     /// Verify one stable, seekable APK. The
     /// source must provide exactly the requested bytes, at most 64 KiB
@@ -97,23 +138,13 @@ impl Signature {
             Ok(())
         };
 
-        let mut footer = [0; 24];
-        let end = zip.central.checked_sub(footer.len()).ok_or(Invalid)?;
-        exact(end, &mut footer)?;
-        let start = block_start(&footer, zip)?;
-        if zip.central - start > MAX_BLOCK {
-            return Err(Error::Limit.into());
-        }
-        let mut block = buffer(end - start)?;
-        exact(start, &mut block)?;
-        let (wanted, certificate) = signer(&block)?;
-        let mut tail = buffer(size - zip.eocd)?;
-        exact(zip.eocd, &mut tail)?;
-        // The verifier adjusts the EOCD copy. Preserve the original for
-        // the ordinary file digest, which also covers the signing block.
-        let mut adjusted = buffer(tail.len())?;
-        adjusted.copy_from_slice(&tail);
-        let mut check = rolling::Check::with_tail(adjusted, zip, start, wanted, certificate)?;
+        let Sections {
+            start,
+            block,
+            footer,
+            tail,
+            mut check,
+        } = sections(size, zip, &mut exact)?;
         let mut scratch = buffer(CHUNK.min(start.max(zip.eocd - zip.central)))?;
         let mut file = Sha256::new();
         let mut append = |bytes: &[u8]| {

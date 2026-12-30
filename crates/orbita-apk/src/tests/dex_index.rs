@@ -251,11 +251,15 @@ mod cold {
     use std::sync::Mutex;
 
     struct Cold {
+        size: usize,
         file: Mutex<std::fs::File>,
         bytes: AtomicUsize,
         calls: AtomicUsize,
     }
     impl FileSource for Cold {
+        fn range_len(&self) -> Option<usize> {
+            Some(self.size)
+        }
         fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
             panic!("no whole-file fallback for a cold APK")
         }
@@ -275,6 +279,7 @@ mod cold {
         let file = std::fs::File::open(std::env::var_os(source).unwrap()).unwrap();
         let size = file.metadata().unwrap().len() as usize;
         let cold = Arc::new(Cold {
+            size,
             file: Mutex::new(file),
             bytes: Default::default(),
             calls: Default::default(),
@@ -322,6 +327,91 @@ mod cold {
             assert_eq!(fs.revision(), before);
             std::println!("{source} OrbitaFS read {expected} of {size} bytes\n{links}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK from Telegram-FOSS-Team 10.14.3"]
+    fn foss_card_streams_one_pass_and_keeps_install_limits() {
+        let (fs, cold, size) = open("ORBITA_TELEGRAM_FOSS_APK");
+        assert_eq!(size, 125978938);
+        let before = fs.revision();
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        assert_eq!(cold.bytes.load(Ordering::Relaxed), 0);
+        let mut card = storage::preview(&fs, PATH).unwrap();
+        let header_bytes = cold.bytes.load(Ordering::Relaxed);
+        let header_calls = cold.calls.load(Ordering::Relaxed);
+        assert!(header_bytes < size);
+        assert_eq!(card.size(), size);
+        assert_eq!(card.info.id, "org.telegram.messenger.beta");
+        assert_eq!(card.info.version_code, 49279);
+        assert_eq!(card.info.min_sdk, Some(19));
+        assert_eq!(card.info.target_sdk, Some(33));
+        assert_eq!(card.info.dex_files, 6);
+        assert_eq!(card.info.abis.len(), 4);
+        assert_eq!(
+            card.info.launcher.as_deref(),
+            Some("org.telegram.ui.LaunchActivity")
+        );
+        assert_eq!(
+            card.info.launcher_alias.as_deref(),
+            Some("org.telegram.messenger.DefaultIcon")
+        );
+        let mut steps = 0;
+        loop {
+            assert!(card.percent() < 100);
+            assert_eq!(card.signature(), None);
+            assert_eq!(card.file_sha256(), None);
+            let percent = card.percent();
+            let bytes = cold.bytes.load(Ordering::Relaxed);
+            let calls = cold.calls.load(Ordering::Relaxed);
+            let done = card.advance();
+            steps += 1;
+            assert!(cold.bytes.load(Ordering::Relaxed) - bytes <= 256 * 1024);
+            assert!(cold.calls.load(Ordering::Relaxed) - calls <= 4);
+            assert_eq!(card.error(), None);
+            assert!(card.percent() >= percent);
+            if done {
+                break;
+            }
+            assert!(steps < size.div_ceil(256 * 1024));
+        }
+        assert_eq!(card.percent(), 100);
+        assert!(card.advance());
+        assert_eq!(cold.bytes.load(Ordering::Relaxed), header_bytes + size);
+        assert_eq!(
+            cold.calls.load(Ordering::Relaxed),
+            header_calls + size.div_ceil(65536)
+        );
+        let hex =
+            |bytes: [u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        let Signature::V2(cert) = card.signature().unwrap() else {
+            panic!("v2 verification failed")
+        };
+        let file = hex(card.file_sha256().unwrap());
+        let cert = hex(cert);
+        assert_eq!(
+            file,
+            "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+        );
+        assert_eq!(
+            cert,
+            "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+        );
+        let (info, length) = storage::metadata(&fs, PATH).unwrap();
+        assert_eq!(length, size);
+        assert_eq!(info, card.info);
+        let metadata = cold.bytes.load(Ordering::Relaxed) - header_bytes - size;
+        assert!(metadata < size);
+        assert_eq!(fs.revision(), before);
+        assert_eq!(storage::snapshot(&fs, PATH).err(), Some(Error::Limit));
+        assert!(storage::catalog(&fs).unwrap().is_empty());
+        std::println!(
+            "{} v{} {} DEX {:?}\nheader {header_bytes} bytes in {header_calls} reads, full pass {size} bytes in {steps} polls, separate metadata {metadata} bytes\nfile {file}\nv2 certificate {cert}",
+            card.info.id,
+            card.info.version_code,
+            card.info.dex_files,
+            card.info.abis
+        );
     }
 
     #[test]

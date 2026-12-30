@@ -366,6 +366,8 @@ impl Android {
         if let Page::Metadata { preview, .. } = &mut self.page {
             if !preview.advance() {
                 cx.ui.anims.mark_active();
+            } else if let Some(error) = preview.error() {
+                self.set(Page::Failed(error));
             }
             return;
         }

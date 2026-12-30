@@ -12,7 +12,7 @@ mod prologue;
 #[cfg(test)]
 pub(crate) use prologue::prepare as prepare_probe;
 mod state;
-use orbita_fs::{FsError, MemoryVolume};
+use orbita_fs::{FileSource, FsError, MemoryVolume};
 #[cfg(all(
     feature = "startup-probe",
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
@@ -63,30 +63,70 @@ fn literal(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Arc<Vec<u8>>> 
     version(fs, path, literal_size(fs, path, limit)?)
 }
 
-fn review(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Arc<Vec<u8>>> {
-    let size = literal_size(fs, path, limit)?;
+/// Read an immutable file snapshot after checking the entire directory
+/// chain and rejecting symbolic links and files with multiple names.
+pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
+    let size = literal_size(fs, path, MAX_APK)?;
     // Reject aliases before starting any I/O, in the same volume borrow.
     fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
     version(fs, path, size)
 }
 
-/// Read an immutable file snapshot after checking the entire directory
-/// chain and rejecting symbolic links and files with multiple names.
-pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
-    review(fs, path, MAX_APK)
+// Only the non-executable displays may use the larger ZIP limits.
+enum Review {
+    Resident(Arc<Vec<u8>>),
+    Ranges(usize, Arc<dyn FileSource>),
+}
+
+fn review(fs: &MemoryVolume, path: &str) -> Result<Review> {
+    let size = literal_size(fs, path, orbita_zip::MAX_MANIFEST_REPORT)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    match fs.file_source(path) {
+        Ok(source) if source.range_failed() => Err(Error::Storage),
+        // Preserve resource labels, icons and header diagnostics within
+        // the ordinary index limit. Never load a larger deferred file.
+        Ok(source) if size > orbita_zip::MAX_INDEX as u64 => {
+            if source.range_len() != Some(size as usize) {
+                return Err(Error::Storage);
+            }
+            Ok(Review::Ranges(size as usize, source))
+        }
+        Ok(_) | Err(FsError::Unsupported) => Ok(Review::Resident(version(fs, path, size)?)),
+        Err(_) => Err(Error::Storage),
+    }
 }
 
 /// Pin just one regular, non-aliased file for incremental read-only review.
 /// The metadata size budget does not apply to installation or execution.
 pub fn preview(fs: &MemoryVolume, path: &str) -> Result<Preview> {
-    Preview::new(review(fs, path, orbita_zip::MAX_INDEX)?)
+    match review(fs, path)? {
+        Review::Ranges(size, source) => Preview::from_ranges(size, source),
+        Review::Resident(bytes) => Preview::new(bytes),
+    }
 }
 
 /// Fallback for a file that exceeds the ordinary review limits. The
 /// read pin expires here. Only display metadata crosses into the UI.
 pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {
-    let bytes = literal(fs, path, orbita_zip::MAX_INDEX)?;
-    Ok((Info::preview(&bytes)?, bytes.len()))
+    match review(fs, path)? {
+        Review::Ranges(size, source) => {
+            let info = Info::manifest_report_at(size, |at, out| source.read_at(at, out).ok())?;
+            if source.range_failed() || source.range_len() != Some(size) {
+                return Err(Error::Storage);
+            }
+            Ok((info, size))
+        }
+        Review::Resident(bytes) => {
+            let info = match Info::preview(&bytes) {
+                Err(Error::Limit) => Info::manifest_report_at(bytes.len(), |at, out| {
+                    out.copy_from_slice(bytes.get(at..at.checked_add(out.len())?)?);
+                    Some(out.len())
+                })?,
+                other => other?,
+            };
+            Ok((info, bytes.len()))
+        }
+    }
 }
 
 /// Read a local manifest without forcing a deferred file into memory.

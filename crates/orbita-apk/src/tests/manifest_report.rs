@@ -34,7 +34,7 @@ fn report_requires_a_complete_manifest_consistent_headers_and_valid_abi_names() 
 
 #[cfg(unix)]
 #[test]
-fn sparse_apk_at_host_limit_skips_large_stored_member_and_preserves_guest_limit() {
+fn sparse_apk_at_report_limit_skips_large_stored_member_and_preserves_manifest_limit() {
     extern crate std;
     use orbita_zip::MAX_MANIFEST_REPORT as SIZE;
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -107,4 +107,62 @@ fn sparse_apk_at_host_limit_skips_large_stored_member_and_preserves_guest_limit(
         Info::manifest_report_at(SIZE + 1, |_, _| unreachable!()),
         Err(Error::Limit)
     );
+
+    #[cfg(feature = "storage")]
+    {
+        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        use orbita_fs::{BlockSize, FileSource, FsCapabilities, FsError, MemoryVolume, VolumeId};
+        use std::os::unix::fs::FileExt;
+        struct Sparse(std::fs::File, AtomicUsize);
+        impl FileSource for Sparse {
+            fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+                panic!("oversized source must stay on disk")
+            }
+            fn range_len(&self) -> Option<usize> {
+                Some(SIZE)
+            }
+            fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
+                assert!(out.len() <= 65536);
+                self.1.fetch_add(out.len(), Relaxed);
+                self.0.read_exact_at(out, at as u64).unwrap();
+                Ok(out.len())
+            }
+        }
+        let block_size = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block_size,
+            262144,
+            FsCapabilities {
+                block_size,
+                features: &[],
+            },
+        );
+        let path = "/home/user/Hole.apk";
+        let source = Arc::new(Sparse(file, AtomicUsize::new(0)));
+        fs.create_dir_all("/home/user").unwrap();
+        fs.install_source(path, SIZE, source.clone()).unwrap();
+        fs.create_hard_link_path(path, "/home/user/Other.apk")
+            .unwrap();
+        assert_eq!(storage::preview(&fs, path).err(), Some(Error::Storage));
+        assert_eq!(storage::metadata(&fs, path).err(), Some(Error::Storage));
+        assert_eq!(source.1.load(Relaxed), 0);
+        fs.remove_path("/home/user/Other.apk").unwrap();
+        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+        assert_eq!(storage::metadata(&fs, path).unwrap(), (info.clone(), SIZE));
+        assert_eq!(source.1.load(Relaxed), total);
+        let mut card = storage::preview(&fs, path).unwrap();
+        assert_eq!(card.info, info);
+        assert_eq!(card.signature(), Some(Signature::NoV2));
+        assert!(source.1.load(Relaxed) < 512 * 1024);
+        // Replacing the name does not redirect the pinned reader.
+        fs.replace_file_path(path, COUNTER).unwrap();
+        let initial = source.1.load(Relaxed);
+        assert!(!card.advance());
+        assert_eq!(source.1.load(Relaxed) - initial, 256 * 1024);
+        assert_eq!(card.file_sha256(), None);
+        assert_eq!(card.error(), None);
+        drop(card);
+        assert_eq!(Arc::strong_count(&source), 1);
+    }
 }

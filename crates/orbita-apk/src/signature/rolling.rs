@@ -37,13 +37,13 @@ impl<D: Digest> Hashes<D> {
         }
     }
 
-    fn update(&mut self, part: &[u8], offset: usize, n: usize) {
+    fn update(&mut self, part: &[u8], offset: usize, chunk_len: usize) {
         if offset == 0 {
             self.inner.update([0xa5]);
-            self.inner.update((part.len() as u32).to_le_bytes());
+            self.inner.update((chunk_len as u32).to_le_bytes());
         }
-        self.inner.update(&part[offset..offset + n]);
-        if offset + n == part.len() {
+        self.inner.update(part);
+        if offset + part.len() == chunk_len {
             let hash = core::mem::replace(&mut self.inner, D::new()).finalize();
             self.outer.update(hash);
         }
@@ -112,40 +112,47 @@ impl Check {
             .unwrap_or(Some(Invalid))
     }
 
-    // The borrowed preview may yield after part of a chunk. A streaming
-    // host supplies one complete chunk at a time using bounded reads.
-    pub(super) fn step_with<'a, E>(
-        &mut self,
-        budget: usize,
-        read: impl FnOnce(usize, usize) -> core::result::Result<&'a [u8], E>,
-    ) -> core::result::Result<Option<Signature>, E> {
+    // Skip empty and completed sections. The Android chunk size remains
+    // independent of the size and alignment of the file reader's pages.
+    fn next_section(&mut self) -> Option<(usize, usize)> {
         loop {
             let (base, length) = match self.section {
                 0 => (0, self.start),
                 1 => (self.zip.central, self.zip.eocd - self.zip.central),
                 2 => (0, self.tail.len()),
-                _ => break,
+                _ => return None,
             };
-            if self.offset == length {
-                self.section += 1;
-                self.offset = 0;
-                continue;
+            if self.offset < length {
+                return Some((base, length));
             }
+            self.section += 1;
+            self.offset = 0;
+        }
+    }
+
+    // The callback supplies exactly the next slice of the current chunk.
+    // The same implementation serves direct views and range-only sources.
+    pub(super) fn step_with<'a, E>(
+        &mut self,
+        budget: usize,
+        read: impl FnOnce(usize, usize) -> core::result::Result<&'a [u8], E>,
+    ) -> core::result::Result<Option<Signature>, E> {
+        if let Some((base, length)) = self.next_section() {
             let start = self.offset / CHUNK * CHUNK;
             let len = CHUNK.min(length - start);
+            let offset = self.offset - start;
+            let n = budget.min(len - offset);
             let part = if self.section == 2 {
-                &self.tail[start..start + len]
+                &self.tail[self.offset..self.offset + n]
             } else {
-                read(base + start, len)?
+                read(base + self.offset, n)?
             };
-            if part.len() != len || budget == 0 {
+            if part.len() != n || n == 0 {
                 return Ok(Some(Invalid));
             }
-            let offset = self.offset - start;
-            let n = budget.min(part.len() - offset);
             match &mut self.state {
-                Algorithm::Sha256(h) => h.update(part, offset, n),
-                Algorithm::Sha512(h) => h.update(part, offset, n),
+                Algorithm::Sha256(h) => h.update(part, offset, len),
+                Algorithm::Sha512(h) => h.update(part, offset, len),
             }
             self.offset += n;
             return Ok(None);
@@ -159,5 +166,38 @@ impl Check {
         } else {
             Invalid
         }))
+    }
+
+    // One page of the complete file, in order. Signed bytes on both sides
+    // of the APK Signing Block may occur in the same page. Leave the
+    // corrected EOCD for the final step after validating the last page.
+    #[cfg(feature = "storage")]
+    pub(super) fn page(&mut self, at: usize, data: &[u8]) -> Result<()> {
+        let end = at.checked_add(data.len()).ok_or(Invalid)?;
+        while let Some((base, _)) = self.next_section() {
+            let next = base + self.offset;
+            if self.section == 2 || next >= end {
+                break;
+            }
+            if self
+                .step_with(end - next, |pos, n| {
+                    let begin = pos.checked_sub(at).ok_or(Invalid)?;
+                    data.get(begin..begin + n).ok_or(Invalid)
+                })?
+                .is_some()
+            {
+                return Err(Invalid);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "storage")]
+    pub(super) fn finish_pages(&mut self) -> Result<Signature> {
+        loop {
+            if let Some(result) = self.step_with(SLICE, |_, _| Err(Invalid))? {
+                return Ok(result);
+            }
+        }
     }
 }

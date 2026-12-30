@@ -350,6 +350,14 @@ fn signed_chunks_match_the_single_pass_at_slice_and_section_edges() {
             assert!(reader.step(bytes).is_none());
         }
         assert_eq!(reader.step(bytes), Some(Signature::V2([0x33; 32])));
+        #[cfg(feature = "storage")]
+        {
+            let mut stream = rolling::Check::new(bytes, zip, start, &expected, [0x33; 32]).unwrap();
+            for (index, chunk) in bytes.chunks(super::ranges::TRANSFER).enumerate() {
+                stream.page(index * super::ranges::TRANSFER, chunk).unwrap();
+            }
+            assert_eq!(stream.finish_pages(), Ok(Signature::V2([0x33; 32])));
+        }
         let mut wrong = expected.to_vec();
         wrong[0] ^= 1;
         let mut reader = rolling::Check::new(bytes, zip, start, &wrong, [0x33; 32]).unwrap();
