@@ -24,6 +24,18 @@ use spin::Once;
 type Source = FatReadFile<Partition>;
 type Mount = FatReadMount<Partition>;
 
+#[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
+mod hold;
+#[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
+static HELD: spin::Mutex<hold::Hold<VOLUME_BYTES>> = spin::Mutex::new(hold::Hold::empty());
+
+#[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
+pub(crate) fn collect_archive(now_ms: u64) {
+    let free = crate::ALLOCATOR.stats().free_bytes;
+    let previous = HELD.lock().collect(now_ms, free);
+    drop(previous);
+}
+
 #[cfg(feature = "desktop-usb-resources")]
 mod resources;
 #[cfg(feature = "desktop-usb-resources")]
@@ -200,6 +212,14 @@ impl FileSource for Libraries {
         let bytes = pending.finish(&self.digest)?;
         if !self.mount.is_live() {
             return Err(FsError::InvalidHandle);
+        }
+        #[cfg(feature = "desktop-usb-hold")]
+        {
+            // Nothing in this slot grants access. The exact, still live
+            // CheckedSource must authorize every lookup, even on a hit.
+            let free = crate::ALLOCATOR.stats().free_bytes;
+            let previous = HELD.lock().remember(&bytes, free);
+            drop(previous);
         }
         #[cfg(feature = "test-kit")]
         {

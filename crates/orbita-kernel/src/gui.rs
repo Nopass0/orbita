@@ -3045,6 +3045,8 @@ pub(crate) fn run(
         if pipeline.is_none() { gpu_ms = ((t2 - t1) * 1000.0) as f32; }
         frames_in_window += u32::from(updated);
         if t2 - window_start >= 0.5 {
+            #[cfg(all(feature = "desktop-usb-hold", not(any(feature = "source-desktop-index", feature = "desktop-usb-index"))))]
+            crate::boot::packages::desktop::collect_archive((t2 * 1000.) as u64);
             fps = (frames_in_window as f64 / (t2 - window_start)) as f32;
             frames_in_window = 0;
             window_start = t2;

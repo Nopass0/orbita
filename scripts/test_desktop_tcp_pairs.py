@@ -72,6 +72,32 @@ class Pairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             series.summary(self.root, self.hashes)
 
+    def test_hold_measures_both_starts_and_rechecks_ownership(self):
+        policies = series.RETENTION
+        paths = {p: self.root / p for p in policies}
+        paths["hold"].write_text("hold")
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            report = self.record(sample, policy, online)
+            if online and policy == "hold":
+                report["runs"][1].update(read_bytes=100 << 20, read_operations=7000)
+            (directory / "results.json").write_text(json.dumps(report))
+        stats = series.summary(self.root, self.hashes, policies)
+        self.assertEqual((stats["control"], stats["variant"]), policies)
+        self.assertEqual(stats["paired_median"]["read_bytes"], 0)
+        self.assertEqual(stats["paired_median"]["reopen_read_bytes"], -(50 << 20))
+        self.assertEqual(stats["paired_median"]["reopen_read_operations"], -1000)
+        self.assertEqual(stats["policy_median"]["hold"]["reopen_action_to_welcome"], 400)
+        self.assertEqual(stats["policy_median"]["pair"]["reopen_start_release_to_form"], 100)
+        path = self.root / "second-hold/results.json"
+        report = json.loads(path.read_text())
+        report["runs"][1]["pid"] = report["runs"][0]["pid"]
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "new owner"):
+            series.summary(self.root, self.hashes, policies)
+
     def test_work_uses_the_pair_as_control_and_rejects_a_release_in_either_role(self):
         policies = series.OVERLAP
         paths = {p: self.root / p for p in policies}
@@ -167,6 +193,13 @@ class Pairs(unittest.TestCase):
         build, trial, convert, failed, save = [s for s in flow if "inputs.release_pair == 'files-tcp-pair'" in s]
         self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-work'" in s],
                          [build, trial, convert, failed, save])
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-hold'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertNotIn("desktop-usb-hold", kernel["desktop-usb-release"])
+        self.assertEqual(kernel["desktop-usb-hold"], ["desktop-usb-files"])
+        self.assertIn("cargo desktop-usb --features desktop-usb-hold", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --hold-efi target/desktop-files-tcp-hold.efi", trial)
+        self.assertIn("policies=(pair hold)", trial)
         self.assertNotIn("desktop-tcp-work", kernel["desktop-usb-release"])
         self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
         self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])
@@ -195,6 +228,7 @@ class Pairs(unittest.TestCase):
             if "inputs.release_pair != 'files-tcp'" in group:
                 self.assertIn("inputs.release_pair != 'files-tcp-pair'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-work'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-hold'", group)
 
 
 if __name__ == "__main__":

@@ -18,13 +18,14 @@ import frame_timing
 CLIENT, BUILD = tcp.CLIENT, tcp.BUILD
 POLICIES = ("release", "pair")
 OVERLAP = ("pair", "work")
+RETENTION = ("pair", "hold")
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 
 def schedule(policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP):
+    if policies not in (POLICIES, OVERLAP, RETENTION):
         raise ValueError("unknown comparison")
     # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
     # Every consent is followed by a distinct ordinary reopen in that boot.
@@ -34,7 +35,7 @@ def schedule(policies=POLICIES):
 
 
 def images(paths, policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP) or set(paths) != set(policies):
+    if policies not in (POLICIES, OVERLAP, RETENTION) or set(paths) != set(policies):
         raise ValueError("mismatched comparison images")
     result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in policies}
     if len(set(result.values())) != 2:
@@ -123,6 +124,12 @@ def summary(root, hashes, policies=POLICIES):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
+            if policies == RETENTION:
+                # checked() has verified the next owner, fresh timing and absent network grant.
+                second = report["runs"][1]
+                values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
+                values.update(reopen_read_bytes=second["read_bytes"],
+                              reopen_read_operations=second["read_operations"])
             samples[sample] = values
     keys = next(iter(samples.values())).keys()
     by_policy = {p: {k: median(samples[r+"-"+p][k] for r in RANKS) for k in keys} for p in policies}
@@ -140,12 +147,15 @@ def main():
     variant = parser.add_mutually_exclusive_group(required=True)
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
+    variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.work_efi is not None:
+    if args.hold_efi is not None:
+        policies, paths = RETENTION, dict(pair=args.efi, hold=args.hold_efi)
+    elif args.work_efi is not None:
         policies, paths = OVERLAP, dict(pair=args.efi, work=args.work_efi)
     else:
         policies, paths = POLICIES, dict(release=args.efi, pair=args.pair_efi)

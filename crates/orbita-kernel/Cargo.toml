@@ -33,6 +33,8 @@ desktop-usb-fast = [
 desktop-usb-release = ["desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair"]
 # Optional counts at close for a single verified Files network launch.
 desktop-usb-tcp-proof = ["desktop-usb-release"]
+# Short idle retention of the authenticated system archive only.
+desktop-usb-hold = ["desktop-usb-files"]
 # Candidate on the same production medium. No measurement hooks, test
 # resources, package conversion, speculative launch or input receipts.
 desktop-usb-combined = [
