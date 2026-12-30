@@ -1,4 +1,5 @@
 """Check the trace parser without starting a guest or executing an APK."""
+from io import StringIO
 from pathlib import Path
 import runpy
 import sys
@@ -115,6 +116,75 @@ class Prologue(unittest.TestCase):
                 probe["frozen_metrics"](text.replace(a, b))
         with self.assertRaises(RuntimeError):
             probe["frozen_metrics"](text + "\n" + text)
+
+    def test_foss_review_rejects_wrong_file_content_and_code_execution(self):
+        review = probe["apk_foss_review"]
+        sha = probe["APK"][2]
+        info = ("\n".join(review.HEADER) + "\nActivity org.telegram.ui.LaunchActivity").encode()
+        for arm in (False, True):
+            clean = "\n".join(trace(arm)[:2 if arm else 1])
+            event = next(row for row in trace(arm) if " calls=" in row)
+
+            def validate(data, meta, log):
+                return review.validate(data, meta, sha, log, arm)
+
+            for suffix in (b"", b"\n"):
+                validate(sha.encode() + suffix, info, clean)
+            for wrong in (sha[:-1], sha + " ", sha + "\n\n", " " + sha, probe["CERT"]):
+                with self.assertRaises(RuntimeError):
+                    validate(wrong.encode(), info, clean)
+            for before, after in ((b"49279", b"49280"), (b"no permissions", b"permissions"),
+                                  (b"dex 6", b"dex 1"), (b"metadata only", b"installed"),
+                                  (b"org.telegram.messenger.beta", b"other"),
+                                  (b"LaunchActivity", b"OtherActivity")):
+                with self.assertRaises(RuntimeError):
+                    validate(sha.encode(), info.replace(before, after), clean)
+            for changed in (clean + "\n" + clean, clean + "\nAPK prologue refused storage",
+                            clean + "\n" + event):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    validate(sha.encode(), info, changed)
+
+    def test_foss_review_requires_two_certificate_and_two_file_rows(self):
+        visible = probe["apk_foss_review"].visible
+        contrast = probe["android"]["contrast"]
+        self.assertFalse(visible(b"", contrast))
+        frame = bytearray(480 * 1040 * 3)
+
+        def mark(center, value):
+            for y in range(center - 5, center + 5):
+                for left, right in ((130, 192), (211, 252), (407, 423)):
+                    start = (480 * y + left) * 3
+                    frame[start:start + (right - left) * 3] = bytes([value]) * (right - left) * 3
+
+        for y in (151, 176, 240, 873, 945):
+            mark(y, 238)
+        self.assertTrue(visible(frame, contrast))
+        self.assertFalse(visible(frame, contrast, complete=True))
+        # Blank each row or the copy icon while the others remain visible.
+        detail = (312, 348, 384, 420, 456, 492, 894)
+        for y in detail:
+            mark(y, 238)
+        self.assertTrue(visible(frame, contrast, complete=True))
+        for y in detail:
+            mark(y, 0)
+            self.assertFalse(visible(frame, contrast, complete=True))
+            mark(y, 238)
+
+    def test_review_conflicts_are_rejected_before_boot_or_download(self):
+        for extra, expected in ((["--attach"], "--review"), (["--arm", "--frozen-home"], "writable")):
+            with patch.object(sys, "argv", ["prologue", "--out", "unused", "--review", *extra, "--download"]), \
+                    patch.object(sys, "stderr", new_callable=StringIO) as err, \
+                    patch.object(probe["subprocess"], "run") as run:
+                with self.assertRaises(SystemExit) as outcome:
+                    probe["main"]()
+                self.assertEqual(outcome.exception.code, 2)
+                self.assertIn(expected, err.getvalue().strip().splitlines()[-1])
+                run.assert_not_called()
+
+    def test_review_rejects_empty_or_incorrect_pixels(self):
+        for frame in (b"", bytes(480 * 1040 * 3)):
+            with self.assertRaises(RuntimeError):
+                probe["apk_foss_review"].check_rows(frame)
 
     def test_unverified_input_does_not_seed_a_guest(self):
         with tempfile.TemporaryDirectory() as name:

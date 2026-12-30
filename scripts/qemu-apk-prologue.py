@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+import apk_foss_review
 import arm_fixture
 import check_android_native
 import gui_fixture
@@ -26,7 +27,7 @@ APK = ("https://github.com/Telegram-FOSS-Team/Telegram-FOSS/releases/download/"
        "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd")
 CERT = "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
 PACKAGE = "org.telegram.messenger.beta"
-SOURCE = "/home/user/probe.apk"
+SOURCE = apk_foss_review.SOURCE
 FACTORY = "Landroidx/core/app/CoreComponentFactory;"
 PARENT = "Lorg/telegram/messenger/ApplicationLoader;"
 APP = "Lorg/telegram/messenger/ApplicationLoaderImpl;"
@@ -237,6 +238,14 @@ def check(args, apk):
         subprocess.run([args.verifier.resolve(), "seed-android-prologue=" + str(apk.resolve()), disk],
                        check=True, timeout=120)
 
+    def review(phone, key, command, read, disk):
+        verifier = args.verifier.resolve()
+        check_disk(verifier, disk)
+        report = apk_foss_review.exercise(phone, key, command, read, android, APK, arm=args.arm)
+        check_disk(verifier, disk)
+        (phone.out / "review.json").write_text(json.dumps(report, indent=2) + "\n")
+        print("APK_FOSS_REVIEW_PASS", "arm64" if args.arm else "x86_64", APK[1], flush=True)
+
     if args.arm:
         with tempfile.TemporaryDirectory(prefix="orbita-prologue-arm-") as tmp:
             root = Path(tmp)
@@ -244,13 +253,18 @@ def check(args, apk):
             with arm_fixture.arm["boot"](args, root, "prologue", readonly=args.frozen_home) as base:
                 guest = arm_fixture.Guest(args, root, base)
                 guest.phone.settle()
+                if args.review:
+                    return review(guest.phone, guest.key, guest.line, guest.read, guest.disk)
                 exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach,
                          frozen=args.frozen_home)
         return
 
     def run(qmp, out, root, verifier):
         phone = android["Phone"](qmp, out, root)
-        command = gui_fixture.actions(qmp, out, root, verifier, "prologue")[1]
+        key, command, _, _ = gui_fixture.actions(qmp, out, root, verifier, "prologue")
+        if args.review:
+            disk = android["Disk"](root, verifier)
+            return review(phone, key, command, disk.read, root / "disk.img")
         exercise(phone, command, root / "disk.img", verifier, False, args.attach)
     gui_fixture.run(args, run, seed=seed, network=False, portrait=True, cpus=2)
 
@@ -258,10 +272,14 @@ def check(args, apk):
 def main():
     parser = release["arguments"](__doc__)
     parser.add_argument("--apk", type=Path, help="original TF-BETA-THERMATK-v10.14.3.apk")
-    parser.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
+    mode.add_argument("--review", action="store_true", help="review both hashes and inspect the APK without executing it")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.review and args.frozen_home:
+        parser.error("--review requires a writable home for clipboard and metadata checks")
     if args.frozen_home and not args.arm:
         parser.error("--frozen-home requires --arm")
     if args.apk:

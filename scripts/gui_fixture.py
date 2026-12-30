@@ -61,7 +61,8 @@ def actions(qmp, out, root, verifier, prefix):
 
     def command(value):
         punctuation = {" ": ("spc",), ".": ("dot",), "/": ("slash",),
-                       ":": ("shift", "semicolon"), ">": ("shift", "dot"), "-": ("minus",)}
+                       ":": ("shift", "semicolon"), ">": ("shift", "dot"), "-": ("minus",),
+                       "|": ("shift", "backslash")}
         for c in value:
             key(*(("shift", c.lower()) if "A" <= c <= "Z" else punctuation.get(c, (c,))))
         time.sleep(0.3)
