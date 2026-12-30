@@ -537,7 +537,7 @@ impl Machine<'_> {
         if flags & (CHILD_SET | CHILD_CLEAR) != 0 && child != 0 {
             self.vm.writable(child, 4)?
         }
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         {
             if flags & PARENT_TID != 0 {
                 self.vm.prepare_tid(parent)?;

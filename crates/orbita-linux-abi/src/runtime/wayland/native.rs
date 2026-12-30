@@ -119,7 +119,7 @@ fn command_environment(fs: &mut Store) -> Vec<String> {
 
 impl Desktop<'static> {
     /// Unbacked pages in live worker stacks at the current stopped entry.
-    #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
     pub fn pending_worker_pages(&self) -> u64 {
         self.machine.vm.pending_worker_pages()
     }

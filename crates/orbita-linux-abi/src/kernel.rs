@@ -66,7 +66,7 @@ pub type Entry = (Stop, LocalReplies, CpuTime);
 
 /// Independently validated windows. The gap is never eligible, and an
 /// image write cannot be handled as demand allocation for a stack.
-#[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+#[cfg(all(feature = "stack-pages", not(target_os = "orbita")))]
 pub struct FaultRanges {
     /// Non-present reads and instruction fetches in the immutable image.
     pub image: Option<core::ops::Range<u64>>,
@@ -75,7 +75,7 @@ pub struct FaultRanges {
 }
 
 /// An ordinary image-only demand build uses the original single range.
-#[cfg(all(feature = "demand-primary", not(any(feature = "demand-stack", target_os = "orbita"))))]
+#[cfg(all(feature = "demand-primary", not(any(feature = "stack-pages", target_os = "orbita"))))]
 pub type FaultRanges = core::ops::Range<u64>;
 
 /// Result of one captured, non-present user access.
@@ -201,7 +201,7 @@ pub struct Services {
     #[cfg(all(feature = "source-desktop-disk", not(target_os = "orbita")))]
     pub desktop_disk_owner: fn() -> Option<u64>,
     /// May this stopped PIE root enter through the page-fault gate?
-    #[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+    #[cfg(all(feature = "stack-pages", not(target_os = "orbita")))]
     pub stack_owner: fn() -> bool,
     /// Can the stopped process be scheduled on two logical CPUs?
     #[cfg(feature = "parallel-quantum")]

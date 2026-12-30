@@ -197,7 +197,7 @@ impl<'a> Machine<'a> {
     fn primary_fault(&mut self, address: u64, error: u64) -> crate::kernel::PrimaryFault {
         use crate::kernel::PrimaryFault;
         let started = self.start_system();
-        #[cfg(feature = "demand-stack")]
+        #[cfg(feature = "stack-pages")]
         if let Some(result) = self.vm.stack_fault(address, error) {
             self.finish_system(started, result == PrimaryFault::Resolved);
             return result;
@@ -641,7 +641,7 @@ impl<'a> Machine<'a> {
         {
             self.vm.remember_file(at, size, &data, offset);
         }
-        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         if hint == 0 && rights == 0 && flags == 0x20022 && offset == 0
             && !cfg!(feature = "parallel-quantum") && self.display.is_some()
             && matches!(self.fs, Root::Owned(_)) && context::can_defer_stack()

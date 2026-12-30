@@ -649,7 +649,7 @@ impl Machine<'_> {
             });
             return Err(11);
         }
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         {
             if flags & (PARENT_TID | PIDFD) != 0 {
                 self.vm.prepare_tid(ptid)?;

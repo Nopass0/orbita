@@ -37,7 +37,7 @@ fn page_owner() -> Option<u64> {
     }
 }
 
-#[cfg(any(feature = "test-demand-stack", feature = "test-source-owner-gdtr"))]
+#[cfg(any(feature = "stack-pages", feature = "test-source-owner-gdtr"))]
 pub(super) fn stack_owner() -> bool {
     !cfg!(feature = "parallel-quantum") && page_owner().is_some()
 }
@@ -72,9 +72,9 @@ pub(super) fn enter(
     span: kernel::FaultRanges,
     resolve: &mut dyn FnMut(u64, u64) -> kernel::PrimaryFault,
 ) -> Option<kernel::Entry> {
-    #[cfg(feature = "test-demand-stack")]
+    #[cfg(feature = "stack-pages")]
     let (image, stack) = (span.image.as_ref(), span.stack.as_ref());
-    #[cfg(not(feature = "test-demand-stack"))]
+    #[cfg(not(feature = "stack-pages"))]
     let (image, stack) = (Some(&span), None);
     let invalid = |r: &Range<u64>| r.start < sparse::BASE || r.end > sparse::END;
     if cfg!(feature = "parallel-quantum") || image.is_some_and(invalid) || stack.is_some_and(invalid) {

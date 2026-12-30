@@ -930,7 +930,7 @@ mod tests {
         }
         assert_eq!(m.family.count(), 0);
     }
-    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
     #[test]
     fn signal_frame_can_enter_a_missing_stack_page_and_return_to_the_original_context() {
         use crate::{memory::PAGE, stack::SIZE};

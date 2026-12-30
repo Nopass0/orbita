@@ -338,5 +338,5 @@ fn empty_mprotect_validates_alignment_and_never_grants_rights() {
     assert!(!m.vm.executable_at(p));
 }
 
-#[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+#[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
 mod threads;

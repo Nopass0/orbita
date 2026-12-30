@@ -35,9 +35,9 @@ pub(super) struct Window {
     root: AtomicU64,
     start: AtomicU64,
     end: AtomicU64,
-    #[cfg(feature = "test-demand-stack")]
+    #[cfg(feature = "stack-pages")]
     stack_start: AtomicU64,
-    #[cfg(feature = "test-demand-stack")]
+    #[cfg(feature = "stack-pages")]
     stack_end: AtomicU64,
     address: AtomicU64,
 }
@@ -48,9 +48,9 @@ impl Window {
             root: AtomicU64::new(0),
             start: AtomicU64::new(0),
             end: AtomicU64::new(0),
-            #[cfg(feature = "test-demand-stack")]
+            #[cfg(feature = "stack-pages")]
             stack_start: AtomicU64::new(0),
-            #[cfg(feature = "test-demand-stack")]
+            #[cfg(feature = "stack-pages")]
             stack_end: AtomicU64::new(0),
             address: AtomicU64::new(0),
         }
@@ -73,7 +73,7 @@ impl Window {
             |r: &Range<u64>| r.start == 0 || r.is_empty() || (r.start | r.end) & 4095 != 0;
         if root == 0
             || (image.is_none() && stack.is_none())
-            || (!cfg!(feature = "test-demand-stack") && stack.is_some())
+            || (!cfg!(feature = "stack-pages") && stack.is_some())
             || image.is_some_and(invalid)
             || stack.is_some_and(invalid)
             || image
@@ -87,7 +87,7 @@ impl Window {
             .store(image.map_or(0, |r| r.start), Ordering::Relaxed);
         self.end
             .store(image.map_or(0, |r| r.end), Ordering::Relaxed);
-        #[cfg(feature = "test-demand-stack")]
+        #[cfg(feature = "stack-pages")]
         {
             self.stack_start
                 .store(stack.map_or(0, |r| r.start), Ordering::Relaxed);
@@ -105,11 +105,11 @@ impl Window {
         let image = matches!(error, 4 | 20)
             && (self.start.load(Ordering::Relaxed)..self.end.load(Ordering::Relaxed))
                 .contains(&address);
-        #[cfg(feature = "test-demand-stack")]
+        #[cfg(feature = "stack-pages")]
         let stack = matches!(error, 4 | 6)
             && (self.stack_start.load(Ordering::Relaxed)..self.stack_end.load(Ordering::Relaxed))
                 .contains(&address);
-        #[cfg(not(feature = "test-demand-stack"))]
+        #[cfg(not(feature = "stack-pages"))]
         let stack = false;
         if !image && !stack {
             return None;
@@ -133,7 +133,7 @@ pub(super) fn fault_in(
     stack: Option<&Range<u64>>,
     pc: u64,
 ) -> Option<u64> {
-    if cfg!(feature = "test-demand-stack") && stack.is_some_and(|s| s.contains(&address)) {
+    if cfg!(feature = "stack-pages") && stack.is_some_and(|s| s.contains(&address)) {
         let error = reason ^ PAGE_STOP;
         return matches!(error, 4 | 6).then_some(error);
     }
@@ -199,7 +199,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "test-demand-stack")]
+    #[cfg(feature = "stack-pages")]
     #[test]
     fn private_stack_and_image_never_share_access_or_capture_the_gap() {
         let window = Window::new();

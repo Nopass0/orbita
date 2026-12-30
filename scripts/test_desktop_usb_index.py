@@ -324,6 +324,27 @@ class Summary(unittest.TestCase):
         self.assertNotIn(feature, kernel[cases.RELEASE])
         self.assertNotIn(feature, kernel[cases.FAST])
 
+    def test_worker_stack_trial_keeps_the_initial_stack_and_the_same_release(self):
+        trial, flag, feature = cases.THREAD_STACKS, "--release-thread-stacks", "desktop-thread-stacks"
+        self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)
+        self.assertEqual(cases.fields(cases.THREAD_STACKS_AP), (*cases.fields(trial)[:-1], "2"))
+        self.assertTrue(cases.ap_supported({flag}))
+        self.assertEqual(API["switches"](SimpleNamespace(release_thread_stacks=True)), {flag})
+        for other in (cases.PAIR_PORT, cases.FAST_SEQ_WORKER, cases.FAST_SERIES):
+            self.assertFalse(cases.valid_sample(other, {flag}, run=True, full=True, profile=False))
+            self.assertFalse(cases.ap_supported({flag, cases.PAIRS[other].switch}))
+        crates = Path(__file__).resolve().parents[1] / "crates"
+        kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
+        abi = tomllib.loads((crates / "orbita-linux-abi/Cargo.toml").read_text())["features"]
+        self.assertNotIn(feature, kernel[cases.RELEASE])
+        self.assertNotIn(feature, kernel[cases.FAST])
+        self.assertEqual(kernel[feature], ["desktop-usb-files", "stack-pages", "orbita-linux-abi/worker-pages"])
+        self.assertEqual(kernel["stack-pages"], [
+            "command-pages", "orbita-linux-abi/stack-pages", "orbita-arch-x86_64/stack-stop"])
+        self.assertEqual(abi["worker-pages"], ["stack-pages"])
+        self.assertEqual(abi["stack-pages"], ["command-pages"])
+        self.assertEqual(abi["thread-stacks"], ["demand-stack", "worker-pages"])
+
     def test_neighbors_only_extend_rx_on_the_trial_release_kernel(self):
         trial, flag, feature = cases.RX128_NEAR, "--release-rx128-near", "desktop-rx128-near"
         self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)

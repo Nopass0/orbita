@@ -14,16 +14,32 @@ impl Memory {
             .sum()
     }
 
+    // The original experiment starts above a deferred initial stack. A
+    // direct desktop can keep that stack resident. Its first worker must
+    // then be wholly above the image and create a separate fault range.
+    // Never include the intervening addresses in this first reservation.
+    fn worker_bounds(&self, guard: u64, end: u64) -> Option<Range<u64>> {
+        if let Some(range) = &self.stack {
+            return (guard >= range.start).then(|| range.start..range.end.max(end));
+        }
+        if cfg!(feature = "demand-stack") || self.primary_range()?.end > guard {
+            return None;
+        }
+        Some(guard.checked_add(PAGE)?..end)
+    }
+
     pub(crate) fn note_thread_stack(&mut self, low: u64, len: u64) {
         self.pending_thread_stack = None;
         if self.parked != 0
             || len <= PAGE + CLUSTER
             || len > PAGE + crate::stack::SIZE
-            || self.stack.as_ref().is_none_or(|s| low < s.start)
+            || low < MAP_BASE
         {
             return;
         }
-        if let Ok(end) = extent(low, len) {
+        if let Ok(end) = extent(low, len)
+            && self.worker_bounds(low, end - CLUSTER).is_some()
+        {
             self.pending_thread_stack = Some(low..end);
         }
     }
@@ -71,18 +87,18 @@ impl Memory {
         at: u64,
         end: u64,
     ) -> Result<bool> {
-        let Some(stack) = self.stack.as_ref() else {
-            return Ok(false);
-        };
         if self.parked != 0
-            || reservation.start < stack.start
             || reservation.start + PAGE != at
             || reservation.end != end
             || end - at <= CLUSTER
-            || self
-                .primary_range()
-                .is_some_and(|r| r.start < end && r.end > stack.start)
         {
+            return Ok(false);
+        }
+        let start = end - CLUSTER;
+        let Some(bounds) = self.worker_bounds(reservation.start, start) else {
+            return Ok(false);
+        };
+        if self.primary_range().is_some_and(|r| r.start < end && r.end > bounds.start) {
             return Ok(false);
         }
         let Some(area) = self.areas.get(self.first(reservation.start)) else {
@@ -106,8 +122,6 @@ impl Memory {
 
         // Make the upper 64 KiB (TLS, TID and first frames) resident now.
         // A failed commit leaves the entire PROT_NONE reservation untouched.
-        let start = end - CLUSTER;
-        let bounds = stack.start..stack.end.max(start);
         self.areas.try_reserve(3).map_err(|_| ENOMEM)?;
         self.change(COMMIT, start, end, 3)?;
         let first = self.split(at);

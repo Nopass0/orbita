@@ -46,6 +46,9 @@ desktop-usb-apps = [
 ]
 # Optional read-only, non-executable data next to each explicitly chosen program.
 desktop-usb-resources = ["desktop-usb-files", "orbita-linux-abi/source-resources"]
+# Keep the initial stack eager. Defer only guarded MAP_STACK ranges
+# in the direct, stopped desktop without enabling the diagnostic kit.
+desktop-thread-stacks = ["desktop-usb-files", "stack-pages", "orbita-linux-abi/worker-pages"]
 # Observe first and repeated data mappings before the first accepted frame.
 desktop-usb-resource-stats = [
     "desktop-usb-outcome", "desktop-usb-resources", "orbita-linux-abi/source-resource-stats",
@@ -302,8 +305,10 @@ test-source-owner-gdtr = ["test-owner-profile", "desktop-owner-gdtr"]
 test-source-slice = ["test-owner-profile", "orbita-linux-abi/repeat-profile"]
 test-source-repeat = ["test-source-slice", "orbita-linux-abi/repeat-handoff"]
 test-compact-owner = ["test-owner-profile"]
+# Single stopped owner and separate capture ranges for image and stack faults.
+stack-pages = ["command-pages", "orbita-linux-abi/stack-pages", "orbita-arch-x86_64/stack-stop"]
 # Only for directly owned v5 PIE and verified primary desktop experiments.
-test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
+test-demand-stack = ["test-stack-profile", "stack-pages", "orbita-linux-abi/demand-stack"]
 # Both measurement builds retain the same full-file reader and command services.
 test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profile"]
 # Measure the first brk without creating metadata for the unused mmap gap.

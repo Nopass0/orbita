@@ -41,9 +41,9 @@ pub fn prepare(
     let guard = vm.allocate(SIZE + 2 * PAGE, PAGE, 0)?;
     let low = guard + PAGE;
     // Never take the sparse path on a fixed image or an unsupported root.
-    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
-    let sparse = _demand && executable.base != 0;
-    #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+    #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
+    let sparse = cfg!(feature = "demand-stack") && _demand && executable.base != 0;
+    #[cfg(not(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita")))))]
     let sparse = false;
     if !sparse {
         vm.protect(low, SIZE, 3)?;
@@ -92,7 +92,7 @@ pub fn prepare(
     if len as u64 > SIZE {
         return Err(7);
     }
-    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
     if sparse {
         vm.reserve_stack(low, len as u64)?;
     }

@@ -20,7 +20,7 @@ pub(super) unsafe fn enter_primary(
     (services()?.enter_primary)(regs, labels, span, resolve)
 }
 
-#[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+#[cfg(all(any(feature = "demand-stack", feature = "worker-pages"), not(target_os = "orbita")))]
 pub(super) fn can_defer_stack() -> bool {
     // Host tests use the owned page simulator. Real entry requires the
     // stopped kernel gate for the current root.

@@ -45,7 +45,7 @@ pub(super) mod policy;
 mod primary;
 #[cfg(all(feature = "source-desktop-pages", not(any(feature = "tools", target_os = "orbita"))))]
 mod desktop;
-#[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+#[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
 mod deferred_stack;
 #[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
 mod initial_stack;
@@ -79,7 +79,7 @@ struct Area {
     hi: u64,
     prot: u32,
     backed: bool,
-    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
     stack: Option<deferred_stack::Kind>,
     anonymous: bool,
     name: u16,
@@ -93,9 +93,9 @@ struct Area {
 
 impl Area {
     fn deferred_stack(&self) -> bool {
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         { self.stack.is_some() }
-        #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+        #[cfg(not(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita")))))]
         { false }
     }
 
@@ -170,10 +170,10 @@ pub struct Memory {
     primary: Option<primary::Mapping>,
     #[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
     pub(crate) arrival: Option<crate::runtime::Publication>,
-    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
     stack: Option<core::ops::Range<u64>>,
     // One hint, never a permission. An edit can only lose the optimization.
-    #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+    #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
     pending_thread_stack: Option<core::ops::Range<u64>>,
     program: Option<program::Program>,
     #[cfg(not(feature = "tools"))]
@@ -209,9 +209,9 @@ fn extent(at: u64, len: u64) -> Result<u64> {
 impl Memory {
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     fn stack_overlaps(&self, _at: u64, _end: u64) -> bool {
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         { self.stack.as_ref().is_some_and(|s| s.start < _end && _at < s.end) }
-        #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+        #[cfg(not(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita")))))]
         { false }
     }
 
@@ -257,7 +257,7 @@ impl Memory {
         if self.parked != 0 {
             return Err(95);
         }
-        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         { self.pending_thread_stack = None; }
         let mut child = Self::empty_slot(slot)?;
         child
@@ -303,7 +303,7 @@ impl Memory {
             }
             child.resident.add(area.hi - area.lo);
         }
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         if self.stack.is_some() {
             child.stack = self.stack.clone();
             child.forget_stack(0, u64::MAX);
@@ -502,7 +502,7 @@ impl Memory {
         self.writable(out, (bytes / PAGE) as usize)?;
         // Copyout can split stack metadata. Resolve the result range before
         // keeping any index into the area list, including overlapping queries.
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_stack(out, out + bytes / PAGE)?;
         // Validate both complete ranges before the first output byte. The
         // destination can overlap the query, so never read process contents.
@@ -686,7 +686,7 @@ impl Memory {
             hi: end,
             prot,
             backed: prot != 0,
-            #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+            #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
             stack: None,
             anonymous,
             name: 0,
@@ -777,7 +777,7 @@ impl Memory {
     /// Release the backed pages and reservations in an address range.
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
         // Including replacement through MAP_FIXED and mremap.
-        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         { self.pending_thread_stack = None; }
         let end = extent(at, len)?;
         let (first, last) = self.split_range(at, end)?;
@@ -793,7 +793,7 @@ impl Memory {
         self.areas.drain(first..last);
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.clear_released_primary(at, end);
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         self.forget_stack(at, end);
         if at >= MAP_BASE {
             self.prefix_end = self.prefix_end.min(at);
@@ -899,7 +899,7 @@ impl Memory {
                 }
                 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
                 self.populate_primary(at, end)?;
-                #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+                #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
                 self.populate_stack(at, end)?;
             }
             _ => {}
@@ -989,7 +989,7 @@ impl Memory {
         if prot & 6 == 6 {
             return Err(13);
         }
-        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         let candidate = self.pending_thread_stack.take();
         let end = extent(at, len)?;
         if let Some(a) = self.areas.get(self.first(at))
@@ -1014,7 +1014,7 @@ impl Memory {
         {
             return Err(13);
         }
-        #[cfg(all(feature = "thread-stacks", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "worker-pages", not(any(feature = "tools", target_os = "orbita"))))]
         if prot == 3 && let Some(reservation) = candidate
             && self.enable_thread_stack(reservation, at, end)?
         {
@@ -1022,7 +1022,7 @@ impl Memory {
         }
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_primary(at, end)?;
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_stack(at, end)?;
         let (first, last) = self.split_range(at, end)?;
         // Detach the entire range before allowing a single write. Also
@@ -1153,7 +1153,7 @@ impl Memory {
             return Ok(());
         }
         self.writable(at, bytes.len())?;
-        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_stack(at, at + bytes.len() as u64)?;
         #[cfg(target_os = "uefi")]
         if !context::write(at, bytes) { return Err(EFAULT); }
@@ -1582,7 +1582,7 @@ mod lending_tests {
             lo: MAP_BASE, hi: MAP_BASE + PAGE, prot: 3, backed: true, anonymous: true,
             name:0, dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
             file:FileSnapshot::None,shared:None,
-            #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+            #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]
             stack:None,
         };
         assert!(a.can_lend());

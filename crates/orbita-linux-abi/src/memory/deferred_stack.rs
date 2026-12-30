@@ -8,13 +8,13 @@ use core::ops::Range;
 
 const CLUSTER: u64 = 16 * PAGE;
 
-#[cfg(feature = "thread-stacks")]
+#[cfg(feature = "worker-pages")]
 mod threads;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Initial,
-    #[cfg(feature = "thread-stacks")]
+    #[cfg(feature = "worker-pages")]
     Worker,
 }
 
@@ -22,7 +22,7 @@ impl Kind {
     fn matches(self, anonymous: bool) -> bool {
         match self {
             Self::Initial => !anonymous,
-            #[cfg(feature = "thread-stacks")]
+            #[cfg(feature = "worker-pages")]
             Self::Worker => anonymous,
         }
     }
@@ -188,10 +188,20 @@ impl Memory {
         // root or a stale request. Never create pages for its replacement.
         let hi = down(at) + PAGE;
         let lo = area.lo.max(hi.saturating_sub(CLUSTER));
-        if self.commit_stack(lo, hi).is_err() {
-            return Some(PrimaryFault::Failed);
-        }
-        self.forget_stack(lo, hi);
+        let first = match self.commit_stack(lo, hi) {
+            Ok(()) => lo,
+            // COMMIT is atomic for this bounded request. The faulting
+            // leaf alone is mandatory if the larger allocation failed.
+            #[cfg(feature = "worker-pages")]
+            Err(ENOMEM) if area.stack == Some(Kind::Worker) && hi - lo > PAGE => {
+                if self.commit_stack(hi - PAGE, hi).is_err() {
+                    return Some(PrimaryFault::Failed);
+                }
+                hi - PAGE
+            }
+            Err(_) => return Some(PrimaryFault::Failed),
+        };
+        self.forget_stack(first, hi);
         Some(PrimaryFault::Resolved)
     }
 }

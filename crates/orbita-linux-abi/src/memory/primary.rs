@@ -101,12 +101,12 @@ impl Memory {
 
     pub(crate) fn fault_ranges(&self) -> Option<crate::kernel::FaultRanges> {
         let image = self.primary_range();
-        #[cfg(feature = "demand-stack")]
+        #[cfg(feature = "stack-pages")]
         {
             let stack = self.stack_range();
             (image.is_some() || stack.is_some()).then_some(crate::kernel::FaultRanges { image, stack })
         }
-        #[cfg(not(feature = "demand-stack"))]
+        #[cfg(not(feature = "stack-pages"))]
         { image }
     }
 

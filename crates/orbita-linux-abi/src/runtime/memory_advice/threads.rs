@@ -263,3 +263,6 @@ mod single {
         assert_eq!(m.vm.put(blocked, 1), Err(14));
     }
 }
+
+#[cfg(all(feature = "source-desktop-disk", not(feature = "demand-stack")))]
+mod direct;

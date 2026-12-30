@@ -87,10 +87,14 @@ demand-block = ["demand-borrow", "demand-window512", "demand-reuse"]
 demand-reuse = ["demand-cluster"]
 demand-borrow = ["demand-cluster"]
 command-pages = ["demand-borrow"]
-# Guarded private stacks with sparse, zeroed pages on stopped BSP roots.
-demand-stack = ["command-pages"]
-# Opt in to guarded anonymous MAP_STACK ranges on the same stopped owner.
-thread-stacks = ["demand-stack"]
+# Common fault and copy machinery. The two stack policies are independent.
+stack-pages = ["command-pages"]
+# Guarded private initial stack with zeroed pages on a stopped BSP root.
+demand-stack = ["stack-pages"]
+# Guarded, private MAP_STACK ranges without changing process start-up.
+worker-pages = ["stack-pages"]
+# Keep the original combined experiment available.
+thread-stacks = ["demand-stack", "worker-pages"]
 # Count the real initial mappings in both arms of a cold desktop comparison.
 stack-profile = ["launch-profile"]
 desktop-network = ["dep:orbita-net"]

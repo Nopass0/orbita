@@ -148,7 +148,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         enter_primary: primary::enter,
         #[cfg(any(feature = "test-source-desktop-disk", feature = "desktop-usb-files"))]
         desktop_disk_owner: library_root,
-        #[cfg(feature = "test-demand-stack")]
+        #[cfg(feature = "stack-pages")]
         stack_owner: primary::stack_owner,
         #[cfg(feature = "parallel-quantum")]
         pair_available: pair::available,
