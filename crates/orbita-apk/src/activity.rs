@@ -1659,8 +1659,29 @@ impl State {
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewTyped(dst) => frame.put(dst, budget.new_typed()?),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::ProviderField {
+                    register,
+                    field,
+                    store,
+                } => {
+                    self.provider_field(p, frame, usize::from(field), register, store)?;
+                }
+                Op::RecordInit {
+                    first,
+                    class,
+                    method,
+                } => {
+                    if stack.len() >= FRAMES {
+                        return Err(Error::Budget);
+                    }
+                    let next =
+                        self.record_frame(p, stack.last().ok_or(Bad)?, first, class, method)?;
+                    stack.push(next);
+                }
                 Op::NewInstance(dst, class) => {
-                    if frame.method != self.screen.init || !self.initialized {
+                    if !self.initializing_provider(p, frame.method)
+                        && (frame.method != self.screen.init || !self.initialized)
+                    {
                         return Err(Bad);
                     }
                     frame.put(dst, self.allocate_instance(class)?);
@@ -1809,7 +1830,10 @@ impl State {
                     }
                     if matches!(
                         kind,
-                        Field::MemberInt(..) | Field::MemberInts(..) | Field::Instance(_)
+                        Field::MemberInt(..)
+                            | Field::MemberLong(..)
+                            | Field::MemberInts(..)
+                            | Field::Instance(_)
                     ) {
                         self.instance_field(frame, kind, index, (actor, register), store)?;
                         continue;
@@ -2401,6 +2425,13 @@ impl State {
                         Op::WideReturn(r) => Some(Value::Long(frame.long(r)?)),
                         _ => return Err(Bad),
                     };
+                    if self.initializing_provider(p, frame.method) {
+                        if value.is_some() {
+                            return Err(Bad);
+                        }
+                        self.finish_provider_static(p, frame)?;
+                        continue;
+                    }
                     let value = if let Some(kind) = frame.component {
                         if value.is_some() || self.constructor(p, kind)? != Some(frame.method) {
                             return Err(Bad);

@@ -2262,3 +2262,54 @@ fn signed_timepiece_compiles_calls_and_wide_results_on_both_targets() {
     assert_eq!(results, calls.len());
     assert!(math > 0);
 }
+
+#[test]
+fn signed_epoch_provider_compiles_class_constructor_and_queries_on_both_targets() {
+    use crate::dex::{Call, InstanceResult};
+    let package =
+        crate::Package::inspect(include_bytes!("../../tests/epoch/Epoch.apk").to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let provider = p.provider.as_ref().unwrap();
+    let init = provider.clinit.unwrap();
+    let record = p.methods[init]
+        .as_ref()
+        .unwrap()
+        .ops
+        .iter()
+        .find_map(|op| {
+            if let Op::RecordInit { method, .. } = op {
+                Some(usize::from(*method))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let read = p.methods[provider.create]
+        .as_ref()
+        .unwrap()
+        .ops
+        .iter()
+        .find_map(|op| {
+            if let Op::Invoke {
+                target: Call::Instance(_, id, InstanceResult::Boolean),
+                ..
+            } = op
+            {
+                Some(usize::from(*id))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(count(init, &[]), (13, 15));
+    assert_eq!(count(record, &[]), (5, 5));
+    assert_eq!(count(provider.init, &[]), (2, 2));
+    assert_eq!(count(provider.create, &[]), (9, 9));
+    assert_eq!(count(read, &[false, false, false]), (4, 13));
+    let screen = p.screens[&p.entry];
+    assert_eq!(count(screen.init, &[]), (2, 2));
+    assert_eq!(count(screen.create, &[false]), (7, 9));
+}

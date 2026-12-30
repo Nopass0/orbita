@@ -234,6 +234,9 @@ pub(super) enum Field {
     Instance(u8),
     MemberInt(u8, u8),
     MemberInts(u8, u8),
+    MemberLong(u8, u8),
+    ProviderRecord(u8),
+    ProviderFlag,
     Utf8,
     Package(Member),
     Configuration(Attribute),
@@ -259,6 +262,7 @@ pub(super) enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceResult {
     Init,
+    RecordInit,
     // Final argument is a literal null marker, never an object capability.
     Marker,
     Int,
@@ -267,7 +271,7 @@ pub(crate) enum InstanceResult {
 
 impl InstanceResult {
     pub(crate) fn constructor(self) -> bool {
-        matches!(self, Self::Init | Self::Marker)
+        matches!(self, Self::Init | Self::RecordInit | Self::Marker)
     }
 }
 
@@ -491,6 +495,18 @@ pub(super) enum Op {
     NewListener(u8, usize),
     NewFragment(u8),
     NewInstance(u8, u8),
+    // Exact invoke-direct/range of (JJJ)V. Seven adjacent words including
+    // the receiver. The usual non-range call stays bounded to five.
+    RecordInit {
+        first: u8,
+        class: u8,
+        method: u16,
+    },
+    ProviderField {
+        register: u8,
+        field: u16,
+        store: bool,
+    },
     NewLayout(u8),
     ReadListener {
         dst: u8,

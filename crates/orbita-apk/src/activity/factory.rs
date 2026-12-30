@@ -15,6 +15,7 @@ pub(super) enum Phase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProviderPhase {
+    Initializing,
     Pending,
     Constructed,
     Attached,
@@ -63,6 +64,27 @@ impl State {
         Ok(Value::ClassName(class))
     }
 
+    // The inherited factory operation causes class initialization. An
+    // override must enter its checked invoke-super first. The static frame
+    // returns directly to the constructor without leaving the shared budget.
+    fn constructor_frame(&self, p: &Program, kind: Component) -> Result<Option<Frame>> {
+        if kind == Component::Provider {
+            let provider = p.provider.as_ref().ok_or(Bad)?;
+            if let Some(id) = provider.clinit {
+                if !self.initializing_provider(p, id) {
+                    return Err(Bad);
+                }
+                return Ok(Some(Frame::new(p, id, &[])?));
+            }
+            if self.provider != Some(ProviderPhase::Pending) {
+                return Err(Bad);
+            }
+        }
+        self.constructor(p, kind)?
+            .map(|id| Frame::new(p, id, &[kind.receiver()?]))
+            .transpose()
+    }
+
     pub(super) fn instantiate(
         &mut self,
         p: &Program,
@@ -73,18 +95,16 @@ impl State {
             || self.initialized
             || self.created
             || self.factory != p.factory.as_ref().map(|_| Phase::Ready)
-            || (kind == Component::Provider && self.provider != Some(ProviderPhase::Pending))
         {
             return Err(Bad);
         }
         let receiver = kind.receiver()?;
         let Some(id) = kind.callback(p)? else {
             // No override. Use the inherited framework operation directly.
-            if let Some(init) = self.constructor(p, kind)? {
-                let first = Frame::new(p, init, &[receiver])?;
-                if self.run(p, first, budget)?.is_some() {
-                    return Err(Bad);
-                }
+            if let Some(first) = self.constructor_frame(p, kind)?
+                && self.run(p, first, budget)?.is_some()
+            {
+                return Err(Bad);
             }
             return Ok(());
         };
@@ -116,10 +136,13 @@ impl State {
         steps: usize,
     ) -> Result<Budget> {
         let provider = p.provider.as_ref().ok_or(Bad)?;
-        if self.provider != Some(ProviderPhase::Pending) {
+        let mut budget = budget.next_application_phase(self, steps)?;
+        if !matches!(
+            self.provider,
+            Some(ProviderPhase::Pending | ProviderPhase::Initializing)
+        ) {
             return Err(Bad);
         }
-        let mut budget = budget.next_application_phase(self, steps)?;
         self.instantiate(p, Component::Provider, &mut budget)?;
         if self.provider != Some(ProviderPhase::Constructed) {
             return Err(Bad);
@@ -132,6 +155,32 @@ impl State {
         }
         self.provider = Some(ProviderPhase::Ready);
         Ok(budget)
+    }
+
+    pub(super) fn initializing_provider(&self, p: &Program, method: usize) -> bool {
+        self.provider == Some(ProviderPhase::Initializing)
+            && self.application_bound
+            && !self.attached
+            && !self.initialized
+            && !self.created
+            && p.provider
+                .as_ref()
+                .is_some_and(|plan| plan.clinit == Some(method))
+    }
+
+    pub(super) fn finish_provider_static(&mut self, p: &Program, frame: &mut Frame) -> Result<()> {
+        if !self.initializing_provider(p, frame.method)
+            || frame.member.is_some()
+            || frame.component.is_some_and(|c| c != Component::Provider)
+        {
+            return Err(Bad);
+        }
+        let id = p.provider.as_ref().ok_or(Bad)?.init;
+        let mut next = Frame::new(p, id, &[Value::Provider])?;
+        next.component = frame.component;
+        self.provider = Some(ProviderPhase::Pending);
+        *frame = next;
+        Ok(())
     }
 
     pub(super) fn provider_call(
@@ -197,8 +246,7 @@ impl State {
                     return Err(Bad);
                 }
                 self.factory = Some(Phase::Building(kind));
-                if let Some(init) = self.constructor(p, kind)? {
-                    let mut next = Frame::new(p, init, &[kind.receiver()?])?;
+                if let Some(mut next) = self.constructor_frame(p, kind)? {
                     next.component = Some(kind);
                     Ok(Some(next))
                 } else {

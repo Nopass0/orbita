@@ -242,12 +242,33 @@ fn telegram_x_factory_and_application_constructors_compile_without_execution() {
     }
 }
 
+#[path = "factory_tests/clock.rs"]
+mod clock;
+
+#[derive(Default)]
+struct Slots<'a> {
+    instances: BTreeMap<&'a str, u8>,
+    fields: Vec<Field>,
+    owners: Vec<usize>,
+}
+
 fn compile<'a>(
     unit: &Tables<'a>,
     targets: &[Target],
     id: usize,
     p: usize,
     application: Option<&str>,
+) -> (&'a [u8], Method) {
+    compile_with_slots(unit, targets, id, p, application, &Slots::default())
+}
+
+fn compile_with_slots<'a>(
+    unit: &Tables<'a>,
+    targets: &[Target],
+    id: usize,
+    p: usize,
+    application: Option<&str>,
+    slots: &Slots<'_>,
 ) -> (&'a [u8], Method) {
     let d = &unit.d;
     let method = &unit.methods[id];
@@ -258,14 +279,14 @@ fn compile<'a>(
     assert!((params..=MAX_REGISTERS).contains(&registers));
     assert_eq!(params, usize::from(targets[id].argc));
     assert_eq!(d.u16(p + 6).unwrap(), 0);
-    assert!(outs <= 4);
+    assert!(outs <= 4 || (outs == 7 && !slots.instances.is_empty()));
     let units = d.word(p + 12).unwrap();
     let words = d.at(p + 16, units * 2).unwrap();
     let (ops, guard) = code::Compiler {
         owner: method.class,
         application,
         listeners: &Default::default(),
-        instances: &Default::default(),
+        instances: &slots.instances,
         method: id,
         client: None,
         client_init: None,
@@ -273,14 +294,14 @@ fn compile<'a>(
         file_callback: false,
         screens: &Default::default(),
         methods: &unit.methods,
-        field_owners: &[],
+        field_owners: &slots.owners,
         inherited: None,
         words,
         registers: registers as u8,
         outs: outs as u8,
         types: &types,
         targets,
-        fields: &[],
+        fields: &slots.fields,
         strings: &unit.strings,
         returns: targets[id].returns,
         wide_return: false,
@@ -295,7 +316,7 @@ fn compile<'a>(
         Method {
             registers: registers as u8,
             params: params as u8,
-            pairs: 0,
+            pairs: unit.widths[method.signature].pairs(targets[id].is_static),
             ops,
             guard,
         },
@@ -323,7 +344,7 @@ fn check_provider(index: &DexIndex<'_>, env: &str, older: bool) {
     let unit = selected(&index.parts[file - 1]);
     let at = index.find(SYNC).unwrap().offset(&unit.d).unwrap();
     let mut bodies = BTreeMap::new();
-    let def = provider::Definition::read(&unit, at, &mut bodies).unwrap();
+    let def = provider::Definition::read(&unit, at, &mut bodies, &Default::default()).unwrap();
     let p = def.bind(&unit, 0).unwrap();
     assert_eq!(bodies.len(), 7);
     assert_eq!(

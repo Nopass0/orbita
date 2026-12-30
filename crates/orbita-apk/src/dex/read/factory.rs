@@ -329,7 +329,8 @@ mod tests {
             })
             .unwrap();
         let mut bodies = BTreeMap::new();
-        let definition = provider::Definition::read(&unit, def, &mut bodies).unwrap();
+        let definition =
+            provider::Definition::read(&unit, def, &mut bodies, &Default::default()).unwrap();
         let binding = definition.bind(&unit, 0).unwrap();
         let ctor = bodies[&binding.init].code;
         let create = bodies[&binding.create].code;

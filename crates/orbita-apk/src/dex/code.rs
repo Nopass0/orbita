@@ -601,6 +601,15 @@ impl Compiler<'_> {
                                 field: index,
                             }
                         }
+                        (0x62 | 0x69, Field::ProviderRecord(_) | Field::ProviderFlag)
+                            if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
+                        {
+                            Op::ProviderField {
+                                register: a()?,
+                                field: index,
+                                store: code == 0x69,
+                            }
+                        }
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
                         (0x63, Field::StaticBoolean(n)) => Op::Const(a()?, i32::from(*n)),
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
@@ -648,6 +657,25 @@ impl Compiler<'_> {
                     right: None,
                     target: dest(i32::from(take()? as i16))?,
                 },
+                0x53 | 0x5a => {
+                    let field = take()?;
+                    let Some(&Field::MemberLong(class, _)) = self.fields.get(usize::from(field))
+                    else {
+                        return Err(Bad);
+                    };
+                    if member != Some(&class)
+                        || self.field_owners.get(usize::from(field)) != Some(&self.owner)
+                    {
+                        return Err(Bad);
+                    }
+                    self.reg(u16::from(x()?) + 1)?;
+                    Op::Field {
+                        store: code == 0x5a,
+                        register: x()?,
+                        actor: y()?,
+                        field,
+                    }
+                }
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     if relocated.is_some()
@@ -700,6 +728,9 @@ impl Compiler<'_> {
                             || matches!(
                                 ty,
                                 Field::Static(_)
+                                    | Field::MemberLong(..)
+                                    | Field::ProviderRecord(_)
+                                    | Field::ProviderFlag
                                     | Field::StaticBoolean(_)
                                     | Field::AppContext
                                     | Field::ApplicationSlot(_)
@@ -879,6 +910,9 @@ impl Compiler<'_> {
                             }
                         }
                         Call::Drop(DropOp::Query) => code != 0x74 || argc != 6,
+                        Call::Instance(_, _, InstanceResult::RecordInit) => {
+                            code != 0x76 || argc != 7
+                        }
                         Call::Instance(_, _, InstanceResult::Init | InstanceResult::Marker)
                         | Call::ObjectInit => !matches!(code, 0x70 | 0x76),
                         Call::GetInflater
@@ -939,7 +973,12 @@ impl Compiler<'_> {
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
                             && !matches!(code, 0x6f | 0x75))
                         || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
-                        || (argc > 5 && info.call != Call::Drop(DropOp::Query))
+                        || (argc > 5
+                            && !matches!(
+                                info.call,
+                                Call::Drop(DropOp::Query)
+                                    | Call::Instance(_, _, InstanceResult::RecordInit)
+                            ))
                         || argc != info.argc
                         || (!array && argc > self.outs)
                         || info.is_static != (array || matches!(code, 0x71 | 0x77))
@@ -960,6 +999,23 @@ impl Compiler<'_> {
                         }
                         has_result = Some(false);
                         Op::Query(first)
+                    } else if let Call::Instance(class, slot, InstanceResult::RecordInit) =
+                        info.call
+                    {
+                        let first = self.reg(packed)?;
+                        self.reg(packed.checked_add(6).ok_or(Bad)?)?;
+                        let width = self
+                            .widths
+                            .get(self.methods[usize::from(method)].signature)
+                            .ok_or(Bad)?;
+                        if width.result || width.pairs(false) != 0b0101010 || info.returns {
+                            return Err(Bad);
+                        }
+                        Op::RecordInit {
+                            first,
+                            class,
+                            method: slot,
+                        }
                     } else {
                         let mut args = [0; 5];
                         for (i, arg) in args.iter_mut().take(usize::from(argc)).enumerate() {
@@ -1063,7 +1119,7 @@ impl Compiler<'_> {
                 return Err(Bad);
             }
             match ops[usize::from(index)] {
-                Op::Result(_) | Op::WideResult(_) => return Err(Bad),
+                Op::Result(_) | Op::WideResult(_) | Op::RecordInit { .. } => return Err(Bad),
                 Op::Invoke {
                     target: Call::Instance(class, _, result),
                     ..

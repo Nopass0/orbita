@@ -14,7 +14,7 @@ enum Phase {
 pub(super) struct Instance {
     class: u8,
     phase: Phase,
-    fields: [Option<i32>; INSTANCE_FIELDS],
+    fields: [Option<i64>; INSTANCE_FIELDS],
     array: Option<Vec<i32>>,
     array_field: Option<u8>,
 }
@@ -131,14 +131,24 @@ impl State {
             return Err(Bad);
         };
         let object = self.instance(*slot)?;
-        let valid = rest.iter().all(|v| matches!(v, Value::Int(_)))
-            && match result {
-                InstanceResult::Init => object.phase == Phase::Allocated,
-                InstanceResult::Marker => {
-                    object.phase == Phase::Allocated && rest.last() == Some(&Value::Int(0))
+        let valid = if result == InstanceResult::RecordInit {
+            object.phase == Phase::Allocated
+                && rest.len() == 6
+                && rest.chunks_exact(2).all(|pair| wide::value(pair).is_ok())
+                && p.methods
+                    .get(usize::from(method))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|m| m.pairs == 0b0101010)
+        } else {
+            rest.iter().all(|v| matches!(v, Value::Int(_)))
+                && match result {
+                    InstanceResult::Init => object.phase == Phase::Allocated,
+                    InstanceResult::Marker => {
+                        object.phase == Phase::Allocated && rest.last() == Some(&Value::Int(0))
+                    }
+                    _ => object.phase == Phase::Ready && rest.len() <= 1,
                 }
-                _ => object.phase == Phase::Ready && rest.len() <= 1,
-            };
+        };
         if !valid || object.class != class {
             return Err(Bad);
         }
@@ -151,10 +161,84 @@ impl State {
         Ok(frame)
     }
 
+    pub(super) fn record_frame(
+        &mut self,
+        p: &Program,
+        frame: &Frame,
+        first: u8,
+        class: u8,
+        method: u16,
+    ) -> Result<Frame> {
+        if !self.initializing_provider(p, frame.method) || usize::from(first) + 7 > frame.regs.len()
+        {
+            return Err(Bad);
+        }
+        let mut args = [Value::Int(0); 7];
+        args[0] = frame.get(first)?;
+        for offset in [1u8, 3, 5] {
+            let n = frame.long(first + offset)?;
+            let i = usize::from(offset);
+            args[i..i + 2].copy_from_slice(&wide::words(n));
+        }
+        self.instance_frame(p, class, method, InstanceResult::RecordInit, &args)
+    }
+
+    pub(super) fn provider_field(
+        &mut self,
+        p: &Program,
+        frame: &mut Frame,
+        index: usize,
+        register: u8,
+        store: bool,
+    ) -> Result<()> {
+        let provider = p.provider.as_ref().ok_or(Bad)?;
+        if store {
+            if !self.initializing_provider(p, frame.method)
+                || self.fields.get(index) != Some(&Value::Int(0))
+            {
+                return Err(Bad);
+            }
+        } else if self.provider != Some(factory::ProviderPhase::Attached)
+            || frame.method != provider.create
+            || provider.clinit.is_none()
+        {
+            return Err(Bad);
+        }
+        let value = if store {
+            frame.get(register)?
+        } else {
+            *self.fields.get(index).ok_or(Bad)?
+        };
+        match (p.fields.get(index), value) {
+            (Some(Field::ProviderRecord(class)), Value::Instance(slot)) => {
+                let object = self.instance(slot)?;
+                if object.class != *class || object.phase != Phase::Ready {
+                    return Err(Bad);
+                }
+            }
+            (
+                Some(Field::ProviderFlag),
+                Value::Group(
+                    kind @ crate::dex::GroupKind::Scalar(crate::dex::ScalarKind::Flag),
+                    slot,
+                ),
+            ) => {
+                self.groups.ready(kind, slot)?;
+            }
+            _ => return Err(Bad),
+        }
+        if store {
+            self.fields[index] = value;
+        } else {
+            frame.put(register, value);
+        }
+        Ok(())
+    }
+
     pub(super) fn instance_parent(&mut self, frame: &Frame, args: &[Value]) -> Result<()> {
         let Some(Invocation {
             slot,
-            result: InstanceResult::Init,
+            result: InstanceResult::Init | InstanceResult::RecordInit,
             ..
         }) = frame.member
         else {
@@ -175,6 +259,15 @@ impl State {
     ) -> Result<()> {
         let object = self.instance(method.slot)?;
         match (method.result, value) {
+            (InstanceResult::RecordInit, None)
+                if !method.nested
+                    && object.phase == Phase::Initializing
+                    && object.fields[..3].iter().all(Option::is_some)
+                    && object.fields[3].is_none()
+                    && object.array.is_none() =>
+            {
+                object.phase = Phase::Ready;
+            }
             (InstanceResult::Init | InstanceResult::Marker, None)
                 if object.phase == Phase::Initializing
                     && object.array.is_some() == object.array_field.is_some() =>
@@ -202,7 +295,8 @@ impl State {
         store: bool,
     ) -> Result<()> {
         match kind {
-            Field::MemberInt(class, offset) => {
+            Field::MemberInt(class, offset) | Field::MemberLong(class, offset) => {
+                let long = matches!(kind, Field::MemberLong(..));
                 let method = frame.member.ok_or(Bad)?;
                 if frame.get(actor)? != Value::Instance(method.slot) {
                     return Err(Bad);
@@ -213,18 +307,32 @@ impl State {
                 }
                 let cell = instance.fields.get_mut(usize::from(offset)).ok_or(Bad)?;
                 if store {
-                    if method.result != InstanceResult::Init
+                    let expected = if long {
+                        InstanceResult::RecordInit
+                    } else {
+                        InstanceResult::Init
+                    };
+                    if method.result != expected
                         || instance.phase != Phase::Initializing
                         || cell.is_some()
                     {
                         return Err(Bad);
                     }
-                    *cell = Some(frame.get(register)?.int()?);
+                    *cell = Some(if long {
+                        frame.long(register)?
+                    } else {
+                        i64::from(frame.get(register)?.int()?)
+                    });
                 } else {
                     if instance.phase != Phase::Ready {
                         return Err(Bad);
                     }
-                    frame.put(register, Value::Int(cell.ok_or(Bad)?));
+                    let n = cell.ok_or(Bad)?;
+                    if long {
+                        frame.put_long(register, n)?;
+                    } else {
+                        frame.put(register, Value::Int(i32::try_from(n).map_err(|_| Bad)?));
+                    }
                 }
             }
             Field::MemberInts(class, offset) => {

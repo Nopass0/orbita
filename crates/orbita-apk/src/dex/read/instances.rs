@@ -1,6 +1,7 @@
 //! Final, APK-local classes with integer state. A constructor and its
 //! ordinary methods use real DEX bodies and the existing call stack.
 //! No interfaces, static state, overrides, callbacks or class loading.
+mod record;
 use super::*;
 
 pub(super) fn layout(statics: usize, fields: usize, direct: usize, virtuals: usize) -> bool {
@@ -47,6 +48,9 @@ pub(super) fn declaration(
         if name != "<init>" || !matches!(access, 0x10001 | 0x11001) {
             return Err(Error::Framework);
         }
+        if descriptor == "(JJJ)V" && access == 0x10001 {
+            return Ok(InstanceResult::RecordInit);
+        }
         if matches!(descriptor, "()V" | "(I)V" | "(II)V" | "(III)V" | "(IIII)V") {
             return Ok(InstanceResult::Init);
         }
@@ -92,7 +96,7 @@ fn constructor_args(result: InstanceResult, args: &[u8], ints: u64, null: u64) -
     let Some((_, params)) = args.split_first() else {
         return false;
     };
-    result.constructor()
+    matches!(result, InstanceResult::Init | InstanceResult::Marker)
         && params.iter().all(|r| ints & (1 << r) != 0)
         && (result != InstanceResult::Marker || params.last().is_some_and(|r| null & (1 << r) != 0))
 }
@@ -130,7 +134,7 @@ pub(super) fn chains(calls: impl Iterator<Item = Call>, methods: &[Option<Method
                     ..
                 })
             ) {
-                if result != InstanceResult::Init {
+                if !matches!(result, InstanceResult::Init | InstanceResult::RecordInit) {
                     return Err(Bad);
                 }
                 break;
@@ -234,6 +238,14 @@ impl Check<'_> {
             if self.guarded || self.target.is_static || self.params != self.target.argc as usize {
                 return Err(Bad);
             }
+            if result == InstanceResult::RecordInit
+                || self
+                    .fields
+                    .iter()
+                    .any(|f| matches!(f, Field::MemberLong(id, _) if *id == class))
+            {
+                return self.record(class, result, ops);
+            }
             // Queries must resolve every field they actually read. Only a
             // constructor has to cover all fields declared by this class.
             if !result.constructor() {
@@ -294,6 +306,7 @@ impl Check<'_> {
             }
             match op {
                 Op::NewInstance(..)
+                | Op::RecordInit { .. }
                 | Op::NewInts(..)
                 | Op::PutInt(..)
                 | Op::Invoke {

@@ -70,7 +70,7 @@ class PhoneCi(unittest.TestCase):
         self.assertTrue({"test_qemu_apk_apkpaths", "test_qemu_apk_opentext", "test_qemu_apk_folio",
                          "test_qemu_apk_leaf", "test_qemu_apk_panels",
                          "test_qemu_apk_byline", "test_qemu_apk_voyage", "test_qemu_apk_margin",
-                         "test_qemu_apk_timepiece"} <= set(modules))
+                         "test_qemu_apk_timepiece", "test_qemu_apk_epoch"} <= set(modules))
         # A missing continuation is valid bash, but attempts to run the next test as a binary.
         self.assertFalse(any(line.lstrip().startswith("test_qemu_apk_") for line in lines))
         guest = next(step for step in steps if step.get("id") == "guests")
@@ -254,13 +254,19 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(frames, ("opened", "sampled", "again"))
         self.assertEqual(calls, ((2, 2), (12, 14), (16, 30), (16, 30)))
 
+    def test_epoch_provider_is_initialized_on_both_opens(self):
+        argv, frames, calls = ci.scenario("epoch")
+        self.assertEqual(argv, ["qemu-apk-epoch.py"])
+        self.assertEqual(frames, ("opened", "reopened"))
+        self.assertEqual(calls, ((33, 44), (2, 2), (7, 9)) * 2)
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece", "epoch"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -326,7 +332,7 @@ class PhoneCi(unittest.TestCase):
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
             selected = ci.CASES + ("defaults", "logbook", "notesize", "tune")
-            self.assertEqual((len(ci.CASES), len(set(selected))), (25, 29))
+            self.assertEqual((len(ci.CASES), len(set(selected))), (26, 30))
             todo = iter(selected)
             out = self.base / arch
 

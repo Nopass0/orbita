@@ -1,7 +1,8 @@
-//! Field-free process-private ContentProvider. Its constructor and onCreate
+//! Process-private ContentProvider. Its optional class initializer, constructor and onCreate
 //! are cold-start entry points. All abstract methods have to be present,
 //! typed, compiled and inert. No URI authority can be called externally.
 use super::*;
+pub(super) mod record;
 
 pub(in crate::dex) const PROVIDER: &str = "Landroid/content/ContentProvider;";
 
@@ -22,11 +23,13 @@ pub(in crate::dex) fn provider_import(name: &str, p: &Proto) -> Result<Target> {
 pub(crate) struct Provider {
     pub name: String,
     pub init: usize,
+    pub clinit: Option<usize>,
     pub create: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
+    Static,
     Init,
     Create,
     Query,
@@ -39,6 +42,7 @@ enum Role {
 impl Role {
     fn parse(direct: bool, access: usize, name: &str, proto: &Proto) -> Result<Self> {
         let role = match (direct, access, name, proto.descriptor.as_str()) {
+            (true, 0x10008, "<clinit>", "()V") => Self::Static,
             (true, 0x10001, "<init>", "()V") => Self::Init,
             (false, 1 | 0x11, "onCreate", "()Z") => Self::Create,
             (
@@ -69,7 +73,7 @@ impl Role {
             _ => return Err(Error::Framework),
         };
         let count = match role {
-            Self::Init | Self::Create => 0,
+            Self::Static | Self::Init | Self::Create => 0,
             Self::Type => 1,
             Self::Insert => 2,
             Self::Delete => 3,
@@ -86,10 +90,28 @@ impl Role {
 pub(super) struct Definition {
     pub owner: usize,
     roles: BTreeMap<usize, Role>,
+    record: Option<record::Fields>,
 }
 
 impl Definition {
-    pub fn read(unit: &Tables<'_>, at: usize, bodies: &mut BTreeMap<usize, Body>) -> Result<Self> {
+    pub fn startup(&self, id: usize) -> bool {
+        self.record.is_some() && matches!(self.roles.get(&id), Some(Role::Static | Role::Create))
+    }
+
+    pub fn static_initializer(&self, id: usize) -> bool {
+        self.record.is_some() && self.roles.get(&id) == Some(&Role::Static)
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = (u16, Field)> {
+        self.record.into_iter().flat_map(record::Fields::slots)
+    }
+
+    pub fn read(
+        unit: &Tables<'_>,
+        at: usize,
+        bodies: &mut BTreeMap<usize, Body>,
+        instances: &BTreeMap<&str, u8>,
+    ) -> Result<Self> {
         let d = &unit.d;
         let owner = d.word(at)?;
         if !inheritance::valid_base(unit.class(owner)?)
@@ -101,14 +123,21 @@ impl Definition {
             return Err(Error::Framework);
         }
         let mut p = d.data(d.word(at + 24)?, 1)?;
-        // No state, static initializer, interfaces, inherited overrides,
-        // native code or helpers outside this closed set of seven bodies.
-        if d.leb(&mut p)? != 0 || d.leb(&mut p)? != 0 || d.leb(&mut p)? != 1 || d.leb(&mut p)? != 6
-        {
-            return Err(Error::Framework);
-        }
+        let counts = (
+            d.leb(&mut p)?,
+            d.leb(&mut p)?,
+            d.leb(&mut p)?,
+            d.leb(&mut p)?,
+        );
+        // The optional pair must be final, owned, and initialized together.
+        // No instance fields, helpers, inherited overrides or extra bodies.
+        let record = match counts {
+            (0, 0, 1, 6) => None,
+            (2, 0, 2, 6) => Some(record::Fields::read(unit, owner, &mut p, instances)?),
+            _ => return Err(Error::Framework),
+        };
         let mut roles = BTreeMap::new();
-        for (direct, count) in [(true, 1), (false, 6)] {
+        for (direct, count) in [(true, counts.2), (false, 6)] {
             let mut id = 0usize;
             for _ in 0..count {
                 id = id.checked_add(d.leb(&mut p)?).ok_or(Bad)?;
@@ -124,7 +153,8 @@ impl Definition {
                     unit.strings.get(m.name).ok_or(Bad)?,
                     unit.protos.get(m.signature).ok_or(Bad)?,
                 )?;
-                if roles.values().any(|&r| r == role)
+                if (role == Role::Static && record.is_none())
+                    || roles.values().any(|&r| r == role)
                     || roles.insert(id, role).is_some()
                     || bodies
                         .insert(
@@ -141,7 +171,11 @@ impl Definition {
                 }
             }
         }
-        Ok(Self { owner, roles })
+        Ok(Self {
+            owner,
+            roles,
+            record,
+        })
     }
 
     pub fn bind(&self, unit: &Tables<'_>, base: usize) -> Result<Provider> {
@@ -156,6 +190,7 @@ impl Definition {
         Ok(Provider {
             name,
             init: find(Role::Init)?,
+            clinit: self.record.map(|_| find(Role::Static)).transpose()?,
             create: find(Role::Create)?,
         })
     }
@@ -163,9 +198,9 @@ impl Definition {
         if let Some(role) = self.roles.get(&id) {
             return Ok(Target {
                 call: Call::Initializer,
-                argc: p.count + 1,
-                is_static: false,
-                returns: *role != Role::Init,
+                argc: p.count + u8::from(*role != Role::Static),
+                is_static: *role == Role::Static,
+                returns: !matches!(role, Role::Static | Role::Init),
             });
         }
         // javac may name the local owner of an inherited final method.
@@ -191,7 +226,8 @@ pub(super) fn validate(
                 Op::Invoke {
                     target: Call::ProviderInit | Call::ProviderContext,
                     ..
-                }
+                } | Op::ProviderField { .. }
+                    | Op::RecordInit { .. }
             )
         }) {
             Err(Error::Framework)
@@ -201,6 +237,13 @@ pub(super) fn validate(
     };
     if guarded {
         return Err(Error::Framework);
+    }
+    if let Some(record) = definition.and_then(|d| d.record) {
+        match role {
+            Role::Static => return record.initialize(code, ops),
+            Role::Create => return record.create(code, ops),
+            _ => {}
+        }
     }
     validate_body(role, registers, code, ops)
 }

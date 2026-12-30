@@ -25,7 +25,9 @@ impl Widths {
         };
         let end = slot
             .checked_add(words)
-            .filter(|n| *n <= 5)
+            // The extra word is reserved for the final long in (JJJ)V.
+            // The DEX linker additionally restricts it to record constructors.
+            .filter(|n| *n <= 5 || (slot == 4 && self.low == 0b0101 && ty == "J" && !self.result))
             .ok_or(Error::Version)?;
         if words == 2 {
             self.low |= 1 << slot;
@@ -94,6 +96,18 @@ impl Long {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_three_adjacent_longs_may_exceed_five_words() {
+        let mut w = Widths::new("V");
+        for slot in [0, 2, 4] {
+            assert_eq!(w.argument(slot, "J"), Ok(slot + 2));
+        }
+        assert_eq!(w.pairs(false), 0b0101010);
+        assert!(w.check_words(false, &[0, 1, 2, 3, 4, 5, 6]).is_ok());
+        assert!(w.check_words(false, &[0, 1, 2, 3, 4, 5, 7]).is_err());
+        assert!(w.argument(6, "I").is_err());
+    }
 
     #[test]
     fn only_singular_j_uses_two_words_and_receiver_precedes_the_mask() {

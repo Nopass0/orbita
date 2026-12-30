@@ -1566,8 +1566,8 @@ fn telegram_x_clock_methods_compile_without_execution() {
                 5,
                 Nanos(Awake),
             );
-            // A prefix only. The next new-instance and seven-word
-            // constructor call still preclude executing this initializer.
+            // Keep the three clock results independently checked. The full
+            // initializer and its constructor are covered in factory_tests.
             fragment(
                 &index,
                 (

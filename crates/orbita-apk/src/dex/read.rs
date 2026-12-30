@@ -352,6 +352,22 @@ impl Program {
             let method = |id: usize| out.methods.get(id).and_then(Option::as_ref).ok_or(Bad);
             if let Some(provider) = &out.provider {
                 app.steps += method(provider.init)?.ops.len() + method(provider.create)?.ops.len();
+                if let Some(id) = provider.clinit {
+                    let init = &method(id)?.ops;
+                    app.steps += init.len();
+                    // The record constructor and the predicate are bounded,
+                    // forward-only and have no further APK-local callees.
+                    for op in init.iter().chain(&method(provider.create)?.ops) {
+                        if let Op::RecordInit { method: slot, .. }
+                        | Op::Invoke {
+                            target: Call::Instance(_, slot, _),
+                            ..
+                        } = op
+                        {
+                            app.steps += method(usize::from(*slot))?.ops.len();
+                        }
+                    }
+                }
             }
             if let Some(factory) = &out.factory {
                 app.steps += method(factory.init)?.ops.len();
@@ -478,6 +494,9 @@ impl<'a> Tables<'a> {
             }
             descriptor.push(')');
             descriptor.push_str(result);
+            if count > 5 && descriptor != "(JJJ)V" {
+                return Err(Error::Version);
+            }
             if shorty.len() != parameters + 1 {
                 return Err(Bad);
             }
@@ -626,6 +645,9 @@ impl<'a> Tables<'a> {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
             let owner_name = class(m.class)?;
+            if proto.count > 5 && !(name == "<init>" && links.instances.contains_key(owner_name)) {
+                return Err(Error::Version);
+            }
             if let Some(definition) = &fragment
                 && m.class == definition.owner
             {
@@ -940,8 +962,10 @@ impl<'a> Tables<'a> {
             } else {
                 false
             };
+            let provider_start = provider.as_ref().is_some_and(|d| d.startup(i));
             if (tries > 1 && !synchronized)
-                || outs > 6
+                || outs > 7
+                || (outs == 7 && !provider.as_ref().is_some_and(|d| d.static_initializer(i)))
                 || (outs == 6 && (resource_inits.contains(&i) || clinit == Some(i)))
                 || registers > MAX_REGISTERS
             {
@@ -1074,7 +1098,10 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
-            if !links.instances.is_empty() {
+            provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
+            // This provider's two startup methods have their own stricter
+            // straight-line verification, including their only object handle.
+            if !links.instances.is_empty() && !provider_start {
                 let current = &methods[i];
                 let constructor = string(current.name)? == "<init>"
                     && protos[current.signature].descriptor == "()V";
@@ -1111,7 +1138,6 @@ impl<'a> Tables<'a> {
             }
             app.check_super(self, i, method_base + i, code, &ops)?;
             factory::validate(factory.as_ref(), i, registers, code, &ops, guard.is_some())?;
-            provider::validate(provider.as_ref(), i, registers, code, &ops, guard.is_some())?;
             // A typed helper stays local to the result receiver's DEX.
             // Unrelated static methods do not become document capabilities.
             if fragment.is_some()

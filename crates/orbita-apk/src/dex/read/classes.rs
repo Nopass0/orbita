@@ -235,7 +235,15 @@ pub(super) fn read(
         let parent_id = d.word(def + 8)?;
         let parent = class(parent_id)?;
         if Some(name) == hierarchy.provider {
-            symbols.provider = Some(provider::Definition::read(unit, def, &mut symbols.bodies)?);
+            let provider =
+                provider::Definition::read(unit, def, &mut symbols.bodies, &hierarchy.instances)?;
+            for (id, kind) in provider.slots() {
+                let member = fields.get_mut(usize::from(id)).ok_or(Bad)?;
+                if member.class != owner || member.kind.replace(kind).is_some() {
+                    return Err(Error::Framework);
+                }
+            }
+            symbols.provider = Some(provider);
             continue;
         }
         if Some(name) == hierarchy.factory {
@@ -543,6 +551,14 @@ pub(super) fn read(
                 let kind = match (is_static, member.ty) {
                     (true, ty) if application => application::owner::slot(name, ty, access)?,
 
+                    (false, "J")
+                        if instance.is_some()
+                            && instances == 3
+                            && direct == 1
+                            && matches!(access, 0x10 | 0x11 | 0x12 | 0x14) =>
+                    {
+                        Field::MemberLong(instance.ok_or(Bad)?, i as u8)
+                    }
                     (false, "I") if instance.is_some() => {
                         instances::integer(instance.ok_or(Bad)?, i, access)?
                     }

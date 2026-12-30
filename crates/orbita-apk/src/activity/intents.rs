@@ -291,7 +291,11 @@ impl Budget {
         }
         Ok(Self {
             steps: self.steps,
-            #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+            #[cfg(any(
+                test,
+                target_os = "uefi",
+                all(target_os = "none", target_arch = "aarch64")
+            ))]
             executor: self.executor,
             #[cfg(test)]
             reservation: self.reservation,
@@ -338,11 +342,13 @@ impl State {
         Ok(Self {
             fragments: Default::default(),
             groups: Default::default(),
-            provider: p.provider.as_ref().map(|_| {
-                if running.is_none() {
-                    factory::ProviderPhase::Pending
-                } else {
+            provider: p.provider.as_ref().map(|provider| {
+                if running.is_some() {
                     factory::ProviderPhase::Ready
+                } else if provider.clinit.is_some() {
+                    factory::ProviderPhase::Initializing
+                } else {
+                    factory::ProviderPhase::Pending
                 }
             }),
             factory: p.factory.as_ref().map(|_| {
@@ -926,6 +932,8 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod epoch_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

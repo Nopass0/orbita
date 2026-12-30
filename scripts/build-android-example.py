@@ -25,6 +25,7 @@ EXAMPLES = {
     "capture": ("Capture", "CaptureActivity"),
     "choices": ("Choices", "ChoiceActivity"),
     "prefs": ("Prefs", "PrefsActivity"),
+    "epoch": ("Epoch", "EpochActivity"),
     "timepiece": ("Timepiece", "TimepieceActivity"),
     "measure": ("Measure", "MeasureActivity"),
     "detached": ("Detached", "DetachedActivity"),
@@ -201,6 +202,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.extend(source / f"{name}.java" for name in ("Session", "SessionApplication", "SessionActivity"))
         if example == "launchcount":
             classes.extend((source / "CountApplication.java", source / "Ledger.java"))
+        if example == "epoch":
+            classes.extend([source / "EpochProvider.java", source / "ClockSample.java"])
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java",
                             source / "JournalFactory.java", source / "JournalProvider.java"))
@@ -245,7 +248,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", android_classpath(tools, example), "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"epoch", "intervals", "blocks", "pnginfo", "basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "launchcount", "apkpaths", "bootslots", "sessionowner", "typenames", "classpath", "inherited", "defaults", "logbook", "notesize"}
                        else [classes_dir / f"{name}.class"])
         if example in {"capture", "leaf", "byline", "voyage"}:
             dex_classes.append(root / "actions/Open.class")
@@ -332,6 +335,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--epoch", action="store_const", dest="example", const="epoch",
+                         help="sample system clocks in a private provider class initializer")
     samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
                          help="sample Android and Java clocks in one button callback")
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
