@@ -30,7 +30,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify offline checks before using the network
-        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_android_reference test_deb_command test_source_layout test_source_reader_probe test_source_split test_source_desktop_split
+        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_desktop_library_report test_android_reference test_deb_command test_source_layout test_source_reader_probe test_source_split test_source_desktop_split
+      - name: Build the static private module reader
+        if: matrix.package == 'yandex'
+        run: cargo build --locked --release -p orbita-build --example source_module
       - name: Build the local Orbita manifest reader
         if: matrix.package == 'telegram-android'
         run: cargo build --locked --release -p orbita-apk --example inspect-apk
@@ -43,6 +46,7 @@ jobs:
           if [[ "$VENDOR" == yandex || "$VENDOR" == discord ]]; then
             extra=(--libraries "$RUNNER_TEMP/debs")
           fi
+          if [[ "$VENDOR" == yandex ]]; then export ORBITA_QA_WIDGET_MAPPING=1; fi
           if [[ "$VENDOR" == telegram-android ]]; then
             signer=
             for version in 36.0.0 35.0.0 34.0.0; do

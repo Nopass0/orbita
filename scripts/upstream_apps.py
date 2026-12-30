@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import json
 import lzma
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -562,6 +563,10 @@ def inspect(app, report, reader, cache=None, output=None, builder=None, apksigne
             if result["bytes"] != size or result["sha256"] != digest:
                 raise ValueError("vendor index and package disagree")
             report["index_match"] = True
+            if os.environ.get("ORBITA_QA_WIDGET_MAPPING") == "1":
+                import desktop_library_report
+                report["widget"] = desktop_library_report.inspect(
+                    path, YANDEX_SHA256, Path("target/release/examples/source_module"))
         if package:
             if output:
                 profiles = {"yandex": ("yandex_browser.orbimg", YANDEX_SHA256),
