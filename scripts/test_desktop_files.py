@@ -70,3 +70,34 @@ class DesktopFilesTest(unittest.TestCase):
                         good + "\nv2-stack:", good.replace("v2-stack:", "other:")):
                 with self.subTest(mode=mode, bad=bad), self.assertRaises(AssertionError):
                     check(bad, 2048, mode)
+
+    def test_reboot_read_uses_only_the_disk_and_permits_pid_reuse(self):
+        first = "\n".join(self.lines[:4])
+        second = "\n".join(self.lines[:1] + self.lines[4:]).replace("pid=2", "pid=1")
+        result = probe["check"](first, 2048, second=second)
+        self.assertEqual(result["boots"], 2)
+        self.assertTrue(result["Windows"]["after_reboot"])
+        self.assertTrue(result["Windows"]["direct"])
+        self.assertEqual(result["Windows"]["pid"], result["Linux"]["pid"])
+        self.assertNotIn("after_reboot", probe["check"]("\n".join(self.lines), 2048)["Windows"])
+        for a, b in [
+            (first, ""), (first, second + "\nPANIC:"), (first + "\nException Type", second),
+            (first, first), (second, first), (first, second + "\n" + self.lines[6]),
+            ("\n".join(self.lines), self.lines[0]), (first + "\n" + self.lines[4],
+              second.replace(self.lines[4], "")),
+            (first, second.replace("PE32+", "ORBIMG")),
+            (first, second.replace("cluster=5", "cluster=3")),
+            (first, second.replace("bytes=2048", "bytes=2047")),
+            (first, second.replace("unknown=0", "unknown=1")),
+        ]:
+            with self.subTest(a=a, b=b), self.assertRaises(AssertionError):
+                probe["check"](a, 2048, second=b)
+
+    def test_process_failure_is_reported_before_waiting_for_a_success_file(self):
+        early = probe["fail_early"]
+        early("", "Linux")
+        early("\n".join(self.lines), "Windows")
+        for platform, row in [("Windows", self.lines[6]), ("Linux", self.lines[3])]:
+            for code in [65, -1]:
+                with self.assertRaisesRegex(AssertionError, f"{platform} process exited with status {code}"):
+                    early(row.replace("exit=0", f"exit={code}"), platform)

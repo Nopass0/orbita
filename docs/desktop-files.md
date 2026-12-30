@@ -185,6 +185,33 @@ Winhome вызывает `GetFileInformationByHandle` для того же фа�
 `checked_unix_ns` и `checked_filetime`. Проверка поиска по каталогу
 использует другой исполняемый файл и запускается отдельно.
 
+### Две загрузки с одним диском
+
+Параметр `--reboot` разделяет проверку на две загрузки Orbita.
+Сценарий сначала записывает случайную строку в терминале и запускает
+`linhome`. Когда проверяющая утилита прочитала файлы с диска, первая
+машина выключается. При следующем запуске тот же том домашней папки
+подключается к свежему экземпляру прошивки и ядра. Сценарий запускает
+только программу Windows. Строку для сравнения хранит тест на хосте.
+Во второй сеанс она не вводится.
+
+~~~sh
+python3 scripts/fixtures/desktop-files/build.py \
+  --builder target/release/orbita-build --out target/reboot-pair \
+  --raw-pe --allocate --timestamps
+python3 scripts/qemu-desktop-files.py \
+  --pkg target/reboot-pair/desktop-pe.img --out target/reboot-log \
+  --raw-pe --allocate --timestamps --reboot
+~~~
+
+У каждой загрузки свой журнал и отдельная нумерация процессов. Даже
+при совпадении PID в каждом журнале допускается единственный запуск
+ожидаемой программы. Отчёт содержит `boots = 2` и
+`Windows.after_reboot = true`. На ядре `43b439dd` программа Windows
+завершилась с кодом 65 при проверке времени доступа файла с правами
+`0600`. На `c914e9aa` обе программы [прошли проверку](screenshots.md#dec30-reboot).
+Проверка дожидается записи на диск и не моделирует обрыв питания.
+
 ### Гостевая проверка
 
 Нужны актуальные orbita-build, Clang, GNU ld, LLD с lld-link, mtools, QEMU, OVMF и gui_workflow_disk. Для сборки используйте новый каталог вывода.

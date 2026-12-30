@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Prove live shell, static Linux and Win64 file exchange in one Orbita boot.
+"""Prove live shell, static Linux and Win64 file exchange on Orbita.
 
 Build the package disk with scripts/fixtures/desktop-files/build.py. A fresh
 challenge is not known to either application at build time. Neither program
 receives it as an argument or via stdin. Capture the terminal after each
 native invocation, and open the independent home disk to verify every file.
+With --reboot a second instance boots with clean firmware and the same
+home disk. Only the Linux command runs in the first boot.
 """
 import json
 import re
@@ -58,15 +60,33 @@ def stack_results(log, exits, results, mode):
         lower = end.end()
 
 
-def check(log, pe_bytes=None, stack_profile=None):
+def check(log, pe_bytes=None, stack_profile=None, *, second=None):
     errors = ["PANIC:", "Exception Type", "paging: rejected unowned frame",
               "native: Windows rejected service=", "native: unsupported syscall"]
-    if log.count("UEFI entry reached") != 1 or any(s in log for s in errors):
-        raise AssertionError("expected one clean Orbita boot")
+    boots = [log] if second is None else [log, second]
+    for boot in boots:
+        if boot.count("UEFI entry reached") != 1 or any(s in boot for s in errors):
+            raise AssertionError("expected one clean Orbita boot per log")
     pattern = (r"native: (Linux|Windows) ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) "
                r"load_ms=(\d+) run_ms=(\d+) peak_threads=(\d+) unknown=(\d+)")
+    if second is not None:
+        # PIDs may start at the same number after a restart. Never accept
+        # an empty reboot plus both commands in the first guest, or a PE
+        # fetched in the earlier process.
+        for boot, kind in zip(boots, ("Linux", "Windows")):
+            matches = list(re.finditer(pattern, boot))
+            if (len(matches) != 1 or matches[0][1] != kind
+                    or matches[0].start() < boot.index("UEFI entry reached")):
+                raise AssertionError(f"expected only {kind} in this boot")
+            if pe_bytes is not None and (boot.count("packages: read on demand") != 1
+                                         or boot.count(" console bytes=") != 1):
+                raise AssertionError("expected one program read and mapping per boot")
+            if stack_profile and boot.count("v2-stack:") != 1:
+                raise AssertionError("expected one stack report per boot")
+        log = "\n".join(boots)
     rows = re.findall(pattern, log)
-    if [r[0] for r in rows] != ["Linux", "Windows"] or rows[0][1] == rows[1][1]:
+    if ([r[0] for r in rows] != ["Linux", "Windows"]
+            or (second is None and rows[0][1] == rows[1][1])):
         raise AssertionError(f"expected two separate foreground processes: {rows!r}")
     results = {}
     for (platform, pid, calls, status, load, elapsed, threads, unknown), minimum in zip(rows, (10, 11)):
@@ -91,7 +111,19 @@ def check(log, pe_bytes=None, stack_profile=None):
                         < demand[1].start() < images[1].start() < exits[1].start())):
             raise AssertionError("Win64 did not start directly from its own on-demand PE")
         results["Windows"].update(pe_bytes=pe_bytes, direct=True, regions=int(images[1][3]))
+    if second is not None:
+        results["boots"] = 2
+        results["Windows"]["after_reboot"] = True
     return results
+
+
+def fail_early(log, platform):
+    # A program that already failed cannot produce a missing proof file.
+    # Retain its own status instead of replacing it with a sync timeout.
+    for status in re.findall(r"native: " + re.escape(platform)
+                             + r" ring3 pid=\d+ calls=\d+ exit=(-?\d+)\b", log):
+        if int(status) != 0:
+            raise AssertionError(f"{platform} process exited with status {status}")
 
 
 def timestamp_results(results, allocate):
@@ -106,9 +138,11 @@ def timestamp_results(results, allocate):
 
 
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
-             allocate=False, timestamps=False):
+             allocate=False, timestamps=False, phase=None):
     serial = root / "serial.log"
-    key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
+    reading = phase == "read"
+    label = "desktop-files-reboot" if reading else "desktop-files"
+    key, _, capture, persisted = actions(qmp, out, root, verifier, label)
 
     def send(*codes, hold):
         if codes == (";",):
@@ -129,10 +163,19 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
     gui["wait_ready"](serial, "software", 300)
     key("ctrl", "alt", "t")
     capture("terminal")
-    seed = secrets.token_hex(8)
-    command(f"echo {seed} > deskseed")
-    data = seed.encode("ascii")
-    verify("deskseed", data)
+    if reading:
+        data = (out / "deskseed.txt").read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{16}", data):
+            raise AssertionError("missing challenge from the previous boot")
+        seed = data.decode("ascii")
+        persisted("deskseed", data)
+        data = b"linux:" + data
+        persisted("linresult", data)
+    else:
+        seed = secrets.token_hex(8)
+        command(f"echo {seed} > deskseed")
+        data = seed.encode("ascii")
+        verify("deskseed", data)
     inputs = []
     linux_report = b"linux reserved and saved\n" if allocate else b"linux saved\n"
     windows_report = b"windows saved\r\n"
@@ -144,6 +187,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         ("linhome", "lin", b"linux:", linux_report),
         (windows, "win", b"windows:", windows_report),
     ]:
+        if reading and tag == "lin":
+            continue
         if search and tag == "win":
             # Only the two names returned by the live directory search
             # identify these files. The binary has no input arguments.
@@ -160,11 +205,16 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         command(f"{program} > {tag}report; cat {tag}report; "
                 f"cat {tag}result > {tag}copy; cat {tag}copy")
         capture(tag)
+        fail_early(serial.read_text(errors="replace"), "Linux" if tag == "lin" else "Windows")
         data = prefix + data
         verify(f"{tag}report", report)
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
-    results = check(serial.read_text(errors="replace"), pe_bytes, stack_profile)
+        if phase == "write":
+            return
+    first = out / "serial.log" if reading else serial
+    second = serial.read_text(errors="replace") if reading else None
+    results = check(first.read_text(errors="replace"), pe_bytes, stack_profile, second=second)
     if allocate:
         if results["Linux"]["calls"] < 17:
             raise AssertionError("Linux skipped file allocation or stat checks")
@@ -192,13 +242,20 @@ if __name__ == "__main__":
                         help="require --allocate disk, reservation checks and a trimmed result")
     parser.add_argument("--stack-profile", choices=("eager", "demand"),
                         help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
+    parser.add_argument("--reboot", action="store_true",
+                        help="boot again on the same home disk between Linux and Win64")
     options = parser.parse_args()
     if options.search and options.timestamps:
         parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
     source, pe_bytes = inspect(options.pkg, options.raw_pe)
-    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes,
-                                       search=options.search, stack_profile=options.stack_profile,
-                                       allocate=options.allocate, timestamps=options.timestamps),
+
+    def scenario(phase):
+        return lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, phase=phase,
+                                     search=options.search, stack_profile=options.stack_profile,
+                                     allocate=options.allocate, timestamps=options.timestamps)
+
+    run(options, scenario("write" if options.reboot else None),
+        reboot=scenario("read") if options.reboot else None,
         seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)
