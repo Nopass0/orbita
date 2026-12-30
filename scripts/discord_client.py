@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 
 import deb_command as deb
+import discord_module_report as module
 import source_layout
 import source_reader_probe
 import upstream_apps as upstream
@@ -152,7 +153,7 @@ def archive_members(raw, visit):
     return counts
 
 
-def inventory(raw, work):
+def inventory(raw, work, *, module_report=False):
     images, data = [], {}
 
     def inspect_member(key, item, archive):
@@ -170,7 +171,10 @@ def inventory(raw, work):
                     shutil.copyfileobj(stream, output, 1 << 20)
                 if path.stat().st_size != item.size:
                     raise ValueError("incomplete client image")
-                images.append(dict(name=key.name, **inspect_image(path, item)))
+                image = dict(name=key.name, **inspect_image(path, item))
+                if module_report and key.name == module.NAME:
+                    image["module"] = module.inspect(path, image)
+                images.append(image)
                 path.unlink()
             elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):
                 if suffix in data:
@@ -187,6 +191,8 @@ def inventory(raw, work):
     counts = archive_members(raw, inspect_member)
     if not images:
         raise ValueError("no desktop images")
+    if module_report and sum("module" in image for image in images) != 1:
+        raise ValueError("expected one private library")
     return dict(counts=counts, images=images, resources=data)
 
 
@@ -201,13 +207,13 @@ def fetch(work):
     return source, download
 
 
-def inspect():
+def inspect(*, module_report=False):
     with tempfile.TemporaryDirectory(prefix="orbita-client-") as folder:
         work = Path(folder)
         source, download = fetch(work)
         with tempfile.TemporaryFile(dir=work) as raw:
             size = unpack(source, raw)
-            result = inventory(raw, work)
+            result = inventory(raw, work, module_report=module_report)
         return dict(version=VERSION, download=download, archive_bytes=size,
                     scope="static", launched=False, **result)
 
@@ -215,8 +221,10 @@ def inspect():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--module-report", action="store_true",
+                        help="check the reviewed media library with the local source_module host tool")
     args = parser.parse_args()
-    report = inspect()
+    report = inspect(module_report=args.module_report)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)
         output.write("\n")

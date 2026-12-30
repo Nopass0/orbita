@@ -17,11 +17,14 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 update
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends binutils python3-brotli
-          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client
+      - name: Build the static Orbita module reader
+        run: |
+          cargo build --locked --release -p orbita-build --example source_module
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client test_discord_module_report test_desktop_library_report
       - name: Verify the original distribution and inspect regular files without installing
         run: |
           mkdir -p target
-          /usr/bin/python3 -B scripts/discord_client.py --output target/discord-client.json
+          /usr/bin/python3 -B scripts/discord_client.py --module-report --output target/discord-client.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: discord-client
