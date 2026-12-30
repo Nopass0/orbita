@@ -64,7 +64,8 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
     if ((input[11] & kApiRead) && !(input[11] & kApiSite)) return false;
     if ((input[11] & kApiFilter) && !(input[11] & kApiRead)) return false;
     if ((input[11] & kLateKinds) && !(input[9] & kApiClues)) return false;
-    const auto high = input[11] & ~(kApiSite | kApiRead | kApiFilter | kLateKinds);
+    if ((input[11] & kLateThrow) && !(input[11] & kLateKinds)) return false;
+    const auto high = input[11] & ~(kApiSite | kApiRead | kApiFilter | kLateKinds | kLateThrow);
     const auto count = unsigned(input[10]) | (unsigned(high) << 8);
 #else
     if (input[9] & 0xfe) return false;
@@ -304,6 +305,7 @@ public:
         std::vector<Command> steps;
         if (!commands(input, steps)) return false;
 #ifdef ORBITA_V8_STATIC
+        const bool extra = input[11] & kLateThrow;
         const bool late = input[11] & kLateKinds;
         if (link.seq == 1) late_kinds = late;
         if (late != late_kinds) return false;
@@ -316,13 +318,14 @@ public:
         const bool read = input[11] & kApiRead;
         const bool filter = input[11] & kApiFilter;
         if (requested && link.seq == 1) {
-            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver, misses, site, read, filter);
+            kinds = std::make_unique<ExceptionKinds>(globals, clues, receiver, misses, site, read, filter, extra);
             if (!kinds->capture(vm, ctx)) return false;
         }
         if (requested != bool(kinds) || (kinds && (kinds->globals_enabled() != globals ||
             kinds->clues_enabled() != clues || kinds->receiver_enabled() != receiver ||
             kinds->misses_enabled() != misses || kinds->site_enabled() != site ||
-            kinds->read_enabled() != read || kinds->filter_enabled() != filter))) return false;
+            kinds->read_enabled() != read || kinds->filter_enabled() != filter ||
+            kinds->throw_enabled() != extra))) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();

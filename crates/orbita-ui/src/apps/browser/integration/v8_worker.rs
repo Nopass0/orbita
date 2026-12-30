@@ -38,6 +38,10 @@ impl V8Port for Port {
     fn late_exception_kinds(&self) -> bool {
         self.local && env::var_os("ORBITA_V8_TEST_LATE_KINDS").is_some()
     }
+    #[cfg(feature = "web-request-profile")]
+    fn late_throw(&self) -> bool {
+        self.local && env::var_os("ORBITA_V8_TEST_LATE_THROW").is_some()
+    }
     #[cfg(feature = "web-timing")]
     fn startup_timing(&self) -> bool {
         self.local

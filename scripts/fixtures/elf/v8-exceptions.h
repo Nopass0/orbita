@@ -3,6 +3,7 @@
 #pragma once
 #include "v8-values.h"
 #include "v8-api-clues.h"
+#include <memory>
 
 namespace orbita {
 __attribute__((used,retain,aligned(16)))
@@ -18,6 +19,98 @@ static const char globals_protocol[] = "OBV1:REFGLOBALS1";
 static_assert(sizeof(globals_protocol) - 1 == 16);
 constexpr Byte kReferenceGlobals = 0x10;
 
+// Mark the first non-standard thrown value in a late author batch.
+// No stack trace, author text, file name or argument crosses this boundary.
+__attribute__((used,retain,aligned(16)))
+static const char throw_protocol[] = "OBV1:LATETHROW01";
+static_assert(sizeof(throw_protocol) - 1 == 16);
+constexpr Byte kLateThrow = 0x08;
+
+class LateThrow {
+    enum : Byte {
+        NoValue = 1, Nullish, TextValue, Scalar, Object, Proxy,
+        Error, Eval, URI, Aggregate, Derived, DOM
+    };
+    v8::Global<v8::Value> prototypes[DOM - Error + 1];
+    U32 ordinal = 0;
+    U32 first = 0;
+    bool late = false;
+
+    // The DOM bootstrap defines DOMException as an Error subclass. Inspect
+    // only its own inert name. An author can construct the same error, so
+    // this is a hint about the thrown value, not proof of a failing API.
+    static Byte dom(v8::Isolate *vm, Context ctx, v8::Local<v8::Object> error) {
+        auto key = v8::String::NewFromUtf8Literal(vm, "name");
+        Value raw;
+        if (!error->HasRealNamedProperty(ctx, key).FromMaybe(false)
+            || error->HasRealNamedCallbackProperty(ctx, key).FromMaybe(true)
+            || !error->TryGetWithNoSideEffects(ctx, key).ToLocal(&raw)
+            || !raw->IsString()) return DOM;
+        const auto name = raw.As<v8::String>();
+        static constexpr const char *names[] = {
+            "HierarchyRequestError", "NotFoundError", "NotSupportedError", "InvalidStateError",
+            "QuotaExceededError", "SecurityError", "SyntaxError", "InvalidCharacterError",
+            "DataCloneError", "InvalidAccessError", "AbortError", "NetworkError"
+        };
+        for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+            if (size_t(name->Length()) != std::strlen(names[i])) continue;
+            Text fixed;
+            if (v8::String::NewFromUtf8(vm, names[i]).ToLocal(&fixed)
+                && name->StringEquals(fixed)) return DOM + 1 + i;
+        }
+        return DOM;
+    }
+
+    Byte category(v8::Isolate *vm, Context ctx, Value value) const {
+        if (value.IsEmpty()) return NoValue;
+        if (value->IsNullOrUndefined()) return Nullish;
+        if (value->IsString()) return TextValue;
+        if (value->IsProxy()) return Proxy;
+        if (!value->IsObject()) return Scalar;
+        if (!value->IsNativeError()) return Object;
+        auto object = value.As<v8::Object>();
+        auto proto = object->GetPrototype();
+        if (!proto.IsEmpty()) {
+            for (Byte i = Error; i <= DOM; ++i) {
+                const auto &saved = prototypes[i - Error];
+                if (saved.IsEmpty() || !proto->StrictEquals(saved.Get(vm))) continue;
+                return i == DOM ? dom(vm, ctx, object) : i;
+            }
+        }
+        return Derived;
+    }
+public:
+    void installed(v8::Isolate *vm, Context ctx) {
+        // Resolve only our trusted bootstrap, never repeat after page code.
+        const char *names[] = {"Error", "EvalError", "URIError", "AggregateError", nullptr, "DOMException"};
+        static_assert(sizeof(names) / sizeof(*names) == DOM - Error + 1);
+        auto key = v8::String::NewFromUtf8Literal(vm, "prototype");
+        for (unsigned i = 0; i < DOM - Error + 1; ++i) {
+            Text name;
+            Value ctor, proto;
+            if (names[i] && v8::String::NewFromUtf8(vm, names[i]).ToLocal(&name)
+                && ctx->Global()->Get(ctx, name).ToLocal(&ctor) && ctor->IsFunction()
+                && ctor.As<v8::Object>()->Get(ctx, key).ToLocal(&proto) && proto->IsObject())
+                prototypes[i].Reset(vm, proto);
+        }
+    }
+    void next_batch() { late = true; ordinal = first = 0; }
+    void script() { if (late && ordinal < 0xffff) ++ordinal; }
+    void record(v8::Isolate *vm, Context ctx, const v8::TryCatch &caught) {
+        if (!late || first) return;
+        v8::HandleScope local(vm);
+        using NoScript = v8::Isolate::DisallowJavascriptExecutionScope;
+        NoScript guard(vm, NoScript::THROW_ON_FAILURE);
+        first = (ordinal << 16) | category(vm, ctx, caught.Exception());
+    }
+    void finish(Bytes &response) const {
+        if (!first || response.empty() || response.back() != 0xfd
+            || response.size() + sizeof(first) + 1 > kBody) return;
+        append(response, first);
+        response.push_back(0xf9);
+    }
+};
+
 class ExceptionKinds {
     enum : unsigned { Compile, Module, Reference, Type, Range, Syntax, Other, Count };
     U32 counts[Count]{};
@@ -27,6 +120,7 @@ class ExceptionKinds {
     const bool clues;
     bool receiver, misses, site, read, filter;
     ApiClues api;
+    std::unique_ptr<LateThrow> thrown;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
     // Inspect only an inert own data string. Never call toString, follow
@@ -86,10 +180,11 @@ class ExceptionKinds {
         return Other;
     }
 public:
-    ExceptionKinds(bool globals, bool clues, bool receiver, bool misses, bool site, bool read, bool filter)
+    ExceptionKinds(bool globals, bool clues, bool receiver, bool misses, bool site, bool read, bool filter, bool extra)
         : globals(globals), clues(clues), receiver(receiver), misses(misses), site(site), read(read),
           filter(filter) {
         api.enable_site(site, read, filter);
+        if (extra) thrown = std::make_unique<LateThrow>();
     }
     // Keep only the original intrinsic prototypes. Looking them up again
     // after publication could invoke page code. Late batches have no stack
@@ -99,16 +194,24 @@ public:
         for (auto &word : mask) word = 0;
         receiver = misses = site = read = filter = false;
         api = ApiClues{};
+        if (thrown) thrown->next_batch();
     }
     bool site_enabled() const { return site; }
     bool read_enabled() const { return read; }
     bool filter_enabled() const { return filter; }
     bool misses_enabled() const { return misses; }
-    void installed(v8::Isolate *vm, Context ctx) { if (misses) api.installed(vm, ctx); }
+    bool throw_enabled() const { return bool(thrown); }
+    void installed(v8::Isolate *vm, Context ctx) {
+        if (misses) api.installed(vm, ctx);
+        if (thrown) thrown->installed(vm, ctx);
+    }
     bool receiver_enabled() const { return receiver; }
     bool capture_message() const { return receiver && counts[Type] == 0; }
     bool clues_enabled() const { return clues; }
-    void script() { if (clues) api.script(); }
+    void script() {
+        if (clues) api.script();
+        if (thrown) thrown->script();
+    }
     bool globals_enabled() const { return globals; }
 
     // This is called only on sequence one, before the bootstrap or any JS.
@@ -130,7 +233,11 @@ public:
         // A rejected module evaluation need not have a synchronous exception.
         if (mode == 2 || mode == 6) ++counts[Module];
         else if (compile) ++counts[Compile];
-        else ++counts[classify(vm, ctx, caught)];
+        else {
+            const auto kind = classify(vm, ctx, caught);
+            ++counts[kind];
+            if (kind == Other && thrown) thrown->record(vm, ctx, caught);
+        }
     }
     bool finish(Bytes &response) const {
         // Only the final DONE gets a trailer. A valid JSON document cannot
@@ -145,6 +252,7 @@ public:
         for (auto word : mask) append(response, word);
         response.push_back(0xfe);
         if (clues) api.finish(response, receiver, misses);
+        if (thrown) thrown->finish(response);
     }
 };
 } // namespace orbita

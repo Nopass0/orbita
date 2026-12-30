@@ -1003,11 +1003,11 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-request-profile")]
-    fn web_late_kinds(&self, document: u64, counts: [u32; 16]) {
-        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = counts;
+    fn web_late_kinds(&self, document: u64, counts: [u32; 18]) {
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r] = counts;
         orbita_std::println!(
-            "web-online: js-late-kinds {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+            "web-online: js-late-kinds {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r
         );
     }
 

@@ -98,6 +98,8 @@ struct ScriptErrors {
     exception_kinds: Option<[u32; 7]>,
     reference_globals: Option<u64>,
     api_clues: Option<([u32; 2], [u8; 2])>,
+    #[cfg(feature = "web-request-profile")]
+    late_throw: Option<(u32, u8)>,
     api_receiver: Option<u8>,
     api_misses: Option<[u16; 4]>,
     prototype_site: Option<[u16; 4]>,

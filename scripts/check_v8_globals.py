@@ -87,6 +87,55 @@ def check_clues(worker):
         require(output == LOOKUP + done(1, 2, data), "callback or disclosure of unlisted data")
 
 
+def check_late_thrown(worker):
+    """Additional numeric categories never depend on an author getter or log text."""
+    def batch(seq, steps=(), *, extra=0x18, flush=True):
+        data = bytearray(request(seq, FLAGS | CLUES | (FLUSH if flush else 0), steps))
+        data[15] |= extra
+        return bytes(data)
+
+    def payload(errors=0, ordinal=1, category=0):
+        value = DOM + kinds(others=errors) + mask(0) + clues()
+        return value + (struct.pack("<IB", ordinal << 16 | category, 0xf9) if category else b"")
+
+    prefix = batch(1, BOOT) + REPLY
+    expect = LOOKUP + done(1, 0, payload())
+    # Only the first Other in each reply is classified. Ordinals count
+    # author commands across fragments and start over after each flush.
+    stream = prefix + batch(2, [(0, "let touched=0")], flush=False)
+    functions = [
+        ("throw 'private string'", 3),
+        ("throw 12345", 4),
+        ("throw null", 2),
+        ("throw {get name(){++touched}}", 5),
+        ("throw new Proxy(Error('private'),{getPrototypeOf(){++touched}})", 6),
+        ("throw Error('private')", 7),
+        ("throw EvalError('private')", 8),
+        ("throw URIError('private')", 9),
+        ("throw new AggregateError([])", 10),
+        ("throw new (class extends Error {})", 11),
+        ("throw new DOMException('private','unlisted')", 12),
+        ("throw new DOMException('private','QuotaExceededError')", 17),
+        ("throw new DOMException('private','NetworkError')", 24),
+        ("throw Object.defineProperty(new DOMException(), 'name', {get(){++touched}})", 12),
+        ("throw new Error('private name',{cause:new Proxy({},{get(){++touched}})})", 7),
+    ]
+    expect += done(2)
+    for n, (code, category) in enumerate(functions, 3):
+        stream += batch(n, [(0, code), (0, "throw 1")])
+        expect += done(n, 2, payload(2, 2 if n == 3 else 1, category))
+    end = len(functions) + 3
+    stream += batch(end, [(0, "if (touched) throw 1")])
+    require(run(worker, stream) == expect + done(end, 0, payload()),
+            "unexpected extra throw category or author callback")
+    initial = batch(1, BOOT + [(0, "throw new Error('private')")]) + REPLY
+    require(run(worker, initial) == LOOKUP + done(1, 1, payload(1)), "classified an initial throw")
+    require(not run(worker, batch(1, BOOT, extra=0x08) + REPLY), "accepted unnegotiated throw flag")
+    require(run(worker, prefix + batch(2, extra=0x10)) == LOOKUP + done(1, 0, payload()),
+            "changed late throw negotiation")
+    print("V8_LATE_THROW_PASS  fixed categories, no callbacks and clean batch boundaries")
+
+
 def check_late(worker):
     """No late script can replace the prototypes captured before bootstrap."""
     def tagged(sequence, flags, steps=()):
@@ -780,6 +829,8 @@ def check(worker):
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
         if image.find(b"OBV1:LATEKINDS01") % 16 == 0:
             check_late(worker)
+        if image.find(b"OBV1:LATETHROW01") % 16 == 0:
+            check_late_thrown(worker)
         if image.find(b"OBV1:RECEIVER001") % 16 == 0:
             check_receiver(worker)
         if image.find(b"OBV1:APIMISS0001") % 16 == 0:

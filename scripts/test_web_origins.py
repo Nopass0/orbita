@@ -190,6 +190,20 @@ class OriginTests(TestCase):
         self.assertEqual(result["kinds"]["type"], 1)
         self.assertEqual(result["api_clues"]["type"], dict(
             script=1, operation="read_undefined", api="appendChild", source_kind="inline_classic"))
+        extra = row.rstrip() + " 0 0\n"
+        self.assertEqual(parse(extra), parse(row))
+        other = "web-online: js-late-kinds 2 2 0 2 0 0 0 0 0 0 1 0 0 0 0 0 0"
+        legacy = parse(other + "\n")["first_exception_reply"]
+        self.assertNotIn("first_other", legacy)
+        for category, label in ((1, "empty"), (7, "error"), (11, "derived_error"),
+                                (16, "invalid_state"), (17, "quota_exceeded"), (24, "network")):
+            chosen = parse(f"{other} {2 << 16 | category} 2\n")["first_exception_reply"]
+            self.assertEqual(chosen, dict(legacy, first_other=dict(
+                script=2, category=label, source_kind="external_classic")))
+        for bad in ("1", "0 1", "1 1", "65536 1", "65561 1", "65537 0", "65537 3",
+                    "196609 1", "65537 1 0", "65537 01", "4294967297 1", "unknown 1"):
+            self.assertEqual(parse(f"{other} {bad}\n"), plain)
+        self.assertEqual(parse(row.rstrip() + " 65543 1\n"), plain)
         for bad in [row + row, row + "\n", row.replace("kinds 2", "kinds 3"),
                     row.replace("2 2 0 2", "2 3 0 2"), row.replace("2 2 0 2", "2 2 0 3"),
                     row.replace("2 2 0 2", "2 2 1 2"), row.replace("2 2 0 2", "2 02 0 2"),

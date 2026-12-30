@@ -40,7 +40,7 @@ struct Late {
     last: [u32; 6],
     sources: [u32; 8],
     #[cfg(feature = "web-request-profile")]
-    first_exception: Option<[u32; 16]>,
+    first_exception: Option<[u32; 18]>,
 }
 
 #[derive(Default)]
@@ -108,12 +108,16 @@ impl Session {
                 && let Some(mask) = errors.reference_globals
                 && let Some((codes, sources)) = errors.api_clues
             {
-                let mut row = [0; 16];
+                let mut row = [0; 18];
                 row[..3].copy_from_slice(&[n.replies, n.submitted, errors.submitted]);
                 row[3..10].copy_from_slice(&kinds);
                 row[10..12].copy_from_slice(&[mask as u32, (mask >> 32) as u32]);
                 row[12..14].copy_from_slice(&codes);
-                row[14..].copy_from_slice(&sources.map(u32::from));
+                row[14..16].copy_from_slice(&sources.map(u32::from));
+                if let Some((code, source)) = errors.late_throw {
+                    row[16] = code;
+                    row[17] = u32::from(source);
+                }
                 n.first_exception = Some(row);
             }
             n.submitted = n.submitted.saturating_add(errors.submitted);
@@ -123,7 +127,7 @@ impl Session {
     }
 
     #[cfg(feature = "web-request-profile")]
-    pub(in crate::apps::browser) fn late_exception_counts(&self) -> Option<[u32; 16]> {
+    pub(in crate::apps::browser) fn late_exception_counts(&self) -> Option<[u32; 18]> {
         if !self.native || self.initial {
             return None;
         }
@@ -536,7 +540,7 @@ mod tests {
         #[cfg(feature = "web-request-profile")]
         assert_eq!(
             session.late_exception_counts(),
-            Some([2, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0x11000, 0, 2, 0])
+            Some([2, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0x11000, 0, 2, 0, 0, 0])
         );
         assert_eq!(
             session.late_dom_counts(),

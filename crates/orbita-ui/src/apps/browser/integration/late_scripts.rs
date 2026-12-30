@@ -18,7 +18,29 @@ fn late_exception_codes_reach_the_real_browser_without_publishing_page_text() {
     assert_eq!(tab.session.initial_exception_kinds(), Some([0; 7]));
     let row = tab.session.late_exception_counts().expect("late V8 profile");
     assert_ne!(row[0], 0);
-    assert_eq!(&row[1..], &[0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x1314c, 0, 1]);
+    assert_eq!(&row[1..], &[0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x1314c, 0, 1, 0, 0]);
+    assert!(sys.requests.is_empty());
+}
+
+#[cfg(all(target_os = "linux", feature = "web-request-profile", not(feature = "quickjs")))]
+#[test]
+#[ignore = "requires a trusted local V8 pipe with LATETHROW01"]
+fn late_thrown_dom_error_is_classified_without_copying_page_data() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r#"<script>
+            const s=document.createElement('script');
+            s.textContent='throw new DOMException("local-only", "InvalidStateError")';
+            document.head.appendChild(s);
+        </script>"#,
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.initial_exception_kinds(), Some([0; 7]));
+    let row = tab.session.late_exception_counts().expect("late V8 profile");
+    assert_ne!(row[0], 0);
+    assert_eq!(&row[1..], &[0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x10010, 1]);
     assert!(sys.requests.is_empty());
 }
 

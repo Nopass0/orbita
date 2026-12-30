@@ -137,6 +137,10 @@ impl V8Port for Browser {
     fn late_exception_kinds(&self) -> bool {
         self.2.late_kinds
     }
+    #[cfg(feature = "web-request-profile")]
+    fn late_throw(&self) -> bool {
+        self.2.late_throw
+    }
     #[cfg(feature = "web-online-trace")]
     fn startup_timing(&self) -> bool {
         self.2.timing

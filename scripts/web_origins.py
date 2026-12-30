@@ -152,7 +152,8 @@ JS_WAIT = re.compile(r"web-online: js-wait ([1-9][0-9]{0,19}) ([012])((?: (?:0|[
 WAIT_COST = re.compile(r"web-online: js-cost ([1-9][0-9]{0,19})(?: (?:0|[1-9][0-9]{0,19})){16}")
 JS_DOM = re.compile(r"web-online: js-dom ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){20})")
 JS_LATE_KINDS = re.compile(
-    r"web-online: js-late-kinds ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){16})")
+    r"web-online: js-late-kinds ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){16}"
+    r"(?:(?: (?:0|[1-9][0-9]{0,9})){2})?)")
 JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
 REQUEST_SCRIPT = (
     "fetch_calls", "xhr_sends", "request_constructors", "policy_rejected", "method_or_url_rejected",
@@ -572,6 +573,16 @@ def late_dom_details(line, document, submitted, dom, exceptions):
                 dom_sources=dict(zip(DOM_SOURCE_FIELDS, sources, strict=True)))
 
 
+# LATETHROW01 exposes only a category from this list. It is a hint about
+# the value, without the actual name, message or a stack supplied by the site.
+THROWN_KINDS = (
+    None, "empty", "null_or_undefined", "string", "primitive", "object", "proxy",
+    "error", "eval_error", "uri_error", "aggregate_error", "derived_error", "dom_exception",
+    "hierarchy_request", "not_found", "not_supported", "invalid_state", "quota_exceeded",
+    "security", "syntax", "invalid_character", "data_clone", "invalid_access", "abort", "network",
+)
+
+
 def late_exception(line, document, sample):
     """One fully described V8 batch, adjacent to the same document's DOM counters."""
     matched = JS_LATE_KINDS.fullmatch(line)
@@ -602,15 +613,26 @@ def late_exception(line, document, sample):
         return None
     kinds = dict(zip(KIND_FIELDS, counts, strict=True))
     names = decode_reference_globals(values[10] | values[11] << 32, kinds["reference"])
-    codes, sources = values[12:14], values[14:]
+    codes, sources = values[12:14], values[14:16]
     if names is None or any(source >= len(SOURCE_KINDS) or bool(code) != bool(source)
                             for code, source in zip(codes, sources, strict=True)):
         return None
     hints = decode_api_clues(codes, sources, kinds, here)
     if hints is None:
         return None
-    return dict(reply=reply, submitted_before=before, submitted_here=here,
-                kinds=kinds, reference_globals=names, api_clues=hints)
+    report = dict(reply=reply, submitted_before=before, submitted_here=here,
+                  kinds=kinds, reference_globals=names, api_clues=hints)
+    if len(values) == 18:
+        code, source = values[16:]
+        if code or source:
+            ordinal, category = divmod(code, 1 << 16)
+            if (not kinds["other"] or not 0 < ordinal <= here or source not in (1, 2)
+                    or not 0 < category < len(THROWN_KINDS)
+                    or any(value >> 16 == ordinal for value in codes)):
+                return None
+            report["first_other"] = dict(script=ordinal, source_kind=SOURCE_KINDS[source],
+                                         category=THROWN_KINDS[category])
+    return report
 
 
 def late_script_state(log, document):

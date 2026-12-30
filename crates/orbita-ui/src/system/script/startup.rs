@@ -3,7 +3,7 @@
 //! its DONE contains a string. Only the browser installs an empty mode 3.
 use super::super::{
     V8_API_CLUES, V8_API_MISSES, V8_API_RECEIVER, V8_EXCEPTION_KINDS, V8_REFERENCE_GLOBALS,
-    V8_LATE_KINDS, V8_STARTUP_TIMING,
+    V8_LATE_KINDS, V8_LATE_THROW, V8_STARTUP_TIMING,
 };
 
 #[cfg(feature = "web-timing")]
@@ -51,14 +51,15 @@ impl Fragment {
         let inspected = flags & 0x80 != 0;
         let encoded = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
         // The three high bits select nested prototype diagnostics. Bit 12
-        // independently opts in to the same numeric profile after startup.
-        let prototype_options = packet[11] & (0xe0 | V8_LATE_KINDS);
+        // opts into late counters. Bit 11 refines the first late Other.
+        let prototype_options = packet[11] & (0xe0 | V8_LATE_KINDS | V8_LATE_THROW);
         let count = encoded & !(u16::from(prototype_options) << 8);
         if flags & !(0x81 | V8_EXCEPTION_KINDS | V8_STARTUP_TIMING | V8_REFERENCE_GLOBALS
                      | V8_API_CLUES | V8_API_RECEIVER | V8_API_MISSES) != 0
             || !matches!(prototype_options & 0xe0, 0 | 0x80 | 0xc0 | 0xe0)
             || (prototype_options & 0xe0 != 0 && flags & V8_API_MISSES == 0)
             || (prototype_options & V8_LATE_KINDS != 0 && flags & V8_API_CLUES == 0)
+            || (prototype_options & V8_LATE_THROW != 0 && prototype_options & V8_LATE_KINDS == 0)
             || (flags & V8_API_MISSES != 0 && flags & V8_API_RECEIVER == 0)
             || (flags & V8_API_RECEIVER != 0 && flags & V8_API_CLUES == 0)
             || (flags & V8_API_CLUES != 0 && flags & V8_REFERENCE_GLOBALS == 0)

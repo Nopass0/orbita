@@ -182,6 +182,52 @@ pub(super) fn save_clues(batch: &mut Batch, codes: [u32; 2]) -> Result<(), Fault
     Ok(())
 }
 
+/// Only later batches can append this after the API codes. Other kinds
+/// keep their existing trailers, even on a worker supporting the extension.
+#[cfg(feature = "web-request-profile")]
+pub(super) fn thrown(body: &[u8]) -> Result<(&[u8], Option<u32>), Fault> {
+    if body.last() != Some(&0xf9) {
+        return Ok((body, None));
+    }
+    let (rest, tail) = body.split_last_chunk::<5>().ok_or(Fault::Message)?;
+    if rest.last() != Some(&0xfd) {
+        return Err(Fault::Message);
+    }
+    Ok((rest, Some(word(tail, 0).ok_or(Fault::Message)?)))
+}
+
+#[cfg(feature = "web-request-profile")]
+pub(super) fn save_thrown(batch: &mut Batch, code: Option<u32>, len: usize) -> Result<(), Fault> {
+    let errors = &mut batch.cost.errors;
+    let Some((clues, _)) = errors.api_clues else {
+        return if code.is_none() { Ok(()) } else { Err(Fault::Message) };
+    };
+    let others = errors.exception_kinds.ok_or(Fault::Message)?[6];
+    let Some(value) = code else {
+        // As with the preceding counters a nearly full DOM takes priority.
+        return if others == 0 || HEADER + 4 + len + 5 > V8_REPLY_LIMIT {
+            Ok(())
+        } else {
+            Err(Fault::Message)
+        };
+    };
+    let ordinal = value >> 16;
+    if others == 0 || ordinal == 0 || ordinal > errors.submitted
+        || !(1..=24).contains(&(value & 0xffff))
+        || clues.iter().any(|clue| clue >> 16 == ordinal)
+        || batch.source_kinds.len() != errors.submitted as usize
+    {
+        return Err(Fault::Message);
+    }
+    let source = batch.source_kinds[ordinal as usize - 1] as u8;
+    if !matches!(source, 1 | 2) {
+        // Module errors are counted separately and cannot yield a hint.
+        return Err(Fault::Message);
+    }
+    errors.late_throw = Some((value, source));
+    Ok(())
+}
+
 /// Globals follow the higher priority trailers. A negotiated
 /// trailer can be absent only when the reply is already near capacity.
 pub(super) fn globals(body: &[u8], timed: bool) -> Result<(&[u8], Option<u64>), Fault> {
@@ -499,6 +545,38 @@ mod tests {
             save_receiver(&mut batch, code).unwrap();
             assert_eq!(batch.cost.errors.api_receiver, Some(code));
         }
+    }
+
+    #[cfg(feature = "web-request-profile")]
+    #[test]
+    fn late_throw_requires_an_unclaimed_classic_ordinal_and_a_known_category() {
+        let mut batch = Batch::default();
+        batch.boot();
+        for (module, external) in [(false, false), (true, true), (false, true)] {
+            batch.script("u".into(), "x".into(), module, external, None);
+        }
+        batch.cost.errors.submitted = 3;
+        batch.cost.errors.exception_kinds = Some([0, 0, 0, 1, 0, 0, 1]);
+        let code = 0x30011;
+        assert!(save_thrown(&mut batch, Some(code), 1).is_err());
+        batch.cost.errors.api_clues = Some(([0, 0x10000], [0, 1]));
+        for invalid in [0, 17, 0x10011, 0x20011, 0x30000, 0x30019, 0x40011, u32::MAX] {
+            assert!(save_thrown(&mut batch, Some(invalid), 1).is_err());
+        }
+        let len = V8_REPLY_LIMIT - HEADER - 4 - 5;
+        assert!(save_thrown(&mut batch, None, len).is_err());
+        save_thrown(&mut batch, None, len + 1).unwrap();
+        assert!(batch.cost.errors.late_throw.is_none());
+        assert!(thrown(&[0xf9]).is_err());
+        assert!(thrown(&[0xfc, 17, 0, 3, 0, 0xf9]).is_err());
+        let packet = [0xfd, 17, 0, 3, 0, 0xf9];
+        let (rest, hint) = thrown(&packet).unwrap();
+        assert_eq!((rest, hint), (&packet[..1], Some(code)));
+        batch.cost.errors.exception_kinds = Some([0, 0, 0, 1, 0, 0, 0]);
+        assert!(save_thrown(&mut batch, hint, packet.len()).is_err());
+        batch.cost.errors.exception_kinds = Some([0, 0, 0, 1, 0, 0, 1]);
+        save_thrown(&mut batch, hint, packet.len()).unwrap();
+        assert_eq!(batch.cost.errors.late_throw, Some((code, 2)));
     }
 
     #[test]

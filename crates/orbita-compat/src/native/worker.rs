@@ -19,6 +19,8 @@ pub struct ScriptProtocols {
     pub exception_kinds: bool,
     /// Per-batch kind, global and API codes after the initial publication.
     pub late_kinds: bool,
+    /// Fixed thrown-value category and source ordinal for a late classic script.
+    pub late_throw: bool,
     /// Per-phase numeric timings for the first browser batch only.
     pub timing: bool,
     /// A fixed, public Web API bitset on the diagnostic exception channel.
@@ -67,6 +69,7 @@ impl ScriptProtocols {
             stepping,
             exception_kinds,
             late_kinds,
+            late_throw,
             timing,
             globals,
             clues,
@@ -85,6 +88,7 @@ impl ScriptProtocols {
             && stepping
             && exception_kinds
             && late_kinds
+            && late_throw
             && timing
             && globals
             && clues
@@ -112,6 +116,7 @@ impl ScriptProtocols {
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
                     b"OBV1:LATEKINDS01" => protocols.late_kinds = true,
+                    b"OBV1:LATETHROW01" => protocols.late_throw = true,
                     b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:APICLUES001" => protocols.clues = true,
@@ -134,6 +139,7 @@ impl ScriptProtocols {
         protocols.globals &= protocols.exception_kinds;
         protocols.clues &= protocols.globals;
         protocols.late_kinds &= protocols.clues;
+        protocols.late_throw &= protocols.late_kinds;
         protocols.receiver &= protocols.clues;
         protocols.misses &= protocols.receiver;
         protocols.prototype_site &= protocols.misses;
@@ -284,6 +290,11 @@ mod tests {
         let read = b"OBV1:PROTOREAD01";
         let filter = b"OBV1:PROTOFILT01";
         let late = b"OBV1:LATEKINDS01";
+        let thrown = b"OBV1:LATETHROW01";
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(thrown, 1)]).late_throw);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(late, 1), segment(thrown, 3)]).late_throw);
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(late, 1)]).late_kinds);
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
                         segment(late, 3)]).late_kinds);
@@ -310,8 +321,9 @@ mod tests {
                 segment(read, 1),
                 segment(filter, 1),
                 segment(late, 1),
+                segment(thrown, 1),
             ]);
-            assert!(current.late_kinds);
+            assert!(current.late_kinds && current.late_throw);
             assert_eq!(current.found_all(), flags == 1);
             assert_eq!(current.prototype_filter, flags == 1);
             assert_eq!(current.prototype_read, flags == 1);

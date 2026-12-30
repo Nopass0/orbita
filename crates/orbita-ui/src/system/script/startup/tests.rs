@@ -124,6 +124,27 @@ fn late_codes_require_api_diagnostics_and_consistent_fragment_flags() {
 }
 
 #[test]
+fn late_throw_refines_only_the_negotiated_late_profile() {
+    let mut start = START.to_vec();
+    let mut next = NEXT.to_vec();
+    start[9] = 0x58;
+    next[9] = 0x58;
+    start[11] |= 0x08;
+    assert!(Fragment::first(&start).is_none());
+    start[11] |= 0x10;
+    if !cfg!(feature = "web-request-profile") {
+        assert!(Fragment::first(&start).is_none());
+        return;
+    }
+    next[11] |= 0x10;
+    assert!(!Fragment::first(&start).unwrap().advance(&next));
+    next[11] |= 0x08;
+    assert!(Fragment::first(&start).unwrap().advance(&next));
+    start[11] ^= 0x08;
+    assert!(!Fragment::first(&start).unwrap().advance(&next));
+}
+
+#[test]
 fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
     let mut start = START.to_vec();
     start[9] = 0x40;

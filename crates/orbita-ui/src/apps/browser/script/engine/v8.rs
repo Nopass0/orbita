@@ -303,6 +303,9 @@ impl Remote {
             let mut data = packet;
             if self.late_kinds {
                 data[HEADER + 2] |= crate::system::V8_LATE_KINDS;
+                if self.port.late_throw() {
+                    data[HEADER + 2] |= crate::system::V8_LATE_THROW;
+                }
             }
             if self.exception_kinds || self.late_kinds {
                 data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
@@ -398,6 +401,14 @@ impl Remote {
                     return Ok(Action::Waiting);
                 }
                 let body = &data[4..];
+                #[cfg(feature = "web-request-profile")]
+                let expect_throw = self.late_kinds && !self.exception_kinds && self.port.late_throw();
+                #[cfg(feature = "web-request-profile")]
+                let (body, thrown) = if expect_throw {
+                    kinds::thrown(body)?
+                } else {
+                    (body, None)
+                };
                 #[cfg(feature = "web-timing")]
                 let expect_globals = (self.exception_kinds || self.late_kinds) && self.port.reference_globals();
                 #[cfg(feature = "web-timing")]
@@ -455,6 +466,10 @@ impl Remote {
                 #[cfg(feature = "web-timing")]
                 if let Some(codes) = clues {
                     kinds::save_clues(batch, codes)?;
+                }
+                #[cfg(feature = "web-request-profile")]
+                if expect_throw {
+                    kinds::save_thrown(batch, thrown, data.len() - 4)?;
                 }
                 #[cfg(feature = "web-timing")]
                 if let Some(code) = receiver {
