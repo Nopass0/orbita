@@ -1386,6 +1386,45 @@ cargo test --locked -p orbita-apk --lib --features storage signed_startup_inputs
 cargo test --locked -p orbita-apk --lib --features storage signed_application_inputs
 ```
 
+#### Проверка AppRead в Orbita Phone
+
+Для отдельного теста соберите `gui_workflow_disk` из той же версии, что и
+образ. Действие `seed-android-apkread` помещает на новый том только
+`Загрузки/AppRead.apk`. Флаг `--startup-read` выбирает этот пример.
+Без флага сценарий по-прежнему проверяет ApkPaths.
+
+```sh
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+python3 -B -m unittest discover -s scripts -p 'test_qemu_apk_apkpaths.py'
+python3 -B scripts/qemu-apk-apkpaths.py --startup-read --arm --ram 768 \
+  --image "$IMAGE" --verifier target/release/examples/gui_workflow_disk \
+  --out target/apkread-arm
+python3 -B scripts/qemu-apk-apkpaths.py --startup-read --efi "$EFI" \
+  --verifier target/release/examples/gui_workflow_disk --out target/apkread-x64
+```
+
+[Сценарий](../scripts/qemu-apk-apkpaths.py) проверяет контрольную
+сумму подписанного APK, отсутствие исполнения до
+**Open**, журнал изолированных событий и видимые кнопки. Тест сравнивает
+всю запись личного состояния с ожидаемыми байтами. Одинаковая надпись
+**Header verified** при сохранении и следующем открытии сопровождается
+разными записями. Результат чтения сохраняется только после нового входа
+в `Application.onCreate`.
+
+| Действие | Состояние `header.bin` | Размер записи | Вызовы служб и шаги Application |
+| --- | --- | ---: | --- |
+| Первое открытие | Отсутствует | 265 Б | 68 и 71 |
+| Save header | Четыре байта ZIP | 284 Б | Окно остаётся открытым |
+| Повторное открытие | Прочитаны четыре байта | 326 Б | 83 и 87 |
+| Clear | Удалён | 307 Б | Окно остаётся открытым |
+| Третье открытие | Отсутствует | 307 Б | 68 и 71 |
+
+При первом и третьем открытии выполняется обработчик отсутствующего
+файла. Очистка сохраняет ранее записанные настройки. Значения
+`count=4` и `signature=75` после очистки относятся к предыдущему
+успешному чтению. Журнал подтверждает, какой путь был пройден при
+каждом открытии. Скриншоты и `result.json` остаются в каталоге `--out`.
+
 В подписанном Telegram FOSS 49279 метод `getFilesDirFixed` до десяти раз
 вызывает `getFilesDir()`. При десяти пустых ответах собирает путь
 из `getApplicationInfo().dataDir` и строки `files`, затем вызывает

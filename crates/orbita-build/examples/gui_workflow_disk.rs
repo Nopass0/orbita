@@ -502,7 +502,7 @@ fn main() {
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
         | "seed-android-choice" | "seed-android-caption" | "seed-android-fields"
-        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths" | "seed-android-opentext" | "seed-android-folio" | "seed-android-leaf" | "seed-android-byline"
+        | "seed-android-toolbar" | "seed-android-bootslots" | "seed-android-apkpaths" | "seed-android-apkread" | "seed-android-opentext" | "seed-android-folio" | "seed-android-leaf" | "seed-android-byline"
         | "seed-android-document" | "seed-android-measure" | "seed-android-intervals" | "seed-android-blocks" | "seed-android-png-info" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
@@ -572,6 +572,8 @@ fn main() {
                 } else {
                     ("/home/user/Загрузки/OpenText.apk", include_bytes!("../../orbita-apk/tests/opentext/OpenText.apk"))
                 }
+            } else if action == "seed-android-apkread" {
+                ("/home/user/Загрузки/AppRead.apk", include_bytes!("../../orbita-apk/tests/apkpaths/read/AppRead.apk"))
             } else if action == "seed-android-apkpaths" {
                 ("/home/user/Загрузки/ApkPaths.apk", include_bytes!("../../orbita-apk/tests/apkpaths/ApkPaths.apk"))
             } else if action == "seed-android-bootslots" {

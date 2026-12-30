@@ -101,3 +101,82 @@ class AndroidApkPaths(TestCase):
                 case["time"], "monotonic", side_effect=[0, 1, 46]):
             with self.assertRaises(TimeoutError):
                 snapshot(lambda _: before, "saved")
+
+    def test_startup_read_pins_own_fixture_and_preserves_default_route(self):
+        apk = case["READ_APK"]
+        self.assertNotEqual(apk, case["APK"])
+        self.assertNotEqual(case["READ_SHA256"], case["SHA256"])
+        self.assertEqual(hashlib.sha256(apk.read_bytes()).hexdigest(), case["READ_SHA256"])
+        with ZipFile(apk) as package:
+            dex = package.read("classes.dex")
+            for name in (b"openFileInput", b"Ljava/io/IOException;", b"header.bin",
+                         b"signature", b"magic", b"count"):
+                self.assertIn(name, dex)
+        for arm in (True, False):
+            argv = ["apkpaths", "--startup-read", "--out", "target/read"] + (["--arm"] if arm else [])
+            check = Mock()
+            with patch.dict(trace.release, check=check), patch.object(sys, "argv", argv):
+                case["main"]()
+            args = check.call_args
+            self.assertEqual(args.args[2], apk)
+            self.assertEqual(args.kwargs["seed"], "seed-android-apkread")
+            self.assertEqual(args.kwargs["source"], "/home/user/Загрузки/AppRead.apk")
+            self.assertEqual(args.kwargs["saved"], case["SAVED"])
+            with patch.object(trace, "exercise") as exercise:
+                args.kwargs["runner"](None, None, None, apk.read_bytes())
+            options = exercise.call_args.kwargs
+            self.assertEqual(options["arm"], arm)
+            self.assertEqual(options["marker"], "APKREAD_CHECK")
+            self.assertEqual(options["digest"], case["READ_SHA256"])
+            self.assertEqual(options["source"], args.kwargs["source"])
+            self.assertEqual(options["steps"], case["READ_STEPS"])
+            self.assertTrue(options["snapshot"].keywords["startup_read"])
+
+    def test_terminal_catch_has_different_trace_from_a_successful_read(self):
+        sequence = tuple(pair for *_, events in case["READ_STEPS"] for pair in events)
+        self.assertEqual(sequence, ((68, 71), (2, 2), (54, 70), (76, 118),
+                                    (83, 87), (2, 2), (69, 108), (50, 65),
+                                    (68, 71), (2, 2), (54, 70)))
+        for arm in (True, False):
+            if arm:
+                log = trace.arm_fixture.READY + "\n" + "\n".join(
+                    f"ARM64 APK EL0 code=128 calls={calls} steps={steps}"
+                    for calls, steps in sequence)
+            else:
+                log = "UEFI entry reached\nandroid offloaded to AP worker\n" + "\n".join(
+                    f"native: Android ring3 pid={pid} code=128 calls={calls} steps={steps} elapsed_ms=0"
+                    for pid, (calls, steps) in enumerate(sequence, 1))
+            trace.audit(log, arm, sequence)
+            with self.assertRaises(RuntimeError):
+                trace.audit(log, arm, sequence[:4] + ((68, 71),) + sequence[5:])
+
+    def test_startup_reads_only_the_saved_header_and_preserves_preferences_after_clear(self):
+        # Independently obtained from the signed package in the native Rust
+        # storage adapter. "saved" and "reopened" display the same caption
+        # but must differ on disk. A cached frame cannot satisfy this test.
+        expected = (
+            ("opened", False, False, 265, "ab721bee3f983e7ac941c24fd991daf33eab3678f99983332cec482694d74d4f"),
+            ("saved", True, False, 284, "d1fb371cb1e07d77342825e6d16c0f4686a988be8f0273abe47c7ebd6e014868"),
+            ("reopened", True, True, 326, "2f971171015745d5a4e64e5ab63fdb4201dc32c82e6522c3ebe905bcb98d2637"),
+            ("cleared", False, True, 307, "9e31003062b5394bb23080ec590377552bc31da66e60d3f7dbc400bbcdd25354"),
+            ("rechecked", False, True, 307, "9e31003062b5394bb23080ec590377552bc31da66e60d3f7dbc400bbcdd25354"),
+        )
+        for stage, saved, observed, length, digest in expected:
+            raw = case["record"](saved, startup_read=True, observed=observed)
+            report = case["snapshot"](lambda _: raw, stage, startup_read=True)
+            self.assertEqual((report["bytes"], report["sha256"]), (length, digest))
+            self.assertEqual(report["magic"], 80)
+            self.assertEqual(report["header.bin"], "504b0304" if saved else None)
+            self.assertEqual(report.get("count"), 4 if observed else None)
+            self.assertEqual(report.get("signature"), 75 if observed else None)
+        success = case["record"](True, startup_read=True, observed=True)
+        for bad in (case["record"](True), success[:-1], success + b"x",
+                    success.replace(b"signature\x00K", b"signature\x00x"),
+                    success.replace(b"count\x00\x04", b"count\x00\x03")):
+            with self.assertRaises(RuntimeError):
+                case["snapshot"](lambda _: bad, "reopened", startup_read=True)
+        stale = case["record"](True, startup_read=True)
+        with patch.object(case["time"], "sleep"), patch.object(
+                case["time"], "monotonic", side_effect=[0, 1, 46]):
+            with self.assertRaises(TimeoutError):
+                case["snapshot"](lambda _: stale, "reopened", startup_read=True)
