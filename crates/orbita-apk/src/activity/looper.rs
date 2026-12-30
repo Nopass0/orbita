@@ -4,11 +4,40 @@ use super::*;
 use crate::dex::{Clock, LooperOp};
 use listeners::{Bound, MAX_HANDLERS};
 
+// Keep only stable screen handles and the original checked Runnable.
+// A listener slot index can be reused on the next turn of the event loop.
+#[derive(Clone)]
+enum Token {
+    Handle(Value),
+    Runnable(Arc<Bound>),
+}
+
 #[derive(Clone)]
 struct Message {
     due: u64,
     handler: u32,
     task: Arc<Bound>,
+    token: Option<Token>,
+}
+
+impl Message {
+    fn matches(&self, filter: Option<&Token>) -> bool {
+        match (filter, self.token.as_ref()) {
+            (None, _) => true,
+            (Some(Token::Runnable(a)), Some(Token::Runnable(b))) => Arc::ptr_eq(a, b),
+            (Some(Token::Handle(a)), Some(Token::Handle(b))) => a == b,
+            _ => false,
+        }
+    }
+    fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        let extra = match &self.token {
+            Some(Token::Runnable(task)) => Some(task),
+            _ => None,
+        };
+        self.task
+            .values()
+            .chain(extra.into_iter().flat_map(|task| task.values()))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -35,24 +64,40 @@ impl Queue {
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.messages.iter().flat_map(|m| m.task.values())
+        self.messages.iter().flat_map(Message::values)
     }
 
-    fn post(&mut self, handler: u32, task: Arc<Bound>, due: u64, front: bool) -> bool {
+    fn post(&mut self, message: Message, front: bool) -> bool {
         if self.messages.len() >= MAX_HANDLERS || self.messages.try_reserve(1).is_err() {
             return false;
         }
         let at = if front {
             0
         } else {
-            self.messages.partition_point(|m| m.due <= due)
+            self.messages.partition_point(|m| m.due <= message.due)
         };
-        self.messages.insert(at, Message { due, handler, task });
+        self.messages.insert(at, message);
         true
     }
 }
 
 impl State {
+    fn message_token(&self, p: &Program, budget: &Budget, value: Value) -> Result<Option<Token>> {
+        let token = match value {
+            Value::Int(0) => return Ok(None),
+            Value::Listener(_) => Token::Runnable(budget.task(p, self, value)?),
+            Value::Object(id) => {
+                self.object(id)?;
+                Token::Handle(value)
+            }
+            Value::Handler(id) if self.main_queue.contains(id) => Token::Handle(value),
+            Value::This if self.attached => Token::Handle(value),
+            Value::MainLooper | Value::Application => Token::Handle(value),
+            _ => return Err(Bad),
+        };
+        Ok(Some(token))
+    }
+
     pub(super) fn looper_call(
         &mut self,
         p: &Program,
@@ -83,16 +128,32 @@ impl State {
                 return Ok(None);
             }
             (Get, [Value::Handler(id)]) if self.main_queue.contains(*id) => Value::MainLooper,
+            (Clear, [Value::Handler(id), key]) if self.main_queue.contains(*id) => {
+                let key = self.message_token(p, budget, *key)?;
+                self.main_queue
+                    .messages
+                    .retain(|m| m.handler != *id || !m.matches(key.as_ref()));
+                return Ok(None);
+            }
             (
-                Post | Front | Delayed | AtTime | Remove | Has,
+                Post | Front | Delayed | AtTime | DelayedToken | AtTimeToken | Remove | RemoveToken
+                | Has,
                 [Value::Handler(id), callback, tail @ ..],
             ) if self.main_queue.contains(*id) => {
                 let task = budget.task(p, self, *callback)?;
-                let same = |m: &Message| m.handler == *id && Arc::ptr_eq(&m.task, &task);
-                if !op.timed() && !tail.is_empty() {
+                let (token, tail) = if op.with_token() {
+                    let (key, remaining) = tail.split_first().ok_or(Bad)?;
+                    (self.message_token(p, budget, *key)?, remaining)
+                } else {
+                    (None, tail)
+                };
+                let same = |m: &Message| {
+                    m.handler == *id && Arc::ptr_eq(&m.task, &task) && m.matches(token.as_ref())
+                };
+                if op.pairs() == 0 && !tail.is_empty() {
                     return Err(Bad);
                 }
-                if op == Remove {
+                if matches!(op, Remove | RemoveToken) {
                     self.main_queue.messages.retain(|m| !same(m));
                     return Ok(None);
                 }
@@ -101,12 +162,13 @@ impl State {
                         self.main_queue.messages.iter().any(same),
                     ))));
                 }
-                let when = if op.timed() {
+                let when = if op.pairs() != 0 {
                     wide::value(tail)?.max(0) as u64
                 } else {
                     0
                 };
-                let due = if matches!(op, AtTime | Front) {
+                let absolute = matches!(op, AtTime | AtTimeToken | Front);
+                let due = if absolute {
                     when
                 } else {
                     let Value::Long(now) = budget.time(Clock::Awake, true, &[])? else {
@@ -119,10 +181,13 @@ impl State {
                         .ok_or(Error::Limit)?
                 };
                 Value::Int(i32::from(self.main_queue.post(
-                    *id,
-                    task,
-                    due,
-                    matches!(op, AtTime | Front) && due == 0,
+                    Message {
+                        handler: *id,
+                        task,
+                        due,
+                        token,
+                    },
+                    absolute && due == 0,
                 )))
             }
             _ => return Err(Bad),
@@ -304,6 +369,75 @@ mod tests {
         assert_eq!(call(Has, a), no);
         assert_eq!(call(Has, z), yes);
         assert_eq!(app.state.main_queue.messages.len(), 3);
+    }
+
+    #[test]
+    fn main_queue_tokens_track_object_identity_across_events_and_targets() {
+        use LooperOp::*;
+        let mut app = activity();
+        tap(&mut app);
+        let first = app.state.main_queue.messages[0].clone();
+        let second = app.state.main_queue.messages[1].clone();
+        let h = Value::Handler(first.handler);
+        let other = Value::Handler(2);
+        let view = Value::Object(app.views[0].object);
+        let make = |state: &State, task: &Message, b: &mut Budget| {
+            task.task.task_frame(&app.program, state, b).unwrap()
+        };
+        let mut b = Budget::new(&app.state).unwrap();
+        b.executor = Some(Box::new(Awake));
+        let mut frame = make(&app.state, &first, &mut b);
+        make(&app.state, &second, &mut b);
+        let a = Value::Listener(0);
+        let z = Value::Listener(1);
+        let [l, r] = wide::words(137);
+        let mut call = |op, params: &[Value]| {
+            app.state
+                .looper_call(&app.program, op, params, &b, &mut frame)
+        };
+        let yes = Ok(Some(Value::Int(1)));
+        assert_eq!(call(DelayedToken, &[h, z, a, l, r]), yes);
+        assert_eq!(call(DelayedToken, &[h, a, a, l, r]), yes);
+        assert_eq!(call(DelayedToken, &[other, z, a, l, r]), yes);
+        for bad in [
+            Value::Int(1),
+            Value::NewHandler(1),
+            Value::Handler(0),
+            Value::Listener(23),
+            Value::Object(usize::MAX),
+        ] {
+            assert_eq!(call(AtTimeToken, &[h, z, bad, l, r]), Err(Bad));
+            assert_eq!(call(Clear, &[h, bad]), Err(Bad));
+        }
+        assert_eq!(call(DelayedToken, &[h, a, l, r]), Err(Bad));
+        assert_eq!(call(DelayedToken, &[h, a, view, r, l]), Err(Bad));
+        let [l, r] = wide::words((NOW + 555) as i64);
+        assert_eq!(call(AtTimeToken, &[h, z, view, l, r]), yes);
+        assert_eq!(app.state.main_queue.messages.len(), 6);
+        assert_eq!(app.state.main_queue.messages[1].due, NOW + 137);
+        assert_eq!(app.state.main_queue.messages[4].due, NOW + 555);
+        assert_eq!(app.state.main_queue.values().count(), 18);
+        // Recreate the original objects in the opposite order. Slot zero
+        // now names a different Runnable with the same DEX constructor.
+        let mut b2 = Budget::new(&app.state).unwrap();
+        let mut next = make(&app.state, &second, &mut b2);
+        make(&app.state, &first, &mut b2);
+        let mut cancel = |op, params: &[Value]| {
+            assert_eq!(
+                app.state
+                    .looper_call(&app.program, op, params, &b2, &mut next),
+                Ok(None)
+            );
+            app.state.main_queue.messages.len()
+        };
+        assert_eq!(cancel(Clear, &[h, a]), 6);
+        assert_eq!(cancel(RemoveToken, &[h, a, z]), 5);
+        assert_eq!(cancel(Clear, &[h, z]), 4);
+        assert_eq!(cancel(Clear, &[h, Value::This]), 4);
+        assert_eq!(cancel(Clear, &[h, view]), 3);
+        assert_eq!(cancel(Clear, &[h, Value::Int(0)]), 1);
+        assert_eq!(cancel(Clear, &[other, z]), 0);
+        assert_eq!(app.main_deadline_ms(), None);
     }
 
     #[test]

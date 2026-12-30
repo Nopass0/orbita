@@ -1174,10 +1174,8 @@ impl Compiler<'_> {
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
                         if let Call::Looper(op) = info.call
                             && (width.result
-                                || width.pairs(false) != if op.timed() { 0b100 } else { 0 }
-                                || (op.timed()
-                                    && (argc != 4
-                                        || args[..2].iter().any(|r| args[2..4].contains(r)))))
+                                || width.pairs(false) != op.pairs()
+                                || !op.valid_words(&args[..usize::from(argc)]))
                         {
                             return Err(Bad);
                         }

@@ -2053,7 +2053,7 @@ impl State {
                             p.methods.get(id).and_then(Option::as_ref).ok_or(Bad)?.pairs
                         }
                         Call::LongString => 1,
-                        Call::Looper(op) if op.timed() => 0b100,
+                        Call::Looper(op) => op.pairs(),
                         Call::Strings(crate::dex::StringOp::AppendLong) => 0b10,
                         _ => 0,
                     };
