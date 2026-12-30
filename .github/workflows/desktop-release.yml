@@ -259,9 +259,11 @@ jobs:
             test -f "$frame" || continue
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
+          # With irregular intervals, reordered frames can put the last PTS
+          # beyond the duration advertised by the MP4 container.
           if [[ -f target/proof/capture.ffconcat ]]; then
             ffmpeg -nostdin -xerror -v error -f concat -safe 1 -i target/proof/capture.ffconcat \
-              -fps_mode vfr -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart \
+              -fps_mode vfr -an -c:v libx264 -bf 0 -pix_fmt yuv420p -threads 2 -movflags +faststart \
               -n target/proof/launch.mp4
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
