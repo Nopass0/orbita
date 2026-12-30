@@ -646,13 +646,10 @@ impl Machine<'_> {
         if flags & 3 != 0 {
             self.fs.promote(&key)?;
         }
-        let offset = if flags & 1024 != 0 && task_file.is_none() && info.is_none() {
-            self.fs.file(&key)?.len()
-        } else {
-            0
-        };
+        // Linux applies O_APPEND at each write. A fresh description starts
+        // at zero, so opening it never needs a copy of the file contents.
         // O_CREAT, O_EXCL and O_TRUNC are not persistent status flags.
-        let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
+        let mut desc = Descriptor::new(key, 0, flags & !(64 | 128 | 512));
         if desc.path == "/proc" && directory {
             desc.proc_data = Some(ProcFile::ProcRoot(self.family.pid()));
         } else if desc.path == fdlinks::DIRECTORY && directory {
@@ -1919,6 +1916,7 @@ mod tests {
         m.vm.write(src, &block).unwrap();
         let fd = m.files(2, [p, 2 | 1024, 0, 0, 0, 0]).unwrap();
         let cursor = m.files(8, [fd, 0, 1, 0, 0, 0]).unwrap();
+        assert_eq!(cursor, 0);
         m.vm.protect(p + 4096, 4096, 0).unwrap();
         assert_eq!(m.files(1, [fd, src, 8192, 0, 0, 0]), Err(14));
         assert_eq!(m.fs.file("/data").unwrap().as_slice(), b"old");

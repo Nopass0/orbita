@@ -86,6 +86,8 @@ impl Drop for Chunk {
 pub(crate) struct File {
     chunks: Vec<Rc<Chunk>>,
     len: usize,
+    #[cfg(test)]
+    pub(crate) bytes_read: Cell<usize>,
 }
 
 impl File {
@@ -106,6 +108,8 @@ impl File {
         Ok(Self {
             chunks,
             len: self.len,
+            #[cfg(test)]
+            bytes_read: Cell::default(),
         })
     }
 
@@ -123,6 +127,8 @@ impl File {
             let off = pos % PAGE;
             let take = (n - done).min(PAGE - off);
             visit(done, &page[off..off + take])?;
+            #[cfg(test)]
+            self.bytes_read.set(self.bytes_read.get().saturating_add(take));
             done += take;
         }
         Ok(n)

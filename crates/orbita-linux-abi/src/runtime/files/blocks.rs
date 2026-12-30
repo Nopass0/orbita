@@ -276,3 +276,31 @@ fn a_live_snapshot_and_failed_copy_keep_each_original_charge() {
     assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
     assert_eq!((physical.get(), heap.get()), (0, 0));
 }
+
+#[test]
+fn append_opens_at_zero_and_follows_the_latest_end_through_a_hard_link() {
+    let mut root = Store::new();
+    let (mut m, p, fd, live) = open(&mut root, 16);
+    let heap = m.fs.test_heap_blocks(2, usize::MAX);
+    assert_eq!(m.files(77, [fd, MIB + 1, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(86, [p, p + 5, 0, 0, 0, 0]), Ok(0));
+    let flags = 2 | 1024;
+    let first = m.files(2, [p, flags, 0, 0, 0, 0]).unwrap();
+    let second = m.files(257, [(-100i64) as u64, p + 5, flags, 0, 0, 0]).unwrap();
+    assert_eq!(m.files(8, [first, 0, 1, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(8, [second, 0, 1, 0, 0, 0]), Ok(0));
+    assert_eq!(m.fs.block(KEY).unwrap().bytes_read.get(), 0);
+    assert_eq!(m.files(0, [first, p + 64, 4, 0, 0, 0]), Ok(4));
+    assert_eq!(m.vm.read(p + 64, 4).unwrap(), b"seed");
+    assert_eq!(m.files(8, [first, 0, 1, 0, 0, 0]), Ok(4));
+    assert_eq!(m.files(1, [first, p, 4, 0, 0, 0]), Ok(4));
+    assert_eq!(m.files(8, [first, 0, 1, 0, 0, 0]), Ok(MIB + 5));
+    assert_eq!(m.files(8, [second, 0, 1, 0, 0, 0]), Ok(0));
+    assert_eq!(m.files(1, [second, p + 5, 4, 0, 0, 0]), Ok(4));
+    assert_eq!(m.files(8, [second, 0, 1, 0, 0, 0]), Ok(MIB + 9));
+    assert_eq!(m.fs.block(KEY).unwrap().bytes_read.get(), 4);
+    assert_eq!((live.get(), heap.get()), (16, 1));
+    assert_eq!(m.files(17, [fd, p + 64, 8, MIB + 1, 0, 0]), Ok(8));
+    assert_eq!(m.vm.read(p + 64, 8).unwrap(), b"blobcopy");
+    assert_eq!(m.fs.block(KEY).unwrap().bytes_read.get(), 12);
+}
