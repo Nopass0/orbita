@@ -1234,6 +1234,8 @@ def main():
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--stack-steps", action="store_true",
                         help="with --v8-inspector --stack, enter nested calls and step out")
+    parser.add_argument("--record-journal", action="store_true",
+                        help="save a silent recording of the local V8 journal fixture")
     parser.add_argument("--v8-journal", action="store_true",
                         help="require direct ORBIMG execution for --journal or --storage")
     parser.add_argument("--v8-inspector", action="store_true",
@@ -1265,6 +1267,8 @@ def main():
         parser.error("build gui_workflow_disk or provide --verifier")
     if args.stack_steps and not (args.v8_inspector and args.stack):
         parser.error("--stack-steps requires --v8-inspector --stack")
+    if args.record_journal and not (args.v8_journal and args.journal):
+        parser.error("--record-journal requires --journal and --v8-journal")
     if args.v8_journal and not (args.journal or args.storage):
         parser.error("--v8-journal requires --journal or --storage")
     if args.v8_inspector and not (args.sources or args.stack):
@@ -1406,9 +1410,21 @@ def main():
             machine = {"cpus": 2, "memory_mib": 3072} if native else {}
             if args.memory_mib is not None:
                 machine["memory_mib"] = args.memory_mib
-            run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
-                seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone,
-                **machine)
+
+            def trial(qmp, out, root, reader):
+                if not args.record_journal:
+                    return exercise(qmp, out, root, server, reader, args.phone)
+                from web_recording import recording
+                # Do not sample the firmware or the scanout mode change.
+                gui["wait_ready"](root / "serial.log", "software", 100)
+                gui["wait_for_gui_cycles"](root / "serial.log", 1)
+                with recording(qmp, out, gui["read_ppm"], portrait=args.phone, limit_s=600) as channel:
+                    exercise(channel, out, root, server, reader, args.phone)
+                if channel.truncated:
+                    raise RuntimeError("incomplete DevTools journal recording")
+
+            run(args, trial, seed="seed-web-static" if args.pypi else None,
+                network=True, portrait=args.phone, **machine)
         finally:
             server.shutdown()
             worker.join(timeout=5)

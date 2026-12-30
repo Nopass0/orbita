@@ -1,0 +1,76 @@
+name: Native V8 DevTools journal
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Run the local DevTools sequence on a fresh display
+        type: choice
+        options: [phone, desktop]
+        default: phone
+
+permissions:
+  contents: read
+
+jobs:
+  journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 58
+    env:
+      DEVICE: ${{ inputs.device }}
+      ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
+      QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install guest test tools and the silent recorder
+        timeout-minutes: 6
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf acl ffmpeg
+          bash scripts/qemu-ci-cpu.sh kvm
+          PYTHONPATH=scripts python3 -B -m unittest test_web_recording test_web_journal test_web_v8
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Build the packaged browser and the selected kernel
+        timeout-minutes: 40
+        run: |
+          cargo run --release --locked -p orbita-build -- pack-all
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          features=test-kit,v8-browser,v8-inline-url,web-online-trace
+          case "$DEVICE" in
+            phone) features+=,phone ;;
+            desktop) features+=,desktop-screenshots ;;
+            *) exit 2 ;;
+          esac
+          cargo kernel --locked --no-default-features --features "$features"
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
+      - name: Verify a fresh tab and exports from one native document
+        timeout-minutes: 10
+        run: |
+          options=()
+          if [[ "$DEVICE" == phone ]]; then options+=(--phone); fi
+          python3 -B -u scripts/qemu-web.py --journal --v8-journal --record-journal "${options[@]}" \
+            --cpu-accelerator kvm --out target/devtools
+      - name: Convert only screenshots from the fixed local page
+        if: always()
+        run: |
+          shopt -s nullglob
+          for file in target/devtools/web-*.ppm target/devtools/failure.ppm; do
+            ffmpeg -nostdin -xerror -v error -threads 1 -i "$file" -map_metadata -1 -frames:v 1 \
+              -threads 1 -n "${file%.ppm}.png"
+          done
+      - name: Save journal screenshots and the silent recording
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: devtools-${{ inputs.device }}
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            target/devtools/web-*.png
+            target/devtools/failure.png
+            target/devtools/navigation.mp4

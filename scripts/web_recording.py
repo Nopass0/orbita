@@ -61,21 +61,25 @@ def validate(options):
         raise ValueError("record a single fixed, direct public desktop navigation")
 
 
-def encoder(path, fps):
+def encoder(path, fps, *, portrait=False):
+    size, output = ("480x1040", "480:1040") if portrait else ("1920x1080", "1280:720")
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", "1920x1080",
-        "-framerate", str(fps), "-i", "pipe:0", "-an", "-vf", "scale=1280:720",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", size,
+        "-framerate", str(fps), "-i", "pipe:0", "-an", "-vf", "scale=" + output,
         "-c:v", "libx264", "-preset", "veryfast", "-threads", "1", "-crf", "19",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path),
     ]
 
 
 @contextlib.contextmanager
-def recording(qmp, out, read_ppm, *, limit_s=360):
+def recording(qmp, out, read_ppm, *, limit_s=360, portrait=False):
     """Use a fresh file and preserve navigation errors after closing the MP4."""
     if type(limit_s) is not int or not 1 <= limit_s <= 1200:
         raise ValueError("recording budget must be between 1 and 1200 seconds")
+    if type(portrait) is not bool:
+        raise ValueError("unknown guest display")
+    size = (480, 1040) if portrait else (1920, 1080)
     channel = SharedQmp(qmp)
     finished = threading.Event()
     errors = []
@@ -86,7 +90,7 @@ def recording(qmp, out, read_ppm, *, limit_s=360):
         frame = Path(work).resolve() / "screen.ppm"
         staged = frame.with_name("capture.mp4")
         fps = 4
-        with subprocess.Popen(encoder(staged, fps), stdin=subprocess.PIPE) as process:
+        with subprocess.Popen(encoder(staged, fps, portrait=portrait), stdin=subprocess.PIPE) as process:
             stream = FrameStream(process.stdin.write, fps, limit_s=limit_s)
 
             def sample():
@@ -95,8 +99,8 @@ def recording(qmp, out, read_ppm, *, limit_s=360):
                         before = time.monotonic()
                         channel.call("screendump", filename=str(frame))
                         width, height, rgb = read_ppm(frame)
-                        if (width, height) != (1920, 1080):
-                            raise ValueError("recording requires a 1920x1080 desktop")
+                        if (width, height) != size or len(rgb) != 3 * width * height:
+                            raise ValueError("unexpected guest display or incomplete pixels")
                         if not stream.sample(time.monotonic(), rgb):
                             channel.truncated = True
                             break

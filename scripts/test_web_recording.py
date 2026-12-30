@@ -117,6 +117,41 @@ class NavigationCapture(unittest.TestCase):
                     self.fail("must refuse reuse")
             self.assertEqual(target.read_bytes(), original)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_phone_journal_retains_the_native_scanout_and_no_audio(self):
+        seen = threading.Event()
+
+        def read(_):
+            seen.set()
+            return 480, 1040, bytes(480 * 1040 * 3)
+
+        with TemporaryDirectory() as work:
+            with recording(SimpleNamespace(call=lambda *a, **k: None), work, read,
+                           portrait=True) as channel:
+                self.assertTrue(seen.wait(10))
+            self.assertFalse(channel.truncated)
+            target = Path(work) / "navigation.mp4"
+            info = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(target),
+            ]))
+            self.assertEqual([(s["codec_name"], s["width"], s["height"]) for s in info["streams"]],
+                             [("h264", 480, 1040)])
+            self.assertEqual(list(Path(work).iterdir()), [target])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_phone_journal_rejects_short_rgb_data(self):
+        seen = threading.Event()
+
+        def read(_):
+            seen.set()
+            return 480, 1040, b"missing"
+
+        with TemporaryDirectory() as work:
+            with self.assertRaisesRegex(RuntimeError, "could not record"):
+                with recording(SimpleNamespace(call=lambda *a, **k: None), work, read, portrait=True):
+                    self.assertTrue(seen.wait(10))
+            self.assertEqual(list(Path(work).iterdir()), [])
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_wrong_display_is_not_published(self):
         got = threading.Event()
