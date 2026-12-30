@@ -104,6 +104,26 @@ fn prototype_flags_are_nested_stable_and_separate_from_step_counts() {
 }
 
 #[test]
+fn late_codes_require_api_diagnostics_and_consistent_fragment_flags() {
+    let mut start = START.to_vec();
+    start[11] |= 0x10;
+    start[9] = 0x50;
+    assert!(Fragment::first(&start).is_none());
+    start[9] |= 8;
+    if !cfg!(feature = "web-request-profile") {
+        assert!(Fragment::first(&start).is_none());
+        return;
+    }
+    let mut next = NEXT.to_vec();
+    next[9] = start[9];
+    assert!(!Fragment::first(&start).unwrap().advance(&next));
+    next[11] |= 0x10;
+    assert!(Fragment::first(&start).unwrap().advance(&next));
+    start[11] |= 4;
+    assert!(Fragment::first(&start).is_none());
+}
+
+#[test]
 fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
     let mut start = START.to_vec();
     start[9] = 0x40;

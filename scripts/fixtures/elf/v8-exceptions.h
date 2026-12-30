@@ -1,4 +1,4 @@
-// Optional counters for the browser's initial batch. No page values,
+// Optional counters for the browser's initial or negotiated later batches. No page values,
 // messages, source locations or identifiers are sent to the host.
 #pragma once
 #include "v8-values.h"
@@ -8,6 +8,11 @@ namespace orbita {
 __attribute__((used,retain,aligned(16)))
 static const char exception_protocol[] = "OBV1:EXCEPTIONS1";
 constexpr Byte kExceptionKinds = 0x40;
+// Bit 12 of the command count, separate from the one-byte request flags.
+__attribute__((used,retain,aligned(16)))
+static const char late_protocol[] = "OBV1:LATEKINDS01";
+static_assert(sizeof(late_protocol) - 1 == 16);
+constexpr Byte kLateKinds = 0x10;
 __attribute__((used,retain,aligned(16)))
 static const char globals_protocol[] = "OBV1:REFGLOBALS1";
 static_assert(sizeof(globals_protocol) - 1 == 16);
@@ -19,7 +24,8 @@ class ExceptionKinds {
     v8::Global<v8::Value> prototypes[Other - Reference];
     const bool globals;
     U32 mask[2]{};
-    const bool clues, receiver, misses, site, read, filter;
+    const bool clues;
+    bool receiver, misses, site, read, filter;
     ApiClues api;
 
     // A match is a hint, not proof: scripts can construct a ReferenceError.
@@ -84,6 +90,15 @@ public:
         : globals(globals), clues(clues), receiver(receiver), misses(misses), site(site), read(read),
           filter(filter) {
         api.enable_site(site, read, filter);
+    }
+    // Keep only the original intrinsic prototypes. Looking them up again
+    // after publication could invoke page code. Late batches have no stack
+    // capture, syntax classification or global-property instrumentation.
+    void next_batch() {
+        for (auto &n : counts) n = 0;
+        for (auto &word : mask) word = 0;
+        receiver = misses = site = read = filter = false;
+        api = ApiClues{};
     }
     bool site_enabled() const { return site; }
     bool read_enabled() const { return read; }

@@ -174,6 +174,34 @@ class OriginTests(TestCase):
         interrupted = diagnostics(RESPONSE + PUBLICATION + detail + row + page + detail, 8)
         self.assertNotIn("late_scripts", interrupted)
 
+    def test_late_v8_codes_are_bound_to_one_document_and_one_reply(self):
+        page = "web-online: page 6000000 2 idle 544 140 5 16 0 0 0 6\n"
+        late = "web-online: js-late 2 7 0 1 0 0 1 5 4 3 1\n"
+        dom = "web-online: js-dom 2 2 0 2 75 1 1 4 3 0 544 2 0 1 0 2 0 0 0 0 0\n"
+        row = f"web-online: js-late-kinds 2 2 0 2 0 0 0 1 0 0 0 0 0 0 {0x1314c} 0 1\n"
+
+        def parse(record):
+            log = RESPONSE + PUBLICATION + record + dom + late + page
+            return diagnostics(log, 8)["late_scripts"]
+
+        plain = parse("")
+        result = parse(row)["first_exception_reply"]
+        self.assertEqual(result["reply"], 2)
+        self.assertEqual(result["kinds"]["type"], 1)
+        self.assertEqual(result["api_clues"]["type"], dict(
+            script=1, operation="read_undefined", api="appendChild", source_kind="inline_classic"))
+        for bad in [row + row, row + "\n", row.replace("kinds 2", "kinds 3"),
+                    row.replace("2 2 0 2", "2 3 0 2"), row.replace("2 2 0 2", "2 2 0 3"),
+                    row.replace("2 2 0 2", "2 2 1 2"), row.replace("2 2 0 2", "2 02 0 2"),
+                    row.replace("2 2 0 2", "2 2 4294967296 2"),
+                    row.replace(str(0x1314c), "privateValue"), row.replace(str(0x1314c), "0"),
+                    row.replace(str(0x1314c), str(0x3314c)),
+                    row.replace(str(0x1314c), str(0x13fff)), row[:-2] + "5\n",
+                    row[:-2] + "0\n", row.replace(" 0 0 0 1 0", " 0 0 1 1 0")]:
+            self.assertEqual(parse(bad), plain, bad)
+            self.assertNotIn("privateValue", repr(parse(bad)))
+        self.assertNotIn("late_scripts", diagnostics(RESPONSE + PUBLICATION + dom + late + page + row, 8))
+
     def test_v8_memory_refusal_is_distinct_from_a_previous_worker(self):
         log = (WORKER + PUBLICATION + RESPONSE + "desktop: v8 worker stopped exit=125\n"
                "web-online: v8 memory 120000 60000000 0\n"

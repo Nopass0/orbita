@@ -63,7 +63,9 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
     if ((input[11] & kApiSite) && !(input[9] & kApiMisses)) return false;
     if ((input[11] & kApiRead) && !(input[11] & kApiSite)) return false;
     if ((input[11] & kApiFilter) && !(input[11] & kApiRead)) return false;
-    const auto count = unsigned(input[10]) | (unsigned(input[11] & ~(kApiSite | kApiRead | kApiFilter)) << 8);
+    if ((input[11] & kLateKinds) && !(input[9] & kApiClues)) return false;
+    const auto high = input[11] & ~(kApiSite | kApiRead | kApiFilter | kLateKinds);
+    const auto count = unsigned(input[10]) | (unsigned(high) << 8);
 #else
     if (input[9] & 0xfe) return false;
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
@@ -140,6 +142,7 @@ class Page {
     Modules modules;
     Inspector inspector;
     std::unique_ptr<ExceptionKinds> kinds;
+    bool late_kinds = false;
     v8::Global<v8::Function> parse;
 #endif
     v8::Global<v8::String> filename;
@@ -301,6 +304,9 @@ public:
         std::vector<Command> steps;
         if (!commands(input, steps)) return false;
 #ifdef ORBITA_V8_STATIC
+        const bool late = input[11] & kLateKinds;
+        if (link.seq == 1) late_kinds = late;
+        if (late != late_kinds) return false;
         const bool requested = input[9] & kExceptionKinds;
         const bool globals = input[9] & kReferenceGlobals;
         const bool clues = input[9] & kApiClues;
@@ -358,7 +364,8 @@ public:
                 link.timing.reset();
             }
             if (kinds && complete) kinds->finish_globals(response);
-            kinds.reset();
+            if (late_kinds) kinds->next_batch();
+            else kinds.reset();
 #endif
         }
         return !link.failed && !caught.HasCaught() && transmit(response);

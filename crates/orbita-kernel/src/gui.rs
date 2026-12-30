@@ -951,6 +951,15 @@ impl SystemPort for KernelPort {
         orbita_std::println!("web-online: scripts {} {} {} {}", us, document, status, errors);
     }
 
+    #[cfg(feature = "web-request-profile")]
+    fn web_late_kinds(&self, document: u64, counts: [u32; 16]) {
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = counts;
+        orbita_std::println!(
+            "web-online: js-late-kinds {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+        );
+    }
+
     #[cfg(feature = "web-online-trace")]
     fn web_late_dom(&self, document: u64, counts: [u32; 20]) {
         let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t] = counts;

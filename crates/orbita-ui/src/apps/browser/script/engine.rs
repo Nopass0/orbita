@@ -204,11 +204,11 @@ impl Batch {
         recording: Option<&mut super::Recording>,
     ) {
         let source = recording.map_or(0, |rec| rec.add(&url, &body, module, external));
-        // Only startup begins with the browser install. Keep one byte per
-        // author step across packet drains, independent of bundle size,
-        // script URLs, debugger recording and missing-script notifications.
+        // Only the opt-in request profile can report later script failures.
+        // Keep one byte per author step across packet drains. Ordinary timing
+        // still records only startup, whose first step is the browser install.
         #[cfg(feature = "web-timing")]
-        if self
+        if cfg!(feature = "web-request-profile") || self
             .queue
             .front()
             .is_some_and(|step| matches!(step.mode, Mode::Browser))

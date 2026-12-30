@@ -1,4 +1,4 @@
-//! Private OBV1 extension for the first browser flush. The old DONE count
+//! Private OBV1 extension for an explicitly negotiated browser flush. The old DONE count
 //! still applies to each packet, while the trailer spans the whole batch.
 use super::{Batch, Fault, HEADER, V8_REPLY_LIMIT, word};
 
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(session.initial_api_clues(), None);
 
         batch.script(url.into(), "later()".into(), false, true, None);
-        assert!(batch.source_kinds.is_empty());
+        assert_eq!(batch.source_kinds.len(), usize::from(cfg!(feature = "web-request-profile")));
         remote.submit(&mut batch).unwrap();
         let Action::Complete(change) = remote.handle(done(3, 0, DOM), &mut batch).unwrap() else {
             panic!("expected later publication");

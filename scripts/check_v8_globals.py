@@ -87,6 +87,40 @@ def check_clues(worker):
         require(output == LOOKUP + done(1, 2, data), "callback or disclosure of unlisted data")
 
 
+def check_late(worker):
+    """No late script can replace the prototypes captured before bootstrap."""
+    def tagged(sequence, flags, steps=()):
+        frame = bytearray(request(sequence, flags, steps))
+        frame[15] |= 0x10
+        return bytes(frame)
+
+    basic = FLAGS | CLUES
+    prefix = tagged(1, basic | RECEIVER | FLUSH, BOOT) + REPLY
+    clean = DOM + kinds() + mask(0) + clues()
+    first = LOOKUP + done(1, 0, clean + bytes([0, 0xfc]))
+    poison = """let touched = 0;
+        Object.defineProperty(globalThis, "TypeError", {get(){ touched++; throw 1; }});
+        void (void 0).appendChild"""
+    stream = prefix + tagged(2, basic, [(0, poison)]) + tagged(3, basic | FLUSH, [
+        (0, "throw ReferenceError('Document is not defined')"), (0, "if (touched) throw 1")])
+    codes = clues(2 << 16 | 1 << 12 | 62, 1 << 16 | 3 << 12 | 332)
+    seen = first + done(2, 1) + done(3, 1, DOM + kinds(1, 1) + mask(0) + codes)
+    # Later counters and ordinals start at zero even after split batches.
+    stream += tagged(4, basic | FLUSH, [(0, "null.privateField")])
+    seen += done(4, 1, DOM + kinds(types=1) + mask(0) + clues(0, 1 << 16 | 4 << 12))
+    require(run(worker, stream + tagged(5, basic | FLUSH)) == seen + done(5, 0, clean),
+            "unexpected late exception code or untrusted accessor")
+    for invalid in [request(2, FLUSH), tagged(2, basic | RECEIVER | FLUSH),
+                    tagged(2, FLAGS | FLUSH), request(2, basic | FLUSH)]:
+        require(run(worker, prefix + invalid) == first, "changed the negotiated late profile")
+    old = request(1, basic | FLUSH, BOOT) + REPLY
+    require(run(worker, old + tagged(2, basic | FLUSH)) == LOOKUP + done(1, 0, clean),
+            "late reporting must be requested before startup")
+    require(not run(worker, tagged(1, FLAGS | FLUSH, BOOT) + REPLY),
+            "late profile without API clues")
+    print("V8_LATE_KINDS_PASS  inert prototypes, split replies and old profiles")
+
+
 def check_receiver(worker):
     flags = FLAGS | CLUES | RECEIVER
     # Deliberately use a synthetic alias: this is a spelling clue only.
@@ -744,6 +778,8 @@ def check(worker):
     with Path(worker).open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(b"OBV1:REFGLOBALS1") % 16 == 0, "missing aligned Web API capability")
         require(image.find(b"OBV1:APICLUES001") % 16 == 0, "missing aligned API clues capability")
+        if image.find(b"OBV1:LATEKINDS01") % 16 == 0:
+            check_late(worker)
         if image.find(b"OBV1:RECEIVER001") % 16 == 0:
             check_receiver(worker)
         if image.find(b"OBV1:APIMISS0001") % 16 == 0:

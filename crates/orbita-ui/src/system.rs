@@ -266,6 +266,8 @@ pub const V8_LARGE_REQUEST_LIMIT: usize =
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
+// Bit 12 of the command count, separate from the ordinary request flags.
+pub(crate) const V8_LATE_KINDS: u8 = if cfg!(feature = "web-request-profile") { 0x10 } else { 0 };
 pub(crate) const V8_API_MISSES: u8 = if cfg!(feature = "web-timing") { 2 } else { 0 };
 pub(crate) const V8_API_RECEIVER: u8 = if cfg!(feature = "web-timing") { 4 } else { 0 };
 pub(crate) const V8_API_CLUES: u8 = if cfg!(feature = "web-timing") { 8 } else { 0 };
@@ -300,6 +302,9 @@ pub trait V8Port: Send {
     /// Older workers retain the original request flags and reply format.
     #[cfg(feature = "web-timing")]
     fn exception_kinds(&self) -> bool { false }
+    /// Optional continuation with numeric codes only, without stack inspection.
+    #[cfg(feature = "web-timing")]
+    fn late_exception_kinds(&self) -> bool { false }
     /// The worker can measure the first flush and omit time spent waiting
     /// on the synchronous browser channel. No timestamps enter the page.
     #[cfg(feature = "web-timing")]
@@ -421,6 +426,10 @@ pub trait SystemPort {
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]
     fn web_scripts(&self, _document: u64, _finished: bool, _errors: u32) {}
+    /// First later V8 exception batch. Only validated, fixed-vocabulary
+    /// counters, source categories and codes, with no strings from the page.
+    #[cfg(feature = "web-request-profile")]
+    fn web_late_kinds(&self, _document: u64, _counts: [u32; 16]) {}
     /// First and last completed late replies containing errors, and
     /// aggregate DOM error categories. No messages, URLs or event names.
     #[cfg(feature = "web-timing")]

@@ -151,6 +151,8 @@ WAIT_FIELDS = ("url", "css", "entropy", "canvas", "short", "pickup_us", "answer_
 JS_WAIT = re.compile(r"web-online: js-wait ([1-9][0-9]{0,19}) ([012])((?: (?:0|[1-9][0-9]{0,8})){10})")
 WAIT_COST = re.compile(r"web-online: js-cost ([1-9][0-9]{0,19})(?: (?:0|[1-9][0-9]{0,19})){16}")
 JS_DOM = re.compile(r"web-online: js-dom ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){20})")
+JS_LATE_KINDS = re.compile(
+    r"web-online: js-late-kinds ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){16})")
 JS_LATE = re.compile(r"web-online: js-late ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){10})")
 REQUEST_SCRIPT = (
     "fetch_calls", "xhr_sends", "request_constructors", "policy_rejected", "method_or_url_rejected",
@@ -356,6 +358,11 @@ def api_clues(log, document, kinds, submitted):
     sources = initial_record(log, document, "source", JS_SOURCE, after=JS_API)
     if sources is None or any(bool(c) != bool(s) for c, s in zip(clues, sources, strict=True)):
         sources = (0, 0)
+    return decode_api_clues(clues, sources, kinds, submitted, (log, document))
+
+
+def decode_api_clues(clues, sources, kinds, submitted, startup=None):
+    """The only names allowed in either report come from the local fixed dictionary."""
     table = Path(__file__).parent / "fixtures" / "elf" / "v8-api-names.inc"
     try:
         names = re.findall(r'"([A-Za-z][A-Za-z0-9]{0,63})"', table.read_text(encoding="ascii"))
@@ -385,7 +392,8 @@ def api_clues(log, document, kinds, submitted):
         result[kind] = dict(script=ordinal, operation=actions[op], api=names[name - 1] if name else None)
         if source:
             result[kind]["source_kind"] = SOURCE_KINDS[source]
-            if kind == "type" and op == 3 and source in (1, 2):
+            if startup and kind == "type" and op == 3 and source in (1, 2):
+                log, document = startup
                 if receiver := api_receiver(log, document):
                     result[kind]["receiver"] = receiver
                     if name == 573 and receiver in ("short_identifier", "identifier"):
@@ -402,7 +410,10 @@ def reference_globals(log, document, references):
     values = initial_record(log, document, "globals", JS_GLOBALS, after=JS_KINDS)
     if values is None:
         return None
-    mask, = values
+    return decode_reference_globals(values[0], references)
+
+
+def decode_reference_globals(mask, references):
     if mask >= 1 << 64 or mask.bit_count() > references:
         return None
     header = Path(__file__).parent / "fixtures" / "elf" / "v8-globals.h"
@@ -561,11 +572,53 @@ def late_dom_details(line, document, submitted, dom, exceptions):
                 dom_sources=dict(zip(DOM_SOURCE_FIELDS, sources, strict=True)))
 
 
+def late_exception(line, document, sample):
+    """One fully described V8 batch, adjacent to the same document's DOM counters."""
+    matched = JS_LATE_KINDS.fullmatch(line)
+    if not matched or matched[1] != str(document) or "first_error_reply" not in sample:
+        return None
+    values = list(map(int, matched[2].split()))
+    reply, before, here = values[:3]
+    counts = values[3:10]
+    total = sum(counts)
+    first, last = sample["first_error_reply"], sample["last_error_reply"]
+    if (max(values) > 0xffff_ffff or not 0 < total <= min(here, sample["v8_exceptions"])
+            or not first["reply"] <= reply <= last["reply"]
+            or before + here > sample["submitted"]):
+        return None
+    for edge in (first, last):
+        if (edge["reply"] == reply and
+                (edge["submitted_before"], edge["submitted_here"], edge["v8_exceptions"])
+                != (before, here, total)):
+            return None
+    if reply != first["reply"] and (
+            first["v8_exceptions"] or before < first["submitted_before"] + first["submitted_here"]):
+        return None
+    if reply == last["reply"]:
+        if total != sample["v8_exceptions"]:
+            return None
+    elif (before + here > last["submitted_before"]
+          or total + last["v8_exceptions"] > sample["v8_exceptions"]):
+        return None
+    kinds = dict(zip(KIND_FIELDS, counts, strict=True))
+    names = decode_reference_globals(values[10] | values[11] << 32, kinds["reference"])
+    codes, sources = values[12:14], values[14:]
+    if names is None or any(source >= len(SOURCE_KINDS) or bool(code) != bool(source)
+                            for code, source in zip(codes, sources, strict=True)):
+        return None
+    hints = decode_api_clues(codes, sources, kinds, here)
+    if hints is None:
+        return None
+    return dict(reply=reply, submitted_before=before, submitted_here=here,
+                kinds=kinds, reference_globals=names, api_clues=hints)
+
+
 def late_script_state(log, document):
     """Read only an adjacent pair for the final page sample, never a stale reply."""
     lines = log.splitlines()
     for i in range(len(lines) - 1, 0, -1):
-        if lines[i].startswith(("web-online: js-late ", "web-online: js-dom ")):
+        if lines[i].startswith(("web-online: js-late ", "web-online: js-dom ",
+                                "web-online: js-late-kinds ")):
             return None  # Another sample started without a complete page row.
         if not lines[i].startswith("web-online: page "):
             continue
@@ -584,6 +637,9 @@ def late_script_state(log, document):
         if i >= 2 and (i == 2 or not lines[i - 3].startswith(("web-online: js-dom ",
                                                               "web-online: js-late "))):
             result.update(late_dom_details(lines[i - 2], document, submitted, dom, exceptions))
+            if (i >= 3 and (i == 3 or not lines[i - 4].startswith("web-online: js-late-kinds "))
+                    and (report := late_exception(lines[i - 3], document, result))):
+                result["first_exception_reply"] = report
         return result
     return None
 

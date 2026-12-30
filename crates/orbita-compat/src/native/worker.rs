@@ -17,6 +17,8 @@ pub struct ScriptProtocols {
     pub stepping: bool,
     /// Optional, numeric exception counters for the initial browser batch.
     pub exception_kinds: bool,
+    /// Per-batch kind, global and API codes after the initial publication.
+    pub late_kinds: bool,
     /// Per-phase numeric timings for the first browser batch only.
     pub timing: bool,
     /// A fixed, public Web API bitset on the diagnostic exception channel.
@@ -64,6 +66,7 @@ impl ScriptProtocols {
             inspector,
             stepping,
             exception_kinds,
+            late_kinds,
             timing,
             globals,
             clues,
@@ -81,6 +84,7 @@ impl ScriptProtocols {
             && inspector
             && stepping
             && exception_kinds
+            && late_kinds
             && timing
             && globals
             && clues
@@ -107,6 +111,7 @@ impl ScriptProtocols {
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
+                    b"OBV1:LATEKINDS01" => protocols.late_kinds = true,
                     b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:REFGLOBALS1" => protocols.globals = true,
                     b"OBV1:APICLUES001" => protocols.clues = true,
@@ -128,6 +133,7 @@ impl ScriptProtocols {
         protocols.stepping &= protocols.inspector;
         protocols.globals &= protocols.exception_kinds;
         protocols.clues &= protocols.globals;
+        protocols.late_kinds &= protocols.clues;
         protocols.receiver &= protocols.clues;
         protocols.misses &= protocols.receiver;
         protocols.prototype_site &= protocols.misses;
@@ -277,6 +283,10 @@ mod tests {
         let site = b"OBV1:PROTOSITE01";
         let read = b"OBV1:PROTOREAD01";
         let filter = b"OBV1:PROTOFILT01";
+        let late = b"OBV1:LATEKINDS01";
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(late, 1)]).late_kinds);
+        assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
+                        segment(late, 3)]).late_kinds);
         assert!(!scan(&[segment(filter, 1)]).prototype_filter);
         assert!(!scan(&[segment(read, 1)]).prototype_read);
         assert!(!scan(&[segment(site, 1), segment(misses, 1)]).prototype_site);
@@ -299,7 +309,9 @@ mod tests {
                 segment(site, 1),
                 segment(read, 1),
                 segment(filter, 1),
+                segment(late, 1),
             ]);
+            assert!(current.late_kinds);
             assert_eq!(current.found_all(), flags == 1);
             assert_eq!(current.prototype_filter, flags == 1);
             assert_eq!(current.prototype_read, flags == 1);

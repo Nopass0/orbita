@@ -39,6 +39,8 @@ struct Late {
     first: [u32; 6],
     last: [u32; 6],
     sources: [u32; 8],
+    #[cfg(feature = "web-request-profile")]
+    first_exception: Option<[u32; 16]>,
 }
 
 #[derive(Default)]
@@ -98,10 +100,34 @@ impl Session {
                     n.sources[7] = n.sources[7].saturating_add(errors.dom_errors);
                 }
             }
+            // Each trailer describes one completed batch. Never combine a
+            // clue with another batch or fill in a missing first trailer.
+            #[cfg(feature = "web-request-profile")]
+            if n.exceptions == 0 && errors.v8_exceptions != 0
+                && let Some(kinds) = errors.exception_kinds
+                && let Some(mask) = errors.reference_globals
+                && let Some((codes, sources)) = errors.api_clues
+            {
+                let mut row = [0; 16];
+                row[..3].copy_from_slice(&[n.replies, n.submitted, errors.submitted]);
+                row[3..10].copy_from_slice(&kinds);
+                row[10..12].copy_from_slice(&[mask as u32, (mask >> 32) as u32]);
+                row[12..14].copy_from_slice(&codes);
+                row[14..].copy_from_slice(&sources.map(u32::from));
+                n.first_exception = Some(row);
+            }
             n.submitted = n.submitted.saturating_add(errors.submitted);
             n.dom_errors = n.dom_errors.saturating_add(errors.dom_errors);
             n.exceptions = n.exceptions.saturating_add(errors.v8_exceptions);
         }
+    }
+
+    #[cfg(feature = "web-request-profile")]
+    pub(in crate::apps::browser) fn late_exception_counts(&self) -> Option<[u32; 16]> {
+        if !self.native || self.initial {
+            return None;
+        }
+        self.dynamic.late.first_exception
     }
 
     #[cfg(feature = "web-timing")]
@@ -499,8 +525,19 @@ mod tests {
         );
         session.record_late_reply(Default::default(), None, 11);
         assert_eq!(session.late_dom_counts(), None);
-        session.record_late_reply(errors, Some([1, 0, 2, 0, 0, 0, 0]), 12);
+        let complete = super::super::ScriptErrors {
+            exception_kinds: Some([0, 0, 1, 0, 0, 0, 0]),
+            reference_globals: Some(1u64 << 34),
+            api_clues: Some(([0x11000, 0], [2, 0])),
+            ..errors
+        };
+        session.record_late_reply(complete, Some([1, 0, 2, 0, 0, 0, 0]), 12);
         session.record_late_reply(errors, None, 22);
+        #[cfg(feature = "web-request-profile")]
+        assert_eq!(
+            session.late_exception_counts(),
+            Some([2, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0x11000, 0, 2, 0])
+        );
         assert_eq!(
             session.late_dom_counts(),
             Some([2, 0, 2, 12, 3, 1, 3, 2, 2, 22, 3, 1, 1, 0, 2, 0, 0, 0, 0, 3,])

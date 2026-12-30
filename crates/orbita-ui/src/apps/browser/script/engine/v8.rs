@@ -206,6 +206,8 @@ pub(super) struct Remote {
     #[cfg(feature = "web-timing")]
     exception_kinds: bool,
     #[cfg(feature = "web-timing")]
+    late_kinds: bool,
+    #[cfg(feature = "web-timing")]
     timing: Option<timing::Plan>,
     sequence: u32,
     scripts: u32,
@@ -221,6 +223,10 @@ impl Remote {
         Self {
             #[cfg(feature = "web-timing")]
             exception_kinds: port.exception_kinds(),
+            #[cfg(feature = "web-timing")]
+            late_kinds: cfg!(feature = "web-request-profile")
+                && port.exception_kinds() && port.reference_globals() && port.api_clues()
+                && port.late_exception_kinds(),
             #[cfg(feature = "web-timing")]
             timing: None,
             port,
@@ -295,13 +301,16 @@ impl Remote {
         #[cfg(feature = "web-timing")]
         let packet = {
             let mut data = packet;
-            if self.exception_kinds {
+            if self.late_kinds {
+                data[HEADER + 2] |= crate::system::V8_LATE_KINDS;
+            }
+            if self.exception_kinds || self.late_kinds {
                 data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
                 if self.port.reference_globals() {
                     data[HEADER] |= crate::system::V8_REFERENCE_GLOBALS;
                     if self.port.api_clues() {
                         data[HEADER] |= crate::system::V8_API_CLUES;
-                        if self.port.api_receiver() {
+                        if self.exception_kinds && self.port.api_receiver() {
                             data[HEADER] |= crate::system::V8_API_RECEIVER;
                             if self.port.api_misses() {
                                 data[HEADER] |= crate::system::V8_API_MISSES;
@@ -390,9 +399,11 @@ impl Remote {
                 }
                 let body = &data[4..];
                 #[cfg(feature = "web-timing")]
-                let expect_clues = self.exception_kinds && self.port.reference_globals() && self.port.api_clues();
+                let expect_globals = (self.exception_kinds || self.late_kinds) && self.port.reference_globals();
                 #[cfg(feature = "web-timing")]
-                let expect_receiver = expect_clues && self.port.api_receiver();
+                let expect_clues = expect_globals && self.port.api_clues();
+                #[cfg(feature = "web-timing")]
+                let expect_receiver = self.exception_kinds && expect_clues && self.port.api_receiver();
                 #[cfg(feature = "web-timing")]
                 let expect_misses = expect_receiver && self.port.api_misses();
                 #[cfg(feature = "web-timing")]
@@ -420,7 +431,7 @@ impl Remote {
                     (body, None)
                 };
                 #[cfg(feature = "web-timing")]
-                let (body, globals) = if self.exception_kinds && self.port.reference_globals() {
+                let (body, globals) = if expect_globals {
                     kinds::globals(body, self.timing.is_some())?
                 } else {
                     (body, None)
@@ -432,7 +443,7 @@ impl Remote {
                     body
                 };
                 #[cfg(feature = "web-timing")]
-                let body = if core::mem::take(&mut self.exception_kinds) {
+                let body = if core::mem::take(&mut self.exception_kinds) || self.late_kinds {
                     kinds::extract(body, batch)?
                 } else {
                     body

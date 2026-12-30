@@ -918,6 +918,10 @@ impl Tab {
         self.trace = Some((self.epoch, state, counts, late, events + 1));
         sys.web_assets(self.epoch, self.resources.asset_counts());
         if let Some(late) = late {
+            #[cfg(feature = "web-request-profile")]
+            if let Some(counts) = self.session.late_exception_counts() {
+                sys.web_late_kinds(self.epoch, counts);
+            }
             if let Some(counts) = self.session.late_dom_counts() {
                 sys.web_late_dom(self.epoch, counts);
             }
