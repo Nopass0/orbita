@@ -42,17 +42,32 @@ KERNEL_FAULTS = {"Orbita OS panic": "panic", "PANIC:": "panic", "Exception Type"
 LAYOUT = re.compile(r"Orbita OS: allocation failure size=([1-9][0-9]{0,18}) align=([1-9][0-9]{0,18})")
 
 
+# The x86 fault handler also reports recoverable *user* faults. Match
+# only its privileged code segment, before any optional diagnostic dump.
+VECTORS_X86 = {"#BP breakpoint": 3, "#UD invalid opcode": 6, "#DF double fault": 8,
+               "#GP general protection": 13, "#PF page fault": 14}
+_HEX = r"0x[0-9a-f]{1,16}"
+_CPU = re.compile(
+    r"Orbita OS FAULT: (" + "|".join(map(re.escape, VECTORS_X86)) + r") rip=" + _HEX
+    + r"(?: cr2=" + _HEX + r")? err=" + _HEX + r" cs=0x8 rsp=" + _HEX + r"(?= |\r|\n|$)")
+
+
 def kernel_stop(log):
     """Keep only the prefix before the first fatal marker and a closed category.
 
-    Even partial or noncanonical messages are fatal. Only a complete native
-    allocation layout may contribute numbers. Never export panic text.
+    Recognize partial panic and allocation messages. The CPU handler
+    needs its own privilege check. Export no register or message text.
     """
     found = [(log.index(mark), kind) for mark, kind in KERNEL_FAULTS.items() if mark in log]
+    fault = _CPU.search(log)
+    if fault:
+        found.append((fault.start(), "cpu"))
     if not found:
         return log, None
     pos, kind = min(found)
     report = dict(kind=kind)
+    if kind == "cpu":
+        report["vector"] = VECTORS_X86[fault[1]]
     if kind == "allocation":
         line, end, _ = log[pos:].partition("\n")
         match = LAYOUT.fullmatch(line.removesuffix("\r"))

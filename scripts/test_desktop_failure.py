@@ -15,6 +15,24 @@ FAULT = EXIT.replace("exit=1 ", "exit=139 ")
 
 
 class KernelStop(unittest.TestCase):
+    def test_kernel_cpu_fault_exports_only_vector_and_stops_before_diagnostics(self):
+        for name, vector in failure.VECTORS_X86.items():
+            address = " cr2=0xcafe" if vector == 14 else ""
+            row = f"Orbita OS FAULT: {name} rip=0xfeed{address} err=0x2 cs=0x8 rsp=0xabc"
+            for extra in ("", "\r\nstack=private", " code=private\r\nPANIC:"):
+                log = LOAD + row + extra
+                self.assertEqual(failure.kernel_stop(log), (LOAD, dict(kind="cpu", vector=vector)))
+                with self.assertRaisesRegex(ValueError, "kernel fault"):
+                    TRIAL["observe"]("", log)
+            self.assertEqual(failure.kernel_stop(LOAD + "PANIC: " + row), (LOAD, dict(kind="panic")))
+            for cs in ("0x1b", "0x2b", "0x80", "0x8000", "0x83"):
+                user = LOAD + row.replace("cs=0x8", "cs=" + cs) + "\r\n" + WINDOW
+                self.assertEqual(failure.kernel_stop(user), (user, None))
+                self.assertEqual(TRIAL["observe"]("", user)["mount_ms"], 23)
+        private = LOAD + "Orbita OS FAULT: private user task\r\n" + WINDOW
+        self.assertEqual(failure.kernel_stop(private), (private, None))
+        self.assertEqual(TRIAL["observe"]("", private)["mount_ms"], 23)
+
     def test_only_complete_bounded_allocation_layouts_contribute_numbers(self):
         start = "Orbita OS: allocation failure "
         for size, align in ((1, 1), (200000, 4096), ((1 << 63)-1, 1)):

@@ -41,7 +41,7 @@ def observe(before, after, *, final=False):
     if not after.startswith(before) or desktop_child_report.LOADING in before:
         raise ValueError("session changed or earlier startup receipt")
     data = after[len(before):]
-    if any(mark in after for mark in desktop_failure.KERNEL_FAULTS):
+    if desktop_failure.kernel_stop(after)[1] is not None:
         raise ValueError("kernel fault")
     if any(mark in data for mark in ("desktop: load telegram", "desktop: load elf ",
                                      "desktop: builtin terminal", "desktop: files source ", "compat offloaded")):
@@ -98,6 +98,32 @@ def observe(before, after, *, final=False):
     return result
 
 
+def keyboard_ready(before, serial, owner, wanted):
+    """Require all strokes for this live window. Never retry a key."""
+    for attempt in range(6):
+        if attempt:
+            time.sleep(.04)
+        current = serial.read_text(errors="replace")
+        if not current.endswith("\n"):
+            continue
+        try:
+            job = observe(before, current)
+            if (job.get("pid") != owner or "mount_ms" not in job
+                    or any(stop in job for stop in ("exit", "failure", "window_stop"))):
+                return False
+            proof = desktop_browser_page.delivery(before, current, job)
+        except ValueError:
+            # Do not send Enter. Final validation still rejects invalid records.
+            return False
+        first = proof["keyboard"]
+        if first and (not first["delivered"] or first["protocol"]):
+            return False
+        rows = proof["keyboard_progress"]
+        if rows and rows[-1]["events"] >= wanted:
+            return rows[-1]["events"] == rows[-1]["delivered"] == wanted
+    return False
+
+
 def timeline(frames, *, navigation=False):
     """Use actual monotonic capture offsets. The selected file is the initial frame."""
     if (not 1 <= len(frames) <= (96 if navigation else 60) or any(type(t) is not int for t in frames)
@@ -149,7 +175,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     frames, samples = [], []
     deadline = start + (65 if offline_page else 45) * 1_000_000_000
     limit = 96 if offline_page else 60
-    page = desktop_browser_page.Page(start) if offline_page else None
+    page = desktop_browser_page.Page(
+        start, ready=lambda owner, count: keyboard_ready(before, serial, owner, count)) if offline_page else None
     saw_window = None
     browser = desktop_browser.FirstRun(start) if first_run else None
     setup = None

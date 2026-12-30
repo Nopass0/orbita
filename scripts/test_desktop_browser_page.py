@@ -185,19 +185,54 @@ class OfflinePage(unittest.TestCase):
             self.assertEqual(probe.observe(JOB, badge, Sample(14, 15)), "focus")
             probe.press(qmp, "focus", Mock(return_value=(badge, Sample(17, 18))))
         self.assertEqual(probe.report["focus_shortcut"], "Ctrl+L")
-        self.assertEqual(qmp.call.call_count, 5)
-        self.assertEqual([k["data"] for k in qmp.call.call_args.kwargs["keys"]], ["ctrl", "l"])
+        self.assertEqual(qmp.call.call_count, 6)
+        self.assertEqual(self.chords(qmp.call.call_args_list[4:]), [("ctrl", "l")])
         for t in (19, 21, 23):
             self.assertIsNone(probe.observe(JOB, badge, Sample(t, t+1)))
         with self.assertRaises(ValueError):
             probe.press(qmp, "navigate", Mock())
         self.assertNotIn("enter_ns", probe.report)
 
+    def chords(self, calls):
+        chords = []
+        for press, release in zip(calls[::2], calls[1::2], strict=True):
+            codes = tuple(e["data"]["key"]["data"] for e in press.kwargs["events"])
+            for action, down in ((press, True), (release, False)):
+                self.assertEqual(action.args, ("input-send-event",))
+                self.assertEqual(action.kwargs["events"], [
+                    dict(type="key", data=dict(down=down, key=dict(type="qcode", data=c)))
+                    for c in (codes if down else reversed(codes))])
+            chords.append(codes)
+        return chords
+
+    def test_interrupted_chord_still_releases_key_and_modifier(self):
+        qmp = Mock()
+        with patch.object(page.time, "sleep", side_effect=OSError), self.assertRaises(OSError):
+            page._key(qmp, "shift", "a")
+        self.assertEqual(self.chords(qmp.call.call_args_list), [("shift", "a")])
+
+    def test_two_edited_frames_do_not_authorize_enter_without_complete_live_delivery(self):
+        self.allow_fixture()
+        typed = frame("typed")
+        for ready in (None, Mock(return_value=False), Mock(side_effect=[True, False])):
+            probe, qmp = page.Page(0, ready=ready), Mock()
+            probe.pending = "navigate"
+            probe.owner = JOB["pid"]
+            probe.report["presses"] = [{"action": "address"}, {"action": "focus"}]
+            captures = Mock(side_effect=[(typed, Sample(t, t+1)) for t in (14, 18, 21, 28, 32)])
+            with patch.object(page.time, "monotonic_ns", return_value=12), patch.object(page.time, "sleep"):
+                probe.press(qmp, "navigate", captures)
+            self.assertEqual(captures.call_count, 5)
+            self.assertEqual(len(self.chords(qmp.call.call_args_list)), len(page.URL))
+            self.assertFalse(probe.report["delivery_confirmed"])
+            self.assertEqual(probe.result(JOB), "address_input_unconfirmed")
+            self.assertNotIn("enter_ns", probe.report)
+
     def test_a_second_fresh_edited_frame_is_required_before_enter(self):
         self.allow_fixture()
         typed, badge = frame("typed"), frame("badge")
         for last, stale in ((badge, False), (typed, True)):
-            probe, qmp = page.Page(0), Mock()
+            probe, qmp = page.Page(0, ready=Mock(return_value=True)), Mock()
             probe.pending = "navigate"
             probe.owner = JOB["pid"]
             probe.report["presses"] = [{"action": "address"}, {"action": "focus"}]
@@ -211,7 +246,7 @@ class OfflinePage(unittest.TestCase):
                     probe.press(qmp, "navigate", captures)
                     self.assertTrue(probe.report["input_blocked"])
             self.assertNotIn("enter_ns", probe.report)
-            self.assertEqual(qmp.call.call_count, len(page.URL))
+            self.assertEqual(qmp.call.call_count, 2*len(page.URL))
             self.assertEqual(captures.call_count, 5)
 
     def test_keyboard_handoff_is_optional_unique_bounded_and_owned(self):
@@ -248,7 +283,7 @@ class OfflinePage(unittest.TestCase):
             probe.press(qmp, "navigate", captures)
         self.assertTrue(probe.report["input_blocked"])
         self.assertNotIn("enter_ns", probe.report)
-        self.assertEqual(qmp.call.call_count, len(page.URL))
+        self.assertEqual(qmp.call.call_count, 2*len(page.URL))
         self.assertEqual(probe.result(JOB), "address_input_unconfirmed")
         with self.assertRaises(ValueError):
             probe.press(qmp, "navigate", captures)
@@ -285,7 +320,7 @@ class OfflinePage(unittest.TestCase):
         for name in page.ACTIONS:
             with self.assertRaises(ValueError):
                 probe.press(qmp, name, Mock())
-        self.assertEqual(len(qmp.call.call_args_list), 5)
+        self.assertEqual(len(qmp.call.call_args_list), 6)
         self.assertEqual(probe.report["focus_shortcut"], "Ctrl+L")
         self.assertEqual(probe.result(JOB), "offline_page_unconfirmed")
 
@@ -346,7 +381,8 @@ class OfflinePage(unittest.TestCase):
 
     def test_one_address_click_then_keyboard_and_two_confirmations_for_each_phase(self):
         self.allow_fixture()
-        probe, qmp = page.Page(100), Mock()
+        ready = Mock(return_value=True)
+        probe, qmp = page.Page(100, ready=ready), Mock()
         capture = Mock(side_effect=[(frame("focused"), Sample(122, 124)),
                                     (frame("focused"), Sample(147, 149)),
                                     (frame("typed"), Sample(181, 182)),
@@ -373,7 +409,8 @@ class OfflinePage(unittest.TestCase):
         self.assertEqual(probe.report["address_target"], "center")
         self.assertEqual(probe.report["focus_shortcut"], "Ctrl+A")
         self.assertEqual(probe.report["progress_ns"], [82, 85, 88])
-        chords = []
+        self.assertTrue(probe.report["delivery_confirmed"])
+        self.assertEqual([c.args for c in ready.call_args_list], [(3, 125)]*2)
         pointer = qmp.call.call_args_list[:4]
         self.assertTrue(all(c.args == ("input-send-event",) for c in pointer))
         self.assertEqual(pointer[0].kwargs["events"],
@@ -381,11 +418,7 @@ class OfflinePage(unittest.TestCase):
                           for axis, v, limit in (("x", 907, 1920), ("y", 313, 1080))])
         for c, down in zip(pointer[1:3], [True, False], strict=True):
             self.assertEqual(c.kwargs["events"], [dict(type="btn", data=dict(button="left", down=down))])
-        for call in qmp.call.call_args_list[4:]:
-            self.assertEqual(call.args, ("send-key",))
-            self.assertEqual(call.kwargs["hold-time"], 55)
-            self.assertTrue(all(key["type"] == "qcode" for key in call.kwargs["keys"]))
-            chords.append(tuple(key["data"] for key in call.kwargs["keys"]))
+        chords = self.chords(qmp.call.call_args_list[4:])
         self.assertEqual((chords[0], chords[-1]), (("ctrl", "a"), ("ret",)))
         punctuation = {("shift", "semicolon"): ":", ("shift", "5"): "%", ("equal",): "=",
                        ("slash",): "/", ("comma",): ",", ("minus",): "-", ("semicolon",): ";"}

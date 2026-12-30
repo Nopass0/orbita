@@ -72,6 +72,34 @@ class VendorProgram(unittest.TestCase):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_enter_requires_complete_delivery_to_the_current_live_window(self):
+        ready = TRIAL["keyboard_ready"]
+        serial = Mock()
+        first = "usb-key: pid=2 queued=1 shown=1 receivers=1 delivered=1 frames=7 parked=1 protocol=0\n"
+        def row(n):
+            return f"usb-strokes: pid=2 events={n} delivered={n} previous=3 focused=1 committed=0\n"
+        before = "boot\n"
+        prefix = before + LOAD + WINDOW + first
+        early = prefix + "".join(map(row, (2, 4, 8, 16, 32, 64, 124)))
+        full = early + row(125)
+        with patch.object(TRIAL["time"], "sleep") as pause:
+            serial.read_text.side_effect = (early, full[:-1], full)
+            self.assertTrue(ready(before, serial, 2, 125))
+            self.assertEqual(pause.call_count, 2)
+            serial.read_text.side_effect = None
+            serial.read_text.return_value = full
+            self.assertFalse(ready(before, serial, 3, 125))
+            for current in (before, before + LOAD + WINDOW, prefix, early, full[:-1], full + EXIT,
+                            full + row(126), full + "Orbita OS panic: test\n", full.replace(WINDOW, ""),
+                            full.replace("protocol=0", "protocol=1"), full.replace("boot", "new boot"),
+                            full.replace("delivered=125 previous=3 focused=1", "delivered=124 previous=0 focused=0"),
+                            full.replace("pid=2 events=125", "pid=3 events=125")):
+                with self.subTest(tail=current[-80:]):
+                    serial.read_text.reset_mock()
+                    serial.read_text.return_value = current
+                    self.assertFalse(ready(before, serial, 2, 125))
+                    self.assertLessEqual(serial.read_text.call_count, 6)
+
     def test_movie_uses_observed_intervals_and_only_known_frame_names(self):
         timeline = TRIAL["timeline"]
         self.assertEqual(timeline([350_000_000, 610_000_000]).splitlines(), [
@@ -172,10 +200,13 @@ class Lifecycle(unittest.TestCase):
         failure = ("usb-failure: pid=2 error=1 calls=2 unsupported=0 children=0 clients=0 "
                    "protocol=0 commits=0 opened=0 used=0 opens=0 read=0 mapped=0 "
                    "terminal=2 recent=- errors=- files=-\n")
+        trap = ("Orbita OS FAULT: #PF page fault rip=0xcafe cr2=0x0 err=0x2 cs=0x8 "
+                "rsp=0xabc code=private details\r\n")
         for rows, result in (("", "not_admitted"), (LOAD+mode, "no_window"),
                              (LOAD+mode+failure, "failed_before_window"),
                              (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited"),
                              (LOAD+"Orbita OS: allocation failure size=524288 align=16\n", "kernel_stopped"),
+                             (LOAD+mode+trap, "kernel_stopped"),
                              (LOAD+mode+WINDOW+"Orbita OS panic: private details\n", "kernel_stopped")):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
@@ -218,8 +249,10 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(report["result"], result)
                 if result == "kernel_stopped":
                     self.assertFalse(report["interaction_confirmed"] or report["navigation_confirmed"])
-                    self.assertEqual(report["kernel_stop"], dict(kind="panic") if WINDOW in rows else
-                                     dict(kind="allocation", size=524288, align=16))
+                    expected = dict(kind="cpu", vector=14) if trap in rows else (
+                        dict(kind="panic") if WINDOW in rows else dict(kind="allocation", size=524288, align=16))
+                    self.assertEqual(report["kernel_stop"], expected)
+                    self.assertNotIn("0xcafe", str(report))
                     self.assertEqual(report["job"]["pid"], 2)
                     self.assertEqual(report["usb_reads"]["tail"], [] if WINDOW in rows else [[1, 0, 1]])
                     self.assertNotIn("private details", str(report))

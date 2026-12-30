@@ -343,14 +343,26 @@ def rendered(frame):
 
 
 def _key(qmp, *codes):
-    qmp.call("send-key", keys=[dict(type="qcode", data=c) for c in codes], **{"hold-time": 55})
-    time.sleep(.16)
+    # send-key can leave delayed releases and later presses in QEMU's
+    # timer queue after it returns. Keep the same 55/105 ms cadence.
+    def keys(down):
+        qmp.call("input-send-event", events=[
+            dict(type="key", data=dict(down=down, key=dict(type="qcode", data=code)))
+            for code in (codes if down else reversed(codes))])
+
+    keys(True)
+    try:
+        time.sleep(.055)
+    finally:
+        keys(False)
+    time.sleep(.105)
 
 
 class Page:
     """Require two fresh observations at every transition and use each gesture once."""
 
-    def __init__(self, start):
+    def __init__(self, start, *, ready=None):
+        self.ready = ready
         self.start = self.after = start
         self.owner = self.first = self.pending = self.missing = None
         self.report = dict(rendered=False, presses=[], seen=[], characters=len(URL),
@@ -420,6 +432,11 @@ class Page:
                         raise ValueError("stale typing progress capture")
                     last = sample.finish
                     self.report["progress_ns"].append(last-self.start)
+            # One shortcut and one stroke per character. Confirm the
+            # current owner before both pictures and again before Enter.
+            wanted = 1 + len(URL)
+            complete = self.ready is not None and self.ready(self.owner, wanted) is True
+            self.report["delivery_confirmed"] = complete
             for label in ("typed", None):
                 if label is None:
                     time.sleep(.16)
@@ -432,6 +449,9 @@ class Page:
                     # Enter on a remaining selection or an unconfirmed field.
                     self.report.update(input_blocked=True, blocked_ns=last-self.start)
                     return
+            if not complete or self.ready(self.owner, wanted) is not True:
+                self.report.update(delivery_confirmed=False, input_blocked=True, blocked_ns=last-self.start)
+                return
             self.report["typed_ns"] = sample.finish-self.start
             anchor = time.monotonic_ns()
             if anchor < sample.finish:
