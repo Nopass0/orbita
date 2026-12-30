@@ -131,7 +131,7 @@ jobs:
       - name: Build the kernel with a pinned reader in user mode
         if: ${{ inputs.release_pair == 'disabled' }}
         run: |
-          features=v8-browser,desktop-screenshots,package-pipeline
+          features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline
           features+=,test-source-direct-root,test-source-high-page
           case "$DISK" in
             true)  features+=,test-source-desktop-disk ;;
@@ -242,7 +242,7 @@ jobs:
         run: |
           PYTHONPATH=scripts python3 -B -m unittest test_telegram_short test_telegram_short_record test_telegram_short_response
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-fast
+          features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast
           if [[ "$RELEASE_PAIR" == fast-short-response ]]; then
             cargo test --locked -p orbita-linux-abi --lib --features input-profile -- \
               runtime::unix::receipt runtime::wayland::tests::damage
@@ -267,7 +267,7 @@ jobs:
             runtime::unix::receipt runtime::wayland::tests::damage
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           for variant in fast-short-response fast-short-input-turn; do
-            features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-usb-input,desktop-usb-profile
+            features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-usb-input,desktop-usb-profile
             if [[ "$variant" == fast-short-input-turn ]]; then features+=,desktop-input-turn; fi
             RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$variant.efi"
@@ -276,7 +276,7 @@ jobs:
         if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-input-turn'
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          features=v8-browser,desktop-screenshots,package-pipeline,desktop-usb-files
+          features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-files
           variant=$RELEASE_PAIR
           scope=-
           if [[ "$RELEASE_PAIR" != compact-* ]]; then

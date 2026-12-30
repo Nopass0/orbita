@@ -28,11 +28,17 @@ class Pairs(unittest.TestCase):
         self.assertEqual(aliases["desktop-usb"].split()[:4],
                          ["kernel", "--locked", "--no-default-features", "--features"])
         self.assertEqual(aliases["desktop-usb"].split()[-1].split(","),
-                         ["v8-browser", "desktop-screenshots", "package-pipeline", cases.FAST])
+                         ["v8-browser", "v8-inline-url", "desktop-screenshots", "package-pipeline", cases.FAST])
         self.assertIn(cases.COMBINED, cases.MEDIA_POLICIES)
         self.assertEqual(cases.fields(cases.WITH_AP)[3], cases.FAST)
         workflow = (root / ".github/workflows/desktop-release.yml").read_text()
         self.assertIn("features=" + aliases["desktop-usb"].split()[-1] + ",desktop-usb-outcome", workflow)
+        source = (root / ".github/workflows/source-desktop.yml").read_text()
+        common = aliases["desktop-usb"].split()[-1].rsplit(",", 1)[0]
+        variants = [line.strip() for line in source.splitlines() if line.strip().startswith("features=v8-browser,")]
+        self.assertTrue(variants)
+        for assignment in variants:
+            self.assertEqual(assignment.split("=", 1)[1].split(",")[:4], common.split(","))
 
     def test_literal_plans_keep_previous_comparisons_distinct(self):
         self.assertEqual(cases.fields("gdtr-cow-media"),
