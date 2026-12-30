@@ -79,5 +79,8 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = gui::run() {
         return std::process::ExitCode::from(code as u8);
     }
-    std::process::ExitCode::from(entry_input::from_file().unwrap_or_else(smoke) as u8)
+    let status = entry_input::from_args(std::env::args_os().skip(1))
+        .or_else(entry_input::from_file)
+        .unwrap_or_else(smoke);
+    std::process::ExitCode::from(status as u8)
 }
