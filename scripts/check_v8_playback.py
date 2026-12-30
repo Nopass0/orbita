@@ -170,7 +170,8 @@ def check_request_profile(worker):
         xhr.withCredentials=true;
         xhr.send();
         const used=new Request(url,{method:"POST",body:"x"});
-        used.bodyUsed=true;
+        used.text();
+        if (!used.bodyUsed) throw Error("Expected a disturbed request");
         fetch(used).catch(()=>{});
         for(let i=0;i<17;i++)fetch(url).catch(()=>{});
         try{new Headers({"bad key":"privateValue"})}catch{}
@@ -213,6 +214,41 @@ def check_request_profile(worker):
         require(not out, "trailing request data")
 
 
+def check_request_bodies(worker):
+    """Replay local URL parsing only. Observe any request before transport."""
+    from check_v8_timing import URL, packet
+    tests = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests"
+    script = (tests / "request_bodies.js").read_text(encoding="utf-8")
+    base = URL.encode()
+    item, absolute = b"/item", base + b"item"
+    for group, urls in (
+        ("reads", [b"/empty", item, absolute, absolute]),
+        ("bytes", [item, absolute, item, item]),
+        ("locks", [item, absolute, absolute, absolute, absolute, item, absolute]),
+        ("dispatch", [item, absolute, absolute, absolute, absolute]),
+        ("unicode", [item, absolute, item, absolute, item, item, item, absolute]),
+        ("limits", [item] * 5),
+    ):
+        task = f"let requestResult=0,requestCase='{group}';\n" + script
+        steps = BOOT + [(0, task), (4, "[2]"), (0, "if(requestResult!==1)throw Error()")]
+        answers = bytearray(REPLY)
+        calls = bytearray(LOOKUP)
+        for url in urls:
+            calls += packet(16, struct.pack("<I", len(url)) + url + base)
+            target = base + b"empty" if url == b"/empty" else absolute
+            answers += packet(144, b"\x01" + target)
+        out = run(worker, request(1, FLUSH, steps) + answers)
+        require(out.startswith(calls), f"{group} URL parsing changed")
+        out = out[len(calls):]
+        size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", out)
+        require(13 <= size <= 512 << 10 and len(out) == size + 4 and magic == b"OBV1"
+                and seq == 1 and not kind and not errors, f"{group} reader failed")
+        frame = json.loads(out[17:])
+        sent = [[1, URL + "item", "text/plain;charset=UTF-8", "wire"]]
+        require(not frame[7] and frame[2] == (sent if group == "dispatch" else []),
+                f"{group} sent an unexpected payload")
+
+
 def check_cdata(worker):
     fixture = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests/cdata.js"
     boot = BOOT.copy() + [(4, "[2]"), (0, fixture.read_text(encoding="utf-8"))]
@@ -225,6 +261,20 @@ def check_cdata(worker):
     for frame, literal in ((active, "<script>bad()</script>&"), (updated, "changed")):
         require(not frame[7] and len(frame) <= 10 and len(frame[0]) == 4 and
                 frame[0][-1][1:] == [3, "#text", [], literal], "CDATA was not rendered as plain text")
+
+
+def check_processing_instruction(worker):
+    tests = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/browser/script/tests"
+    fixture = (tests / "processing_instruction.js").read_text(encoding="utf-8")
+    idle, active, updated = replies(worker, [
+        BOOT + [(4, "[2]"), (0, fixture)],
+        [(0, 'document.body.append("left",document.adoptNode(inertInstruction),"right")')],
+        [(0, 'inertInstruction.data="privateExample"')],
+    ])
+    require(all(not frame[7] and len(frame) <= 10 for frame in (idle, active, updated))
+            and idle[0] is None and updated[0] is None, "processing instructions emitted effects")
+    require(len(active[0]) == 5 and [row[1:] for row in active[0][-2:]] ==
+            [[3, "#text", [], "left"], [3, "#text", [], "right"]], "unexpected instruction row")
 
 
 def check(worker, enabled):
@@ -279,5 +329,7 @@ if __name__ == "__main__":
     check_dom(binary, True)
     check_dom_boundaries(binary)
     check_request_profile(binary)
+    check_request_bodies(binary)
     check_cdata(binary)
+    check_processing_instruction(binary)
     print("V8_PLAYBACK_PASS  opt-in, codecs, attachment, play, pause and deferred delivery")

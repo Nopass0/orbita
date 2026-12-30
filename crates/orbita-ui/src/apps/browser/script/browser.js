@@ -180,15 +180,67 @@ class Response {
         return new Response(body,{...init,headers});
     }
 }
+// Only the admitted text/URLSearchParams payload is retained. Reading the
+// optional byte stream never replaces this snapshot with page-supplied data.
+// An ordinary fetch does not need to allocate a stream or encode the bytes.
+const wellFormedRequest=Function.call.bind(String.prototype.toWellFormed);
+function checkedRequestText(value) {
+    // At most three UTF-8 bytes per UTF-16 code unit. For larger bodies
+    // V8 counts the actual bytes without materializing an escaped string.
+    // Normalize lone surrogates once so the reader and wire bytes agree.
+    const raw=string(value);
+    if(raw.length<=12288) {
+        const body=wellFormedRequest(raw);
+        if(body.length<=4096) return body;
+        const bytes=codec(7,body)??encodeBytes(body).length;
+        if(bytes>=body.length && bytes<=12288) return body;
+    }
+    throw rejectedRequest(8,RangeError("Request body too large"));
+}
+const requestBodies=new WeakMap(),copyRequestBody=Symbol();
+const collectRequestBody=Response.prototype._collect;
+function bodyInfo(owner) {
+    const info=requestBodies.get(owner);
+    if(!info) throw TypeError("Illegal invocation");
+    return info;
+}
+function bodyRead(info) {
+    return info.used || disturbedStreams.has(info.stream);
+}
+function checkRequestBody(info) {
+    if(bodyRead(info) || info.stream?.locked) throw TypeError("Already read");
+}
+function lockTransferred(stream) {
+    // Keep the reader attached. A transferred body is disturbed and locked.
+    stream.getReader().cancel().catch(()=>{});
+}
+function transferRequestBody(info) {
+    checkRequestBody(info);
+    if(info.text===null) return;
+    info.used=true;
+    if(info.stream) lockTransferred(info.stream);
+}
+function requestStream(info) {
+    if(info.text===null) return null;
+    if(!info.stream) {
+        info.stream=memoryStream(info.text);
+        if(info.used) lockTransferred(info.stream);
+    }
+    return info.stream;
+}
+async function readRequestBody(owner,text) {
+    const info=bodyInfo(owner);
+    return collectRequestBody.call({body:requestStream(info),bodyUsed:bodyRead(info)},text);
+}
 class Request {
-    constructor(resource, init={}) {
+    constructor(resource, init={}, copy) {
         if(requestCounters) countRequest(2);
         const raw=string(resource?.url ?? resource);
         this.url=URL.parse(raw,doc.baseURI)?.href ?? raw;
         this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
         this.headers=new Headers(init.headers ?? resource?.headers);
-        this.body=init.body ?? resource?.body ?? null;
-        this.bodyUsed=false;
+        const original=requestBodies.get(resource),replacement=init.body;
+        let body=replacement ?? (original?original.text:resource?.body ?? null);
         this.signal=init.signal ?? resource?.signal ?? null;
         this.credentials=init.credentials??resource?.credentials??"same-origin";
         this.mode=init.mode??resource?.mode??"cors";
@@ -196,46 +248,80 @@ class Request {
             throw rejectedRequest(3,TypeError("Unsupported fetch policy"));
         if (this.url.length>2048 || !["GET","POST"].includes(this.method))
             throw rejectedRequest(4,TypeError("Unsupported request"));
-        for (const [name,value] of this.headers) {
-            if (name==="accept" && value==="*/*") continue;
-            if (name==="range" && this.method==="GET") {
-                const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
-                if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
-                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw rejectedHeader(name,TypeError("Invalid byte range"));
-                continue;
-            }
-            if (name!=="content-type" || this.method!=="POST")
-                throw rejectedHeader(name,TypeError("Unsupported request header"));
-        }
         if (this.method==="GET") {
-            if (this.body!==null) throw rejectedRequest(7,TypeError("GET has no request body"));
-            return;
+            if (body!==null) throw rejectedRequest(7,TypeError("GET has no request body"));
+        } else {
+            const encoded=body instanceof URLSearchParams && !(body instanceof FormData);
+            if (!encoded && body!==null && typeof body!=="string")
+                throw rejectedRequest(7,TypeError("Expected text or URLSearchParams"));
+            if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
+                "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
+            // A reused private snapshot has already passed the byte limit.
+            if(!original || replacement!=null || original.text===null)
+                body=checkedRequestText(body??"");
         }
-        const encoded=this.body instanceof URLSearchParams && !(this.body instanceof FormData);
-        if (!encoded && this.body!==null && typeof this.body!=="string")
-            throw rejectedRequest(7,TypeError("Expected text or URLSearchParams"));
-        if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
-            "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
-        const kind=this.headers.get("content-type");
-        if (kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
-            throw rejectedRequest(6,TypeError("Unsupported request media type"));
-        this.body=string(this.body??"");
-        if (this.body.length>12288 || encodeURIComponent(this.body).replace(/%../g,".").length>12288)
-            throw rejectedRequest(8,RangeError("Request body too large"));
+        if(original && replacement==null && copy!==copyRequestBody) transferRequestBody(original);
+        requestBodies.set(this,{text:body,stream:null,used:false});
+    }
+    get body(){return requestStream(bodyInfo(this));}
+    get bodyUsed(){return bodyRead(bodyInfo(this));}
+    text(){return readRequestBody(this,true);}
+    bytes(){return readRequestBody(this,false);}
+    async arrayBuffer(){return (await this.bytes()).buffer;}
+    async blob() {
+        const value=new Blob([],{type:this.headers.get("content-type")??""});
+        blobBytes.set(value,await this.bytes());
+        return value;
+    }
+    async json(){return JSON.parse(await this.text());}
+    async formData() {
+        const type=this.headers.get("content-type")?.split(";",1)[0].trim().toLowerCase();
+        const text=await this.text();
+        if(type!=="application/x-www-form-urlencoded") throw TypeError("Unsupported form");
+        const result=new FormData();
+        for(const [key,value] of new URLSearchParams("?"+text)) result.append(key,value);
+        return result;
     }
     clone() {
-        if (this.bodyUsed) throw TypeError("Already read");
-        return new Request(this);
+        checkRequestBody(bodyInfo(this));
+        return new Request(this,{},copyRequestBody);
     }
+}
+Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",configurable:true});
+// Preparing and cloning a Request does not grant transport rights. Validate
+// a new header snapshot for every dispatch, including edits and overrides.
+// Keep only the checked Range or POST type, never an arbitrary header bag.
+function requestPayload(req) {
+    let range=null,kind=null;
+    for(const [name,value] of req.headers) {
+        if(name==="accept" && value==="*/*") continue;
+        if(name==="range" && req.method==="GET") {
+            const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
+            if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
+                (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1])))
+                throw rejectedHeader(name,TypeError("Invalid byte range"));
+            range=value;
+        } else if(name==="content-type" && req.method==="POST") {
+            kind=value;
+        } else throw rejectedHeader(name,TypeError("Unsupported request header"));
+    }
+    if(req.method==="POST") {
+        if (kind===null || kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
+            throw rejectedRequest(6,TypeError("Unsupported request media type"));
+        return [kind,bodyInfo(req).text];
+    }
+    return range!==null || req.mode==="cors"?[range,req.mode==="cors"]:null;
 }
 function fetch(resource, init={}) {
     if(requestCounters) countRequest(0);
     return new Promise((resolve,reject)=>{
-        const req=new Request(resource,init);
+        const req=new Request(resource,init,copyRequestBody);
+        const payload=requestPayload(req);
         if (pending.size>=16 || requests.length>=16) throw rejectedRequest(9,TypeError("Request limit"));
-        if (resource instanceof Request && resource.body!==null) {
-            if (resource.bodyUsed) throw rejectedRequest(10,TypeError("Already read"));
-            resource.bodyUsed=true;
+        const original=requestBodies.get(resource);
+        if(original) {
+            try {transferRequestBody(original);}
+            catch(error) {throw rejectedRequest(10,error);}
         }
         const signal=req.signal;
         signal?.throwIfAborted();
@@ -250,9 +336,7 @@ function fetch(resource, init={}) {
         signal?.addEventListener("abort",stop,{once:true});
         pending.set(id,{resolve,reject,signal,stop});
         const args=[id,req.url];
-        if (req.method==="POST") args.push(req.headers.get("content-type"),req.body);
-        else if(req.headers.has("range") || req.mode==="cors")
-            args.push(req.headers.get("range"),req.mode==="cors");
+        if(payload) args.push(payload[0],payload[1]);
         requests.push(args);
         if(requestCounters) countRequest(11);
     });

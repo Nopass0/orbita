@@ -851,6 +851,25 @@ flowchart TD
 Они проверяют создание узлов через DOM. Разбор внешних XML-файлов
 этой проверкой не охватывается.
 
+### Инструкции обработки в DOM
+
+`document.createProcessingInstruction(target, data)` доступен в HTML и XML.
+Имя проверяется по правилам XML Name, строка с `?>` в данных отклоняется.
+Узел `ProcessingInstruction` имеет тип 7 и наследует `CharacterData`.
+В диапазонах доступны позиции внутри данных, но строка выделения и
+`textContent` родителя эти данные пропускают. Копирование и перенос между
+документами сохраняют имя и данные узла.
+
+При передаче дерева на отрисовку браузер пропускает такие инструкции.
+В частности, добавление `xml-stylesheet` в DOM не загружает таблицу
+стилей. Тесты V8 и QuickJS используют `script/tests/processing_instruction.js`.
+В этой проверке прототипы `Text`, `Comment`, `CDATASection` и
+`ProcessingInstruction` доступны по вычисляемому имени в одном окне.
+Такой обход четырёх интерфейсов использует, например,
+[ShadyDOM](https://github.com/webcomponents/polyfills/blob/master/packages/shadydom/src/patch-prototypes.js#L133-L143).
+Разбор инструкций из внешних XML-файлов и загрузка внешних стилей по
+их указаниям пока не поддерживаются.
+
 ### Отдельные документы и перенос узлов
 
 `document.implementation.createHTMLDocument(title)` создаёт дерево

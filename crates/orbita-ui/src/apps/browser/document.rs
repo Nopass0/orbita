@@ -3,6 +3,7 @@
 //! never become paint commands or hit targets.
 
 mod generated;
+mod indicator;
 mod intrinsic;
 mod summary;
 
@@ -34,6 +35,7 @@ pub(super) enum Kind {
     Lines { first: usize, end: usize },
     Image,
     Video,
+    Indicator(indicator::Indicator),
     Field,
     Label,
 }
@@ -539,6 +541,7 @@ impl Output<'_> {
                 "img" | "svg" | "canvas" => Kind::Image,
                 "video" | "audio" => Kind::Video,
                 "input" | "select" | "textarea" => Kind::Field,
+                "meter" | "progress" => Kind::Indicator(indicator::Indicator::new(n)),
                 "button" => Kind::Label,
                 _ => Kind::Box,
             };
@@ -712,7 +715,9 @@ impl Output<'_> {
                 self.text(element, n.get("alt"), ink, false)?;
                 self.boxes[element].end = self.boxes.len();
             }
-            if fallback || matches!(kind, Kind::Image | Kind::Video | Kind::Field) {
+            if fallback
+                || matches!(kind, Kind::Image | Kind::Video | Kind::Field | Kind::Indicator(_))
+            {
                 css.pop(vars);
                 i = n.end;
                 continue;
@@ -904,6 +909,33 @@ mod tests {
                 .unwrap();
             assert_eq!(list.layout.display, expected);
         }
+    }
+
+    #[test]
+    fn indicators_replace_fallback_children_and_recompute_on_dom_changes() {
+        let mut d = Document::html(
+            "<meter>fallback</meter><progress><button>fallback</button></progress>",
+            false,
+        )
+        .unwrap();
+        let view = Viewport::default();
+        d.prepare(view).unwrap();
+        let mut bars = d.boxes.iter().filter(|b| matches!(b.kind, Kind::Indicator(_)));
+        let meter = bars.next().unwrap();
+        let progress = bars.next().unwrap();
+        assert!(bars.next().is_none());
+        assert!(!meter.layout.size.width.is_auto());
+        assert!(!progress.layout.size.height.is_auto());
+        assert_ne!(meter.layout.size.width, progress.layout.size.width);
+        assert!(!d.boxes.iter().any(|b| b.kind == Kind::Label));
+        assert!(d.spans.iter().all(|s| !s.content.contains("fallback")));
+        let (node, before) = (progress.node, progress.kind);
+        d.tree.nodes[node].attrs.push(("value".into(), ".75".into()));
+        d.restyle(false);
+        assert!(d.prepare(view).unwrap());
+        let after = d.boxes.iter().find(|b| b.node == node).unwrap().kind;
+        assert!(matches!(after, Kind::Indicator(_)));
+        assert_ne!(before, after);
     }
 
     #[test]

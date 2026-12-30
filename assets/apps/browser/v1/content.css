@@ -18,6 +18,9 @@ code, pre, kbd, samp, tt { font-family: monospace; }
 pre, textarea { white-space: pre-wrap; }
 hr { height: 1px; margin: .75em 0; background-color: #8493a780; }
 img, video { max-width: 100%; }
+meter, progress { display: inline-block; height: 1em; max-width: 100%; }
+meter { width: 5em; }
+progress { width: 10em; }
 table { display: block; }
 tr { display: table-row; }
 td, th { display: table-cell; padding: .25em .45em; flex: 1; }

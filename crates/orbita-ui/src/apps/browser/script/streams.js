@@ -1,6 +1,7 @@
 // Demand-driven byte streams. A reader must ask for the next chunk. The
 // native side accepts only the response ID of this document, never a system
 // ticket or a string naming the network, a file or another process.
+const disturbedStreams=new WeakSet();
 class ReadableStreamDefaultController {
     constructor(stream){this._stream=stream;}
     get desiredSize() {
@@ -48,7 +49,7 @@ class ReadableStreamDefaultReader {
         return new Promise((resolve,reject)=>{
             const s=this._stream;
             if(!s || s._waiting.length>=32) throw TypeError("Reader unavailable");
-            s._used=true;
+            disturbedStreams.add(s);
             s._waiting.push({resolve,reject});
             s._flush();
         });
@@ -79,7 +80,7 @@ class ReadableStream {
         this._waiting=[];
         this._version=0;
         this._reader=null;
-        this._done=this._used=false;
+        this._done=false;
         this._pulling=true;
         this._failure=null;
         Promise.resolve(source.start?.(this._controller)).then(()=>{
@@ -87,6 +88,7 @@ class ReadableStream {
             this._flush();
         },e=>this._controller.error(e));
     }
+    get _used() {return disturbedStreams.has(this);}
     get locked() {return !!this._reader;}
     getReader(opts={}) {
         if(opts.mode!==undefined) throw TypeError("Only a default reader is available");
@@ -97,7 +99,7 @@ class ReadableStream {
         return this._cancel(reason);
     }
     async _cancel(reason) {
-        this._used=true;
+        disturbedStreams.add(this);
         if(this._failure) throw this._failure;
         const open=!this._done;
         this._done=true;

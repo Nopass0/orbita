@@ -80,6 +80,31 @@ fn xml_cdata_is_character_data_and_reaches_the_active_page_only_as_text() {
 }
 
 #[test]
+fn processing_instructions_keep_dom_identity_without_emitting_text_or_requests() {
+    let mut eval = page();
+    eval(Mode::Script, include_str!("processing_instruction.js"));
+    let read = |message: &str| super::super::Change::decode(message).unwrap();
+    let idle = read(&eval(Mode::Value, "__orbita.flush()"));
+    assert!(idle.tree.is_none() && idle.scripts.is_empty() && idle.fetch.is_empty());
+    eval(
+        Mode::Script,
+        r#"document.body.append("left",document.adoptNode(inertInstruction),"right")"#,
+    );
+    let active = read(&eval(Mode::Value, "__orbita.flush()"));
+    assert!(active.scripts.is_empty() && active.fetch.is_empty());
+    let rows = active.tree.unwrap().nodes;
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[7].text, "left");
+    assert_eq!(rows[8].text, "right");
+    eval(
+        Mode::Script,
+        r#"inertInstruction.data="<script>bad()</script>""#,
+    );
+    let updated = read(&eval(Mode::Value, "__orbita.flush()"));
+    assert!(updated.tree.is_none() && updated.scripts.is_empty() && updated.fetch.is_empty());
+}
+
+#[test]
 fn no_cookie_mode_still_supports_guards_links_and_open_state() {
     let mut eval = page();
     eval(

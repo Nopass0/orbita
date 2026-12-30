@@ -544,6 +544,9 @@ function matches(el,selector) { return !!selectorPlan(selector)(el); }
 // Text and CDATASection share the Text interface. normalize() alone
 // merges only *exclusive* Text nodes and must preserve CDATA boundaries.
 function isText(n) { return n.nodeType===3 || n.nodeType===4; }
+// Comments and processing instructions expose mutable character data but
+// contribute no text to ancestors, selections or the native render tree.
+function isNonTextData(n) { return n.nodeType===7 || n.nodeType===8; }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
 function requireParent(node) {
     if(node instanceof CharacterData || node.nodeType===2 || node.nodeType===10)
@@ -792,21 +795,21 @@ class Node extends EventTarget {
     get textContent() {
         if(this.nodeType===2) return attributeData(this).value;
         if(this.nodeType===9 || this.nodeType===10) return null;
-        if (isText(this) || this.nodeType === 8) return this._raw;
-        return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
+        if (isText(this) || isNonTextData(this)) return this._raw;
+        return this._raw + this.childNodes.map(n => isNonTextData(n) ? "" : n.textContent).join("");
     }
     set textContent(value) {
         if(this.nodeType===2) { this.value=value??""; return; }
         if(this.nodeType===9 || this.nodeType===10) return;
         const s=`${value ?? ""}`;
-        if (isText(this) || this.nodeType===8) {
+        if (isText(this) || isNonTextData(this)) {
             setCharacterData(this,s);
         } else if (s) this.replaceChildren(new Text(s));
         else this.replaceChildren();
     }
     get nodeValue() {
         if(this.nodeType===2) return attributeData(this).value;
-        return isText(this) || this.nodeType===8 ? this._raw : null;
+        return isText(this) || isNonTextData(this) ? this._raw : null;
     }
     set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }
     querySelector(selector) {
@@ -849,6 +852,7 @@ Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,D
 for(const target of [Node,Node.prototype]) {
     Object.defineProperty(target,"ATTRIBUTE_NODE",{value:2,enumerable:true});
     Object.defineProperty(target,"CDATA_SECTION_NODE",{value:4,enumerable:true});
+    Object.defineProperty(target,"PROCESSING_INSTRUCTION_NODE",{value:7,enumerable:true});
 }
 Object.defineProperty(Node.prototype,"DOCUMENT_TYPE_NODE",{value:10,enumerable:true});
 Object.defineProperty(Node.prototype,"parentNode",{enumerable:true});
@@ -944,6 +948,23 @@ class CDATASection extends Text {
     }
     get [Symbol.toStringTag]() { return "CDATASection"; }
 }
+const instructionTargets=new WeakMap();
+function instructionTarget(node) {
+    const target=instructionTargets.get(node);
+    if(target===undefined) throw TypeError("Expected a processing instruction");
+    return target;
+}
+class ProcessingInstruction extends CharacterData {
+    constructor(token=null,target,data) {
+        if(token!==characterToken) throw TypeError("Illegal constructor");
+        super(characterToken,7,data);
+        this.nodeName=target;
+        instructionTargets.set(this,target);
+    }
+    get target() { return instructionTarget(this); }
+    get [Symbol.toStringTag]() { return "ProcessingInstruction"; }
+}
+Object.defineProperty(ProcessingInstruction.prototype,"target",{enumerable:true});
 class Comment extends CharacterData {
     constructor(value="") { super(characterToken,8,value); }
     get [Symbol.toStringTag]() { return "Comment"; }

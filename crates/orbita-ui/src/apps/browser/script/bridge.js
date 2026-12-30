@@ -269,7 +269,7 @@ function flatten() {
             rows.push([n,parent]);
             continue;
         }
-        if (!n || n.nodeType===8) continue;
+        if (!n || isNonTextData(n)) continue;
         if(compact && !composed && handles.reusable(n)) {
             if(visible) visible.fill(1,n._key,handles.end(n._key)+1);
             rows.push([n._key,parent]);

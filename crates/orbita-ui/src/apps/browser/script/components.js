@@ -154,6 +154,7 @@ function clone(node,deep,inert) {
     if(node.nodeType===2) return attributeNode({...attributeData(node),node:null,ownerElement:null},doc);
     if(node.nodeType===3) return fragmentText(node._raw);
     if(node.nodeType===4) return new CDATASection(characterToken,node._raw);
+    if(node.nodeType===7) return new ProcessingInstruction(characterToken,instructionTarget(node),node._raw);
     if(node.nodeType===8) return fragmentText(node._raw,true);
     if(node.nodeType===10) return new DocumentType(documentToken,doc,node.name,node.publicId,node.systemId);
     if(node.nodeType===11) {

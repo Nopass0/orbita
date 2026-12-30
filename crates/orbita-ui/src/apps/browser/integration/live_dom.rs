@@ -328,3 +328,20 @@ fn parent_node_is_a_read_only_live_link_across_moves_and_snapshots() {
     check_body(body, program);
     check_body(&alloc::format!("{body}{}", "<br>".repeat(128)), program);
 }
+
+#[test]
+fn meter_and_progress_have_real_numeric_ranges_and_live_label_associations() {
+    let body = "<progress max=4 value=1></progress><meter min=-2 max=6></meter>";
+    let program = include_str!("../script/tests/indicator_interfaces.js");
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &["'types'", "'progress'", "'meter'", "'labels'"]
+    } else {
+        &[""]
+    };
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
+}

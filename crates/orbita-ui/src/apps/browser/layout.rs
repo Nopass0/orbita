@@ -468,6 +468,14 @@ impl Layout {
                         }
                     }
                 }
+                if let Kind::Indicator(indicator) = item.kind {
+                    let bar = transform.apply(geo.content).translate(delta);
+                    let visible = bar.intersect(&area);
+                    let visible = clip.map_or(visible, |c| visible.intersect(&c));
+                    if opacity > 0. && !visible.is_empty() {
+                        indicator.draw(ui, bar, true);
+                    }
+                }
                 // Native controls have their own input handlers. Do not let
                 // them act on a click already targeting a higher layer.
                 let mask = matches!(item.kind, Kind::Field | Kind::Video)

@@ -189,6 +189,11 @@ function html(n) {
         case 3: return escape(n.data);
         case 4: return documents.get(nodeDocument(n))==="text/html"?
             escape(n.data):"<![CDATA["+n.data+"]]>";
+        case 7: {
+            const start="<?"+instructionTarget(n), data=n._raw;
+            if(documents.get(nodeDocument(n))==="text/html") return start+" "+data+">";
+            return start+(data?" "+data:"")+"?>";
+        }
         case 8: return "<!--"+n.data+"-->";
         case 1: return n.outerHTML;
         default: return n.childNodes.map(html).join("");
@@ -282,6 +287,7 @@ function attributeChanged(el,key,old,value,entry) {
                 documentIds.delete(value);
             }
             if(key==="class") classVersion++;
+            if(key==="id" || key==="for" || key==="type") labelVersion++;
             mark(el,key);
             if(hasShadow && (key==="slot" || key==="name")) invalidateSlots(el,key);
         }
@@ -1044,7 +1050,10 @@ class HTMLLabelElement extends Element {
         const target=treeElementById(this,id);
         return labelable(target)?target:null;
     }
-    get form(){return associatedForm(this.control);}
+    get form(){
+        const control=this.control;
+        return htmlTag(control,"progress") || htmlTag(control,"meter")?null:associatedForm(control);
+    }
 }
 class HTMLLegendElement extends Element {
     constructor(){throw TypeError("Illegal constructor");}
@@ -1055,6 +1064,114 @@ class HTMLLegendElement extends Element {
 }
 htmlInterface("label",HTMLLabelElement,["htmlFor","control","form"]);
 htmlInterface("legend",HTMLLegendElement,["form"],["align"]);
+// The live label list stays inside the control's tree, including a shadow
+// tree or a detached fragment. Tree order and attribute changes both matter.
+const labelLists=new WeakMap();
+let labelVersion=0;
+function associatedLabels(control) {
+    if(labelLists.has(control)) return labelLists.get(control);
+    let structure=-1,attributes=-1,cache;
+    function items() {
+        if(structure===baseVersion && attributes===labelVersion) return cache;
+        const root=control.getRootNode(), id=control.getAttribute("id");
+        const addressable=id && treeElementById(control,id)===control;
+        const match=label=>{
+            if(!htmlTag(label,"label")) return false;
+            const target=label.getAttribute("for");
+            if(target!==null) return addressable && id===target;
+            return label.contains(control) && selectWithin(label,labelable)===control;
+        };
+        const nodes=match(root)?[root]:[];
+        selectWithin(root,match,null,nodes);
+        cache=nodes;
+        structure=baseVersion;
+        attributes=labelVersion;
+        return nodes;
+    }
+    const index=key=>typeof key==="string" && /^(?:0|[1-9][0-9]*)$/.test(key);
+    const list=new Proxy(Object.create(NodeList.prototype),{
+        get(target,key,receiver) {
+            if(key==="length" || index(key)) return items()[key];
+            if(key===Symbol.toStringTag) return "NodeList";
+            return Reflect.get(target,key,receiver);
+        },
+        has(target,key){return index(key)?Number(key)<items().length:Reflect.has(target,key);},
+        ownKeys(target){return [...Object.keys(items()),...Reflect.ownKeys(target)];},
+        getOwnPropertyDescriptor(target,key) {
+            if(index(key) && Number(key)<items().length)
+                return {value:items()[key],enumerable:true,configurable:true,writable:false};
+            return Reflect.getOwnPropertyDescriptor(target,key);
+        },
+        defineProperty(target,key,descriptor) {
+            return !index(key) && key!=="length" && Reflect.defineProperty(target,key,descriptor);
+        },
+        preventExtensions(){return false;}
+    });
+    labelLists.set(control,list);
+    return list;
+}
+// Parse the initial decimal number as HTML does. JavaScript Number(raw)
+// alone would accept hexadecimal numbers and convert empty strings to 0.
+function gaugeNumber(node,key,fallback) {
+    const raw=node.getAttribute(key);
+    if(raw===null) return fallback;
+    const part=/^[\t\n\f\r ]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/.exec(raw);
+    if(!part) return fallback;
+    const value=Number(part[1]);
+    return Number.isFinite(value)?value:fallback;
+}
+function gaugeSet(node,key,input,positive=false) {
+    const value=+input;
+    if(!Number.isFinite(value)) throw TypeError("Expected a finite number");
+    if(!positive || value>0) node.setAttribute(key,String(value));
+}
+function progressMax(node) {
+    const limit=gaugeNumber(node,"max",1);
+    return limit>0?limit:1;
+}
+function progressValue(node,max) {
+    return Math.max(0,Math.min(max,gaugeNumber(node,"value",0)));
+}
+class HTMLProgressElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get max(){return progressMax(this);}
+    set max(input){gaugeSet(this,"max",input,true);}
+    get value(){return progressValue(this,progressMax(this));}
+    set value(input){gaugeSet(this,"value",input);}
+    get position(){
+        if(!this.hasAttribute("value")) return -1;
+        const max=progressMax(this);
+        return progressValue(this,max)/max;
+    }
+    get labels(){return associatedLabels(this);}
+}
+htmlInterface("progress",HTMLProgressElement,["max","value","position","labels"]);
+function meterNumber(node,key) {
+    const min=gaugeNumber(node,"min",0);
+    if(key==="min") return min;
+    const max=Math.max(min,gaugeNumber(node,"max",1));
+    if(key==="max") return max;
+    const within=(value,start=min)=>Math.max(start,Math.min(max,value));
+    if(key==="value") return within(gaugeNumber(node,key,0));
+    if(key==="optimum") {
+        const midpoint=Number.isFinite(min+max)?(min+max)/2:min/2+max/2;
+        return within(gaugeNumber(node,key,midpoint));
+    }
+    const low=within(gaugeNumber(node,"low",min));
+    return key==="low"?low:within(gaugeNumber(node,key,max),low);
+}
+class HTMLMeterElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get labels(){return associatedLabels(this);}
+}
+const meterFields=["value","min","max","low","high","optimum"];
+for(const key of meterFields) Object.defineProperty(HTMLMeterElement.prototype,key,{
+    configurable:true,
+    get(){return meterNumber(this,key);},
+    set(input){gaugeSet(this,key,input);}
+});
+htmlInterface("meter",HTMLMeterElement,[...meterFields,"labels"]);
+
 // Resource selection stays in the native picture and media loaders. Expose
 // the same attributes to scripts without fetching or trusting a candidate.
 class HTMLPictureElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
@@ -1563,6 +1680,14 @@ class Document extends Node {
         if(data.includes("]]>")) throw new DOMException("Invalid CDATA terminator","InvalidCharacterError");
         return owned(new CDATASection(characterToken,data),this);
     }
+    createProcessingInstruction(target,data) {
+        if(!documents.has(this) || arguments.length<2) throw TypeError("Expected target and data");
+        target=`${target}`; data=`${data}`;
+        // XML Name permits colons. This is not a namespace-qualified element.
+        if(!attributeName.test(target) || data.includes("?>"))
+            throw new DOMException("Invalid processing instruction","InvalidCharacterError");
+        return owned(new ProcessingInstruction(characterToken,target,data),this);
+    }
     createComment(value) { return owned(new Comment(value),this); }
     createDocumentFragment() { return owned(new DocumentFragment(),this); }
     createEvent(type) {
@@ -1674,7 +1799,7 @@ Object.assign(win, {
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLCollection, HTMLOptionsCollection, Option:HTMLOptionElement,
-    Text, CDATASection, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
+    Text, CDATASection, ProcessingInstruction, Comment, Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DocumentFragment,
     Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

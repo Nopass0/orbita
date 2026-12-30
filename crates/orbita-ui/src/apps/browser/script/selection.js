@@ -3,7 +3,7 @@
 // clipboard or selection outside this document is exposed.
 function rangeLength(n) {
     if(!(n instanceof Node)) throw TypeError("Expected Node");
-    return isText(n) || n.nodeType===8 ? n._raw.length : n.childNodes.length;
+    return isText(n) || isNonTextData(n) ? n._raw.length : n.childNodes.length;
 }
 function rangePoint(n,offset) {
     const i=Number(offset)>>>0;
@@ -85,7 +85,7 @@ class Range {
         let inside=false;
         while(todo.length) {
             const item=todo.at(-1),n=item[0],index=item[1];
-            if(isText(n) || n.nodeType===8) {
+            if(isText(n) || isNonTextData(n)) {
                 if(n===this.startContainer) inside=true;
                 if(inside && isText(n)) parts.push(n._raw.slice(
                     n===this.startContainer?this.startOffset:0,

@@ -86,6 +86,10 @@ impl Tab {
                 {
                     ui.p.stroke_rect(bounds, radii, (factor * geo.border[0]).clamp(0.5, 2.), edge);
                 }
+                if let Kind::Indicator(indicator) = item.kind {
+                    indicator.draw(ui, map(tr.apply(geo.content)), false);
+                    paints += 1;
+                }
                 if images > 0 && matches!(item.kind, Kind::Image | Kind::Video) {
                     let photo = match self.resources.surfaces.get(&node.key) {
                         Some(Surface::Picture(pic)) => Some(pic),
