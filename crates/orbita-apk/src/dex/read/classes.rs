@@ -19,6 +19,8 @@ pub(super) struct Symbols {
     pub instances: BTreeMap<usize, u8>,
     pub fields: Vec<Option<Field>>,
     pub base_fields: BTreeMap<usize, usize>,
+    pub public_contexts: BTreeSet<usize>,
+    pub settings: Option<usize>,
     pub resource_ids: Vec<usize>,
     pub resource_inits: BTreeSet<usize>,
     pub bodies: BTreeMap<usize, Body>,
@@ -207,6 +209,8 @@ pub(super) fn read(
         instances: BTreeMap::new(),
         fields: Vec::new(),
         base_fields: BTreeMap::new(),
+        public_contexts: BTreeSet::new(),
+        settings: None,
         resource_ids: Vec::new(),
         resource_inits: BTreeSet::new(),
         bodies: BTreeMap::new(),
@@ -476,6 +480,29 @@ pub(super) fn read(
             && !listener
             && !resource_only
             && instance.is_none();
+        let mut settings = None;
+        if helper
+            && statics != 0
+            && parent == "Ljava/lang/Object;"
+            && let Some((id, _)) = methods.iter().enumerate().find(|(_, m)| {
+                m.class == owner && strings.get(m.name).is_some_and(|name| name == "<clinit>")
+            })
+        {
+            if flags & !0x11 != 0
+                || flags & 1 == 0
+                || interfaces != 0
+                || instances != 0
+                || virtuals != 0
+                || !(1..=2).contains(&direct)
+                || statics > settings::MAX_FIELDS
+                || d.word(def + 28)? != 0
+                || hierarchy.application.descriptor().is_none()
+                || symbols.settings.replace(id).is_some()
+            {
+                return Err(Error::Framework);
+            }
+            settings = Some(id);
+        }
         if let Some(id) = instance {
             if screen
                 || base
@@ -556,8 +583,13 @@ pub(super) fn read(
                     (true, ty @ ("I" | "Z" | "J")) if application => {
                         application::numbers::field(ty, flags, access)?
                     }
-                    (true, ty) if application => application::owner::slot(name, ty, access)?,
-
+                    (true, ty) if application => {
+                        if ty == CONTEXT && flags & access & 1 != 0 {
+                            symbols.public_contexts.insert(key);
+                        }
+                        application::owner::slot(name, ty, access)?
+                    }
+                    (true, ty) if settings.is_some() => settings::field(ty, flags, access)?,
                     (false, "J")
                         if instance.is_some()
                             && instances == 3
@@ -692,6 +724,21 @@ pub(super) fn read(
                         access,
                     )?;
                 }
+                // The only active use of a settings holder is sget. A
+                // constructor or invokestatic cannot skip initialization.
+                if let Some(clinit) = settings {
+                    let expected = if clinit == index {
+                        access == 0x10008 && string(method.name)? == "<clinit>"
+                    } else {
+                        matches!(access, 0x10001 | 0x10002) && string(method.name)? == "<init>"
+                    };
+                    if !direct_method
+                        || !expected
+                        || unit.protos[method.signature].descriptor != "()V"
+                    {
+                        return Err(Error::Framework);
+                    }
+                }
                 if method.class != owner
                     || access & 0x520 != 0
                     || code == 0
@@ -747,7 +794,7 @@ pub(super) fn read(
                     }
                     symbols.resource_inits.insert(index);
                     decoded = true;
-                } else if resource_only {
+                } else if resource_only || settings.is_some_and(|init| init != index) {
                     // D8 may retain the generated, empty constructor.
                     // Require exactly Object.<init>(this), return-void.
                     if string(method.name)? != "<init>"
@@ -804,6 +851,12 @@ pub(super) fn read(
         if ids && !decoded {
             return Err(Error::Framework);
         }
+    }
+    if symbols
+        .settings
+        .is_some_and(|id| !symbols.bodies.contains_key(&id))
+    {
+        return Err(Error::Framework);
     }
     symbols.field_owners = fields.iter().map(|m| m.class).collect();
     // References without local declarations must resolve to a checked

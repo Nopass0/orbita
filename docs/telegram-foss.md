@@ -764,6 +764,38 @@ python3 scripts/qemu-apk-bootslots.py --arm --out target/bootslots-arm
 python3 scripts/qemu-apk-bootslots.py --out target/bootslots-x64
 ```
 
+### Инициализация BuildVars при первом чтении
+
+В Telegram FOSS 10.14.3 после вызова родителя в методе 9446
+инструкция `sget-boolean` на позиции 13 указывает на поле 802
+`BuildVars.LOGS_ENABLED`. [Хост-тест](../crates/orbita-apk/src/dex/read/api/settings_tests.rs)
+следует по этой ссылке в проверенном первом DEX и находит
+`BuildVars.<clinit>()V` с номером 9492 по смещению `0xe1004`.
+Проверены все 71 кодовая единица, 39 операций и оба пути присваивания
+флага. Машинный код тела занимает 850 байт x86-64 или 1 116 байт ARM64
+без общей обвязки. Входа в код на хосте нет.
+
+В классе объявлено 12 полей. Для 11 числовых, логических и строковых
+полей проверены типы. Двенадцатое поле имеет тип `java.lang.Boolean`
+и остаётся недоступным. Ветвление по `SDK_INT` получает значение
+из общей службы устройства. На позициях 42 и 46 код читает публичное
+поле 771 `ApplicationLoader.applicationContext`. После проверки
+на null возможны вызовы `getSharedPreferences` на позиции 50 и
+`getBoolean` на позиции 60. Без проверки указанного поля
+компоновщик отклоняет весь метод.
+
+[Обычный запуск ReadingMode](apk-native.md#первый-запрос-настроек-из-другого-dex)
+проверяет тот же механизм чтения полей и настроек на двух DEX.
+В Telegram FOSS вход в `Application.onCreate` по-прежнему зависит от
+возврата из `attachBaseContext`. Метод 779 выбрасывает исключение раньше.
+Статический анализ не добавляет новую точку входа в этот пакет.
+
+```sh
+ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib \
+  --features storage verified_foss_closed_prologue_compiles_without_execution \
+  -- --ignored --nocapture
+```
+
 ### Что сообщает java.vm.version
 
 Свойство содержит версию реализации среды исполнения.

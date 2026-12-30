@@ -61,6 +61,7 @@ EXAMPLES = {
     "classpath": ("ClassPath", "LookupActivity"),
     "classlinks": ("ClassLinks", "LinkActivity"),
     "notebook": ("Notebook", "HomeActivity"),
+    "readingmode": ("ReadingMode", "HomeActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -194,6 +195,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "LogbookApplication.java")
         if example == "defaults":
             classes.append(source / "DefaultsApplication.java")
+        if example == "readingmode":
+            classes.extend(source / f"{name}.java" for name in
+                           ("DisplayOptions", "ReadingModeApplication", "PreviewActivity"))
         if example == "notebook":
             classes.extend(source / f"{name}.java" for name in
                            ("Defaults", "NotebookApplication", "SettingsActivity"))
@@ -271,7 +275,11 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
         # Keep the single-DEX sources and resources. Only D8's inputs change.
-        if example == "notebook":
+        if example == "readingmode":
+            # The first preview initializes the settings holder in DEX 2.
+            helper = classes_dir / "DisplayOptions.class"
+            groups = [[c for c in sorted(classes_dir.glob("*.class")) if c != helper], [helper]]
+        elif example == "notebook":
             # The base Application and the child Activity live in the
             # second member. Static fields are read in both directions.
             second = [classes_dir / name for name in ("Defaults.class", "SettingsActivity.class")]
@@ -434,6 +442,8 @@ if __name__ == "__main__":
                          help="share private default preferences between Application and Activity")
     samples.add_argument("--members", action="store_const", dest="example", const="members",
                          help="build a signed Activity with a synchronized HashSet")
+    samples.add_argument("--reading-mode", action="store_const", dest="example", const="readingmode",
+                         help="initialize a second DEX settings class at the first static field read")
     samples.add_argument("--notebook", action="store_const", dest="example", const="notebook",
                          help="share Application class initializers between two Activities and DEX files")
     samples.add_argument("--class-links", action="store_const", dest="example", const="classlinks",

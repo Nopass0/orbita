@@ -7,7 +7,11 @@ use crate::dex::{ApplicationNumber as Kind, Component};
 #[derive(Clone, Default)]
 pub(super) struct Values(Option<Arc<Cells>>);
 
+mod settings;
+
+#[derive(Clone)]
 struct Cells {
+    settings: settings::Settings,
     owner: Arc<()>,
     next: usize,
     previous: usize,
@@ -27,6 +31,7 @@ impl Values {
             let app = p.application.as_ref().ok_or(Bad)?;
             let cells = parent.0.as_ref().ok_or(Bad)?;
             if !cells.published
+                || matches!(cells.settings, settings::Settings::Running { .. })
                 || !Arc::ptr_eq(&cells.owner, owner)
                 || cells.next != app.initializers.len()
             {
@@ -36,6 +41,7 @@ impl Values {
         }
         Ok(Self(Some(Arc::new(Cells {
             owner: Arc::clone(owner),
+            settings: Default::default(),
             next: 0,
             previous: 0,
             published: false,
@@ -52,6 +58,7 @@ impl Values {
         let cells = Arc::get_mut(cells).ok_or(Bad)?;
         let app = p.application.as_ref().ok_or(Bad)?;
         if cells.published
+            || matches!(cells.settings, settings::Settings::Running { .. })
             || cells.next != app.initializers.len()
             || cells.previous != 0
             || !Arc::ptr_eq(&cells.owner, app.number_owner.as_ref().ok_or(Bad)?)

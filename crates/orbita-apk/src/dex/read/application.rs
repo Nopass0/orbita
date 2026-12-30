@@ -16,6 +16,7 @@ pub(crate) struct Application {
     // Validated in superclass order, never callable through invoke-*.
     pub initializers: Vec<usize>,
     pub number_owner: Option<Arc<()>>,
+    pub settings: Option<usize>,
     pub attach: Option<usize>,
     pub create: Option<usize>,
     // Maximum event cost, including every invocation of a shared
@@ -263,6 +264,7 @@ impl<'a> Chain<'a> {
         let mut public_attach = false;
         let mut steps = 0usize;
         let mut verified = BTreeSet::new();
+        let mut reads_settings = false;
         let mut final_create = false;
         // Work from the framework towards the manifest class. An absent
         // override simply inherits the nearest verified parent callback.
@@ -313,6 +315,7 @@ impl<'a> Chain<'a> {
                     // after relocation and before rewriting any super edge
                     // of this method to an ordinary local dispatch.
                     let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
+                    reads_settings |= method.ops.iter().any(is_settings_read);
                     steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
                     if method
                         .guard
@@ -344,6 +347,7 @@ impl<'a> Chain<'a> {
                                     body_ops(kind, registers, 1, body, no_helpers)?;
                                 }
                             }
+                            reads_settings |= helper.ops.iter().any(is_settings_read);
                             steps = steps.checked_add(helper.ops.len()).ok_or(Error::Limit)?;
                             Ok(())
                         })?;
@@ -370,6 +374,16 @@ impl<'a> Chain<'a> {
                 }
             }
         }
+        // One class load per process, even with several reads across
+        // Application callbacks. Do not charge Activity-only settings here.
+        if reads_settings {
+            let id = links.settings.ok_or(Bad)?;
+            let method = methods.get(id).and_then(Option::as_ref).ok_or(Bad)?;
+            if method.params != 0 || method.guard.is_some() {
+                return Err(Bad);
+            }
+            steps = steps.checked_add(method.ops.len()).ok_or(Error::Limit)?;
+        }
         let name = first
             .name
             .strip_prefix('L')
@@ -378,8 +392,11 @@ impl<'a> Chain<'a> {
         Ok(Some(Application {
             name: name.replace('/', "."),
             init: entry.init.ok_or(Bad)?,
-            number_owner: (!initializers.is_empty() || links.inherited.has_application_numbers())
-                .then(|| Arc::new(())),
+            settings: links.settings,
+            number_owner: (!initializers.is_empty()
+                || links.inherited.has_application_numbers()
+                || links.settings.is_some())
+            .then(|| Arc::new(())),
             initializers,
             attach: entry.attach,
             create: entry.create,
@@ -578,6 +595,10 @@ fn guarded_context_store(registers: usize, body: &[Op]) -> bool {
         && usize::from(*first) == end
 }
 
+fn is_settings_read(op: &Op) -> bool {
+    matches!(op, Op::SettingsField { store: false, .. })
+}
+
 fn no_helpers(_: usize) -> Result<()> {
     Err(Error::Framework)
 }
@@ -620,6 +641,13 @@ fn body_with_contexts(
     for (index, &op) in body.iter().enumerate() {
         let previous = core::mem::take(&mut result);
         match op {
+            // A class field never supplies the proof of a literal, a live
+            // Context or an authorized path required by bootstrap services.
+            Op::SettingsField {
+                store: false,
+                register,
+                ..
+            } if kind == AppCreate => values[usize::from(register)] = Kind::Other,
             Op::Label(dst, _) => values[usize::from(dst)] = Kind::Literal,
             Op::Const(dst, 0) => values[usize::from(dst)] = Kind::Null,
             Op::Const(dst, _) | Op::Literal { dst, .. } | Op::Math { dst, .. } => {
@@ -1371,6 +1399,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settings_read_is_limited_to_creation_and_does_not_supply_a_context() {
+        let read = Op::SettingsField {
+            store: false,
+            register: 1,
+            field: 0,
+        };
+        let check = |kind, ops: &[Op]| body_ops(kind, 2, 1, ops, no_helpers);
+        assert!(check(Call::AppCreate, &[read]).is_ok());
+        for kind in [Call::AppInit, Call::AppAttach] {
+            assert!(check(kind, &[read]).is_err());
+        }
+        let query = Op::Invoke {
+            target: Call::GetPackageName,
+            argc: 1,
+            args: [1, 0, 0, 0, 0],
+        };
+        assert!(check(Call::AppCreate, &[read, query]).is_err());
+        let store = Op::SettingsField {
+            store: true,
+            register: 1,
+            field: 0,
+        };
+        assert!(check(Call::AppCreate, &[store]).is_err());
     }
 
     #[test]

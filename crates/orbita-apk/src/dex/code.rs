@@ -641,8 +641,22 @@ impl Compiler<'_> {
                                 field: index,
                             }
                         }
-                        // Only the defining class can read or write its
-                        // slot. Other DEX files call a checked static method.
+                        (op, Field::Settings(kind, public)) => {
+                            let store = op == kind.read() + 7;
+                            if (!store && op != kind.read())
+                                || (self.field_owners.get(usize::from(index)) != Some(&self.owner)
+                                    && (store || !public))
+                            {
+                                return Err(Error::Framework);
+                            }
+                            Op::SettingsField {
+                                store,
+                                register: a()?,
+                                field: index,
+                            }
+                        }
+                        // Context field writes are always local. A settings
+                        // class has a separate, verified read-only operation.
                         (0x62 | 0x69, Field::AppContext | Field::ApplicationSlot(_))
                             if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
                         {
@@ -652,6 +666,10 @@ impl Compiler<'_> {
                                 field: index,
                             }
                         }
+                        (0x62, Field::ApplicationSlot(SlotType::Context)) => Op::SettingsContext {
+                            register: a()?,
+                            field: index,
+                        },
                         (0x62 | 0x69, Field::ProviderRecord(_) | Field::ProviderFlag)
                             if self.field_owners.get(usize::from(index)) == Some(&self.owner) =>
                         {
@@ -794,6 +812,7 @@ impl Compiler<'_> {
                                     | Field::AppContext
                                     | Field::ApplicationSlot(_)
                                     | Field::ApplicationNumber(..)
+                                    | Field::Settings(..)
                                     | Field::Utf8
                                     | Field::Device(_)
                                     | Field::Label(_)

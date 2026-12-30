@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <TextView android:id="@+id/status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:text="Reading mode" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="preview" android:text="Preview" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="evening" android:text="Save evening mode" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="day" android:text="Save day mode" />
+</LinearLayout>

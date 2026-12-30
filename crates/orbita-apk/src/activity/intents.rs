@@ -189,6 +189,7 @@ impl Activity {
             self.state.preferences.clone(),
             self.state.private_clip.clone(),
             self.state.contexts,
+            self.state.numbers.clone(),
         )?;
         Ok(true)
     }
@@ -198,6 +199,7 @@ impl Activity {
         prefs: Preferences,
         clip: Option<String>,
         contexts: contexts::Slots,
+        numbers: numbers::Values,
     ) -> Result<()> {
         let parent = self.history.last().ok_or(Bad)?;
         let (views, title) = parent.visible(&self.program)?;
@@ -206,6 +208,7 @@ impl Activity {
         state.preferences = prefs;
         state.private_clip = clip;
         state.contexts = contexts;
+        state.numbers = numbers;
         self.state = state;
         self.views = views;
         self.title = title;
@@ -235,7 +238,12 @@ impl Activity {
                 return Err(Bad);
             }
             Some(Action::Finish) if !self.history.is_empty() => {
-                return self.resume(state.preferences, state.private_clip, state.contexts);
+                return self.resume(
+                    state.preferences,
+                    state.private_clip,
+                    state.contexts,
+                    state.numbers,
+                );
             }
             Some(Action::Finish) => {
                 self.closed = true;

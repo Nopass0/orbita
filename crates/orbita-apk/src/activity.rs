@@ -1746,6 +1746,18 @@ impl State {
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::SettingsField { .. } => {
+                    if let Some(first) = self.numbers.settings_field(p, frame)? {
+                        if stack.len() >= FRAMES {
+                            return Err(Error::Budget);
+                        }
+                        stack.push(first);
+                    }
+                }
+                Op::SettingsContext { register, field } => {
+                    self.numbers
+                        .settings_context(p, frame, &self.contexts, field, register)?;
+                }
                 Op::ApplicationNumber {
                     store,
                     register,
@@ -2505,6 +2517,16 @@ impl State {
                             return Err(Bad);
                         }
                         self.numbers.finish(p, frame)?;
+                        continue;
+                    }
+                    if p.application
+                        .as_ref()
+                        .is_some_and(|a| a.settings == Some(frame.method))
+                    {
+                        if value.is_some() {
+                            return Err(Bad);
+                        }
+                        self.numbers.finish_settings(p, &mut stack)?;
                         continue;
                     }
                     if self.initializing_provider(p, frame.method) {

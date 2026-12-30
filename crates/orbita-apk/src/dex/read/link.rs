@@ -44,6 +44,7 @@ pub(super) struct Links<'a> {
     pub bootstrap: BTreeMap<usize, (&'a str, application::Scope)>,
     base_ids: BTreeSet<usize>,
     pub inherited: fields::Catalog<'a>,
+    pub settings: Option<usize>,
     resources: BTreeMap<(&'a str, &'a str), (usize, i32)>,
     fields: usize,
     methods: usize,
@@ -235,6 +236,11 @@ impl<'a> Links<'a> {
                 }
             }
         }
+        if let Some(id) = symbols.settings
+            && self.settings.replace(self.methods + id).is_some()
+        {
+            return Err(Error::Framework);
+        }
         self.inherited.declare(unit, symbols, self.fields)?;
         for &i in &symbols.resource_ids {
             let Some(Field::Static(value)) = symbols.fields[i] else {
@@ -283,9 +289,10 @@ impl Bases {
         for op in ops {
             match op {
                 Op::Label(_, text) => *text += self.strings,
-                Op::Field { field, .. } | Op::ApplicationNumber { field, .. } => {
-                    *field = inherited.slot(*field, self.fields)
-                }
+                Op::Field { field, .. }
+                | Op::ApplicationNumber { field, .. }
+                | Op::SettingsField { field, .. }
+                | Op::SettingsContext { field, .. } => *field = inherited.slot(*field, self.fields),
                 Op::ReadListener { field, .. }
                 | Op::StaticContext { field, .. }
                 | Op::ProviderField { field, .. } => *field += self.fields,

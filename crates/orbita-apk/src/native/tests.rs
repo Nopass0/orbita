@@ -2448,3 +2448,53 @@ fn notebook_initializer_stack_and_activities_use_the_same_sites_on_both_targets(
         0
     );
 }
+
+#[test]
+fn settings_holder_starts_only_on_the_first_preview_on_both_backends() {
+    let bytes = include_bytes!("../../tests/readingmode/ReadingMode.apk");
+    let package = crate::Package::inspect(bytes.to_vec()).unwrap();
+    package.installable().unwrap();
+    let p = package.program.as_ref().unwrap();
+    let sites = inherited_services(p);
+    let count = event_counter(p, &sites);
+    let app = p.application.as_ref().unwrap();
+    let settings = app.settings.unwrap();
+    let home = &p.screens[&p.entry];
+    let detail = p.screens.iter().find(|(id, _)| **id != p.entry).unwrap().1;
+    assert_eq!(settings, 33);
+    assert_eq!(app.steps, 7);
+    assert_eq!(count(app.init, &[]), (2, 2));
+    assert_eq!(count(app.create.unwrap(), &[]), (5, 5));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[]), (7, 9));
+    for (name, cost) in [
+        ("preview", (5, 5)),
+        ("day", (13, 14)),
+        ("evening", (13, 15)),
+    ] {
+        assert_eq!(count(p.xml_clicks[&home.init][name], &[]), cost);
+    }
+    assert_eq!(count(detail.init, &[]), (2, 2));
+    assert_eq!(count(p.xml_clicks[&detail.init]["done"], &[]), (2, 2));
+    for (day, steps) in [(true, 27), (false, 28)] {
+        // Only the first preview enters the second DEX and calls
+        // getSharedPreferences + getBoolean in the same protected event.
+        let lazy = count(settings, &[false, false, false, day]);
+        let preview = count(detail.create, &[false, day]);
+        assert_eq!(lazy, (18, steps));
+        assert_eq!(preview, (10, 15));
+    }
+    assert_eq!(count(settings, &[false, true]), (9, 16));
+    assert!(matches!(
+        p.methods[settings].as_ref().unwrap().ops[14],
+        Op::SettingsContext { field: 9, .. }
+    ));
+    assert_eq!(
+        p.image
+            .as_ref()
+            .unwrap()
+            .starts
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}

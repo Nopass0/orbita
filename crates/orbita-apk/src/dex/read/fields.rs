@@ -31,6 +31,12 @@ struct Binding<'a> {
 pub(super) struct Bindings<'a>(BTreeMap<u16, Binding<'a>>);
 
 impl Bindings<'_> {
+    pub fn public_context(&self, field: u16) -> bool {
+        self.0.get(&field).is_some_and(|b| {
+            b.member.kind == Field::ApplicationSlot(SlotType::Context) && b.member.visibility == 1
+        })
+    }
+
     pub fn slot(&self, local: u16, offset: u16) -> u16 {
         self.0.get(&local).map_or(local + offset, |b| b.member.slot)
     }
@@ -59,10 +65,20 @@ impl<'a> Catalog<'a> {
             self.classes.insert(owner, (unit.class(parent)?, public));
         }
         for (i, &kind) in syms.fields.iter().enumerate() {
-            let Some(kind @ Field::ApplicationNumber(_, public)) = kind else {
-                continue;
+            let Some(kind) = kind else { continue };
+            let public = match kind {
+                Field::ApplicationNumber(_, public) | Field::Settings(_, public) => public,
+                Field::ApplicationSlot(SlotType::Context) if syms.public_contexts.contains(&i) => {
+                    true
+                }
+                _ => continue,
             };
             let key = unit.field_key(i)?;
+            // Local Context references supported before settings holders
+            // have no callback spelling requirement. Keep them local.
+            if matches!(kind, Field::ApplicationSlot(_)) && !callback_name(key.1) {
+                continue;
+            }
             if !callback_name(key.1)
                 || self
                     .members
@@ -149,14 +165,19 @@ impl<'a> Catalog<'a> {
         // An Application field must name its declaring class directly.
         // Do not search a hierarchy or let an unbound alias obtain a slot.
         if let Some(&member) = self.members.get(&key)
-            && let Field::ApplicationNumber(kind, public) = member.kind
+            && let Some(read) = match member.kind {
+                Field::ApplicationNumber(kind, _) => Some(kind.read()),
+                Field::Settings(kind, _) => Some(kind.read()),
+                Field::ApplicationSlot(SlotType::Context) => Some(0x62),
+                _ => None,
+            }
         {
             let slot = usize::from(member.slot);
             if field.is_some() {
                 if slot != base + i || field != Some(member.kind) {
                     return Err(Bad);
                 }
-            } else if !public || (base..base + unit.d.word(80)?).contains(&slot) {
+            } else if member.visibility != 1 || (base..base + unit.d.word(80)?).contains(&slot) {
                 return Err(Error::Framework);
             }
             bindings.0.insert(
@@ -165,7 +186,7 @@ impl<'a> Catalog<'a> {
                     qualifier: key.0,
                     declaring: key.0,
                     member,
-                    read: kind.read(),
+                    read,
                 },
             );
             return Ok(Some(member.kind));

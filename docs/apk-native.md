@@ -383,6 +383,62 @@ python3 scripts/qemu-apk-notebook.py --efi "$EFI" --verifier "$VERIFY" --out "$O
 python3 scripts/qemu-apk-notebook.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/notebook-arm"
 ```
 
+### Первый запрос настроек из другого DEX
+
+В [ReadingMode](../crates/orbita-apk/tests/readingmode)
+первое окно сохраняет выбор дневного или вечернего режима в приватном
+хранилище. При первом открытии предпросмотра инструкция `sget`
+в `PreviewActivity.onCreate` обращается к полю `DisplayOptions.pageSize`.
+Только тогда начинается статическая инициализация второго класса.
+Второй DEX получает публичное поле `current` из первого. В нём
+`ReadingModeApplication` сохранил свой контекст до вызова родителя.
+
+```mermaid
+sequenceDiagram
+    participant H as Первое окно
+    participant P as Предпросмотр
+    participant C as DisplayOptions
+    participant F as Настройки процесса
+    H->>P: Открыть
+    P->>C: Первое чтение pageSize
+    C->>F: Получить сохранённый флаг night
+    F-->>C: Флаг или значение по умолчанию
+    C-->>P: Завершить чтение на исходной инструкции
+    P-->>H: Вернуться с теми же полями
+    H->>F: Сохранить новое значение
+    H->>P: Открыть ещё раз
+    P->>C: Повторное чтение без запуска кода инициализации
+```
+
+[Компоновщик](../crates/orbita-apk/src/dex/read/settings.rs)
+допускает один такой класс с полями `boolean`, `int` и `String`.
+До 16 полей и 128 кодовых единиц статического инициализатора проверяются
+до публикации пакета. На каждом пути к `getSharedPreferences` нужны
+проверка того же контекста на null и режим `MODE_PRIVATE`. Доступны
+строковые литералы, ветвления вперёд и чтение флага через `getBoolean`.
+Внутри инициализатора запись возможна только в собственные поля.
+Чтение из другого класса доступно для публичного поля публичного класса.
+Прямой вызов инициализатора и вызов конструктора держателя настроек
+из приложения запрещены.
+
+[Первое чтение](../crates/orbita-apk/src/activity/numbers/settings.rs)
+сохраняет метод и позицию вызывающего кода. Инициализатор выполняется
+в том же событии с общим бюджетом. Возврат завершает ожидающее чтение.
+При ошибке приватной настройки дочерний экран не публикуется. При
+успехе оба способа возврата, `finish()` и системная кнопка «Назад»,
+сохраняют значения для следующих экранов того же процесса. Новое
+открытие установленного приложения снова читает настройки при первом
+предпросмотре. Изменение настройки до самого первого чтения уже видно
+в текущем процессе.
+
+```sh
+python3 scripts/build-android-example.py --tools "$SDK" --reading-mode --out target/ReadingMode-local.apk
+cargo test --locked -p orbita-apk --features storage settings_
+python3 -B -m unittest discover -s scripts -p test_qemu_apk_readingmode.py
+python3 scripts/qemu-apk-readingmode.py --efi "$EFI" --verifier "$VERIFY" --out "$OUT/readingmode-x86"
+python3 scripts/qemu-apk-readingmode.py --arm --image "$IMAGE" --verifier "$VERIFY" --out "$OUT/readingmode-arm"
+```
+
 ## Поиск класса по бинарному имени
 
 Вызов `Context.getClassLoader()` выдаёт непрозрачную ссылку на загрузчик

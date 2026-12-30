@@ -35,6 +35,7 @@ mod link;
 pub(super) mod monitor;
 mod registry;
 mod resource_ids;
+mod settings;
 use super::*;
 use Error::Dex as Bad;
 use alloc::{
@@ -569,6 +570,8 @@ impl<'a> Tables<'a> {
             listeners,
             fields,
             base_fields: _,
+            public_contexts: _,
+            settings,
             instances: _,
             resource_ids: _,
             resource_inits,
@@ -786,12 +789,15 @@ impl<'a> Tables<'a> {
                     h.has_selected && name == "onItemSelected"
                         || h.has_item && name == "onItemClick"
                 });
-            if resource_inits.contains(&i) {
-                // The linker already checked all stores. No caller gets an entry.
+            if resource_inits.contains(&i)
+                || settings.is_some_and(|id| methods[id].class == m.class)
+            {
+                // Neither the settings holder nor its empty constructor
+                // provides an invoke target. Only a linked read can enter it.
                 targets.push(Target {
                     call: Call::Initializer,
-                    argc: 0,
-                    is_static: true,
+                    argc,
+                    is_static,
                     returns: false,
                 });
                 continue;
@@ -976,6 +982,9 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Framework);
             }
+            if settings == Some(i) && (outs > 3 || tries != 0 || count > settings::MAX_WORDS) {
+                return Err(Error::Framework);
+            }
             if params != usize::from(targets[i].argc) || params > registers || count == 0 {
                 return Err(Bad);
             }
@@ -1126,6 +1135,16 @@ impl<'a> Tables<'a> {
                     guarded: guard.is_some(),
                 }
                 .validate(&ops)?;
+            }
+            if settings == Some(i) {
+                settings::validate(code, &ops, &fields, |field| inherited.public_context(field))?;
+            } else if ops.iter().any(|op| {
+                matches!(
+                    op,
+                    Op::SettingsContext { .. } | Op::SettingsField { store: true, .. }
+                )
+            }) {
+                return Err(Error::Framework);
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
             if app.contains(class(methods[i].class)?) {
