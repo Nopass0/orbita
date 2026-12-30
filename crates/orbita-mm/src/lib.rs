@@ -5,6 +5,8 @@ mod frame_ledger;
 mod heap;
 #[cfg(test)]
 mod heap_tests;
+#[cfg(test)]
+mod capacity_tests;
 mod initialized;
 pub mod paging;
 pub mod vm;
@@ -127,6 +129,9 @@ pub struct PersistentFrameAllocator {
     region_count: usize,
     region_index: usize,
     next_addr: u64,
+    // Whole usable pages strictly after the current descriptor. The active
+    // cursor and recycled frames are accounted separately in available().
+    later_pages: u64,
     ledger: frame_ledger::Ledger,
     free_frames: u64,
     allocated_frames: u64,
@@ -152,48 +157,58 @@ impl PersistentFrameAllocator {
             region_index,
             next_addr,
             ledger,
+            later_pages: 0,
             free_frames: 0,
             allocated_frames: 0,
         };
         if regions.len() <= MAX_PERSISTENT_REGIONS {
             pool.defer_fixed();
         }
+        pool.recount_later();
         pool
     }
 
-    /// Count reusable and unissued frames without advancing the cursor.
-    pub fn available(&self) -> u64 {
-        let mut total = self.free_frames;
-        for i in self.region_index..self.region_count {
-            let region = self.regions[i];
-            if region.kind != MemoryRegionKind::Usable {
-                continue;
-            }
-            let cursor = if i == self.region_index { self.next_addr } else { 0 };
-            let start = align_up(region.start.0.max(cursor).max(1) as usize, PAGE_SIZE) as u64;
-            total += region.end().0.saturating_sub(start) / PAGE_SIZE as u64;
+    // Each interval contributes only complete aligned pages. A final partial
+    // page at the top of the address space must never round back to zero.
+    fn first_page(region: MemoryRegion, cursor: u64) -> Option<u64> {
+        if region.kind != MemoryRegionKind::Usable {
+            return None;
         }
-        total
+        let start = region.start.0.max(cursor).max(1).checked_next_multiple_of(PAGE_SIZE as u64)?;
+        (region.end().0.checked_sub(start)? >= PAGE_SIZE as u64).then_some(start)
+    }
+
+    fn remaining(region: MemoryRegion, cursor: u64) -> u64 {
+        Self::first_page(region, cursor).map_or(0, |start| (region.end().0 - start) / PAGE_SIZE as u64)
+    }
+
+    // Initialization and borrowing or returning the fixed window can
+    // change the descriptor tail. A normal allocation only moves forward.
+    fn recount_later(&mut self) {
+        self.later_pages = (self.region_index.saturating_add(1)..self.region_count)
+            .map(|i| Self::remaining(self.regions[i], 0))
+            .sum();
+    }
+
+    /// Count reusable and unissued frames in constant time without
+    /// advancing the cursor or rescanning the firmware memory map.
+    pub fn available(&self) -> u64 {
+        let current = self.regions[..self.region_count].get(self.region_index)
+            .map_or(0, |&region| Self::remaining(region, self.next_addr));
+        self.free_frames + current + self.later_pages
     }
 
     fn bump(&mut self) -> Option<PageFrame> {
         while self.region_index < self.region_count {
-            let region = self.regions[self.region_index];
-            if region.kind != MemoryRegionKind::Usable {
-                self.region_index += 1;
-                self.next_addr = 0;
-                continue;
-            }
-            if self.next_addr < region.start.0 {
-                self.next_addr = region.start.0;
-            }
-            let aligned = align_up(self.next_addr.max(1) as usize, PAGE_SIZE) as u64;
-            if aligned.checked_add(PAGE_SIZE as u64)? <= region.end().0 {
+            if let Some(aligned) = Self::first_page(self.regions[self.region_index], self.next_addr) {
                 self.next_addr = aligned + PAGE_SIZE as u64;
                 return Some(PageFrame { start: PhysAddr(aligned) });
             }
             self.region_index += 1;
             self.next_addr = 0;
+            if self.region_index < self.region_count {
+                self.later_pages -= Self::remaining(self.regions[self.region_index], 0);
+            }
         }
         None
     }

@@ -15,6 +15,8 @@ mod script;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use script::ScriptSource;
 
+mod frame_slots;
+
 #[cfg(feature = "test-sparse-tlb")]
 mod fresh;
 
@@ -1225,10 +1227,7 @@ fn with_image_frames(
             initialize_frames(frames, tables, image, publish)
         });
     }
-    let mut frames = Vec::new();
-    frames.try_reserve_exact(count).ok()?;
-    frames.resize(count, 0);
-    initialize_frames(&mut frames, tables, image, publish)
+    frame_slots::with(count, |frames| initialize_frames(frames, tables, image, publish))
 }
 
 // One allocator, one checked publication and one rollback for either storage.

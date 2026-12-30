@@ -109,12 +109,14 @@ impl PersistentFrameAllocator {
             return false;
         }
         self.region_count = start;
+        self.recount_later();
         true
     }
     fn return_fixed(&mut self) {
         let (start, end) = self.fixed_index.expect("leased low frames");
         debug_assert_eq!(start, self.region_count);
         self.region_count = end;
+        self.recount_later();
     }
     fn shadow_pages(&self) -> Option<Vec<u64>> {
         let (start, end) = self.fixed_index?;
@@ -466,6 +468,33 @@ mod tests {
         assert_eq!(pool.bump().unwrap().start.0, BASE);
         assert!(!pool.borrow_fixed());
     }
+    #[test]
+    fn fixed_lease_updates_capacity_before_and_after_moving_to_the_next_region() {
+        let step = PAGE_SIZE as u64;
+        let mut pool = PersistentFrameAllocator::new(&[
+            region(BASE - step, BASE + step),
+            region(BASE + step, END + step),
+            region(END + 2 * step, END + 3 * step),
+        ], 0, 0);
+        let pages = (END - BASE) / step;
+        assert_eq!(pool.available(), pages + 3);
+        for expected in [3, 2, 1] {
+            assert!(pool.borrow_fixed());
+            assert_eq!(pool.available(), expected);
+            assert!(pool.bump().is_some());
+            assert_eq!(pool.available(), expected - 1);
+            pool.return_fixed();
+            assert_eq!(pool.available(), pages + expected - 1);
+        }
+        assert!(pool.borrow_fixed());
+        assert_eq!(pool.bump(), None);
+        assert_eq!(pool.available(), 0);
+        pool.return_fixed();
+        assert_eq!(pool.bump().unwrap().start.0, BASE);
+        assert!(!pool.borrow_fixed());
+        assert_eq!(pool.available(), pages - 1);
+    }
+
     #[test]
     fn fragmented_window_never_allocates_firmware_pages() {
         let step = PAGE_SIZE as u64;

@@ -150,3 +150,51 @@ fn invalid_extents_and_late_rejections_never_publish_or_retry() {
         }
     }
 }
+
+#[path = "../../orbita-kernel/src/scheduler/heap/frame_slots.rs"]
+mod frame_slots;
+
+#[test]
+fn small_image_groups_include_table_frames_without_a_heap_allocation() {
+    for count in [0, 1, 3, 16, 17, 18, 19, 32, 33, 34, 35, 36, 512, 515] {
+        for expected in [None, Some(())] {
+            let before = calls();
+            let mut attempts = 0;
+            let got = frame_slots::with(count, |slots| {
+                attempts += 1;
+                assert_eq!(slots.len(), count);
+                assert!(slots.iter().all(|&address| address == 0));
+                slots.fill(u64::MAX);
+                std::hint::black_box(slots);
+                expected
+            });
+            assert_eq!(attempts, 1);
+            assert_eq!(got, expected);
+            assert_eq!(calls() - before, usize::from(count > 35));
+        }
+    }
+    assert_eq!(frame_slots::with(usize::MAX, |_| panic!()), None);
+}
+
+#[test]
+fn nested_groups_keep_disjoint_addresses_and_propagate_late_failure() {
+    for outer in [19, 36] {
+        for inner in [35, 515] {
+            let mut entered = 0;
+            let result = frame_slots::with(outer, |parent| {
+                parent.fill(1);
+                let child = frame_slots::with(inner, |slots| {
+                    entered += 1;
+                    assert!(slots.iter().all(|&v| v == 0));
+                    slots.fill(2);
+                    assert!(parent.iter().all(|&v| v == 1));
+                    None
+                });
+                assert!(parent.iter().all(|&v| v == 1));
+                child
+            });
+            assert_eq!(entered, 1);
+            assert_eq!(result, None);
+        }
+    }
+}
