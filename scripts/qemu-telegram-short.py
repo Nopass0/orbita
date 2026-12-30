@@ -13,6 +13,7 @@ import desktop_usb_profile as profile
 import telegram_short_input as short
 import telegram_short_record as video
 import telegram_short_response as response
+import telegram_short_work as work
 from gui_fixture import actions, arguments, run
 
 
@@ -24,7 +25,7 @@ def write(out, name, row):
     (out / name).write_text(json.dumps(row, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, settings, digest, measured, record=False, *, input_profile=False):
+def exercise(qmp, out, root, verifier, settings, digest, measured, record=False, *, input_profile=False, input_work=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "short")
     before, target = USB["select"](qmp, serial, key, capture, run_button=True)
@@ -47,7 +48,7 @@ def exercise(qmp, out, root, verifier, settings, digest, measured, record=False,
         if not 0 < count <= reads // 512 or reads % 512 or reads < CLIENT["SYSTEM"][0]:
             raise ValueError("inconsistent read-only USB activity")
         row = USB["result"](before, after, changed, reads, run_button=True,
-                            full_system=True, usb_profile=measured, usb_input=input_profile)
+                            full_system=True, usb_profile=measured, usb_input=input_profile, usb_action=input_work)
         volume = desktop_usb.partition(root / "packages.img")
         CLIENT["check_media"](volume, indexed=False)
         BUILD["require_archive_only"](volume)
@@ -59,6 +60,8 @@ def exercise(qmp, out, root, verifier, settings, digest, measured, record=False,
         if input_profile:
             row[response.KEY] = probe.response(after, row["pid"])
             response.check(row)
+            if input_work:
+                row[work.KEY] = work.parse(probe.first, probe.second, after, row["pid"])
             if measured:
                 row["button_turn"] = response.turns(probe.first, probe.second, after, row["pid"])
         write(out, "short.json", row)
@@ -80,7 +83,8 @@ def trial(args, settings, *, record=False):
 
     def scenario(qmp, out, root, verifier):
         exercise(qmp, out, root, verifier, settings, files[BUILD["LOADER"]]["sha256"],
-                 args.usb_profile, record=record, input_profile=args.input_profile)
+                 args.usb_profile, record=record, input_profile=args.input_profile,
+                 input_work=getattr(args, "input_work", False))
 
     args.pkg = media
     run(args, scenario, network=False, cpus=1, memory_mib=3072, usb_boot=True, record_usb=record)
@@ -109,6 +113,7 @@ def summary(rows, settings, measured, *, input_profile=False):
     return dict(runs=len(rows), settings=settings, efi_sha256=rows[0]["efi_sha256"],
                 host_observed_ns=short.spread(values),
                 **({response.KEY: response.aggregate(rows)} if input_profile else {}),
+                **work.aggregate(rows, input_profile),
                 **({"guest_start": short.spread(guest)} if guest else {}))
 
 
@@ -122,9 +127,12 @@ def main():
     parser.add_argument("--runs", type=int, choices=range(1, 8), default=3)
     parser.add_argument("--usb-profile", action="store_true", help="require desktop-usb-profile EFI")
     parser.add_argument("--input-profile", action="store_true", help="require desktop-usb-input EFI")
+    parser.add_argument("--input-work", action="store_true", help="require a matching desktop-input-work report")
     parser.add_argument("--record", action="store_true",
                         help="record a separate fresh boot outside all timing samples")
     args = parser.parse_args()
+    if args.input_work and not args.input_profile:
+        parser.error("--input-work requires --input-profile")
     if args.input_profile and (args.usb_profile or args.record):
         parser.error("--input-profile requires its own three-click trial")
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":

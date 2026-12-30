@@ -12,6 +12,7 @@ import frame_timing as timing
 import telegram_short_input as short
 import telegram_short_record as video
 import telegram_short_response as response
+import telegram_short_work as work
 import telegram_short_view as view
 from gui_fixture import gui
 
@@ -54,6 +55,8 @@ def public(row, *, done, measured=False):
             result["guest_start"] = row["guest_start"]
         if response.KEY in row:
             result[response.KEY] = row[response.KEY]
+        if work.KEY in row:
+            result[work.KEY] = work.check(row[work.KEY])
         if (not re.fullmatch(r"[0-9a-f]{64}", row["efi_sha256"])
                 or type(row["pid"]) is not int or not 0 < row["pid"] < 2**32):
             raise ValueError("invalid session")

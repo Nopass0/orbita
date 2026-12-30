@@ -5,6 +5,10 @@ mod check;
 #[cfg(feature = "desktop-usb-child-proof")]
 mod child_proof;
 mod file;
+#[cfg(feature = "desktop-input-work")]
+mod gesture_work;
+#[cfg(feature = "desktop-input-work")]
+use crate::abi::foreign::source::micros as input_micros;
 #[cfg(feature = "desktop-usb-key-proof")]
 mod key_proof;
 #[cfg(feature = "desktop-usb-profile")]
@@ -349,6 +353,8 @@ pub(super) struct Session {
     active_ms: u64,
     copy_ms: u64,
     presses: u64,
+    #[cfg(feature = "desktop-input-work")]
+    input_work: gesture_work::Meter,
     keys: u64,
     click_pending: bool,
     #[cfg(feature = "test-source-response")]
@@ -402,6 +408,8 @@ impl Session {
             active_ms: 0,
             copy_ms: 0,
             presses: 0,
+            #[cfg(feature = "desktop-input-work")]
+            input_work: Default::default(),
             keys: 0,
             click_pending: false,
             #[cfg(feature = "test-source-response")]
@@ -1012,6 +1020,21 @@ impl Session {
         let usb_turn = if self.frames == 0 { self.source.profile_begin() } else { None };
         #[cfg(feature = "desktop-local-profile")]
         let replies = usb_turn.and_then(|_| desktop::local_profile::Turn::begin());
+        // Only already visible source programs. Never time keys, hover,
+        // startup or a button from a different window.
+        #[cfg(feature = "desktop-input-work")]
+        if self.frames > 0 && self.presses < 2
+            && matches!(event, CanvasInput::Frame(PointerInput::Release { .. }))
+            && matches!(&self.source, Source::Window(file::Window::Source { .. }, ..))
+        {
+            if self.input_work.begin(self.presses + 1, input_micros) {
+                app.profile_launch(input_micros);
+            } else {
+                let _ = app.finish_launch_profile();
+            }
+        }
+        #[cfg(feature = "desktop-input-work")]
+        let input_start = self.input_work.before(input_micros);
         #[cfg(feature = "test-kit")]
         let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
         #[cfg(not(feature = "test-kit"))]
@@ -1038,6 +1061,8 @@ impl Session {
             Err(WindowFailure::Revoked) => return self.revoke(),
             Err(WindowFailure::Client(error)) => return Err(error),
         };
+        #[cfg(feature = "desktop-input-work")]
+        self.input_work.after(input_start, step.parked, input_micros);
         if let Some(started) = started {
             self.turns += 1;
             self.active_ms += monotonic_ms().saturating_sub(started);
@@ -1161,13 +1186,36 @@ impl Session {
                     && let Some(app) = self.app.as_mut()
                 {
                     let release = self.presses;
+                    #[cfg(feature = "desktop-input-work")]
+                    let mut measured = None;
                     app.consume_input_response(|sample| {
                         if let Some(pid) = port(|bridge| bridge.owner) {
+                            #[cfg(feature = "desktop-input-work")]
+                            { measured = Some(pid); }
                             orbita_platform::log_record_fmt(format_args!(
                                 "usb-input: pid={pid} release={release} {sample}"
                             ));
                         }
                     });
+                    #[cfg(feature = "desktop-input-work")]
+                    if let Some(pid) = measured
+                        && let Some(p) = app.finish_launch_profile()
+                        && let Some(row) = self.input_work.finish(release)
+                    {
+                        let mut owners = [0u64; 3];
+                        for stops in &p.entries {
+                            for (owner, entry) in owners.iter_mut().zip(stops) {
+                                *owner = owner.saturating_add(entry.zero_us)
+                                    .saturating_add(entry.partial_us).saturating_add(entry.full_us);
+                            }
+                        }
+                        orbita_platform::log_record_fmt(format_args!(
+                            "usb-action: pid={pid} release={release} {row} enter_us={} dispatch_us={} service_us={} scheduler_us={} leader_us={} workers_us={} children_us={}",
+                            p.enter, p.dispatch, p.service,
+                            p.rotate_timer.saturating_add(p.rotate_syscall).saturating_add(p.parked),
+                            owners[0], owners[1], owners[2]
+                        ));
+                    }
                 }
                 // The next submitted frame can precede socket consumption.
                 // Wait independently for a live ticket on that exact surface.
