@@ -58,5 +58,24 @@
         define("test-outer",Outer);
         if(nested!==2 || !(byId("inner") instanceof Inner)) return "reentrant";
     }
+    if(group==="getters") {
+        class Inner extends HTMLElement {}
+        class Broken extends HTMLElement {
+            static get observedAttributes() { define("test-inner",Inner); return []; }
+            attributeChangedCallback() {}
+        }
+        try { define("test-broken",Broken); return "getter reentry"; }
+        catch(e) { if(e.name!=="NotSupportedError") return "wrong getter error"; }
+        if(customElements.getName(Broken) || customElements.get("test-inner")) return "leaked entry";
+        define("test-inner",Inner);
+        if(!(byId("inner") instanceof Inner)) return "registry locked";
+    }
+    if(group==="library") {
+        for(let i=0;i<144;i++) define("lib-"+i,class extends HTMLElement {});
+        class Last extends HTMLElement {}
+        define("test-inner",Last);
+        if(!(byId("inner") instanceof Last) || customElements.get("lib-0")===undefined)
+            return "large registry";
+    }
     return "ok";
 })

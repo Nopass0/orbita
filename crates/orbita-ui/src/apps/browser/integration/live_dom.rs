@@ -244,7 +244,7 @@ fn custom_element_registration_tracks_initial_and_changed_shadow_trees() {
     );
     let packed = alloc::format!("{body}{}", "<br>".repeat(128));
     let code = include_str!("../script/tests/custom_registry.js");
-    for group in ["names", "changes", "nested"] {
+    for group in ["names", "changes", "nested", "getters", "library"] {
         let program = alloc::format!("{code}('{group}')");
         check_body(body, &program);
         check_body(&packed, &program);

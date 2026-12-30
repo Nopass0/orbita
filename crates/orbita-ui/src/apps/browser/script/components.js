@@ -193,6 +193,8 @@ function clone(node,deep,inert) {
     return copy;
 }
 
+const maxCustomDefinitions=2048;
+let definingElement=false;
 const definitions=new Map(),byConstructor=new Map(),pendingDefinitions=new Map();
 const definitionsFor=new WeakMap(), construction=[];
 const reserved=new Set("annotation-xml color-profile font-face font-face-src font-face-uri font-face-format font-face-name missing-glyph".split(" "));
@@ -293,17 +295,25 @@ class CustomElementRegistry {
     define(name,ctor,options) {
         name=string(name);
         if(!validName(name)) throw new DOMException("Invalid element name","SyntaxError");
-        if(definitions.has(name) || byConstructor.has(ctor) || options?.extends!==undefined)
+        if(options?.extends!==undefined || definitions.has(name) || byConstructor.has(ctor) || definingElement)
             throw new DOMException("Unsupported or duplicate element","NotSupportedError");
-        if(typeof ctor!=="function" || !(ctor.prototype instanceof Element)) throw TypeError("Expected HTMLElement subclass");
-        if(definitions.size>=128) throw new DOMException("Definition limit","QuotaExceededError");
-        const proto=ctor.prototype;
-        const changed=proto.attributeChangedCallback, connect=proto.connectedCallback,
-            disconnect=proto.disconnectedCallback;
-        for(const callback of [changed,connect,disconnect])
-            if(callback!==undefined && typeof callback!=="function") throw TypeError("Invalid callback");
-        const observed=changed?new Set(Array.from(ctor.observedAttributes??[],string)):new Set();
-        const def={name,ctor,changed,connect,disconnect,observed};
+        if(definitions.size>=maxCustomDefinitions) throw new DOMException("Definition limit","QuotaExceededError");
+        // Prototype and attribute getters run page code. A nested define here
+        // could overwrite a definition or claim the final slot twice.
+        let def;
+        definingElement=true;
+        try {
+            const proto=typeof ctor==="function" && ctor.prototype;
+            if(!(proto instanceof Element)) throw TypeError("Expected HTMLElement subclass");
+            const changed=proto.attributeChangedCallback, connect=proto.connectedCallback,
+                disconnect=proto.disconnectedCallback;
+            for(const callback of [changed,connect,disconnect])
+                if(callback!==undefined && typeof callback!=="function") throw TypeError("Invalid callback");
+            const observed=changed?new Set(Array.from(ctor.observedAttributes??[],string)):new Set();
+            def={name,ctor,changed,connect,disconnect,observed};
+        } finally {
+            definingElement=false;
+        }
         definitions.set(name,def);
         byConstructor.set(ctor,def);
         upgradeDocument(name);
@@ -326,7 +336,7 @@ class CustomElementRegistry {
         if(ctor) return Promise.resolve(ctor);
         let pending=pendingDefinitions.get(name);
         if(!pending) {
-            if(pendingDefinitions.size>=128) return Promise.reject(new DOMException("Definition limit","QuotaExceededError"));
+            if(pendingDefinitions.size>=maxCustomDefinitions) return Promise.reject(new DOMException("Definition limit","QuotaExceededError"));
             const item={};
             item.promise=new Promise(resolve=>{item.resolve=resolve;});
             pendingDefinitions.set(name,item);

@@ -58,6 +58,34 @@ def measure(worker, packed):
     return stats[10]  # Timing::Script, excluding bootstrap, mount and flush
 
 
+CAPACITY = 2048
+LIBRARY = """
+const registry=customElements;
+let ready=0, pendingFull=false, registryFull=false, newRejected=false;
+for(let i=0;i<2048;i++) {
+    const tag='x-'+i;
+    const waiting=registry.whenDefined(tag);
+    if(waiting!==registry.whenDefined(tag)) throw new Error('different promise');
+    waiting.then(ctor=>{if(ctor===registry.get(tag)) ready++});
+}
+registry.whenDefined('x-overflow').catch(e=>{pendingFull=e.name==='QuotaExceededError'});
+for(let i=0;i<2048;i++) registry.define('x-'+i,class extends HTMLElement {});
+registry.whenDefined('x-2047').then(ctor=>{if(ctor===registry.get('x-2047')) ready++});
+try { registry.define('x-overflow',class extends HTMLElement {}); } catch(e) { registryFull=e.name==='QuotaExceededError'; }
+if(registry.get('x-overflow')) throw new Error('unexpected extra definition');
+// Consumption releases all pending name slots independently of the full registry.
+registry.whenDefined('x-new').catch(()=>{newRejected=true});
+"""
+CHECK = "if(ready!==2049 || !registryFull || !pendingFull || newRejected) throw new Error('registry');"
+
+
+def check_capacity(worker, packed):
+    first = request(1, FLUSH, document(packed) + [(0, LIBRARY)]) + REPLY
+    response = run(worker, first + request(2, FLUSH, [(0, CHECK)]))
+    require(response == LOOKUP + done(1, data=DOM) + done(2, data=DOM),
+            "custom element registry capacity, promise identity or delivery failed")
+
+
 def comparison(workers, pairs, packed):
     samples = []
     for i in range(pairs):
@@ -79,10 +107,12 @@ def main():
     hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in workers.items()}
     if len(set(hashes.values())) != len(workers):
         parser.error("the two workers must be different")
+    for packed in (True, False):
+        check_capacity(workers["indexed"], packed)
     sets = {name: comparison(workers, args.runs, name == "packed") for name in ("packed", "ordinary")}
     print(json.dumps(dict(scope="Synthetic document, host V8 script only, fresh process per run",
                           unit="microseconds", nodes=NODES, definitions=DEFINITIONS,
-                          matched=3, worker_sha256=hashes, sets=sets), indent=2))
+                          matched=3, capacity_verified=CAPACITY, worker_sha256=hashes, sets=sets), indent=2))
 
 
 if __name__ == "__main__":
