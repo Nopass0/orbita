@@ -11,13 +11,46 @@ let playbackCounters=null,playbackDirty=false;
 let requestCounters=null,requestDirty=false;
 // A reason is observed at the same return that denied a public query.
 // No MIME strings, dimensions, arguments or exception text are collected.
-let codecRefusals=null,headerRefusals=null;
+let codecRefusals=null,headerRefusals=null,firstHeader=null;
+// The agreed extra number describes only the first header rejection of
+// this document. Strict matching never reads a field value or calls user
+// code. Classes 8..15 are always unavailable, regardless of their values.
+// Keep the combinations in sync with refusal_sample and web_origins.py.
+function headerClass(name) {
+    switch(name) {
+        case "accept":return 1;
+        case "range":return 2;
+        case "content-type":return 3;
+        case "accept-language":case "content-language":return 4;
+        case "client-id":case "client-version":case "x-client-id":case "x-client-version":
+        case "x-api-version":return 5;
+        case "pragma":case "cache-control":return 6;
+        case "x-request-id":case "x-requested-with":return 7;
+        case "session-id":case "client-session-id":case "x-session-id":
+        case "x-client-session-id":return 8;
+        case "device-id":case "x-device-id":case "x-device-uuid":
+        case "x-client-device-id":return 9;
+        case "authorization":case "proxy-authorization":case "x-auth-token":
+        case "x-api-key":case "x-csrf-token":case "x-xsrf-token":return 10;
+        case "cookie":case "cookie2":case "set-cookie":return 11;
+        case "host":case "origin":case "referer":case "user-agent":
+        case "accept-encoding":case "x-forwarded-for":case "connection":return 12;
+        case "content-length":case "content-encoding":case "content-range":
+        case "transfer-encoding":case "content-disposition":return 13;
+        case "client-integrity":case "x-client-integrity":case "x-integrity":return 14;
+        default:return 15;
+    }
+}
 // Observe only a rejected header. Do not convert a header key twice,
 // read its value or retain strings, methods or the request itself.
-function rejectedHeader(name,error) {
+function rejectedHeader(name,error,reason=1) {
     if(headerRefusals!==null) {
         headerRefusals|=name==="accept"?1:name==="range"?2:name==="content-type"?4:
             name==="accept-language" || name==="content-language"?8:16;
+        if(firstHeader===0) {
+            const kind=headerClass(name);
+            firstHeader=(kind<<3)|(kind>=8?5:reason);
+        }
     }
     return rejectedRequest(5,error);
 }
@@ -35,13 +68,14 @@ function rejectedRequest(slot,error) {
     countRequest(slot);
     return error;
 }
-function enablePlaybackCounters(enabled,profile=false,refusals=false,headers=false) {
+function enablePlaybackCounters(enabled,profile=false,refusals=false,headers=false,first=false) {
     playbackCounters=enabled?[0,0,0,0,0,0,0,0,0,0,0,0]:null;
     playbackDirty=enabled;
     errorSources=enabled?[0,0,0,0,0,0,0]:null;
     requestDirty=enabled && profile;
     codecRefusals=requestDirty && refusals?0:null;
     headerRefusals=requestDirty && refusals && headers?0:null;
+    firstHeader=headerRefusals!==null && first?0:null;
     requestCounters=requestDirty?[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]:null;
 }
 function countPlayback(index) {
@@ -54,7 +88,7 @@ function countPlayback(index) {
 // kinds, timing, globals, clues, receiver, misses and prototype site.
 const domReplyBytes=512*1024-(13+29+57+9+9+2+9+6);
 const replySlice=Function.prototype.call.bind(String.prototype.slice);
-function counterArray(values,more=null,mask=0,headers=0) {
+function counterArray(values,more=null,mask=0,headers=0,first=0) {
     // These are private dense arrays of small integers. Do not invoke a
     // page-installed Array.prototype.toJSON on the diagnostic counters.
     let result="[";
@@ -62,6 +96,7 @@ function counterArray(values,more=null,mask=0,headers=0) {
     if(more) for(let i=0;i<more.length;i++) result+=","+more[i];
     if(mask || headers) result+=","+(mask||0);
     if(headers) result+=","+headers;
+    if(first) result+=","+first;
     return result+"]";
 }
 function playbackPacket(message,fields,sites) {
@@ -75,8 +110,12 @@ function playbackPacket(message,fields,sites) {
     if(requestDirty || codecRefusals) {
         // Try the agreed extension first. Never displace the old 32 or 12
         // counts, and never move reasons to a different playback sample.
-        let extended=head+counterArray(playbackCounters,requestCounters,codecRefusals,headerRefusals)+tail;
+        let extended=head+counterArray(playbackCounters,requestCounters,codecRefusals,headerRefusals,firstHeader)+tail;
         if(fitsReply(extended)) result=extended;
+        if(!result && firstHeader) {
+            extended=head+counterArray(playbackCounters,requestCounters,codecRefusals,headerRefusals)+tail;
+            if(fitsReply(extended)) result=extended;
+        }
         if(!result && headerRefusals && codecRefusals) {
             extended=head+counterArray(playbackCounters,requestCounters,codecRefusals)+tail;
             if(fitsReply(extended)) result=extended;
@@ -88,7 +127,10 @@ function playbackPacket(message,fields,sites) {
         if(result) {
             // Reasons belong to this exact sample. A deferred request
             // sample keeps them until it is reported or discarded.
-            if(headerRefusals) headerRefusals=0;
+            if(headerRefusals) {
+                headerRefusals=0;
+                firstHeader=null;
+            }
             for(let i=0;i<20;i++) requestCounters[i]=0;
             requestDirty=false;
         }

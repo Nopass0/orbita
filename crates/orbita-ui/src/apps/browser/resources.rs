@@ -1610,7 +1610,7 @@ impl Resources {
                     wire_length,
                 }) if accepted && status != 0 => {
                     if pending.request.role == Role::Fetch {
-                        self.finish_fetch(
+                        let _delivered = self.finish_fetch(
                             pending.request,
                             status,
                             url,
@@ -1619,6 +1619,18 @@ impl Resources {
                             content_range,
                             body,
                         );
+                        #[cfg(feature = "web-request-profile")]
+                        {
+                            use diagnostics::PostOutcome;
+                            let result = if !_delivered {
+                                PostOutcome::Body
+                            } else if (200..300).contains(&status) {
+                                PostOutcome::Accepted2xx
+                            } else {
+                                PostOutcome::AcceptedOther
+                            };
+                            self.note_post_outcome(pending.method, result);
+                        }
                         continue;
                     }
                     // Preserve the actual status in Network and charge bytes
@@ -1659,6 +1671,18 @@ impl Resources {
                         self.diagnostics
                             .rejected_request(&pending.request, Missing::Policy);
                     }
+                    #[cfg(feature = "web-request-profile")]
+                    if pending.request.role == Role::Fetch {
+                        use diagnostics::PostOutcome;
+                        self.note_post_outcome(
+                            pending.method,
+                            if outcome.is_err() {
+                                PostOutcome::Transport
+                            } else {
+                                PostOutcome::Policy
+                            },
+                        );
+                    }
                     self.failed(pending.request)
                 }
             }
@@ -1681,6 +1705,11 @@ impl Resources {
                 self.failed(request);
                 continue;
             }
+            let method = if request.body.is_some() {
+                "POST"
+            } else {
+                "GET"
+            };
             let classic = request.classic(doc);
             if classic {
                 self.select_script_budget(|| (sys.wide_classic_scripts(), sys.large_classic_scripts()));
@@ -1694,6 +1723,12 @@ impl Resources {
                 {
                     self.diagnostics.total += 1;
                     self.diagnostics.rejected_request(&request, Missing::Body);
+                }
+                // Another response can consume the remaining page budget
+                // after this POST was admitted but before its first flight.
+                #[cfg(feature = "web-request-profile")]
+                if request.role == Role::Fetch {
+                    self.note_post_outcome(method, diagnostics::PostOutcome::Body);
                 }
                 self.failed(request);
                 continue;
@@ -1709,12 +1744,11 @@ impl Resources {
                 continue;
             }
             let client = self.identity();
-            let method = if request.body.is_some() {
-                "POST"
-            } else {
-                "GET"
-            };
             let Some(action) = request.transport(page, doc, self, client.document) else {
+                #[cfg(feature = "web-request-profile")]
+                if request.role == Role::Fetch {
+                    self.note_post_outcome(method, diagnostics::PostOutcome::Policy);
+                }
                 #[cfg(feature = "web-timing")]
                 self.diagnostics.rejected_request(&request, Missing::Policy);
                 self.failed(request);
@@ -1729,6 +1763,10 @@ impl Resources {
                     request,
                 }),
                 Err(reason) => {
+                    #[cfg(feature = "web-request-profile")]
+                    if request.role == Role::Fetch {
+                        self.note_post_outcome(method, diagnostics::PostOutcome::Transport);
+                    }
                     self.network.record(
                         &request.url,
                         request.role.label(),

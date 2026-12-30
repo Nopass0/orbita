@@ -8,7 +8,7 @@ use alloc::collections::BTreeMap;
 #[cfg(feature = "web-request-profile")]
 mod requests;
 #[cfg(feature = "web-request-profile")]
-pub(super) use requests::Admission;
+pub(super) use requests::{Admission, PostOutcome};
 
 // Order on the js-missing trace. One reason per missing initial script,
 // regardless of how many unrelated resources failed on the same page.

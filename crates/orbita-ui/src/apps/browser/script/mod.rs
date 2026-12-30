@@ -181,6 +181,8 @@ pub(super) struct Change {
     codec_refusals: u16,
     #[cfg(feature = "web-request-profile")]
     header_refusals: u8,
+    #[cfg(feature = "web-request-profile")]
+    first_header: Option<u8>,
     #[cfg(feature = "web-timing")]
     dom_sources: Option<[u16; 7]>,
     pub capture: Option<super::capture::Command>,
@@ -654,6 +656,10 @@ impl Session {
             // counters or 33 fields with codec reasons. OBV1 is unchanged.
             #[cfg(feature = "web-request-profile")]
             true,
+            #[cfg(feature = "web-request-profile")]
+            true,
+            // Request a first-header category only with the 34-field
+            // request and codec extension. No additional channel or flush.
             #[cfg(feature = "web-request-profile")]
             true,
         ))
@@ -1179,7 +1185,7 @@ impl Session {
                 }
                 #[cfg(feature = "web-request-profile")]
                 if let Some(counts) = change.request_profile {
-                    r.note_script_requests(counts);
+                    r.note_script_requests(counts, change.first_header);
                     r.note_codec_refusals(change.codec_refusals);
                     r.note_header_refusals(change.header_refusals);
                 }

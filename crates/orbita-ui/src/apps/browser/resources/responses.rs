@@ -136,7 +136,7 @@ impl Resources {
         wire_length: Option<usize>,
         content_range: Option<ContentRange>,
         data: Vec<u8>,
-    ) {
+    ) -> bool {
         let id = req.key;
         let n = data.len();
         self.used = self.used.saturating_add(n);
@@ -155,7 +155,7 @@ impl Resources {
             })
         {
             self.failed(req);
-            return;
+            return false;
         }
         let mut reply = Reply {
             id,
@@ -173,9 +173,10 @@ impl Resources {
             reply.deferred = Some(n);
         } else {
             self.failed(req);
-            return;
+            return false;
         }
         self.replies.push_back(reply);
+        true
     }
 
     pub(super) fn revoke_fetches(&mut self, external: bool, scripts: bool) {

@@ -1091,6 +1091,25 @@ impl SystemPort for KernelPort {
         orbita_std::println!("web-online: request-refusals {} {}", document, reasons);
     }
 
+    #[cfg(feature = "web-request-profile")]
+    fn web_first_header_refusal(&self, document: u64, code: u8) {
+        orbita_std::println!("web-online: request-first-header {} {}", document, code);
+    }
+
+    #[cfg(feature = "web-request-profile")]
+    fn web_post_outcomes(&self, document: u64, counts: [u32; 5]) {
+        let [ok, other, body, policy, transport] = counts;
+        orbita_std::println!(
+            "web-online: post-outcomes {} {} {} {} {} {}",
+            document,
+            ok,
+            other,
+            body,
+            policy,
+            transport
+        );
+    }
+
     #[cfg(feature = "web-online-trace")]
     fn web_decoder(&self, document: u64, counts: [u32; 13]) {
         let [target, keys, accepted, live, loaded, started, playing, waiting, error,

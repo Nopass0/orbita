@@ -142,12 +142,34 @@ fn valid(name: &str, v: &str) -> bool {
         // language safelist's alphabet. Require a language range per item.
         "accept-language" => v.split(',').all(|s| language_range(s).is_some()),
         "content-language" => v.split(',').all(|s| language(s.trim())),
-        "cache-control" => matches!(v, "no-cache" | "no-store" | "max-age=0"),
-        "pragma" => v == "no-cache",
+        "cache-control" => cache_directives(v),
+        "pragma" => v.eq_ignore_ascii_case("no-cache"),
         _ => v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
     }
+}
+
+// Header names remain unique. A list value may result from appending
+// multiple Cache-Control fields in Fetch or XMLHttpRequest.
+fn cache_directives(value: &str) -> bool {
+    let mut seen = 0u8;
+    for part in value.split(',').map(str::trim) {
+        let flag = if part.eq_ignore_ascii_case("no-cache") {
+            1
+        } else if part.eq_ignore_ascii_case("no-store") {
+            2
+        } else if part.eq_ignore_ascii_case("max-age=0") {
+            4
+        } else {
+            return false;
+        };
+        if seen & flag != 0 {
+            return false;
+        }
+        seen |= flag;
+    }
+    true
 }
 
 fn language(tag: &str) -> bool {
@@ -165,7 +187,13 @@ fn token(v: &str) -> bool {
 
 fn language_range(item: &str) -> Option<(&str, u16)> {
     let (tag, q) = match item.trim().split_once(';') {
-        Some((tag, q)) => (tag.trim_end(), weight(q.trim_start().strip_prefix("q=")?)?),
+        Some((tag, q)) => {
+            let (key, v) = q.trim_start().split_once('=')?;
+            if !key.eq_ignore_ascii_case("q") {
+                return None;
+            }
+            (tag.trim_end(), weight(v)?)
+        }
         None => (item.trim(), 1000),
     };
     (tag == "*" || language(tag)).then_some((tag, q))
@@ -173,10 +201,11 @@ fn language_range(item: &str) -> Option<(&str, u16)> {
 
 // Thousandths, to avoid floating point in native HTTP parsing.
 fn weight(v: &str) -> Option<u16> {
-    if v == "0" {
+    // RFC 9110 §12.4.2 permits zero to three digits after the point.
+    if matches!(v, "0" | "0.") {
         return Some(0);
     }
-    if v == "1" {
+    if matches!(v, "1" | "1.") {
         return Some(1000);
     }
     let (whole, fraction) = v.split_once('.')?;
@@ -233,6 +262,36 @@ mod tests {
             assert!(h.insert("accept-language", input));
             assert_eq!(h.language(false), Some(input));
             assert_eq!(h.language(true), Some(reduced));
+        }
+    }
+
+    #[test]
+    fn appended_cache_fields_and_language_weights_keep_their_original_scope() {
+        let mut h = FetchHeaders::default();
+        assert!(h.insert("accept", "application/json;Q=1., */*;q=0."));
+        assert!(h.insert("accept-language", "en-US; Q=0., fr-QC;Q=1."));
+        assert_eq!(h.language(true), Some("fr"));
+        assert!(h.insert("pragma", "No-Cache"));
+        let directives = "NO-STORE, no-cache, Max-Age=0";
+        assert!(h.insert("cache-control", directives));
+        assert_eq!(h.get("cache-control"), Some(directives));
+        assert_eq!(
+            h.preflight().collect::<Vec<_>>(),
+            ["cache-control", "pragma"]
+        );
+        for value in [
+            "private",
+            "no-cache, No-Cache",
+            "no-store,",
+            ",no-store",
+            "no-store,,no-cache",
+            "no-cache, max-age=30",
+            "max-age=0,public",
+        ] {
+            assert!(!FetchHeaders::default().insert("cache-control", value));
+        }
+        for value in ["de;q=.", "de;Q=1.0001", "de;Q=1.1", "de;q=.1", "de;Q =1"] {
+            assert!(!FetchHeaders::default().insert("accept-language", value));
         }
     }
 

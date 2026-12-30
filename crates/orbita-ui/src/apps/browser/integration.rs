@@ -100,6 +100,10 @@ struct Broker {
     cancelled: Vec<String>,
     posts: Vec<orbita_web::Post>,
     headers: Vec<orbita_web::FetchHeaders>,
+    #[cfg(feature = "web-request-profile")]
+    first_headers: core::cell::RefCell<Vec<u8>>,
+    #[cfg(feature = "web-request-profile")]
+    post_outcomes: core::cell::RefCell<Vec<[u32; 5]>>,
     ranges: BTreeMap<u64, (orbita_web::ByteRange, bool)>,
     deny_random: bool,
     camera_jpeg: Option<Vec<u8>>,
@@ -118,6 +122,15 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
+    #[cfg(feature = "web-request-profile")]
+    fn web_first_header_refusal(&self, _document: u64, code: u8) {
+        self.first_headers.borrow_mut().push(code);
+    }
+    #[cfg(feature = "web-request-profile")]
+    fn web_post_outcomes(&self, _document: u64, counts: [u32; 5]) {
+        self.post_outcomes.borrow_mut().push(counts);
+    }
+
     fn open_v8(&mut self, epoch: u64, url: &str, _max_source: usize) -> Option<Box<dyn crate::system::V8Port>> {
         self.script_origins.push(url.into());
         if self.v8.is_some() {
@@ -1567,6 +1580,53 @@ fn only_external_anonymous_post_reaches_the_preflight_port() {
             assert_eq!(sys.posts[0].content_type(), "application/json");
         }
     }
+}
+
+#[cfg(feature = "web-request-profile")]
+#[test]
+fn first_header_and_post_outcomes_follow_the_real_queue() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = r#"<script>
+        async function check() {
+            const url="https://static.example.net/summary";
+            const denied=[];
+            for (const key of ["Client-Session-ID","Authorization","X-Device-ID","X-Private"]) {
+                try {await fetch(url,{headers:{[key]:"private"}})} catch {denied.push(1)}
+            }
+            const headers=new Headers();
+            headers.append("Cache-Control","no-cache");
+            headers.append("cache-control","No-Store");
+            headers.set("Accept-Language","de;Q=0., fr-QC;q=1.");
+            let successes=0;
+            for (let i=0;i<3;i++) {
+                const reply=await fetch(url,{method:"POST",body:"{}",headers});
+                successes+=(await reply.json()).ok;
+            }
+            const get=await (await fetch(url)).json();
+            // This fixture declines the preflight at any other URL.
+            try {await fetch("https://static.example.net/no",{method:"POST",body:"{}"})}
+            catch {denied.push(1)}
+            document.title=[denied.length,successes,get.ok].join("/");
+        }
+        check();
+    </script>"#;
+    let mut tab = secure_page(html, true);
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    for _ in 0..2 {
+        tab.resources.trace_media(&sys, tab.epoch);
+    }
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "5/3/1");
+    assert_eq!(sys.posts.len(), 3);
+    assert_eq!(sys.headers.len(), 3);
+    for fields in &sys.headers {
+        assert_eq!(fields.get("cache-control"), Some("no-cache, No-Store"));
+        assert_eq!(fields.language(true), Some("fr"));
+    }
+    assert_eq!(*sys.first_headers.borrow(), [69]);
+    assert_eq!(sys.post_outcomes.borrow().last(), Some(&[3, 0, 0, 0, 1]));
 }
 
 #[test]

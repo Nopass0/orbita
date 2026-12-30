@@ -171,6 +171,14 @@ REQUEST_PROFILE = re.compile(
 REQUEST_HEADERS = ("accept", "range", "content_type", "language", "other")
 POST_REFUSALS = ("incompatible_options", "invalid_destination", "cross_origin")
 REQUEST_REFUSALS = re.compile(r"web-online: request-refusals ([1-9][0-9]{0,19}) ([1-9][0-9]{0,2})")
+FIRST_HEADER = re.compile(r"web-online: request-first-header ([1-9][0-9]{0,19}) ([1-9][0-9]{0,2})")
+HEADER_GROUPS = (None, "accept", "range", "content_type", "language", "client", "cache",
+                 "request_metadata", "session", "device", "authorization", "cookie",
+                 "routing", "content", "integrity", "other")
+HEADER_ERRORS = (None, "value", "field_count", "byte_count", "method", "blocked")
+POST_OUTCOMES = re.compile(
+    r"web-online: post-outcomes ([1-9][0-9]{0,19})((?: (?:0|[1-9][0-9]{0,9})){5})")
+POST_FIELDS = ("delivered_2xx", "delivered_other", "body_rejected", "policy_rejected", "transport_failed")
 # Slots in browser/script/source.js. These denote sets of observed
 # refusals, never types, per-codec event counts or successful playback.
 MSE_REFUSALS = ("codec_path_disabled", "type_or_container", "webm_labels", "mp4_labels",
@@ -691,6 +699,47 @@ def request_state(log, document):
     return None
 
 
+def post_outcomes(log, document):
+    """Only count real outcomes preceded by enough admissions in this document."""
+    prefix = f"web-online: post-outcomes {document}"
+    if prefix not in log or not 0 < document <= 0xffff_ffff_ffff_ffff:
+        return None
+    counts = f"web-online: requests-profile {document}"
+    last = [0] * len(POST_FIELDS)
+    rows = admitted = 0
+    for line in log.splitlines():
+        if line.startswith(counts) and not line[len(counts):len(counts) + 1].isdigit():
+            if not (profile := request_state(line, document)):
+                return None
+            current = profile["native"]["post_queued"]
+            if current < admitted:
+                return None
+            admitted = current
+        if not line.startswith(prefix) or line[len(prefix):len(prefix) + 1].isdigit():
+            continue
+        if rows >= 32 or not (match := POST_OUTCOMES.fullmatch(line)):
+            return None
+        values = list(map(int, match[2].split()))
+        if (values == last or max(values) > 0xffff_ffff or min(sum(values), 0xffff_ffff) > admitted
+                or any(a > b for a, b in zip(last, values, strict=True))):
+            return None
+        rows += 1
+        last = values
+    return dict(zip(POST_FIELDS, last, strict=True)) if rows else None
+
+
+def header_detail(code, mask):
+    """A fixed code must refine a matching bit, never a native outcome."""
+    kind, reason = divmod(code, 8)
+    if not (0 < kind < len(HEADER_GROUPS) and mask & (1 << (min(kind, 5) - 1))):
+        return None
+    allowed = ((1, 4) if kind == 2 else (4,) if kind == 3 else
+               (1, 2, 3) if kind < 8 else (5,))
+    if reason in allowed:
+        return dict(group=HEADER_GROUPS[kind], reason=HEADER_ERRORS[reason])
+    return None
+
+
 def request_refusals(log, document):
     """Validate each optional mask against the counts already visible in this document."""
     if not 0 < document <= 0xffff_ffff_ffff_ffff:
@@ -699,13 +748,27 @@ def request_refusals(log, document):
     if prefix not in log:
         return None
     counts = f"web-online: requests-profile {document}"
+    first_prefix = f"web-online: request-first-header {document}"
     seen = 0
-    limits = None
+    limits = first = None
+    first_sample = carrier = had_rejection = False
     for line in log.splitlines():
+        if line.startswith(first_prefix) and not line[len(first_prefix):len(first_prefix) + 1].isdigit():
+            # Adjacent to the first header bit and backed by the first
+            # count snapshot. A bad optional detail leaves the old mask intact.
+            if first is None and carrier and (match := FIRST_HEADER.fullmatch(line)):
+                first = header_detail(int(match[2]), seen) or False
+            else:
+                first = False
+        carrier = False
         if line.startswith(counts) and not line[len(counts):len(counts) + 1].isdigit():
             if not (profile := request_state(line, document)):
                 return None
             script, native = profile["script"], profile["native"]
+            denied = script["header_rejected"]
+            first_sample = (not had_rejection and
+                            0 < denied <= min(script["request_constructors"], script["fetch_calls"]))
+            had_rejection |= bool(denied)
             post = native["post_received"]
             if post < 0xffff_ffff:
                 post -= native["post_queued"]
@@ -722,10 +785,14 @@ def request_refusals(log, document):
         if (mask > 255 or seen == mask or seen & mask != seen
                 or (mask & 31).bit_count() > limits[0] or (mask >> 5).bit_count() > limits[1]):
             return None
+        carrier = first_sample and not seen & 31 and bool(mask & 31)
         seen = mask
     if seen:
-        return dict(headers=[label for i, label in enumerate(REQUEST_HEADERS) if seen & (1 << i)],
-                    post=[label for i, label in enumerate(POST_REFUSALS, 5) if seen & (1 << i)])
+        result = dict(headers=[label for i, label in enumerate(REQUEST_HEADERS) if seen & (1 << i)],
+                      post=[label for i, label in enumerate(POST_REFUSALS, 5) if seen & (1 << i)])
+        if first:
+            result["first_header"] = first
+        return result
     return None
 
 
@@ -882,6 +949,8 @@ def diagnostics(log, navigation=None):
             result["playback"] = playback
         if profile := request_state(log, rows[-1]["document"]):
             result["request_profile"] = profile
+            if outcomes := post_outcomes(log, rows[-1]["document"]):
+                profile["post_outcomes"] = outcomes
             if reasons := request_refusals(log, rows[-1]["document"]):
                 result["request_refusals"] = reasons
             if denials := codec_refusals(log, rows[-1]["document"], result.get("playback")):

@@ -470,6 +470,12 @@ pub trait SystemPort {
     /// Header categories in the low five bits. Only the host can set POST reasons.
     #[cfg(feature = "web-request-profile")]
     fn web_request_refusals(&self, _document: u64, _reasons: u8) {}
+    /// One fixed class and failure reason for the first denied header.
+    #[cfg(feature = "web-request-profile")]
+    fn web_first_header_refusal(&self, _document: u64, _code: u8) {}
+    /// Native outcomes of queued Fetch POSTs. No response data or addresses.
+    #[cfg(feature = "web-request-profile")]
+    fn web_post_outcomes(&self, _document: u64, _counts: [u32; 5]) {}
     /// Visibility, keyboard control and native decoder state for this document.
     /// The final three counters describe one uninterrupted run on one surface.
     #[cfg(feature = "web-timing")]

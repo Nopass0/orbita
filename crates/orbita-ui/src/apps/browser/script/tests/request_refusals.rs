@@ -37,6 +37,54 @@ fn only_matching_request_counters_authorize_header_bits() {
     assert!(sample(1, 1, "1,0").is_err());
 }
 
+#[test]
+fn first_reason_requires_a_matching_group_call_and_constructor() {
+    fn valid(code: &str, bits: u8, fetch: u8, request: u8) -> bool {
+        let frame = format!(
+            "[null,[],[],null,false,null,null,0,null,[],[],[{}{fetch},0,{request},0,0,1,{}0,{bits},{code}]]",
+            "0,".repeat(12),
+            "0,".repeat(14)
+        );
+        Change::decode(&frame).is_ok()
+    }
+    for (class, allowed) in [
+        (1u8, &[1u8, 2, 3][..]),
+        (2, &[1, 4]),
+        (3, &[4]),
+        (4, &[1, 2, 3]),
+        (5, &[1, 2, 3]),
+        (6, &[1, 2, 3]),
+        (7, &[1, 2, 3]),
+        (8, &[5]),
+        (9, &[5]),
+        (10, &[5]),
+        (11, &[5]),
+        (12, &[5]),
+        (13, &[5]),
+        (14, &[5]),
+        (15, &[5]),
+    ] {
+        let bit = 1 << (class.min(5) - 1);
+        for why in 0..8 {
+            let code = format!("{}", (class << 3) | why);
+            let accept = cfg!(feature = "web-request-profile") && allowed.contains(&why);
+            assert_eq!(valid(&code, bit, 1, 1), accept, "{class}/{why}");
+            for other in [1, 2, 4, 8, 16] {
+                if other != bit {
+                    assert!(!valid(&code, other, 1, 1));
+                }
+            }
+            assert!(!valid(&code, bit, 0, 1));
+            assert!(!valid(&code, bit, 1, 0));
+        }
+    }
+    for bad in [
+        "0", "1", "5", "129", "65535", "65536", "null", "\"69\"", "69,69", "-1",
+    ] {
+        assert!(!valid(bad, 16, 1, 1));
+    }
+}
+
 fn run(ctx: &mut Realm, text: &str, mode: Mode) -> String {
     let mut result = ctx.start(text, mode, 0);
     for _ in 0..4096 {
@@ -69,6 +117,9 @@ fn header_reasons_require_explicit_agreement_and_do_not_reinspect_values() {
         ("true,true,true", 32),
         ("true,true,false,true", 32),
         ("true,true,true,true", 34),
+        ("true,true,true,true,true", 35),
+        ("true,true,true,false,true", 32),
+        ("true,true,true,true,1", 34),
     ] {
         let mut ctx = Realm::new([0x29; 64]).unwrap();
         run(&mut ctx, "", Mode::Browser);
@@ -91,7 +142,10 @@ fn header_reasons_require_explicit_agreement_and_do_not_reinspect_values() {
             assert_eq!(data[17], 5);
             assert_eq!(data[23], 0);
         }
-        if len == 34 {
+        if len == 35 {
+            assert_eq!(data[34], 9); // First rejected Accept value.
+        }
+        if len >= 34 {
             assert_eq!(data[32], 0);
             assert_eq!(data[33], 31);
             assert_eq!(
@@ -109,7 +163,8 @@ fn optional_header_bits_never_displace_older_counters() {
         .unwrap();
     let mut source = String::from("\"use strict\";let errorSources;\n");
     source.push_str(encoder);
-    source.push_str(r#"
+    source.push_str(
+        r#"
         Array.prototype.toJSON=function(){throw 1};
         const obj={toString(){throw 2}};
         const sites=[0,1,0,0,0,0,0];
@@ -129,18 +184,57 @@ fn optional_header_bits_never_displace_older_counters() {
         if(prior[11].length!==33 || prior[11][32]!==16 || prior[11][17]!==1)throw 4;
         const small=JSON.parse(sample(limit-full.length+4));
         if(small[11].length!==32 || small[11][17]!==1)throw 5;
-    "#);
+    "#,
+    );
     // Exercise the final large reply and its follow-up in a second turn
     // of the same realm. A single QuickJS turn need not parse three
     // maximum-size synthetic replies. Keep all per-turn budgets unchanged.
     let mut ctx = Realm::new([0x46; 64]).unwrap();
     run(&mut ctx, &source, Mode::Script);
-    run(&mut ctx, r#"
+    run(
+        &mut ctx,
+        r#"
         const deferred=JSON.parse(sample(limit-full.length+7));
         if(deferred[11].length!==12 || deferred[12][1]!==1)throw 6;
         const later=JSON.parse(playbackPacket(message(0),8,sites));
         if(later[11].length!==34 || later[11][32]!==0 || later[11][33]!==16 || later[11][17]!==1)throw 7;
-    "#, Mode::Script);
+    "#,
+        Mode::Script,
+    );
+}
+
+#[test]
+fn first_detail_is_single_use_and_never_displaces_a_full_mask() {
+    let (encoder, _) = include_str!("../media.js")
+        .split_once("const mediaWrites=")
+        .unwrap();
+    let mut source = String::from("\"use strict\";let errorSources;\n");
+    source.push_str(encoder);
+    source.push_str(
+        r#"
+        const message=n=>'["'+"x".repeat(n)+'",[],[],null,false,null,null,0]';
+        const start=()=>enablePlaybackCounters(true,true,true,true,true);
+        function sample(n,name) {
+            countRequest(0);countRequest(2);
+            rejectedHeader(name,null);
+            return playbackPacket(message(n),8,null);
+        }
+        start();
+        const full=sample(0,"client-session-id");
+        const counts=JSON.parse(full)[11];
+        if(counts.length!==35 || counts[32]!==0 || counts[33]!==16 || counts[34]!==69)throw 1;
+        if(JSON.parse(sample(0,"authorization"))[11].length!==34)throw 2;
+        start();
+        const limit=Math.floor(domReplyBytes/3);
+        const near=JSON.parse(sample(limit-full.length+1,"client-session-id"))[11];
+        if(near.length!==34 || near[33]!==16)throw 3;
+        if(JSON.parse(sample(0,"x-device-id"))[11].length!==34)throw 4;
+        start();
+        if(JSON.parse(sample(0,{toString(){throw 5}}))[11][34]!==125)throw 6;
+    "#,
+    );
+    let mut ctx = Realm::new([0x46; 64]).unwrap();
+    run(&mut ctx, &source, Mode::Script);
 }
 
 #[test]
@@ -211,7 +305,12 @@ fn request_readers_clone_transfer_and_cancel_without_sending_unchecked_bytes() {
         if group == "dispatch" {
             assert_eq!(
                 frame[2],
-                serde_json::json!([[1, "https://example.test/item", "text/plain;charset=UTF-8", "wire"]])
+                serde_json::json!([[
+                    1,
+                    "https://example.test/item",
+                    "text/plain;charset=UTF-8",
+                    "wire"
+                ]])
             );
         } else {
             assert!(frame[2].as_array().unwrap().is_empty(), "{group}");

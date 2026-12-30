@@ -344,6 +344,55 @@ def check_fetch_fields(worker):
     ], "unsupported field crossed the port or approved field missing")
 
 
+def check_first_header(worker):
+    """No transport. One normalized URL per request. Denied fields never cross."""
+    from check_v8_timing import URL, packet
+    lookup_body = struct.pack("<I", len(URL)) + URL.encode() * 2
+    fields = ["Client-ID", "Client-Version", "X-Client-ID", "X-Client-Version",
+              "X-API-Version", "X-Request-ID", "X-Requested-With"]
+    cases = [
+        ({"Accept": "text/plain;q=1.1"}, 1, 9),
+        ({"Range": "bytes=9-1"}, 2, 17),
+        ({"Content-Type": "application/json"}, 4, 28),
+        ({"Accept-Language": "en_US"}, 8, 33),
+        ({"Client-Id": "bad value"}, 16, 41),
+        ({"Cache-Control": "no-cache, no-store, NO-STORE"}, 16, 49),
+        ({"X-Requested-With": "x" * 129}, 16, 57),
+        ({"Client-Session-ID": "privateValue"}, 16, 69),
+        ({"X-Device-ID": "privateValue"}, 16, 77),
+        ({"Authorization": "privateValue"}, 16, 85),
+        ({"Cookie": "privateValue"}, 16, 93),
+        ({"Origin": "privateValue"}, 16, 101),
+        ({"Content-Length": "123"}, 16, 109),
+        ({"Client-Integrity": "privateValue"}, 16, 117),
+        ({"X-Private": "privateValue"}, 16, 125),
+        ({**dict.fromkeys(fields, "a"), "Pragma": "no-cache", "Cache-Control": "no-cache"}, 16, 50),
+        (dict.fromkeys(fields[:6], "a" * 128), 16, 59),
+    ]
+    mount = json.loads(MOUNT) + [False, None, "UTF-8", True, True, True, True, True]
+    for headers, mask, code in cases:
+        boot = BOOT.copy()
+        boot[1] = (4, json.dumps(mount))
+        reject = 'fetch("https://example.test/",{headers:%s}).catch(()=>{});' % json.dumps(headers)
+        boot += [(0, reject), (4, "[2]")]
+        out = run(worker, request(1, FLUSH, boot) + REPLY * 2 +
+                  request(2, FLUSH, [(0, reject)]) + packet(144, b"\x01" + URL.encode(), 2))
+        require(out.startswith(LOOKUP) and b"privateValue" not in out, "unexpected field trace")
+        out = out[len(LOOKUP):]
+        for sequence, suffix in ((1, [0, mask, code]), (2, [0, mask])):
+            lookup = packet(16, lookup_body, sequence)
+            require(out.startswith(lookup), "wrong denied URL callback")
+            raw = out[len(lookup):]
+            size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
+            require(magic == b"OBV1" and seq == sequence and not kind and not errors,
+                    "unexpected first header envelope")
+            frame = json.loads(raw[17:4 + size])
+            out = raw[4 + size:]
+            require(not frame[7] and not frame[2] and frame[11][32:] == suffix
+                    and frame[11][17] == 1, "wrong denied header category or replayed detail")
+        require(not out, "trailing header detail")
+
+
 def pointer_commands():
     """Replay only native button transitions. No camera, media or network source."""
     mount = json.loads(MOUNT)
@@ -498,6 +547,7 @@ if __name__ == "__main__":
     check_request_bodies(binary)
     check_anonymous_post(binary)
     check_fetch_fields(binary)
+    check_first_header(binary)
     check_pointer(binary)
     check_cdata(binary)
     check_processing_instruction(binary)

@@ -263,13 +263,41 @@ fn counters<const N: usize>(sample: &Value) -> Result<[u16; N], Fault> {
     Ok(result)
 }
 
+// A detail only refines a header bit already attributed to this packet.
+// Classes 1..4 match their respective bits, 5..15 refine "other".
+// Codes 1..5 mean value, field count, byte count, method, blocked name.
+#[cfg(feature = "web-request-profile")]
+fn first_header_code(code: u16, reasons: u16) -> Result<u8, Fault> {
+    let kind = code >> 3;
+    let valid = matches!(
+        (kind, code & 7),
+        (1 | 4..=7, 1..=3) | (2, 1 | 4) | (3, 4) | (8..=15, 5)
+    );
+    if !valid || reasons & (1 << (kind.min(5) - 1)) == 0 {
+        return Err(Fault::Message);
+    }
+    Ok(code as u8)
+}
+
 // Bits 0..4 denote MSE type refusals. Bits 5..14 are normal negative
 // decodingInfo results. Every event has exactly one reason, but equal
 // reasons coalesce. An absent mask is allowed for older or full replies.
 #[cfg(feature = "web-request-profile")]
-fn refusal_sample(sample: &Value, headers: bool) -> Result<([u16; 32], u16, u8), Fault> {
-    let (all, reasons) = if headers {
-        let counts = counters::<34>(sample)?;
+fn refusal_sample(sample: &Value, n: usize) -> Result<([u16; 32], u16, u8, Option<u8>), Fault> {
+    let mut first = None;
+    let (all, reasons) = if n >= 34 {
+        let counts = if n == 35 {
+            let full = counters::<35>(sample)?;
+            // A dispatched header rejection requires both a Fetch call
+            // and a Request constructor, including XHR's internal Fetch.
+            if full[17] > full[12].min(full[14]) {
+                return Err(Fault::Message);
+            }
+            first = Some(first_header_code(full[34], full[33])?);
+            full[..34].try_into().map_err(|_| Fault::Message)?
+        } else {
+            counters::<34>(sample)?
+        };
         let reasons = counts[33];
         // Header reasons are script-only bits 0..4. A reason requires
         // at least one rejection in Request counter 5 of this reply.
@@ -296,6 +324,7 @@ fn refusal_sample(sample: &Value, headers: bool) -> Result<([u16; 32], u16, u8),
         all[..32].try_into().map_err(|_| Fault::Message)?,
         mask,
         reasons,
+        first,
     ))
 }
 
@@ -338,16 +367,19 @@ impl Change {
         let mut codec_refusals = 0;
         #[cfg(feature = "web-request-profile")]
         let mut header_refusals = 0;
+        #[cfg(feature = "web-request-profile")]
+        let mut first_header = None;
         #[cfg(feature = "web-timing")]
         let (playback, extra) = if let [_, _, _, sample] = extra {
             // Preserve the old shape for workers without this profile. In
             // particular, there is no page-supplied native admission count.
             #[cfg(feature = "web-request-profile")]
-            let counts = if let Some(n @ (32..=34)) = sample.as_array().map(Vec::len) {
+            let counts = if let Some(n @ (32..=35)) = sample.as_array().map(Vec::len) {
                 let all = if n >= 33 {
-                    let (sample, mask, headers) = refusal_sample(sample, n == 34)?;
+                    let (sample, mask, headers, first) = refusal_sample(sample, n)?;
                     codec_refusals = mask;
                     header_refusals = headers;
+                    first_header = first;
                     sample
                 } else {
                     counters::<32>(sample)?
@@ -620,6 +652,8 @@ impl Change {
             codec_refusals,
             #[cfg(feature = "web-request-profile")]
             header_refusals,
+            #[cfg(feature = "web-request-profile")]
+            first_header,
             #[cfg(feature = "web-timing")]
             dom_sources,
             canvases: Vec::new(),

@@ -296,7 +296,7 @@ Object.defineProperty(Request.prototype,Symbol.toStringTag,{value:"Request",conf
 // the body. The native FetchHeaders parser enforces these rules independently.
 function requestField(name,value) {
     if(!value || value.length>128 || /[^ -~]/.test(value)) return false;
-    const weight=/^(?:0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$/;
+    const weight=/^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
     const token=/^[!#$%&'*+.^_|~A-Za-z0-9-]+$/;
     const language=/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
     switch(name) {
@@ -315,11 +315,22 @@ function requestField(name,value) {
             return value.split(",").every(s=>{
                 const [tag,q,...extra]=s.split(";").map(v=>v.trim());
                 return !extra.length && (tag==="*" || language.test(tag)) &&
-                    (q===undefined || (q.startsWith("q=") && weight.test(q.slice(2))));
+                    (q===undefined || (/^[qQ]=/.test(q) && weight.test(q.slice(2))));
             });
         case "content-language":return value.split(",").every(v=>language.test(v.trim()));
-        case "cache-control":return /^(no-cache|no-store|max-age=0)$/.test(value);
-        case "pragma":return value==="no-cache";
+        case "cache-control": {
+            // Headers.append joins values with commas. Accept at most one
+            // occurrence of each of the three existing cache directives.
+            let seen=0;
+            for(const part of value.split(",")) {
+                const key=part.trim().toLowerCase();
+                const bit=key==="no-cache"?1:key==="no-store"?2:key==="max-age=0"?4:0;
+                if(!bit || (seen&bit)) return false;
+                seen|=bit;
+            }
+            return true;
+        }
+        case "pragma":return value.toLowerCase()==="no-cache";
         case "client-id":case "client-version":case "x-api-version":
         case "x-client-id":case "x-client-version":case "x-request-id":case "x-requested-with":
             return /^[a-zA-Z0-9._-]+$/.test(value);
@@ -347,9 +358,11 @@ function requestPayload(req) {
         } else if(name==="content-type" && req.method==="POST") {
             kind=value;
         } else {
-            if(!requestField(name,value) || (fields && fields.length>=8) ||
-                (bytes+=name.length+value.length+4)>768)
-                throw rejectedHeader(name,TypeError("Unsupported request header"));
+            // Record the branch that actually denied this request. Do not
+            // inspect subsequent names or re-read any value for diagnostics.
+            const denied=!requestField(name,value)?(name==="range" || name==="content-type"?4:1):
+                fields && fields.length>=8?2:(bytes+=name.length+value.length+4)>768?3:0;
+            if(denied) throw rejectedHeader(name,TypeError("Unsupported request header"),denied);
             (fields??=[]).push([name,value]);
         }
     }
