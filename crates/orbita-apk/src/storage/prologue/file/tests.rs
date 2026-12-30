@@ -1,5 +1,9 @@
 extern crate std;
 
+#[cfg(all(feature = "stream-launch", target_os = "linux"))]
+#[path = "contract_tests.rs"]
+mod contract;
+
 use super::*;
 use core::sync::atomic::AtomicUsize;
 use orbita_fs::{BlockSize, FsCapabilities, VolumeId};

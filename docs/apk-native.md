@@ -1461,6 +1461,48 @@ ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib \
   --features stream-launch phone_stream_ -- --ignored --nocapture --test-threads=1
 ```
 
+### Проверка контрактов attach на установленном APK
+
+Тестовый терминал с `test-android-bootstrap` принимает
+`apk-prologue --contract 19 org.telegram.messenger.beta`.
+Это отдельный эксперимент с входным уровнем API только для служб
+`attachBaseContext`. В обычном режиме `SDK_INT` равен 0.
+Поддержка платформы Android соответствующего уровня не заявлена.
+
+[Команда](../crates/orbita-apk/src/storage/prologue/registration.rs)
+заново проверяет подписанный APK и запись подтверждённой установки
+`ORBREF` версии 2. Для несохранённого файла и регистрации версии 1
+команда недоступна. План с диагностическим режимом не сохраняется
+в карточке или в сессии терминала. Поддерживается диапазон от 4 до 20.
+Уровень необходимо указать явно. Неизвестный `minSdk` и уровень
+ниже требования подписанного манифеста приводят к отказу до входа
+в процесс. В Telegram FOSS 10.14.3 минимальный уровень равен 19.
+
+[Проверка служб](../crates/orbita-apk/src/activity/prologue/contract.rs)
+сопоставляет исполняемые тела, точные импорты и поля с установленным
+контекстом. Она требует доступ к собственным `sourceDir` и `dataDir`,
+единому загрузчику нескольких DEX, множеству файлов и монитору.
+Отсутствующий `java.vm.version` по-прежнему даёт `null`.
+Проверки `instance-of` выполняются над объектом загрузчика Orbita.
+Методы приложения сами решают, возвращать ли ссылку, продолжать
+установку или выбрасывать исключение. Запрос недоступной службы
+прерывает событие. Диагностика завершается до старта провайдеров
+и `Application.onCreate`.
+
+[Сценарий](../scripts/qemu-apk-contract.py) сначала открывает
+подтверждённую установку в Orbita Phone и проверяет исключение
+779/139 в исходном режиме. Затем запрашивает диагностический режим
+для отсутствующей и установленной программы. Отчёт `contract.json`
+содержит отдельные результаты обычного и диагностического событий.
+Для обоих нужен временный том с правом записи.
+
+```sh
+ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib --features stream-launch verified_foss_attach_contract -- --ignored --nocapture
+python3 -B -m unittest discover -s scripts -p test_qemu_apk_contract.py
+python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/contract-x86"
+python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$VERIFIER" --arm --ram 768 --image "$IMAGE" --out "$OUT/contract-arm"
+```
+
 ### От привязанного контекста к Application.onCreate
 
 [Обработчик запуска](../crates/orbita-apk/src/activity/prologue/create.rs)

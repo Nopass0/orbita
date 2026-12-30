@@ -16,6 +16,8 @@ use core::fmt::Write;
 
 mod create;
 mod early;
+#[cfg(any(test, feature = "startup-probe"))]
+pub(crate) use early::Contract;
 #[cfg(all(test, feature = "stream-launch"))]
 pub(crate) use early::checked_reference_paths;
 
@@ -520,7 +522,7 @@ impl<'a> Event<'a> {
                     if self.early.is_some() {
                         return Err(Bad);
                     }
-                    self.early = Some(early::Runtime::new(early));
+                    self.early = Some(early::Runtime::begin(early, plan));
                     self.phase = Phase::Utility;
                     self.void(early.initializer, &[], depth)?;
                     if self.phase != Phase::Utility || helper != early.hook {
@@ -769,6 +771,20 @@ impl<'a> Event<'a> {
                 }
                 (Phase::ProvidersPending, _) => {
                     let names = &attach.lifecycle.as_ref().ok_or(Bad)?.providers;
+                    #[cfg(any(test, feature = "startup-probe"))]
+                    if attach.contract.is_some() {
+                        for name in names {
+                            let class = plan.loader()?.lookup(name)?.ok_or(Bad)?;
+                            writeln!(
+                                out,
+                                "APK prologue pending provider={}/{} {}",
+                                class.file,
+                                class.type_id,
+                                class.descriptor.escape_default()
+                            )
+                            .map_err(|_| Bad)?;
+                        }
+                    }
                     write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;
                 }
                 (Phase::CreationPending, _) => {

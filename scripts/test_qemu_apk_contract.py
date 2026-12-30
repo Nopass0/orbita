@@ -1,0 +1,95 @@
+"""Test the diagnostic trace parser. No APK code and no guest entry."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import runpy
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+try:
+    probe = runpy.run_path(str(HERE / "qemu-apk-contract.py"))
+finally:
+    sys.path.pop(0)
+
+
+def event(arm, pid, values):
+    size, calls, steps = values
+    value = f"code={size} calls={calls} steps={steps}"
+    if arm:
+        return "ARM64 APK EL0 " + value
+    return f"native: Android ring3 pid={pid} {value} elapsed_ms=1"
+
+
+def lines(arm, level):
+    records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
+    records += [
+        "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
+        event(arm, 7, probe["base"]["totals"](arm, True)),
+        "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
+        "APK prologue refused File unavailable in this home",
+        event(arm, 8, (8932 if arm else 6561, 88, 113)),
+    ]
+    return records + ["APK prologue " + line for line in probe["expected"](arm, level)]
+
+
+class Contract(unittest.TestCase):
+    def test_same_image_preserves_real_exception_then_enters_all_helpers(self):
+        for arm in (False, True):
+            for level in (19, 20):
+                log = "\n".join(lines(arm, level))
+                with redirect_stdout(StringIO()):
+                    result = probe["validate"](log, arm, level)
+                self.assertEqual(result["ordinary_sdk"], 0)
+                self.assertEqual(result["diagnostic_attach_api"], level)
+                self.assertEqual(result["completed_methods"], 13)
+                self.assertEqual(result["calls"], 88)
+                self.assertEqual(result["steps"], 113)
+                self.assertEqual(result["pending_providers"], 4)
+                self.assertFalse(result["application_on_create"])
+                self.assertFalse(result["activity"])
+
+    def test_reject_omitted_duplicate_or_mixed_events(self):
+        for arm in (False, True):
+            original = lines(arm, 19)
+            for i in range(len(original)):
+                for count in (0, 2):
+                    changed = original[:i] + [original[i]] * count + original[i+1:]
+                    with self.subTest(arm=arm, line=i, count=count), self.assertRaises(RuntimeError):
+                        probe["validate"]("\n".join(changed), arm, 19)
+            for bad in ("disk error", "ARM64 panic", "flushed=false",
+                        event(not arm, 8, (6561, 88, 113)),
+                        "APK prologue Application.onCreate returned",
+                        "APK stream Remove elapsed_ms=Some(3) result=Ok(None)"):
+                with self.subTest(arm=arm, bad=bad), self.assertRaises(RuntimeError):
+                    probe["validate"]("\n".join(original + [bad]), arm, 19)
+
+    def test_must_observe_signed_context_loader_and_monitor(self):
+        for arm in (False, True):
+            text = "\n".join(lines(arm, 19))
+            for a, b in [
+                ("API=19", "API=20"), ("platform_sdk=0", "platform_sdk=19"),
+                ("minSdk=19", "minSdk=18"), ("sdk_reads=3", "sdk_reads=2"),
+                ("monitor_held=false", "monitor_held=true"),
+                ("ApplicationInfo.sourceDir", "ApplicationInfo.dataDir"),
+                ("user/0/", "user/1/"), ("BaseDexClassLoader=false", "BaseDexClassLoader=true"),
+                ("property=java.vm.version present=false", "property=java.vm.version present=true"),
+                ("Set(size=1)", "Set(size=0)"), ("completed=13", "completed=12"),
+                ("method=777", "method=771"), ("offset=0x59660", "offset=0x59662"),
+                ("provider=3/1721", "provider=4/1721"), ("providers=4", "providers=0"),
+                ("calls=88", "calls=87"), ("steps=113", "steps=112"),
+                (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
+                ("method: 779", "method: 778"), ("unit: 139", "unit: 140"),
+                ("guard=ok" if arm else "pid=8", "guard=no" if arm else "pid=7"),
+            ]:
+                self.assertIn(a, text)
+                with self.subTest(arm=arm, altered=a), self.assertRaises(RuntimeError):
+                    probe["validate"](text.replace(a, b, 1), arm, 19)
+            for level in (0, 3, 4, 14, 18, 20, 21):
+                with self.assertRaises(RuntimeError):
+                    probe["validate"](text, arm, level)
+
+
+if __name__ == "__main__":
+    unittest.main()

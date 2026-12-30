@@ -106,6 +106,7 @@ impl SignedClassPath {
             .filter(|entry| entry.0 == "Provider")
             .map(|entry| entry.1.clone())
             .collect();
+        let min_sdk = app.info.min_sdk;
         let (report, index) =
             SignedStartup::from_primary(size, verified, reads, app.info, app.files, primary)?;
         let plan = link(&report, &index, providers)?;
@@ -115,6 +116,7 @@ impl SignedClassPath {
                 verified: report.verified,
                 reads: report.reads,
                 package: report.package,
+                min_sdk,
                 files: report.files,
                 directory: app.directory,
             },

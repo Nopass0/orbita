@@ -51,6 +51,64 @@ fn paths(program: &Bootstrap) {
 }
 
 #[test]
+fn attach_contract_rejects_malformed_arguments_registrations_and_an_incomplete_api() {
+    let (mut fs, plan) = installed();
+    let mut session = ProbeSession::default();
+    let rev = fs.revision();
+    for input in [
+        "0",
+        "3",
+        "4",
+        "19",
+        "20",
+        "21",
+        "256",
+        "+19",
+        "019",
+        "19 ",
+        "19 --open",
+        "../19",
+        "",
+    ] {
+        let command = format!("apk-prologue --contract {input} {ID}");
+        assert!(
+            session
+                .dispatch(&mut fs, 1000, HOME, &command, no_entry)
+                .is_err()
+        );
+        assert!(plan.attach.as_ref().unwrap().contract.is_none());
+        assert!(session.slot.is_none());
+        assert_eq!(fs.revision(), rev);
+    }
+    record::remove(&mut fs, 1000, ID, Kind::Installation).unwrap();
+    session
+        .dispatch(&mut fs, 1000, HOME, ADD, no_entry)
+        .unwrap();
+    let command = format!("apk-prologue --contract 19 {ID}");
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, &command, no_entry)
+            .is_err()
+    );
+    let (_, text) = session
+        .dispatch(&mut fs, 1000, HOME, OPEN, inspect)
+        .unwrap();
+    assert!(text.contains("reused=true"));
+    assert!(
+        session
+            .slot
+            .as_ref()
+            .unwrap()
+            .plan
+            .attach
+            .as_ref()
+            .unwrap()
+            .contract
+            .is_none()
+    );
+}
+
+#[test]
 fn installed_reference_is_owner_only_and_registration_commands_cannot_open_or_remove_it() {
     let (mut fs, program) = installed();
     let bytes = fs.read_file_path(REF).unwrap();

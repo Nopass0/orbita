@@ -11,6 +11,12 @@ use alloc::collections::BTreeSet;
 const MAX_TEXT: usize = 512;
 const MAX_OBJECTS: usize = 16;
 
+#[cfg(any(test, feature = "startup-probe"))]
+#[path = "contract.rs"]
+mod contract;
+#[cfg(any(test, feature = "startup-probe"))]
+pub(crate) use contract::Contract;
+
 // A native process has no Java VM. Only properties actually supplied by
 // Orbita exist. Missing names produce Java null. Never consult EFI, the
 // invoking terminal, a host JVM or the user's environment.
@@ -81,6 +87,8 @@ pub(super) struct Runtime {
     properties: Vec<(String, bool)>,
     log: Vec<(char, String, String)>,
     sdk_reads: usize,
+    #[cfg(any(test, feature = "startup-probe"))]
+    contract: Option<Contract>,
     thrown: Option<(u16, String)>,
 }
 impl Runtime {
@@ -95,7 +103,23 @@ impl Runtime {
             properties: Vec::new(),
             log: Vec::new(),
             sdk_reads: 0,
+            #[cfg(any(test, feature = "startup-probe"))]
+            contract: None,
             thrown: None,
+        }
+    }
+
+    pub(super) fn begin(early: &Early, plan: &Bootstrap) -> Self {
+        #[cfg(any(test, feature = "startup-probe"))]
+        {
+            let mut runtime = Self::new(early);
+            runtime.contract = plan.attach.as_ref().and_then(|a| a.contract);
+            runtime
+        }
+        #[cfg(not(any(test, feature = "startup-probe")))]
+        {
+            let _ = plan;
+            Self::new(early)
         }
     }
 
@@ -317,6 +341,10 @@ impl Runtime {
                 return Err(Bad);
             }
             self.sdk_reads += 1;
+            #[cfg(any(test, feature = "startup-probe"))]
+            if let Some(profile) = self.contract {
+                return Ok(Value::Int(profile.level()));
+            }
             return Ok(Value::Int(n));
         }
         if opcode != 0x63 {
@@ -347,6 +375,10 @@ impl Runtime {
         Ok(())
     }
     pub(super) fn report(&self, early: &Early, out: &mut String) -> Result<usize> {
+        #[cfg(any(test, feature = "startup-probe"))]
+        if let Some(profile) = self.contract {
+            profile.report(self, early, out)?;
+        }
         for (key, present) in &self.properties {
             writeln!(
                 out,
@@ -364,7 +396,11 @@ impl Runtime {
             )
             .map_err(|_| Bad)?;
         }
-        if self.sdk_reads != 0 {
+        #[cfg(any(test, feature = "startup-probe"))]
+        let ordinary = self.contract.is_none();
+        #[cfg(not(any(test, feature = "startup-probe")))]
+        let ordinary = true;
+        if ordinary && self.sdk_reads != 0 {
             let (_, value) = early.sdk.ok_or(Bad)?;
             writeln!(out, "APK prologue SDK_INT={value} reads={}", self.sdk_reads)
                 .map_err(|_| Bad)?;
@@ -483,7 +519,12 @@ impl Event<'_> {
                 frame.put(dst, runtime.allocate(ty)?);
             }
             Op::LoaderTest { dst, object, class } if loader => {
-                frame.put(dst, java::loader_test(class, frame.get(object)?)?);
+                let result = java::loader_test(class, frame.get(object)?)?;
+                #[cfg(any(test, feature = "startup-probe"))]
+                if let Some(profile) = &mut runtime.contract {
+                    profile.checked(class, result)?;
+                }
+                frame.put(dst, result);
             }
             Op::Startup(StartupOp::ReadStatic {
                 dst,

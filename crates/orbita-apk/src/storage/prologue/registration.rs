@@ -58,6 +58,20 @@ impl ProbeSession {
         {
             self.slot = None;
         }
+        // Explicit diagnostics never reuse a registration or a Phone
+        // event. Drop the fresh plan and its scoped API with this command.
+        #[cfg(feature = "stream-launch")]
+        if let Some(request) = line.strip_prefix("apk-prologue --contract ") {
+            let (api, id) = request.split_once(' ').ok_or(Error::Storage)?;
+            let level = api.parse::<u8>().map_err(|_| Error::Framework)?;
+            if !(4..=20).contains(&level) || format!("{level}") != api {
+                return Err(Error::Framework.into());
+            }
+            let mut plan = record::reopen_kind(fs, uid, id, record::Kind::Installation)?;
+            record::current(fs, uid, &plan)?;
+            plan.request_attach_contract(level)?;
+            return Ok(run(&plan)?);
+        }
         let install = line.strip_prefix("apk-prologue --install ");
         #[cfg(any(test, all(feature = "startup-probe-usb", target_os = "uefi")))]
         let install = match line {

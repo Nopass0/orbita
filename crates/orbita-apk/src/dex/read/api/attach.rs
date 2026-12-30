@@ -21,6 +21,9 @@ pub(crate) struct Attachment {
     pub method: Option<usize>,
     pub pending: Option<Pending>,
     pub lifecycle: Option<create::Lifecycle>,
+    // A scoped diagnostic is never cached in an installed application.
+    #[cfg(any(test, feature = "startup-probe"))]
+    pub contract: Option<crate::activity::prologue::Contract>,
 }
 pub(crate) struct Pending {
     pub id: usize,
@@ -54,6 +57,8 @@ pub(super) fn select(
         method: None,
         pending: None,
         lifecycle: None,
+        #[cfg(any(test, feature = "startup-probe"))]
+        contract: None,
     };
     for entry in chain {
         let Some(method) = entry

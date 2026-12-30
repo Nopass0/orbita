@@ -29,6 +29,9 @@ pub struct SignedClassPath {
     pub reads: SignedReads,
     /// Package name declared by the signed manifest.
     pub package: String,
+    /// Minimum API declared by the authenticated manifest, when known.
+    /// A package requirement never selects the operating system API.
+    pub min_sdk: Option<u32>,
     /// Contiguous DEX members in this APK.
     pub files: usize,
     directory: Directory,
@@ -36,6 +39,7 @@ pub struct SignedClassPath {
 
 struct Index {
     package: String,
+    min_sdk: Option<u32>,
     files: usize,
     directory: Directory,
 }
@@ -44,6 +48,7 @@ impl ModuleReview for Index {
     fn manifest(info: Info) -> Result<Self> {
         Ok(Self {
             package: info.id,
+            min_sdk: info.min_sdk,
             files: 0,
             directory: Directory::default(),
         })
@@ -84,6 +89,7 @@ impl SignedClassPath {
             verified,
             reads,
             package: index.package,
+            min_sdk: index.min_sdk,
             files: index.files,
             directory: index.directory,
         }

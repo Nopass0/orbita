@@ -21,6 +21,12 @@ impl Event<'_> {
                 count: lifecycle.providers.len(),
             });
         }
+        // A scoped attach diagnostic grants no authority to start any
+        // provider, Application callback or Activity under its API input.
+        #[cfg(any(test, feature = "startup-probe"))]
+        if attach.contract.is_some() {
+            return Ok(StreamStop::Attached);
+        }
         let Some(create) = &lifecycle.callback else {
             return Ok(StreamStop::Attached);
         };

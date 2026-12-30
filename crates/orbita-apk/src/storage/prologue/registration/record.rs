@@ -314,15 +314,33 @@ pub(super) fn publish(
     )
 ))]
 pub(super) fn reopen(fs: &mut MemoryVolume, uid: u32, id: &str) -> Check<Bootstrap> {
+    reopen_kind(fs, uid, id, Kind::Registration)
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(super) fn reopen_kind(
+    fs: &mut MemoryVolume,
+    uid: u32,
+    id: &str,
+    kind: Kind,
+) -> Check<Bootstrap> {
     let name = path(id)?;
-    available(fs, uid, id)?;
+    if kind == Kind::Registration {
+        available(fs, uid, id)?;
+    }
     let bytes = read(fs, uid, &name)?;
-    if Kind::read(&bytes)? != Kind::Registration {
+    if Kind::read(&bytes)? != kind {
         return Err(Error::Changed.into());
     }
     let source = selected(&bytes, uid, id)?;
     let mut plan = prepare_file(fs, uid, "", source, true)?;
-    if plan.package != id || encode(&plan, Kind::Registration)? != *bytes {
+    if plan.package != id || encode(&plan, kind)? != *bytes {
         return Err(Error::Changed.into());
     }
     bind(fs, &mut plan, &bytes)?;

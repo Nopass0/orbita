@@ -1,0 +1,219 @@
+"""Check MultiDex in one explicit installed attach experiment on both test phones.
+
+The ordinary Phone card must first reach the original SDK 0 exception.
+The subsequent diagnostic enters the same signed methods with a scoped
+attach contract. It must stop before entering any ContentProvider.
+"""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import time
+
+import apk_foss_review as review
+import apk_foss_stream as stream
+import arm_fixture
+import check_android_native as x86
+import gui_fixture
+
+base = runpy.run_path(str(Path(__file__).with_name("qemu-apk-prologue.py")))
+android, require, tap = base["android"], base["require"], base["android"]["tap"]
+APK, CERT, PACKAGE = base["APK"], base["CERT"], base["PACKAGE"]
+MARKER = base["MARKER"]
+REFUSED = "refused File unavailable in this home"
+END = "providers=4 pending before Application.onCreate. No provider or Activity."
+UTILITY = base["UTILITY"]
+PROVIDERS = (
+    (3, 1721, "Landroidx/core/content/FileProvider;"),
+    (4, 5487, "Lorg/telegram/messenger/NotificationImageProvider;"),
+    (4, 6279, "Lorg/telegram/messenger/voip/CallNotificationSoundProvider;"),
+    (3, 3384, "Landroidx/startup/InitializationProvider;"),
+)
+# On this route attachBaseContext reaches its own return. The released
+# monitor and loader type follow from the original helper's instructions.
+ROUTE = (
+    *base["METHODS"],
+    (9416, 0xe03c8, 7, 3, 3, base["PARENT"], "attachBaseContext"),
+    *base["ATTACH_METHODS"][1:3],
+    (779, 0x598a0, 140, 19, 26, UTILITY, "install"),
+    (776, 0x59088, 15, 3, 3, UTILITY, "getApplicationInfo"),
+    (772, 0x59660, 166, 10, 14, UTILITY, "doInstallation"),
+    (777, 0x59204, 42, 8, 13, UTILITY, "getDexClassloader"),
+)
+
+
+def counts(arm):
+    return base["totals"](arm, True)[0], sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
+
+
+def expected(arm, level):
+    size, calls, steps = counts(arm)
+    return [
+        *base["expected"](arm, True)[:4],
+        *(f"method={m} offset={at:#x} units={units} calls={n} steps={k} {owner}->{name}"
+          for m, at, units, n, k, owner, name in ROUTE),
+        "interface=Landroidx/core/app/CoreComponentFactory$CompatWrapped; getter=696 implemented=false",
+        *("field=" + item for item in base["STORES"]),
+        f"diagnostic attach API={level} minSdk=19 platform_sdk=0 sdk_reads=3",
+        "diagnostic monitor_held=false",
+        f"ApplicationInfo.sourceDir=/data/app/{PACKAGE}/base.apk",
+        f"ApplicationInfo.dataDir=/data/user/0/{PACKAGE}",
+        "loader instanceof BaseDexClassLoader=false",
+        "property=java.vm.version present=false",
+        "Log.i MultiDex VM with version null does not have multidex support",
+        "Log.i MultiDex Installing application",
+        "Log.e MultiDex Context class loader is null or not dex-capable. Must be running in test mode. Skip patching.",
+        "Log.i MultiDex install done",
+        "field=141 installedApk=Set(size=1)",
+        "field=133 IS_VM_MULTIDEX_CAPABLE=Boolean(false)",
+        f"factory returned={base['APP']} entered=13 completed=13 calls={calls} steps={steps} stores=10 code={size}",
+        f"BaseContext bound uid=1000 bytes={APK[1]}",
+        *(f"pending provider={dex}/{ty} {name}" for dex, ty, name in PROVIDERS),
+        END,
+    ]
+
+
+def validate(text, arm, level):
+    """Reject source-only registration, reordered events or mixed profiles."""
+    require(level in (19, 20), "outside this signed package's supported diagnostic range")
+    prefix, separator, suffix = text.partition(MARKER)
+    require(separator and suffix.splitlines()[0].rstrip() == REFUSED, "missing negative control")
+    stream.trace(prefix, arm, base["totals"](arm, True), 2)
+    boot = "Orbita Phone ARM64 EL1" if arm else "UEFI entry reached"
+    for bad in (boot, stream.MARK, "PANIC:", "Exception Type", "panicked at", "ARM64 fault",
+                "ARM64 panic", "disk error", "flushed=false", "android offloaded to AP worker"):
+        require(bad not in suffix, "abnormal diagnostic")
+    rows, event = [], None
+    for line in suffix.splitlines()[1:]:
+        if "ARM64 APK " in line or x86.PREFIX in line:
+            require(event is None and not rows, "repeated or late native entry")
+            if arm:
+                entry = arm_fixture.EVENT.fullmatch(line)
+                require(entry, "malformed EL0 event")
+                event = tuple(map(int, entry.groups()))
+            else:
+                require(x86.PREFIX in line, "mixed native target")
+                entry = x86.ENTRY.fullmatch(line[line.index(x86.PREFIX):].rstrip())
+                require(entry, "malformed ring 3 event")
+                require(0 < int(entry[1]) < 2**32 and int(entry[1]) not in
+                        {int(m[1]) for m in x86.ENTRY.finditer(prefix)}, "reused guest process")
+                event = tuple(map(int, entry.groups()[1:4]))
+        elif MARKER in line:
+            require(event is not None, "diagnostic before native entry")
+            rows.append(line.split(MARKER, 1)[1].rstrip())
+    require(event == counts(arm), f"unexpected service accounting {event}")
+    require(rows == expected(arm, level), f"unexpected diagnostic report {rows}")
+    if arm:
+        arm_fixture.check_native(text)
+    return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
+            "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
+            "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
+            "completed_methods": len(ROUTE), "pending_providers": len(PROVIDERS),
+            "application_on_create": False, "activity": False}
+
+
+def exercise(phone, command, read, arm, level):
+    def log():
+        return phone.log.read_text(errors="replace")
+
+    def wait(row):
+        until = time.monotonic() + 1200
+        while time.monotonic() < until:
+            text = log()
+            if MARKER + row in text:
+                return text
+            require(text.count(MARKER + "refused ") <= 1, "guest refused the installed contract")
+            time.sleep(0.4)
+        raise TimeoutError("missing " + row)
+
+    name = "/home/user/Android/" + PACKAGE
+    ref, copy = name + ".ref", name + ".apk"
+    receipt = stream.receipt(APK, CERT, PACKAGE)
+    total = base["totals"](arm, True)
+    delta = android["fraction"]
+    home, _, before = review.inspect_card(phone, android, split=True)
+    require(read(ref) is None and read(copy) is None, "already installed")
+    stream.trace(log(), arm, total, 0)
+    phone.tap(336, 944)
+    stream.wait_action(phone, arm, total, 1)
+    linked = phone.frame("linked", lambda f: delta(before, f, android["SHEET"], 35) > 0.022
+                         and review.verified_rows(f), timeout=80)
+    require(review.saved(read, ref) == receipt and read(copy) is None, "wrong installed binding")
+    time.sleep(0.7)
+    phone.tap(340, 944)
+    stream.wait_action(phone, arm, total, 2)
+    stopped = phone.frame("ordinary", lambda f: delta(linked, f, android["CARD"], 35) > 0.025
+                          and android["contrast"](f, (26, 265, 235, 287), 45) > 140)
+    require(read(ref) == receipt and read(copy) is None, "ordinary open modified the installation")
+    time.sleep(0.7)
+    tap(phone, *review.BACK, 2)
+    phone.frame("catalog-return", lambda f: delta(stopped, f, android["CARD"]) > 0.07)
+    phone.swipe(236, 1035, 237, 650)
+    mobile = android["mobile"]
+    phone.frame("home-return", lambda f: delta(home, f, mobile["GRID"]) < 0.035)
+    mobile["developer_page"](phone, enable=True, prefix="contract-")
+    tap(phone, 175, 298, 2)
+    phone.frame("terminal", mobile["terminal_content"])
+    action = f"apk-prologue --contract {level} "
+    command(action + "missing.package")
+    wait(REFUSED)
+    phone.settle(2)
+    phone.frame("missing")
+    command(action + PACKAGE)
+    validate(wait(END), arm, level)
+    phone.settle(2)
+    phone.frame("providers")
+    require(read(ref) == receipt and read(copy) is None, "diagnostic modified the installation")
+    require(read(f"/home/user/Android/.storage/{PACKAGE}.prs") is None, "unexpected private write")
+    return validate(log(), arm, level)
+
+
+def main():
+    parser = base["release"]["phone_arguments"](__doc__)
+    parser.set_defaults(stream_launch=True)
+    parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--contract", type=int, required=True, choices=(19, 20))
+    parser.add_argument("--verify-only", action="store_true")
+    args = base["release"]["parse"](parser)
+    apk = args.apk
+    require(apk.is_file() and not apk.is_symlink() and apk.stat().st_size == APK[1], "unexpected APK")
+    with apk.open("rb") as source:
+        require(hashlib.file_digest(source, "sha256").hexdigest() == APK[2], "wrong source")
+    if args.verify_only:
+        print("APK_CONTRACT_INPUT_PASS", APK[2])
+        return
+
+    def seed(disk):
+        subprocess.run([args.verifier.resolve(), "seed-android-prologue=" + str(apk.resolve()), disk],
+                       check=True, timeout=120)
+
+    def run(phone, command, read, disk):
+        verifier = args.verifier.resolve()
+        base["check_disk"](verifier, disk)
+        result = exercise(phone, command, read, args.arm, args.contract)
+        base["check_disk"](verifier, disk)
+        (phone.out / "contract.json").write_text(json.dumps(result, indent=2) + "\n")
+        print("APK_CONTRACT_PASS", result, flush=True)
+
+    if args.arm:
+        with tempfile.TemporaryDirectory(prefix="orbita-attach-") as folder:
+            root = Path(folder)
+            seed(root / "phone.img")
+            with arm_fixture.arm["boot"](args, root, "contract") as phone:
+                guest = arm_fixture.Guest(args, root, phone)
+                guest.phone.settle()
+                run(guest.phone, guest.line, guest.read, guest.disk)
+        return
+
+    def desktop(qmp, out, root, verifier):
+        phone = android["Phone"](qmp, out, root)
+        _, command, _, _ = gui_fixture.actions(qmp, out, root, verifier, "contract")
+        run(phone, command, android["Disk"](root, verifier).read, root / "disk.img")
+
+    gui_fixture.run(args, desktop, seed=seed, network=False, portrait=True, cpus=args.cpus or 2)
+
+
+if __name__ == "__main__":
+    main()
