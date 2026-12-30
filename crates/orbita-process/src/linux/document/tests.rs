@@ -57,7 +57,7 @@ fn compare(
     assert_eq!(Channel::Document.syscall(nr, args[0]), Ok(()));
     let mut expected = ram.clone();
     let old = leader.syscall(&mut expected, FRAME, nr, args);
-    let new = doc.syscall(ram, FRAME, nr, args);
+    let new = doc.syscall(ram, || FRAME, nr, args);
     assert_eq!(new, old, "nr={nr} args={args:?}");
     assert_eq!(ram.data, expected.data, "nr={nr} args={args:?}");
     assert_eq!(doc.mask, leader.threads[0].mask);
@@ -83,7 +83,7 @@ fn every_allowed_call_matches_a_single_leader_and_nothing_else_escapes() {
                 let before = mem.data;
                 assert!(
                     matches!(
-                        doc.syscall(&mut mem, FRAME, nr, args),
+                        doc.syscall(&mut mem, || FRAME, nr, args),
                         Some(Next::Resume(Frame { value: NOSYS, .. }))
                     ),
                     "nr={nr}"
@@ -191,4 +191,22 @@ fn tls_paths_and_affinity_require_a_valid_user_range() {
     assert_eq!(mem.read(560, 5), Some(&PATH[..5]));
     assert_eq!(word(&mem.data[600..]), FRAME.fs);
     assert_eq!(word(&mem.data[624..]), 1);
+}
+
+#[test]
+fn page_clock_identity_and_exit_calls_do_not_snapshot_the_thread() {
+    let mut doc = Document::new(11, PATH);
+    let mut mem = Ram::new();
+    let unexpected = || -> Frame<u32> { panic!("unneeded FS_BASE read") };
+    for nr in [
+        9, 10, 11, 12, 28, 39, 63, 96, 102, 104, 107, 108, 201, 228, 229, 302, 318,
+    ] {
+        assert_eq!(doc.syscall(&mut mem, unexpected, nr, [0; 6]), None);
+    }
+    for nr in [60, 231] {
+        assert_eq!(
+            doc.syscall(&mut mem, unexpected, nr, [511; 6]),
+            Some(Next::Exit(255))
+        );
+    }
 }

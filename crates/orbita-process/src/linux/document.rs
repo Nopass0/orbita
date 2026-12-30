@@ -27,20 +27,30 @@ impl Document {
 
     /// Dispatch after the kernel has checked the document channel. Only
     /// explicitly listed page and system services may reach the caller.
+    /// Neither those services nor process exit need a TLS register read.
     pub fn syscall<T>(
         &mut self,
         mem: &mut impl Memory,
-        mut frame: Frame<T>,
+        snapshot: impl FnOnce() -> Frame<T>,
         nr: u64,
         args: [u64; 6],
     ) -> Option<Next<T>> {
         let [a, b, c, d, _, _] = args;
+        if matches!(
+            nr,
+            9..=12 | 28 | 39 | 63 | 96 | 102 | 104 | 107 | 108 | 201 | 228 | 229 | 302 | 318
+        ) {
+            return None;
+        }
+        if matches!(nr, 60 | 231) {
+            return Some(Next::Exit((a & 255) as i32));
+        }
+        let mut frame = snapshot();
         frame.retry = false;
         frame.value = match nr {
             13 => local::signal_action(&mut self.actions, mem, a, b, c, d),
             14 => local::signal_mask(&mut self.mask, mem, a, b, c, d),
             24 => 0, // sched_yield immediately selects the only thread
-            60 | 231 => return Some(Next::Exit((a & 255) as i32)),
             79 => local::getcwd(b"/", mem, a, b),
             89 => local::readlink(self.path, b"/", mem, a, b, c),
             158 => local::arch(&mut frame.fs, mem, a, b),
@@ -57,9 +67,6 @@ impl Document {
                 // Last-thread exit reclaims this root without a joiner.
                 self.clear = a;
                 self.tid as u64
-            }
-            9..=12 | 28 | 39 | 63 | 96 | 102 | 104 | 107 | 108 | 201 | 228 | 229 | 302 | 318 => {
-                return None;
             }
             _ => NOSYS,
         };

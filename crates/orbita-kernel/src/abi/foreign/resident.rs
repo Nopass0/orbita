@@ -39,7 +39,7 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
                 let action = if matches!(number, 9..=12 | 28) {
                     linux_pages(process, number, args)
                 } else if let Some(next) =
-                    abi.syscall(&mut process.memory, snapshot(frame), number, args)
+                    abi.syscall(&mut process.memory, || snapshot(frame), number, args)
                 {
                     resume(process, next);
                     return true;
