@@ -135,6 +135,28 @@ impl State {
                 *slot = Some(initial);
                 return Ok(None);
             }
+            AppendLong => {
+                // At most nineteen decimal digits plus the sign. Append
+                // atomically, without an intermediate String or UTF-16 Vec.
+                let value = wide::value(&args[1..])?;
+                let mut magnitude = value.unsigned_abs();
+                let mut digits = [0u16; 20];
+                let mut start = digits.len();
+                loop {
+                    start -= 1;
+                    digits[start] = u16::from(b'0') + (magnitude % 10) as u16;
+                    magnitude /= 10;
+                    if magnitude == 0 {
+                        break;
+                    }
+                }
+                if value < 0 {
+                    start -= 1;
+                    digits[start] = u16::from(b'-');
+                }
+                b.append(first, &digits[start..])?;
+                return Ok(Some(first));
+            }
             AppendInt | AppendChar | AppendBool | AppendString | AppendSequence => {
                 let x = arg(1)?;
                 let added = match op {
@@ -218,6 +240,46 @@ mod tests {
             .unwrap()
             .launch()
             .unwrap()
+    }
+
+    #[test]
+    fn append_long_decodes_signed_pairs_and_preserves_text_on_failure() {
+        use StringOp::*;
+        let mut app = context();
+        let p = &app.program;
+        let s = &mut app.state;
+        let mut b = Budget::new(s).unwrap();
+        let id = b.new_builder().unwrap();
+        s.text_operation(p, Empty, &[id], &mut b).unwrap();
+        for value in [i64::MIN, -1, 0, i64::MAX] {
+            let [lo, hi] = wide::words(value);
+            assert_eq!(
+                s.text_operation(p, AppendLong, &[id, lo, hi], &mut b),
+                Ok(Some(id))
+            );
+        }
+        let before = b.copy_units(id).unwrap();
+        assert_eq!(
+            String::from_utf16(&before).unwrap(),
+            "-9223372036854775808-109223372036854775807"
+        );
+        let [lo, hi] = wide::words(1);
+        for args in [
+            &[id, lo][..],
+            &[id, Value::Int(0), hi],
+            &[id, hi, lo],
+            &[id, lo, hi, hi],
+        ] {
+            assert_eq!(s.text_operation(p, AppendLong, args, &mut b), Err(Bad));
+        }
+        assert_eq!(b.copy_units(id).unwrap(), before);
+        b.append(id, &vec![48; UNITS - before.len() - 1]).unwrap();
+        let [lo, hi] = wide::words(10);
+        assert_eq!(
+            s.text_operation(p, AppendLong, &[id, lo, hi], &mut b),
+            Err(Error::Budget)
+        );
+        assert_eq!(b.builder(id).unwrap().len(), UNITS - 1);
     }
 
     #[test]

@@ -141,6 +141,7 @@ impl Compiler<'_> {
                                     | Call::ClassName
                                     | Call::GetClassLoader
                                     | Call::LoadClass
+                                    | Call::Strings(StringOp::AppendLong)
                                     | Call::Fragment(
                                         FragmentOp::Manager
                                             | FragmentOp::Begin
@@ -1059,6 +1060,7 @@ impl Compiler<'_> {
                                 | Call::GetClassLoader
                                 | Call::LoadClass
                                 | Call::ContentEquals
+                                | Call::Strings(StringOp::AppendLong)
                         ) && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
                         || (matches!(info.call, Call::AppAttach | Call::AppCreate)
@@ -1128,6 +1130,15 @@ impl Compiler<'_> {
                                 .ok_or(Bad)?
                         };
                         width.check_words(info.is_static, &args[..usize::from(argc)])?;
+                        if info.call == Call::Strings(StringOp::AppendLong)
+                            && (argc != 3
+                                || width.pairs(false) != 0b10
+                                || width.result
+                                || !info.returns
+                                || args[1..3].contains(&args[0]))
+                        {
+                            return Err(Bad);
+                        }
                         has_result = info.returns.then_some(width.result);
                         Op::Invoke {
                             target: info.call,
@@ -1582,6 +1593,95 @@ mod tests {
             &[0x0228, 0x0018, 0, 0, 0, 0, 0x0e],
         ] {
             assert!(read(bad).is_err(), "{bad:x?}");
+        }
+    }
+
+    #[test]
+    fn append_long_requires_the_exact_overload_and_receiver_then_a_pair() {
+        let resolve = |owner: &str, desc: &str| {
+            Target::framework(
+                owner,
+                false,
+                "append",
+                &Proto {
+                    descriptor: desc.into(),
+                    count: 2,
+                },
+            )
+        };
+        let signature = "(J)Ljava/lang/StringBuilder;";
+        let target = resolve(strings::BUILDER, signature).unwrap();
+        assert_eq!(target.call, Call::Strings(StringOp::AppendLong));
+        assert!(!target.is_static && target.returns && target.argc == 3);
+        assert!(resolve("Ljava/lang/StringBuffer;", signature).is_err());
+        for bad in [
+            "(J)V",
+            "([J)Ljava/lang/StringBuilder;",
+            "(D)Ljava/lang/StringBuilder;",
+        ] {
+            assert!(resolve(strings::BUILDER, bad).is_err());
+        }
+        let mut width = Widths::new(strings::BUILDER);
+        assert_eq!(width.argument(0, "J").unwrap(), 2);
+        let compile = |invoke: u16, packed: u16, result: u16, layout, outs| {
+            let bytes = [invoke, 0, packed, result, 0x0011]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            Compiler {
+                owner: 0,
+                application: None,
+                listeners: &Default::default(),
+                instances: &Default::default(),
+                method: 0,
+                client: None,
+                client_init: None,
+                launcher: 0,
+                file_callback: false,
+                screens: &Default::default(),
+                methods: &[Ref {
+                    class: 1,
+                    name: 0,
+                    signature: 0,
+                }],
+                field_owners: &[],
+                inherited: None,
+                words: &bytes,
+                registers: 4,
+                outs,
+                types: &["Ltest;", strings::BUILDER],
+                targets: &[target],
+                fields: &[],
+                strings: &[],
+                returns: true,
+                wide_return: false,
+                widths: &[layout],
+            }
+            .compile(None)
+        };
+        for (invoke, packed) in [(0x306e, 0x0320), (0x0374, 1)] {
+            assert!(compile(invoke, packed, 0x0c, width, 3).is_ok());
+            for (result, layout, outs) in [
+                (0x0a, width, 3),
+                (0x0b, width, 3),
+                (0x0c, width, 2),
+                (0x0c, Widths::default(), 3),
+            ] {
+                assert!(compile(invoke, packed, result, layout, outs).is_err());
+            }
+        }
+        for (invoke, packed) in [
+            (0x306e, 0x0310),
+            (0x306e, 0x0322),
+            (0x306e, 0x0323),
+            (0x306f, 0x0320),
+            (0x3070, 0x0320),
+            (0x3071, 0x0320),
+            (0x3072, 0x0320),
+            (0x0374, 2),
+            (0x0378, 0),
+        ] {
+            assert!(compile(invoke, packed, 0x0c, width, 3).is_err());
         }
     }
 

@@ -1,0 +1,205 @@
+//! Resolve the clock and long append references in ApplicationLoader, then
+//! lower two complete methods that use this same builder overload. Never
+//! re-enter onCreate in its middle or issue a launchable program here.
+use super::*;
+use crate::dex::{Clock, StringOp, strings::BUILDER};
+
+const APP: &str = "Lorg/telegram/messenger/ApplicationLoader;";
+const UTIL: &str = "Lorg/telegram/messenger/AndroidUtilities;";
+const CLOCK: &str = "Landroid/os/SystemClock;";
+const FORMAT: &str = "(JI)Ljava/lang/String;";
+const PART: &str = "(Ljava/lang/StringBuilder;J)V";
+
+pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
+    let app = index.class(APP).unwrap().unwrap();
+    let util = index.class(UTIL).unwrap().unwrap();
+    assert_eq!((app.file, util.file), (1, 1));
+    for platform in [CLOCK, BUILDER, STRING] {
+        assert!(index.find(platform).is_none());
+    }
+    let d = &unit.d;
+    let mut work = SYMBOL_BYTES;
+    let mut symbols = Symbols::checked(d, &mut work).unwrap();
+    let mut widths = unit.widths.clone();
+    let mut targets = vec![
+        Target {
+            call: Call::Initializer,
+            is_static: false,
+            argc: 0,
+            returns: false
+        };
+        unit.methods.len()
+    ];
+    for (id, owner, name, desc) in [
+        (345, CLOCK, "elapsedRealtime", "()J"),
+        (1203, BUILDER, "<init>", "()V"),
+        (1210, BUILDER, "append", "(I)Ljava/lang/StringBuilder;"),
+        (1211, BUILDER, "append", "(J)Ljava/lang/StringBuilder;"),
+        (
+            1215,
+            BUILDER,
+            "append",
+            "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        ),
+        (1233, BUILDER, "toString", "()Ljava/lang/String;"),
+        (9154, UTIL, "formatTimerDurationFast", FORMAT),
+        (9306, UTIL, "normalizeTimePart", PART),
+    ] {
+        let m = &unit.methods[id];
+        assert_eq!(unit.class(m.class).unwrap(), owner);
+        let (member, proto) = symbols.signature(symbols.methods.at(id).unwrap()).unwrap();
+        assert_eq!((member.as_str(), proto.descriptor.as_str()), (name, desc));
+        let row = symbols.protos.at(m.signature).unwrap();
+        let mut width = Widths::new(unit.class(d.word(row + 4).unwrap()).unwrap());
+        let params = d.word(row + 8).unwrap();
+        let mut words = 0;
+        if params != 0 {
+            for i in 0..d.word(params).unwrap() {
+                let ty = unit.class(d.u16(params + 4 + 2 * i).unwrap()).unwrap();
+                words = width.argument(words, ty).unwrap();
+            }
+        }
+        assert_eq!(words, proto.count);
+        widths[m.signature] = width;
+        if owner != UTIL {
+            targets[id] = Target::framework(owner, false, name, &proto).unwrap();
+        }
+    }
+    let clock = targets[345];
+    assert_eq!(clock.call, Call::Millis(Clock::Elapsed));
+    assert!(
+        clock.is_static
+            && clock.argc == 0
+            && clock.returns
+            && widths[unit.methods[345].signature].result
+    );
+    let append = targets[1211];
+    assert_eq!(append.call, Call::Strings(StringOp::AppendLong));
+    assert!(!append.is_static && append.argc == 3 && append.returns);
+    assert_eq!(widths[unit.methods[1211].signature].pairs(false), 0b10);
+    let create = app.method("onCreate", "()V").unwrap();
+    assert_eq!(create.id, 9446);
+    let code = create.code_offset.unwrap() + 16;
+    let op = |pc: usize| d.u16(code + 2 * pc).unwrap();
+    assert_eq!(
+        [28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39].map(op),
+        [
+            0x71, 345, 0, 0x20b, 0x268, 791, 0x306e, 1211, 0x320, 0x106e, 1233, 0
+        ]
+    );
+    let field = Table::read(d, 80, 8).unwrap().at(op(33)).unwrap();
+    assert_eq!(unit.class(d.u16(field).unwrap()).unwrap(), APP);
+    assert_eq!(unit.class(d.u16(field + 2).unwrap()).unwrap(), "J");
+    assert_eq!(
+        symbols.symbol(d.word(field + 4).unwrap()).unwrap(),
+        "startTime"
+    );
+
+    let part = util.method("normalizeTimePart", PART).unwrap();
+    let format = util.method("formatTimerDurationFast", FORMAT).unwrap();
+    assert!(part.direct && format.direct && part.access == 9 && format.access == 9);
+    assert_eq!((part.id, format.id), (9306, 9154));
+    targets[usize::from(part.id)] = Target {
+        call: Call::Local(usize::from(part.id)),
+        is_static: true,
+        argc: 3,
+        returns: false,
+    };
+    let types = unit.type_names();
+    for (method, registers, pairs, count) in [(part, 6, 0b10, 20), (format, 12, 1, 71)] {
+        let id = usize::from(method.id);
+        let at = method.code_offset.unwrap();
+        assert_eq!(method.code_units, count);
+        assert_eq!(
+            [0, 2, 4, 6].map(|n| d.u16(at + n).unwrap()),
+            [registers, 3, 3, 0]
+        );
+        let m = &unit.methods[id];
+        assert_eq!(widths[m.signature].pairs(true), pairs);
+        let (ops, guard) = code::Compiler {
+            owner: m.class,
+            application: None,
+            listeners: &Default::default(),
+            instances: &Default::default(),
+            method: id,
+            client: None,
+            client_init: None,
+            launcher: usize::MAX,
+            file_callback: false,
+            screens: &Default::default(),
+            methods: &unit.methods,
+            field_owners: &[],
+            inherited: None,
+            words: d.at(at + 16, 2 * count).unwrap(),
+            registers: registers as u8,
+            outs: 3,
+            types: &types,
+            targets: &targets,
+            fields: &[],
+            strings: &unit.strings,
+            returns: id == 9154,
+            wide_return: false,
+            widths: &widths,
+        }
+        .compile(None)
+        .unwrap();
+        assert!(guard.is_none());
+        let mut labels = Vec::new();
+        let mut calls = Vec::new();
+        let mut appends = Vec::new();
+        for op in &ops {
+            match *op {
+                Op::Label(_, s) => labels.push(symbols.symbol(usize::from(s)).unwrap()),
+                Op::Invoke {
+                    target: Call::Local(9306),
+                    argc: 3,
+                    args,
+                } => calls.push([args[0], args[1], args[2]]),
+                Op::Invoke {
+                    target: Call::Strings(StringOp::AppendLong),
+                    argc: 3,
+                    args,
+                } => appends.push([args[0], args[1], args[2]]),
+                _ => {}
+            }
+        }
+        if id == 9154 {
+            assert_eq!(labels, [",", ":"]);
+            assert_eq!(calls, [[0, 7, 8], [0, 1, 2], [0, 1, 2]]);
+            assert_eq!(appends, [[0, 7, 8], [0, 3, 4]]);
+        } else {
+            assert_eq!(labels, ["0"]);
+            assert!(calls.is_empty());
+            assert_eq!(appends, [[3, 4, 5], [3, 4, 5]]);
+        }
+        let n = ops.len();
+        let services = ops
+            .iter()
+            .map(|op| {
+                matches!(
+                    op,
+                    Op::Label(..)
+                        | Op::NewBuilder(_)
+                        | Op::Invoke { .. }
+                        | Op::Result(_)
+                        | Op::Return(_)
+                )
+            })
+            .collect();
+        let body = Method {
+            guard,
+            registers: registers as u8,
+            params: 3,
+            pairs,
+            ops,
+        };
+        let sizes = crate::native::method_sizes(body, services);
+        let expected = if id == 9154 {
+            (30, (1534, 1616))
+        } else {
+            (10, (341, 392))
+        };
+        assert_eq!((n, sizes), expected);
+        std::println!("verified timer {id} ops={n} x86_64/aarch64={sizes:?}");
+    }
+}

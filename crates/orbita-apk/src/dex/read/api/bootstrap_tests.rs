@@ -10,6 +10,8 @@ mod loader;
 mod reachability;
 #[path = "settings_tests.rs"]
 mod settings_body;
+#[path = "timer_tests.rs"]
+mod timer;
 
 const APP: &[u8] = include_bytes!("../../../../tests/application/Application.apk");
 fn get(bytes: &[u8], at: usize, out: &mut [u8]) -> Option<usize> {
@@ -116,6 +118,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     reachability::check(&bound, &unit);
     foss_owner_prefix(&index, &unit);
     settings_body::check(&index, &unit);
+    timer::check(&index, &unit);
     installation::check(&mut bound, &unit);
     let attach = bound.attach.as_ref().unwrap();
     assert_eq!(attach.method, Some(9416));

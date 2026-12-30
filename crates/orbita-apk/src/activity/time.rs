@@ -100,6 +100,57 @@ mod tests {
     }
 
     #[test]
+    fn append_long_uses_both_words_of_the_event_clock() {
+        use crate::dex::{Method, StringOp};
+        let mut app = timepiece();
+        let p = &mut app.program;
+        let id = p.methods.len();
+        // A service-dispatch test frame. Keep the signed Timepiece methods
+        // unchanged and never run a foreign APK's code on the host.
+        let strings = |op, argc| Op::Invoke {
+            target: Call::Strings(op),
+            argc,
+            args: [0, 2, 3, 0, 0],
+        };
+        p.methods.push(Some(Method {
+            registers: 4,
+            params: 0,
+            pairs: 0,
+            guard: None,
+            ops: vec![
+                Op::NewBuilder(0),
+                strings(StringOp::Empty, 1),
+                Op::Invoke {
+                    target: Call::Millis(Clock::Elapsed),
+                    argc: 0,
+                    args: [0; 5],
+                },
+                Op::WideResult(2),
+                strings(StringOp::AppendLong, 3),
+                Op::Result(0),
+                strings(StringOp::ToString, 1),
+                Op::Result(1),
+                Op::Return(Some(1)),
+            ],
+        }));
+        let mut b = Budget::new(&app.state).unwrap();
+        let frame = || Frame::new(p, id, &[]).unwrap();
+        assert_eq!(app.state.run(p, frame(), &mut b), Err(Error::Framework));
+        b.executor = Some(Box::new(Samples {
+            next: Cell::new(0),
+            values: vec![
+                (Clock::Elapsed, 4_294_967_297_999_999),
+                (Clock::Elapsed, 999_999),
+            ],
+        }));
+        for expected in ["4294967297", "0"] {
+            let value = app.state.run(p, frame(), &mut b).unwrap().unwrap();
+            assert_eq!(value.text(p, &app.state).unwrap(), expected);
+        }
+        assert_eq!(app.state.run(p, frame(), &mut b), Err(Error::Framework));
+    }
+
+    #[test]
     fn millis_truncate_after_sampling_and_nanos_keep_the_high_word() {
         use Clock::*;
         let app = timepiece();

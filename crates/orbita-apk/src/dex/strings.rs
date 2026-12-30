@@ -13,6 +13,7 @@ pub(crate) enum StringOp {
     AppendString,
     AppendSequence,
     AppendInt,
+    AppendLong,
     AppendBool,
     AppendChar,
     ToString,
@@ -38,6 +39,7 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<(StringOp,
             AppendSequence
         }
         (BUILDER, "append", "(I)Ljava/lang/StringBuilder;") => AppendInt,
+        (BUILDER, "append", "(J)Ljava/lang/StringBuilder;") => AppendLong,
         (BUILDER, "append", "(Z)Ljava/lang/StringBuilder;") => AppendBool,
         (BUILDER, "append", "(C)Ljava/lang/StringBuilder;") => AppendChar,
         (BUILDER, "toString", "()Ljava/lang/String;") => ToString,
