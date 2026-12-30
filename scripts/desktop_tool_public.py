@@ -91,7 +91,10 @@ def exercise(qmp, out, root, verifier, *, dest, pins, result):
             frame, stamp = capture("private", settle=False, timed=True)
             action = setup.observe(job, frame, stamp)
             if action:
-                setup.press(qmp, action, capture)
+                # Do not hold a button across two periodic GUI reports to
+                # capture an unpublished frame. Detection still needs two
+                # independent samples before each gesture.
+                setup.press(qmp, action, None)
                 allow_input = time.monotonic_ns() + (8_000_000_000 if action == "retry" else 0)
             if setup.report["returned"]:
                 break

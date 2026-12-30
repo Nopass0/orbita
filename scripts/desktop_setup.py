@@ -139,7 +139,8 @@ class Setup:
         down = button(True)
         try:
             time.sleep(.15)
-            capture(name)
+            if capture is not None:
+                capture(name)
         finally:
             up = button(False)
         presses.append(dict(action=name, down_ns=down-self.start, up_ns=up-self.start))

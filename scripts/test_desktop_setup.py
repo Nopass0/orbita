@@ -106,6 +106,27 @@ class PausedInstaller(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale"):
             trial.observe(job, frame, Sample(570, 580))
 
+    def test_unrecorded_press_needs_no_frame_or_gui_report_between_button_events(self):
+        trial = setup.Setup(blank(), 0)
+        trial.center = 932, 701
+        qmp = Mock()
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += round(seconds * 1e9)
+
+        with patch.object(setup, "move_pointer"), patch.object(setup.time, "sleep", advance), \
+                patch.object(setup.time, "monotonic_ns", lambda: now):
+            trial.press(qmp, "retry", None)
+            trial.press(qmp, "cancel", None)
+        self.assertEqual([c.kwargs["events"][0]["data"]["down"] for c in qmp.call.call_args_list],
+                         [True, False, True, False])
+        self.assertEqual(trial.report["presses"], [
+            dict(action="retry", down_ns=0, up_ns=150_000_000),
+            dict(action="cancel", down_ns=150_000_000, up_ns=300_000_000),
+        ])
+
     def test_failure_cannot_leave_the_mouse_pressed(self):
         trial = setup.Setup(blank(), 0)
         qmp = Mock()
