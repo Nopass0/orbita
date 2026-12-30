@@ -382,6 +382,25 @@ pub mod cpu {
             && at.checked_add(len).is_some()
     }
 
+    /// Publish only the relation to the active syscall stack. The saved RSP
+    /// may be invalid, so this classification never reads through it.
+    #[cfg(any(test, all(feature = "private-fault-summary", target_os = "uefi")))]
+    fn syscall_stack_area(top: u64, rsp: u64) -> &'static str {
+        let bytes = crate::syscall::KERNEL_STACK_BYTES as u64;
+        match top.checked_sub(rsp) {
+            Some(used) if used.saturating_add(4096) <= bytes => "inside",
+            Some(used) if used <= bytes => "edge",
+            Some(used) if used < bytes + 4096 => "below",
+            _ => "other",
+        }
+    }
+
+    // A second fault during a diagnostic read masks the original exception.
+    // In particular neither IP nor SP needs to be readable after #PF or #DF.
+    fn diagnostic_reads_allowed(vector: u64, cs: u64, at: u64, len: u64) -> bool {
+        !matches!(vector, 8 | 14) && kernel_dump_allowed(cs, at, len)
+    }
+
     /// Best-effort hex dump for fatal kernel faults only.
     fn dump_bytes(out: &mut impl core::fmt::Write, addr: u64, count: usize) {
         // SAFETY: best-effort diagnostic read in a fatal handler.
@@ -434,15 +453,21 @@ pub mod cpu {
             // The COFF linker supplies this image-local anchor. Only the
             // fatal kernel path can report an offset in the private log.
             #[cfg(all(feature = "private-fault-summary", target_os = "uefi"))]
-            if frame.cs == crate::gdt::KERNEL_CODE_SELECTOR as u64 {
+            if frame.cs & 0xFFFF == crate::gdt::KERNEL_CODE_SELECTOR as u64 {
                 unsafe extern "C" { static __ImageBase: u8; }
                 let base = core::ptr::addr_of!(__ImageBase) as u64;
                 if let Some(rva) = frame.rip.checked_sub(base) {
                     let _ = serial.write_str(" rva=0x");
                     write_hex(&mut serial, rva);
+                } else {
+                    let _ = serial.write_str(" rva=below");
                 }
+                let _ = serial.write_str(" syscall_stack=");
+                let _ = serial.write_str(syscall_stack_area(
+                    crate::syscall::kernel_stack_top(), frame.rsp,
+                ));
             }
-            if kernel_dump_allowed(frame.cs, frame.rip, 16) {
+            if diagnostic_reads_allowed(vector, frame.cs, frame.rip, 16) {
                 let _ = serial.write_str(" code=");
                 // SAFETY: best-effort diagnostic in a fatal kernel handler.
                 dump_bytes(&mut serial, frame.rip, 16);
@@ -457,7 +482,7 @@ pub mod cpu {
             // SAFETY: ring3_active() guarantees a saved kernel context.
             unsafe { crate::syscall::kill_ring3_from_fault() }
         }
-        if kernel_dump_allowed(frame.cs, frame.rsp, 32) {
+        if diagnostic_reads_allowed(vector, frame.cs, frame.rsp, 32) {
             let _ = serial.write_str("stack=");
             // SAFETY: best-effort diagnostic in a fatal kernel handler.
             dump_bytes(&mut serial, frame.rsp, 32);
@@ -465,6 +490,25 @@ pub mod cpu {
             serial.write_byte(b'\n');
         }
         halt_forever()
+    }
+
+    #[test]
+    fn fatal_page_and_double_faults_never_dereference_saved_addresses() {
+        let cs = crate::gdt::KERNEL_CODE_SELECTOR as u64;
+        for vector in [8, 14] {
+            assert!(!diagnostic_reads_allowed(vector, cs, 0x5000, 16));
+            assert!(!diagnostic_reads_allowed(vector, cs, 0x5000, 32));
+        }
+        assert!(diagnostic_reads_allowed(6, cs, 0x5000, 16));
+        let top = 0x1800_0000;
+        let bottom = top - crate::syscall::KERNEL_STACK_BYTES as u64;
+        for (rsp, area) in [
+            (top, "inside"), (bottom + 4096, "inside"), (bottom + 4095, "edge"),
+            (bottom, "edge"), (bottom - 1, "below"), (bottom - 4096, "other"),
+            (0, "other"), (u64::MAX, "other"),
+        ] {
+            assert_eq!(syscall_stack_area(top, rsp), area);
+        }
     }
 
     #[test]

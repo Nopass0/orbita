@@ -95,6 +95,25 @@ class FaultSite(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run(row)
 
+    def test_page_fault_reports_categories_only_even_without_a_code_dump(self):
+        def locate(suffix, flags="10", page="cafe"):
+            first = (f"Orbita OS FAULT: #PF page fault rip=0xcafe cr2=0x{page} err=0x{flags} "
+                     "cs=0x8 rsp=0xabcd")
+            return site.locate(first+suffix+"\r\n", dict(kind="cpu", vector=14), image(), MAP.splitlines())
+        self.assertEqual(locate(" rva=below syscall_stack=edge"), dict(
+            region="below_image", syscall_stack="edge", access="execute", cause="absent",
+            same_code_page=True, near_stack=False))
+        first = locate(" rva=0x1020 syscall_stack=inside", "3", "b000")
+        self.assertEqual(first, dict(region="text", function="orbita_mm::Heap::grow", image_match=None,
+                                     ud2=None, syscall_stack="inside", access="write",
+                                     cause="protection", same_code_page=False, near_stack=True))
+        self.assertEqual(locate("", "8")["cause"], "reserved")
+        self.assertEqual(locate("", "0")["access"], "read")
+        self.assertEqual(locate(" rva=below syscall_stack=0xcafe")["region"], "unavailable")
+        self.assertNotIn("0x", json.dumps(first))
+        self.assertNotIn("syscall_stack", locate(" syscall_stack=below"))
+        self.assertEqual(locate(" rva=0x1060 syscall_stack=other")["region"], "outside_text")
+
     def test_rechecks_boot_image_and_keeps_failed_status_without_exporting_private_log(self):
         with tempfile.TemporaryDirectory() as temp:
             proof = Path(temp)

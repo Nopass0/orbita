@@ -106,19 +106,35 @@ def locate(log, stop, image, lines):
     if fatal != stop or not fault or stop.get("kind") != "cpu":
         raise ValueError("inconsistent kernel fault")
     row = log[fault.end():].partition("\n")[0].rstrip("\r")
-    match = re.fullmatch(r"(?: rva=0x([0-9a-f]{1,16}))?(?: code=((?:[0-9a-f]{2} ){16}))?", row)
+    match = re.fullmatch(
+        r"(?: rva=(0x[0-9a-f]{1,16}|below))?(?: syscall_stack=(inside|edge|below|other))?"
+        r"(?: code=((?:[0-9a-f]{2} ){16}))?", row)
+    extra = {}
+    if stop["vector"] == 14:
+        words = re.search(r" rip=(0x[0-9a-f]+) cr2=(0x[0-9a-f]+) err=(0x[0-9a-f]+)"
+                          r" cs=0x8 rsp=(0x[0-9a-f]+)$", fault[0])
+        if words:
+            ip, page, flags, stack = (int(v, 16) for v in words.groups())
+            extra.update(access="execute" if flags & 16 else "write" if flags & 2 else "read",
+                         cause="reserved" if flags & 8 else "protection" if flags & 1 else "absent",
+                         same_code_page=page >> 12 == ip >> 12,
+                         near_stack=abs((page >> 12) - (stack >> 12)) <= 1)
     if not match or not match[1]:
-        return dict(region="unavailable")
+        return dict(region="unavailable", **extra)
+    if match[2]:
+        extra["syscall_stack"] = match[2]
+    if match[1] == "below":
+        return dict(region="below_image", **extra)
     target = int(match[1], 16)
     code = text_section(image)
     start, size, offset = code
     if not start <= target < start+size:
-        return dict(region="outside_text")
+        return dict(region="outside_text", **extra)
     pos = target-start+offset
-    live = bytes.fromhex(match[2]) if match[2] else None
+    live = bytes.fromhex(match[3]) if match[3] else None
     return dict(region="text", function=linked_function(lines, code, target),
                 image_match=live == image[pos:pos+16] if live and target+16 <= start+size else None,
-                ud2=live.startswith(b"\x0f\x0b") if live else None)
+                ud2=live.startswith(b"\x0f\x0b") if live else None, **extra)
 
 
 def annotate(proof, efi, link):
