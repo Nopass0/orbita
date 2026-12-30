@@ -69,6 +69,12 @@ fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
     let len = source.len;
     let path = PATH;
     let rev = fs.revision();
+    // The normal execution path must reject the same original before
+    // touching its first page. The diagnostic does not widen this limit.
+    assert_eq!(snapshot(&fs, path).err(), Some(Error::Limit));
+    assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(fs.revision(), rev);
+    std::println!("ordinary snapshot {len} B, limit {MAX_APK} B, rejected before first read");
     let command = "apk-prologue --attach Загрузки/Telegram.apk";
     assert!(prepare(&mut fs, 1001, "/home/user", command).is_err());
     assert_eq!(source.calls.load(Ordering::Relaxed), 0);

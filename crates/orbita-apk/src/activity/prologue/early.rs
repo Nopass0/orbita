@@ -977,6 +977,87 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "storage")]
+    #[test]
+    fn cached_installation_paths_require_the_current_private_version() {
+        use crate::{Package, storage};
+        use orbita_fs::{BlockSize, FsCapabilities, InodePermissions, MemoryVolume, VolumeId};
+        const APK: &[u8] = include_bytes!("../../../tests/application/Application.apk");
+        const LINE: &str = "apk-prologue --attach Android/dev.orbita.application.apk";
+        const STATE: &str = "/home/user/Android/.storage/dev.orbita.application.prs";
+        let block_size = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block_size,
+            1024,
+            FsCapabilities {
+                block_size,
+                features: &[],
+            },
+        );
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let package = Package::inspect(APK.to_vec()).unwrap();
+        storage::install(&mut fs, &package).unwrap();
+        let save = |fs: &mut MemoryVolume| {
+            let path = "/home/user/Android/dev.orbita.application.apk";
+            let installed =
+                Package::inspect_snapshot(storage::snapshot(fs, path).unwrap()).unwrap();
+            let prefs = storage::preferences(fs, &installed).unwrap();
+            let mut app = installed.launch_with(prefs).unwrap();
+            assert!(app.needs_save());
+            storage::save_preferences(fs, &mut app).unwrap();
+        };
+        let actor = Value::ApplicationInfo(0);
+        let issued = |fs: &mut MemoryVolume| {
+            let before = fs.revision();
+            let plan = storage::prepare_probe(fs, 1000, "/home/user", LINE).unwrap();
+            let mut event = Runtime::new(&Early::default());
+            for member in [Member::SourceDir, Member::DataDir] {
+                let name = event.read_path(&plan, member, actor).unwrap();
+                assert_eq!(event.read_path(&plan, member, actor), Ok(name));
+            }
+            assert_eq!(fs.revision(), before);
+            (plan, event)
+        };
+        let stale = |(plan, mut event): (Bootstrap, Runtime)| {
+            for member in [Member::SourceDir, Member::DataDir] {
+                assert_eq!(event.read_path(&plan, member, actor), Err(Error::Changed));
+            }
+            assert_eq!(
+                installed_file(&plan).unwrap().confirm_directory(),
+                Err(Error::Changed)
+            );
+        };
+        // First real Application creates the directory and the record.
+        let empty = issued(&mut fs);
+        save(&mut fs);
+        stale(empty);
+        let saved = issued(&mut fs);
+        save(&mut fs);
+        stale(saved);
+        let valid = fs.read_file_path(STATE).unwrap();
+        let saved = issued(&mut fs);
+        fs.replace_file_path(STATE, &valid).unwrap();
+        stale(saved);
+        let saved = issued(&mut fs);
+        fs.set_permissions_path(STATE, InodePermissions(0)).unwrap();
+        assert!(storage::prepare_probe(&mut fs, 1000, "/home/user", LINE).is_err());
+        fs.set_permissions_path(STATE, InodePermissions(0o600))
+            .unwrap();
+        stale(saved);
+        let saved = issued(&mut fs);
+        fs.remove_path(STATE).unwrap();
+        stale(saved);
+        // Now .storage exists, but this package's record is absent.
+        let empty = issued(&mut fs);
+        save(&mut fs);
+        stale(empty);
+        let saved = issued(&mut fs);
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        stale(saved);
+        let _fresh = issued(&mut fs);
+    }
+
     #[test]
     fn a_static_set_requires_its_own_live_monitor() {
         let e = Early::default();

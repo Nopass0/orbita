@@ -320,6 +320,68 @@ pub(super) fn class_loader(index: &DexIndex<'_>, unit: &Tables<'_>) {
     let id = word(loader, 4);
     let mut left = SYMBOL_BYTES;
     let mut symbols = Symbols::checked(&unit.d, &mut left).unwrap();
+    // The positive loader branch would call a second private method.
+    // Check the owner and all file operations, including both destructive
+    // calls. Resolving a target here never installs or executes that body.
+    let clear = method(771);
+    assert_eq!([89, 90, 91].map(|pc| word(files, pc)), [0x1071, 771, 9]);
+    assert_eq!(clear.name, "clearOldDexDir");
+    assert_eq!(clear.signature, "(Landroid/content/Context;)V");
+    assert_eq!(
+        (clear.access, clear.code_units, clear.code_offset),
+        (0xa, 238, Some(0x59474))
+    );
+    let at = clear.code_offset.unwrap();
+    assert_eq!(
+        [0, 2, 4, 6].map(|off| unit.d.u16(at + off).unwrap()),
+        [10, 1, 3, 0]
+    );
+    assert_eq!(word(clear, 0), 0x0022);
+    assert_eq!(unit.class(word(clear, 1)).unwrap(), crate::dex::files::FILE);
+    assert_eq!(
+        [5, 6, 14, 15].map(|pc| word(clear, pc)),
+        [0x010c, 0x021a, 0x010a, 0x0138]
+    );
+    assert_eq!(symbols.symbol(word(clear, 7)).unwrap(), "secondary-dexes");
+    assert_eq!(15 + word(clear, 16), 237);
+    assert_eq!(word(clear, 237), 0x000e);
+    for (pc, opcode, packed, call) in [
+        (2, 0x106e, 9, FileOp::Files),
+        (8, 0x3070, 0x210, FileOp::Child),
+        (11, 0x106e, 0, FileOp::IsDirectory),
+        (27, 0x106e, 0, FileOp::Absolute),
+        (48, 0x106e, 0, FileOp::ListFiles),
+        (64, 0x106e, 0, FileOp::Absolute),
+        (98, 0x106e, 5, FileOp::Absolute),
+        (110, 0x106e, 5, FileOp::Length),
+        (124, 0x106e, 5, FileOp::Delete),
+        (140, 0x106e, 5, FileOp::Absolute),
+        (165, 0x106e, 5, FileOp::Absolute),
+        (182, 0x106e, 0, FileOp::Delete),
+        (198, 0x106e, 0, FileOp::Absolute),
+        (223, 0x106e, 0, FileOp::Absolute),
+    ] {
+        assert_eq!((word(clear, pc), word(clear, pc + 2)), (opcode, packed));
+        let target = word(clear, pc + 1);
+        let (name, sig) = symbols
+            .signature(symbols.methods.at(target).unwrap())
+            .unwrap();
+        let receiver = unit.class(unit.methods[target].class).unwrap();
+        assert_eq!(
+            receiver,
+            if pc == 2 {
+                CONTEXT
+            } else {
+                crate::dex::files::FILE
+            }
+        );
+        let resolved = Target::framework(receiver, false, &name, &sig).unwrap();
+        assert_eq!(resolved.call, Call::File(call));
+        assert_eq!(usize::from(resolved.argc), opcode >> 12);
+    }
+    std::println!(
+        "verified unentered 772 pc 89 → 771 getFilesDir, File, isDirectory, listFiles, delete x2"
+    );
     // Inspect the original Application helper separately from the
     // installer. Its recovery path is reached only if getFilesDir returned
     // null ten times. No test call jumps around MultiDex or grants storage.

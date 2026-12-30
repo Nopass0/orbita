@@ -112,10 +112,10 @@ fn read_file(
     // limit and the private record check even for a cold installed version.
     let installed = size <= MAX_APK as u64
         && installed_path(&plan.package).as_deref() == Some(context.source.path.as_str());
-    if installed {
-        state::checked_probe_source(fs, &plan.package, plan.verified.file_sha256)?;
-    }
-    context.file = Some(ProbeFile::new(input, seal, installed)?);
+    let private = installed
+        .then(|| state::checked_probe_source(fs, &plan.package, plan.verified.file_sha256))
+        .transpose()?;
+    context.file = Some(ProbeFile::new(input, seal, private)?);
     Ok(plan)
 }
 

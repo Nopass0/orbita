@@ -141,8 +141,9 @@ pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
     Ok(record(fs, &path(id)?)?.is_none())
 }
 
-// Keep the diagnostic independent of launch state. It receives no record
-// contents or file API. The caller already watches the exact APK version.
+// The diagnostic keeps only a weak revocation check. The ordinary
+// installer still owns all private data and the only writer. Observe the
+// closest vacant child on a first launch, even before .storage exists.
 #[cfg(any(
     test,
     all(
@@ -150,14 +151,27 @@ pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
         any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
     )
 ))]
-pub(super) fn checked_probe_source(fs: &MemoryVolume, id: &str, digest: [u8; 32]) -> Result<()> {
+pub(super) fn checked_probe_source(
+    fs: &MemoryVolume,
+    id: &str,
+    digest: [u8; 32],
+) -> Result<orbita_fs::FileAccessWatch> {
     installed(fs, id)?;
+    owned(fs, DIRECTORY, AccessRequest::EXECUTE)?;
     let name = path(id)?;
     if let Some(saved) = record(fs, &name)? {
-        owned(fs, &name, AccessRequest::READ)?;
+        owned(fs, ROOT, AccessRequest::EXECUTE)?;
+        let watch = fs.watch_desktop_read(&name).map_err(|_| Error::Storage)?;
         decode(read(fs, saved)?, id, Some(digest))?;
+        watch.check().map_err(|_| Error::Changed)?;
+        return Ok(watch);
     }
-    Ok(())
+    let vacant = match fs.stat_path_nofollow(ROOT) {
+        Ok(dir) if dir.is_directory() => name.as_str(),
+        Err(FsError::NotFound) => ROOT,
+        _ => return Err(Error::Storage),
+    };
+    fs.watch_desktop_absence(vacant).map_err(|_| Error::Storage)
 }
 
 /// Bind a private state snapshot only after the explicit launch decision.

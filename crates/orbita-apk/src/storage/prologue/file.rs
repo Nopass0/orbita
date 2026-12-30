@@ -3,7 +3,7 @@
 use super::*;
 use crate::signature::PageSeal;
 use core::sync::atomic::{AtomicBool, Ordering};
-use orbita_fs::{FileRangeView, FileVersionView};
+use orbita_fs::{FileAccessWatch, FileRangeView, FileVersionView};
 
 pub(super) enum Selection {
     Resident(FileVersionView),
@@ -35,21 +35,31 @@ impl Selection {
     }
 }
 
+// A reference and a regular installation have different authority.
+// Neither can acquire the other's rights by retaining a path string.
+enum Binding {
+    Detached,
+    Registered(FileVersionView),
+    Installed(FileAccessWatch),
+}
+
 pub(crate) struct ProbeFile {
     input: Selection,
     seal: PageSeal,
-    installed: bool,
-    registration: Option<FileVersionView>,
+    binding: Binding,
     failed: AtomicBool,
 }
 
 impl ProbeFile {
-    pub(super) fn new(input: Selection, seal: PageSeal, installed: bool) -> Result<Self> {
+    pub(super) fn new(
+        input: Selection,
+        seal: PageSeal,
+        private: Option<FileAccessWatch>,
+    ) -> Result<Self> {
         let file = Self {
             input,
             seal,
-            installed,
-            registration: None,
+            binding: private.map_or(Binding::Detached, Binding::Installed),
             failed: AtomicBool::new(false),
         };
         file.check()?;
@@ -57,20 +67,22 @@ impl ProbeFile {
     }
 
     pub(super) fn register(&mut self, record: FileVersionView) -> Result<()> {
-        if self.installed || self.registered() {
+        if !matches!(self.binding, Binding::Detached) {
             return Err(Error::Storage);
         }
-        self.registration = Some(record);
+        self.binding = Binding::Registered(record);
         self.check()
     }
 
     pub(crate) fn registered(&self) -> bool {
-        self.registration.is_some()
+        matches!(self.binding, Binding::Registered(_))
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        if let Some(record) = &self.registration {
-            record.with_bytes(|_| ()).map_err(|_| Error::Changed)?;
+        match &self.binding {
+            Binding::Detached => (),
+            Binding::Registered(record) => record.with_bytes(|_| ()).map_err(|_| Error::Changed)?,
+            Binding::Installed(private) => private.check().map_err(|_| Error::Changed)?,
         }
         if self.failed.load(Ordering::Acquire) || self.input.size()? != self.seal.size() {
             return Err(Error::Changed);
@@ -79,7 +91,7 @@ impl ProbeFile {
     }
 
     pub(crate) fn installed_size(&self) -> Result<usize> {
-        if !self.installed {
+        if !matches!(self.binding, Binding::Installed(_)) {
             return Err(Error::Storage);
         }
         self.check()?;
@@ -119,7 +131,7 @@ impl ProbeFile {
     // Resolve the actual central directory once before issuing sourceDir.
     // A valid ZIP comment or prefix cannot redirect this offset.
     pub(crate) fn confirm_directory(&self) -> Result<()> {
-        if !self.installed && !self.registered() {
+        if matches!(self.binding, Binding::Detached) {
             return Err(Error::Storage);
         }
         self.marker(self.seal.layout().central, *b"PK\x01\x02")

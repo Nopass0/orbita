@@ -446,3 +446,75 @@ fn private_publication_rejects_aliases_quota_and_inherited_acl_without_replaceme
     );
     assert_eq!(fs.read_file_path(APP).unwrap(), b"old");
 }
+
+#[test]
+fn absent_child_is_revoked_even_after_create_remove_or_move() {
+    for kind in 0..7 {
+        let mut fs = volume();
+        fs.create_file_path("/home/user/source", b"same").unwrap();
+        let before = fs.revision();
+        let first = fs.watch_desktop_absence(APP).unwrap();
+        let other = fs.watch_desktop_absence(APP).unwrap();
+        assert_eq!(fs.revision(), before);
+        fs.replace_file_path("/home/user/source", b"same").unwrap();
+        first.check().unwrap();
+        match kind {
+            0 => fs.create_file_path(APP, b"new").unwrap(),
+            1 => fs.create_symlink_path(APP, "/home/user/source").unwrap(),
+            2 => fs.create_hard_link_path("/home/user/source", APP).unwrap(),
+            3 => fs.rename_path("/home/user/source", APP).unwrap(),
+            4 => fs.create_dir_all(APP).unwrap(),
+            5 => fs
+                .rename_path("/home/user/apps", "/home/user/other")
+                .unwrap(),
+            _ => fs.remove_path("/home/user/apps").unwrap(),
+        };
+        assert!(fs.watch_desktop_absence(APP).is_err());
+        assert_eq!(first.check(), Err(FsError::InvalidHandle));
+        match kind {
+            5 => fs
+                .rename_path("/home/user/other", "/home/user/apps")
+                .unwrap(),
+            6 => fs.create_dir_all("/home/user/apps").unwrap(),
+            _ => fs.remove_path(APP).unwrap(),
+        };
+        fs.watch_desktop_absence(APP).unwrap().check().unwrap();
+        assert_eq!(other.check(), Err(FsError::InvalidHandle));
+    }
+}
+
+#[test]
+fn missing_file_requires_a_literal_owned_searchable_parent_and_same_login() {
+    let mut fs = volume();
+    for invalid in [
+        "/home/user/apps/missing/name",
+        "/home/user//apps/name",
+        "/home/user/apps/..",
+        "/home/user/apps/",
+        "/outside/apps/name",
+        "relative",
+    ] {
+        assert!(fs.watch_desktop_absence(invalid).is_err());
+    }
+    fs.create_symlink_path("/home/user/link", "/home/user/apps")
+        .unwrap();
+    assert!(fs.watch_desktop_absence("/home/user/link/name").is_err());
+    let observed = fs.watch_desktop_absence(APP).unwrap();
+    fs.set_permissions_path("/home/user/apps", InodePermissions(0o600))
+        .unwrap();
+    assert_eq!(observed.check(), Err(FsError::InvalidHandle));
+    assert!(fs.watch_desktop_absence(APP).is_err());
+    fs.set_permissions_path("/home/user/apps", InodePermissions(0o700))
+        .unwrap();
+    fs.select_desktop_home(1000, [0; 16], true).unwrap();
+    fs.set_owner_path("/home/user/apps", 1000, 1000).unwrap();
+    let observed = fs.watch_desktop_absence(APP).unwrap();
+    fs.select_desktop_home(1000, [0; 16], true).unwrap();
+    assert_eq!(observed.check(), Err(FsError::InvalidHandle));
+    let observed = fs.watch_desktop_absence(APP).unwrap();
+    fs.set_permissions_path("/home/user/apps", InodePermissions(0o755))
+        .unwrap();
+    fs.set_owner_path("/home/user/apps", 1001, 1001).unwrap();
+    assert_eq!(observed.check(), Err(FsError::InvalidHandle));
+    assert!(fs.watch_desktop_absence(APP).is_err());
+}

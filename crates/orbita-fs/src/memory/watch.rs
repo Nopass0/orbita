@@ -47,7 +47,7 @@ impl Watches {
     }
 }
 
-/// Lifetime of one authorized desktop file, independent of its cache.
+/// Lifetime of one authorized desktop file or a checked absent child.
 /// This observer can only detect revocation. It cannot read or reopen a
 /// file, retain its contents, or grant access to any other object.
 #[derive(Clone)]
@@ -111,6 +111,29 @@ impl MemoryVolume {
         let watch = self.observe(meta.inode)?;
         watch.check()?;
         Ok(watch)
+    }
+
+    /// Observe absence of a literal child in an owned, searchable directory.
+    /// No path or directory handle is retained. A new entry in the same
+    /// directory can also revoke the observation. A missing ancestor,
+    /// inaccessible name or alias never counts as an absent child.
+    pub fn watch_desktop_absence(&self, path: &str) -> Result<FileAccessWatch, FsError> {
+        let (parent, _) = path.rsplit_once('/').ok_or(FsError::InvalidPath)?;
+        let dir = self.desktop_owned(parent, AccessRequest::EXECUTE)?;
+        if !dir.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        match self.desktop_owned(path, AccessRequest::NONE) {
+            Err(FsError::NotFound) => (),
+            Ok(_) => return Err(FsError::AlreadyExists),
+            Err(error) => return Err(error),
+        }
+        // An insertion, including a move into a previously vacant name,
+        // goes through node_mut on this parent before publishing the child.
+        Ok(FileAccessWatch {
+            state: self.watch_state(dir.inode, self.node(dir.inode)?)?,
+            source: None,
+        })
     }
 
     fn observe(&self, inode: InodeId) -> Result<FileAccessWatch, FsError> {
