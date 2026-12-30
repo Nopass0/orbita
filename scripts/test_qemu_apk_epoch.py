@@ -12,14 +12,24 @@ from zipfile import ZipFile
 
 from test_qemu_apk_defaults import review_card
 from test_qemu_apk_members import log
-from test_qemu_apk_timepiece import sample
+from test_qemu_apk_timepiece import sample as centered
 
 case = runpy.run_path(str(Path(__file__).with_name("qemu-apk-epoch.py")))
 origin = runpy.run_path(str(Path(__file__).with_name("qemu-apk-origin.py")))
 trace = case["trace"]
 
 
+def sample(*, width, y=524, offset=0):
+    return centered(width=width, y=y, offset=44 - (480 - width) // 2 + offset)
+
+
 class Epoch(unittest.TestCase):
+    def test_static_text_rejects_centered_and_misaligned_button_captions(self):
+        for probe, width in ((case, 110), (origin, 96)):
+            for frame in (centered(width=width), sample(width=width, offset=8)):
+                self.assertIsNone(probe["visible"](frame, "notice", probe["PASS"], {}))
+
+
     def test_pinned_provider_and_matching_second_label(self):
         apk = case["APK"]
         self.assertEqual(hashlib.sha256(apk.read_bytes()).hexdigest(), case["SHA256"])

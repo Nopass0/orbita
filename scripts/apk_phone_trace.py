@@ -33,31 +33,39 @@ def audit(text, arm, expected):
     return records
 
 
-def glyphs(frame, y):
+def glyphs(frame, y, *, text_view=False):
     """Remove row tint and vertical position before comparing glyphs."""
+    # A plain TextView starts at the card inset. Read its row colour
+    # inside the left gutter, before the first glyph. Button captions
+    # remain centred and keep their original search region.
+    start, end = (32, 448) if text_view else (86, 394)
     points = set()
     for row in range(y - 17, y + 21):
-        offset = 3 * (480 * row + 86) + 1
+        offset = 3 * (480 * row + start) + 1
         paper = frame[offset]
-        for x, sample in enumerate(frame[offset:offset + 3 * 308:3], 86):
+        for x, sample in enumerate(frame[offset:offset + 3 * (end - start):3], start):
             if abs(sample - paper) > 62:
                 points.add((x, row))
     if len(points) < 120:
         return None
     left = min(x for x, _ in points)
     right = max(x for x, _ in points)
-    if abs(left + right - 479) > 16:
+    if text_view:
+        if not 41 <= left <= 46:
+            return None
+    elif abs(left + right - 479) > 16:
         return None
     top = min(row for _, row in points)
     return right - left + 1, {(x, row - top) for x, row in points}
 
 
-def visible(frame, screen, status, previous, *, rows, widths):
+def visible(frame, screen, status, previous, *, rows, widths, text_view=False):
     """Require every expected label and reuse its first observed mask."""
     y, buttons = rows[screen]
     found = {}
     for i, label in enumerate((status,) + buttons):
-        value = glyphs(frame, y if i == 0 else y + 54 + 62 * (i - 1))
+        value = glyphs(frame, y if i == 0 else y + 54 + 62 * (i - 1),
+                       text_view=text_view and i == 0)
         if value is None:
             return None
         span, mask = value

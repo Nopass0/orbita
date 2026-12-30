@@ -22,7 +22,7 @@ def visible(frame, screen, status, previous):
     if len(frame) != 480 * 1040 * 3 or screen != "notice" or status != PASS:
         return None
     return trace.visible(frame, screen, status, previous, rows={"notice": (524, ())},
-                         widths={PASS: (89, 106)})
+                         text_view=True, widths={PASS: (89, 106)})
 
 
 def exercise(phone, read, wait, expected, *, arm):
