@@ -231,7 +231,10 @@ class Lifecycle(unittest.TestCase):
                    "terminal=2 recent=- errors=- files=-\n")
         trap = ("Orbita OS FAULT: #PF page fault rip=0xcafe cr2=0x0 err=0x2 cs=0x8 "
                 "rsp=0xabc code=private details\r\n")
+        progress = ("usb-loading: pid=2 turns=0 calls=0 timers=0 unsupported=0 children=0 "
+                    "clients=0 protocol=0 commits=0 read=0 mapped=0\n")
         for rows, result in (("", "not_admitted"), (LOAD+mode, "no_window"),
+                             (LOAD+mode+progress, "no_window"),
                              (LOAD+mode+failure, "failed_before_window"),
                              (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited"),
                              (LOAD+"Orbita OS: allocation failure size=524288 align=16\n", "kernel_stopped"),
@@ -265,6 +268,7 @@ class Lifecycle(unittest.TestCase):
                       patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
                       patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
                       patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["desktop_vcpu"], "sample", return_value={"kvm": True}) as cpu,
                       patch.object(ns["desktop_usb_reads"].placement, "allocation_for",
                                    return_value={"first_data_lba": 4000, "sectors_per_cluster": 8,
                                                  release.private.WIDGET_PATH: [10, 10]}),
@@ -276,6 +280,12 @@ class Lifecycle(unittest.TestCase):
                           first_run=True, offline_page=True, jitless=True, widget_file=True, widget_map=True)
                 report = json.loads((root / "results.json").read_text())
                 self.assertEqual(report["result"], result)
+                if progress in rows:
+                    cpu.assert_called_once_with(qmp)
+                    self.assertEqual(report["timeout_cpu"], {"kvm": True})
+                else:
+                    cpu.assert_not_called()
+                    self.assertNotIn("timeout_cpu", report)
                 if result == "kernel_stopped":
                     self.assertFalse(report["interaction_confirmed"] or report["navigation_confirmed"])
                     expected = dict(kind="cpu", vector=14) if trap in rows else (

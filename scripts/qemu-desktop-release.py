@@ -23,6 +23,7 @@ import desktop_failure
 import desktop_setup
 import desktop_usb
 import desktop_usb_reads
+import desktop_vcpu
 from gui_fixture import actions, arguments, changed, run
 
 
@@ -344,7 +345,13 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         # Report the earlier failure, not an address-field error. No mouse
         # gesture or page evidence is admissible without a mounted owner.
         result = report["result"] = status(job, samples)
-    save()
+    try:
+        # Sample the failed single-CPU trial only after the timed recording
+        # and disk counters are final. Activity cannot validate a launch.
+        if page is not None and result == "no_window" and job.get("startup"):
+            report["timeout_cpu"] = desktop_vcpu.sample(qmp)
+    finally:
+        save()
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
     # A nonzero vendor exit is separately reported. No result implies a completed install.
