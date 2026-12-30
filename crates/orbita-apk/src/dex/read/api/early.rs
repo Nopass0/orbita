@@ -1,6 +1,6 @@
 //! Initialize the declaring class before a static Context call. The class,
 //! helper, field names and property keys all come from authenticated DEX.
-//! Link the private ApplicationInfo helper. The installer remains unlinked.
+//! Private Context helpers are callable only from checked code. The installer remains unlinked.
 use super::*;
 
 #[path = "early_check.rs"]
@@ -19,6 +19,7 @@ const FAILURE: &str = "Ljava/lang/RuntimeException;";
 const FILE: &str = "Ljava/io/File;";
 const INFO: &str = "Landroid/content/pm/ApplicationInfo;";
 const VERSION: &str = "Landroid/os/Build$VERSION;";
+const LOADER: &str = "(Landroid/content/Context;)Ljava/lang/ClassLoader;";
 const LOOKUP: &str = "(Landroid/content/Context;)Landroid/content/pm/ApplicationInfo;";
 const EXTEND: &str =
     "(Landroid/content/Context;Ljava/io/File;Ljava/io/File;Ljava/lang/String;Ljava/lang/String;Z)V";
@@ -61,6 +62,9 @@ pub(crate) enum Service {
     ErrorLog,
     // Lookup is a linked private method. It always re-enters native code.
     Lookup,
+    Loader,
+    PackageLoader,
+    LogError,
     Owner,
     Warning,
     // Its caller is checked, but the installer remains a link boundary.
@@ -88,6 +92,7 @@ impl Service {
             (LOG, "w", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I") => Warning,
             (LOG, "e", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I") => ErrorLog,
             (LOG, "i", "(Ljava/lang/String;Ljava/lang/String;)I") => Info,
+            (LOG, "e", "(Ljava/lang/String;Ljava/lang/String;)I") => LogError,
             _ => return None,
         })
     }
@@ -98,6 +103,8 @@ impl Service {
             | Self::Decimal
             | Self::Property
             | Self::Lookup
+            | Self::Loader
+            | Self::LogError
             | Self::ErrorLog
             | Self::Warning => 0x71,
             Self::UnlinkedFiles => 0x77,
@@ -136,6 +143,7 @@ pub(crate) struct Early {
     pub predicate: usize,
     pub hook: usize,
     pub lookup: Option<usize>,
+    pub loader: Option<usize>,
     pub lookup_catch: Option<Catch>,
     pub members: BTreeMap<u16, Member>,
     pub sdk: Option<(u16, i32)>,
@@ -151,7 +159,11 @@ pub(crate) struct Early {
 }
 impl Early {
     pub(crate) fn has(&self, id: usize) -> bool {
-        id == self.initializer || id == self.predicate || id == self.hook || self.lookup == Some(id)
+        id == self.initializer
+            || id == self.predicate
+            || id == self.hook
+            || self.lookup == Some(id)
+            || self.loader == Some(id)
     }
     #[cfg(test)]
     pub(crate) fn permits(&self, id: usize, entry: usize, trap: usize, cost: usize) -> bool {
@@ -169,6 +181,39 @@ impl Early {
         self.edges
             .range((key, 0)..=(key, u64::MAX))
             .any(|&(_, writes)| changed & !writes == 0)
+    }
+    pub(super) fn loader_body(
+        &self,
+        index: &DexIndex<'_>,
+        unit: &Tables<'_>,
+        id: usize,
+    ) -> Result<Body> {
+        let reference = unit.methods.get(id).ok_or(Bad)?;
+        if reference.class != unit.methods.get(self.hook).ok_or(Bad)?.class
+            || self.services.get(&id) != Some(&Service::Loader)
+            || unit.types.iter().any(|&slot| {
+                let ty = &unit.strings[slot];
+                LoaderClass::resolve(ty).is_some() && index.find(ty).is_some()
+            })
+        {
+            return Err(Error::Framework);
+        }
+        let class = index.class(unit.class(reference.class)?)?.ok_or(Bad)?;
+        let method = class
+            .method(&unit.strings[reference.name], LOADER)
+            .ok_or(Bad)?;
+        if !callback_name(&method.name)
+            || usize::from(method.id) != id
+            || !method.direct
+            || method.access != 0xa
+        {
+            return Err(Error::Framework);
+        }
+        Ok(Body {
+            code: method.code_offset.ok_or(Bad)?,
+            access: method.access,
+            bootstrap: None,
+        })
     }
     pub(super) fn complete(&self) -> Result<()> {
         if !self.called
@@ -275,6 +320,22 @@ pub(super) fn select(
             unit.strings[m.name] = name;
             continue;
         }
+        // Only a verified direct call may request this private body. A
+        // declaration alone cannot enlarge the executable startup image.
+        if class_name == owner && proto.descriptor == LOADER {
+            if targets[id].call != Call::Initializer {
+                return Err(Bad);
+            }
+            unit.strings[m.name] = name;
+            services.insert(id, Service::Loader);
+            targets[id] = Target {
+                call: Call::Local(id),
+                argc: 1,
+                is_static: true,
+                returns: true,
+            };
+            continue;
+        }
         if class_name == owner && matches!(proto.descriptor.as_str(), LOOKUP | EXTEND) {
             let method = class.method(&name, &proto.descriptor).ok_or(Bad)?;
             let lookup = proto.descriptor == LOOKUP;
@@ -346,19 +407,19 @@ pub(super) fn select(
             (argc, true, result)
         } else {
             let kind = if class_name == CONTEXT {
-                // Share exactly the installed ApplicationInfo import. Never
-                // treat a PackageManager overload as this context's owner.
-                let Some(target) = crate::dex::catalog::resolve(class_name, false, &name, &proto)
-                else {
+                // Resolve both imports with the installed package's rules.
+                let Ok(target) = Target::framework(class_name, false, &name, &proto) else {
                     continue;
                 };
-                if target.call != Call::Catalog(CatalogOp::Owner) {
-                    continue;
-                }
+                let service = match target.call {
+                    Call::Catalog(CatalogOp::Owner) => Service::Owner,
+                    Call::GetClassLoader => Service::PackageLoader,
+                    _ => continue,
+                };
                 if target.is_static || !target.returns || target.argc != 1 {
                     return Err(Bad);
                 }
-                Service::Owner
+                service
             } else if let Some(kind) = Service::exact(class_name, &name, &proto.descriptor) {
                 kind
             } else {
@@ -393,6 +454,7 @@ pub(super) fn select(
         predicate: predicate.ok_or(Error::Framework)?,
         hook: pending.id,
         lookup: lookup_id,
+        loader: None,
         lookup_catch: None,
         members: BTreeMap::new(),
         sdk: None,

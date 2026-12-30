@@ -75,7 +75,7 @@ pub(super) struct Runtime {
     fields: Vec<Cell>,
     writes: Vec<usize>,
     properties: Vec<(String, bool)>,
-    log: Vec<(String, String)>,
+    log: Vec<(char, String, String)>,
     sdk_reads: usize,
     thrown: Option<(u16, String)>,
 }
@@ -159,6 +159,8 @@ impl Runtime {
             // is supplied on behalf of an unavailable local dependency.
             (
                 Service::Lookup
+                | Service::Loader
+                | Service::PackageLoader
                 | Service::Owner
                 | Service::Warning
                 | Service::UnlinkedFiles
@@ -252,7 +254,7 @@ impl Runtime {
                 let value = builder.clone();
                 self.save(value)?
             }
-            (Service::Info, [tag, message]) => {
+            (Service::Info | Service::LogError, [tag, message]) => {
                 if self.log.len() >= 8 {
                     return Err(Error::Budget);
                 }
@@ -263,7 +265,8 @@ impl Runtime {
                 }
                 // A priority byte and two NUL-terminated strings.
                 let bytes = tag.len() + msg.len() + 3;
-                self.log.push((tag, msg));
+                let priority = if service == Service::Info { 'i' } else { 'e' };
+                self.log.push((priority, tag, msg));
                 Value::Int(bytes as i32)
             }
             _ => return Err(Bad),
@@ -332,10 +335,10 @@ impl Runtime {
             )
             .map_err(|_| Bad)?;
         }
-        for (tag, msg) in &self.log {
+        for (priority, tag, msg) in &self.log {
             writeln!(
                 out,
-                "APK prologue Log.i {} {}",
+                "APK prologue Log.{priority} {} {}",
                 tag.escape_default(),
                 msg.escape_default()
             )
@@ -406,8 +409,12 @@ impl Event<'_> {
         if !matches!(op, Op::Result(_)) {
             frame.result = None;
         }
-        if id == early.hook || early.lookup == Some(id) {
+        let loader = early.loader == Some(id);
+        if id == early.hook || early.lookup == Some(id) || loader {
             self.checked_context()?;
+        }
+        if loader {
+            installed(self.plan)?;
         }
         let runtime = self.early.as_mut().ok_or(Bad)?;
         match op {
@@ -418,7 +425,12 @@ impl Event<'_> {
                 let ty = *early.objects.get(&kind).ok_or(Bad)?;
                 frame.put(dst, runtime.allocate(ty)?);
             }
-            Op::Startup(StartupOp::ReadStatic { dst, field, opcode }) if id == early.hook => {
+            Op::LoaderTest { dst, object, class } if loader => {
+                frame.put(dst, java::loader_test(class, frame.get(object)?)?);
+            }
+            Op::Startup(StartupOp::ReadStatic { dst, field, opcode })
+                if id == early.hook || loader =>
+            {
                 frame.put(dst, runtime.read(early, field, opcode)?);
             }
             Op::Startup(StartupOp::ReadMember {
@@ -478,7 +490,26 @@ impl Event<'_> {
                 for (v, r) in input.iter_mut().zip(args) {
                     *v = frame.get(r)?;
                 }
-                if early.lookup == Some(to) {
+                if early.loader == Some(to) {
+                    if id != early.hook
+                        || input != [Value::Application]
+                        || !early
+                            .handler
+                            .as_ref()
+                            .is_some_and(|c| (c.first..c.limit).contains(&(frame.ip - 1)))
+                    {
+                        return Err(Bad);
+                    }
+                    frame.result = self.invoke(to, input, depth + 1)?;
+                    if !matches!(frame.result, Some(Value::Int(0) | Value::PackageLoader)) {
+                        return Err(Bad);
+                    }
+                } else if loader && early.services.get(&to) == Some(&Service::PackageLoader) {
+                    if input != [Value::Application] {
+                        return Err(Bad);
+                    }
+                    frame.result = Some(Value::PackageLoader);
+                } else if early.lookup == Some(to) {
                     if id != early.hook
                         || input != [Value::Application]
                         || !early
@@ -531,6 +562,13 @@ impl Event<'_> {
             }
             Op::Return(None) if id == early.initializer || id == early.hook => {
                 return Ok(Flow::Return(None));
+            }
+            Op::Return(Some(r)) if loader && !frame.caught_exception => {
+                let value = frame.get(r)?;
+                if !matches!(value, Value::Int(0) | Value::PackageLoader) {
+                    return Err(Bad);
+                }
+                return Ok(Flow::Return(Some(value)));
             }
             Op::Return(Some(r)) if early.lookup == Some(id) && !frame.caught_exception => {
                 let owner = frame.get(r)?;
@@ -772,6 +810,8 @@ mod tests {
         for s in [
             Service::UnlinkedFiles,
             Service::Lookup,
+            Service::Loader,
+            Service::PackageLoader,
             Service::ErrorLog,
             Service::Detail,
         ] {
@@ -803,7 +843,11 @@ mod tests {
         assert!(r.invoke(&e, Service::Append, &[b, large]).is_err());
         assert!(r.save("x".repeat(MAX_TEXT + 1)).is_err());
         let args = [Value::Platform("Probe"), text];
-        for _ in 0..8 {
+        assert_eq!(
+            returned(r.invoke(&e, Service::LogError, &args)),
+            Value::Int(18)
+        );
+        for _ in 0..7 {
             assert_eq!(returned(r.invoke(&e, Service::Info, &args)), Value::Int(18));
         }
         assert!(r.invoke(&e, Service::Info, &args).is_err());
@@ -811,6 +855,7 @@ mod tests {
         r.report(&e, &mut out).unwrap();
         assert_eq!(out.lines().count(), 8);
         assert!(out.contains("Log.i Probe value=null"));
+        assert!(out.contains("Log.e Probe value=null"));
         let mut next = Runtime::new(&e);
         assert!(next.string(&e, text).is_err());
         assert!(next.object(b).is_err());

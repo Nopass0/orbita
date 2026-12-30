@@ -233,6 +233,9 @@ pub(super) fn read(
     for def in d.section(96, 32, MAX_CLASSES)? {
         let owner = d.word(def)?;
         let name = class(owner)?;
+        if LoaderClass::resolve(name).is_some() {
+            return Err(Error::Framework);
+        }
         let parent_id = d.word(def + 8)?;
         let parent = class(parent_id)?;
         if Some(name) == hierarchy.provider {

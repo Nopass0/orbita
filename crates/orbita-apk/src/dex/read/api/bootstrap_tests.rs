@@ -2,6 +2,8 @@ extern crate std;
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
 
+#[path = "loader_tests.rs"]
+mod loader;
 #[path = "reachability_tests.rs"]
 mod reachability;
 
@@ -220,6 +222,8 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
     std::println!("verified ApplicationInfo lookup 776 sizes={sizes:?}");
     assert_eq!(sizes, (179, 252));
     reachability::class_loader(&index, &unit);
+    assert_eq!(early.loader, None);
+    loader::check(&index, &chain, pending);
 
     let row = bound
         .bindings

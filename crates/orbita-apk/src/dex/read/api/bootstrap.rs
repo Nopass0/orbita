@@ -246,7 +246,7 @@ impl Bootstrap {
         };
         let types = unit.type_names();
         let mut remaining = MAX_UNITS;
-        for (id, body) in bodies {
+        while let Some((id, body)) = bodies.pop_first() {
             let m = &unit.methods[id];
             let code = body.code;
             let d = &unit.d;
@@ -270,10 +270,9 @@ impl Bootstrap {
                 || params != usize::from(targets[id].argc)
                 || d.u16(code + 6)?
                     != usize::from(
-                        hook || plan
-                            .early
-                            .as_ref()
-                            .is_some_and(|e| e.predicate == id || e.lookup == Some(id)),
+                        hook || plan.early.as_ref().is_some_and(|e| {
+                            e.predicate == id || e.lookup == Some(id) || e.loader == Some(id)
+                        }),
                     )
                 || outs > if hook { 6 } else { 4 }
                 || plan
@@ -284,41 +283,19 @@ impl Bootstrap {
                 return Err(Bad);
             }
             let words = d.at(code + 16, units * 2)?;
-            let (ops, guard) = code::Compiler {
-                owner: m.class,
-                application: Some(app),
-                listeners: &Default::default(),
-                instances: &Default::default(),
-                method: id,
-                client: None,
-                client_init: None,
-                launcher: usize::MAX,
-                file_callback: false,
-                screens: &Default::default(),
-                methods: &unit.methods,
-                field_owners: &[],
-                inherited: None,
-                words,
-                registers: registers as u8,
-                outs: outs as u8,
-                types: &types,
-                targets: &targets,
-                fields: &[],
-                strings: &unit.strings,
-                returns: targets[id].returns,
-                wide_return: false,
-                widths: &unit.widths,
-            }
-            .lower(None, true)?;
-            if guard.is_some() {
-                return Err(Bad);
-            }
+            let ops = decode(&unit, app, &types, &targets, id, words, (registers, outs))?;
             if Some(id) == plan.factory.helper && ops.len() > 1 {
                 plan.interface = Some(checks::wrapper(index, &unit, registers, words, &ops)?);
             } else if let Some(attach) = plan.attach.as_ref().filter(|a| a.method == Some(id)) {
                 attach.validate(registers, words, &ops)?;
             } else if let Some(early) = plan.early.as_mut().filter(|e| e.has(id)) {
                 early.verify(&unit, id, code, registers, words, &ops)?;
+                if hook && let Some(loader) = early.loader {
+                    let body = early.loader_body(index, &unit, loader)?;
+                    if bodies.insert(loader, body).is_some() {
+                        return Err(Bad);
+                    }
+                }
             } else if m.class == definition.owner {
                 factory::validate(Some(&definition), id, registers, words, &ops, false)?;
             } else if let Some(n) = plan
@@ -356,7 +333,7 @@ impl Bootstrap {
                 params: params as u8,
                 pairs: 0,
                 ops,
-                guard,
+                guard: None,
             }));
         }
         if let Some(early) = &plan.early {
@@ -364,6 +341,47 @@ impl Bootstrap {
         }
         Ok(plan)
     }
+}
+
+fn decode(
+    unit: &Tables<'_>,
+    app: &str,
+    types: &[&str],
+    targets: &[Target],
+    id: usize,
+    words: &[u8],
+    (registers, outs): (usize, usize),
+) -> Result<Vec<Op>> {
+    let (ops, guard) = code::Compiler {
+        owner: unit.methods[id].class,
+        application: Some(app),
+        listeners: &Default::default(),
+        instances: &Default::default(),
+        method: id,
+        client: None,
+        client_init: None,
+        launcher: usize::MAX,
+        file_callback: false,
+        screens: &Default::default(),
+        methods: &unit.methods,
+        field_owners: &[],
+        inherited: None,
+        words,
+        registers: registers as u8,
+        outs: outs as u8,
+        types,
+        targets,
+        fields: &[],
+        strings: &unit.strings,
+        returns: targets[id].returns,
+        wide_return: false,
+        widths: &unit.widths,
+    }
+    .lower(None, true)?;
+    if guard.is_some() {
+        return Err(Bad);
+    }
+    Ok(ops)
 }
 
 // Retain the original table indices while resolving only the owners that

@@ -1660,6 +1660,9 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                Op::LoaderTest { dst, object, class } => {
+                    frame.put(dst, java::loader_test(class, frame.get(object)?)?);
+                }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewTyped(dst) => frame.put(dst, budget.new_typed()?),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),

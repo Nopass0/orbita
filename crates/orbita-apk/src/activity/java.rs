@@ -2,6 +2,19 @@
 //! Looking up an identity never initializes a class or loads another file.
 use super::*;
 
+use crate::dex::LoaderClass;
+
+// A resolver is an opaque, scoped handle. Do not let a scalar, another
+// object or an invalid register be mistaken for a loader or a null.
+pub(super) fn loader_test(class: LoaderClass, object: Value) -> Result<Value> {
+    let matches = match object {
+        Value::PackageLoader => class == LoaderClass::Java,
+        Value::Int(0) => false,
+        _ => return Err(Bad),
+    };
+    Ok(Value::Int(i32::from(matches)))
+}
+
 impl ClassId {
     pub(super) fn name(self, program: &Program) -> Result<&str> {
         Ok(match self {
@@ -109,6 +122,26 @@ impl State {
 mod tests {
     use super::*;
     use crate::Package;
+
+    #[test]
+    fn a_package_resolver_is_not_a_dalvik_path_editor() {
+        use LoaderClass::{BaseDex, Dex, Java, Path};
+        for class in [Java, BaseDex, Dex, Path] {
+            assert_eq!(loader_test(class, Value::Int(0)), Ok(Value::Int(0)));
+            assert_eq!(
+                loader_test(class, Value::PackageLoader),
+                Ok(Value::Int(i32::from(class == Java)))
+            );
+            for invalid in [
+                Value::Int(1),
+                Value::BaseContext,
+                Value::Application,
+                Value::String(0),
+            ] {
+                assert!(loader_test(class, invalid).is_err());
+            }
+        }
+    }
 
     #[test]
     fn signed_class_path_binds_names_and_compiles_both_loader_callbacks_without_running_them() {

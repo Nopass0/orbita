@@ -98,7 +98,7 @@ impl Compiler<'_> {
             // listener. A fragment listener may allocate only the Intent
             // checked below and in its complete method verifier.
             if relocated.is_some_and(|h| h.kind == ListenerKind::Activity || code != 0x22)
-                && matches!(code, 0x1c | 0x22..=0x25 | 0x60..=0x6d)
+                && matches!(code, 0x1c | 0x20 | 0x22..=0x25 | 0x60..=0x6d)
             {
                 return Err(Error::Framework);
             }
@@ -277,21 +277,30 @@ impl Compiler<'_> {
                         Op::Class(a()?, class)
                     }
                 }
-                #[cfg(any(
-                    test,
-                    all(
-                        feature = "startup-probe",
-                        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
-                    )
-                ))]
-                0x20 if _startup => {
+                0x20 => {
                     let interface = take()?;
-                    self.types.get(usize::from(interface)).ok_or(Bad)?;
-                    Op::Startup(StartupOp::Implements {
-                        dst: x()?,
-                        object: y()?,
-                        interface,
-                    })
+                    let ty = *self.types.get(usize::from(interface)).ok_or(Bad)?;
+                    let dst = x()?;
+                    let object = y()?;
+                    match LoaderClass::resolve(ty) {
+                        Some(class) => Op::LoaderTest { dst, object, class },
+                        #[cfg(any(
+                            test,
+                            all(
+                                feature = "startup-probe",
+                                any(
+                                    target_os = "uefi",
+                                    all(target_os = "none", target_arch = "aarch64")
+                                )
+                            )
+                        ))]
+                        None if _startup => Op::Startup(StartupOp::Implements {
+                            dst,
+                            object,
+                            interface,
+                        }),
+                        None => return Err(Error::Framework),
+                    }
                 }
                 #[cfg(any(
                     test,
@@ -1897,6 +1906,80 @@ mod tests {
             for op in [0x106e, 0x1070, 0x1072, 0x0174, 0x0178, 0x2071, 0x0277] {
                 assert!(invoke(op, 0x010c).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn loader_tests_bind_exact_descriptors_and_bounded_registers() {
+        let decode = |class: &str, code: &[u16]| -> Result<Vec<Op>> {
+            let bytes: Vec<_> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+            Compiler {
+                owner: 0,
+                application: None,
+                listeners: &Default::default(),
+                instances: &Default::default(),
+                method: 0,
+                client: None,
+                client_init: None,
+                launcher: 0,
+                file_callback: false,
+                screens: &Default::default(),
+                methods: &[],
+                field_owners: &[],
+                inherited: None,
+                words: &bytes,
+                registers: 2,
+                outs: 0,
+                types: &["Lapp/Query;", class],
+                targets: &[],
+                fields: &[],
+                strings: &[],
+                returns: true,
+                wide_return: false,
+                widths: &[],
+            }
+            .compile(None)
+            .map(|(ops, _)| ops)
+        };
+        let code = [0x1020, 1, 0x000f];
+        for (descriptor, expected) in [
+            ("Ljava/lang/ClassLoader;", LoaderClass::Java),
+            ("Ldalvik/system/BaseDexClassLoader;", LoaderClass::BaseDex),
+            ("Ldalvik/system/DexClassLoader;", LoaderClass::Dex),
+            ("Ldalvik/system/PathClassLoader;", LoaderClass::Path),
+        ] {
+            let ops = decode(descriptor, &code).unwrap();
+            assert!(
+                matches!(&ops[..], [Op::LoaderTest {dst:0,object:1,class},Op::Return(Some(0))] if *class == expected)
+            );
+            #[cfg(any(unix, windows))]
+            crate::native::method_sizes(
+                Method {
+                    registers: 2,
+                    params: 1,
+                    pairs: 0,
+                    guard: None,
+                    ops,
+                },
+                vec![true, true],
+            );
+        }
+        for wrong in [
+            "Lapp/ClassLoader;",
+            "Ldalvik/system/InMemoryDexClassLoader;",
+            "Ljava/lang/Class;",
+            "[Ljava/lang/ClassLoader;",
+        ] {
+            assert!(decode(wrong, &code).is_err());
+        }
+        for bad in [
+            &[0x1020][..],
+            &[0x1020, 2, 0xf],
+            &[0x1220, 1, 0xf],
+            &[0x2020, 1, 0xf],
+            &[0x0228, 0x1020, 1, 0xf],
+        ] {
+            assert!(decode("Ljava/lang/ClassLoader;", bad).is_err());
         }
     }
 

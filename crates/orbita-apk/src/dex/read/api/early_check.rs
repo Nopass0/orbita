@@ -15,6 +15,8 @@ enum Ty {
     Context,
     MaybeInfo,
     Info,
+    MaybeLoader,
+    Loader,
     Caught,
     New(ObjectKind),
     Object(ObjectKind),
@@ -81,6 +83,7 @@ fn boundaries(ops: &[Op], words: &[u8], reference: bool) -> Result<Vec<usize>> {
         }
         at += match (op, *words.get(2 * at).ok_or(Bad)?) {
             (Op::Return(Some(_)), 0x11) if reference => 1,
+            (Op::Const(..), 0x13) | (Op::LoaderTest { .. }, 0x20) if reference => 2,
             (Op::Return(Some(_)), 0x0f) if !reference => 1,
             (Op::Startup(StartupOp::Throw(..)), 0x27)
             | (Op::Nop, 0)
@@ -296,6 +299,7 @@ impl Early {
                 || byte(0) != 0x6e
                 || byte(1) != 0x0c
                 || byte(6) != 0x71
+                || byte(7) != 0x12
                 || words[1] != 0x10
                 || words[5] != 0
                 || words[4] & 0xf0 != 0
@@ -320,11 +324,30 @@ impl Early {
             self.lookup_catch = Some(guard);
             return self.trace(id, ops);
         }
-        let positions = starts(ops, words)?;
+        let loader = self.services.get(&id) == Some(&Service::Loader);
+        let positions = if loader {
+            boundaries(ops, words, true)?
+        } else {
+            starts(ops, words)?
+        };
         let init = id == self.initializer;
         let mut first = [Unset; MAX_REGISTERS];
         let hook = id == self.hook;
-        if hook {
+        let mut loader_guard = None;
+        if loader {
+            first[registers.checked_sub(1).ok_or(Bad)?] = Context;
+            let guard = region(unit, code, words.len() / 2, ops, &positions, FAILURE)?;
+            // An error from the OS is never delivered to the Java catch.
+            // Check its complete body and all native inputs even though
+            // the present package resolver cannot throw RuntimeException.
+            if !matches!(&ops[guard.first..guard.limit],
+                [Op::Invoke { target: Call::Local(to), argc: 1, .. }, Op::Result(_)]
+                    if self.services.get(to) == Some(&Service::PackageLoader))
+            {
+                return Err(Bad);
+            }
+            loader_guard = Some(guard);
+        } else if hook {
             first[registers.checked_sub(1).ok_or(Bad)?] = Context;
             self.handler = Some(context_region(
                 unit,
@@ -377,17 +400,14 @@ impl Early {
                     return Err(Bad);
                 }
             }
-            let protected = hook
-                && self
-                    .handler
-                    .as_ref()
-                    .is_some_and(|c| (c.first..c.limit).contains(&ip));
-            if protected {
-                merge(
-                    &mut inputs,
-                    self.handler.as_ref().ok_or(Bad)?.handler,
-                    state,
-                )?;
+            let guard = if hook {
+                self.handler.as_ref()
+            } else {
+                loader_guard.as_ref()
+            };
+            let protected = guard.is_some_and(|c| (c.first..c.limit).contains(&ip));
+            if let Some(c) = guard.filter(|_| protected) {
+                merge(&mut inputs, c.handler, state)?;
             }
             match op {
                 Op::Nop => (),
@@ -398,7 +418,7 @@ impl Early {
                         _ => Int,
                     }
                 }
-                Op::Move(dst, src) => {
+                Op::Move(dst, src) if !loader => {
                     let ty = state[usize::from(src)];
                     if (byte == 1 && !ty.integer())
                         || (byte == 7 && !ty.string() && !(hook && ty == Context))
@@ -411,7 +431,13 @@ impl Early {
                     literal(&mut symbols, &mut self.literals, name)?;
                     state[usize::from(dst)] = Text;
                 }
-                Op::Startup(StartupOp::Allocate { dst, kind }) => {
+                Op::LoaderTest { dst, object, .. } if loader => {
+                    if !matches!(state[usize::from(object)], Loader | Zero) {
+                        return Err(Bad);
+                    }
+                    state[usize::from(dst)] = Bool;
+                }
+                Op::Startup(StartupOp::Allocate { dst, kind }) if !loader => {
                     let ty = ObjectKind::of(unit.class(usize::from(kind))?)?;
                     self.objects.insert(kind, ty);
                     state[usize::from(dst)] = New(ty);
@@ -434,7 +460,7 @@ impl Early {
                     dst,
                     field,
                     opcode: 0x60,
-                }) if hook => {
+                }) if hook || loader => {
                     let Field::Static(value) = framework_field(unit, &mut symbols, field)? else {
                         return Err(Error::Framework);
                     };
@@ -480,9 +506,7 @@ impl Early {
                         return Err(Bad);
                     }
                 }
-                Op::Startup(StartupOp::Catch(dst))
-                    if hook && self.handler.as_ref().is_some_and(|c| c.handler == ip) =>
-                {
+                Op::Startup(StartupOp::Catch(dst)) if guard.is_some_and(|c| c.handler == ip) => {
                     state[usize::from(dst)] = Caught;
                 }
                 Op::Startup(StartupOp::Throw(r, pc))
@@ -507,7 +531,10 @@ impl Early {
                     }
                 }
                 Op::Startup(StartupOp::Catch(dst))
-                    if !init && !hook && self.catch.as_ref().is_some_and(|c| c.handler == ip) =>
+                    if !init
+                        && !hook
+                        && !loader
+                        && self.catch.as_ref().is_some_and(|c| c.handler == ip) =>
                 {
                     // A discarded exception cannot be read as a Java object.
                     state[usize::from(dst)] = Unset;
@@ -521,6 +548,41 @@ impl Early {
                     let packed = u16::from_le_bytes([words[at + 4], words[at + 5]]);
                     if words[at + 1] != (argc << 4) || packed >> (n * 4) != 0 {
                         return Err(Bad);
+                    }
+                    let service = self.services.get(&to).copied();
+                    if loader {
+                        let service = service.ok_or(Bad)?;
+                        if byte != service.opcode() {
+                            return Err(Bad);
+                        }
+                        let ty = |i: usize| state[usize::from(args[i])];
+                        result = Some(match (service, argc) {
+                            (Service::PackageLoader, 1) if protected && ty(0) == Context => Loader,
+                            (Service::LogError, 2) if ty(0) == Text && ty(1) == Text => Int,
+                            (Service::Warning, 3)
+                                if ty(0) == Text && ty(1) == Text && ty(2) == Caught =>
+                            {
+                                Int
+                            }
+                            _ => return Err(Error::Framework),
+                        });
+                        merge(&mut inputs, ip + 1, state)?;
+                        continue;
+                    }
+                    if service == Some(Service::Loader) {
+                        if !hook
+                            || !protected
+                            || byte != 0x71
+                            || argc != 1
+                            || state[usize::from(args[0])] != Context
+                            || self.loader.is_some()
+                        {
+                            return Err(Bad);
+                        }
+                        self.loader = Some(to);
+                        result = Some(MaybeLoader);
+                        merge(&mut inputs, ip + 1, state)?;
+                        continue;
                     }
                     if self.services.get(&to) == Some(&Service::Decimal) {
                         let c = self.catch.as_ref().ok_or(Bad)?;
@@ -562,6 +624,12 @@ impl Early {
                         } else {
                             (Info, Zero)
                         };
+                    } else if state[l] == MaybeLoader && condition <= 1 {
+                        (taken[l], state[l]) = if condition == 0 {
+                            (Zero, Loader)
+                        } else {
+                            (Loader, Zero)
+                        };
                     } else if state[l] == MaybeText && condition <= 1 {
                         (taken[l], state[l]) = if condition == 0 {
                             (Zero, Text)
@@ -578,7 +646,12 @@ impl Early {
                     continue;
                 }
                 Op::Return(None) if init || hook => continue,
-                Op::Return(Some(r)) if !init && !hook && state[usize::from(r)].boolean() => {
+                Op::Return(Some(r)) if loader && matches!(state[usize::from(r)], Loader | Zero) => {
+                    continue;
+                }
+                Op::Return(Some(r))
+                    if !init && !hook && !loader && state[usize::from(r)].boolean() =>
+                {
                     continue;
                 }
                 _ => return Err(Error::Framework),

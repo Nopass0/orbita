@@ -458,6 +458,28 @@ pub(super) enum ClassId {
     Integer,
 }
 
+// These identities belong to the framework. A package resolver does not
+// implement any of the Java APIs for editing a Dalvik search path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LoaderClass {
+    Java,
+    BaseDex,
+    Dex,
+    Path,
+}
+
+impl LoaderClass {
+    fn resolve(name: &str) -> Option<Self> {
+        Some(match name {
+            "Ljava/lang/ClassLoader;" => Self::Java,
+            "Ldalvik/system/BaseDexClassLoader;" => Self::BaseDex,
+            "Ldalvik/system/DexClassLoader;" => Self::Dex,
+            "Ldalvik/system/PathClassLoader;" => Self::Path,
+            _ => return None,
+        })
+    }
+}
+
 // Only produced in the isolated primary-DEX compiler. Ordinary Activity
 // validation and dispatch cannot consume any of these operations.
 #[cfg(any(
@@ -491,6 +513,11 @@ pub(super) enum Op {
         )
     ))]
     Startup(StartupOp),
+    LoaderTest {
+        dst: u8,
+        object: u8,
+        class: LoaderClass,
+    },
     Nop,
     DiscardException(u8),
     Monitor {
