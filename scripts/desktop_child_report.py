@@ -72,7 +72,8 @@ def widget_maps(before, after, job, requested, verified):
     if (data.count(stop) != 1 or data.count(exit_line) != 1
             or not data.index(stop) < data.index(tag) < data.index(exit_line)):
         raise ValueError("browser map record outside the stop")
-    row = re.fullmatch(rf"{tag} pid={pid} primary=([0-9/]+) children=([0-9/]+)\r?\n", lines[0])
+    row = re.fullmatch(rf"{tag} pid={pid} primary=([0-9/]+) children=([0-9/]+)"
+                       r"(?: reads=([0-9/]+))?\r?\n", lines[0])
     if not row or len(lines[0]) > 96:
         raise ValueError("invalid browser map record")
     modes = ("read", "write", "execute", "other")
@@ -90,7 +91,23 @@ def widget_maps(before, after, job, requested, verified):
         return dict(installed=names(ok, modes), denied=names(denied, modes),
                     errors=names(reasons, errors), executable_span=bool(ok & 16))
 
-    return dict(primary=section(row[1]), children=section(row[2]))
+    def reads(text):
+        mask = detail.number(text, 255)
+        # A nonempty transfer belongs to one start class. The body
+        # and trailer bits record intersection with those file regions.
+        if (mask and verified is not True or mask & (4 | 16) and not mask & 64
+                or mask & 64 and not mask & (4 | 8 | 16 | 32)
+                or mask & 128 and not mask & (16 | 32)):
+            raise ValueError("inconsistent browser read classes")
+        return names(mask, ("prefix_short", "prefix_64", "prefix_736", "prefix_other",
+                            "prefix_page_or_more", "nonzero_offset", "body", "trailer"))
+
+    result = dict(primary=section(row[1]), children=section(row[2]))
+    if row[3] is not None:
+        normal, positioned, child_normal, child_positioned = map(reads, row[3].split("/"))
+        result["primary"]["reads"] = dict(stream=normal, positioned=positioned)
+        result["children"]["reads"] = dict(stream=child_normal, positioned=child_positioned)
+    return result
 
 
 def _fault(line, job):

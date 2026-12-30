@@ -106,9 +106,10 @@ impl Session {
         #[cfg(all(feature = "desktop-usb-widget", feature = "desktop-usb-child-proof"))]
         if error && self.presented_owner == Some(pid)
             && let Some([[a, b, c], [d, e, f]]) = app.widget_maps()
+            && let Some([[r, p], [cr, cp]]) = app.widget_reads()
         {
             orbita_platform::log_record_fmt(format_args!(
-                "usb-widget-map: pid={pid} primary={a}/{b}/{c} children={d}/{e}/{f}"
+                "usb-widget-map: pid={pid} primary={a}/{b}/{c} children={d}/{e}/{f} reads={r}/{p}/{cr}/{cp}"
             ));
         }
     }

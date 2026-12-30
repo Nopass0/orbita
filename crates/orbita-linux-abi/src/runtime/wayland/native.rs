@@ -467,6 +467,13 @@ impl<'a> Desktop<'a> {
         self.machine.fs.resources.as_ref()?.widget_maps()
     }
 
+    /// Successful read and pread categories for the verified private module.
+    /// The first row covers the main process and the second covers its children.
+    #[cfg(all(feature = "source-widget", feature = "source-child-proof", not(target_os = "orbita")))]
+    pub fn widget_reads(&self) -> Option<[[u8; 2]; 2]> {
+        self.machine.fs.resources.as_ref()?.widget_reads()
+    }
+
     /// Numeric categories and recent dispatches for a failed USB launch.
     /// The returned view borrows this stopped process and reads no new user data.
     #[cfg(feature = "source-outcome")]

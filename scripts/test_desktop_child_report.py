@@ -55,6 +55,31 @@ class ChildReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.widget_maps(row, row + sample, job, True, True)
 
+    def test_verified_widget_read_shapes_are_bounded_separately_from_mappings(self):
+        job = dict(JOB, window_stop={"error": 1}, exit=139)
+        sample = ("usb-window-stop: pid=3 error=1 ...\n"
+                  "usb-widget-map: pid=3 primary=0/0/0 children=0/0/0 reads=68/34/80/160\r\n"
+                  "desktop job wayland exit=139 slices=50 pid=3 ap_ticks=0 ap_calls=0\n")
+        data = report.widget_maps("", sample, job, True, True)
+        self.assertEqual(data["primary"]["reads"],
+                         dict(stream=["prefix_736", "body"], positioned=["prefix_64", "nonzero_offset"]))
+        self.assertEqual(data["children"]["reads"],
+                         dict(stream=["prefix_page_or_more", "body"], positioned=["nonzero_offset", "trailer"]))
+        self.assertEqual(data["primary"]["installed"], [])
+        old = sample.replace(" reads=68/34/80/160", "")
+        self.assertNotIn("reads", report.widget_maps("", old, job, True, True)["primary"])
+        empty = sample.replace("68/34/80/160", "0/0/0/0")
+        self.assertEqual(report.widget_maps("", empty, job, True, False)["primary"]["reads"],
+                         dict(stream=[], positioned=[]))
+        for value in ("0/0/0", "0/0/0/0/0", "00/0/0/0", "256/0/0/0", "0/1/4/0",
+                      "16/0/0/0", "0/0/0/128", "64/0/0/0", "66/0/0/0", "196/0/0/0",
+                      "0/0/0/secret", "1/2/3/4 reads=0/0/0/0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                report.widget_maps("", sample.replace("68/34/80/160", value), job, True, True)
+        for verified in (False, None, 1):
+            with self.assertRaises(ValueError):
+                report.widget_maps("", sample, job, True, verified)
+
     def test_explicit_browser_request_requires_its_own_launch_receipt(self):
         marker = "usb-jitless: pid=3\r\n"
         self.assertTrue(report.jitless("before\n", "before\n"+marker, JOB, True))

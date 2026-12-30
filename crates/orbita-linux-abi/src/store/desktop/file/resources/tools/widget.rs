@@ -89,6 +89,8 @@ pub(super) struct Module {
     verified: Cell<Option<bool>>,
     #[cfg(feature = "source-child-proof")]
     maps: Cell<[[u8; 3]; 2]>,
+    #[cfg(feature = "source-child-proof")]
+    reads: Cell<[[u8; 2]; 2]>,
 }
 
 impl Module {
@@ -123,6 +125,8 @@ impl Module {
             verified: Cell::new(None),
             #[cfg(feature = "source-child-proof")]
             maps: Cell::new([[0; 3]; 2]),
+            #[cfg(feature = "source-child-proof")]
+            reads: Cell::new([[0; 2]; 2]),
         });
         store.mkdir_all(dir);
         store.modes.insert(dir.into(), 0o555);
@@ -201,6 +205,33 @@ impl Bound {
         Some(self.tool.as_ref()?.widget.as_ref()?.maps.get())
     }
 
+    #[cfg(feature = "source-child-proof")]
+    pub(crate) fn widget_reads(&self) -> Option<[[u8; 2]; 2]> {
+        Some(self.tool.as_ref()?.widget.as_ref()?.reads.get())
+    }
+
+    // Only successful copies via this exact immutable module's descriptor.
+    // Neither a lookup, a failed copy nor internal staging counts as a read.
+    #[cfg(feature = "source-child-proof")]
+    pub(crate) fn record_widget_read(
+        &self,
+        key: &str,
+        primary: bool,
+        positioned: bool,
+        start: usize,
+        size: usize,
+    ) {
+        if key != GUEST {
+            return;
+        }
+        let Some(module) = self.tool.as_ref().and_then(|t| t.widget.as_ref()) else {
+            return;
+        };
+        let mut rows = module.reads.get();
+        rows[usize::from(!primary)][usize::from(positioned)] |= read_class(start, size);
+        module.reads.set(rows);
+    }
+
     // Only an already resolved descriptor of this immutable file qualifies.
     // No extra read or name resolution. The syscall result is final.
     #[cfg(feature = "source-child-proof")]
@@ -222,6 +253,27 @@ impl Bound {
         observe(row, args, error);
         module.maps.set(maps);
     }
+}
+
+// One byte of categories, never a raw offset, length, handle or data.
+// The ORBIMG4 directory buffer size in ld-orbita is 64 + 24 * 28.
+// A matching delivery size alone cannot identify a library loader.
+#[cfg(feature = "source-child-proof")]
+fn read_class(start: usize, size: usize) -> u8 {
+    const DIRECTORY: usize = 64 + 24 * 28;
+    if size == 0 || start >= BYTES || size > BYTES - start {
+        return 0;
+    }
+    let begin = match (start, size) {
+        (0, 1..=16) => 1,
+        (0, 64) => 2,
+        (0, DIRECTORY) => 4,
+        (0, 4096..) => 16,
+        (0, _) => 8,
+        _ => 32,
+    };
+    let end = start + size;
+    begin | (u8::from(start < LAST && end > FIRST) << 6) | (u8::from(end > LAST) << 7)
 }
 
 #[cfg(feature = "source-child-proof")]

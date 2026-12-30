@@ -75,3 +75,21 @@ fn map_records_are_sets_and_only_full_executable_coverage_sets_the_last_bit() {
     }
     assert_eq!(masks, [31, 15, 31]);
 }
+
+#[cfg(feature = "source-child-proof")]
+#[test]
+fn read_classes_distinguish_prefixes_and_verified_regions_without_lengths() {
+    for (size, expected) in [
+        (0, 0), (1, 1), (16, 1), (17, 8), (64, 2), (FIRST, 8),
+        (FIRST + 1, 72), (736, 68), (4095, 72), (4096, 80), (BYTES, 208),
+    ] {
+        assert_eq!(read_class(0, size), expected);
+    }
+    for (at, size, expected) in [
+        (1, FIRST - 1, 32), (FIRST, 1, 96), (LAST - 1, 1, 96),
+        (LAST - 1, 2, 224), (LAST, 1, 160), (BYTES - 1, 1, 160),
+        (BYTES - 1, 2, 0), (BYTES, 1, 0), (usize::MAX, 1, 0), (1, usize::MAX, 0),
+    ] {
+        assert_eq!(read_class(at, size), expected);
+    }
+}

@@ -71,6 +71,7 @@ fn widget_is_read_only_and_never_a_command_or_data_file() {
     #[cfg(feature = "source-child-proof")]
     {
         let proof = m.fs.resources.as_ref().unwrap();
+        assert_eq!(proof.widget_reads(), Some([[0; 2]; 2]));
         assert_eq!(proof.take_widget_result(), Some(false));
         assert_eq!(proof.take_widget_result(), None);
     }
@@ -132,6 +133,33 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
         let proof = m.fs.resources.as_ref().unwrap();
         assert_eq!(proof.take_widget_result(), Some(true));
         assert_eq!(proof.widget_maps(), Some([[4, 0, 0], [0; 3]]));
+        assert_eq!(proof.widget_reads(), Some([[1, 0], [0; 2]]));
+        assert_eq!(m.files(17, [fd, at, 64, 0, 0, 0]), Ok(64));
+        assert!(m.files(17, [fd, u64::MAX, 736, 0, 0, 0]).is_err());
+        assert_eq!(m.files(0, [fd, at, 0, 0, 0, 0]), Ok(0));
+        let proof = m.fs.resources.as_ref().unwrap();
+        assert_eq!(proof.widget_reads(), Some([[1, 2], [0; 2]]));
         assert_eq!(proof.take_widget_result(), None);
     }
+}
+
+#[cfg(feature = "source-child-proof")]
+#[test]
+fn only_the_pinned_module_contributes_to_the_four_independent_read_masks() {
+    let (_volume, fs, data) = installed(vec![0xaa; BYTES]);
+    let proof = fs.resources.as_ref().unwrap();
+    for path in [DISK, "/tmp/common.so", "/opt/yandex_browser/widgets/other.so"] {
+        proof.record_widget_read(path, true, false, 0, 736);
+    }
+    assert_eq!(proof.widget_reads(), Some([[0; 2]; 2]));
+    for _ in 0..2 {
+        proof.record_widget_read(MODULE, true, false, 0, 64);
+        proof.record_widget_read(MODULE, true, false, 8, 64);
+        proof.record_widget_read(MODULE, true, true, 0, 736);
+        proof.record_widget_read(MODULE, false, false, 0, 4096);
+        proof.record_widget_read(MODULE, false, true, BYTES - 1, 1);
+    }
+    assert_eq!(proof.widget_reads(), Some([[34, 68], [80, 160]]));
+    assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    assert_eq!(proof.take_widget_result(), None);
 }

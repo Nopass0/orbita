@@ -739,6 +739,11 @@ impl Machine<'_> {
             self.fd(n)?.offset.set(start.saturating_add(size))
         }
         if size != 0 && let Some(file) = self.fds.get(&n) && !file.desktop_deleted() {
+            #[cfg(all(feature = "source-widget", feature = "source-child-proof",
+                      not(any(feature = "tools", target_os = "orbita"))))]
+            if let Some(resources) = &self.fs.resources && file.desktop_file().is_none() {
+                resources.record_widget_read(&file.path, self.family.pid() == 1, pos.is_some(), start, size);
+            }
             self.changes.accessed(&file.current_path());
         }
         Ok(size as u64)
