@@ -134,3 +134,6 @@ fn short_revoked_and_changed_tail_cannot_finish_or_retry() {
 
 #[cfg(feature = "source-tcp-pair")]
 mod paired;
+
+#[cfg(feature = "source-tcp-work")]
+mod overlap;

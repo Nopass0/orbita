@@ -47,12 +47,15 @@ struct Paired<'a, 'b, D> {
 #[cfg(feature = "protected-file-pair")]
 pub(super) fn program<D: PairedReadPartition>(
     view: &mut View<'_, D>, lba: u32, dst: &mut [u8],
+    #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
 ) -> bool {
     if dst.len() != 256 * SECTOR {
         return false;
     }
     let mut pair = Paired { inner: view, reads: PairedReads::default() };
-    pair.read_sectors_with_work(lba, dst, &mut || {})
+    #[cfg(not(feature = "protected-file-work"))]
+    let work = &mut || {};
+    pair.read_sectors_with_work(lba, dst, work)
         && pair.reads == (PairedReads {
             commands: 1, pairs: 1, sectors: 256,
             #[cfg(feature = "protected-read-quad")]

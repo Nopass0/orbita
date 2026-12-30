@@ -194,11 +194,14 @@ impl<D: ReadPartition> FileSource for FatReadFile<D> {
 
     #[cfg(feature = "protected-file-pair")]
     fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        let result = self.program_pair(offset, out);
-        if result.is_err() {
-            out.fill(0);
-        }
-        result
+        self.program_pair(offset, out, #[cfg(feature = "protected-file-work")] &mut || {})
+    }
+
+    #[cfg(feature = "protected-file-work")]
+    fn try_read_pair_at_with_work(
+        &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.program_pair(offset, out, work)
     }
 
     fn read_at(&self, offset: usize, out: &mut [u8]) -> Result<usize, FsError> {

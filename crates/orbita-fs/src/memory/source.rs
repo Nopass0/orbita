@@ -66,6 +66,17 @@ pub trait FileSource: Send + Sync {
         Ok(None)
     }
 
+    /// Like [Self::try_read_pair_at], with optional work on an earlier,
+    /// disjoint buffer. Work may run once even on error, never on None.
+    /// It must not allocate, perform I/O or publish any result. A source
+    /// without an in-flight hook retains its ordinary pair semantics.
+    #[cfg(feature = "protected-file-work")]
+    fn try_read_pair_at_with_work(
+        &self, offset: usize, out: &mut [u8], _work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.try_read_pair_at(offset, out)
+    }
+
     /// Read a range of the same immutable version as [Self::load].
     ///
     /// Sources must opt in only when they can guarantee both the version
@@ -106,11 +117,15 @@ impl FileSource for CheckedSource {
 
     #[cfg(feature = "protected-file-pair")]
     fn try_read_pair_at(&self, offset: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
-        self.checked_transfer(offset, out, |source, at, dst| {
-            if dst.len() != 128 << 10 || !at.is_multiple_of(512) {
-                return Ok(None);
-            }
-            source.try_read_pair_at(at, dst)
+        self.checked_pair(offset, out, |source, dst| source.try_read_pair_at(offset, dst))
+    }
+
+    #[cfg(feature = "protected-file-work")]
+    fn try_read_pair_at_with_work(
+        &self, offset: usize, out: &mut [u8], work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.checked_pair(offset, out, |source, dst| {
+            source.try_read_pair_at_with_work(offset, dst, work)
         })
     }
 
@@ -151,6 +166,19 @@ impl FileSource for CheckedSource {
 }
 
 impl CheckedSource {
+    #[cfg(feature = "protected-file-pair")]
+    fn checked_pair(
+        &self, offset: usize, out: &mut [u8],
+        read: impl FnOnce(&dyn FileSource, &mut [u8]) -> Result<Option<usize>, FsError>,
+    ) -> Result<Option<usize>, FsError> {
+        self.checked_transfer(offset, out, |source, at, dst| {
+            if dst.len() != 128 << 10 || !at.is_multiple_of(512) {
+                return Ok(None);
+            }
+            read(source, dst)
+        })
+    }
+
     #[cfg(any(feature = "archive-batch", feature = "protected-file-pair"))]
     fn checked_transfer(
         &self, offset: usize, out: &mut [u8],

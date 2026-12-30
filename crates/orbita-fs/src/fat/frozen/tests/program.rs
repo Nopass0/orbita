@@ -77,3 +77,55 @@ fn program_pair_fault_or_epoch_change_in_either_half_is_terminal() {
         }
     }
 }
+
+#[cfg(feature = "protected-file-work")]
+#[test]
+fn checked_handle_runs_work_only_during_eligible_pairs_and_never_retries() {
+    use crate::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+
+    for (split, fail, replace) in [
+        (true, 0, 0), (false, 0, 0), (false, 1, 0), (false, 2, 0),
+        (false, 0, 1), (false, 0, 2),
+    ] {
+        let (mount, events) = open(split);
+        let file = Arc::new(mount.open(PATH, &Partition::entry()).unwrap().with_program_pairs());
+        let block_size = BlockSize(512);
+        let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities {
+            block_size, features: &[],
+        });
+        fs.install_source(PATH, LEN, file.clone()).unwrap();
+        let handle = fs.file_source(PATH).unwrap();
+        let mut dst = vec![1; WIDE];
+        let never = &mut || panic!("no eligible transport");
+        assert_eq!(handle.try_read_pair_at_with_work(1, &mut dst, never), Ok(None));
+        assert_eq!(handle.try_read_pair_at_with_work(0, &mut dst[..WIDE / 2], never), Ok(None));
+        assert_eq!(events.body.load(Ordering::SeqCst), 0);
+        events.fail.store(fail, Ordering::SeqCst);
+        events.change.store(replace, Ordering::SeqCst);
+        let mut called = 0;
+        let result = handle.try_read_pair_at_with_work(0, &mut dst, &mut || {
+            // Overlap runs its hook after the first data buffer, before the
+            // second and before the status of this pair is known.
+            assert_eq!(events.body.load(Ordering::SeqCst), 1);
+            called += 1;
+        });
+        assert_eq!(called, usize::from(!split && fail != 1));
+        if split {
+            assert_eq!(result, Ok(None));
+            assert_eq!(events.body.load(Ordering::SeqCst), 0);
+            assert_eq!(file.counts().unwrap().commands, 0);
+        } else if fail == 0 && replace == 0 {
+            assert_eq!(result, Ok(Some(WIDE)));
+            assert!(dst.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8));
+            assert_eq!(file.counts().unwrap().pairs, 1);
+        } else {
+            assert!(result.is_err());
+            assert!(dst.iter().all(|&b| b == 0));
+            assert!(handle.range_failed() && !mount.is_live());
+            assert!(handle.try_read_pair_at_with_work(0, &mut dst, never).is_err());
+            assert_eq!(events.body.load(Ordering::SeqCst), fail + replace);
+            let counts = file.counts().unwrap();
+            assert_eq!((counts.commands, counts.pairs, counts.errors), (1, 0, 1));
+        }
+    }
+}

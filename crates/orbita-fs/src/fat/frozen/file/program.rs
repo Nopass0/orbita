@@ -2,7 +2,10 @@
 use super::{FatReadFile, FsError, ReadPartition, error};
 use super::super::{BlockDeviceError, PairedReadPartition, SECTOR, View, pair};
 
-pub(super) type Transfer<D> = fn(&mut View<'_, D>, u32, &mut [u8]) -> bool;
+pub(super) type Transfer<D> = fn(
+    &mut View<'_, D>, u32, &mut [u8],
+    #[cfg(feature = "protected-file-work")] &mut dyn FnMut(),
+) -> bool;
 
 impl<D: PairedReadPartition> FatReadFile<D> {
     /// Allow explicit paired requests on this handle. Does not fetch data,
@@ -14,7 +17,18 @@ impl<D: PairedReadPartition> FatReadFile<D> {
 }
 
 impl<D: ReadPartition> FatReadFile<D> {
-    pub(super) fn program_pair(&self, at: usize, out: &mut [u8]) -> Result<Option<usize>, FsError> {
+    pub(super) fn program_pair(
+        &self, at: usize, out: &mut [u8],
+        #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
+        self.issue_pair(at, out, #[cfg(feature = "protected-file-work")] work)
+            .inspect_err(|_| out.fill(0))
+    }
+
+    fn issue_pair(
+        &self, at: usize, out: &mut [u8],
+        #[cfg(feature = "protected-file-work")] work: &mut dyn FnMut(),
+    ) -> Result<Option<usize>, FsError> {
         if at.checked_add(out.len()).is_none_or(|end| end > self.entry.size as usize) {
             return Err(FsError::Corrupted);
         }
@@ -47,7 +61,7 @@ impl<D: ReadPartition> FatReadFile<D> {
         let result = self.inner.access(None, |view| {
             view.metadata = false;
             let start = view.device.now_ns();
-            let ok = read(view, lba, out);
+            let ok = read(view, lba, out, #[cfg(feature = "protected-file-work")] work);
             counts.command(false, 256, ok, start, view.device.now_ns());
             if !ok {
                 view.epoch.retire();

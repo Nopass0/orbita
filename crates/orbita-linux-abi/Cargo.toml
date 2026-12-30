@@ -68,6 +68,8 @@ source-r128-seq = ["source-r128"]
 source-rx128-near = ["source-r128-seq"]
 # Check a network launch with paired reads on eligible file versions.
 source-tcp-pair = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
+# Hash only completed pairs during the next protected read.
+source-tcp-work = ["source-tcp-pair", "orbita-fs/protected-file-work"]
 source-r128-profile = ["launch-groups"]
 # Count issued groups independently of activation, without a PTE pass.
 launch-groups = ["launch-profile", "source-desktop-disk"]

@@ -11,6 +11,9 @@ use orbita_fs::FileSource;
 use sha2::{Digest, Sha256};
 use spin::Mutex;
 
+#[cfg(feature = "source-tcp-work")]
+mod work;
+
 const DENIED: &str = "network application identity unavailable";
 const CHUNK: usize = 64 << 10;
 #[cfg(feature = "source-tcp-pair")]
@@ -51,6 +54,8 @@ pub struct SourceTcp {
     file: Arc<dyn FileSource>,
     read: usize,
     buffer: Vec<u8>,
+    #[cfg(feature = "source-tcp-work")]
+    prior: work::Prior,
     hash: Sha256,
     failed: bool,
 }
@@ -84,6 +89,8 @@ impl SourceTcp {
             file,
             read: if known { profile.len } else { 0 },
             buffer: Vec::new(),
+            #[cfg(feature = "source-tcp-work")]
+            prior: work::Prior::default(),
             hash: Sha256::new(),
             failed: false,
         })
@@ -109,6 +116,10 @@ impl SourceTcp {
         #[cfg(feature = "source-tcp-pair")]
         if self.profile.len >= PAIR && self.buffer.try_reserve_exact(PAIR).is_ok() {
             self.buffer.resize(PAIR, 0);
+            #[cfg(feature = "source-tcp-work")]
+            if self.profile.len >= 2 * PAIR {
+                self.prior.reserve();
+            }
             return Ok(());
         }
         self.buffer.try_reserve_exact(CHUNK).map_err(|_| DENIED)?;
@@ -122,7 +133,16 @@ impl SourceTcp {
         // transport error can reach the digest or cause another command.
         #[cfg(feature = "source-tcp-pair")]
         if remaining >= PAIR && self.buffer.len() == PAIR {
-            match self.file.try_read_pair_at(self.read, &mut self.buffer) {
+            #[cfg(feature = "source-tcp-work")]
+            let result = self.prior.read(
+                self.file.as_ref(),
+                self.read,
+                &mut self.buffer,
+                &mut self.hash,
+            );
+            #[cfg(not(feature = "source-tcp-work"))]
+            let result = self.file.try_read_pair_at(self.read, &mut self.buffer);
+            match result {
                 Ok(Some(PAIR)) => return Ok(PAIR),
                 Ok(None) if self.source_live() => {}
                 _ => return Err(DENIED),
@@ -156,10 +176,23 @@ impl SourceTcp {
             if !self.source_live() {
                 return Err(DENIED);
             }
-            self.hash.update(&self.buffer[..len]);
             self.read += len;
+            #[cfg(feature = "source-tcp-work")]
+            self.prior
+                .accept(&mut self.buffer, len, end - self.read, &mut self.hash);
+            #[cfg(not(feature = "source-tcp-work"))]
+            self.hash.update(&self.buffer[..len]);
             if now_us().saturating_sub(start) >= MAX_US {
                 break;
+            }
+        }
+        #[cfg(feature = "source-tcp-work")]
+        {
+            // A time limit may have cut the turn short. Never carry deferred
+            // bytes across cancellation checks or digest publication.
+            self.prior.flush(&mut self.hash);
+            if !self.source_live() {
+                return Err(DENIED);
             }
         }
         let complete = self.read == self.profile.len;

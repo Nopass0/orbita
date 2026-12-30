@@ -18,6 +18,8 @@ protected-read-pair = []
 protected-read-quad = ["protected-read-pair"]
 # Allow an explicitly opted-in frozen file to request one exact R128 transfer.
 protected-file-pair = ["protected-read-pair"]
+# Permit a bounded callback on prior data during a paired program read.
+protected-file-work = ["protected-file-pair"]
 
 [dependencies]
 spin.workspace = true
