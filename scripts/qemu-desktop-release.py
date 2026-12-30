@@ -230,8 +230,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
                   private_executable=any(".tools/" in key for key in pins),
                   entry_only=not any(".files/" in key or ".tools/" in key for key in pins))
     verified = desktop_child_report.widget(before, after, job, widget)
+    mappings = desktop_child_report.widget_maps(before, after, job, widget, verified)
     if widget:
-        report["private_widget"] = {"staged": True, "payload_verified": verified}
+        report["private_widget"] = {"staged": True, "payload_verified": verified,
+                                    "mappings": mappings}
     if setup is not None:
         report["setup"] = setup.report
         report["interaction_confirmed"] = result in ("installer_cancelled", "installer_cancel_observed")

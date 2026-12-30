@@ -104,7 +104,11 @@ impl Capture {
         ]);
         match (level, domain, reason) {
             (Some(l), Some(d), Some(r)) => {
-                let topic = if l == 1 { record::fatal_topic(data) } else { 0 };
+                let topic = match l {
+                    1 => record::fatal_topic(data),
+                    2 => record::error_topic(data),
+                    _ => 0,
+                };
                 [l, d, r, topic]
             }
             _ => [0; 4],
@@ -163,5 +167,13 @@ fn failure_codes_require_a_complete_latest_write_from_the_stopped_task() {
     c.begin_call();
     let out = c.write(Channel::Output, wire);
     c.finish_write(19, 31, 1, out);
+    assert_eq!(c.failure_codes(19, 31), [0; 4]);
+
+    c.begin_call();
+    let out = c.write(Channel::Error, b"[ERROR:private.cc(1)] module: invalid ORBIMG library\n");
+    c.finish_write(19, 31, 1, out);
+    assert_eq!(c.failure_codes(19, 31), [2, 19, 19, 32]);
+    assert_eq!(c.failure_codes(19, 32), [0; 4]);
+    c.begin_call();
     assert_eq!(c.failure_codes(19, 31), [0; 4]);
 }

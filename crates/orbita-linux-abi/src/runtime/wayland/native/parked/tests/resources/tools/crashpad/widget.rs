@@ -52,6 +52,17 @@ fn widget_is_read_only_and_never_a_command_or_data_file() {
     assert_eq!(data.reads.load(Ordering::Relaxed), 0);
     #[cfg(feature = "source-child-proof")]
     assert_eq!(m.fs.resources.as_ref().unwrap().take_widget_result(), None);
+    #[cfg(feature = "source-child-proof")]
+    {
+        let mut regs = Registers { rax: 9, ..Default::default() };
+        // MAP_ANONYMOUS ignores even a valid module descriptor.
+        assert!(m.allowed_call(&mut regs, [0, 4096, 1, 34, fd, 0]).is_ok());
+        assert!(m.allowed_call(&mut regs, [0, 4096, 1, 2, fd + 1, 0]).is_err());
+        assert_eq!(m.fs.resources.as_ref().unwrap().widget_maps(), Some([[0; 3]; 2]));
+        assert_eq!(m.allowed_call(&mut regs, [0, 4096, 7, 2, fd, 0]), Err(13));
+        assert_eq!(m.fs.resources.as_ref().unwrap().widget_maps(), Some([[0, 8, 1], [0; 3]]));
+        assert_eq!(data.reads.load(Ordering::Relaxed), 0);
+    }
     // The input length is correct but the contents do not match the pin.
     assert_eq!(m.files(0, [fd, at, 1, 0, 0, 0]), Err(5));
     assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
@@ -110,7 +121,8 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     assert_eq!(m.vm.read(at, 8).unwrap(), b"ORBIMG\x04\x01");
     assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
     assert_eq!(m.mmap([0, 4096, 7, 2, fd, 3_178_496]), Err(13));
-    let rx = m.mmap([0, 4096, 5, 2, fd, 3_178_496]).unwrap();
+    let mut regs = Registers { rax: 9, ..Default::default() };
+    let rx = m.allowed_call(&mut regs, [0, 4096, 5, 2, fd, 3_178_496]).unwrap();
     assert_eq!(m.vm.read(rx, 4096).unwrap(), &native[3_178_496..3_182_592]);
     assert!(m.vm.executable_at(rx));
     assert_eq!(data.reads.load(Ordering::Relaxed), BYTES);
@@ -119,6 +131,7 @@ fn verified_private_widget_supports_the_native_linker_without_running_the_code()
     {
         let proof = m.fs.resources.as_ref().unwrap();
         assert_eq!(proof.take_widget_result(), Some(true));
+        assert_eq!(proof.widget_maps(), Some([[4, 0, 0], [0; 3]]));
         assert_eq!(proof.take_widget_result(), None);
     }
 }

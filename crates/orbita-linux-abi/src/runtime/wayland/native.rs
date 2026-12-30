@@ -459,6 +459,14 @@ impl<'a> Desktop<'a> {
         self.machine.fs.resources.as_ref()?.take_widget_result()
     }
 
+    /// Final private-library mapping masks for the main process, then children.
+    /// Each row summarizes successes, refused modes and broad error classes.
+    /// Even an installed executable mapping is not proof of execution.
+    #[cfg(all(feature = "source-widget", feature = "source-child-proof", not(target_os = "orbita")))]
+    pub fn widget_maps(&self) -> Option<[[u8; 3]; 2]> {
+        self.machine.fs.resources.as_ref()?.widget_maps()
+    }
+
     /// Numeric categories and recent dispatches for a failed USB launch.
     /// The returned view borrows this stopped process and reads no new user data.
     #[cfg(feature = "source-outcome")]

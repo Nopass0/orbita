@@ -47,3 +47,31 @@ fn native_directory_matches_the_host_builder_without_altering_payload() {
     assert_eq!(native(&mut input, raw, image), Ok(()));
     assert!(input == expected);
 }
+
+#[cfg(feature = "source-child-proof")]
+#[test]
+fn map_records_are_sets_and_only_full_executable_coverage_sets_the_last_bit() {
+    let mut masks = [0; 3];
+    let offset = u64::from(ROWS[1][2]);
+    let size = u64::from(ROWS[1][4]);
+    assert_eq!(ROWS[1][1], 5);
+    for (mode, length, at) in [
+        (1, size, offset),
+        (3, 1, offset),
+        (5, size - 1, offset),
+        (5, size, offset + 1),
+        (5, u64::MAX, offset),
+        (0, size, offset),
+    ] {
+        observe(&mut masks, [0, length, mode, 2, 1, at], None);
+    }
+    assert_eq!(masks, [15, 0, 0]);
+    for (mode, error) in [(1, 5), (3, 12), (4, 13), (5, 22), (7, 1), (1, 9)] {
+        observe(&mut masks, [0, size, mode, 2, 1, offset], Some(error));
+    }
+    assert_eq!(masks, [15, 15, 31]);
+    for _ in 0..2 {
+        observe(&mut masks, [0, size, 5, 2, 1, offset], None);
+    }
+    assert_eq!(masks, [31, 15, 31]);
+}

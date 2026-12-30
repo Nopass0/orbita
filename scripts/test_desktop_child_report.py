@@ -21,6 +21,40 @@ class ChildReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.widget(before, after, job, requested)
 
+    def test_widget_maps_need_matching_stop_proof_and_separate_installed_from_denied(self):
+        job = dict(JOB, window_stop={"error": 1}, exit=139)
+        stop = "usb-window-stop: pid=3 error=1 ...\n"
+        row = "usb-widget-map: pid=3 primary=23/0/0 children=1/12/17\r\n"
+        done = "desktop job wayland exit=139 slices=50 pid=3 ap_ticks=0 ap_calls=0\n"
+        sample = stop + row + done
+        data = report.widget_maps("", sample, job, True, True)
+        self.assertEqual(data["primary"], dict(installed=["read", "write", "execute"],
+                                               denied=[], errors=[], executable_span=True))
+        self.assertEqual(data["children"], dict(installed=["read"], denied=["execute", "other"],
+                                                errors=["access", "other"], executable_span=False))
+        self.assertIsNone(report.widget_maps("", stop + done, job, True, True))
+        partial = sample.replace("23/0/0", "4/0/0")
+        self.assertFalse(report.widget_maps("", partial, job, True, True)["primary"]["executable_span"])
+        failed = sample.replace("23/0/0", "0/4/8").replace("1/12/17", "0/0/0")
+        self.assertEqual(report.widget_maps("", failed, job, True, False)["primary"]["errors"], ["io"])
+        for bad in ("23/0", "01/0/0", "32/0/0", "16/0/0", "0/0/1", "0/1/0", "0/16/1",
+                    "0/1/32", "0/1/1/", "raw"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report.widget_maps("", sample.replace("23/0/0", bad), job, True, True)
+        for log in (sample + row, row + stop + done, stop + done + row,
+                    stop + "x" + row + done, stop + row.strip() + done,
+                    stop + row.replace("pid=3", "pid=4") + done, sample.replace("139", "0")):
+            with self.assertRaises(ValueError):
+                report.widget_maps("", log, job, True, True)
+        for owner, enabled, valid in [
+                (JOB, True, True), (job, False, True), (job, True, None), (job, True, False),
+                (dict(job, pid=5), True, True), (dict(job, exit=1), True, True),
+                (dict(job, window_stop={"error": 0}), True, True)]:
+            with self.assertRaises(ValueError):
+                report.widget_maps("", sample, owner, enabled, valid)
+        with self.assertRaises(ValueError):
+            report.widget_maps(row, row + sample, job, True, True)
+
     def test_explicit_browser_request_requires_its_own_launch_receipt(self):
         marker = "usb-jitless: pid=3\r\n"
         self.assertTrue(report.jitless("before\n", "before\n"+marker, JOB, True))

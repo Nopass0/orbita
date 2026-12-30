@@ -708,7 +708,19 @@ impl<'a> Machine<'a> {
             157 if matches!(a as u32, 21 | 22) => self.seccomp(r.rax, args),
             #[cfg(not(feature = "tools"))]
             317 => self.seccomp(r.rax, args),
-            9 => self.mmap(args),
+            9 => {
+                let result = self.mmap(args);
+                #[cfg(all(feature = "source-widget", feature = "source-child-proof",
+                          not(any(feature = "tools", target_os = "orbita"))))]
+                if d & 32 == 0
+                    && let Some(resources) = &self.fs.resources
+                    && let Some(desc) = self.fds.get(&(args[4] as i32))
+                    && desc.desktop_file().is_none()
+                {
+                    resources.record_widget_map(&desc.path, self.family.pid() == 1, args, result.err());
+                }
+                result
+            }
             // Linux accepts an aligned empty range. No page or file is
             // touched. Bad flags and W+X still enter the normal checks.
             10 if b == 0 && a % PAGE == 0 && c <= 5 => Ok(0),

@@ -28,6 +28,15 @@ TOPICS = (None, "Execute", "Zygote", "Sandbox", "Namespace", "SharedMemory",
           "ResourceBundle", "CrashReporter", "Library", "ProfileLock", "Proc")
 
 
+# Disjoint from FATAL topics. Never promote an ERROR into a fatal diagnosis.
+ERROR_TOPICS = dict(enumerate((
+    "InvalidOrbitaModule", "InvalidImage", "SharedObjectOpen", "SharedObjectMapping",
+    "SymbolLookup", "StaticTls", "LibraryLoad", "WidgetLoad", "NativeLibrary",
+    "Widget", "ResourceBundle", "V8Snapshot", "Locale", "Profile", "CrashReporter",
+    "BrowserStartup", "Extension", "Sandbox", "Renderer", "Database",
+), start=32))
+
+
 def number(text, maximum=MASK):
     if not NUMBER.fullmatch(text) or int(text) > maximum:
         raise ValueError("bad numeric field")
@@ -62,7 +71,7 @@ def event(value, name, receipt, *, details=False):
     if name == "missing":
         role, syscall, phase = [number(v, n) for v, n in zip(parts, (4, 512, 4), strict=True)]
     else:
-        topic = number(parts.pop(), len(TOPICS)-1) if details else 0
+        topic = number(parts.pop(), max(ERROR_TOPICS)) if details else 0
         limits = (4, 4, 8, 3, 5, 5, 4, 19, 19)
         role, phase, kind, access, target, stack, level, domain, reason = [
             number(v, n) for v, n in zip(parts, limits, strict=True)
@@ -76,7 +85,7 @@ def event(value, name, receipt, *, details=False):
     if ((name == "child_fault") != (role >= 3)
             or name == "main_fault" and role + 1 != receipt["terminal"]
             or not kind or target not in ZONE or stack not in ZONE
-            or topic and level != 1
+            or topic and not ((level == 1 and topic < len(TOPICS)) or (level == 2 and topic in ERROR_TOPICS))
             or not bool(level) == bool(domain) == bool(reason)):
         raise ValueError("invalid failure domain, owner or exception class")
     if kind in (4, 5):
@@ -94,7 +103,7 @@ def event(value, name, receipt, *, details=False):
     if level:
         result["last_stderr"] = dict(level=LEVELS[level], domain=DOMAINS[domain], reason=REASONS[reason])
         if topic:
-            result["last_stderr"]["topic"] = TOPICS[topic]
+            result["last_stderr"]["topic"] = TOPICS[topic] if level == 1 else ERROR_TOPICS[topic]
     return result
 
 

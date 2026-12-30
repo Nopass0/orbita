@@ -103,6 +103,14 @@ impl Session {
         if self.frames == 0 && let Some(history) = app.child_outcome() {
             orbita_platform::log_record_fmt(format_args!("usb-child: pid={pid} {history}"));
         }
+        #[cfg(all(feature = "desktop-usb-widget", feature = "desktop-usb-child-proof"))]
+        if error && self.presented_owner == Some(pid)
+            && let Some([[a, b, c], [d, e, f]]) = app.widget_maps()
+        {
+            orbita_platform::log_record_fmt(format_args!(
+                "usb-widget-map: pid={pid} primary={a}/{b}/{c} children={d}/{e}/{f}"
+            ));
+        }
     }
 
     pub(in crate::abi::background) fn profile_queued(&mut self, pid: u32) {

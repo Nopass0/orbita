@@ -87,6 +87,8 @@ pub(super) struct Module {
     file: DesktopFile,
     #[cfg(feature = "source-child-proof")]
     verified: Cell<Option<bool>>,
+    #[cfg(feature = "source-child-proof")]
+    maps: Cell<[[u8; 3]; 2]>,
 }
 
 impl Module {
@@ -119,6 +121,8 @@ impl Module {
             file: DesktopFile::open(input.source.clone()).map_err(|_| BAD)?,
             #[cfg(feature = "source-child-proof")]
             verified: Cell::new(None),
+            #[cfg(feature = "source-child-proof")]
+            maps: Cell::new([[0; 3]; 2]),
         });
         store.mkdir_all(dir);
         store.modes.insert(dir.into(), 0o555);
@@ -190,6 +194,67 @@ impl Bound {
     #[cfg(feature = "source-child-proof")]
     pub(crate) fn take_widget_result(&self) -> Option<bool> {
         self.tool.as_ref()?.widget.as_ref()?.verified.take()
+    }
+
+    #[cfg(feature = "source-child-proof")]
+    pub(crate) fn widget_maps(&self) -> Option<[[u8; 3]; 2]> {
+        Some(self.tool.as_ref()?.widget.as_ref()?.maps.get())
+    }
+
+    // Only an already resolved descriptor of this immutable file qualifies.
+    // No extra read or name resolution. The syscall result is final.
+    #[cfg(feature = "source-child-proof")]
+    pub(crate) fn record_widget_map(
+        &self,
+        key: &str,
+        primary: bool,
+        args: [u64; 6],
+        error: Option<i32>,
+    ) {
+        if key != GUEST {
+            return;
+        }
+        let Some(module) = self.tool.as_ref().and_then(|t| t.widget.as_ref()) else {
+            return;
+        };
+        let mut maps = module.maps.get();
+        let row = &mut maps[usize::from(!primary)];
+        observe(row, args, error);
+        module.maps.set(maps);
+    }
+}
+
+#[cfg(feature = "source-child-proof")]
+fn observe(
+    [installed, denied, errors]: &mut [u8; 3],
+    [_, size, rights, _, _, offset]: [u64; 6],
+    error: Option<i32>,
+) {
+    let class = match rights {
+        1 => 1,     // R
+        3 => 2,     // RW
+        4 | 5 => 4, // X or RX
+        _ => 8,
+    };
+    if let Some(errno) = error {
+        *denied |= class;
+        *errors |= match errno {
+            1 | 13 => 1,
+            12 => 2,
+            22 => 4,
+            5 => 8,
+            _ => 16,
+        };
+        return;
+    }
+
+    *installed |= class;
+    // The pinned executable load range. Compare the actual requested
+    // length, never the rounded last page. A mapping is not a branch.
+    let start = u64::from(ROWS[1][2]);
+    let end = start + u64::from(ROWS[1][4]);
+    if class == 4 && offset <= start && offset.checked_add(size).is_some_and(|n| n >= end) {
+        *installed |= 16;
     }
 }
 

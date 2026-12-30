@@ -47,8 +47,12 @@ pub(super) fn classify(bytes: &[u8], clipped: bool, joined: bool) -> Tag {
 }
 
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+mod error;
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
 mod fatal;
 
+#[cfg(all(feature = "source-outcome", not(feature = "tools")))]
+pub(super) use error::error_topic;
 #[cfg(all(feature = "source-outcome", not(feature = "tools")))]
 pub(super) use fatal::fatal_topic;
 

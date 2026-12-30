@@ -52,6 +52,47 @@ def widget(before, after, job, requested):
     raise ValueError("bad browser module receipt")
 
 
+def widget_maps(before, after, job, requested, verified):
+    """Decode completed mmap results only for an already stopped, matching owner."""
+    tag = "usb-widget-map:"
+    if tag in before or not after.startswith(before) or type(requested) is not bool:
+        raise ValueError("invalid browser map session")
+    data = after[len(before):]
+    lines = [line for line in data.splitlines(keepends=True) if tag in line]
+    if not lines:
+        # An older kernel without this probe supplies no information.
+        return None
+    pid = job.get("pid")
+    if (not requested or len(lines) != 1 or type(pid) is not int or not 0 < pid < 1 << 32
+            or "mount_ms" not in job or "window_stop" not in job
+            or job["window_stop"].get("error") != 1 or job.get("exit") != 139):
+        raise ValueError("missing stopped browser map owner")
+    stop = f"usb-window-stop: pid={pid} "
+    exit_line = "desktop job wayland exit=139 "
+    if (data.count(stop) != 1 or data.count(exit_line) != 1
+            or not data.index(stop) < data.index(tag) < data.index(exit_line)):
+        raise ValueError("browser map record outside the stop")
+    row = re.fullmatch(rf"{tag} pid={pid} primary=([0-9/]+) children=([0-9/]+)\r?\n", lines[0])
+    if not row or len(lines[0]) > 96:
+        raise ValueError("invalid browser map record")
+    modes = ("read", "write", "execute", "other")
+    errors = ("access", "memory", "invalid", "io", "other")
+
+    def names(number, labels):
+        return [label for i, label in enumerate(labels) if number & (1 << i)]
+
+    def section(text):
+        ok, denied, reasons = [detail.number(t, n) for t, n in
+                               zip(text.split("/"), (31, 15, 31), strict=True)]
+        if (ok and verified is not True or ok & 16 and not ok & 4
+                or bool(denied) != bool(reasons)):
+            raise ValueError("inconsistent browser map modes")
+        return dict(installed=names(ok, modes), denied=names(denied, modes),
+                    errors=names(reasons, errors), executable_span=bool(ok & 16))
+
+    return dict(primary=section(row[1]), children=section(row[2]))
+
+
 def _fault(line, job):
     """A presented window has already connected and committed a buffer."""
     parts = line.split(" ")

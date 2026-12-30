@@ -201,6 +201,23 @@ class LaunchStop(unittest.TestCase):
             self.assertEqual(stderr.get("topic"), topic)
         self.assertNotIn("topic", parse(ROW + EVENTS)["main_fault"]["last_stderr"])
 
+    def test_error_topics_cannot_be_confused_with_fatal_or_unknown_levels(self):
+        def row(level, tag):
+            return ROW + DETAILS.replace("main_fault=1/1/2/0/0/5/1/1/19/2",
+                                         f"main_fault=1/1/2/0/0/5/{level}/19/19/{tag}")
+
+        for code, name in failure.ERROR_TOPICS.items():
+            detail = parse(row(2, code))["main_fault"]["last_stderr"]
+            self.assertEqual(detail, dict(level="Error", domain="Other", reason="Other", topic=name))
+            for wrong in (0, 1, 3, 4):
+                with self.assertRaises(ValueError):
+                    parse(row(wrong, code))
+        for code in (1, 15, 16, 31, 52, 255, "0032", "private"):
+            with self.assertRaises(ValueError):
+                parse(row(2, code))
+        self.assertEqual(parse(row(2, 0))["main_fault"]["last_stderr"],
+                         dict(level="Error", domain="Other", reason="Other"))
+
     def test_child_rows_reject_incomplete_unrelated_or_unbounded_data(self):
         wire = ROW + DETAILS
         for before, after in [
