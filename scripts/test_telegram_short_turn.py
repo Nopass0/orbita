@@ -126,6 +126,56 @@ class Turn(unittest.TestCase):
         with self.assertRaises(ValueError):
             turn.compare(rows)
 
+    def test_production_pair_has_no_guest_measurements_or_injected_early_launch(self):
+        control, candidate = turn.PRODUCTION
+        self.assertEqual([n for _, n, _ in turn.boots(turn.PRODUCTION)],
+                         [control, candidate, candidate, control, control, candidate])
+        with self.assertRaises(ValueError):
+            turn.order((A, candidate))
+        rows = {}
+        for name in (control, candidate):
+            sample = deepcopy(self.template)
+            sample.pop(response.KEY)
+            sample.update(efi_sha256=sha256(name.encode()).hexdigest(),
+                          device_reads_after_selection_bytes=160 << 20,
+                          device_read_operations_after_selection=410 if name == control else 370)
+            rows[name] = [deepcopy(sample) for _ in range(3)]
+        result = turn.compare(rows, turn.PRODUCTION)
+        changes = result["combined_minus_control"]
+        self.assertEqual(changes["device"]["operations"]["samples"], [-40] * 3)
+        self.assertEqual(changes["host_observed_ns"]["run_release_to_welcome"]["median"], 0)
+        self.assertNotIn("guest_start", result["variants"][control])
+        self.assertNotIn("release_polls", result)
+        with self.assertRaises(ValueError):
+            turn.compare(rows)
+        for change in ({"button_turn": {}}, {response.KEY: {}}, {"guest_start": {}},
+                       {"device_reads_after_selection_bytes": 1}, {"device_writes": 1},
+                       {"device_read_operations_after_selection": True}, {"network": True},
+                       {"efi_sha256": rows[control][0]["efi_sha256"]}):
+            bad = deepcopy(rows)
+            bad[candidate][1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                turn.compare(bad, turn.PRODUCTION)
+
+    def test_combined_build_does_not_enable_profiling_or_preparation(self):
+        import tomllib
+        root = Path(__file__).resolve().parents[1]
+        config = tomllib.loads((root / "crates/orbita-kernel/Cargo.toml").read_text())["features"]
+        self.assertEqual(config["desktop-usb-combined"],
+                         ["desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-input-turn"])
+        steps = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
+        build, = [s for s in steps if s.startswith("Build ordinary and combined short-click")]
+        for key in ("desktop-usb-fast", "desktop-usb-combined", "fast-short-combined"):
+            self.assertIn(key, build)
+        for key in ("desktop-usb-profile", "desktop-usb-input", "test-kit", "test-source"):
+            self.assertNotIn(key, build)
+        launch, = [s for s in steps if s.startswith("Measure ordinary and combined kernels")]
+        self.assertIn("--production", launch)
+        self.assertNotIn("--record", launch)
+        for step in steps:
+            if step.startswith(("Build ordinary desktop", "Compare six fresh", "Collect paired", "Save only public")):
+                self.assertIn("inputs.release_pair != 'fast-short-combined'", step.splitlines()[1])
+
     def test_order_first_pair_only_and_partial_failure(self):
         reader = public.gui["read_ppm"]
 
@@ -133,21 +183,23 @@ class Turn(unittest.TestCase):
             if path.stat().st_size > 30:
                 return reader(path)
             frame = scene(path.read_text())
-            if path.parent.name.endswith(B) and path.read_text() == "welcome":
+            if path.parent.name.endswith(candidate) and path.read_text() == "welcome":
                 frame[2][0] ^= 1
             return frame
 
-        for limit in (6, 3):
-            with self.subTest(limit=limit), TemporaryDirectory() as tmp:
+        for limit, measured in ((6, True), (3, True), (6, False), (3, False)):
+            control, candidate = turn.PROFILED if measured else turn.PRODUCTION
+            with self.subTest(limit=limit, measured=measured), TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                args = argparse.Namespace(efi=root/A, turn_efi=root/B, usb_profile=True,
+                args = argparse.Namespace(efi=root/control, turn_efi=root/candidate, usb_profile=measured,
                                           out=root/"raw", public=root/"public")
                 for path in (args.efi, args.turn_efi):
                     path.write_text(path.name)
                 calls, exports = [], []
 
                 def trial(sample, settings):
-                    self.assertTrue(sample.usb_profile and sample.input_profile)
+                    self.assertIs(sample.usb_profile, measured)
+                    self.assertIs(sample.input_profile, measured)
                     self.assertEqual(settings, public.SETTINGS)
                     self.assertFalse(sample.out.exists())
                     self.assertFalse(exports)
@@ -159,7 +211,14 @@ class Turn(unittest.TestCase):
                     for path in self.source.glob("short-*.ppm"):
                         os.link(path, sample.out/path.name)
                     (sample.out/"serial.log").write_text("private")
-                    value = row(self.template, name)
+                    if measured:
+                        value = row(self.template, name)
+                    else:
+                        value = deepcopy(self.template)
+                        value.pop(response.KEY)
+                        value.update(efi_sha256=sha256(name.encode()).hexdigest(),
+                                     device_reads_after_selection_bytes=160 << 20,
+                                     device_read_operations_after_selection=400)
                     public.API["write"](sample.out, "short.json", value)
                     return value
 
@@ -175,13 +234,13 @@ class Turn(unittest.TestCase):
                     else:
                         with self.assertRaises(TimeoutError):
                             turn.run(args)
-                self.assertEqual(calls, [A, B, B, A, A, B][:limit])
+                self.assertEqual(calls, [control, candidate, candidate, control, control, candidate][:limit])
                 self.assertEqual(len(list(args.public.glob("pair-*.json"))), limit)
                 frames = public.read(args.public/"frames.json")
                 self.assertEqual(len(frames), len(exports))
                 self.assertTrue(0 < len(frames) < 8)
                 self.assertEqual(set(args.public.rglob("*.png")), set(exports))
-                self.assertEqual({p.parent.name for p in exports}, {"first-" + A, "first-" + B})
+                self.assertEqual({p.parent.name for p in exports}, {"first-" + control, "first-" + candidate})
                 self.assertFalse(list(args.public.rglob("*.log")))
                 self.assertFalse(list(args.public.rglob("*.ppm")))
                 self.assertEqual((args.public/"failed.json").exists(), limit != 6)

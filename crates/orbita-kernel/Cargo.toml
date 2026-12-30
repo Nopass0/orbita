@@ -30,6 +30,11 @@ desktop-usb-files = [
 desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
+# Candidate on the same production medium. No measurement hooks, test
+# resources, package conversion, speculative launch or input receipts.
+desktop-usb-combined = [
+    "desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-input-turn",
+]
 # Standalone profile for applications that need private data and re-exec.
 # This adds neither embedded programs nor first-frame diagnostics.
 desktop-usb-apps = [

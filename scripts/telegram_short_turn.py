@@ -15,12 +15,22 @@ API = public.API
 verify_loader = API["USB"]["sibling"]("make-live-usb.py")["verify_loader"]
 CONTROL = "fast-short-response"
 TURN = "fast-short-input-turn"
-ORDER = ((CONTROL, TURN), (TURN, CONTROL), (CONTROL, TURN))
+PROFILED = (CONTROL, TURN)
+PRODUCTION = ("fast-short", "fast-short-combined")
 
 
-def boots():
-    for i, pair in enumerate(ORDER, 1):
-        for name in pair:
+def order(pair):
+    if pair not in (PROFILED, PRODUCTION):
+        raise ValueError("unknown pair of USB profiles")
+    return pair, pair[::-1], pair
+
+
+ORDER = order(PROFILED)
+
+
+def boots(pair=PROFILED):
+    for i, sequence in enumerate(order(pair), 1):
+        for name in sequence:
             yield i, name, f"pair-{i}-{name}"
 
 
@@ -52,23 +62,45 @@ def measurements(row):
     return times
 
 
-def compare(rows):
-    if set(rows) != {CONTROL, TURN} or any(len(series) != len(ORDER) for series in rows.values()):
+def media(row):
+    read = row["device_reads_after_selection_bytes"]
+    operations = row["device_read_operations_after_selection"]
+    if (type(read) is not int or type(operations) is not int or
+            not API["CLIENT"]["SYSTEM"][0] <= read < 2**63 or read % 512 or
+            not 0 < operations <= read // 512):
+        raise ValueError("invalid device counters")
+    return dict(bytes=read, operations=operations)
+
+
+def compare(rows, pair=PROFILED):
+    sequence = order(pair)
+    control, trial = pair
+    measured = pair == PROFILED
+    if set(rows) != set(pair) or any(len(series) != len(ORDER) for series in rows.values()):
         raise ValueError("need three complete pairs")
-    reports = {name: API["summary"](series, public.SETTINGS, True, input_profile=True)
+    reports = {name: API["summary"](series, public.SETTINGS, measured, input_profile=measured)
                for name, series in rows.items()}
-    if reports[CONTROL]["efi_sha256"] == reports[TURN]["efi_sha256"]:
+    if reports[control]["efi_sha256"] == reports[trial]["efi_sha256"]:
         raise ValueError("identical kernels")
-    first = rows[CONTROL][0]
+    first = rows[control][0]
     deltas = {}
-    for a, b in zip(rows[CONTROL], rows[TURN], strict=True):
-        for name, row in ((CONTROL, a), (TURN, b)):
-            check_turns(row["button_turn"], name)
+    for a, b in zip(rows[control], rows[trial], strict=True):
+        for name, row in ((control, a), (trial, b)):
+            if measured:
+                check_turns(row["button_turn"], name)
+            elif "button_turn" in row:
+                raise ValueError("unexpected scheduler proof on ordinary kernel")
             if any(first[key] != row[key] for key in ("common_fat", "sha256", "system_files", "topology")):
                 raise ValueError("different file layouts or CPU settings")
-        base, test = measurements(a), measurements(b)
+        if measured:
+            base, test = measurements(a), measurements(b)
+        else:
+            base, test = (dict(host_observed_ns=r["host_observed_ns"], device=media(r)) for r in (a, b))
         for group, values in base.items():
             deltas.setdefault(group, []).append({k: test[group][k] - n for k, n in values.items()})
+    if not measured:
+        return dict(pairs=len(sequence), order=sequence, variants=reports,
+                    combined_minus_control={group: short.spread(values) for group, values in deltas.items()})
     receipts = [row["button_turn"] for row in rows[TURN]]
     routed = {action: sum("release" in r[action] for r in receipts) for action in response.ACTIONS}
     return dict(pairs=len(ORDER), order=ORDER, variants=reports, release_polls=routed,
@@ -76,12 +108,13 @@ def compare(rows):
                 turn_minus_control={group: short.spread(values) for group, values in deltas.items()})
 
 
-def publish(root, target, digests):
+def publish(root, target, digests, pair=PROFILED):
     """Check all frames after timing. Export only the first pair, once per RGB digest."""
     target.mkdir()
-    rows = {CONTROL: [], TURN: []}
+    rows = {name: [] for name in pair}
+    measured = pair == PROFILED
     files = {}
-    for number, name, directory in boots():
+    for number, name, directory in boots(pair):
         source = root / directory
         if not public.exists(source):
             break
@@ -90,11 +123,14 @@ def publish(root, target, digests):
         if not public.exists(source / filename):
             break
         row = public.read(source / filename)
-        safe = public.public(row, done=done, measured=True)
+        safe = public.public(row, done=done, measured=measured)
         if done:
-            if row["efi_sha256"] != digests[name] or response.KEY not in row:
+            if row["efi_sha256"] != digests[name] or (response.KEY in row) != measured:
                 raise ValueError("wrong kernel or missing input profile")
-            safe["button_turn"] = check_turns(row["button_turn"], name)
+            if measured:
+                safe["button_turn"] = check_turns(row["button_turn"], name)
+            else:
+                safe["device"] = media(row)
         dest = target / ("first-" + name)
         if number == 1:
             dest.mkdir()
@@ -117,32 +153,33 @@ def publish(root, target, digests):
     if total != 2 * len(ORDER):
         API["write"](target, "failed.json", dict(completed=total, requested=2*len(ORDER)))
         return None
-    report = compare(rows)
+    report = compare(rows, pair)
     API["write"](target, "summary.json", report)
     return report
 
 
 def run(args):
-    paths = {CONTROL: args.efi, TURN: args.turn_efi}
+    pair = PROFILED if args.usb_profile else PRODUCTION
+    paths = {pair[0]: args.efi, pair[1]: args.turn_efi}
     digests = {}
     for name, path in paths.items():
         data = path.read_bytes()
         verify_loader(data)
         digests[name] = sha256(data).hexdigest()
-    if digests[CONTROL] == digests[TURN]:
+    if digests[pair[0]] == digests[pair[1]]:
         raise ValueError("need two different USB kernels")
     args.out.mkdir(parents=True)
     try:
-        for _, name, directory in boots():
+        for _, name, directory in boots(pair):
             sample = argparse.Namespace(**vars(args))
             sample.efi = paths[name]
             sample.out = args.out / directory
-            sample.input_profile = True
+            sample.input_profile = args.usb_profile
             row = API["trial"](sample, public.SETTINGS)
             if row["efi_sha256"] != digests[name]:
                 raise ValueError("changed EFI during the comparison")
     finally:
-        report = publish(args.out, args.public, digests)
+        report = publish(args.out, args.public, digests, pair)
     if report is None:
         raise ValueError("missing completed boot")
     return report
@@ -154,7 +191,10 @@ def main():
     parser.add_argument("--system", type=Path, required=True)
     parser.add_argument("--turn-efi", type=Path, required=True)
     parser.add_argument("--public", type=Path, required=True)
-    parser.add_argument("--usb-profile", action="store_true", required=True)
+    kind = parser.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--usb-profile", action="store_true")
+    kind.add_argument("--production", action="store_true",
+                      help="compare uninstrumented full USB kernels with the combined candidate")
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram filename")
@@ -162,7 +202,8 @@ def main():
     client["validate"](args.program, client["PROGRAM"])
     client["validate"](args.system, client["SYSTEM"])
     report = run(args)
-    print("TELEGRAM_SHORT_TURN_PASS", json.dumps(report), flush=True)
+    marker = "TELEGRAM_SHORT_TURN_PASS" if args.usb_profile else "TELEGRAM_SHORT_COMBINED_PASS"
+    print(marker, json.dumps(report), flush=True)
 
 
 if __name__ == "__main__":

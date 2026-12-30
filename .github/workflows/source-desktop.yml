@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, fast-short-combined, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|fast-short-combined|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -263,6 +263,23 @@ jobs:
           import runpy
           runpy.run_path("scripts/make-live-usb.py")["verify_loader"](Path("target/desktop-fast-short.efi").read_bytes())
           PYTHON
+      - name: Build ordinary and combined short-click kernels without instrumentation
+        if: inputs.release_pair == 'fast-short-combined'
+        run: |
+          PYTHONPATH=scripts python3 -B -m unittest test_telegram_short test_telegram_short_record \
+            test_telegram_short_response test_telegram_short_turn test_desktop_usb_pairs test_desktop_usb_index
+          rustc --edition=2024 --test crates/orbita-kernel/src/gui/button_turn.rs -Dwarnings -o target/button-turn-test
+          target/button-turn-test
+          cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage::
+          cargo test --locked -p orbita-fs --lib --features protected-file-pair -- fat::frozen memory::source
+          export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
+          for variant in fast-short fast-short-combined; do
+            profile=desktop-usb-fast
+            if [[ "$variant" == fast-short-combined ]]; then profile=desktop-usb-combined; fi
+            features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,$profile
+            RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$features"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$variant.efi"
+          done
       - name: Build matched short-click kernels with launch and gesture receipts
         if: inputs.release_pair == 'fast-short-input-turn'
         run: |
@@ -281,7 +298,7 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$variant.efi"
           done
       - name: Build ordinary desktop USB kernels with identical pinned system files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined'
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-files
@@ -514,6 +531,15 @@ jobs:
           python3 -B scripts/qemu-telegram-short.py --cpu-accelerator kvm --program target/Telegram \
             --efi target/desktop-fast-short.efi --system target/desktop.tar --runs 3 \
             --click-ms 65 --hover-ms 25 --stable-ms 80 --out target/short-proof "${options[@]}"
+      - name: Measure ordinary and combined kernels with identical short clicks
+        if: inputs.release_pair == 'fast-short-combined'
+        env:
+          QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh
+        run: |
+          bash scripts/qemu-ci-cpu.sh kvm
+          python3 -B scripts/telegram_short_turn.py --cpu-accelerator kvm --program target/Telegram \
+            --system target/desktop.tar --production --efi target/desktop-fast-short.efi \
+            --turn-efi target/desktop-fast-short-combined.efi --out target/combined-proof --public target/combined-public
       - name: Measure three pairs of short clicks on fresh USB boots
         if: inputs.release_pair == 'fast-short-input-turn'
         env:
@@ -524,7 +550,7 @@ jobs:
             --system target/desktop.tar --usb-profile --efi target/desktop-fast-short-response.efi \
             --turn-efi target/desktop-fast-short-input-turn.efi --out target/turn-proof --public target/turn-public
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           mkdir target/source-proof
           spec=$(python3 -B scripts/desktop_usb_pairs.py "$RELEASE_PAIR")
@@ -717,6 +743,17 @@ jobs:
             target/short-public/run-*/*.png
             target/short-public/video/recording.json
             target/short-public/video/telegram.mp4
+      - name: Save combined short-click pairs and verified first frames only
+        if: always() && inputs.release_pair == 'fast-short-combined'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-short-combined
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/combined-public/*.json
+            target/combined-public/first-fast-short/*.png
+            target/combined-public/first-fast-short-combined/*.png
       - name: Save verified short-click pairs and first frames only
         if: always() && inputs.release_pair == 'fast-short-input-turn'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -736,7 +773,7 @@ jobs:
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Save only public window captures and numeric measurements
-        if: always() && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn'
+        if: always() && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: first-desktop-window
@@ -748,7 +785,7 @@ jobs:
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
       - name: Collect paired measurements and representative frames
-        if: success() && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
+        if: success() && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-pair-summary
