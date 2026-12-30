@@ -1,5 +1,6 @@
 mod accounts;
 mod permissions;
+mod links;
 mod vpn;
 pub use vpn::VpnCommand;
 mod android;
@@ -664,6 +665,7 @@ impl ShellRuntime {
             "ls" => command_ls(env, fs, args.first().map(String::as_str).unwrap_or(".")),
             "lsroot" => command_ls(env, fs, "/"),
             "cat" => command_cat(env, fs, &args, input),
+            "ln" | "readlink" => links::command(env, fs, &name.word, &args),
             "chmod" => permissions::command(env, fs, &args),
             "touch" => command_touch(env, fs, &args),
             "mkdir" => command_mkdir(env, fs, &args),
@@ -1034,11 +1036,19 @@ fn touch_path(fs: &mut MemoryVolume, path: &str, directory_only: bool) -> Result
 }
 
 fn command_mkdir(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
-    let Some(path) = args.first() else {
-        return CommandResult::err("mkdir: missing path", Some(String::from("mkdir failed")));
+    let (path, quiet) = match args {
+        [p] if !p.is_empty() && !p.starts_with('-') => (p, false),
+        [flag, p] if flag == "-p" && !p.is_empty() && !p.starts_with('-') => (p, true),
+        _ => return CommandResult::err("usage: mkdir [-p] PATH", Some(String::from("mkdir failed"))),
     };
     let resolved = resolve_path(env.cwd(), path);
-    match fs.create_dir_all(&resolved) {
+    let result = if quiet {
+        links::mkdir(env, fs, path)
+    } else {
+        fs.create_dir_all(&resolved)
+    };
+    match result {
+        Ok(()) if quiet => CommandResult::ok(String::new(), None),
         Ok(()) => CommandResult::ok(format!("created {resolved}"), Some(String::from("ok"))),
         Err(err) => CommandResult::err(
             &format!("mkdir: {:?}", err),
@@ -1094,11 +1104,20 @@ fn command_write(
 }
 
 fn command_rm(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
-    let Some(path) = args.first() else {
-        return CommandResult::err("rm: missing path", Some(String::from("rm failed")));
+    let (path, force, recursive) = match args {
+        [p] if !p.is_empty() && !p.starts_with('-') => (p, false, false),
+        [flag, p] if matches!(flag.as_str(), "-f" | "-rf" | "-fr")
+            && !p.is_empty() && !p.starts_with('-') => (p, true, flag != "-f"),
+        _ => return CommandResult::err("usage: rm [-f] PATH", Some(String::from("rm failed"))),
     };
     let resolved = resolve_path(env.cwd(), path);
-    match fs.remove_path(&resolved) {
+    let result = if force {
+        links::remove(env, fs, path, recursive)
+    } else {
+        fs.remove_path(&resolved)
+    };
+    match result {
+        Ok(()) if force => CommandResult::ok(String::new(), None),
         Ok(()) => CommandResult::ok(format!("removed {resolved}"), Some(String::from("ok"))),
         Err(err) => CommandResult::err(
             &format!("rm: {:?}", err),
@@ -1397,15 +1416,7 @@ pub(crate) fn eval_test(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[S
         2 => match args[0].as_str() {
             "-z" => args[1].is_empty(),
             "-n" => !args[1].is_empty(),
-            "-f" => {
-                let path = resolve_path(env.cwd(), &args[1]);
-                matches!(fs.read_file_path(&path), Ok(_))
-            }
-            "-d" => {
-                let path = resolve_path(env.cwd(), &args[1]);
-                fs.list_path(&path).is_ok()
-            }
-            _ => false,
+            flag => links::test(env, fs, flag, &args[1]),
         },
         3 => {
             let (lhs, op, rhs) = (&args[0], args[1].as_str(), &args[2]);
@@ -1506,7 +1517,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
         "ui", "icon", "icons", "glass", "center", "developer", "sensors", "module",
         "help", "table", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "chmod", "mkdir", "write", "append",
-        "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
+        "ln", "readlink", "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",

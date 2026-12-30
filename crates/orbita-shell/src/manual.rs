@@ -172,6 +172,12 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("echo $NAME", "Значение переменной", "Variable value"),
         ("cat < IN >> OUT", "Дописать из файла", "Append from input"),
     ]),
+    (("Ссылки и проверки", "Links and checks"), &[
+        ("ln -s TARGET LINK", "Создать ссылку в домашней папке", "Link inside home"),
+        ("readlink [-eq] LINK", "Прочитать ссылку", "Read a link"),
+        ("test -L PATH", "Проверить ссылку", "Check for a link"),
+        ("test -x PATH", "Проверить право запуска", "Check execute permission"),
+    ]),
     (("Окно терминала", "Terminal window"), &[
         ("download URL NAME", "Скачать в Загрузки", "Save to Downloads"),
         ("open APP", "Открыть окно", "Open app"),
