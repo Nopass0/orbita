@@ -837,7 +837,11 @@ impl Machine<'_> {
                 }
                 let bytes = store::edit(bytes)?;
                 if bytes.len() < end {
-                    bytes.try_reserve(end - bytes.len()).map_err(|_| 12)?;
+                    bytes.try_reserve(end - bytes.len()).map_err(|_| {
+                        #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                        self.family.record_tool_growth(bytes.capacity(), end);
+                        12
+                    })?;
                     bytes.resize(end, 0);
                 }
                 bytes[start..end].copy_from_slice(data);
@@ -1364,7 +1368,11 @@ impl Machine<'_> {
                     return Ok(0);
                 }
                 let bytes = store::edit(file)?;
-                bytes.try_reserve_exact(end - bytes.len()).map_err(|_| 12)?;
+                bytes.try_reserve_exact(end - bytes.len()).map_err(|_| {
+                    #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                    self.family.record_tool_growth(bytes.capacity(), end);
+                    12
+                })?;
                 if b & KEEP_SIZE == 0 {
                     bytes.resize(end, 0);
                     self.changed(&key, false);
@@ -1422,7 +1430,11 @@ impl Machine<'_> {
                 }
                 let bytes = store::edit(self.fs.files.get_mut(&key).ok_or(2)?)?;
                 if size > bytes.len() {
-                    bytes.try_reserve(size - bytes.len()).map_err(|_| 12)?;
+                    bytes.try_reserve(size - bytes.len()).map_err(|_| {
+                        #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
+                        self.family.record_tool_growth(bytes.capacity(), size);
+                        12
+                    })?;
                 }
                 // Truncation never seeks the calling description or its aliases.
                 bytes.resize(size, 0);

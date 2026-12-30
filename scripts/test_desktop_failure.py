@@ -134,6 +134,36 @@ class LaunchStop(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe("", before.replace("exec=1", "exec=0") + io + "\n")
 
+    def test_allocations_report_a_closed_operation_set_and_bounded_sizes(self):
+        wait = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "
+                "api=1 copied=1 exec=1 status=33280")
+        io = " io=6/0/6/0/1/0/0/0/0/0/0/0/0/3"
+        observe = TRIAL["observe"]
+        before = LOAD + WINDOW + wait
+        legacy = observe("", before + io + "\n" + EXIT)
+        sample = " oom=1154/1/10/4/256/2/64/65"
+        job = observe("", before + io + sample + "\n" + EXIT)
+        self.assertEqual(job["wait"], legacy["wait"])
+        self.assertNotIn("allocation", legacy["child_io"])
+        self.assertEqual(job["child_io"]["allocation"], dict(
+            operations=["mmap_anon", "write", "truncate"], first="mmap_anon",
+            last="truncate", requested_mib=4, free_heap_mib=256, resident_mib=2,
+            file_growth=dict(capacity_mib=64, extent_mib=65)))
+        unknown = observe("", before + io + " oom=4/2/2/65535/65535/65535/0/0\n")
+        self.assertIsNone(unknown["child_io"]["allocation"]["free_heap_mib"])
+        self.assertNotIn("file_growth", unknown["child_io"]["allocation"])
+        for bad in ("", "0/0/0/0/0/0/0/0", "32768/15/15/0/0/0/0/0",
+                    "128/7/1/0/0/0/0/0", "128/7/7/0/0/0/7/6",
+                    "128/7/7/0/0/0/7/513", "4/2/2/7/0/0/64/65",
+                    "64/6/6/65535/0/0/0/0", "129/7/7/0/0/65536/0/0",
+                    "129/7/7/0/00/0/0/0", "1/0/0/0/0/0/0/0/0", "private"):
+            with self.assertRaises(ValueError):
+                observe("", before + io + " oom=" + bad + "\n")
+        for bad in (sample, io + sample + sample, io[:-1] + "0" + sample,
+                    io[:-1] + "2" + sample, io + sample.replace("/10/", "/1/")):
+            with self.assertRaises(ValueError):
+                observe("", before + bad + "\n")
+
     def test_nested_wait_preserves_a_failed_exec_and_an_independent_exit(self):
         observe = TRIAL["observe"]
         base = LOAD + ROW + DETAILS + "\n"

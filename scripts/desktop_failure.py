@@ -224,10 +224,35 @@ def add_child(line, job):
 WAIT_FIELDS = ("pid", "error", "children", "protocol", "exit_call", "reaped", "api", "copied", "exec", "status")
 
 
+OPERATIONS = ("other", "mmap_anon", "mmap_file", "mprotect", "mremap", "madvise", "clone",
+              "write", "writev", "read", "truncate", "fallocate", "socket", "exec", "transfer")
+
+
+def allocation_failures(raw, count):
+    """Coarse MiB samples for ENOMEM, including address-space policy refusals."""
+    mask, first, last, size, free, resident, capacity, extent = (
+        number(value, maximum) for value, maximum in zip(
+            raw.split("/"), ((1 << len(OPERATIONS)) - 1, len(OPERATIONS) - 1, len(OPERATIONS) - 1,
+                             65535, 65535, 65535, 512, 512), strict=True))
+    if (not mask & (1 << first) or not mask & (1 << last)
+            or mask.bit_count() + int(first == last and mask.bit_count() > 1) > count
+            or size and first not in (1, 2, 3, 4, 5, 7, 9, 10, 11)
+            or capacity > extent
+            or extent and not any(mask & (1 << n) for n in (0, 7, 8, 10, 11, 14))):
+        raise ValueError("inconsistent ENOMEM report")
+    row = dict(operations=[name for i, name in enumerate(OPERATIONS) if mask & (1 << i)],
+               first=OPERATIONS[first], last=OPERATIONS[last], requested_mib=size,
+               free_heap_mib=None if free == 65535 else free, resident_mib=resident)
+    if extent:
+        row["file_growth"] = dict(capacity_mib=capacity, extent_mib=extent)
+    return row
+
+
 def child_io(raw):
     """Decode fixed syscall counters for the last reaped, exec'd child only."""
     fields = ("stream", "datagram", "resolver", "trust", "statfs")
     failures = ("enospc", "edquot", "erofs", "enomem")
+    raw, marker, oom = raw.partition(" oom=")
     columns = raw.split("/")
     if len(columns) != 2 * len(fields) + len(failures):
         raise ValueError("unknown child I/O layout")
@@ -242,13 +267,15 @@ def child_io(raw):
         row[key] = number(value, 65535)
     if not any(number(item) for item in columns):
         raise ValueError("empty child I/O report")
+    if marker:
+        row["allocation"] = allocation_failures(oom, row["enomem"])
     return row
 
 
 def consume_wait(line, job):
     """Preserve the raw exit status. A return to Files says nothing about installation."""
     if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
-            or not line.startswith("usb-wait: ") or len(line) > 308):
+            or not line.startswith("usb-wait: ") or len(line) > 360):
         raise ValueError("unexpected post-window report")
     base, marker, io = line.partition(" io=")
     if len(base) > 220:

@@ -955,7 +955,7 @@ impl<'a> Machine<'a> {
             .then(|| self.vm.policy_range(args[0], args[1]));
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
         #[cfg(all(feature = "source-outcome", feature = "source-tools", not(feature = "tools")))]
-        self.family.record_tool_io(n, args[0], args[1], result.err());
+        self.family.record_tool_io(n, &args, result.err(), &self.vm);
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         if matches!(n, 9 | 10 | 157 | 444..=446) {
             self.record_policy(n, args, prior, result);

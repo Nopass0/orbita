@@ -18,9 +18,27 @@ pub(super) struct Receipt {
 
 impl Family {
     #[cfg(feature = "source-tools")]
-    pub(in crate::runtime) fn record_tool_io(&mut self, nr: u64, a: u64, b: u64, error: Option<i32>) {
+    pub(in crate::runtime) fn record_tool_growth(&mut self, capacity: usize, extent: usize) {
         if self.pid() != 1 && self.active.execed {
-            self.active.io.record(nr, a, b, error);
+            self.active.io.growth(capacity, extent);
+        }
+    }
+
+    #[cfg(feature = "source-tools")]
+    pub(in crate::runtime) fn record_tool_io(
+        &mut self,
+        nr: u64,
+        args: &[u64; 6],
+        error: Option<i32>,
+        vm: &crate::memory::Memory,
+    ) {
+        if self.pid() != 1 && self.active.execed {
+            if error == Some(12) {
+                self.active.io.allocation_failure(nr, args, vm.resident_kib(), || {
+                    crate::kernel::services().map(|s| (s.free_heap)())
+                });
+            }
+            self.active.io.record(nr, args[0], args[1], error);
         }
     }
 
