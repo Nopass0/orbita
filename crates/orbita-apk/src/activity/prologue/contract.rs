@@ -10,6 +10,8 @@ pub(crate) struct Contract {
     minimum: u32,
     tested: u8,
     matched: u8,
+    #[cfg(feature = "stream-launch")]
+    pub(crate) construct_provider: bool,
 }
 
 impl Contract {
@@ -221,6 +223,8 @@ impl Bootstrap {
             minimum,
             tested: 0,
             matched: 0,
+            #[cfg(feature = "stream-launch")]
+            construct_provider: false,
         })
     }
 }

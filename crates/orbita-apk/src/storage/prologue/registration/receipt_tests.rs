@@ -70,6 +70,12 @@ fn attach_contract_rejects_malformed_arguments_registrations_and_an_incomplete_a
         "../19",
         "",
     ] {
+        let provider = format!("apk-prologue --providers {input} {ID}");
+        assert!(
+            session
+                .dispatch(&mut fs, 1000, HOME, &provider, no_entry)
+                .is_err()
+        );
         let command = format!("apk-prologue --contract {input} {ID}");
         assert!(
             session
@@ -84,6 +90,12 @@ fn attach_contract_rejects_malformed_arguments_registrations_and_an_incomplete_a
     session
         .dispatch(&mut fs, 1000, HOME, ADD, no_entry)
         .unwrap();
+    let provider = format!("apk-prologue --providers 19 {ID}");
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, &provider, no_entry)
+            .is_err()
+    );
     let command = format!("apk-prologue --contract 19 {ID}");
     assert!(
         session

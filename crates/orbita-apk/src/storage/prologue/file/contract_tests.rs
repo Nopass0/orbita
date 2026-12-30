@@ -7,12 +7,18 @@ use crate::activity::prologue::checked_reference_paths;
 #[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
 fn verified_foss_attach_contract_scoped_to_one_installed_source() {
     const COMMAND: &str = "apk-prologue --contract 19 org.telegram.messenger.beta";
+    const PROVIDERS: &str = "apk-prologue --providers 19 org.telegram.messenger.beta";
     let (mut fs, source) = volume();
     let mut session = ProbeSession::default();
     let absent = |_: &Bootstrap| -> Result<(u32, String)> { panic!("unbound contract") };
     assert!(
         session
             .dispatch(&mut fs, 1000, "/", COMMAND, absent)
+            .is_err()
+    );
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, "/", PROVIDERS, absent)
             .is_err()
     );
     assert_eq!(source.calls.load(Ordering::Relaxed), 0);
@@ -65,6 +71,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
                     "/data/user/0/org.telegram.messenger.beta".into()
                 ))
             );
+            assert!(plan.provider_target()?.is_none());
             let image = plan.native_image()?;
             assert_eq!(image.code().len(), 6561);
             assert_eq!(image.starts.load(Ordering::Relaxed), 0);
@@ -107,6 +114,33 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
         })
         .unwrap();
     assert!(visited);
+    let mut constructed = false;
+    session.dispatch(&mut fs,1000,"/",PROVIDERS, |plan| {
+        constructed = true;
+        let initial=plan.provider_target()?.expect("signed startup");
+        let original=ordinary.native_image()?;
+        let full=plan.native_image()?;
+        assert!(full.code().starts_with(original.code()));
+        assert_eq!(full.code().len()-original.code().len(),336);
+        assert_eq!(full.starts.load(Ordering::Relaxed),0);
+        let (ids, pending)=initial.ids();
+        assert_eq!(ids,[12742,12743]);
+        assert_eq!(pending,12745);
+        assert_eq!(initial.construction().len(),2);
+        assert_eq!(initial.defaults(true).count(),14);
+        assert_eq!(initial.defaults(false).count(),2);
+        assert!(initial.kind(6742,true).is_err());
+        assert_eq!(initial.kind(6742,false)?, "I");
+        assert_eq!(initial.kind(6731,true)?, "[Ljava/lang/String;");
+        assert_eq!(initial.kind(6732,true)?, "Ljava/io/File;");
+        assert_eq!(initial.kind(6744,true)?, "Ljava/util/HashMap;");
+        assert!(plan.checked_attach_contract(19).is_err());
+        assert!(ordinary.provider_target()?.is_none());
+        assert_eq!(original.starts.load(Ordering::Relaxed),0);
+        std::println!("provider process has {} native bytes, two complete methods appended, no host entry",full.code().len());
+        Ok((0,String::new()))
+    }).unwrap();
+    assert!(constructed);
     assert_eq!(fs.revision(), version);
     assert!(ordinary.attach.as_ref().unwrap().contract.is_none());
     assert_eq!(ordinary.early.as_ref().unwrap().sdk, Some((45, 0)));

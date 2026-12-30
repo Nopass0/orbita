@@ -61,7 +61,14 @@ impl ProbeSession {
         // Explicit diagnostics never reuse a registration or a Phone
         // event. Drop the fresh plan and its scoped API with this command.
         #[cfg(feature = "stream-launch")]
-        if let Some(request) = line.strip_prefix("apk-prologue --contract ") {
+        if let Some((request, provider)) = line
+            .strip_prefix("apk-prologue --contract ")
+            .map(|s| (s, false))
+            .or_else(|| {
+                line.strip_prefix("apk-prologue --providers ")
+                    .map(|s| (s, true))
+            })
+        {
             let (api, id) = request.split_once(' ').ok_or(Error::Storage)?;
             let level = api.parse::<u8>().map_err(|_| Error::Framework)?;
             if !(4..=20).contains(&level) || format!("{level}") != api {
@@ -69,7 +76,11 @@ impl ProbeSession {
             }
             let mut plan = record::reopen_kind(fs, uid, id, record::Kind::Installation)?;
             record::current(fs, uid, &plan)?;
-            plan.request_attach_contract(level)?;
+            if provider {
+                plan.request_provider_contract(level)?;
+            } else {
+                plan.request_attach_contract(level)?;
+            }
             return Ok(run(&plan)?);
         }
         let install = line.strip_prefix("apk-prologue --install ");

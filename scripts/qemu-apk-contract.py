@@ -2,8 +2,10 @@
 
 The ordinary Phone card must first reach the original SDK 0 exception.
 The subsequent diagnostic enters the same signed methods with a scoped
-attach contract. It must stop before entering any ContentProvider.
+attach contract. With --providers the same process must also complete
+the first class initializer and constructor and stop before attachInfo.
 """
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +26,7 @@ APK, CERT, PACKAGE = base["APK"], base["CERT"], base["PACKAGE"]
 MARKER = base["MARKER"]
 REFUSED = "refused File unavailable in this home"
 END = "providers=4 pending before Application.onCreate. No provider or Activity."
+PENDING_ATTACH = "providers=4 pending before attachInfo. No provider published or Activity."
 UTILITY = base["UTILITY"]
 PROVIDERS = (
     (3, 1721, "Landroidx/core/content/FileProvider;"),
@@ -44,13 +47,17 @@ ROUTE = (
 )
 
 
-def counts(arm):
-    return base["totals"](arm, True)[0], sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
+def counts(arm, providers=False):
+    image = base["totals"](arm, True)[0]
+    calls, steps = sum(m[3] for m in ROUTE), sum(m[4] for m in ROUTE)
+    if providers:
+        return image + (480 if arm else 336), calls + 16, steps + 17
+    return image, calls, steps
 
 
-def expected(arm, level):
-    size, calls, steps = counts(arm)
-    return [
+def expected(arm, level, providers=False):
+    size, calls, steps = counts(arm, providers)
+    rows = [
         *base["expected"](arm, True)[:4],
         *(f"method={m} offset={at:#x} units={units} calls={n} steps={k} {owner}->{name}"
           for m, at, units, n, k, owner, name in ROUTE),
@@ -76,13 +83,21 @@ def expected(arm, level):
         f"provider info=4/6279 authority={PACKAGE}.call_sound_provider exported=true grantUriPermissions=false metadata=0",
         f"provider info=3/3384 authority={PACKAGE}.androidx-startup exported=false grantUriPermissions=false metadata=2",
         "provider xml=0x7f120007 res/xml/provider_paths.xml roots=4 no URI grants",
+    ]
+    if providers:
+        return rows + [
+            "provider constructed clinit=12742 calls=13 steps=13 init=12743 calls=3 steps=4 "
+            "writes=4 strings=2 files=1 maps=1 detached=true waiting=12745",
+            PENDING_ATTACH,
+        ]
+    return rows + [
         "provider bodies=3/1721 clinit=12742 init=12743 onCreate=12757 fields=16 "
         f"text_defaults=11 ops=19 code={568 if arm else 400} pending attachInfo=12745 no entry",
         END,
     ]
 
 
-def validate(text, arm, level):
+def validate(text, arm, level, providers=False):
     """Reject source-only registration, reordered events or mixed profiles."""
     require(level in (19, 20), "outside this signed package's supported diagnostic range")
     prefix, separator, suffix = text.partition(MARKER)
@@ -110,21 +125,23 @@ def validate(text, arm, level):
         elif MARKER in line:
             require(event is not None, "diagnostic before native entry")
             rows.append(line.split(MARKER, 1)[1].rstrip())
-    require(event == counts(arm), f"unexpected service accounting {event}")
-    require(rows == expected(arm, level), f"unexpected diagnostic report {rows}")
+    require(event == counts(arm, providers), f"unexpected service accounting {event}")
+    require(rows == expected(arm, level, providers), f"unexpected diagnostic report {rows}")
     if arm:
         arm_fixture.check_native(text)
     return {"architecture": "aarch64" if arm else "x86_64", "file_sha256": APK[2],
             "certificate_sha256": CERT, "ordinary_sdk": 0, "ordinary_exception": stream.CAUSE,
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
-            "completed_methods": len(ROUTE), "pending_providers": len(PROVIDERS),
+            "completed_methods": len(ROUTE) + (2 if providers else 0), "pending_providers": len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
-            "provider_methods_compiled": 3, "provider_code_bytes": 568 if arm else 400,
-            "provider_invoked": False, "uri_grants": 0,
+            "provider_methods_compiled": 2 if providers else 3,
+            "provider_code_bytes": (480 if arm else 336) if providers else (568 if arm else 400),
+            "provider_invoked": providers, "provider_attached": False, "provider_on_create": False,
+            "uri_grants": 0,
             "application_on_create": False, "activity": False}
 
 
-def exercise(phone, command, read, arm, level):
+def _exercise(phone, command, read, arm, level, providers=False):
     def log():
         return phone.log.read_text(errors="replace")
 
@@ -166,18 +183,19 @@ def exercise(phone, command, read, arm, level):
     mobile["developer_page"](phone, enable=True, prefix="contract-")
     tap(phone, 175, 298, 2)
     phone.frame("terminal", mobile["terminal_content"])
-    action = f"apk-prologue --contract {level} "
+    flag = "--providers" if providers else "--contract"
+    action = f"apk-prologue {flag} {level} "
     command(action + "missing.package")
     wait(REFUSED)
     phone.settle(2)
     phone.frame("missing")
     command(action + PACKAGE)
-    validate(wait(END), arm, level)
+    validate(wait(PENDING_ATTACH if providers else END), arm, level, providers)
     phone.settle(2)
     phone.frame("providers")
     require(read(ref) == receipt and read(copy) is None, "diagnostic modified the installation")
     require(read(f"/home/user/Android/.storage/{PACKAGE}.prs") is None, "unexpected private write")
-    return validate(log(), arm, level)
+    return validate(log(), arm, level, providers)
 
 
 def main():
@@ -185,6 +203,8 @@ def main():
     parser.set_defaults(stream_launch=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--contract", type=int, required=True, choices=(19, 20))
+    parser.add_argument("--providers", action="store_true",
+                        help="construct the first provider and stop before attachInfo")
     parser.add_argument("--verify-only", action="store_true")
     args = base["release"]["parse"](parser)
     apk = args.apk
@@ -194,6 +214,8 @@ def main():
     if args.verify_only:
         print("APK_CONTRACT_INPUT_PASS", APK[2])
         return
+
+    exercise = partial(_exercise, providers=args.providers)
 
     def seed(disk):
         subprocess.run([args.verifier.resolve(), "seed-android-prologue=" + str(apk.resolve()), disk],

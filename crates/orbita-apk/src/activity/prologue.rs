@@ -16,6 +16,8 @@ use core::fmt::Write;
 
 mod create;
 mod early;
+#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+mod provider;
 #[cfg(any(test, feature = "startup-probe"))]
 pub(crate) use early::Contract;
 #[cfg(all(test, feature = "stream-launch"))]
@@ -34,7 +36,8 @@ pub enum StreamStop {
     Attached,
     /// Manifest providers still need to start before Application.onCreate.
     Providers {
-        /// Active declarations. No provider has been published or entered.
+        /// Active declarations. A diagnostic may have constructed the first
+        /// instance without publishing or authorizing any provider.
         count: usize,
     },
     /// The entire onCreate callback returned. No Activity has been entered.
@@ -149,6 +152,8 @@ struct Event<'a> {
     implements: Option<bool>,
     context: Option<Context<'a>>,
     early: Option<early::Runtime>,
+    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+    provider: Option<provider::State>,
 }
 
 impl<'a> Event<'a> {
@@ -165,6 +170,8 @@ impl<'a> Event<'a> {
             implements: None,
             context: None,
             early: None,
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            provider: None,
         }
     }
 
@@ -674,6 +681,9 @@ impl<'a> Event<'a> {
             }
             out.push('\n');
         }
+        #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+        let mut calls = self.provider.as_ref().map_or(0, provider::State::calls);
+        #[cfg(not(all(feature = "stream-launch", any(test, feature = "startup-probe"))))]
         let mut calls = 0;
         for row in &self.entries {
             let b = &plan.bindings[row.index];
@@ -791,6 +801,12 @@ impl<'a> Event<'a> {
                         && let Some(catalog) = &plan.loader()?.providers
                     {
                         catalog.report(plan, &mut out)?;
+                    }
+                    #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+                    if let Some(runtime) = &self.provider {
+                        runtime.report(plan.provider_target()?.ok_or(Bad)?, &mut out)?;
+                        write!(out,"APK prologue providers={} pending before attachInfo. No provider published or Activity.",names.len()).map_err(|_|Bad)?;
+                        return Ok(out);
                     }
                     write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;
                 }

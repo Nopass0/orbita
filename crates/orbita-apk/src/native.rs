@@ -139,11 +139,20 @@ impl Image {
     }
 
     pub(crate) fn compile(methods: &[Option<Method>]) -> Result<Self> {
+        Self::compile_with(methods, &[])
+    }
+
+    // Preserve every existing method number and trap PC. The additional
+    // methods are in the very same process and share its single fuel budget.
+    pub(crate) fn compile_with(
+        methods: &[Option<Method>],
+        tail: &[Option<Method>],
+    ) -> Result<Self> {
         let mut code = Vec::new();
         emit::gate(&mut code, 0);
         emit::gate(&mut code, u32::MAX);
-        let mut sites = Vec::with_capacity(methods.len());
-        for body in methods {
+        let mut sites = Vec::with_capacity(methods.len().checked_add(tail.len()).ok_or(Bad)?);
+        for body in methods.iter().chain(tail) {
             sites.push(match body {
                 Some(method) => emit::method(&mut code, method)?,
                 None => Vec::new(),

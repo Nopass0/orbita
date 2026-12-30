@@ -16,6 +16,10 @@ impl Event<'_> {
         let attach = self.plan.attach.as_ref().ok_or(Bad)?;
         let lifecycle = attach.lifecycle.as_ref().ok_or(Bad)?;
         if !lifecycle.providers.is_empty() {
+            #[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+            if let Some(target) = self.plan.provider_target()? {
+                self.construct_provider(target)?;
+            }
             self.phase = Phase::ProvidersPending;
             return Ok(StreamStop::Providers {
                 count: lifecycle.providers.len(),

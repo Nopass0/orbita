@@ -1676,6 +1676,37 @@ python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$
 python3 -B scripts/qemu-apk-contract.py --contract 19 --apk "$APK" --verifier "$VERIFIER" --arm --ram 768 --image "$IMAGE" --out "$OUT/contract-arm"
 ```
 
+### Вызов конструктора первого провайдера
+
+После явной установки тестовый терминал принимает
+`apk-prologue --providers 19 org.telegram.messenger.beta`.
+Команда заново проверяет файл, установку и контракт attach.
+Запрос не применим к сеансу карточки, к исходному файлу без установки
+или к уже созданному машинному образу. В обычном запуске и в
+`--contract` исполняемый код провайдера в процесс не попадает.
+
+[Загрузчик](../crates/orbita-apk/src/dex/read/api/provider_start.rs)
+добавляет в конец того же образа только статический и экземплярный
+конструкторы. Входы приложения и его исходные номера методов
+сохраняются. После успешного `attachBaseContext` в этом же процессе
+с общим лимитом инструкций [Orbita](../crates/orbita-apk/src/activity/prologue/provider.rs)
+обслуживает обращения к полям, массиву строк, лексическому имени
+`java.io.File`, пустой карте и конструктору `ContentProvider`.
+Эти объекты принадлежат одному запуску. Путь `/` остаётся именем внутри
+Android API. Его создание не открывает корневой каталог OrbitaFS.
+Вход в методы после отзыва источника запрещён.
+
+Следующая граница — вызов `attachInfo` на созданном экземпляре.
+Собственный контекст провайдера ещё не привязан, URI не опубликованы,
+методы `onCreate` провайдера и Application и запуск Activity ожидают.
+Тестовый сценарий проверяет, что ни один из этих шагов не объявлен
+завершённым.
+
+```sh
+python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/provider-x86"
+python3 -B scripts/qemu-apk-contract.py --providers --contract 19 --apk "$APK" --verifier "$VERIFIER" --arm --ram 768 --image "$IMAGE" --out "$OUT/provider-arm"
+```
+
 ### От привязанного контекста к Application.onCreate
 
 [Обработчик запуска](../crates/orbita-apk/src/activity/prologue/create.rs)

@@ -1,6 +1,6 @@
 //! A bounded projection of the first paths provider in the same signed
-//! class path. It has a separate DEX namespace. Nothing here adds entries
-//! to the Application image or skips an unresolved attachInfo override.
+//! class path. Only a fresh provider experiment can map the initializer
+//! and constructor. onCreate waits for the actual attachInfo override.
 use super::*;
 use core::fmt::Write;
 #[path = "provider_start/lower.rs"]
@@ -20,7 +20,7 @@ const MAX_FIELDS: usize = 32;
 const MAX_IMPORTS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Initial {
+pub(crate) enum Initial {
     Null,
     Int(i32),
     Text(u16),
@@ -34,14 +34,14 @@ struct Field {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Service {
+pub(crate) enum Service {
     Base,
     File,
     Map,
 }
 
 impl Service {
-    fn owner(self) -> &'static str {
+    pub(crate) fn owner(self) -> &'static str {
         match self {
             Self::Base => PROVIDER,
             Self::File => PATH,
@@ -317,7 +317,7 @@ impl ProviderStart {
         })
     }
 
-    pub(crate) fn describe(&self, class: ClassLocation<'_>, out: &mut String) -> Result<()> {
+    fn check_class(&self, class: ClassLocation<'_>) -> Result<()> {
         if class.file != self.file
             || class.type_id != self.ty
             || class.descriptor != self.owner
@@ -326,6 +326,11 @@ impl ProviderStart {
         {
             return Err(Bad);
         }
+        Ok(())
+    }
+
+    pub(crate) fn describe(&self, class: ClassLocation<'_>, out: &mut String) -> Result<()> {
+        self.check_class(class)?;
         let image = crate::native::Image::compile(&self.methods)?;
         let ops = self
             .methods
@@ -370,5 +375,99 @@ impl ProviderStart {
             std::println!("provider body sizes without entry x86_64/aarch64 {sizes:?}");
         }
         Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "startup-probe"))]
+impl Bootstrap {
+    // A cached image is immutable. A request for more code may be made
+    // only on a fresh plan before any process has received it.
+    pub(crate) fn request_provider_contract(&mut self, api: u8) -> Result<()> {
+        if self.image.get().is_some() {
+            return Err(Error::Framework);
+        }
+        let mut contract = self.checked_attach_contract(api)?;
+        self.first_provider()?;
+        contract.construct_provider = true;
+        self.attach.as_mut().ok_or(Bad)?.contract = Some(contract);
+        Ok(())
+    }
+
+    fn first_provider(&self) -> Result<&ProviderStart> {
+        let loader = self.loader()?;
+        let attach = self.attach.as_ref().ok_or(Bad)?;
+        let catalog = loader.providers.as_ref().ok_or(Error::Framework)?;
+        let name = catalog.first_paths_class().ok_or(Error::Framework)?;
+        let start = catalog.initial.as_ref().ok_or(Error::Framework)?;
+        let file = attach.file.as_ref().ok_or(Error::Storage)?;
+        if !file.installed_reference()
+            || file.installed_size()? != attach.source.size
+            || attach
+                .lifecycle
+                .as_ref()
+                .and_then(|l| l.providers.first())
+                .map(String::as_str)
+                != Some(name)
+        {
+            return Err(Error::Changed);
+        }
+        start.check_class(loader.lookup(name)?.ok_or(Bad)?)?;
+        Ok(start)
+    }
+
+    pub(crate) fn provider_target(&self) -> Result<Option<&ProviderStart>> {
+        if self
+            .attach
+            .as_ref()
+            .and_then(|a| a.contract)
+            .is_some_and(|c| c.construct_provider)
+        {
+            self.first_provider().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(any(test, feature = "startup-probe"))]
+impl ProviderStart {
+    pub(crate) fn construction(&self) -> &[Option<Method>] {
+        &self.methods[..2]
+    }
+
+    pub(crate) fn ids(&self) -> ([u16; 2], u16) {
+        ([self.ids[0], self.ids[1]], self.attach)
+    }
+    pub(crate) fn defaults(&self, shared: bool) -> impl Iterator<Item = (u16, Initial)> + '_ {
+        self.scope
+            .fields
+            .iter()
+            .filter(move |(_, f)| f.shared == shared)
+            .map(|(&id, f)| (id, f.value))
+    }
+    pub(crate) fn kind(&self, id: u16, shared: bool) -> Result<&str> {
+        self.scope
+            .fields
+            .get(&id)
+            .filter(|f| f.shared == shared)
+            .map(|f| f.kind.as_str())
+            .ok_or(Bad)
+    }
+    pub(crate) fn object(&self, ty: u16) -> Result<Service> {
+        self.scope.external.get(&ty).copied().ok_or(Bad)
+    }
+    pub(crate) fn service(&self, method: usize) -> Result<Service> {
+        self.scope
+            .constructors
+            .get(&u16::try_from(method).map_err(|_| Bad)?)
+            .copied()
+            .ok_or(Bad)
+    }
+    pub(crate) fn text(&self, id: u16) -> Result<&str> {
+        self.scope
+            .strings
+            .get(id as usize)
+            .map(|(_, s)| s.as_str())
+            .ok_or(Bad)
     }
 }

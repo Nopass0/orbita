@@ -18,6 +18,8 @@ mod provider_start;
 pub(crate) use early::{Cell, Early, ObjectKind, Service};
 #[cfg(feature = "stream-launch")]
 pub(crate) use provider_start::ProviderStart;
+#[cfg(all(feature = "stream-launch", any(test, feature = "startup-probe")))]
+pub(crate) use provider_start::{Initial as ProviderValue, Service as ProviderService};
 #[path = "bootstrap_checks.rs"]
 mod checks;
 #[cfg(test)]
@@ -125,7 +127,14 @@ impl Bootstrap {
         if let Some(image) = self.image.get() {
             return Ok(image);
         }
-        let image = crate::native::Image::compile(&self.methods)?;
+        #[cfg(any(test, feature = "startup-probe"))]
+        let tail = self
+            .provider_target()?
+            .map(ProviderStart::construction)
+            .unwrap_or_default();
+        #[cfg(not(any(test, feature = "startup-probe")))]
+        let tail = &[];
+        let image = crate::native::Image::compile_with(&self.methods, tail)?;
         check()?;
         self.image.set(image).map_err(|_| Error::State)?;
         self.image.get().ok_or(Error::State)

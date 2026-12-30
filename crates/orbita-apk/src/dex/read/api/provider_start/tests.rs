@@ -167,3 +167,42 @@ fn provider_initialization_preserves_large_string_ids_and_rejects_truncation() {
         );
     }
 }
+
+impl ProviderStart {
+    // Service-only tests use no APK, generated entry points or special
+    // production class names. The signed test exercises the reader itself.
+    pub(crate) fn test_bindings() -> Self {
+        let mut scope = Scope {
+            strings: vec![(70000, String::from("/")), (70001, String::from("entry"))],
+            ..Default::default()
+        };
+        for (id, kind, shared, value) in [
+            (1, MAP, true, Initial::Null),
+            (2, PATH, true, Initial::Null),
+            (3, STRINGS, true, Initial::Null),
+            (4, "I", false, Initial::Int(0)),
+            (5, STRING, true, Initial::Text(1)),
+        ] {
+            scope.fields.insert(
+                id,
+                Field {
+                    name: alloc::format!("field{id}"),
+                    kind: kind.into(),
+                    shared,
+                    value,
+                },
+            );
+        }
+        scope.constructors.insert(10, Service::File);
+        scope.constructors.insert(11, Service::Map);
+        Self {
+            file: 2,
+            ty: 1,
+            owner: "Llocal/Example;".into(),
+            ids: [20, 21, 22],
+            methods: [None, None, None],
+            scope,
+            attach: 23,
+        }
+    }
+}

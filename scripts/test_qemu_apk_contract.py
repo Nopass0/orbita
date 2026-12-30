@@ -24,16 +24,16 @@ def event(arm, pid, values):
     return f"native: Android ring3 pid={pid} {value} elapsed_ms=1"
 
 
-def lines(arm, level):
+def lines(arm, level, providers=False):
     records = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY] if arm else ["UEFI entry reached"]
     records += [
         "APK stream Install elapsed_ms=Some(100) result=Ok(None)",
         event(arm, 7, probe["base"]["totals"](arm, True)),
         "APK stream Open elapsed_ms=Some(3) result=" + probe["stream"].THROWN,
         "APK prologue refused File unavailable in this home",
-        event(arm, 8, (8932 if arm else 6561, 88, 113)),
+        event(arm, 8, (9412 if arm else 6897, 104, 130) if providers else (8932 if arm else 6561, 88, 113)),
     ]
-    return records + ["APK prologue " + line for line in probe["expected"](arm, level)]
+    return records + ["APK prologue " + line for line in probe["expected"](arm, level, providers)]
 
 
 class Contract(unittest.TestCase):
@@ -84,6 +84,32 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["uri_grants"], 0)
                 self.assertFalse(result["application_on_create"])
                 self.assertFalse(result["activity"])
+
+    def test_provider_construction_follows_attach_and_never_claims_on_create(self):
+        for arm in (False, True):
+            for level in (19, 20):
+                text = "\n".join(lines(arm, level, True))
+                with redirect_stdout(StringIO()):
+                    result = probe["validate"](text, arm, level, True)
+                self.assertEqual(result["completed_methods"], 15)
+                self.assertEqual(result["calls"], 104)
+                self.assertEqual(result["steps"], 130)
+                self.assertEqual(result["provider_code_bytes"], 480 if arm else 336)
+                self.assertTrue(result["provider_invoked"])
+                self.assertFalse(result["provider_attached"])
+                self.assertFalse(result["provider_on_create"])
+                with self.assertRaises(RuntimeError):
+                    probe["validate"](text, arm, level)
+                for a, b in [
+                    ("calls=104", "calls=88"), ("steps=130", "steps=113"),
+                    ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
+                    ("writes=4 strings=2", "writes=4 strings=0"), ("maps=1", "maps=0"),
+                    ("detached=true", "detached=false"), ("waiting=12745", "waiting=12757"),
+                    ("pending before attachInfo", "published"),
+                ]:
+                    self.assertIn(a, text)
+                    with self.subTest(a=a, b=b), self.assertRaises(RuntimeError):
+                        probe["validate"](text.replace(a, b, 1), arm, level, True)
 
     def test_reject_omitted_duplicate_or_mixed_events(self):
         for arm in (False, True):

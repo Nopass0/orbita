@@ -121,7 +121,11 @@ impl Catalog {
             )
             .map_err(|_| Bad)?;
         }
-        if let Some(initial) = &self.initial {
+        #[cfg(any(test, feature = "startup-probe"))]
+        let constructing = plan.provider_target()?.is_some();
+        #[cfg(not(any(test, feature = "startup-probe")))]
+        let constructing = false;
+        if !constructing && let Some(initial) = &self.initial {
             let class = loader
                 .lookup(self.first_paths_class().ok_or(Bad)?)?
                 .ok_or(Bad)?;
