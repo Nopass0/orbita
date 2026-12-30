@@ -1,0 +1,206 @@
+"""Check the independent desktop client profile without a network or vendor binaries."""
+from hashlib import sha256
+import importlib.util
+import io
+from pathlib import Path
+import runpy
+import shutil
+from types import SimpleNamespace
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import desktop_release as release
+import discord_client as client
+import discord_client_release as bundle
+
+
+TRIAL = runpy.run_path(str(Path(__file__).with_name("qemu-desktop-release.py")))
+PROFILE = bundle.PROFILE
+
+
+def pin(body):
+    return len(body), sha256(body).hexdigest()
+
+
+@unittest.skipUnless(importlib.util.find_spec("brotli"), "requires python3-brotli")
+class ClientDelivery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.app = b"unexecuted test input".ljust((1 << 20) + 1, b"0")
+        self.asset = b"resource"
+        self.main = ("files/" + bundle.NAME, self.app, 0o755)
+        self.data = ("files/locales/en-US.pak", self.asset, 0o644)
+        self.assets = {"locales/en-US.pak": pin(self.asset)}
+        table = sha256()
+        for i in range(0, len(self.app), 4096):
+            table.update(sha256(self.app[i:i+4096]).digest())
+        self.enterContext(patch.multiple(bundle, PROGRAM=pin(self.app),
+                                         PAGE_TABLE_SHA256=table.hexdigest(), ASSETS=self.assets))
+        self.enterContext(patch.dict(release.DATA, {PROFILE: {"locales/en-US.pak": len(self.asset)}}))
+
+    def stage(self, *entries, resources=True, extra=0):
+        import brotli
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as archive:
+            for name, value, mode in entries:
+                info = tarfile.TarInfo(name)
+                info.mode = mode
+                if isinstance(value, bytes):
+                    info.size = len(value)
+                    archive.addfile(info, io.BytesIO(value))
+                else:
+                    info.type, info.linkname = value
+                    archive.addfile(info)
+        compressed = brotli.compress(raw.getvalue(), quality=1)
+        size, digest = pin(compressed)
+
+        def download(url, hosts, path, limit):
+            self.assertEqual((url, hosts, limit), (client.URL, (client.HOST,), client.PACKED))
+            path.write_bytes(compressed)
+            return dict(host=client.HOST, bytes=size, sha256=digest)
+
+        spec = (digest, size, bundle.NAME, len(self.app))
+        with patch.object(client.upstream, "download", download), patch.object(client, "SHA256", digest), \
+                patch.object(bundle, "PACKED", size + extra), patch.dict(release.PROGRAMS, {PROFILE: spec}):
+            return release.download(PROFILE, self.root, resources=resources)
+
+    def test_selected_program_and_read_only_data_only(self):
+        program = self.stage(self.main, self.data, ("files/chrome-sandbox", b"exec", 0o755),
+                             ("files/app.node", b"plugin", 0o755), ("files/resources/app.asar", b"JS", 0o644))
+        self.assertEqual(program.read_bytes(), self.app)
+        self.assertFalse(program.stat().st_mode & 0o111)
+        rows = release.resources_for(PROFILE, program)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][2].read_bytes(), self.asset)
+        self.assertEqual({p.name for p in self.root.iterdir()}, {bundle.NAME, bundle.NAME + ".files"})
+        key = TRIAL["BUILD"]["program_path"](program)
+        [(_, path)] = TRIAL["BUILD"]["resource_files"]([program], rows)
+        pins = {key: pin(self.app), path: pin(self.asset)}
+        spec = ("", 0, bundle.NAME, len(self.app))
+        with patch.dict(release.PROGRAMS, {PROFILE: spec}):
+            verify = TRIAL["verify_inputs"]
+            verify(pins, PROFILE, program, rows)
+            for changed in ({**pins, "/programs/other": pin(self.app)}, {key: pin(self.app)}):
+                with self.assertRaises(ValueError):
+                    verify(changed, PROFILE, program, rows)
+            # A replacement cannot authorize itself by matching the FAT readback.
+            for file, name in [(program, key), (rows[0][2], path)]:
+                original = file.read_bytes()
+                altered = bytes(len(original))
+                file.write_bytes(altered)
+                with self.assertRaises(ValueError):
+                    verify({**pins, name: pin(altered)}, PROFILE, program, rows)
+                file.write_bytes(original)
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("mcopy", "mmd", "mkfs.fat")),
+                         "needs mtools and dosfstools")
+    def test_offline_boot_uses_its_own_fat_and_both_indexes(self):
+        from test_make_live_usb import sample_efi
+        program = self.stage(self.main, self.data)
+        loader = self.root / "boot.efi"
+        loader.write_bytes(sample_efi() + b"usb: protected BOT capacity=")
+        for file, suffix in [("desktop.tar", ""), ("desktop.idx", "-index"),
+                             ("extra.tar", "-extra"), ("extra.idx", "-extra-index")]:
+            data = file.encode("ascii")
+            (self.root / file).write_bytes(data)
+            (self.root / f"source-desktop{suffix}.lock").write_text("%d %s\n" % pin(data))
+        opts = SimpleNamespace(app=PROFILE, resources=True, offline_page=False, efi=loader,
+                               updater_root=None, crashpad_root=None, widget=False,
+                               system=self.root / "desktop.tar", index=self.root / "desktop.idx",
+                               extra=self.root)
+        image = self.root / "boot.img"
+        build = TRIAL["BUILD"]
+
+        def inspect(args, callback, **flags):
+            self.assertIs(args, opts)
+            self.assertTrue(flags["usb_boot"])
+            self.assertFalse(flags["network"])
+            args.pkg(image)
+            with self.assertRaises(ValueError):
+                args.pkg(image)
+            target = "/programs/" + bundle.NAME
+            self.assertEqual(build["readback"](image, target), pin(self.app))
+            self.assertEqual(build["readback"](image, target + ".files/locales/en-US.pak"), pin(self.asset))
+
+        spec = ("", 0, bundle.NAME, len(self.app))
+        boot = TRIAL["boot"]
+        with patch.dict(boot.__globals__, run=inspect), \
+                patch.dict(build["build"].__globals__, PROFILE=self.root, EXTRA_PROFILE=self.root), \
+                patch.dict(release.PROGRAMS, {PROFILE: spec}):
+            boot(opts, program)
+        self.assertTrue(image.is_file())
+
+    def test_program_only_and_no_launcher_tool(self):
+        for extra in ({"tools": True}, {"crashpad": True}, {"widget": True}):
+            with patch.object(client.upstream, "download") as fetch, self.assertRaises(ValueError):
+                release.download(PROFILE, self.root, resources=True, **extra)
+            fetch.assert_not_called()
+        program = self.stage(self.main, self.data, resources=False)
+        self.assertEqual(list(self.root.iterdir()), [program])
+        self.assertEqual(program.read_bytes(), self.app)
+
+    def test_bad_mode_alias_missing_member_or_changed_bytes_publish_nothing(self):
+        a, d = self.main[0], self.data[0]
+        for entries in [
+                [self.main], [self.data], [self.main, self.data, self.data],
+                [self.main, ("other/locales/en-US.pak", self.asset, 0o644)],
+                [self.main, ("files/../locales/en-US.pak", self.asset, 0o644)],
+                [(a, self.app, 0o644), self.data], [(a, self.app, 0o4755), self.data],
+                [(a, (tarfile.SYMTYPE, "other"), 0o755), self.data],
+                [self.main, (d, (tarfile.LNKTYPE, a), 0o644)],
+                [self.main, (d, self.asset, 0o755)], [self.main, (d, b"modified", 0o644)],
+                [(a, self.app[:-1] + b"x", 0o755), self.data]]:
+            with self.subTest(names=[p[0] for p in entries]), self.assertRaises(ValueError):
+                self.stage(*entries)
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_no_unapproved_table_length_or_output_alias(self):
+        with patch.object(bundle, "PAGE_TABLE_SHA256", "0" * 64), self.assertRaises(ValueError):
+            self.stage(self.main, self.data)
+        with patch.object(client, "unpack") as unpack, self.assertRaises(ValueError):
+            self.stage(self.main, self.data, extra=1)
+        unpack.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+        target = self.root / "target"
+        target.write_bytes(b"keep")
+        (self.root / bundle.NAME).symlink_to(target)
+        with self.assertRaises(FileExistsError):
+            self.stage(self.main, resources=False)
+        self.assertEqual(target.read_bytes(), b"keep")
+
+    def test_selected_names_can_be_at_the_root_without_a_host_prefix(self):
+        program = self.stage(("./" + bundle.NAME, self.app, 0o755), ("locales/en-US.pak", self.asset, 0o644))
+        self.assertEqual(program.read_bytes(), self.app)
+
+
+class Linkage(unittest.TestCase):
+    def test_classifies_only_bounded_dynamic_strings_with_no_path_disclosure(self):
+        with tempfile.TemporaryDirectory() as location:
+            path = Path(location) / "image"
+            strings = b"\0ld-linux-x86-64.so.2\0libc.so.6\0$ORIGIN\0/tmp/private\0"
+            linker, libc = strings.index(b"ld-"), strings.index(b"libc.")
+            origin, other = strings.index(b"$"), strings.index(b"/")
+            span = dict(flags=4, offset=512, stored=len(strings), relative=4096)
+
+            def probe(*tags, owner=span):
+                fields = [(1, linker), (1, libc), (1, libc), (5, 4096), (10, len(strings)), *tags, (0, 0)]
+                data = b"".join(client.source_layout.TAG.pack(*row) for row in fields)
+                layout = dict(pie=True, spans=[owner], dynamic=dict(offset=0, bytes=len(data), needed=3))
+                path.write_bytes(data.ljust(512, b"\0") + strings)
+                return client.linkage(path, layout)
+
+            self.assertEqual(probe((15, origin)), dict(needed=3, linker=1, repeated=1, rpath="origin",
+                                                       flags_accepted=True, flags1_accepted=False,
+                                                       runpath="absent", suffix_bytes=len(strings) - 1))
+            self.assertTrue(probe((0x6FFFFFFB, 0x08000001))["flags1_accepted"])
+            self.assertFalse(probe((30, 9))["flags_accepted"])
+            self.assertEqual(probe((29, origin))["runpath"], "origin")
+            result = probe((15, other))
+            self.assertEqual(result["rpath"], "other")
+            self.assertNotIn("private", repr(result))
+            self.assertEqual(probe((15, len(strings)))["rpath"], "invalid")
+            self.assertIsNone(probe((15, origin), (15, other)))
+            self.assertIsNone(probe(owner=dict(span, flags=6)))
+            self.assertIsNone(probe(owner=dict(span, stored=len(strings)-1)))

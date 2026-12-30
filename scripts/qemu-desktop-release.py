@@ -24,6 +24,7 @@ import desktop_setup
 import desktop_usb
 import desktop_usb_reads
 import desktop_vcpu
+import discord_client
 from gui_fixture import actions, arguments, changed, run
 
 
@@ -295,6 +296,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
 
     def save():
         try:
+            if app == release.bundle.PROFILE:
+                report["linkage"] = discord_client.linkage(program)
             if trace is not None:
                 report["usb_reads"] = trace.result(pins, sectors, reads)
         finally:
@@ -400,6 +403,8 @@ def verify_inputs(pins, app, program, resources, tools=(), *, widget=None):
         if (source.stat().st_size, release.deb.digest(source)) != release.private.WIDGET_PIN:
             raise ValueError("incorrect browser library")
         expected[path] = release.private.WIDGET_PIN
+    if app == release.bundle.PROFILE:
+        release.bundle.check_medium(expected, resources)
     if expected != {name: pin for name, pin in pins.items() if name.startswith("/programs/")}:
         raise ValueError("unexpected program or data on USB")
 
@@ -476,8 +481,9 @@ if __name__ == "__main__":
     roots.add_argument("--crashpad-root", type=Path, help="folder created by desktop_release.py --with-crashpad")
     roots.add_argument("--updater-root", type=Path, help="folder created by desktop_release.py --with-updater")
     args = parser.parse_args()
-    if any(bool(path) != (args.app == "yandex") for path in (args.system, args.index, args.extra)):
-        parser.error("only Yandex needs the two complete indexed volumes")
+    indexed = args.app in ("yandex", release.bundle.PROFILE)
+    if any(bool(path) != indexed for path in (args.system, args.index, args.extra)):
+        parser.error("only Yandex and the Discord client need both complete indexed volumes")
     if message := page_requirements(args):
         parser.error(message)
     if args.retain_resources and (not args.resources or args.paired_efi or args.resource_pair):

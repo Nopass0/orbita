@@ -12,6 +12,7 @@ import tempfile
 
 import deb_command as deb
 import desktop_tool as private
+import discord_client_release as bundle
 import upstream_apps as upstream
 
 
@@ -21,8 +22,9 @@ RUNTIME = {
     "libpthread.so.0": ("deb-libc6", "9944f6b3c862962dfe1dfffb364a0f4ed185562182695e1f31f1b20574d4dff6"),
     "libxkbcommon.so.0": ("deb-libxkbcommon0", "71751af41200831b41353c00daf04c320fbd40a070725030dba6c2d10593b7f2"),
 }
-# Keys in the Debian archive are always relative, never host paths.
+# Archive keys are always relative, never host paths.
 PROGRAMS = {
+    bundle.PROFILE: (bundle.SHA256, bundle.PACKED, bundle.NAME, bundle.PROGRAM[0]),
     "discord": (upstream.DISCORD_SHA256, upstream.DISCORD_SIZE,
                 upstream.DISCORD_PROGRAM, upstream.DISCORD_FILES["discord"]),
     "yandex": (upstream.YANDEX_SHA256, 216_719_572, "/opt/yandex/browser/yandex_browser", 307_981_736),
@@ -51,6 +53,7 @@ def runtime(cache, tool, destination, *, fetch=False):
 # Selected *data* from the same reviewed packages, not a second executable.
 # The USB test uses one 100% display. Leave out the optional 200% assets.
 DATA = {
+    bundle.PROFILE: {name: pin[0] for name, pin in bundle.ASSETS.items()},
     "discord": {"launcher.conf": 60},
     "yandex": {
         "browser_100_percent.pak": 6_941_041,
@@ -76,7 +79,8 @@ def _transfer(stream, item, size, output):
             raise ValueError("oversized release member")
 
 
-def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None, widget=False):
+def copy_member(package, entry, size, output, *, data=None, directory=None, pair=None, widget=False,
+                members=None):
     """Stream one executable and an optional fixed manifest without extracting archive paths."""
     key = PurePosixPath(entry.removeprefix("/"))
     pending = {key: size}
@@ -128,7 +132,7 @@ def copy_member(package, entry, size, output, *, data=None, directory=None, pair
             with (directory / pair.name).open("xb") as dest:
                 _transfer(stream, item, length, dest)
 
-    deb.archive_members(package, visit)
+    (members or deb.archive_members)(package, visit)
     if seen != expected.keys():
         raise ValueError("missing data member")
     if pending:
@@ -174,6 +178,27 @@ def tools_for(app, program):
     return [(pair.owner, pair.name, child)]
 
 
+def _download_deb(app, root, size, digest):
+    url, hosts, package_name = upstream.OFFICIAL[app]
+    if app == "yandex":
+        index = root / "Packages.gz"
+        upstream.download(url, hosts, index, upstream.INDEX)
+        url, indexed_size, indexed_digest = upstream.yandex_entry(index)
+        if (indexed_size, indexed_digest) != (size, digest):
+            raise ValueError("unreviewed repository version")
+    package = root / "package.deb"
+    upstream.download(url, hosts, package, size)
+    if package.stat().st_size != size or deb.digest(package) != digest:
+        raise ValueError("package does not match the pinned release")
+    if app == "discord":
+        upstream.discord_release(package)
+    else:
+        info = deb.control(package)
+        if (info.get("Package"), info.get("Architecture")) != (package_name, "amd64"):
+            raise ValueError("different desktop package")
+    return package
+
+
 def download(app, folder, *, resources=False, tools=False, crashpad=False, widget=False):
     if widget and not crashpad:
         raise ValueError("browser module requires the reviewed browser with crash handler")
@@ -182,30 +207,18 @@ def download(app, folder, *, resources=False, tools=False, crashpad=False, widge
     if crashpad and (app != "yandex" or not resources):
         raise ValueError("crash handler requires the reviewed browser with data")
     digest, size, entry, length = PROGRAMS[app]
-    url, hosts, package_name = upstream.OFFICIAL[app]
     path = folder / Path(entry).name
     with tempfile.TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
-        if app == "yandex":
-            index = root / "Packages.gz"
-            upstream.download(url, hosts, index, upstream.INDEX)
-            url, indexed_size, indexed_digest = upstream.yandex_entry(index)
-            if (indexed_size, indexed_digest) != (size, digest):
-                raise ValueError("unreviewed repository version")
-        package = root / "package.deb"
-        upstream.download(url, hosts, package, size)
-        if package.stat().st_size != size or deb.digest(package) != digest:
-            raise ValueError("package does not match the pinned release")
-        if app == "discord":
-            upstream.discord_release(package)
-        else:
-            info = deb.control(package)
-            if (info.get("Package"), info.get("Architecture")) != (package_name, "amd64"):
-                raise ValueError("different desktop package")
+        distro = app == bundle.PROFILE
+        package = bundle.fetch(root) if distro else _download_deb(app, root, size, digest)
         manifest = DATA[app] if resources else {}
         pair = private.for_owner(path.name) if tools or crashpad else None
         with (root / "program").open("xb") as out:
-            copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair, widget=widget)
+            copy_member(package, entry, length, out, data=manifest, directory=root, pair=pair,
+                        widget=widget, members=bundle.members if distro else None)
+        if distro:
+            bundle.verify(root, manifest)
         if pair:
             publish_pair(pair, root, folder)
             if widget:

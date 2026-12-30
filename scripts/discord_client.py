@@ -1,4 +1,4 @@
-"""Static inventory of a pinned official desktop archive. No code or scripts are run."""
+"""Static inventory of a pinned official desktop archive. Application code is never executed."""
 import argparse
 import hashlib
 import json
@@ -31,7 +31,7 @@ DATA = ("icudtl.dat", "resources.pak", "snapshot_blob.bin", "v8_context_snapshot
 
 
 def unpack(source, output):
-    # Ubuntu's python3-brotli is only needed by this standalone inspection.
+    # Ubuntu's python3-brotli is only needed when working with the Brotli distribution.
     import brotli
     decoder = brotli.Decompressor()
     total = 0
@@ -47,6 +47,57 @@ def unpack(source, output):
         raise ValueError("incomplete compressed client")
     output.seek(0)
     return total
+
+
+def linkage(path, layout=None):
+    """Report shapes only. Search strings never become paths or launch policy."""
+    layout = layout or source_layout.summarize(path)
+    dynamic = (layout or {}).get("dynamic")
+    if not dynamic or not layout["pie"] or not 1 <= dynamic["needed"] <= 64:
+        return None
+    with path.open("rb") as stream:
+        stream.seek(dynamic["offset"])
+        rows = stream.read(dynamic["bytes"])
+        if len(rows) != dynamic["bytes"]:
+            return None
+        entries = {tag: [] for tag in (1, 5, 10, 15, 29, 30, 0x6FFFFFFB)}
+        for tag, value in source_layout.TAG.iter_unpack(rows):
+            if not tag:
+                break
+            if tag in entries:
+                entries[tag].append(value)
+        if (len(entries[1]) != dynamic["needed"] or len(entries[5]) != 1 or len(entries[10]) != 1
+                or any(len(entries[key]) > 1 for key in (15, 29, 30, 0x6FFFFFFB))):
+            return None
+        length = entries[10][0]
+        owner = source_layout.owner(layout["spans"], entries[5][0], length)
+        if owner is None or layout["spans"][owner["owner"]]["flags"] != 4:
+            return None
+        start = layout["spans"][owner["owner"]]["offset"] + owner["before"]
+
+        def string(offset):
+            if not 0 < offset < length:
+                return None
+            stream.seek(start + offset)
+            raw, end, _ = stream.read(min(256, length - offset)).partition(b"\0")
+            return raw if end else None
+
+        def search(tag):
+            if not entries[tag]:
+                return "absent"
+            value = string(entries[tag][0])
+            return {b"$ORIGIN": "origin", b"${ORIGIN}": "braced_origin", None: "invalid"}.get(value, "other")
+
+        names = [string(offset) for offset in entries[1]]
+        if not all(names):
+            return None
+        flags = next(iter(entries[30]), 0)
+        flags1 = next(iter(entries[0x6FFFFFFB]), 0)
+        return dict(needed=len(names), repeated=len(names) - len(set(names)),
+                    linker=names.count(deb.LINKER.encode("ascii")),
+                    flags_accepted=flags & ~8 == 0, flags1_accepted=flags1 & ~1 == 0x08000000,
+                    rpath=search(15), runpath=search(29),
+                    suffix_bytes=length - min(entries[1] + entries[15] + entries[29]))
 
 
 def inspect_image(path, item):
@@ -66,11 +117,13 @@ def inspect_image(path, item):
     # reader. The distribution member is opened as read-only input.
     reader = source_reader_probe.probe(path, layout) if role == "program" else None
     return dict(bytes=item.size, executable_mode=bool(item.mode & 0o111), role=role,
-                needed=needs, layout=layout, reader=reader, **identity)
+                needed=needs, layout=layout, reader=reader,
+                linkage=linkage(path, layout) if role == "program" else None, **identity)
 
 
-def inventory(raw, work):
-    seen, images, data = set(), [], {}
+def archive_members(raw, visit):
+    """Present each distinct regular entry. A link can never become a file or a parent."""
+    seen = set()
     counts = dict(regular=0, bytes=0, links=0, directories=0)
     with tarfile.open(fileobj=raw, mode="r:") as archive:
         for index, item in enumerate(archive):
@@ -95,46 +148,63 @@ def inventory(raw, work):
             counts["bytes"] += item.size
             if counts["bytes"] > UNPACKED:
                 raise ValueError("client data budget")
-            # Never materialize a package pathname. Even links inside the
-            # archive cannot control what is read or written on the runner.
-            with archive.extractfile(item) as stream:
-                head = stream.read(20)
-                if head.startswith(b"\x7fELF"):
-                    if len(images) >= IMAGES or len(head) != 20 or not deb.label(key.name):
-                        raise ValueError("invalid client image")
-                    path = work / f"image-{len(images)}"
-                    with path.open("xb") as output:
-                        output.write(head)
-                        shutil.copyfileobj(stream, output, 1 << 20)
-                    if path.stat().st_size != item.size:
-                        raise ValueError("incomplete client image")
-                    images.append(dict(name=key.name, **inspect_image(path, item)))
-                    path.unlink()
-                elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):
-                    if suffix in data:
-                        raise ValueError("ambiguous client resource")
-                    digest = hashlib.sha256(head)
-                    total = len(head)
-                    while chunk := stream.read(1 << 20):
-                        total += len(chunk)
-                        digest.update(chunk)
-                    if total != item.size:
-                        raise ValueError("incomplete client resource")
-                    data[suffix] = dict(bytes=total, sha256=digest.hexdigest())
+            visit(key, item, archive)
+    return counts
+
+
+def inventory(raw, work):
+    images, data = [], {}
+
+    def inspect_member(key, item, archive):
+        name = key.as_posix()
+        # Never materialize a package pathname. Even links inside the
+        # archive cannot control what is read or written on the runner.
+        with archive.extractfile(item) as stream:
+            head = stream.read(20)
+            if head.startswith(b"\x7fELF"):
+                if len(images) >= IMAGES or len(head) != 20 or not deb.label(key.name):
+                    raise ValueError("invalid client image")
+                path = work / f"image-{len(images)}"
+                with path.open("xb") as output:
+                    output.write(head)
+                    shutil.copyfileobj(stream, output, 1 << 20)
+                if path.stat().st_size != item.size:
+                    raise ValueError("incomplete client image")
+                images.append(dict(name=key.name, **inspect_image(path, item)))
+                path.unlink()
+            elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):
+                if suffix in data:
+                    raise ValueError("ambiguous client resource")
+                digest = hashlib.sha256(head)
+                total = len(head)
+                while chunk := stream.read(1 << 20):
+                    total += len(chunk)
+                    digest.update(chunk)
+                if total != item.size:
+                    raise ValueError("incomplete client resource")
+                data[suffix] = dict(bytes=total, sha256=digest.hexdigest())
+
+    counts = archive_members(raw, inspect_member)
     if not images:
         raise ValueError("no desktop images")
     return dict(counts=counts, images=images, resources=data)
 
 
+def fetch(work):
+    """Recheck vendor bytes before any decompression or archive parsing."""
+    source = work / "distribution"
+    download = upstream.download(URL, (HOST,), source, PACKED)
+    if (download["host"] != HOST or download["sha256"] != SHA256
+            or not 0 < download["bytes"] == source.stat().st_size <= PACKED
+            or deb.digest(source) != SHA256):
+        raise ValueError("unreviewed desktop distribution")
+    return source, download
+
+
 def inspect():
     with tempfile.TemporaryDirectory(prefix="orbita-client-") as folder:
         work = Path(folder)
-        source = work / "distribution"
-        download = upstream.download(URL, (HOST,), source, PACKED)
-        if (download["host"] != HOST or download["sha256"] != SHA256
-                or not 0 < download["bytes"] == source.stat().st_size <= PACKED
-                or deb.digest(source) != SHA256):
-            raise ValueError("unreviewed desktop distribution")
+        source, download = fetch(work)
         with tempfile.TemporaryFile(dir=work) as raw:
             size = unpack(source, raw)
             result = inventory(raw, work)
