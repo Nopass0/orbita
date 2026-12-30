@@ -110,12 +110,20 @@ fn install_pair<const BYTES: usize>(
 ) -> Result<System, FsError> {
     // OrbitaFS always publishes a canonical lower-case name. The frozen
     // FAT handle must still match the directory's exact 8.3 spelling.
-    let file = mount.deferred(&format!("/system/{}", item.name), item)?;
+    let index_origin = format!("/system/{}", item.name);
+    let origin = format!("/system/{}", entry.name);
+    // The applications profile already retains checked mirrored links for
+    // related resources on this frozen mount. Let indexed system data use
+    // them too. No library page or index is fetched during registration.
+    #[cfg(feature = "desktop-usb-apps")]
+    let (file, payload) = mount.deferred_data_pair((&index_origin, item), (&origin, entry))?;
+    #[cfg(not(feature = "desktop-usb-apps"))]
+    let (file, payload) = (mount.deferred(&index_origin, item)?, mount.deferred(&origin, entry)?);
     let metadata = Arc::new(Metadata::<BYTES> {
         file,
         cluster: item.first_cluster,
     });
-    let tar = Arc::new(mount.deferred(&format!("/system/{}", entry.name), entry)?);
+    let tar = Arc::new(payload);
     let archive = install(fs, volume.0, volume.1, 0o444, tar)?;
     match install(fs, index_path, BYTES, 0o444, metadata) {
         Ok(index) => Ok(System { archive, index }),

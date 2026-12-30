@@ -168,6 +168,26 @@ impl<D: ReadPartition> FatReadMount<D> {
         Ok(file)
     }
 
+    /// Bind an immutable index and its separate payload to the same
+    /// protected mount. Both descriptors start without a map. The first
+    /// read can retain verified mirrored FAT links for the other handle.
+    /// Each map still validates its own path, entry and all chain owners.
+    /// Callers must authenticate the index and every payload they use.
+    #[cfg(feature = "resource-table")]
+    pub fn deferred_data_pair(
+        &self, index: (&str, &FatDirEntry), payload: (&str, &FatDirEntry),
+    ) -> Result<(FatReadFile<D>, FatReadFile<D>), FsError> {
+        if index.1.first_cluster < 2 || payload.1.first_cluster < 2
+            || index.1.first_cluster == payload.1.first_cluster
+            || index.0.eq_ignore_ascii_case(payload.0)
+        {
+            return Err(FsError::Corrupted);
+        }
+        let index = self.deferred_data(index.0, index.1)?;
+        let payload = self.deferred_data(payload.0, payload.1)?;
+        Ok((index, payload))
+    }
+
     /// Check this connection without opening the partition or reading a sector.
     pub fn is_live(&self) -> bool {
         self.inner.live()

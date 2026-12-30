@@ -128,6 +128,50 @@ fn denied(file: &FatReadFile<Device>) {
 }
 
 #[test]
+fn related_index_and_payload_share_only_checked_links_in_either_order() {
+    for reversed in [false, true] {
+        let (mount, events, _, _) = fixture();
+        let (index, payload) = mount.deferred_data_pair(
+            ("/FIRST.DAT", &item("FIRST.DAT", 2)),
+            ("/SECOND.DAT", &item("SECOND.DAT", 3)),
+        ).unwrap();
+        assert_eq!(events.commands.load(Ordering::SeqCst), 0);
+        assert!(mount.inner.data_links.lock().is_none());
+        let mut requests = [(index, 0xa1), (payload, 0xb2)];
+        if reversed { requests.reverse(); }
+        for (position, (file, byte)) in requests.into_iter().enumerate() {
+            valid(&file, byte);
+            assert_eq!(file.counts().unwrap().metadata_commands, if position == 0 { 4 } else { 2 });
+            assert_eq!(events.tables.load(Ordering::SeqCst), 2);
+            assert_eq!(events.directories.load(Ordering::SeqCst), position + 1);
+            assert_eq!(events.bytes.load(Ordering::SeqCst), (position + 1) * SECTOR);
+        }
+    }
+}
+
+#[test]
+fn data_pair_rejects_duplicate_sources_and_rechecks_payload_after_index() {
+    let (mount, events, _, _) = fixture();
+    let first = item("FIRST.DAT", 2);
+    let index = ("/FIRST.DAT", &first);
+    for (path, cluster) in [("/SECOND.DAT", 0), ("/SECOND.DAT", 1), ("/SECOND.DAT", 2), ("/first.dat", 3)] {
+        let next = item(&path[1..], cluster);
+        assert!(matches!(mount.deferred_data_pair(index, (path, &next)), Err(FsError::Corrupted)));
+        assert!(matches!(mount.deferred_data_pair((path, &next), index), Err(FsError::Corrupted)));
+    }
+    assert_eq!(events.commands.load(Ordering::SeqCst), 0);
+    let (header, payload) = mount.deferred_data_pair(
+        index, ("/SECOND.DAT", &item("SECOND.DAT", 3)),
+    ).unwrap();
+    valid(&header, 0xa1);
+    events.overlap.store(true, Ordering::SeqCst);
+    denied(&payload);
+    assert_eq!(events.tables.load(Ordering::SeqCst), 2);
+    assert_eq!(events.bytes.load(Ordering::SeqCst), SECTOR);
+    assert!(mount.inner.data_links.lock().is_none());
+}
+
+#[test]
 fn only_first_data_map_pays_for_both_tables_and_every_file_checks_its_directory() {
     let (mount, events, first, second) = fixture();
     assert!(mount.inner.data_links.lock().is_none());
