@@ -43,6 +43,12 @@ pub(super) struct Slot {
     expires: u64,
 }
 
+impl Slot {
+    pub(super) fn owns_stream(&self, id: usize) -> bool {
+        self.lookup.owns_stream(id)
+    }
+}
+
 impl NetworkStack {
     /// Start a cooperative lookup using the system DNS profile, including
     /// the active tunnel override. The owner checks its own name policy before

@@ -180,3 +180,34 @@ fn browser_still_falls_back_to_aaaa_while_private_a_queries_are_strict() {
     assert_eq!(fallback[ty], 28);
     net.fetch_cancel(ticket);
 }
+
+#[test]
+fn a_closed_fallback_remains_reserved_until_the_request_is_reaped() {
+    use crate::tcp_state::TcpState;
+    let mut net = NetworkStack::new();
+    let udp = net.udp_bind(LOOP, 5300).unwrap();
+    let dns = net.tcp_listen(5300);
+    let web = net.tcp_listen(8080);
+    let request = net.start_private_dns(NAME, DnsFamily::V4, profile()).unwrap();
+    let (packet, port) = receive(&mut net, udp);
+    answer(&mut net, udp, &packet, port, 0x200, &[]);
+    assert_eq!(net.poll_private_dns(&request), Ok(None));
+    net.tcp_pump();
+    let peer = net.tcp_accept(dns).unwrap();
+    let owned = (0..net.tcp.len()).find(|&id| net.http_owns_tcp(id)).unwrap();
+    assert!(net.tcp_abort(peer));
+    net.tcp_pump();
+    assert_eq!(net.tcp_state(owned), TcpState::Closed);
+
+    // A browser fetch started before the next DNS poll needs a separate
+    // stream, even though the remote end has already released its socket.
+    let job = net.fetch_start("http://127.0.0.1:8080/", None).unwrap();
+    net.tcp_pump();
+    let other = net.tcp_accept(web).unwrap();
+    assert_eq!(net.tcp_state(owned), TcpState::Closed);
+    drop(request);
+    net.tcp_tick(1);
+    net.tcp_pump();
+    assert_eq!(net.tcp_state(other), TcpState::Established);
+    net.fetch_cancel(job);
+}

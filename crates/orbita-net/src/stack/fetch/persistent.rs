@@ -109,6 +109,11 @@ impl NetworkStack {
     }
 
     fn fetch_owner(&self, id: usize) -> bool {
+        // A reset can close a DNS fallback before its next cooperative
+        // poll. Keep the slot reserved until the lookup has released it.
+        if self.fetch.queries.iter().any(|query| query.owns_stream(id)) {
+            return true;
+        }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if self.fetch.sockets.iter().any(|socket| socket.owns(id)) {
             return true;
