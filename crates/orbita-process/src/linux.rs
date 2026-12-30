@@ -6,7 +6,10 @@ pub use heap::{Change, Heap};
 use alloc::{boxed::Box, vec, vec::Vec};
 
 mod descriptors;
+mod document;
+mod local;
 use descriptors::Files;
+pub use document::Document;
 
 const BAD_FD: u64 = -9i64 as u64;
 const FAULT: u64 = -14i64 as u64;
@@ -357,118 +360,6 @@ impl<T: Copy> Linux<T> {
         id as u64
     }
 
-    fn futex(
-        &mut self,
-        mem: &impl Memory,
-        [at, op, val, timeout, _, bits]: [u64; 6],
-    ) -> Result<Wait, u64> {
-        if at % 4 != 0 {
-            return Err(INVALID);
-        }
-        let op = op as u32 & !128; // all memory is private
-        let bits = if matches!(op, 9 | 10) {
-            bits as u32
-        } else {
-            u32::MAX
-        };
-        if bits == 0 {
-            return Err(INVALID);
-        }
-        let actual = number(mem.read(at, 4).ok_or(FAULT)?);
-        if matches!(op, 1 | 10) {
-            return Err(self.wake(at, val as u32, bits));
-        }
-        if !matches!(op, 0 | 9) {
-            return Err(NOSYS);
-        }
-        if actual != val as u32 {
-            return Err(AGAIN);
-        }
-        let deadline = if timeout == 0 {
-            None
-        } else {
-            let time = mem.read(timeout, 16).ok_or(FAULT)?;
-            let seconds = word(time);
-            let ns = word(&time[8..]);
-            if (seconds as i64) < 0 || ns >= 1_000_000_000 {
-                return Err(INVALID);
-            }
-            let duration = seconds.saturating_mul(1_000_000_000).saturating_add(ns);
-            let now = mem.now();
-            let end = if op == 9 {
-                duration
-            } else {
-                now.saturating_add(duration)
-            };
-            if end <= now {
-                return Err(TIMEOUT);
-            }
-            Some(end)
-        };
-        Ok(Wait::Futex(at, bits, deadline))
-    }
-
-    fn signal_action(
-        &mut self,
-        mem: &mut impl Memory,
-        signo: u64,
-        new: u64,
-        old: u64,
-        width: u64,
-    ) -> u64 {
-        if width != 8 || !(1..=64).contains(&signo) || new != 0 && matches!(signo, 9 | 19) {
-            return INVALID;
-        }
-        let slot = &mut self.actions[signo as usize - 1];
-        let value = if new != 0 {
-            let Some(data) = mem.read(new, 32) else {
-                return FAULT;
-            };
-            Some(data.try_into().unwrap())
-        } else {
-            None
-        };
-        if old != 0 && !mem.write(old, slot) {
-            return FAULT;
-        }
-        if let Some(data) = value {
-            *slot = data;
-        }
-        0
-    }
-
-    fn signal_mask(
-        &mut self,
-        mem: &mut impl Memory,
-        how: u64,
-        new: u64,
-        old: u64,
-        width: u64,
-    ) -> u64 {
-        if width != 8 {
-            return INVALID;
-        }
-        let slot = &mut self.threads[self.current].mask;
-        let mut mask = *slot;
-        if new != 0 {
-            let Some(data) = mem.read(new, 8) else {
-                return FAULT;
-            };
-            let value = word(data);
-            mask = match how {
-                0 => mask | value,
-                1 => mask & !value,
-                2 => value,
-                _ => return INVALID,
-            };
-        }
-        if old != 0 && !mem.write(old, &slot.to_le_bytes()) {
-            return FAULT;
-        }
-        *slot = mask & !((1 << 8) | (1 << 18));
-        0
-    }
-
     fn signal_stack(&mut self, mem: &mut impl Memory, new: u64, old: u64) -> u64 {
         let slot = &mut self.threads[self.current].alt;
         let mut alt = *slot;
@@ -535,77 +426,31 @@ impl<T: Copy> Linux<T> {
             return Some(Next::Resume(frame));
         }
         frame.value = match nr {
-            13 => self.signal_action(mem, a, b, c, d),
-            14 => self.signal_mask(mem, a, b, c, d),
+            13 => local::signal_action(&mut self.actions, mem, a, b, c, d),
+            14 => local::signal_mask(&mut self.threads[self.current].mask, mem, a, b, c, d),
             24 => {
                 frame.value = 0;
                 return Some(self.rotate(frame, Wait::Ready, mem.now()));
             }
             56 => self.clone_thread(mem, frame, args),
             60 => return Some(self.exit_thread(mem, (a & 255) as i32)),
-            79 => {
-                let len = self.cwd.len() + 1;
-                if b < len as u64 {
-                    -34i64 as u64
-                } else {
-                    let mut path = self.cwd.clone();
-                    path.push(0);
-                    if mem.write(a, &path) {
-                        len as u64
-                    } else {
-                        FAULT
-                    }
-                }
-            }
-            89 => {
-                if c == 0 {
-                    INVALID
-                } else if string_equals(mem, a, b"/proc/self/exe") {
-                    let n = (c as usize).min(self.path.len());
-                    if mem.write(b, &self.path[..n]) {
-                        n as u64
-                    } else {
-                        FAULT
-                    }
-                } else if string_equals(mem, a, &self.cwd) || string_equals(mem, a, &self.path) {
-                    INVALID
-                } else {
-                    NO_ENTRY
-                }
-            }
+            79 => local::getcwd(&self.cwd, mem, a, b),
+            89 => local::readlink(&self.path, &self.cwd, mem, a, b, c),
             110 => 0,
             131 => self.signal_stack(mem, a, b),
             157 if a == 15 => self.thread_name(mem, b),
             157 if a == 16 => copyout(mem, b, &self.threads[self.current].name),
             157 => INVALID,
-            158 if a == 0x1002 => {
-                if b != 0 && mem.read(b, 1).is_none() {
-                    PERM
-                } else {
-                    frame.fs = b;
-                    0
-                }
-            }
-            158 if a == 0x1003 => copyout(mem, b, &frame.fs.to_le_bytes()),
-            158 => INVALID,
+            158 => local::arch(&mut frame.fs, mem, a, b),
             186 => self.tid() as u64,
-            202 => match self.futex(mem, args) {
+            202 => match local::futex(|at, count, bits| self.wake(at, count, bits), mem, args) {
                 Ok(wait) => {
                     frame.value = 0;
                     return Some(self.rotate(frame, wait, mem.now()));
                 }
                 Err(n) => n,
             },
-            204 => {
-                // Foreground threads of this process run on the BSP.
-                if b < 8 {
-                    INVALID
-                } else if mem.write(c, &1u64.to_le_bytes()) {
-                    8
-                } else {
-                    FAULT
-                }
-            }
+            204 => local::affinity(mem, b, c),
             218 => {
                 self.threads[self.current].clear = a;
                 self.tid() as u64

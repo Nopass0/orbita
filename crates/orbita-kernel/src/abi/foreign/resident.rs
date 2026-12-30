@@ -12,8 +12,8 @@ const WRITE: u64 = 0x4f52_0000 | nr::SCRIPT_WRITE;
 pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
     use orbita_process::worker::Channel;
 
-    let value = match (&process.role, frame.rax) {
-        (Role::Document(budget), READ | WRITE) => {
+    let value = match (&mut process.role, frame.rax) {
+        (Role::Document(budget, _), READ | WRITE) => {
             let op = if frame.rax == READ {
                 nr::SCRIPT_READ
             } else {
@@ -28,17 +28,32 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
             };
             result
         }
-        (role, number) => {
-            let channel = match role {
-                Role::Script => Channel::Terminal,
-                Role::Document(_) => Channel::Document,
-                Role::Program => return false,
-            };
-            match channel.syscall(number, frame.rdi) {
-                Ok(()) => return false,
-                Err(errno) => errno as u64,
+        (Role::Document(_, abi), number) => match Channel::Document.syscall(number, frame.rdi) {
+            Err(errno) => errno as u64,
+            Ok(()) => {
+                // Consume every document trap here. Never enter the desktop
+                // file, callback, command or standard-stream dispatch paths.
+                let args = [
+                    frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
+                ];
+                let action = if matches!(number, 9..=12 | 28) {
+                    linux_pages(process, number, args)
+                } else if let Some(next) =
+                    abi.syscall(&mut process.memory, snapshot(frame), number, args)
+                {
+                    resume(process, next);
+                    return true;
+                } else {
+                    linux_service(process, number, args)
+                };
+                return finish_action(process, frame, action);
             }
-        }
+        },
+        (Role::Script, number) => match Channel::Terminal.syscall(number, frame.rdi) {
+            Ok(()) => return false,
+            Err(errno) => errno as u64,
+        },
+        (Role::Program, _) => return false,
     };
     frame.rax = value;
     // SAFETY: dispatch validated the user frame and the syscall changed
@@ -95,7 +110,7 @@ impl Resident {
             root: 0,
             platform: Platform::Linux,
             console: Console::new(&p, startup.pid, startup.uid, startup.gid),
-            linux: Some(Linux::new(startup.pid, b"/pkg/v8-engine.orbimg", b"/")),
+            linux: None,
             peak_threads: 1,
             unknown: 0,
             memory: Memory {
@@ -113,7 +128,10 @@ impl Resident {
             exit: None,
             question: None,
             callbacks: None,
-            role: Role::Document(Default::default()),
+            role: Role::Document(
+                Default::default(),
+                linux::Document::new(startup.pid, b"/pkg/v8-engine.orbimg"),
+            ),
             #[cfg(feature = "web-online-trace")]
             vm_events: observe.then_some(0),
         });
@@ -203,7 +221,7 @@ impl Resident {
         let mut state = self.process.take()?;
         state.root = root;
         state.memory.root = root;
-        let Role::Document(budget) = &mut state.role else {
+        let Role::Document(budget, _) = &mut state.role else {
             return None;
         };
         budget.enter(super::super::monotonic_ms());

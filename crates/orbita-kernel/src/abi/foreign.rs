@@ -298,7 +298,7 @@ fn random(bytes: &mut [u8]) -> bool {
 #[cfg(feature = "v8-runtime")]
 enum Role {
     Program,
-    Document(orbita_process::worker::WorkerBudget),
+    Document(orbita_process::worker::WorkerBudget, linux::Document),
     Script,
 }
 
@@ -401,7 +401,7 @@ pub(crate) fn tick() -> bool {
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().expect("active console");
     #[cfg(feature = "v8-runtime")]
-    if let Role::Document(budget) = &mut process.role {
+    if let Role::Document(budget, _) = &mut process.role {
         // Leave the periodic timer enabled. Short slices may continue in
         // this root without parking the process for an entire frame.
         if !budget.tick(super::monotonic_ms()) {
@@ -434,7 +434,7 @@ pub(super) fn dispatch(number: u64) -> bool {
     if !ACTIVE.load(Ordering::Relaxed) {
         return false;
     }
-    let mut frame = syscall::captured_frame();
+    let frame = syscall::captured_frame();
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().expect("active console");
     // IRET must be able to restore the captured frame. User address faults
@@ -489,12 +489,7 @@ pub(super) fn dispatch(number: u64) -> bool {
             } else {
                 let linux = process.linux.as_mut().expect("Linux ABI");
                 if matches!(frame.rax, 9..=12 | 28) {
-                    let action = process.memory.pages(frame.rax, args);
-                    #[cfg(all(feature = "web-online-trace", feature = "v8-runtime"))]
-                    if let Some(bits) = &mut process.vm_events {
-                        *bits |= resident::memory_event(frame.rax, args[0], action);
-                    }
-                    action
+                    linux_pages(process, frame.rax, args)
                 } else if let Some(next) =
                     linux.syscall(&mut process.memory, snapshot(frame), frame.rax, args)
                 {
@@ -508,17 +503,7 @@ pub(super) fn dispatch(number: u64) -> bool {
                         // fall back to the old channel after close.
                         args[0] = linux.console_channel(args[0]).unwrap_or(u64::MAX);
                     }
-                    let action = process.console.linux(&mut process.memory, frame.rax, args);
-                    if action == Action::Resume(-38i64 as u64) {
-                        if cfg!(feature = "test-kit") && process.unknown < 8 {
-                            orbita_platform::log_line_fmt(format_args!(
-                                "native: unsupported syscall nr={}",
-                                frame.rax
-                            ));
-                        }
-                        process.unknown = process.unknown.saturating_add(1);
-                    }
-                    action
+                    linux_service(process, frame.rax, args)
                 }
             }
         }
@@ -530,6 +515,33 @@ pub(super) fn dispatch(number: u64) -> bool {
             [frame.r10, frame.rdx, frame.r8, frame.r9],
         ),
     };
+    finish_action(process, frame, action)
+}
+
+fn linux_pages(process: &mut Process, number: u64, args: [u64; 6]) -> Action {
+    let action = process.memory.pages(number, args);
+    #[cfg(all(feature = "web-online-trace", feature = "v8-runtime"))]
+    if let Some(bits) = &mut process.vm_events {
+        *bits |= resident::memory_event(number, args[0], action);
+    }
+    action
+}
+
+fn linux_service(process: &mut Process, number: u64, args: [u64; 6]) -> Action {
+    let action = process.console.linux(&mut process.memory, number, args);
+    if action == Action::Resume(-38i64 as u64) {
+        if cfg!(feature = "test-kit") && process.unknown < 8 {
+            orbita_platform::log_line_fmt(format_args!(
+                "native: unsupported syscall nr={}",
+                number
+            ));
+        }
+        process.unknown = process.unknown.saturating_add(1);
+    }
+    action
+}
+
+fn finish_action(process: &mut Process, mut frame: ResumeFrame, action: Action) -> bool {
     // Every successful PE32 import returns to the checked IA-32 RET.
     // Unknown ordinal/PC pairs are stopped by Console before this frame
     // can ever be scheduled or retained for an open dialog.
