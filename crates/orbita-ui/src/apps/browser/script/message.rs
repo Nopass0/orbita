@@ -936,6 +936,9 @@ mod tests {
             r#"null,true,true,[["client-id","ok"]]"#,
             r#"null,null,1,[["client-id","ok"]]"#,
             r#""text/plain","hello",true,[["authorization","x"]]"#,
+            r#""text/plain","hello",true,[["authorization",""]]"#,
+            r#"null,null,true,[["authorization",""]]"#,
+            r#"null,null,true,[["proxy-authorization",""]]"#,
             r#""text/plain","hello",true,[["content-length","5"]]"#,
             r#""text/plain","hello",true,[["client-id","ok"]],true"#,
         ] {

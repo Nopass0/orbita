@@ -97,7 +97,12 @@ class Headers {
         const key=string(k).toLowerCase(),value=string(v);
         if (!key || /[^!#$%&'*+.^_~0-9a-z-]/.test(key) || /[\r\n\0]/.test(value))
             throw rejectedRequest(19,TypeError("Invalid HTTP header"));
-        this._m.set(key,value.trim());
+        // HTTP optional whitespace is only SP / HTAB. In particular a
+        // non-breaking space cannot turn a rejected field into an empty one.
+        let start=0,end=value.length;
+        while (start<end && (value[start]===" " || value[start]==="\t")) start++;
+        while (end>start && (value[end-1]===" " || value[end-1]==="\t")) end--;
+        this._m.set(key,value.slice(start,end));
     }
     append(k,v) { this.set(k,this.has(k)?this.get(k)+", "+v:v); }
     forEach(fn,scope) { for(const [k,v] of this) fn.call(scope,v,k,this); }
@@ -341,6 +346,11 @@ function requestPayload(req) {
     let range=null,kind=null,fields=null,bytes=0;
     for(const [name,value] of req.headers) {
         if(name==="accept" && value==="*/*") continue;
+        // This transport has no ambient credentials. Some public clients
+        // leave an empty placeholder on anonymous requests. Omit only an
+        // empty field, without modifying the caller's Headers. Any scheme,
+        // duplicate, token or proxy credential still fails admission.
+        if(name==="authorization" && value==="") continue;
         // Elide a restatement of the default. Native code limits an
         // anonymous language override to the primary subtag too.
         if(name==="accept-language") {

@@ -304,6 +304,8 @@ def check_fetch_fields(worker):
         let denied=0;
         for(const headers of [
             ...blocked.map(k=>({[k]:"privateValue"})),
+            {Authorization:"OAuth"}, {Authorization:"\u00a0"}, {"Proxy-Authorization":""},
+            [["Authorization",""],["authorization",""]],
             {"Client-ID":"privateValue\r\nCookie: x"}, {"Client-ID":"z".repeat(129)},
             {"Accept":"application/json;q=1.001"}, {"Accept-Language":"en_US"},
             {"Client-ID":"a","Client-Version":"b","X-Client-ID":"c","X-Client-Version":"d",
@@ -311,24 +313,25 @@ def check_fetch_fields(worker):
                 "Cache-Control":"no-cache",Pragma:"no-cache"},
             [["Client-ID","one"],["client-id","two"]],
         ]) fetch(url,{headers}).catch(()=>denied++);
-        fetch(url,{headers:{Range:"bytes=4-","X-Requested-With":"XMLHttpRequest"}});
+        fetch(url,{headers:{Authorization:" \t ",Range:"bytes=4-","X-Requested-With":"XMLHttpRequest"}});
         fetch(url,{headers:{Accept:"application/json, */*;q=0.5",
             "Accept-Language":"en-GB, en;q=0.9","Content-Language":"en"}});
         const req=new Request(url,{method:"POST",body:"{}",headers:{"Client-ID":"app.1"}});
+        req.headers.set("Authorization","");
         req.headers.set("Cookie","privateValue");
         fetch(req).catch(()=>denied++);
         if(req.bodyUsed)throw Error();
         req.headers.delete("Cookie");
         fetch(req);
-        if(!req.bodyUsed)throw Error();
+        if(!req.bodyUsed || req.headers.get("Authorization")!=="")throw Error();
         const xhr=new XMLHttpRequest();
         xhr.open("GET",url);
         xhr.setRequestHeader("X-Api-Version","2");
         xhr.send();
     """
-    boot = BOOT.copy() + [(0, script), (4, "[2]"), (0, "if(denied!==17) throw Error()")]
-    out = run(worker, request(1, FLUSH, boot) + REPLY * 23)
-    expected = LOOKUP + lookup * 22
+    boot = BOOT.copy() + [(0, script), (4, "[2]"), (0, "if(denied!==21) throw Error()")]
+    out = run(worker, request(1, FLUSH, boot) + REPLY * 27)
+    expected = LOOKUP + lookup * 26
     require(out.startswith(expected) and b"privateValue" not in out, "unexpected URL or credential")
     raw = out[len(expected):]
     size, magic, seq, kind, errors = struct.unpack_from("<I4sIBI", raw)
