@@ -3,6 +3,49 @@
 use super::*;
 use crate::dex::{Attribute, DisplayOp};
 
+// Resource identities and qualifiers from android.jar 4.1.1.4, pinned in
+// docs/apk.md. Only Holo, Holo.Light and its DarkActionBar child (and the
+// checked local color overrides) can reach State::theme. This does not
+// advertise window decor, an API level or an ActionBar instance.
+const ACTION_BAR_SIZE: i32 = 0x0101_02eb;
+const ACTION_BAR_HEIGHT: i32 = 0x0105_0038;
+const TYPED_LIMIT: usize = 8;
+
+impl Budget {
+    pub(super) fn new_typed(&mut self) -> Result<Value> {
+        if self.typed.len() >= TYPED_LIMIT {
+            return Err(Error::Budget);
+        }
+        let slot = self.typed.len();
+        self.typed.push(None);
+        Ok(Value::Typed(slot as u8))
+    }
+
+    pub(super) fn init_typed(&mut self, actor: Value) -> Result<()> {
+        let Value::Typed(index) = actor else {
+            return Err(Bad);
+        };
+        let slot = self.typed.get_mut(usize::from(index)).ok_or(Bad)?;
+        if slot.is_some() {
+            return Err(Bad);
+        }
+        *slot = Some(0);
+        Ok(())
+    }
+
+    pub(super) fn typed_resource(&self, actor: Value) -> Result<Value> {
+        let Value::Typed(index) = actor else {
+            return Err(Bad);
+        };
+        self.typed
+            .get(usize::from(index))
+            .copied()
+            .flatten()
+            .map(Value::Int)
+            .ok_or(Bad)
+    }
+}
+
 /// Size and visual mode of the content area assigned to an Activity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -13,6 +56,28 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    pub(super) fn logical_inset(self, pixels: i32) -> Result<u16> {
+        // The shell sums opposite insets in a u16. Keep both sides
+        // representable even when an untrusted APK supplies i32::MAX.
+        let units = round(pixels as f32 / self.density);
+        if !(0..=i32::from(u16::MAX / 2)).contains(&units) || pixels < 0 {
+            return Err(Error::Framework);
+        }
+        Ok(units as u16)
+    }
+
+    fn action_bar_height(self) -> f32 {
+        // sw600dp takes precedence over the landscape qualifier.
+        let dp = if self.dp[0].min(self.dp[1]) >= 600 {
+            56.
+        } else if self.dp[0] > self.dp[1] {
+            40.
+        } else {
+            48.
+        };
+        dp * self.density
+    }
+
     /// Construct from logical window units and the active compositor scale.
     /// Zero, non-finite or excessively large dimensions leave it unavailable.
     pub fn from_window(width: f32, height: f32, density: f32, dark: bool) -> Option<Self> {
@@ -191,12 +256,43 @@ impl State {
     ) -> Result<Value> {
         use DisplayOp::*;
         match (op, args) {
+            (Theme, [Value::This]) if self.attached && self.initialized && self.theme.is_some() => {
+                Ok(Value::Theme)
+            }
+            (
+                ResolveAttribute,
+                [
+                    Value::Theme,
+                    Value::Int(ACTION_BAR_SIZE),
+                    Value::Typed(index),
+                    Value::Int(1),
+                ],
+            ) if self.attached
+                && self.initialized
+                && self.theme.is_some()
+                && p.viewport.is_some() =>
+            {
+                let id = budget
+                    .typed
+                    .get_mut(usize::from(*index))
+                    .and_then(Option::as_mut)
+                    .ok_or(Bad)?;
+                *id = ACTION_BAR_HEIGHT;
+                Ok(Value::Int(1))
+            }
             (Metrics, [Value::Resources]) if p.viewport.is_some() => Ok(Value::Metrics),
             (Config, [Value::Resources]) if p.viewport.is_some() => Ok(Value::Configuration),
             (Round, [Value::Int(bits)]) => Ok(Value::Int(round(f32::from_bits(*bits as u32)))),
             (Dimension | PixelOffset | PixelSize, [Value::Resources, Value::Int(id)]) => {
                 let viewport = p.viewport.ok_or(Bad)?;
-                let px = p.resources.dimension(*id as u32)?.pixels(viewport.density);
+                let px = if *id == ACTION_BAR_HEIGHT
+                    && self.theme.is_some()
+                    && budget.typed.contains(&Some(ACTION_BAR_HEIGHT))
+                {
+                    viewport.action_bar_height()
+                } else {
+                    p.resources.dimension(*id as u32)?.pixels(viewport.density)
+                };
                 Ok(Value::Int(match op {
                     Dimension => px.to_bits() as i32,
                     PixelOffset => px as i32,

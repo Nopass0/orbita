@@ -69,7 +69,7 @@ class PhoneCi(unittest.TestCase):
         self.assertIn("unittest", modules)
         self.assertTrue({"test_qemu_apk_apkpaths", "test_qemu_apk_opentext", "test_qemu_apk_folio",
                          "test_qemu_apk_leaf", "test_qemu_apk_panels",
-                         "test_qemu_apk_byline", "test_qemu_apk_voyage"} <= set(modules))
+                         "test_qemu_apk_byline", "test_qemu_apk_voyage", "test_qemu_apk_margin"} <= set(modules))
         # A missing continuation is valid bash, but attempts to run the next test as a binary.
         self.assertFalse(any(line.lstrip().startswith("test_qemu_apk_") for line in lines))
         guest = next(step for step in steps if step.get("id") == "guests")
@@ -241,13 +241,19 @@ class PhoneCi(unittest.TestCase):
                                   "address", "editor", "pasted", "saved"))
         self.assertEqual(calls, ((2, 2), (24, 29), (10, 11), (10, 11)))
 
+    def test_margin_reopens_the_preference_twice_and_applies_it(self):
+        argv, frames, calls = ci.scenario("margin")
+        self.assertEqual(argv, ["qemu-apk-margin.py"])
+        self.assertEqual(frames, ("opened", "wrapped", "reopened", "unwrapped", "after-change"))
+        self.assertEqual(calls, ((2, 2), (41, 50)) * 3)
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):

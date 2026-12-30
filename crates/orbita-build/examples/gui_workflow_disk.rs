@@ -478,7 +478,7 @@ fn main() {
         | "seed-inherited-base" | "seed-android-launchbase" | "seed-android-tickets"
         | "seed-android-launchcount" | "seed-android-sessionowner" | "seed-android-typenames"
         | "seed-android-pocket" | "seed-android-selfapk"
-        | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage"
+        | "seed-android-factory" | "seed-android-classpath" | "seed-android-members" | "seed-android-defaults" | "seed-android-panels" | "seed-android-voyage" | "seed-android-margin"
         | "seed-android-logbook" | "seed-android-notesize" | "seed-android-tune" | "seed-android-palette"
         | "seed-android-frame" | "seed-android-shade" | "seed-android-fragment" | "seed-android-args"
         | "seed-android-choice" | "seed-android-caption" | "seed-android-fields"
@@ -568,6 +568,8 @@ fn main() {
                 ("/home/user/Загрузки/Notesize.apk", include_bytes!("../../orbita-apk/tests/notesize/Notesize.apk"))
             } else if action == "seed-android-logbook" {
                 ("/home/user/Загрузки/Logbook.apk", include_bytes!("../../orbita-apk/tests/logbook/Logbook.apk"))
+            } else if action == "seed-android-margin" {
+                ("/home/user/Загрузки/Margin.apk", include_bytes!("../../orbita-apk/tests/margin/Margin.apk"))
             } else if action == "seed-android-voyage" {
                 ("/home/user/Загрузки/Voyage.apk", include_bytes!("../../orbita-apk/tests/voyage/Voyage.apk"))
             } else if action == "seed-android-panels" {

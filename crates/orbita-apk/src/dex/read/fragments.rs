@@ -86,8 +86,8 @@ pub(in crate::dex) fn fragment_import(
         (TRANSACTION, "commit", "()I") => Commit,
         (CLASS, "setArguments", BUNDLE) => SetArguments,
         (CLASS, "getArguments", "()Landroid/os/Bundle;") => GetArguments,
-        (CLASS, "getActivity", "()Landroid/app/Activity;") => HostActivity,
-        (CLASS, "getResources", "()Landroid/content/res/Resources;") => HostResources,
+        (CLASS | SETTINGS, "getActivity", "()Landroid/app/Activity;") => HostActivity,
+        (CLASS | SETTINGS, "getResources", "()Landroid/content/res/Resources;") => HostResources,
         (CLASS, "startActivityForResult", "(Landroid/content/Intent;I)V") => StartForResult,
         (CLASS | SETTINGS, "<init>", "()V") => BaseInit,
         (SETTINGS, "addPreferencesFromResource", "(I)V") => AddPreferences,
@@ -112,8 +112,8 @@ pub(in crate::dex) fn fragment_import(
         (CLASS | SETTINGS, "startActivity", "(Landroid/content/Intent;)V") => OpenLink,
         (CLASS, "onAttach", ATTACH) => Attach,
         (CLASS | SETTINGS, "onCreate", BUNDLE) => Create,
-        (CLASS, "onViewCreated", VIEW_CREATED) => Created,
-        (CLASS, "onResume", "()V") => Resume,
+        (CLASS | SETTINGS, "onViewCreated", VIEW_CREATED) => Created,
+        (CLASS | SETTINGS, "onResume", "()V") => Resume,
         (CLASS, "setHasOptionsMenu", "(Z)V") => HasOptions,
         (CLASS, "onCreateOptionsMenu", CREATE_MENU) => CreateMenu,
         ("Landroid/view/MenuInflater;", "inflate", "(ILandroid/view/Menu;)V") => InflateMenu,
@@ -172,6 +172,7 @@ pub(super) struct Definition {
     pub owner: usize,
     relocated: bool,
     pub(super) settings: bool,
+    pub(super) zero: Option<(u16, Field)>,
     pub slots: BTreeMap<u16, FragmentField>,
     hooks: BTreeMap<usize, Hook>,
 }
@@ -191,21 +192,16 @@ impl Definition {
             || d.word(at + 4)? != 0x11
             || !matches!(unit.class(d.word(at + 8)?)?, CLASS | SETTINGS)
             || d.word(at + 12)? != 0
-            || d.word(at + 28)? != 0
         {
             return Err(Unsupported);
         }
-        let mut p = d.data(d.word(at + 24)?, 1)?;
-        // Instance fields only. No class initializer or static state.
-        if d.leb(&mut p)? != 0 {
-            return Err(Unsupported);
-        }
-        let instances = d.leb(&mut p)?;
-        if instances > 8 || d.leb(&mut p)? != 1 {
-            return Err(Unsupported);
-        }
-        let count = d.leb(&mut p)?;
-        if settings && (instances != 0 || count != 1) {
+        let slots::Layout {
+            zero,
+            instances,
+            virtuals: count,
+            start: mut p,
+        } = slots::layout(unit, at)?;
+        if instances > 8 || (settings && (instances != 0 || count > 3)) {
             return Err(Unsupported);
         }
         let slots = slots::read(unit, owner, &mut p, instances)?;
@@ -241,6 +237,9 @@ impl Definition {
                     }
                     _ => return Err(Unsupported),
                 };
+                if settings && !matches!(hook, Hook::Super(BaseInit | Create | Created | Resume)) {
+                    return Err(Unsupported);
+                }
                 if hook == Hook::Defaults
                     && (d.word(code + 12)? != 9
                         || d.u16(code + 22)? & 255 != 0x0c
@@ -275,6 +274,7 @@ impl Definition {
             owner,
             relocated,
             settings,
+            zero,
             slots,
             hooks,
         })
@@ -331,6 +331,8 @@ impl Definition {
                                 FragmentOp::AddPreferences
                                     | FragmentOp::FindPreference
                                     | FragmentOp::OpenLink
+                                    | FragmentOp::HostActivity
+                                    | FragmentOp::HostResources
                             )
                         )
                     })
@@ -474,9 +476,14 @@ impl Definition {
                         .map(|&r| usize::from(r))
                         .eq(start..registers)
                     || !matches!(last, Op::Return(None))
-                    || !matches!(kind, BaseInit | Created | Create | CreateMenu) && !rest.is_empty()
+                    || !matches!(kind, BaseInit | Created | Create | CreateMenu)
+                        && !(self.settings && kind == Resume)
+                        && !rest.is_empty()
                 {
                     return Err(Unsupported);
+                }
+                if self.settings && matches!(kind, Created | Resume) {
+                    return settings::prepare(kind, rest, start, params, guarded);
                 }
                 if kind == CreateMenu {
                     return options::inflate(&self.slots, start, rest);
@@ -658,6 +665,7 @@ mod tests {
             owner: 1,
             relocated: false,
             settings: false,
+            zero: None,
             slots: BTreeMap::new(),
             hooks: BTreeMap::from([(0, Hook::Super(FragmentOp::Attach)), (1, Hook::View)]),
         };

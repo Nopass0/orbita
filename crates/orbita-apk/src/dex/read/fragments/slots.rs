@@ -1,6 +1,47 @@
 //! Instance slots are keyed by the DEX field ID. Names confer no rights.
 use super::*;
 
+pub(in crate::dex::read) struct Layout {
+    pub zero: Option<(u16, Field)>,
+    pub instances: usize,
+    pub virtuals: usize,
+    pub start: usize,
+}
+
+// R8 can preserve a class initialization edge as an sget of a synthetic
+// final int. Only the DEX default value is admitted. No encoded values or
+// <clinit> can change it. The caller still verifies the sole direct method
+// is a constructor and checks every method before publishing the fragment.
+pub(in crate::dex::read) fn layout(unit: &Tables<'_>, def: usize) -> Result<Layout> {
+    let d = &unit.d;
+    let owner = d.word(def)?;
+    let mut at = d.data(d.word(def + 24)?, 1)?;
+    let statics = d.leb(&mut at)?;
+    let instances = d.leb(&mut at)?;
+    let direct = d.leb(&mut at)?;
+    let virtuals = d.leb(&mut at)?;
+    if d.word(def + 28)? != 0 || direct != 1 || statics > 1 {
+        return Err(Unsupported);
+    }
+    let zero = if statics == 1 {
+        let id = d.leb(&mut at)?;
+        let access = d.leb(&mut at)?;
+        let field = d.section(80, 8, MAX_FIELDS)?.nth(id).ok_or(Bad)?;
+        if access != 0x1019 || d.u16(field)? != owner || unit.class(d.u16(field + 2)?)? != "I" {
+            return Err(Unsupported);
+        }
+        Some((u16::try_from(id).map_err(|_| Bad)?, Field::Static(0)))
+    } else {
+        None
+    };
+    Ok(Layout {
+        zero,
+        instances,
+        virtuals,
+        start: at,
+    })
+}
+
 pub(in crate::dex::read) fn declaration(
     unit: &Tables<'_>,
     owner: usize,

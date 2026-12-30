@@ -510,6 +510,8 @@ impl Compiler<'_> {
                         Op::NewBundle(a()?)
                     } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
+                    } else if ty == display::TYPED {
+                        Op::NewTyped(a()?)
                     } else if ty == strings::BUILDER {
                         Op::NewBuilder(a()?)
                     } else if ty == LINEAR_PARAMS {
@@ -843,9 +845,17 @@ impl Compiler<'_> {
                         ) => !matches!(code, 0x6e | 0x74),
                         Call::FactoryInit
                         | Call::ProviderInit
+                        | Call::TypedInit
                         | Call::File(FileOp::Init | FileOp::Child | FileOp::ChildText) => {
                             !matches!(code, 0x70 | 0x76)
                         }
+                        Call::Display(
+                            DisplayOp::Theme
+                            | DisplayOp::ResolveAttribute
+                            | DisplayOp::Dimension
+                            | DisplayOp::PixelSize
+                            | DisplayOp::PixelOffset,
+                        ) => !matches!(code, 0x6e | 0x74),
                         Call::Catalog(CatalogOp::Owner)
                         | Call::File(
                             FileOp::Files
@@ -1961,6 +1971,64 @@ mod tests {
             assert!(resolve(owner, false, result).is_err());
         }
         assert!(resolve(ACTIVITY, false, "()Landroid/content/Context;").is_err());
+    }
+
+    #[test]
+    fn margin_screen_accepts_only_typed_constructor_and_instance_reads() {
+        let reference = Ref {
+            class: 1,
+            name: 0,
+            signature: 0,
+        };
+        let proto = |descriptor: &str, count| Proto {
+            descriptor: descriptor.into(),
+            count,
+        };
+        let ctor = display::resolve(display::TYPED, "<init>", &proto("()V", 0)).unwrap();
+        let invoke = |op, target| {
+            decode(
+                &[op, 0, 2, 0x000e],
+                &[],
+                core::slice::from_ref(&reference),
+                &[target],
+            )
+        };
+        assert_eq!(ctor.call, Call::TypedInit);
+        assert!(!ctor.is_static && !ctor.returns);
+        let theme = display::resolve(
+            CONTEXT,
+            "getTheme",
+            &proto("()Landroid/content/res/Resources$Theme;", 0),
+        )
+        .unwrap();
+        for op in [0x1070, 0x0176] {
+            assert!(invoke(op, ctor).is_ok());
+            assert!(invoke(op, theme).is_err());
+        }
+        for op in [0x106e, 0x0174] {
+            assert!(invoke(op, ctor).is_err());
+            assert!(invoke(op, theme).is_ok());
+        }
+        for op in [0x106f, 0x1071, 0x1072, 0x0175, 0x0177, 0x0178, 0x2070] {
+            assert!(invoke(op, ctor).is_err());
+            assert!(invoke(op, theme).is_err());
+        }
+        assert!(display::resolve(CONTEXT, "<init>", &proto("()V", 0)).is_none());
+        assert!(display::resolve(display::TYPED, "<init>", &proto("(I)V", 1)).is_none());
+        let field = display::field(display::TYPED, "resourceId", "I").unwrap();
+        assert!(display::field(CONTEXT, "resourceId", "I").is_none());
+        assert!(display::field(display::TYPED, "resourceId", "J").is_none());
+        assert!(display::field(display::TYPED, "data", "I").is_none());
+        assert!(matches!(
+            with_fields(&[0x1052, 0, 0x0e], &[field]).unwrap()[0],
+            Op::DisplayRead {
+                member: Attribute::ResourceId,
+                ..
+            }
+        ));
+        for op in [0x1054, 0x1059, 0x0060, 0x0067] {
+            assert!(with_fields(&[op, 0, 0x0e], &[field]).is_err());
+        }
     }
 
     #[test]

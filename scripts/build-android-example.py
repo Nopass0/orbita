@@ -40,6 +40,7 @@ EXAMPLES = {
     "byline": ("Byline", "BylineActivity"),
     "panels": ("Panels", "PanelsActivity"),
     "voyage": ("Voyage", "VoyageActivity"),
+    "margin": ("Margin", "MarginActivity"),
     "frame": ("Frame", "FrameActivity"),
     "pnginfo": ("PngInfo", "PngInfoActivity"),
     "density": ("Density", "DensityActivity"),
@@ -164,7 +165,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "ReaderFragment.java")
         if example == "byline":
             classes.append(source / "FileName.java")
-        if example in {"panels", "voyage"}:
+        if example in {"panels", "voyage", "margin"}:
             classes.append(source / "SettingsFragment.java")
         if example == "choice":
             classes.append(source / "Page.java")
@@ -251,7 +252,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             dex_classes.append(classes_dir / "ReaderFragment.class")
         if example == "byline":
             dex_classes.append(classes_dir / "FileName.class")
-        if example in {"panels", "voyage"}:
+        if example in {"panels", "voyage", "margin"}:
             dex_classes.append(classes_dir / "SettingsFragment.class")
         if example == "choice":
             dex_classes.append(root / "pages/Page.class")
@@ -336,6 +337,8 @@ if __name__ == "__main__":
                          help="request a document from a Fragment button in a separate package")
     samples.add_argument("--byline", action="store_const", dest="example", const="byline",
                          help="read a selected file and query its display name in a helper")
+    samples.add_argument("--margin", action="store_const", dest="example", const="margin",
+                         help="compile a PreferenceFragment resolving the Holo action bar height")
     samples.add_argument("--voyage", action="store_const", dest="example", const="voyage",
                          help="ask the Orbita browser to open a preference link after a tap")
     samples.add_argument("--panels", action="store_const", dest="example", const="panels",

@@ -5,6 +5,8 @@ pub(super) const CALLBACK: &str = "(Landroid/content/res/Configuration;)V";
 const METRICS: &str = "Landroid/util/DisplayMetrics;";
 const CONFIG: &str = "Landroid/content/res/Configuration;";
 const LOCALE: &str = "Ljava/util/Locale;";
+pub(super) const TYPED: &str = "Landroid/util/TypedValue;";
+const THEME: &str = "Landroid/content/res/Resources$Theme;";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attribute {
@@ -20,6 +22,7 @@ pub(crate) enum Attribute {
     Orientation,
     UiMode,
     Locale,
+    ResourceId,
 }
 
 impl Attribute {
@@ -44,12 +47,15 @@ pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
         (CONFIG, "orientation", "I") => Orientation,
         (CONFIG, "uiMode", "I") => UiMode,
         (CONFIG, "locale", LOCALE) => Locale,
+        (TYPED, "resourceId", "I") => ResourceId,
         _ => return None,
     }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DisplayOp {
+    Theme,
+    ResolveAttribute,
     Metrics,
     Config,
     Dimension,
@@ -66,6 +72,20 @@ pub(crate) enum DisplayOp {
 pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
     use DisplayOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
+        (
+            CONTEXT | ACTIVITY | LIST_ACTIVITY,
+            "getTheme",
+            "()Landroid/content/res/Resources$Theme;",
+        ) => Theme,
+        (THEME, "resolveAttribute", "(ILandroid/util/TypedValue;Z)Z") => ResolveAttribute,
+        (TYPED, "<init>", "()V") => {
+            return Some(Target {
+                call: Call::TypedInit,
+                argc: 1,
+                is_static: false,
+                returns: false,
+            });
+        }
         (RESOURCES, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;") => Metrics,
         (RESOURCES, "getConfiguration", "()Landroid/content/res/Configuration;") => Config,
         (RESOURCES, "getDimension", "(I)F") => Dimension,

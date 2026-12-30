@@ -19,6 +19,7 @@ enum Phase {
     Inflating(usize),
     CreatingMenu,
     Preferences,
+    Preparing(usize),
     Selecting,
     Receiving,
 }
@@ -47,7 +48,7 @@ pub(super) struct Manager {
 impl Manager {
     fn in_view(&self, plan: Plan, method: usize) -> bool {
         (Some(method) == plan.view && matches!(self.phase, Phase::Inflating(_)))
-            || (plan.created == Some(method) && self.phase == Phase::Ready)
+            || (plan.view.is_some() && plan.created == Some(method) && self.phase == Phase::Ready)
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -174,7 +175,9 @@ impl State {
                 (Attach, [Fragment, This]) => plan.attach,
                 (Create, [Fragment, Int(0)]) => plan.create,
                 (Created, [Fragment, Value::Object(root), Int(0)])
-                    if self.object(*root)?.detached =>
+                    if self.object(*root)?.detached
+                        && (plan.view.is_some()
+                            || self.fragments.prepared_root(plan) == Some(*root)) =>
                 {
                     plan.created
                 }
@@ -200,6 +203,8 @@ impl State {
             }
             self.fragments.phase = if settings {
                 Phase::Preferences
+            } else if plan.view.is_none() && matches!(op, Created | Resume) {
+                Phase::Preparing(frame.method)
             } else if op == CreateMenu {
                 Phase::CreatingMenu
             } else {
@@ -221,14 +226,21 @@ impl State {
         }
         if matches!(self.fragments.transaction, Transaction::Committed(_)) && args == [Fragment] {
             let view = self.fragments.in_view(plan, frame.method);
+            let prepared = self.fragments.phase == Phase::Preparing(frame.method)
+                && (plan.created == Some(frame.method) || plan.resume == Some(frame.method))
+                && self.fragments.prepared_root(plan).is_some_and(|root| {
+                    self.objects
+                        .get(root)
+                        .is_some_and(|object| object.detached && object.kind == Node::Column)
+                });
             let helper = plan.defaults == Some(frame.method)
                 && matches!(self.fragments.phase, Phase::Ready | Phase::Inflating(_));
             frame.result = Some(match op {
                 Defaults if view => {
                     return Frame::new(p, plan.defaults.ok_or(Bad)?, args).map(Some);
                 }
-                HostActivity if view || helper => This,
-                HostResources if view => Value::Resources,
+                HostActivity if view || helper || prepared => This,
+                HostResources if view || prepared => Value::Resources,
                 _ => return Err(Bad),
             });
             return Ok(None);
@@ -325,6 +337,13 @@ impl Sequence {
         }
         match (state.fragments.phase, result) {
             (Phase::Ready, None) => {}
+            (Phase::Preparing(method), None)
+                if self.plan.view.is_none()
+                    && ((self.next == 4 && self.plan.created == Some(method))
+                        || (self.next == 5 && self.plan.resume == Some(method))) =>
+            {
+                state.fragments.phase = Phase::Ready;
+            }
             (Phase::Preferences, None) if self.next == 2 && self.plan.view.is_none() => {
                 state.fragments.phase = Phase::Ready;
             }

@@ -6,7 +6,10 @@ use FragmentOp::*;
 impl Definition {
     pub(in crate::dex::read) fn permits(&self, owner: &str, op: FragmentOp) -> bool {
         match op {
-            BaseInit | Create => owner == if self.settings { SETTINGS } else { CLASS },
+            BaseInit | Create | Created | Resume => {
+                owner == if self.settings { SETTINGS } else { CLASS }
+            }
+            HostActivity | HostResources => owner == CLASS || self.settings && owner == SETTINGS,
             AddPreferences | FindPreference | RemovePreference | SetSummary
             | SetPreferenceClick | OpenLink => self.settings,
             Manager | Begin | Replace | Commit => true,
@@ -41,6 +44,76 @@ impl Fragment {
             usize::from(method.params),
         )
     }
+}
+
+// Only the verified super call precedes this body. Preserve the Fragment
+// and its detached root. A null check may end the callback, never jump over
+// a constructor or transfer control to a different block. The service also
+// verifies the receiver, phase and ownership on each call.
+pub(in crate::dex::read) fn prepare(
+    kind: FragmentOp,
+    body: &[Op],
+    receiver: usize,
+    params: usize,
+    guarded: bool,
+) -> Result<()> {
+    let view = kind == Created;
+    if guarded || body.len() > 32 || params != if view { 3 } else { 1 } {
+        return Err(Unsupported);
+    }
+    let local = |r: u8| usize::from(r) != receiver && (!view || usize::from(r) != receiver + 1);
+    let mut pc = 0;
+    while let Some(op) = body.get(pc) {
+        pc += 1;
+        match op {
+            Op::NewTyped(r) if view && local(*r) => {
+                if !matches!(body.get(pc), Some(Op::Invoke { target: Call::TypedInit, argc: 1, args }) if args[0] == *r)
+                {
+                    return Err(Unsupported);
+                }
+                pc += 1;
+            }
+            Op::Const(r, _) | Op::Result(r) | Op::Label(r, _) if local(*r) => {}
+            Op::If {
+                condition: 0 | 1,
+                right: None,
+                target,
+                ..
+            } if usize::from(*target) == body.len() + 1 => {}
+            Op::Invoke {
+                target: Call::Fragment(HostActivity | HostResources),
+                args,
+                argc: 1,
+            } if usize::from(args[0]) == receiver => {}
+            Op::Invoke {
+                target:
+                    Call::Display(
+                        DisplayOp::Theme
+                        | DisplayOp::ResolveAttribute
+                        | DisplayOp::PixelSize
+                        | DisplayOp::PixelOffset,
+                    ),
+                ..
+            } if view => {}
+            Op::DisplayRead {
+                dst,
+                member: Attribute::ResourceId,
+                ..
+            } if view && local(*dst) => {}
+            Op::Invoke {
+                target: Call::SetPadding,
+                args,
+                argc: 5,
+            } if view && usize::from(args[0]) == receiver + 1 => {}
+            Op::Invoke {
+                target: Call::SetTitle,
+                argc: 2,
+                ..
+            } if kind == Resume => {}
+            _ => return Err(Unsupported),
+        }
+    }
+    Ok(())
 }
 
 fn prefix(ops: &[Op], registers: usize, params: usize) -> Result<(usize, u32)> {

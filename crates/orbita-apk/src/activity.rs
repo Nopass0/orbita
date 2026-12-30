@@ -2,7 +2,7 @@
 //! References are small indices into this Activity's own stores.
 use crate::{
     Error, Result,
-    dex::{Call, ClassId, Field, MAX_REGISTERS, Node, Op, Program},
+    dex::{Attribute, Call, ClassId, Field, MAX_REGISTERS, Node, Op, Program},
 };
 use Error::State as Bad;
 use alloc::{
@@ -252,7 +252,8 @@ impl Activity {
     /// their own insets directly through View::padding.
     pub fn insets(&self) -> [u16; 4] {
         self.state
-            .content
+            .display_root()
+            .ok()
             .and_then(|i| self.state.objects.get(i))
             .filter(|o| o.kind.container())
             .map_or([0; 4], |o| o.padding)
@@ -426,6 +427,8 @@ enum Value {
     Key(KeyEvent, u16),
     Resources,
     Metrics,
+    Theme,
+    Typed(u8),
     Configuration,
     Locale,
     PackageName,
@@ -680,6 +683,7 @@ struct Budget {
     watching: bool,
     gesture: bool,
     configuration: Option<bool>,
+    typed: Vec<Option<i32>>,
     filters: power::Filters,
     files: files::Handles,
     download: download::Draft,
@@ -721,6 +725,7 @@ impl Budget {
             watching: false,
             gesture: false,
             configuration: None,
+            typed: Vec::new(),
             filters: Default::default(),
             files: Default::default(),
             download: Default::default(),
@@ -1417,9 +1422,18 @@ impl State {
                     SetPadding
                         if o.frame.is_none() || !matches!(kind, Node::Frame | Node::Scroll) =>
                     {
-                        for (i, side) in o.padding.iter_mut().enumerate() {
-                            *side = arg(i + 1)?.int()?.clamp(0, 40) as u16
+                        let mut padding = [0; 4];
+                        for (i, side) in padding.iter_mut().enumerate() {
+                            let px = arg(i + 1)?.int()?;
+                            *side = if kind == Node::Column && o.detached {
+                                // Android takes physical pixels. The mounted
+                                // fragment exposes logical insets to the shell.
+                                p.viewport.ok_or(Bad)?.logical_inset(px)?
+                            } else {
+                                px.clamp(0, 40) as u16
+                            };
                         }
+                        o.padding = padding;
                     }
                     SetGravity if !kind.container() => {
                         let gravity = arg(1)?.int()? & 7;
@@ -1559,7 +1573,11 @@ impl State {
                     }
                 }
                 Op::DisplayRead { dst, actor, member } => {
-                    let value = p.viewport.ok_or(Bad)?.read(frame.get(actor)?, member)?;
+                    let actor = frame.get(actor)?;
+                    let value = match member {
+                        Attribute::ResourceId => budget.typed_resource(actor)?,
+                        _ => p.viewport.ok_or(Bad)?.read(actor, member)?,
+                    };
                     frame.put(dst, value);
                 }
                 Op::PackageRead { dst, actor, member } => {
@@ -1630,6 +1648,7 @@ impl State {
                     }
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewTyped(dst) => frame.put(dst, budget.new_typed()?),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
                 Op::NewInstance(dst, class) => {
                     if frame.method != self.screen.init || !self.initialized {
@@ -2188,6 +2207,12 @@ impl State {
                         }
                         Call::Power(op) => {
                             frame.result = self.power_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::TypedInit => {
+                            let [receiver] = params else { return Err(Bad) };
+                            budget.init_typed(*receiver)?;
+                            frame.result = None;
                             None
                         }
                         Call::Display(op) => {

@@ -34,6 +34,13 @@ impl Page {
 }
 
 impl Manager {
+    pub(super) fn prepared_root(&self, plan: Plan) -> Option<usize> {
+        if plan.view.is_some() || !matches!(self.transaction, Transaction::Committed(_)) {
+            return None;
+        }
+        Some(self.settings.as_ref()?.root)
+    }
+
     pub(in crate::activity) fn preference_root(&self) -> Result<usize> {
         if self.phase != Phase::Preferences
             || !matches!(self.transaction, Transaction::Committed(_))

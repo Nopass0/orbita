@@ -14,13 +14,11 @@ fn observed_slot(unit: &Tables<'_>, def: usize, wanted: usize) -> FragmentField 
     let d = &unit.d;
     let owner = d.word(def).unwrap();
     assert_eq!(unit.class(owner).unwrap(), "La/f;");
-    let mut at = d.data(d.word(def + 24).unwrap(), 1).unwrap();
-    let statics = d.leb(&mut at).unwrap();
-    let instances = d.leb(&mut at).unwrap();
-    assert_eq!((statics, instances), (1, 13));
-    for _ in 0..2 + 2 * statics {
-        d.leb(&mut at).unwrap();
-    }
+    let fields = fragments::slots::layout(unit, def).unwrap();
+    assert_eq!(fields.zero, Some((19, Field::Static(0))));
+    let mut at = fields.start;
+    let instances = fields.instances;
+    assert_eq!(instances, 13);
     let mut id = 0;
     for _ in 0..instances {
         id += d.leb(&mut at).unwrap();
@@ -58,6 +56,7 @@ fn fragment(
     let button = owner == "La/d;";
     let link = owner == "La/a;" && name == "onPreferenceClick";
     let panel = owner == "La/b;" && name == "onCreate";
+    let inset = owner == "La/b;" && name == "onViewCreated" && range.start == 0;
     if button {
         assert_eq!(range, 0..method.code_units);
         assert_eq!(d.u16(at + 6).unwrap(), 0);
@@ -128,7 +127,7 @@ fn fragment(
             .map(|id| symbols.ty(id).unwrap())
             .collect::<Vec<_>>();
         type_names.iter().map(String::as_str).collect::<Vec<_>>()
-    } else if button || panel || link {
+    } else if button || panel || link || inset {
         type_names = (0..symbols.types.count)
             .map(|id| symbols.ty(id).unwrap())
             .collect::<Vec<_>>();
@@ -177,6 +176,33 @@ fn fragment(
                 4
             }
             0x35 if panel => 4,
+            0x60 if owner == "Lcom/github/nclok1405/textviewer/MainActivity;" => {
+                assert_eq!(range.start, 95);
+                let unit = Tables::read(&index.parts[class.file - 1], &mut link::Budget::default())
+                    .unwrap();
+                let target = index.find("La/f;").unwrap().offset(&d).unwrap();
+                let layout = fragments::slots::layout(&unit, target).unwrap();
+                let (slot, value) = layout.zero.unwrap();
+                assert_eq!((usize::from(slot), value), (id(), Field::Static(0)));
+                fields.resize(id() + 1, Field::Utf8);
+                field_owners.resize(id() + 1, usize::MAX);
+                fields[id()] = value;
+                field_owners[id()] = d.word(target).unwrap();
+                4
+            }
+            0x52 if inset => {
+                let field = d.section(80, 8, MAX_FIELDS).unwrap().nth(id()).unwrap();
+                let actor = d.u16(field).unwrap();
+                let name = symbols.symbol(d.word(field + 4).unwrap()).unwrap();
+                let ty = types[d.u16(field + 2).unwrap()];
+                let member = crate::dex::display::field(types[actor], &name, ty).unwrap();
+                assert_eq!(member, Field::Configuration(Attribute::ResourceId));
+                fields.resize(id() + 1, Field::Utf8);
+                field_owners.resize(id() + 1, usize::MAX);
+                fields[id()] = member;
+                field_owners[id()] = actor;
+                4
+            }
             0x60 if panel => {
                 let field = d.section(80, 8, MAX_FIELDS).unwrap().nth(id()).unwrap();
                 let actor = d.u16(field).unwrap();
@@ -238,6 +264,8 @@ fn fragment(
                     && calls.first() == Some(&Call::Navigate(Navigation::Bundle(BundleOp::Init)))
                 {
                     intents::bundle::CLASS
+                } else if opcode == 0x22 && inset {
+                    crate::dex::display::TYPED
                 } else if opcode == 0x22 && calls.first() == Some(&Call::File(FileOp::Init)) {
                     crate::dex::files::FILE
                 } else if opcode == 0x22 {
@@ -314,6 +342,9 @@ fn fragment(
         })
         .collect();
     assert_eq!(resolved, calls);
+    if name == "onCreate" && range == (95..111) {
+        assert!(matches!(ops.first(), Some(Op::Const(0, 0))));
+    }
     if link {
         let check = listeners::Definition::preference_request;
         check(&ops, 2, &strings).unwrap();
@@ -331,6 +362,53 @@ fn fragment(
         ] {
             bad[usize::from(label)] = text.into();
             assert!(check(&ops, 2, &bad).is_err());
+        }
+    }
+    if inset {
+        assert_eq!(class.parent.as_deref(), Some(fragments::SETTINGS));
+        assert_eq!((range.clone(), method.code_units), (0..41, 41));
+        assert_eq!((registers, params, d.u16(at + 6).unwrap()), (6, 3, 0));
+        assert!(
+            matches!(ops.first(), Some(Op::Invoke { target: Call::Fragment(FragmentOp::Created), argc: 3, args }) if args[..3] == [3, 4, 5])
+        );
+        assert!(matches!(ops.last(), Some(Op::Return(None))));
+        let body = &ops[1..ops.len() - 1];
+        let check = |ops: &[Op], guarded| {
+            fragments::settings::prepare(FragmentOp::Created, ops, 3, 3, guarded)
+        };
+        check(body, false).unwrap();
+        assert!(check(body, true).is_err());
+        for key in 0..4 {
+            let mut bad = body.to_vec();
+            let field = bad
+                .iter_mut()
+                .find(|op| match (&**op, key) {
+                    (
+                        Op::Invoke {
+                            target: Call::TypedInit,
+                            ..
+                        },
+                        0,
+                    )
+                    | (
+                        Op::Invoke {
+                            target: Call::SetPadding,
+                            ..
+                        },
+                        1,
+                    )
+                    | (Op::If { .. }, 2)
+                    | (Op::DisplayRead { .. }, 3) => true,
+                    _ => false,
+                })
+                .unwrap();
+            match field {
+                Op::Invoke { args, .. } => args[0] = 3,
+                Op::If { target, .. } => *target = 2,
+                Op::DisplayRead { dst, .. } => *dst = 4,
+                _ => panic!(),
+            }
+            assert!(check(&bad, false).is_err());
         }
     }
     if panel {
@@ -657,6 +735,29 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
         &[],
         &[Call::Fragment(FragmentOp::BaseInit)],
     );
+    // Entire original callback, including its void return and conditional
+    // branch. The guarded onCreate still cannot be entered as a whole.
+    fragment(
+        &index,
+        (
+            "La/b;",
+            "onViewCreated",
+            "(Landroid/view/View;Landroid/os/Bundle;)V",
+            0x155c,
+        ),
+        0..41,
+        &[],
+        &[
+            Call::Fragment(FragmentOp::Created),
+            Call::TypedInit,
+            Call::Fragment(FragmentOp::HostActivity),
+            Call::Display(DisplayOp::Theme),
+            Call::Display(DisplayOp::ResolveAttribute),
+            Call::Fragment(FragmentOp::HostResources),
+            Call::Display(DisplayOp::PixelSize),
+            Call::SetPadding,
+        ],
+    );
     fragment(
         &index,
         ("La/b;", "onCreate", BUNDLE, 0x13d0),
@@ -829,6 +930,36 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 21).unwrap(), 0x0938);
     assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 22).unwrap(), 65);
     assert_eq!(unit.d.u16(0x24f8 + 16 + 2 * 32).unwrap(), 0x0811);
+    for (name, id, instances, virtuals) in [("La/b;", 2, 0, 3), ("La/f;", 19, 13, 14)] {
+        let def = index.find(name).unwrap().offset(&unit.d).unwrap();
+        let layout = fragments::slots::layout(&unit, def).unwrap();
+        assert_eq!(layout.zero, Some((id, Field::Static(0))));
+        assert_eq!((layout.instances, layout.virtuals), (instances, virtuals));
+        // Negative checks on an isolated metadata buffer. The authentic
+        // class directory, package and DEX bytes above remain unchanged.
+        let data = unit.d.word(def + 24).unwrap();
+        let field = unit
+            .d
+            .section(80, 8, MAX_FIELDS)
+            .unwrap()
+            .nth(id.into())
+            .unwrap();
+        for (at, value) in [
+            (def + 28, 1),    // encoded values
+            (data, 2),        // multiple statics
+            (data + 2, 2),    // additional direct method
+            (data + 5, 0x89), // missing final flag
+            (field, 0),       // foreign owner
+            (field + 2, 2),   // object instead of int
+        ] {
+            let mut raw = unit.d.0.to_vec();
+            assert_ne!(raw[at], value);
+            raw[at] = value;
+            let mut trial = Tables::read(unit.d.0, &mut link::Budget::default()).unwrap();
+            trial.d = File(&raw);
+            assert!(fragments::slots::layout(&trial, def).is_err());
+        }
+    }
     for (name, owner, preference) in [("La/a;", "La/b;", true), ("La/d;", "La/f;", false)] {
         let class = index.find(name).unwrap();
         let binding = capture::read(&unit, class.offset(&unit.d).unwrap()).unwrap();
@@ -1206,7 +1337,7 @@ fn signed_textviewer_default_preferences_compile_without_execution() {
     fragment(
         &index,
         activity,
-        97..111,
+        95..111,
         &["strUri"],
         &[
             Call::Navigate(Navigation::Bundle(BundleOp::Init)),

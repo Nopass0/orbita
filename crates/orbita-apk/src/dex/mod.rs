@@ -272,6 +272,7 @@ pub(super) enum Call {
     Camera(CameraOp),
     Span(SpanOp),
     Catalog(CatalogOp),
+    TypedInit,
     Display(DisplayOp),
     Power(PowerOp),
     Network(NetworkOp),
@@ -482,6 +483,7 @@ pub(super) enum Op {
         field: u16,
         init: usize,
     },
+    NewTyped(u8),
     NewBuilder(u8),
     ComponentCast(u8, Component),
     Class(u8, ClassId),
@@ -777,6 +779,9 @@ impl Target {
         }
         if let Some(target) = download::resolve(owner, name, p) {
             return Ok(target);
+        }
+        if own && name == "getTheme" && p.descriptor == "()Landroid/content/res/Resources$Theme;" {
+            return display::resolve(ACTIVITY, name, p).ok_or(Error::Framework);
         }
         if let Some(target) = display::resolve(owner, name, p) {
             return Ok(target);

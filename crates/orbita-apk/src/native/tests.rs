@@ -2131,6 +2131,27 @@ fn signed_panels_screen_has_one_fragment_create_and_no_invented_view_body() {
 }
 
 #[test]
+fn signed_margin_screen_links_the_real_callbacks_and_height_branch_on_both_targets() {
+    let pkg =
+        crate::Package::inspect(include_bytes!("../../tests/margin/Margin.apk").to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let home = &p.screens[&p.entry];
+    let page = p.fragment.unwrap();
+    let sites = inherited_services(p);
+    let count = bounded_event_counter(p, &sites, 96);
+    assert!(page.view.is_none());
+    assert_eq!(page.settings_xml(p), Ok(Some(0x7f03_0000)));
+    assert_eq!(count(home.init, &[]), (2, 2));
+    assert_eq!(count(home.create, &[false]), (14, 18));
+    assert_eq!(count(page.init, &[]), (2, 2));
+    assert_eq!(count(page.create.unwrap(), &[]), (3, 4));
+    assert_eq!(count(page.created.unwrap(), &[false]), (16, 20));
+    assert_eq!(count(page.created.unwrap(), &[true]), (10, 13));
+    assert_eq!(count(page.resume.unwrap(), &[]), (6, 6));
+}
+
+#[test]
 fn signed_byline_screen_calls_the_verified_query_only_in_the_confirmed_branch() {
     let pkg =
         crate::Package::inspect(include_bytes!("../../tests/byline/Byline.apk").to_vec()).unwrap();

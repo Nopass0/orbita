@@ -1128,6 +1128,192 @@ fn panels_screen_keeps_preferences_separate_from_activity_and_view_fragments() {
 }
 
 #[test]
+fn margin_screen_uses_holo_qualifiers_and_only_the_committed_settings_root() {
+    use crate::dex::DisplayOp as Display;
+    const APK: &[u8] = include_bytes!("../../../tests/margin/Margin.apk");
+    const SIZE: Value = Int(0x0101_02eb);
+    const HEIGHT: Value = Int(0x0105_0038);
+    for (width, height, density, px, logical) in [
+        (360., 720., 1.0, 48, 48),
+        (720., 360., 1.5, 60, 40),
+        (860., 600., 2.0, 112, 56),
+        (599., 900., 1.25, 60, 48),
+    ] {
+        let pkg = crate::Package::inspect(APK.to_vec()).unwrap();
+        pkg.installable().unwrap();
+        let mut p = pkg.program.unwrap();
+        let mut s =
+            State::initial_state(&p, Intent::new(p.entry), Preferences::default(), None, None)
+                .unwrap();
+        let mut budget = Budget::new(&s).unwrap();
+        s.framework(&p, Call::BaseInit, &[This], &mut 0).unwrap();
+        s.attached = true;
+        assert!(
+            s.display_call(&p, Display::Theme, &[This], &mut budget)
+                .is_err()
+        );
+        s.framework(&p, Call::SetTheme, &[This, Int(0x0103_006e)], &mut 0)
+            .unwrap();
+        s.framework(&p, Call::BaseCreate, &[This, Int(0)], &mut 0)
+            .unwrap();
+        s.framework(&p, Call::Inflate, &[This, Int(LAYOUT)], &mut 0)
+            .unwrap();
+        let plan = p.fragment.unwrap();
+        let mut home = Frame::new(&p, s.screen.create, &[This, Int(0)]).unwrap();
+        queue(&p, &mut s, &mut home);
+        let mut seq = fragments::Sequence::start(&s, plan).unwrap();
+        let create = seq.advance(&mut s, &p, None).unwrap().unwrap();
+        let method = create.method;
+        base(&mut s, &p, create, Create, &[Fragment, Int(0)]);
+        s.settings_call(
+            &p,
+            method,
+            AddPreferences,
+            &[Fragment, Int(0x7f03_0000)],
+            &mut budget,
+        )
+        .unwrap();
+        let mut view = seq.advance(&mut s, &p, None).unwrap().unwrap();
+        assert_eq!(Some(view.method), plan.created);
+        let root = view.get(4).unwrap();
+        assert!(
+            s.fragment_call(&p, &mut view, HostActivity, &[Fragment])
+                .is_err()
+        );
+        view.ip = 1;
+        let mut foreign = Object::new(Node::Column);
+        foreign.ready = true;
+        foreign.detached = true;
+        let wrong = Value::Object(s.objects.len());
+        s.objects.push(foreign);
+        assert!(
+            s.fragment_call(&p, &mut view, Created, &[Fragment, wrong, Int(0)])
+                .is_err()
+        );
+        s.objects.pop();
+        s.fragment_call(&p, &mut view, Created, &[Fragment, root, Int(0)])
+            .unwrap();
+        assert!(
+            s.fragment_call(&p, &mut home, HostActivity, &[Fragment])
+                .is_err()
+        );
+        s.fragment_call(&p, &mut view, HostActivity, &[Fragment])
+            .unwrap();
+        assert_eq!(view.result, Some(This));
+        s.fragment_call(&p, &mut view, HostResources, &[Fragment])
+            .unwrap();
+        assert_eq!(view.result, Some(Value::Resources));
+        let typed = budget.new_typed().unwrap();
+        let theme = s
+            .display_call(&p, Display::Theme, &[This], &mut budget)
+            .unwrap();
+        assert_eq!(theme, Value::Theme);
+        let resolve = |s: &mut State, p: &Program, args: &[Value], budget: &mut Budget| {
+            s.display_call(p, Display::ResolveAttribute, args, budget)
+        };
+        let valid = [theme, SIZE, typed, Int(1)];
+        p.viewport = Viewport::from_window(width, height, density, false);
+        assert!(resolve(&mut s, &p, &valid, &mut budget).is_err());
+        assert!(budget.typed_resource(typed).is_err());
+        budget.init_typed(typed).unwrap();
+        assert!(budget.init_typed(typed).is_err());
+        p.viewport = None;
+        assert!(resolve(&mut s, &p, &valid, &mut budget).is_err());
+        p.viewport = Viewport::from_window(width, height, density, false);
+        for invalid in [
+            [This, SIZE, typed, Int(1)],
+            [theme, HEIGHT, typed, Int(1)],
+            [theme, SIZE, Value::Typed(1), Int(1)],
+            [theme, SIZE, Int(0), Int(1)],
+            [theme, SIZE, typed, Int(0)],
+        ] {
+            assert!(resolve(&mut s, &p, &invalid, &mut budget).is_err());
+            assert_eq!(budget.typed_resource(typed), Ok(Int(0)));
+        }
+        let dimension = [Value::Resources, HEIGHT];
+        assert!(
+            s.display_call(&p, Display::PixelSize, &dimension, &mut budget)
+                .is_err()
+        );
+        assert_eq!(resolve(&mut s, &p, &valid, &mut budget), Ok(Int(1)));
+        assert_eq!(budget.typed_resource(typed), Ok(HEIGHT));
+        assert!(budget.typed_resource(theme).is_err());
+        assert!(Budget::new(&s).unwrap().typed_resource(typed).is_err());
+        let viewport = p.viewport.unwrap();
+        for bad in [-1, i32::MAX, (32768. * density) as i32] {
+            assert!(viewport.logical_inset(bad).is_err());
+            assert!(
+                s.framework(
+                    &p,
+                    Call::SetPadding,
+                    &[root, Int(1), Int(2), Int(3), Int(bad)],
+                    &mut 0
+                )
+                .is_err()
+            );
+            assert_eq!(s.object(root.object().unwrap()).unwrap().padding, [0; 4]);
+        }
+        let size = s
+            .display_call(&p, Display::PixelSize, &dimension, &mut budget)
+            .unwrap();
+        assert_eq!(size, Int(px));
+        for _ in 1..8 {
+            budget.new_typed().unwrap();
+        }
+        assert_eq!(budget.new_typed(), Err(Error::Budget));
+        s.framework(
+            &p,
+            Call::SetPadding,
+            &[root, Int(0), size, Int(0), Int(0)],
+            &mut 0,
+        )
+        .unwrap();
+        let mut resume = seq.advance(&mut s, &p, None).unwrap().unwrap();
+        assert_eq!(Some(resume.method), plan.resume);
+        resume.ip = 1;
+        s.fragment_call(&p, &mut resume, Resume, &[Fragment])
+            .unwrap();
+        assert!(
+            s.fragment_call(&p, &mut view, HostActivity, &[Fragment])
+                .is_err()
+        );
+        s.fragment_call(&p, &mut resume, HostActivity, &[Fragment])
+            .unwrap();
+        assert_eq!(resume.result, Some(This));
+        let label = p
+            .strings
+            .iter()
+            .position(|t| t == "Reading preferences")
+            .unwrap();
+        s.framework(
+            &p,
+            Call::SetTitle,
+            &[This, Value::String(label as u16)],
+            &mut 0,
+        )
+        .unwrap();
+        assert!(s.visible(&p).is_err());
+        assert!(seq.advance(&mut s, &p, None).unwrap().is_none());
+        assert!(
+            s.fragment_call(&p, &mut resume, HostActivity, &[Fragment])
+                .is_err()
+        );
+        let (views, title) = s.visible(&p).unwrap();
+        let app = Activity {
+            program: p,
+            state: s,
+            views,
+            title,
+            closed: false,
+            history: Vec::new(),
+        };
+        assert_eq!(app.insets(), [0, logical, 0, 0]);
+        assert_eq!(app.title(), "Reading preferences");
+        assert_eq!(app.window_theme(), Some(crate::WindowTheme::Light));
+    }
+}
+
+#[test]
 fn voyage_screen_binds_the_visible_row_and_consumes_a_single_gesture() {
     use Navigation::{InitAction, ParseUri, SetData};
     use Value::{Platform as S, Preference as Item};

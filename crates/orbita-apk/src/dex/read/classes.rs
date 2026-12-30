@@ -254,6 +254,12 @@ pub(super) fn read(
                 return Err(Error::Framework);
             }
             let page = fragments::Definition::read(unit, def, package, &mut symbols.bodies)?;
+            if let Some((id, value)) = page.zero {
+                let member = fields.get_mut(usize::from(id)).ok_or(Bad)?;
+                if member.class != owner || member.kind.replace(value).is_some() {
+                    return Err(Error::Framework);
+                }
+            }
             for (&id, &slot) in &page.slots {
                 let member = fields.get_mut(usize::from(id)).ok_or(Bad)?;
                 if member.class != owner || member.kind.replace(Field::Fragment(slot)).is_some() {
