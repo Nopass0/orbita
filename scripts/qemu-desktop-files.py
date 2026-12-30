@@ -137,8 +137,18 @@ def timestamp_results(results, allocate):
     ]
 
 
+def resize_results(windows, report, length, timestamps):
+    # Both a dedicated success line on the guest disk and nine more
+    # kernel calls are required. A date-only run also makes extra calls.
+    if (not report.endswith(b" resized 8193 and restored\r\n")
+            or windows["calls"] < (21 if timestamps else 20)
+            or not 0 < length < 8193):
+        raise AssertionError("missing Win64 file length checks")
+    windows.update(extended_to=8193, restored_to=length, checked_zero_tail=2)
+
+
 def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack_profile=None,
-             allocate=False, timestamps=False, phase=None):
+             allocate=False, timestamps=False, win_resize=False, phase=None):
     serial = root / "serial.log"
     reading = phase == "read"
     label = "desktop-files-reboot" if reading else "desktop-files"
@@ -183,6 +193,8 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         linux_report = (b"linux reserved and verified timestamps\n" if allocate
                         else b"linux verified timestamps\n")
         windows_report = b"windows verified FILETIME\r\n"
+    if win_resize:
+        windows_report = windows_report.removesuffix(b"\r\n") + b" resized 8193 and restored\r\n"
     for program, tag, prefix, report in [
         ("linhome", "lin", b"linux:", linux_report),
         (windows, "win", b"windows:", windows_report),
@@ -221,6 +233,9 @@ def exercise(qmp, out, root, verifier, *, windows, pe_bytes, search=False, stack
         results["Linux"]["reserved_through"] = 8193
     if timestamps:
         timestamp_results(results, allocate)
+    if win_resize:
+        resize_results(results["Windows"], (out / "winreport.txt").read_bytes(),
+                       len((out / "winresult.txt").read_bytes()), timestamps)
     if search:
         if results["Windows"]["calls"] < 23:
             raise AssertionError("Win64 skipped directory search or file I/O")
@@ -242,6 +257,8 @@ if __name__ == "__main__":
                         help="require --allocate disk, reservation checks and a trimmed result")
     parser.add_argument("--stack-profile", choices=("eager", "demand"),
                         help="check a --stack-probe disk with test-v2-stack-profile or test-v2-stack")
+    parser.add_argument("--win-resize", action="store_true",
+                        help="require the Win64 resize, zero-fill and truncate probe")
     parser.add_argument("--reboot", action="store_true",
                         help="boot again on the same home disk between Linux and Win64")
     options = parser.parse_args()
@@ -249,12 +266,15 @@ if __name__ == "__main__":
         parser.error("--timestamps and --search need different Win64 readers")
     if options.search and not options.raw_pe:
         parser.error("--search requires --raw-pe")
+    if options.win_resize and (options.search or not options.raw_pe):
+        parser.error("--win-resize requires --raw-pe without --search")
     source, pe_bytes = inspect(options.pkg, options.raw_pe)
 
     def scenario(phase):
         return lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes, phase=phase,
                                      search=options.search, stack_profile=options.stack_profile,
-                                     allocate=options.allocate, timestamps=options.timestamps)
+                                     allocate=options.allocate, timestamps=options.timestamps,
+                                     win_resize=options.win_resize)
 
     run(options, scenario("write" if options.reboot else None),
         reboot=scenario("read") if options.reboot else None,

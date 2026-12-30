@@ -124,6 +124,7 @@ table! {
     MoveExW => MoveFileExW,
     GetFileTime => GetFileTime,
     SetFileTime => SetFileTime,
+    SetEndOfFile => SetEndOfFile,
 }
 
 impl WinCall {

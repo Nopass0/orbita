@@ -25,6 +25,8 @@ def main():
                         help="check signed nanoseconds on Linux and 100 ns FILETIME on the same Win64 inode")
     parser.add_argument("--win-times", action="store_true",
                         help="also set and re-read Win64 times, requires --timestamps --raw-pe")
+    parser.add_argument("--win-resize", action="store_true",
+                        help="extend, inspect and truncate the Win64 output, requires --raw-pe")
     parser.add_argument("--allocate", action="store_true",
                         help="reserve, extend and trim the real desktop file before Win64 reads it")
     parser.add_argument("--stack-probe", action="store_true",
@@ -39,6 +41,8 @@ def main():
     args = parser.parse_args()
     if args.win_times and not (args.timestamps and args.raw_pe):
         parser.error("--win-times requires --timestamps and --raw-pe")
+    if args.win_resize and (not args.raw_pe or args.search):
+        parser.error("--win-resize requires --raw-pe without --search")
     if args.search and args.timestamps:
         parser.error("--timestamps uses the Win64 reader, --search selects a different program")
     if args.search and not args.raw_pe:
@@ -65,6 +69,8 @@ def main():
             HERE / "linhome.c", "-o", "linhome.o")
         run("ld", "-m", "elf_x86_64", "-static", "-z", "noexecstack", "-e", "_start",
             "linhome.o", "-o", "linhome")
+        if args.win_resize:
+            flags.append("-DWIN_RESIZE_PROBE")
         if args.win_times:
             flags.append("-DWIN_TIME_PROBE")
         if args.move:

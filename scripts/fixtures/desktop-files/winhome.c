@@ -47,6 +47,25 @@ static DWORD check_saved_times(const char *bytes, DWORD n) {
 }
 #endif
 
+#ifdef WIN_RESIZE_PROBE
+API int SetFilePointerEx(HANDLE, long long, U64 *, DWORD);
+API int SetEndOfFile(HANDLE);
+
+static DWORD check_resize(HANDLE file, U64 original) {
+    U64 size;
+    DWORD n;
+    unsigned char fill[] = {1, 1};
+    if (!SetFilePointerEx(file, 8193, 0, 0) || !SetEndOfFile(file)) return 80;
+    if (!GetFileSizeEx(file, &size) || size != 8193) return 81;
+    if (!SetFilePointerEx(file, 0, &size, 1) || size != 8193) return 82;
+    if (!SetFilePointerEx(file, -2, 0, 2)) return 83;
+    if (!ReadFile(file, fill, 2, &n, 0) || n != 2 || fill[0] || fill[1]) return 84;
+    if (!SetFilePointerEx(file, original, 0, 0) || !SetEndOfFile(file)) return 85;
+    if (!GetFileSizeEx(file, &size) || size != original) return 86;
+    return 0;
+}
+#endif
+
 static int write_bytes(HANDLE file, const char *data, DWORD length) {
     DWORD written;
     return WriteFile(file, data, length, &written, 0) && written == length;
@@ -54,11 +73,16 @@ static int write_bytes(HANDLE file, const char *data, DWORD length) {
 
 static DWORD save(void) {
     static const char prefix[] = "windows:";
+    static const char message[] =
 #ifdef TIMESTAMP_PROBE
-    static const char message[] = "windows verified FILETIME\r\n";
+        "windows verified FILETIME"
 #else
-    static const char message[] = "windows saved\r\n";
+        "windows saved"
 #endif
+#ifdef WIN_RESIZE_PROBE
+        " resized 8193 and restored"
+#endif
+        "\r\n";
     enum { capacity = 128 };
     DWORD n;
 #ifdef STACK_PROBE
@@ -90,11 +114,19 @@ static DWORD save(void) {
 #endif
     if (!ReadFile(file, bytes, capacity, &n, 0) || n == 0 || n == capacity) return 22;
     if (!CloseHandle(file)) return 23;
-    file = CreateFileW(L"winresult", 0x40000000, 1, 0, 1, 0x80, 0);
+    DWORD desired = 0x40000000;
+#ifdef WIN_RESIZE_PROBE
+    desired |= 0x80000000;
+#endif
+    file = CreateFileW(L"winresult", desired, 1, 0, 1, 0x80, 0);
     if (file == (HANDLE)-1) return 24;
     if (!write_bytes(file, prefix, sizeof(prefix)-1)) return 25;
     if (!write_bytes(file, bytes, n)) return 26;
     if (!GetFileSizeEx(file, size) || *size != n + sizeof(prefix)-1) return 27;
+#ifdef WIN_RESIZE_PROBE
+    DWORD resized = check_resize(file, *size);
+    if (resized) return resized;
+#endif
     if (!CloseHandle(file)) return 28;
 #ifdef WIN_TIME_PROBE
     DWORD status = check_saved_times(bytes, n);

@@ -20,3 +20,5 @@ MoveFileExA
 MoveFileExW
 GetFileTime
 SetFileTime
+SetFilePointerEx
+SetEndOfFile

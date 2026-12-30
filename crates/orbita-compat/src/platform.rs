@@ -37,6 +37,7 @@ pub(super) enum Api {
     GetFileInformationByHandle,
     GetFileTime,
     SetFileTime,
+    SetEndOfFile,
     GetFinalPathNameByHandleA,
     GetFinalPathNameByHandleW,
     SetFilePointerEx,
@@ -83,6 +84,7 @@ impl Api {
             | Self::GetCommandLineW
             | Self::Runtime(_) => 0,
             Self::GetFileType
+            | Self::SetEndOfFile
             | Self::SetLastError
             | Self::CloseHandle
             | Self::FindClose
@@ -228,6 +230,7 @@ impl Api {
             b"GetFileInformationByHandle" => Self::GetFileInformationByHandle,
             b"GetFileTime" => Self::GetFileTime,
             b"SetFileTime" => Self::SetFileTime,
+            b"SetEndOfFile" => Self::SetEndOfFile,
             b"GetFinalPathNameByHandleA" => Self::GetFinalPathNameByHandleA,
             b"GetFinalPathNameByHandleW" => Self::GetFinalPathNameByHandleW,
             b"SetFilePointerEx" => Self::SetFilePointerEx,
@@ -278,6 +281,7 @@ impl Api {
             Self::GetFileInformationByHandle => "GetFileInformationByHandle",
             Self::GetFileTime => "GetFileTime",
             Self::SetFileTime => "SetFileTime",
+            Self::SetEndOfFile => "SetEndOfFile",
             Self::GetFinalPathNameByHandleA => "GetFinalPathNameByHandleA",
             Self::GetFinalPathNameByHandleW => "GetFinalPathNameByHandleW",
             Self::SetFilePointerEx => "SetFilePointerEx",
@@ -527,7 +531,7 @@ impl Console {
             Api::GetFileInformationByHandle => self.document_info(mem, a, b),
             // Only the active desktop supplies a live inode with its own
             // timestamps. A selected document is a read-only snapshot.
-            Api::GetFileTime | Api::SetFileTime => {
+            Api::GetFileTime | Api::SetFileTime | Api::SetEndOfFile => {
                 self.failure(if self.document.live(a) { 5 } else { 6 })
             }
             Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {

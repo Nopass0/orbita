@@ -218,6 +218,7 @@ impl Files {
             | Api::GetFileInformationByHandle
             | Api::GetFileTime
             | Api::SetFileTime
+            | Api::SetEndOfFile
             | Api::GetFinalPathNameByHandleA
             | Api::GetFinalPathNameByHandleW => (FIRST..=LAST).contains(&token),
             _ => false,
@@ -549,6 +550,17 @@ impl Files {
                     api == Api::GetFinalPathNameByHandleW,
                     true,
                 );
+            }
+            Api::SetEndOfFile => {
+                // Use the open file's current 64-bit position. Seeking
+                // past EOF never allocates and resize never changes the cursor.
+                if file.rights & 2 == 0 || file.append {
+                    return Err(DENIED);
+                }
+                handle
+                    .check_access(home, AccessRequest::WRITE)
+                    .map_err(winerror)?;
+                handle.resize(home, file.position).map_err(winerror)?;
             }
             Api::SetFilePointerEx => {
                 let base = match d as u32 {

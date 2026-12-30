@@ -51,6 +51,22 @@ class DesktopFilesTest(unittest.TestCase):
             self.assertEqual(result["Windows"]["checked_filetime"],
                              [116444735999999999, 133644748341234567])
 
+    def test_resize_requires_distinct_report_call_budget_and_shorter_final_file(self):
+        check = probe["resize_results"]
+        report = b"windows verified FILETIME resized 8193 and restored\r\n"
+        for timestamps, required in [(False, 20), (True, 21)]:
+            win = {"calls": required}
+            check(win, report, 30, timestamps)
+            self.assertEqual((win["extended_to"], win["restored_to"],
+                              win["checked_zero_tail"]), (8193, 30, 2))
+            for count, msg, size in [(30, b"windows verified FILETIME\r\n", 30),
+                                     (required - 1, report, 30),
+                                     (required, report, 0), (required, report, 8193)]:
+                result = {"calls": count}
+                with self.assertRaises(AssertionError):
+                    check(result, msg, size, timestamps)
+                self.assertEqual(result, {"calls": count})
+
     def test_stack_report_matches_the_exact_process_and_deep_page_touches(self):
         check = probe["check"]
         for mode, sizes in (("eager", (2097152, 2097152)), ("demand", (425984, 196608))):

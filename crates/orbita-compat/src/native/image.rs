@@ -458,6 +458,11 @@ mod tests {
         check_windows_import("SetFileTime", WinCall::SetFileTime, 89, 16);
     }
 
+    #[test]
+    fn file_resize_appends_one_handle_only_import() {
+        check_windows_import("SetEndOfFile", WinCall::SetEndOfFile, 90, 4);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
