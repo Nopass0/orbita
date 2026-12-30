@@ -810,6 +810,34 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "storage")]
+    pub(super) fn with_installed_fixture(plan: &Bootstrap, inspect: impl FnOnce(&mut Event<'_>)) {
+        // This harness can only open the signed Journal sample. No other
+        // executable, production dispatch or field value is modified.
+        assert_eq!(plan.verified, fixture().verified);
+        let attach = plan.attach.as_ref().unwrap();
+        assert!(attach.method.is_none() && attach.pending.is_none());
+        plan.application_class().unwrap();
+        let image = Image::compile(&plan.methods).unwrap();
+        let mut executor = Services {
+            image: &image,
+            fail: None,
+            calls: 0,
+        };
+        let mut event = Event::new(plan, &image, &mut executor);
+        event.void(plan.factory.init, &[Value::Factory], 0).unwrap();
+        assert!(event.phase == Phase::FactoryReady);
+        assert_eq!(
+            event.invoke(plan.factory.application.unwrap(), &FACTORY_ARGS, 0),
+            Ok(Some(Value::Application))
+        );
+        assert!(event.phase == Phase::Returned);
+        event.phase = Phase::Binding;
+        event.bind().unwrap();
+        assert!(event.phase == Phase::Bound);
+        inspect(&mut event);
+    }
+
     #[test]
     fn local_factory_protocol_stops_before_context_and_requires_every_trap() {
         let plan = fixture();

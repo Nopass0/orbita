@@ -59,13 +59,19 @@ def visible(frame, contrast, *, complete=False, split=False):
 ROWS = "f1ce28124559c37289dc81ab18dc46ac5043a00d4c14cf380857ce208401b404"
 
 
-def check_rows(frame):
-    require(len(frame) == 480 * 1040 * 3, "wrong review dimensions")
+def verified_rows(frame):
+    """Transient or partially presented frames are not ready to capture."""
+    if len(frame) != 480 * 1040 * 3:
+        return False
     ref = sha256()
     for center in (312, 348, 384, 456, 492):
         for y in range(center - 11, center + 11):
             ref.update(frame[(480*y+26)*3:(480*y+267)*3])
-    require(ref.hexdigest() == ROWS, "unexpected certificate or file hash on the stock APK card")
+    return ref.hexdigest() == ROWS
+
+
+def check_rows(frame):
+    require(verified_rows(frame), "unexpected certificate or file hash on the stock APK card")
 
 
 def validate(digest, info, expected, text, arm):
@@ -104,8 +110,8 @@ def inspect_card(phone, android, *, split=False):
     tap(phone, 155, 194, 2)
     phone.frame("card", lambda f: visible(f, android["contrast"])
                 and difference(f, index, area) > 0.07, timeout=120)
-    card = phone.frame("digest", lambda f: visible(f, android["contrast"], complete=True, split=split),
-                       timeout=1200)
+    card = phone.frame("digest", lambda f: visible(f, android["contrast"], complete=True, split=split)
+                       and verified_rows(f), timeout=1200)
     check_rows(card)
     # A completed signature changes both the action and its tap generation.
     time.sleep(0.6)

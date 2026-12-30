@@ -254,6 +254,73 @@ pub(super) fn check(plan: &Bootstrap, unit: &Tables<'_>) {
         panic!()
     };
     assert_eq!(e.services[&usize::from(method)], Service::Install);
+    // The installed service test uses the real package loader. On the
+    // dormant 4..=20 edge its identity matters. A plain ClassLoader
+    // must reach the method's own null return, release the monitor and
+    // bypass extraction. Pin the actual operands, not just the presence
+    // of tests for the three Android loader classes.
+    assert_eq!(method, 772);
+    let install = &body(plan, 772).ops;
+    assert!(matches!(install[9], Op::Const(2, 20)));
+    assert!(matches!(
+        install[10],
+        Op::If {
+            condition: 5,
+            left: 1,
+            right: Some(2),
+            target: 36
+        }
+    ));
+    assert_eq!(local(install[36], &[9]), 777);
+    let loader = &body(plan, 777).ops;
+    assert!(matches!(loader[1], Op::Const(1, 0)));
+    assert_eq!(service(loader[2], &[5]), Service::PackageLoader);
+    assert!(matches!(loader[3], Op::Result(2)));
+    assert!(matches!(loader[6], Op::Const(4, 14)));
+    assert!(matches!(
+        loader[7],
+        Op::If {
+            condition: 2,
+            left: 3,
+            right: Some(4),
+            target: 11
+        }
+    ));
+    for (ip, class, condition, target) in [
+        (8, LoaderClass::BaseDex, 0, 16),
+        (11, LoaderClass::Dex, 1, 19),
+        (13, LoaderClass::Path, 0, 16),
+    ] {
+        assert!(matches!(loader[ip], Op::LoaderTest { dst:3, object:2, class:c } if c == class));
+        assert!(
+            matches!(loader[ip+1], Op::If {condition:c, left:3, right:None, target:t} if (c,t)==(condition,target))
+        );
+    }
+    assert!(matches!(loader[16], Op::Label(3, _)));
+    assert_eq!(service(loader[17], &[0, 3]), Service::LogError);
+    assert!(matches!(loader[18], Op::Return(Some(1))));
+    assert!(matches!(
+        &install[37..41],
+        [
+            Op::Result(1),
+            Op::If {
+                condition: 1,
+                left: 1,
+                right: None,
+                target: 41
+            },
+            Op::Monitor {
+                enter: false,
+                register: 0
+            },
+            Op::Return(None),
+        ]
+    ));
+    assert_eq!(service(ops[30], &[0, 1]), Service::Info);
+    assert!(matches!(ops[31], Op::Return(None)));
+    std::println!(
+        "verified unentered 4..=20 route 779 -> 772 -> 777 -> no Dalvik loader -> null -> unlock -> return; no 771"
+    );
     let catch = e.handler.as_ref().unwrap();
     assert_eq!((catch.first, catch.limit, catch.handler), (11, 28, 32));
     assert!(

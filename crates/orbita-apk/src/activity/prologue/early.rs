@@ -673,6 +673,10 @@ impl Event<'_> {
     }
 }
 
+#[cfg(all(test, feature = "storage"))]
+#[path = "profile_tests.rs"]
+mod profile;
+
 #[cfg(test)]
 mod tests {
     use super::*;

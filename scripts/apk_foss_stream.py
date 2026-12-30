@@ -83,7 +83,8 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm):
     trace(phone.log.read_text(errors="replace"), arm, totals, 0)
     phone.tap(336, 944)
     wait_action(phone, arm, totals, 1)
-    installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022, timeout=80)
+    installed = phone.frame("linked", lambda f: delta(checked, f, sheet, 35) > 0.022
+                            and review.verified_rows(f), timeout=80)
     review.check_rows(installed)
     require(review.saved(read, ref) == expected and read(copy) is None, "wrong registration or duplicated APK")
     for attempt in range(2):
@@ -100,7 +101,7 @@ def exercise(phone, read, android, apk, cert, package, totals, *, arm):
             phone.frame("linked-catalog", lambda f: delta(stopped, f, card) > 0.07)
             tap(phone, 155, 194, 2)
             restored = phone.frame("reopened", lambda f: delta(installed, f, sheet, 35) < 0.012
-                                   and delta(installed, f, card) < 0.015)
+                                   and delta(installed, f, card) < 0.015 and review.verified_rows(f))
             review.check_rows(restored)
             trace(phone.log.read_text(errors="replace"), arm, totals, 2)
     tap(phone, 188, 944)

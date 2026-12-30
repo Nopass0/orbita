@@ -255,6 +255,7 @@ class Prologue(unittest.TestCase):
 
     def test_review_rejects_empty_or_incorrect_pixels(self):
         for frame in (b"", bytes(480 * 1040 * 3)):
+            self.assertFalse(probe["apk_foss_review"].verified_rows(frame))
             with self.assertRaises(RuntimeError):
                 probe["apk_foss_review"].check_rows(frame)
 
