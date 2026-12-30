@@ -35,6 +35,21 @@ flowchart LR
 нет разрешений. Для сборки примера есть флаг `--main-queue`
 [сценария сборки](../scripts/build-android-example.py).
 
+[Сценарий MainQueue](../scripts/qemu-apk-mainqueue.py) сравнивает
+SHA-256 файла до и после установки, контролирует отсутствие
+запуска до открытия и требует от каждого из двух нажатий три отдельных
+события. На обеих архитектурах конструктор и `onCreate` дали 2 и 18
+вызовов служб. Дальше каждое нажатие дало 36 вызовов, а две задачи
+по 12. Число шагов в этих трёх событиях равно 47, 17 и 16.
+Длина машинного кода составила 2388 байт на x86-64 и 3228 на ARM64.
+
+```sh
+python3 -B scripts/qemu-apk-mainqueue.py --arm --ram 768 \
+  --image "$IMAGE" --verifier target/release/examples/gui_workflow_disk --out target/queue-arm
+python3 -B scripts/qemu-apk-mainqueue.py --efi "$EFI" --pkg "$PKG" \
+  --verifier target/release/examples/gui_workflow_disk --out target/queue-x64
+```
+
 ```mermaid
 flowchart TD
     A[Нажатие Test main queue] --> B[Завершить onClick и показать Queued]
