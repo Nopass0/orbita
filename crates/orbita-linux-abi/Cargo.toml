@@ -64,6 +64,8 @@ source-rx32 = ["source-desktop-disk"]
 source-r128 = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
 # Widen only when the preceding read-only group is already present.
 source-r128-seq = ["source-r128"]
+# Also require the last hardware publication in this address space to be adjacent.
+source-r128-next = ["source-r128-seq"]
 # One aligned RX pair on a fetch beside already resident text.
 source-rx128-near = ["source-r128-seq"]
 # Check a network launch with paired reads on eligible file versions.

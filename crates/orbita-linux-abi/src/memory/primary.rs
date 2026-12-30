@@ -343,6 +343,12 @@ impl Memory {
         if page != start {
             return false;
         }
+        // The resident prefix can survive jumps across the entire image.
+        // A temporal hint can only narrow this request, never authorize it.
+        #[cfg(feature = "source-r128-next")]
+        if self.last_primary_data_end != start {
+            return false;
+        }
         let Some(previous) = start.checked_sub(16 * PAGE).filter(|&at| at >= m.base) else {
             return false;
         };
@@ -479,6 +485,16 @@ impl Memory {
             let (at, bytes) = self.primary_bytes(page, hardware)?;
             self.publish_primary(page, at, prot, &bytes)?
         };
+        #[cfg(feature = "source-r128-next")]
+        {
+            // Track what was actually published after any pressure fallback.
+            // Code, soft faults and short groups all break the read sequence.
+            self.last_primary_data_end = if hardware && prot == 1 && pages >= 16 {
+                _first + pages * PAGE
+            } else {
+                0
+            };
+        }
         if let Some(m) = &self.primary {
             let fault_ns = if hardware { started.elapsed().as_nanos() as u64 } else { 0 };
             #[cfg(feature = "launch-touch")]

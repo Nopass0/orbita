@@ -168,6 +168,9 @@ pub struct Memory {
     parked: u32,
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     primary: Option<primary::Mapping>,
+    // A new address space starts without a read hint, including after fork.
+    #[cfg(all(feature = "source-r128-next", not(any(feature = "tools", target_os = "orbita"))))]
+    last_primary_data_end: u64,
     #[cfg(all(feature = "launch-touch", not(any(feature = "tools", target_os = "orbita"))))]
     pub(crate) arrival: Option<crate::runtime::Publication>,
     #[cfg(all(feature = "stack-pages", not(any(feature = "tools", target_os = "orbita"))))]

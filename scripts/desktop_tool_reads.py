@@ -120,17 +120,28 @@ def compare(runs):
         a, b = (i, i+1) if ORDER[i] == "control" else (i+1, i)
         original = runs[a]["usb_reads"]["helper_sector_ranges"]
         changed = runs[b]["usb_reads"]["helper_sector_ranges"]
-        prior = coverage(original)
+        prior, current = coverage(original), coverage(changed)
+        # Compare the complete sequence, including repeats. Byte coverage
+        # alone cannot distinguish two consecutive reads from a later seek.
+        split = []
+        for at, count in changed:
+            if count == WIDE:
+                split.extend([[at, 128], [at + 128, 128]])
+            else:
+                split.append([at, count])
         wide = [at for at, count in changed if count == WIDE]
         matches = [at for at in wide if prior.issuperset(range(at, at + WIDE))]
         pairs.append(dict(wide_offset_bytes=[at * SECTOR for at in wide],
                           matched_offset_bytes=[at * SECTOR for at in matches],
-                          same_sectors=prior == coverage(changed),
+                          same_sectors=prior == current,
+                          added_sector_bytes=len(current - prior) * SECTOR,
+                          missing_sector_bytes=len(prior - current) * SECTOR,
+                          same_split_order=split == original,
                           paired_minus_control={k: rows[b][k]-rows[a][k] for k in rows[a]}))
     medians = {arm: {key: median(row[key] for row, name in zip(rows, ORDER, strict=True)
                                   if name == arm) for key in rows[0]} for arm in ARMS}
     return dict(order=list(ORDER), samples=rows, pairs=pairs, medians=medians,
-                paired_128k_confirmed=all(p["matched_offset_bytes"]
+                paired_128k_confirmed=all(p["same_sectors"] and p["matched_offset_bytes"]
                                           and p["wide_offset_bytes"] == p["matched_offset_bytes"] for p in pairs))
 
 

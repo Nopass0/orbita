@@ -44,6 +44,8 @@ class Reads(unittest.TestCase):
             self.assertEqual(pair["wide_offset_bytes"], [128 << 10])
             self.assertEqual(pair["matched_offset_bytes"], [128 << 10])
             self.assertTrue(pair["same_sectors"])
+            self.assertTrue(pair["same_split_order"])
+            self.assertEqual((pair["added_sector_bytes"], pair["missing_sector_bytes"]), (0, 0))
             self.assertEqual(pair["paired_minus_control"]["helper_scsi_commands"], -1)
             self.assertEqual(pair["paired_minus_control"]["helper_unique_sector_bytes"], 0)
         self.assertNotIn("scsi_disk_dma_command_READ", json.dumps(result))
@@ -57,6 +59,22 @@ class Reads(unittest.TestCase):
         self.assertFalse(report["paired_128k_confirmed"])
         self.assertFalse(report["pairs"][0]["same_sectors"])
         self.assertEqual(report["pairs"][0]["matched_offset_bytes"], [])
+        self.assertEqual(report["pairs"][0]["added_sector_bytes"], 8 * 512)
+        self.assertEqual(report["pairs"][0]["missing_sector_bytes"], 8 * 512)
+
+    def test_order_and_coverage_are_independent_of_full_pair_matches(self):
+        runs = boots()
+        trace = runs[0]["usb_reads"]["helper_sector_ranges"]
+        trace[0], trace[1] = trace[1], trace[0]
+        pair = probe.compare(runs)["pairs"][0]
+        self.assertTrue(pair["same_sectors"])
+        self.assertFalse(pair["same_split_order"])
+        trace[1][0] += 8
+        result = probe.compare(runs)
+        pair = result["pairs"][0]
+        self.assertEqual(pair["wide_offset_bytes"], pair["matched_offset_bytes"])
+        self.assertFalse(pair["same_sectors"])
+        self.assertFalse(result["paired_128k_confirmed"])
 
     def test_invalid_geometry_partial_commands_and_unmatched_device_counters(self):
         for data in (row(BASE-1, 2), row(BASE+1, 256), row(BASE, 257), row(BASE, 1)*2049,

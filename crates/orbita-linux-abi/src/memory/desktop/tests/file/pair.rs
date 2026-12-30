@@ -242,3 +242,35 @@ fn isolated_late_hole_and_replaced_predecessors_keep_the_ordinary_width() {
         assert_eq!(vm.pages.len(), resident + 16);
     }
 }
+
+#[cfg(feature = "source-r128-next")]
+#[test]
+fn distant_publication_between_adjacent_faults_suppresses_read_ahead() {
+    for four in [true, false] {
+        let (mut vm, raw, base) = setup(four, 0);
+        let at = target(&mut vm, base, 64);
+        // First access unrelated executable pages in the same image. The
+        // preceding read-only group remains resident but is no longer recent.
+        let text = if four { 112 } else { 17 };
+        assert!(vm.fault_primary(base + text * PAGE, 20));
+        let (calls, wide) = raw.counts();
+        assert!(vm.fault_primary(at, 4));
+        assert_eq!(raw.counts(), (calls + 1, wide));
+        assert!(!vm.pages.contains_key(&(at + 16 * PAGE)));
+    }
+}
+
+#[cfg(feature = "source-r128-next")]
+#[test]
+fn a_fork_cannot_borrow_the_parent_read_hint() {
+    let (mut vm, raw, base) = setup(false, 0);
+    let at = target(&mut vm, base, 64);
+    let mut child = vm.fork(1).unwrap();
+    vm.exchange(&mut child).unwrap();
+    let (calls, wide) = raw.counts();
+    assert!(vm.fault_primary(at, 4));
+    assert_eq!(raw.counts(), (calls + 1, wide));
+    vm.exchange(&mut child).unwrap();
+    assert!(vm.fault_primary(at, 4));
+    assert_eq!(raw.counts(), (calls + 1, wide + 1));
+}

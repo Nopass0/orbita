@@ -65,7 +65,7 @@ desktop-usb-tools = [
     "desktop-usb-resources", "orbita-linux-abi/source-tool-network", "orbita-compat/source-verified-pages",
 ]
 # Paired experiment only. Verify all 32 pages before publishing any byte.
-desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq", "orbita-compat/source-verified-pair"]
+desktop-tool-pair = ["desktop-usb-tools", "desktop-r128-seq", "orbita-compat/source-verified-pair", "orbita-linux-abi/source-r128-next"]
 # Independently pinned, range-verified browser and its sole crash reporter.
 desktop-usb-crashpad = [
     "desktop-usb-extra", "desktop-usb-resources", "orbita-linux-abi/source-crashpad",
