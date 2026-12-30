@@ -231,6 +231,14 @@ class Summary(unittest.TestCase):
         for name, flags in ((trial, {worker}), (cases.FAST_WORKER, {flag}), (FULL, {worker, flag})):
             self.assertFalse(cases.valid_sample(name, flags, run=True, full=True, profile=False))
 
+    def test_sequential_reads_and_worker_series_on_the_same_clean_image(self):
+        trial, flag = cases.FAST_SEQ_WORKER, "--fast-seq-worker"
+        self.check_full_pair(trial, flag, "desktop-r128-seq,desktop-worker-series")
+        for single in (cases.FAST_R128_SEQ, cases.FAST_SERIES):
+            other = cases.PAIRS[single].switch
+            for name, opts in ((single, {flag}), (trial, {other}), (FULL, {other, flag})):
+                self.assertFalse(cases.valid_sample(name, opts, run=True, full=True, profile=False))
+
     def check_full_pair(self, trial, flag, feature):
         self.assertEqual(cases.fields(trial),
                          (trial, FULL, cases.FAST, feature, flag, "-", "1"))
