@@ -14,7 +14,7 @@ const LARGE: &str = include_str!("../../../scripts/fixtures/source-command/deskt
 
 const SOURCE: &str = include_str!("../../../scripts/fixtures/source-command/reader.S");
 const HEX: &str = include_str!("../../../scripts/fixtures/source-command/reader.orbimg.hex");
-const SOURCE_SHA256: &str = "30fd66c06619600fc4004c6132d42a1c40ec79354eae313f75bf0fcf67c12545";
+const SOURCE_SHA256: &str = "bf7179643e162dbe3b960a306ab66bdb5f4c04bf459a8f78fd2a2634a026532f";
 
 fn verified(source: &str, hex: &str) -> Option<[u8; pin::READER_BYTES]> {
     check(source, hex, pin::READER_DIGEST)

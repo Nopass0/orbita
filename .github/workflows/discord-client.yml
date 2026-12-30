@@ -20,7 +20,7 @@ jobs:
       - name: Build the static Orbita module reader
         run: |
           cargo build --locked --release -p orbita-build --example source_module
-          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client test_discord_module_report test_desktop_library_report
+          PYTHONPATH=scripts /usr/bin/python3 -B -m unittest test_discord_client test_discord_module_report test_desktop_library_report test_source_desktop_origin
       - name: Verify the original distribution and inspect regular files without installing
         run: |
           mkdir -p target

@@ -122,6 +122,18 @@ def inspect_image(path, item):
                 linkage=linkage(path, layout) if role == "program" else None, **identity)
 
 
+def private_reader(path, image):
+    """An additional static check, never a substitute for the ordinary decision."""
+    from discord_client_release import NAME, PROGRAM, PAGE_TABLE_SHA256
+    if image["name"] != NAME:
+        return
+    if (image["role"] != "program" or not image["executable_mode"]
+            or (image["bytes"], image["sha256"]) != PROGRAM
+            or image["page_table_sha256"] != PAGE_TABLE_SHA256):
+        raise ValueError("unreviewed private program")
+    image["origin_reader"] = source_reader_probe.probe(path, image["layout"], origin=True)
+
+
 def archive_members(raw, visit):
     """Present each distinct regular entry. A link can never become a file or a parent."""
     seen = set()
@@ -174,6 +186,8 @@ def inventory(raw, work, *, module_report=False):
                 image = dict(name=key.name, **inspect_image(path, item))
                 if module_report and key.name == module.NAME:
                     image["module"] = module.inspect(path, image)
+                elif module_report:
+                    private_reader(path, image)
                 images.append(image)
                 path.unlink()
             elif suffix := next((s for s in DATA if name == s or name.endswith("/" + s)), None):

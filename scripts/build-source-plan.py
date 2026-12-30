@@ -14,12 +14,18 @@ READER_SHA256 = "9fb641bd52416fb8e0505021fed00ea2e072287d8ca3ad6fea01c79fabf9bc4
 
 DESKTOP_READER_SHA256 = "9b7216d689ceb35c14e35ff853bf945f1816cdfabde323bb024cca20afd45e95"
 
+ORIGIN_READER_SHA256 = "73158f5918c3b7267332575e459c5deade6cfc7a22f818caf16fbcb110650f1a"
 
-def build(directory, source=SOURCE, *, desktop=False):
+
+def build(directory, source=SOURCE, *, desktop=False, origin=False):
     directory = Path(directory)
     obj = directory / "reader.o"
     code = directory / "reader.text"
+    if origin and not desktop:
+        raise ValueError("private module catalog requires the desktop reader")
     flags = ["--defsym", "ORBITA_DESKTOP=1"] if desktop else []
+    if origin:
+        flags.extend(["--defsym", "ORBITA_ORIGIN=1"])
     subprocess.run(["as", "--64", *flags, "-o", obj, source], check=True)
     # Resolve the exact freestanding text and discard all build metadata.
     subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "--oformat", "binary",
@@ -31,9 +37,11 @@ def build(directory, source=SOURCE, *, desktop=False):
             + struct.pack("<4I", 0x400000, len(data), 4096, 5) + data)
 
 
-def reader(directory, *, desktop=False):
-    data = build(directory, desktop=desktop)
+def reader(directory, *, desktop=False, origin=False):
+    data = build(directory, desktop=desktop, origin=origin)
     expected = DESKTOP_READER_SHA256 if desktop else READER_SHA256
+    if origin:
+        expected = ORIGIN_READER_SHA256
     if sha256(data).hexdigest() != expected:
         raise ValueError("reader build disagrees with the kernel pin")
     return data

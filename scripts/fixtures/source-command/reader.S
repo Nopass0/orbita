@@ -13,7 +13,11 @@
 .ifdef ORBITA_DESKTOP
     .equ file_bound, 320 << 20
     .equ count_slot, 59
+.ifdef ORBITA_ORIGIN
+    .equ catalog_size, 39
+.else
     .equ catalog_size, 37
+.endif
     /* Up to 5 LOADs. NEEDED occupies private slots after the
      * largest reply (4096 + 24 + 5*20 + 8 = 4228), never its bytes. */
     .equ needed_slot, 81            /* rsp+4232..rsp+4528. */
@@ -289,6 +293,11 @@ _start:
     cmpl $6, 80(%r13)
     jne .LbadShape
     reject .LbadShape
+.ifdef ORBITA_ORIGIN
+    /* Separate reply, never produced by a normal desktop reader. */
+    cmp $4, %r14d
+    jne .LbadShape
+.else
     lea 44(%r13), %r11
     cmp $3, %r14d
     je .Lthree
@@ -310,16 +319,19 @@ _start:
     cmp 116(%r13), %eax             /* No zero fill in the metadata load. */
     jne .LbadShape
 .Lfour:
+.endif
     cmpl $6, 100(%r13)
     jne .LbadShape
     cmpl $5, 60(%r13)
     jne .LbadShape
     lea 24(%r13), %r11
+.ifndef ORBITA_ORIGIN
     jmp .Lreadable
 .Lthree:
     cmpl $5, 40(%r13)
     jne .LbadShape
 .Lreadable:
+.endif
     cmpl $4, 16(%r11)
     jne .LbadShape
     mov (%r11), %eax
@@ -533,6 +545,11 @@ _start:
     rep stosq
     xor %r8d, %r8d
     lea (%rsp,%rdx), %r9
+.ifdef ORBITA_ORIGIN
+    /* DT_RPATH is mandatory here and must be the sole literal $ORIGIN.
+     * No RUNPATH, list, alias, directory suffix or caller-supplied path. */
+    movabs $0xfc35fb0bffe, %r10
+.else
     /* The standalone profile still rejects every import. A separate
      * linked profile requires an exact set of known dependencies.
      * Neither accepts search paths, TEXTREL, FILTER, AUXILIARY or AUDIT. */
@@ -540,6 +557,7 @@ _start:
     cmpq $0, 5080(%rsp)
     je .Ltag
     movabs $0xfc35fb03ffe, %r10
+.endif
 .Ltag:
     cmp %r9, %rsi
     jae .Lbad                       /* No terminating null. */
@@ -964,7 +982,17 @@ _start:
     cmp 42*8(%r14), %rdx
     jbe .Lbad
 .Lfind_minimum:
+.ifdef ORBITA_ORIGIN
+    /* The same immutable suffix must cover the path and every import. */
+    mov 15*8(%r14), %rbx
+    test %rbx, %rbx
+    jz .Lbad
+    lea 8(%rbx), %rcx
+    cmp 10*8(%r14), %rcx
+    ja .Lbad
+.else
     mov 10*8(%r14), %rbx
+.endif
     xor %ecx, %ecx
 .Lminimum:
     mov needed_slot*8(%r14,%rcx,8), %rax
@@ -998,8 +1026,10 @@ _start:
      * SYMTAB, VERSYM, VERNEED, GNU_HASH, STRTAB, RELA are all in R. */
     cmp 7*8(%r14), %rax
     ja .LbadSymbol
+.ifndef ORBITA_ORIGIN
     cmpl $5, 16(%r13)
     je .Ltool_order
+.endif
     bt $4, %r8                      /* No additional SysV hash in this order. */
     jc .LbadSymbol
     mov 41*8(%r14), %rax
@@ -1010,6 +1040,9 @@ _start:
     div %rcx                        /* Count every complete Elf64_Sym. */
     test %rdx, %rdx
     jnz .LbadSymbol
+.ifdef ORBITA_ORIGIN
+    reject .LbadSymbol
+.else
     jmp .Lsymbol_count
 .Ltool_order:
     /* Hash header in R. Its two arrays must fit before dynstr. Read
@@ -1045,6 +1078,7 @@ _start:
     cmp %rcx, %rdx                  /* Complete symbols up to PT_INTERP. */
     jne .LbadSymbol
 .Lsymbol_count:
+.endif
     mov 41*8(%r14), %rdx
     lea (%rdx,%rax,2), %rax
     mov 42*8(%r14), %r15
@@ -1128,6 +1162,14 @@ _start:
     cmpb $0, -1(%rsp,%rax)
     jne .Lbad
 
+.ifdef ORBITA_ORIGIN
+    /* The slot is positive and all eight bytes lie in the suffix. */
+    mov 15*8(%r14), %rax
+    sub %rbx, %rax
+    movabs $0x004e494749524f24, %rdx
+    cmp %rdx, (%rsp,%rax)
+    jne .Lbad
+.endif
     /* Match exact NUL-terminated SONAMEs in the reader, never hand a
      * path to the kernel. Reject a repeated name even at another offset. */
     xor %r8d, %r8d
@@ -1290,6 +1332,17 @@ _start:
     cmp %rbp, %rsi
     jne .Lalignment
 .Lversions_done:
+.ifdef ORBITA_ORIGIN
+    /* Closed set of 34 direct dependencies, including the system linker.
+     * A profile 7 result cannot be consumed as an ordinary profile 5. */
+    movabs $0x7fffffc76f, %rax
+    cmp %rax, %r8
+    jne .Lbad
+    movl $7, 20(%r13)
+    mov %r8, (%r12)
+    add $8, %r12
+    jmp .Lstandalone
+.else
 .ifdef ORBITA_DESKTOP
     mov 16(%r13), %eax
     cmp $4, %eax
@@ -1315,6 +1368,7 @@ _start:
 .endif
     mov %r8d, 20(%r13)
     jmp .Lstandalone
+.endif
 
 .ifdef ORBITA_DESKTOP
 .Ldesktop_names:
@@ -1394,6 +1448,12 @@ _start:
     .asciz "libxcb.so.1"
     .byte 18
     .asciz "libxkbcommon.so.0"
+.ifdef ORBITA_ORIGIN
+    .byte 14
+    .asciz "libgtk-3.so.0"
+    .byte 13
+    .asciz "libffmpeg.so"
+.endif
     .byte 0
 .else
 .Lnames:

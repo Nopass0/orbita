@@ -24,6 +24,15 @@ def sample(gap):
     return bytes(source)
 
 
+def empty():
+    """Two adjacent file ranges separated by one virtual page."""
+    source = bytearray(sample(0))
+    struct.pack_into("<II6Q", source, 120, 1, 5, 4096, 4096, 4096, 4096, 4096, 4096)
+    for row in (2, 3):
+        struct.pack_into("<QQ", source, 64 + 56*row + 16, 12288, 12288)
+    return bytes(source)
+
+
 class Modules(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -86,3 +95,28 @@ class Modules(unittest.TestCase):
                 self.assertEqual(info["source_sha256"], image["sha256"])
             else:
                 self.assertNotIn("records", info)
+
+    def test_zero_fill_anchor_is_tied_to_both_loads_and_an_empty_initializer(self):
+        original = empty()
+        at = 64 + 56*4 + 16
+        candidate = report.empty_template(original)
+        self.assertEqual(candidate[:at], original[:at])
+        self.assertEqual(candidate[at+16:], original[at+16:])
+        self.assertEqual(struct.unpack_from("<QQ", candidate, at), (12288, 12288))
+        for field in [120+32, 120+40, 176+8, 176+16, 176+24, at-12, at-8, at, at+8, at+16, at+24, at+32]:
+            changed = bytearray(original)
+            changed[field] ^= 1
+            with self.subTest(offset=field):
+                self.assertIsNone(report.empty_template(bytes(changed)))
+
+    def test_rejected_original_and_checked_candidate_have_separate_results(self):
+        if not report.TOOL.is_file():
+            self.skipTest("requires the source_module host reader")
+        source = empty()
+        result = report.inspect(self.file, self.approval(source))
+        self.assertEqual(result["result"], "declined")
+        proposal = result["empty_tls"]
+        self.assertEqual(proposal["result"], "mapped")
+        self.assertEqual(proposal["source_sha256"], sha256(source).hexdigest())
+        self.assertEqual(proposal["records"][-1], (3, 1, 8192, 12288, 0, 16, 8))
+        self.assertEqual(self.file.read_bytes(), source)

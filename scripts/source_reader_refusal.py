@@ -14,10 +14,11 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "fixtures/source-command/reader.S"
 EDGE = re.compile(r"^(\s*j[a-z]+\s+)\.Lbad[A-Za-z]*(?=\s|$)")
 # Reviewed assembly and statically linked host-only .text for each profile.
-SOURCE_HASH = "30fd66c06619600fc4004c6132d42a1c40ec79354eae313f75bf0fcf67c12545"
+SOURCE_HASH = "bf7179643e162dbe3b960a306ab66bdb5f4c04bf459a8f78fd2a2634a026532f"
 TEXT_HASH = {
-    "compact": "3ae012bcc40955cf0737f7a05547072a6f0bb384ab347013b8a4b500b2853b37",
-    "desktop": "0370427910b7de2d8f585c8656be177122057781081dd845cbea58dfd404518a",
+    "origin": "136c4d27d54e9db0d929cef7d95fccdc1c4510d1857067fa4e7ecdf84305fc1f",
+    "compact": "9b30a84918774783fe17ae7c59919442b2f3dac55e085cde8319decde395123d",
+    "desktop": "a501187491085a290e9549817e1cb57ab4ebc9e5cc1e6383948019a5f54ce10c",
 }
 
 
@@ -42,7 +43,9 @@ def assemble(root, profile):
         raise ValueError("missing reader profile")
     source = root / "refusal.S"
     source.write_text("\n".join(program + [".text", *labels, ""]))
-    flags = ["--defsym", "ORBITA_DESKTOP=1"] if profile == "desktop" else []
+    flags = ["--defsym", "ORBITA_DESKTOP=1"] if profile in ("desktop", "origin") else []
+    if profile == "origin":
+        flags.extend(["--defsym", "ORBITA_ORIGIN=1"])
     obj, tool = root / "refusal.o", root / "refusal"
     subprocess.run(["as", "--64", *flags, "-o", obj, source], check=True, timeout=15)
     subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "-static", "-z", "noexecstack",
