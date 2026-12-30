@@ -1439,6 +1439,72 @@ mod tests {
     }
 
     #[test]
+    fn clocks_require_exact_static_targets_and_a_wide_result() {
+        use crate::native::Clock::*;
+        let system = "Ljava/lang/System;";
+        let android = "Landroid/os/SystemClock;";
+        let resolve = |owner: &str, name: &str, descriptor: &str, count| {
+            Target::framework(
+                owner,
+                false,
+                name,
+                &Proto {
+                    descriptor: descriptor.into(),
+                    count,
+                },
+            )
+        };
+        let methods = [Ref {
+            class: 1,
+            name: 0,
+            signature: 0,
+        }];
+        for (owner, name, expected) in [
+            (system, "currentTimeMillis", Call::Millis(Unix)),
+            (system, "nanoTime", Call::Nanos(Awake)),
+            (android, "elapsedRealtime", Call::Millis(Elapsed)),
+            (android, "elapsedRealtimeNanos", Call::Nanos(Elapsed)),
+            (android, "uptimeMillis", Call::Millis(Awake)),
+        ] {
+            let target = resolve(owner, name, "()J", 0).unwrap();
+            assert_eq!(target.call, expected);
+            assert!(target.is_static && target.returns && target.argc == 0);
+            assert!(resolve("Ldev/example/Clock;", name, "()J", 0).is_err());
+            assert!(resolve(owner, name, "()I", 0).is_err());
+            assert!(resolve(owner, name, "(I)J", 1).is_err());
+            let compile = |words: &[u16]| {
+                typed(
+                    words,
+                    &[],
+                    &methods,
+                    &[target],
+                    &[],
+                    &[Widths::new("J")],
+                    Some(true),
+                )
+            };
+            for opcode in [0x71, 0x77] {
+                assert!(matches!(
+                    compile(&[opcode, 0, 0, 0x020b, 0x0210]).unwrap().as_slice(),
+                    [
+                        Op::Invoke { argc: 0, .. },
+                        Op::WideResult(2),
+                        Op::WideReturn(2)
+                    ]
+                ));
+            }
+            for bad in [
+                [0x006e, 0, 0, 0x000b, 0x0010],
+                [0x1071, 0, 0, 0x000b, 0x0010],
+                [0x0071, 0, 0, 0x000a, 0x0010],
+                [0x0071, 0, 0, 0x030b, 0x0010],
+            ] {
+                assert!(compile(&bad).is_err(), "{bad:x?}");
+            }
+        }
+    }
+
+    #[test]
     fn wide_invocation_arguments_results_and_returns_match_the_prototype() {
         let methods = [Ref {
             class: 1,

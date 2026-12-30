@@ -69,7 +69,8 @@ class PhoneCi(unittest.TestCase):
         self.assertIn("unittest", modules)
         self.assertTrue({"test_qemu_apk_apkpaths", "test_qemu_apk_opentext", "test_qemu_apk_folio",
                          "test_qemu_apk_leaf", "test_qemu_apk_panels",
-                         "test_qemu_apk_byline", "test_qemu_apk_voyage", "test_qemu_apk_margin"} <= set(modules))
+                         "test_qemu_apk_byline", "test_qemu_apk_voyage", "test_qemu_apk_margin",
+                         "test_qemu_apk_timepiece"} <= set(modules))
         # A missing continuation is valid bash, but attempts to run the next test as a binary.
         self.assertFalse(any(line.lstrip().startswith("test_qemu_apk_") for line in lines))
         guest = next(step for step in steps if step.get("id") == "guests")
@@ -247,13 +248,19 @@ class PhoneCi(unittest.TestCase):
         self.assertEqual(frames, ("opened", "wrapped", "reopened", "unwrapped", "after-change"))
         self.assertEqual(calls, ((2, 2), (41, 50)) * 3)
 
+    def test_timepiece_checks_both_clock_samples(self):
+        argv, frames, calls = ci.scenario("timepiece")
+        self.assertEqual(argv, ["qemu-apk-timepiece.py"])
+        self.assertEqual(frames, ("opened", "sampled", "again"))
+        self.assertEqual(calls, ((2, 2), (12, 14), (16, 30), (16, 30)))
+
     def test_all_real_command_lines_stop_at_qemu_with_no_nic(self):
         class StopBeforeBoot(Exception):
             pass
 
         self.assertEqual(ci.CASES, ("members", "pocket", "selfapk", "classpath", "typenames",
                                     "sessionowner", "palette", "frame", "shade", "fragment", "args",
-                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin"))
+                                    "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece"))
         for arch in ci.TARGETS:
             for name in ci.CASES + ("defaults", "logbook", "notesize", "tune"):
                 with self.subTest(arch=arch, name=name):
@@ -319,6 +326,7 @@ class PhoneCi(unittest.TestCase):
     def test_matrix_exports_only_numeric_reports_and_named_rgb_frames(self):
         for arch in ci.TARGETS:
             selected = ci.CASES + ("defaults", "logbook", "notesize", "tune")
+            self.assertEqual((len(ci.CASES), len(set(selected))), (25, 29))
             todo = iter(selected)
             out = self.base / arch
 
@@ -350,6 +358,8 @@ class PhoneCi(unittest.TestCase):
                 expected = {"report.json", *(frame + ".png" for frame in frames)}
                 self.assertEqual({p.name for p in case.iterdir()}, expected)
                 report = json.loads((case / "report.json").read_text())
+                self.assertEqual(set(report), {"ok", "phase", "exit", "frames", "boots",
+                                               "code_bytes", "events", "calls", "steps"})
                 self.assertTrue(all(type(n) is int for n in report.values()))
                 self.assertEqual((report["ok"], report["frames"]), (1, len(frames)))
                 self.assertEqual(report["events"], len(sequence or COUNT * 2))
@@ -359,6 +369,53 @@ class PhoneCi(unittest.TestCase):
             self.assertLess(sum(p.stat().st_size for p in out.glob("*/*")), 24_000_000)
             with self.assertRaises(FileExistsError):
                 ci.run(arch, out)
+
+    def test_timepiece_cannot_reset_the_shared_png_budget(self):
+        cases = ("margin", "timepiece")
+        queue = iter(cases)
+        out = self.base / "limited"
+
+        def fixture(argv):
+            _, frames, sequence = ci.scenario(next(queue))
+            raw = argv[-1]
+            raw.mkdir()
+            (raw / "serial.log").write_text(boot(False, sequence))
+            for frame in frames:
+                (raw / (frame + ".ppm")).hardlink_to(self.ppm)
+            return 0
+
+        # Margin consumes its full allowance. Only one more frame fits.
+        size = len(ci.png(self.ppm, ci.PNG_BUDGET))
+        budget = (len(ci.scenario("margin")[1]) + 1) * size
+        with patch.object(ci, "invoke", fixture), patch.object(ci, "CASES", cases), \
+                patch.object(ci, "PNG_BUDGET", budget), redirect_stdout(io.StringIO()):
+            self.assertEqual(ci.run("x86_64", out), 1)
+        self.assertEqual(sum(p.stat().st_size for p in out.glob("*/*.png")), budget)
+        self.assertEqual(json.loads((out / "margin/report.json").read_text())["ok"], 1)
+        report = json.loads((out / "timepiece/report.json").read_text())
+        self.assertEqual((report["ok"], report["phase"], report["frames"]), (0, 4, 1))
+        self.assertEqual({p.name for p in (out / "timepiece").iterdir()}, {"report.json", "opened.png"})
+
+    def test_clock_samples_stay_private_even_as_numeric_metadata(self):
+        counters = dict(boots=1, code_bytes=1600, events=4, calls=46, steps=76)
+        invalid = [
+            {**counters, "utc_ms": 1783023006999},
+            {**counters, "events": "private"},
+            {**counters, "steps": True},
+            {**counters, "calls": -1},
+            {**counters, "steps": 2**64},
+            {k: v for k, v in counters.items() if k != "boots"},
+        ]
+        for attempt, extra in enumerate(invalid):
+            out = self.base / str(attempt)
+            with patch.object(ci, "CASES", ("timepiece",)), patch.object(ci, "invoke", return_value=0), \
+                    patch.object(ci, "inspect", return_value=extra), redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(ci.run("arm64", out), 1)
+            report = out / "timepiece" / "report.json"
+            self.assertEqual(list(report.parent.iterdir()), [report])
+            self.assertEqual(json.loads(report.read_text()), {"ok": 0, "phase": 3, "exit": 0, "frames": 0})
+            self.assertNotIn("private", log.getvalue())
+            self.assertNotIn("1783023006999", log.getvalue())
 
     def test_no_mixed_or_missing_boot_and_no_network(self):
         for arch in ci.TARGETS:

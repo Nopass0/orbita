@@ -150,6 +150,20 @@ fn fragment(
         };
         methods.len()
     ];
+    let clock = matches!(calls.first(), Some(Call::Millis(_) | Call::Nanos(_)));
+    if clock {
+        assert_eq!(d.u16(at + 6).unwrap(), 0);
+        if sig == "()J" {
+            assert_eq!(range, 0..method.code_units);
+        } else if name == "<clinit>" {
+            assert_eq!((sig, method.code_units), ("()V", 28));
+            assert_eq!(range, 0..12);
+        } else {
+            assert!(owner.starts_with("Ldev/cosmoslab/boxbreathing/MainActivity"));
+            assert_eq!((sig, range.len()), ("()V", 4));
+            assert_eq!(calls, [Call::Millis(crate::native::Clock::Awake)]);
+        }
+    }
     let mut fields = Vec::new();
     let mut field_owners = Vec::new();
     let mut declared = BTreeMap::new();
@@ -161,6 +175,8 @@ fn fragment(
         let id = || d.u16(start + pos + 2).unwrap();
         pos += match opcode {
             0x0a | 0x0c | 0x0e | 0x12 | 0x28 | 0x81 => 2,
+            0x0b | 0x10 | 0xbe if clock => 2,
+            0x16 if clock => 4,
             0x11 if sig == "()Landroid/content/SharedPreferences;" || owner == "La/g;" => 2,
             0x07 if owner == "La/g;" => 2,
             0x13 | 0x15 | 0x32 | 0x38 | 0x39 | 0x4d => 4,
@@ -295,7 +311,13 @@ fn fragment(
                     types[ty] = ACTIVITY;
                 }
                 assert_eq!(target.is_static, opcode == 0x71);
-                assert!(!proto.descriptor.contains(")J"));
+                if clock {
+                    assert_eq!(proto.descriptor, "()J");
+                    assert!(target.is_static && target.returns && target.argc == 0);
+                    methods[id()].signature = 1;
+                } else {
+                    assert!(!proto.descriptor.contains(")J"));
+                }
                 methods[id()].class = ty;
                 targets[id()] = target;
                 6
@@ -328,8 +350,8 @@ fn fragment(
         fields: &fields,
         strings: &strings,
         returns: !sig.ends_with(")V"),
-        wide_return: false,
-        widths: &[Widths::default()],
+        wide_return: sig == "()J",
+        widths: &[Widths::default(), Widths::new("J")],
     }
     .compile(pending)
     .unwrap();
@@ -342,6 +364,17 @@ fn fragment(
         })
         .collect();
     assert_eq!(resolved, calls);
+    if clock {
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, Op::WideResult(_)))
+                .count(),
+            calls.len()
+        );
+        if sig == "()J" {
+            assert!(matches!(ops.last(), Some(Op::WideReturn(_))));
+        }
+    }
     if name == "onCreate" && range == (95..111) {
         assert!(matches!(ops.first(), Some(Op::Const(0, 0))));
     }
@@ -660,11 +693,7 @@ fn signed_release(source: &str, sha256: &str, certificate: &str) -> Vec<u8> {
 #[ignore = "requires original ORBITA_BOX_BREATHING_APK and ORBITA_LITTLE_FILE_EXPLORER_APK"]
 fn signed_releases_compile_private_file_calls_without_execution() {
     use FileOp::*;
-    let sound = signed_release(
-        "ORBITA_BOX_BREATHING_APK",
-        "0710c7a39787a10f0f37417e20a73374080f7167ff0f9ebf7370464b58d872c8",
-        "3b7eed3c527315a58199592d78a0ff0fca241f3f4a5fc97d4858f33f5739535c",
-    );
+    let sound = box_breathing();
     let index = DexIndex::inspect(&sound).unwrap();
     fragment(
         &index,
@@ -1487,6 +1516,111 @@ fn signed_color_time_pass_default_preferences_compile_without_execution() {
                 Call::Preferences(Access::DefaultStore),
                 Call::Preferences(Access::Edit),
             ],
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_X_APK and ORBITA_TELEGRAM_X_1752_APK"]
+fn telegram_x_clock_methods_compile_without_execution() {
+    use crate::{
+        dex::Call::{Millis, Nanos},
+        native::Clock::*,
+    };
+    use sha2::{Digest, Sha256};
+
+    for (source, digest, older) in [
+        (
+            "ORBITA_TELEGRAM_X_APK",
+            "28b0cf4008329355f271e4780cbabde30b41938d97df800f1cd0c62226c4f56c",
+            false,
+        ),
+        (
+            "ORBITA_TELEGRAM_X_1752_APK",
+            "d89c91f5b8f12e08848400f255b0c15b5543955d403f28b61487e3240d4e4c59",
+            true,
+        ),
+    ] {
+        let bytes = std::fs::read(std::env::var_os(source).unwrap()).unwrap();
+        assert_eq!(alloc::format!("{:x}", Sha256::digest(&bytes)), digest);
+        let index = DexIndex::inspect(&bytes).unwrap();
+        std::println!("{source} {} bytes", bytes.len());
+        let check = |owner, name, at, units, call| {
+            fragment(&index, (owner, name, "()J", at), 0..units, &[], &[call])
+        };
+        if older {
+            check("La1/S;", "a", 0x2b5ea0, 5, Millis(Unix));
+            check("La1/S;", "b", 0x2b5ebc, 5, Millis(Elapsed));
+            check("La1/S;", "c", 0x2b5ed8, 5, Nanos(Awake));
+            check("La1/S;", "d", 0x2b5ef4, 5, Millis(Awake));
+            check("LZ/D0;", "a", 0x2a9a94, 5, Nanos(Elapsed));
+        } else {
+            check("Lb58;", "i", 0x801994, 5, Millis(Unix));
+            check("Ltr8;", "i", 0x84fda0, 5, Millis(Elapsed));
+            check("Ltr8;", "d", 0x84fddc, 8, Nanos(Awake));
+            check("Ltr8;", "g", 0x84fdbc, 8, Nanos(Elapsed));
+            check(
+                "Landroidx/constraintlayout/motion/widget/MotionLayout;",
+                "getNanoTime",
+                0x6ef9a4,
+                5,
+                Nanos(Awake),
+            );
+            // A prefix only. The next new-instance and seven-word
+            // constructor call still preclude executing this initializer.
+            fragment(
+                &index,
+                (
+                    "Lcom/google/firebase/provider/FirebaseInitProvider;",
+                    "<clinit>",
+                    "()V",
+                    0x745078,
+                ),
+                0..12,
+                &[],
+                &[Millis(Unix), Millis(Elapsed), Millis(Awake)],
+            );
+        }
+    }
+}
+
+fn box_breathing() -> Vec<u8> {
+    signed_release(
+        "ORBITA_BOX_BREATHING_APK",
+        "0710c7a39787a10f0f37417e20a73374080f7167ff0f9ebf7370464b58d872c8",
+        "3b7eed3c527315a58199592d78a0ff0fca241f3f4a5fc97d4858f33f5739535c",
+    )
+}
+
+#[test]
+#[ignore = "requires original ORBITA_BOX_BREATHING_APK"]
+fn signed_box_breathing_uptime_calls_compile_without_execution() {
+    let bytes = box_breathing();
+    let index = DexIndex::inspect(&bytes).unwrap();
+    let activity = "Ldev/cosmoslab/boxbreathing/MainActivity;";
+    for (owner, name, code, start) in [
+        (activity, "begin", 0x47d0, 3),
+        (activity, "pause", 0x4e00, 0),
+        (activity, "resume", 0x4f20, 2),
+        (
+            "Ldev/cosmoslab/boxbreathing/MainActivity$1;",
+            "run",
+            0x3b0c,
+            11,
+        ),
+        (
+            "Ldev/cosmoslab/boxbreathing/MainActivity$2;",
+            "run",
+            0x3c1c,
+            13,
+        ),
+    ] {
+        fragment(
+            &index,
+            (owner, name, "()V", code),
+            start..start + 4,
+            &[],
+            &[Call::Millis(crate::native::Clock::Awake)],
         );
     }
 }

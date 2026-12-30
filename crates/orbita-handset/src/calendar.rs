@@ -41,3 +41,52 @@ pub fn utc(seconds: u32) -> Date {
         second: (seconds % 60) as u8,
     }
 }
+
+/// Nanosecond readings from the ARM generic timer. A PL031, when present,
+/// supplies one UTC anchor. WFI does not suspend this board or its timer.
+pub struct Counter {
+    origin: u64,
+    hz: u64,
+    utc: Option<u32>,
+}
+
+impl Counter {
+    /// Capture the early boot counter, its frequency and optional PL031 UTC.
+    pub fn new(origin: u64, hz: u64, utc: Option<u32>) -> Self {
+        Self { origin, hz, utc }
+    }
+
+    /// Elapsed nanoseconds, only for ordered, representable samples.
+    pub fn elapsed_ns(&self, ticks: u64) -> Option<u64> {
+        let delta = u128::from(ticks.checked_sub(self.origin)?);
+        u64::try_from((delta * 1_000_000_000).checked_div(u128::from(self.hz))?).ok()
+    }
+
+    /// Advance UTC at timer resolution, never substituting uptime for UTC.
+    pub fn unix_ns(&self, ticks: u64) -> Option<u64> {
+        (u64::from(self.utc?) * 1_000_000_000).checked_add(self.elapsed_ns(ticks)?)
+    }
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::Counter;
+
+    #[test]
+    fn counter_scales_long_intervals_without_overflow_or_epoch_fallback() {
+        let origin = 7_000_000_007;
+        let hz = 62_500_000;
+        let timer = Counter::new(origin, hz, Some(1_783_023_006));
+        let late = origin + 365 * 86_400 * hz + 1;
+        assert_eq!(timer.elapsed_ns(late), Some(31_536_000_000_000_016));
+        assert_eq!(timer.unix_ns(late), Some(1_814_559_006_000_000_016));
+        let no_rtc = Counter::new(origin, hz, None);
+        assert_eq!(no_rtc.elapsed_ns(origin + 1), Some(16));
+        assert_eq!(no_rtc.unix_ns(origin), None);
+        assert_eq!(timer.elapsed_ns(origin - 1), None);
+        assert_eq!(Counter::new(0, 0, None).elapsed_ns(1), None);
+        assert_eq!(timer.elapsed_ns(u64::MAX), None);
+        let limit = Counter::new(0, 1_000_000_000, Some(1));
+        assert_eq!(limit.unix_ns(u64::MAX), None);
+    }
+}

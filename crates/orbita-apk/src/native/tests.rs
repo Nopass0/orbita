@@ -2200,3 +2200,65 @@ fn signed_voyage_screen_shares_the_same_approval_request_on_both_targets() {
     assert_eq!(count(page.create.unwrap(), &[true]), (6, 8));
     assert_eq!(count(listener.click, &[]), (10, 11));
 }
+
+#[test]
+fn signed_timepiece_compiles_calls_and_wide_results_on_both_targets() {
+    use crate::dex::Call::{Millis, Nanos};
+    use Clock::*;
+    let apk = include_bytes!("../../tests/timepiece/Timepiece.apk");
+    let pkg = crate::Package::inspect(apk.to_vec()).unwrap();
+    pkg.installable().unwrap();
+    let p = pkg.program.as_ref().unwrap();
+    let services = inherited_services(p);
+    let screen = &p.screens[&p.entry];
+    let count = event_counter(p, &services);
+    let click = screen.click.unwrap();
+    assert_eq!(count(screen.init, &[]), (2, 2));
+    assert_eq!(count(screen.create, &[false]), (12, 14));
+    assert_eq!(
+        count(click, &[false, false, false, false, false, true]),
+        (16, 30)
+    );
+    assert_eq!(count(click, &[true]), (16, 20));
+    let mut calls = Vec::new();
+    let mut results = 0;
+    let mut math = 0;
+    for (slot, method) in p.methods.iter().enumerate() {
+        let Some(body) = method else { continue };
+        for (i, op) in body.ops.iter().enumerate() {
+            match *op {
+                Op::Invoke {
+                    target: call @ (Millis(_) | Nanos(_)),
+                    argc,
+                    ..
+                } => {
+                    assert_eq!(argc, 0);
+                    assert!(services[slot][i]);
+                    calls.push(call);
+                }
+                Op::WideResult(_) => {
+                    assert!(services[slot][i]);
+                    results += 1;
+                }
+                Op::Long(_) => {
+                    assert!(!services[slot][i]);
+                    math += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        calls,
+        [
+            Millis(Unix),
+            Millis(Elapsed),
+            Millis(Awake),
+            Nanos(Awake),
+            Millis(Elapsed),
+            Nanos(Awake)
+        ]
+    );
+    assert_eq!(results, calls.len());
+    assert!(math > 0);
+}

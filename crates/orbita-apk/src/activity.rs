@@ -76,6 +76,7 @@ pub use network::Network;
 mod picker_tests;
 mod platform;
 mod power;
+mod time;
 pub use power::{Battery, BatteryStatus};
 pub(crate) mod preferences;
 mod radio;
@@ -666,7 +667,11 @@ struct State {
 }
 
 struct Budget {
-    #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(any(
+        test,
+        target_os = "uefi",
+        all(target_os = "none", target_arch = "aarch64")
+    ))]
     executor: Option<alloc::boxed::Box<dyn crate::native::Executor>>,
     #[cfg(test)]
     reservation: Option<Arc<()>>,
@@ -709,7 +714,11 @@ impl Budget {
     fn new(state: &State) -> Result<Self> {
         Ok(Self {
             groups: state.groups.mark(&state.fields)?,
-            #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+            #[cfg(any(
+                test,
+                target_os = "uefi",
+                all(target_os = "none", target_arch = "aarch64")
+            ))]
             executor: None,
             #[cfg(test)]
             reservation: None,
@@ -2203,6 +2212,14 @@ impl State {
                         }
                         Call::Network(op) => {
                             frame.result = Some(network::query(p, op, params)?);
+                            None
+                        }
+                        Call::Millis(source) | Call::Nanos(source) => {
+                            frame.result = Some(budget.time(
+                                source,
+                                matches!(target, Call::Millis(_)),
+                                params,
+                            )?);
                             None
                         }
                         Call::Power(op) => {

@@ -25,10 +25,11 @@ COUNTERS = {
 }
 WINDOWS = runpy.run_path(str(HERE / "qemu-apk-window.py"))
 FRAGMENTS = runpy.run_path(str(HERE / "qemu-apk-fragment.py"))
-CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade", "fragment", "args", "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin")
+CASES = ("members", *COUNTERS, "classpath", "typenames", "sessionowner", "palette", "frame", "shade", "fragment", "args", "choice", "caption", "fields", "toolbar", "bootslots", "apkpaths", "opentext", "folio", "leaf", "panels", "byline", "voyage", "margin", "timepiece")
 TARGETS = ("x86_64", "arm64")
-# Leave room for twenty-eight small JSON reports and archive headers below 24 MB.
+# Leave room for twenty-nine small JSON reports and archive headers below 24 MB.
 PNG_BUDGET = 23_000_000
+PUBLIC_COUNTERS = frozenset({"boots", "code_bytes", "events", "calls", "steps"})
 
 
 def scenario(name):
@@ -141,7 +142,13 @@ def run(arch, out, *, defaults=False, logbook=False, notesize=False, tune=False)
                 report["exit"] = invoke(command(arch, args, raw))
                 if report["exit"] == 0:
                     report["phase"] = 3
-                    report.update(inspect(raw, arch, name, sequence))
+                    counters = inspect(raw, arch, name, sequence)
+                    # Keep private values (including clock samples) out of
+                    # report.json and stdout even if a new inspector adds them.
+                    if counters.keys() != PUBLIC_COUNTERS or any(
+                            type(n) is not int or not 0 < n < 2**64 for n in counters.values()):
+                        raise ValueError("unexpected public counters")
+                    report.update(counters)
                     report["phase"] = 4
                 else:
                     # A failed case may still have a useful last scanout.

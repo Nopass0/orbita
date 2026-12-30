@@ -194,6 +194,10 @@ fn begin(image: &Image) -> Result<Box<dyn Executor>, Error> {
 }
 
 impl Executor for Event {
+    fn clock_ns(&self, source: native::Clock) -> Option<u64> {
+        super::time::android_ns(source)
+    }
+
     fn enter(&mut self, entry: Entry, slots: &mut Slots) -> Result<Trap, Error> {
         let trap = self.space.invoke(entry, slots)?;
         self.calls += 1;

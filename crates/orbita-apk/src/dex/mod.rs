@@ -275,6 +275,8 @@ pub(super) enum Call {
     TypedInit,
     Display(DisplayOp),
     Power(PowerOp),
+    Millis(crate::native::Clock),
+    Nanos(crate::native::Clock),
     Network(NetworkOp),
     File(FileOp),
     Bytes(ByteOp),
@@ -746,6 +748,7 @@ struct Target {
 
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
+        use crate::native::Clock;
         use Call::*;
         if let Some(target) = read::fragment_import(owner, own, name, p) {
             return Ok(target);
@@ -1132,6 +1135,15 @@ impl Target {
             ) => (SetCheckedListener, false),
             ("Ljava/lang/Integer;", "toString", "(I)Ljava/lang/String;")
             | (STRING, "valueOf", "(I)Ljava/lang/String;") => (ToString, true),
+            ("Ljava/lang/System;", "currentTimeMillis", "()J") => (Millis(Clock::Unix), true),
+            ("Ljava/lang/System;", "nanoTime", "()J") => (Nanos(Clock::Awake), true),
+            ("Landroid/os/SystemClock;", "uptimeMillis", "()J") => (Millis(Clock::Awake), true),
+            ("Landroid/os/SystemClock;", "elapsedRealtime", "()J") => {
+                (Millis(Clock::Elapsed), true)
+            }
+            ("Landroid/os/SystemClock;", "elapsedRealtimeNanos", "()J") => {
+                (Nanos(Clock::Elapsed), true)
+            }
             ("Ljava/lang/Long;", "toString", "(J)Ljava/lang/String;")
             | (STRING, "valueOf", "(J)Ljava/lang/String;") => (LongString, true),
             _ => return Err(Error::Framework),
@@ -1145,6 +1157,8 @@ impl Target {
                 ToString
                     | DebugLog
                     | LongString
+                    | Millis(_)
+                    | Nanos(_)
                     | GetClass
                     | ClassName
                     | GetClassLoader

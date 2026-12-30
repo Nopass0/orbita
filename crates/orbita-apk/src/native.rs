@@ -74,9 +74,27 @@ pub struct Trap {
     pub steps: u64,
 }
 
+/// Operating-system time sources. Keep the two boot clocks distinct for
+/// platforms with system suspend. Ordinary idle time counts on both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clock {
+    /// UTC since 1970-01-01. May jump if the user sets the clock.
+    Unix,
+    /// Time since boot including system suspend (Android BOOTTIME).
+    Elapsed,
+    /// Time since boot excluding system suspend (Android MONOTONIC).
+    Awake,
+}
+
 /// Independent address space for one activity event. A backend must accept
 /// no other syscall ABI while these instructions own the CPU.
 pub trait Executor {
+    /// Sample the requested native clock in nanoseconds. An unavailable
+    /// source must fail the service, never supply a guessed timestamp.
+    fn clock_ns(&self, _source: Clock) -> Option<u64> {
+        None
+    }
+
     /// Run until an Orbita service, a fault, or a watchdog stop. Copy back
     /// the register slots only for a normal service trap.
     fn enter(&mut self, entry: Entry, slots: &mut Slots) -> Result<Trap>;

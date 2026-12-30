@@ -69,6 +69,7 @@ fn shell(board: Board, cpus: u32, storage: &mut Option<Storage>) -> ShellPort {
 
 pub fn start(board: Board) -> ! {
     let timer = Clock::init(board.timer);
+    timer.bind_android(board.clock);
     let mut workers = super::smp::Pool::start(board, &timer);
     let mut screen = None;
     let mut audio = Output::default();

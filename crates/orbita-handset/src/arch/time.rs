@@ -8,6 +8,17 @@ use orbita_handset::{
 };
 use orbita_ui::system::WallClock;
 
+static ANDROID: spin::Once<calendar::Counter> = spin::Once::new();
+
+pub(super) fn android_ns(source: orbita_apk::native::Clock) -> Option<u64> {
+    use orbita_apk::native::Clock::*;
+    let timer = ANDROID.get()?;
+    match source {
+        Unix => timer.unix_ns(ticks()),
+        Elapsed | Awake => timer.elapsed_ns(ticks()),
+    }
+}
+
 pub fn wall() -> Option<WallClock> {
     // SAFETY: caller installs this callback only on a board with a PL031.
     let d = calendar::utc(unsafe { read_volatile(RTC as *const u32) });
@@ -36,6 +47,14 @@ pub struct Clock {
 }
 
 impl Clock {
+    pub(super) fn bind_android(&self, rtc: bool) {
+        ANDROID.call_once(|| {
+            // SAFETY: board discovery checked for PL031 at this address.
+            let utc = rtc.then(|| unsafe { read_volatile(RTC as *const u32) });
+            calendar::Counter::new(ticks(), self.hz, utc)
+        });
+    }
+
     pub fn init(wake: bool) -> Self {
         let hz: u64;
         unsafe {

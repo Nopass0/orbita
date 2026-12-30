@@ -25,6 +25,7 @@ EXAMPLES = {
     "capture": ("Capture", "CaptureActivity"),
     "choices": ("Choices", "ChoiceActivity"),
     "prefs": ("Prefs", "PrefsActivity"),
+    "timepiece": ("Timepiece", "TimepieceActivity"),
     "measure": ("Measure", "MeasureActivity"),
     "detached": ("Detached", "DetachedActivity"),
     "intervals": ("Intervals", "IntervalsActivity"),
@@ -331,6 +332,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--timepiece", action="store_const", dest="example", const="timepiece",
+                         help="sample Android and Java clocks in one button callback")
     samples.add_argument("--png-info", action="store_const", dest="example", const="pnginfo",
                          help="inspect PNG bit depth and colour type with a local lookup table")
     samples.add_argument("--leaf", action="store_const", dest="example", const="leaf",
