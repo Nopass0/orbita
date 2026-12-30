@@ -1,5 +1,5 @@
 /* The compiler's normal C main enters Rust's lang_start and Termination.
- * Orbita dispatches orb_main from the ELF header. runtime.c owns that entry. */
+ * Orbita dispatches orb_main from the ORBIMG header. runtime.c owns that entry. */
 #include <stdint.h>
 #include "../c/thread_fp.h"
 

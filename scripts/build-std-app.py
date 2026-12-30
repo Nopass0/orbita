@@ -90,38 +90,30 @@ def sources(cache):
 
 
 def check_layout(image):
-    """Verify that the linker emitted the exact layout recognized by the kernel."""
-    if len(image) < 64 or image[:6] != b"\x7fELF\x02\x01":
-        raise ValueError("expected little-endian ELF64")
-    entry, table = struct.unpack_from("<QQ", image, 24)
-    stride, count = struct.unpack_from("<HH", image, 54)
-    if stride < 56 or table + count * stride > len(image):
-        raise ValueError("invalid program header table")
-    heaps = []
-    image_end = 0
-    executable = False
-    for index in range(count):
-        kind, flags, offset, va, addr, size, memory, _ = struct.unpack_from(
-            "<II6Q", image, table + index * stride)
-        if kind != 1:
-            continue
-        if va != addr or size > memory or offset + size > len(image):
-            raise ValueError("invalid load segment")
-        if (size, flags) == (0, 6) and (
-            (addr == 0x10300000 and memory == 0x400000)
-            or (0x10300000 <= addr <= 0x10E00000 and addr % 0x100000 == 0
-                and addr + memory == 0x10F00000)
-        ):
-            heaps.append(addr)
-            continue
-        if addr < 0x10000000:
-            raise ValueError("segment below application base")
-        image_end = max(image_end, addr + memory)
-        executable |= bool(flags & 1 and addr <= entry < addr + size)
-    if len(heaps) != 1 or not executable:
-        raise ValueError("expected one std heap and a file-backed executable entry")
-    if image_end > heaps[0]:
+    """Validate a direct ORBIMG v1 with the three regions emitted by app.ld."""
+    if len(image) < 64 or image[:8] != b"ORBIMG\x01\x01":
+        raise ValueError("expected a native x86-64 ORBIMG")
+    entry, count = struct.unpack_from("<II", image, 8)
+    code, initialized, code_size, rx = struct.unpack_from("<4I", image, 16)
+    data, stored, memory, rw = struct.unpack_from("<4I", image, 32)
+    heap, backed, size, heap_flags = struct.unpack_from("<4I", image, 48)
+    if count != 3 or code or initialized != code_size or rx != 5 or entry >= initialized:
+        raise ValueError("invalid executable region or entry point")
+    if (data != code_size or data % 4096 or rw != 6 or not 0 < stored <= memory
+            or len(image) != 64 + initialized + stored):
+        raise ValueError("invalid data region or file length")
+    if (backed or heap_flags != 6 or heap % 0x100000 or not 0x300000 <= heap <= 0xe00000
+            or (heap + size != 0xf00000 and (heap, size) != (0x300000, 0x400000))):
+        raise ValueError("invalid initial heap")
+    if data + memory > heap:
         raise ValueError("application image overlaps reserved memory")
+
+
+def image_link_args(script):
+    """Cargo does not watch scripts passed to the linker. Key the final link by the script bytes."""
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    return ["-Clink-arg=--oformat=binary", "-Clink-arg=--defsym=__orb_layout_" + digest + "=1",
+            "-Clink-arg=-T" + str(script)]
 
 
 def runtime_objects(cache, cc, units, headers):
@@ -205,7 +197,7 @@ def build(manifest, name, output, *, native_browser=False):
                    "--bin", name, "--target", TARGET, "--target-dir", target_dir,
                    "-Zjson-target-spec", "-Zbuild-std=std,panic_abort",
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
-                   "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
+                   "-Crelocation-model=static", "-Cstrip=symbols", *image_link_args(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
         if native_browser:
             command.insert(command.index("--"), "--no-default-features")
@@ -216,19 +208,20 @@ def build(manifest, name, output, *, native_browser=False):
         # packages share its binary name. Keep the final executable private.
         command.insert(command.index("--"), "--message-format=json-render-diagnostics")
         import json
-        elf = None
+        image = None
         with start_tool(subprocess.Popen, command, stage="build the Rust application",
                         env=env, stdout=subprocess.PIPE, text=True) as child:
             for line in child.stdout:
                 event = json.loads(line)
                 if event.get("reason") == "compiler-artifact" and event.get("executable") and event["target"]["name"] == name:
-                    elf = Path(event["executable"])
+                    image = Path(event["executable"])
             if child.wait():
                 raise ValueError("Cargo could not build the application")
-        if not elf:
+        if not image:
             raise ValueError("Cargo did not report a binary")
-        check_layout(elf.read_bytes())
-        shutil.copyfile(elf, output)
+        payload = image.read_bytes()
+        check_layout(payload)
+        output.write_bytes(payload)
 
 
 if __name__ == "__main__":

@@ -18,8 +18,11 @@ cargo run --release -p orbita-build -- pack-all
 [Терминал](../apps/terminal), [Редактор](../apps/editor) и
 [Браузер](../apps/browser) работают через [процессный канал SDK](ui-workspaces.md).
 
-В штатном образе 13 пакетов. Кроме восьми графических приложений
-поставляются `cc`, `elf`, `hello`, `serde-smoke` и `sysinfo`.
+В образе с V8 собраны 14 пакетов приложений. В их числе [Office](../apps/office),
+[Paint](../apps/paint), `cc`, `hello`, `serde-smoke` и `sysinfo`.
+Отдельный файл `v8-engine.orbimg` содержит движок JavaScript.
+[Программы с Rust std](rust-std.md#прямой-образ-orbimg-для-rust-std)
+компонуются непосредственно в ORBIMG.
 Примеры устаревших окон перенесены в [examples/sdk-demos](../examples/sdk-demos).
 Команды `bg monitor` и `bg about` открывают страницы действующих Настроек.
 Каждый экземпляр получает собственный PID.

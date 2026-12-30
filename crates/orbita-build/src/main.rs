@@ -457,13 +457,49 @@ fn pack_linked_extra(
         eprintln!("pack: {elf_path:?}: {err}");
         std::process::exit(1);
     });
-    let bundle = build_orbexec(name, auto, ring3, &image, extra);
+    publish_image(name, auto, ring3, &image, extra, output_subdir, collected);
+}
+
+/// Check the same native format used at launch, plus the std linker contract.
+/// In particular, a valid classic SDK image cannot take the place of a std app.
+fn check_std_image(bytes: &[u8]) -> Result<(), &'static str> {
+    let image = orbita_sdk::package::Image::parse(bytes).map_err(|_| "invalid std ORBIMG")?;
+    let mut ranges = image.regions();
+    let (Some(code), Some(data), Some(heap), None) =
+        (ranges.next(), ranges.next(), ranges.next(), ranges.next())
+    else {
+        return Err("expected std code, data and heap");
+    };
+    if code.address != APP_BASE
+        || code.flags != 5
+        || code.data.len() != code.size
+        || code.size % 4096 != 0
+        || data.address != APP_BASE + code.size as u64
+        || data.flags != 6
+        || data.data.is_empty()
+        || !heap.heap
+    {
+        return Err("invalid std memory layout");
+    }
+    Ok(())
+}
+
+fn publish_image(
+    name: &str,
+    auto: bool,
+    ring3: bool,
+    image: &[u8],
+    extra: &str,
+    output_subdir: Option<&str>,
+    collected: &mut Vec<(String, Vec<u8>)>,
+) {
+    let bundle = build_orbexec(name, auto, ring3, image, extra);
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
         write_if_changed(&out_dir.join(format!("{name}.orbpkg")), &bundle).expect("write orbpkg");
     }
-    println!("packed {name} (link {} bytes, image {} bytes, bundle {} bytes)", elf.len(), image.len(), bundle.len());
+    println!("packed {name} (image {} bytes, bundle {} bytes)", image.len(), bundle.len());
     collected.push((format!("{name}.orbpkg"), bundle));
 }
 
@@ -496,7 +532,7 @@ fn pack_std_profile(
     let root = workspace_root();
     let target = root.join("target/orbita-std");
     fs::create_dir_all(&target).expect("create std build directory");
-    let elf = target.join(format!("{name}-{}.elf", std::process::id()));
+    let output = target.join(format!("{name}-{}.orbimg", std::process::id()));
     let mut python = python_host::command().unwrap_or_else(|message| {
         eprintln!("pack-std: {message}");
         std::process::exit(1);
@@ -505,10 +541,15 @@ fn pack_std_profile(
     if native_browser {
         python.arg("--native-browser");
     }
-    let status = python.arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
+    let status = python.arg(dir.join("Cargo.toml")).arg(name).arg(&output).status().expect("start Python for pack-std");
     if !status.success() { std::process::exit(1); }
-    pack_linked(name, &elf, auto, true, output_subdir, collected);
-    fs::remove_file(elf).expect("remove intermediate ELF");
+    let payload = fs::read(&output).expect("read native std image");
+    fs::remove_file(output).expect("remove transient std copy");
+    if let Err(reason) = check_std_image(&payload) {
+        eprintln!("pack-std: {name}: {reason}");
+        std::process::exit(1);
+    }
+    publish_image(name, auto, true, &payload, "", output_subdir, collected);
 }
 
 /// Optional trusted fixture for a separate delivery image.
@@ -848,6 +889,28 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Option<command_delivery::Images>
 #[cfg(test)]
 mod delivery_tests {
     use std::path::Path;
+
+    #[test]
+    fn std_packer_accepts_only_the_linkers_three_native_regions() {
+        let mut image = b"ORBIMG\x01\x01".to_vec();
+        for word in [
+            16u32, 3, 0, 4096, 4096, 5, 4096, 1, 33, 6, 3 << 20, 0, 4 << 20, 6,
+        ] {
+            image.extend_from_slice(&word.to_le_bytes());
+        }
+        image.resize(64 + 4096 + 1, 0);
+        super::check_std_image(&image).unwrap();
+        let bundle = super::build_orbexec("example", false, true, &image, "");
+        assert!(bundle.ends_with(&image));
+        for (offset, wrong) in [(12, 2u32), (24, 8192), (28, 7), (32, 8192), (44, 4), (60, 5)] {
+            let mut bad = image.clone();
+            bad[offset..offset + 4].copy_from_slice(&wrong.to_le_bytes());
+            assert!(super::check_std_image(&bad).is_err());
+        }
+        assert!(super::check_std_image(&image[..image.len() - 1]).is_err());
+        image[..4].copy_from_slice(b"\x7fELF");
+        assert!(super::check_std_image(&image).is_err());
+    }
 
     #[test]
     fn v8_delivery_requires_a_direct_worker() {
