@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Select SHA-256 at worker admission on systems with uniform CPU support.
+sha256-admission = ["dep:cpufeatures"]
 # Optional interrupt gate for 64-bit user breakpoints on the BSP.
 desktop-breakpoint = []
 # A private BSP entry may replace raw user-fault registers with fixed categories.
@@ -28,3 +30,6 @@ local-frame = []
 
 [dependencies]
 spin.workspace = true
+
+[target.'cfg(all(target_os = "uefi", target_arch = "x86_64", target_feature = "sse2"))'.dependencies]
+cpufeatures = { version = "=0.2.17", features = ["orbita-admission"], optional = true }

@@ -140,6 +140,12 @@ pub mod loongarch64;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
+#[cfg(not(miri))]
+#[cfg(all(target_os = "uefi", target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(feature = "orbita-admission")]
+#[doc(hidden)]
+pub mod orbita;
+
 #[cfg(miri)]
 mod miri;
 

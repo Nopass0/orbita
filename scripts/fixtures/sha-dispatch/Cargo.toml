@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+admission = ["cpufeatures/orbita-admission"]
+
 [dependencies]
 cpufeatures = "=0.2.17"
 sha2 = { version = "=0.10.9", default-features = false }

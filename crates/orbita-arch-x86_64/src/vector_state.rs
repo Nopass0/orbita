@@ -96,7 +96,18 @@ fn initialize_ap() -> bool {
     let avx = cpu::avx_enabled();
     // SAFETY: called once by the SIPI trampoline, prior to AP publication.
     let active = unsafe { configure(avx) };
-    active == avx && (!active || extensions() == BSP_EXTENSIONS.load(Ordering::Acquire))
+    let compatible =
+        active == avx && (!active || extensions() == BSP_EXTENSIONS.load(Ordering::Acquire));
+    #[cfg(all(
+        feature = "sha256-admission",
+        target_os = "uefi",
+        target_feature = "sse2"
+    ))]
+    if compatible {
+        // SAFETY: the AP cannot handle work until this callback returns.
+        unsafe { cpufeatures::orbita::register_sha256_cpu() };
+    }
+    compatible
 }
 
 /// Select the system format and install the admission check for every AP.
@@ -111,6 +122,16 @@ pub unsafe fn initialize(allow_avx: bool) -> Features {
     let extensions = if avx { extensions() } else { 0 };
     BSP_EXTENSIONS.store(extensions, Ordering::Release);
     smp_ap::set_user_state_init(initialize_ap);
+    #[cfg(all(
+        feature = "sha256-admission",
+        target_os = "uefi",
+        target_feature = "sse2"
+    ))]
+    // SAFETY: after ExitBootServices, with only the BSP active. Every
+    // additional worker must pass initialize_ap before publication.
+    unsafe {
+        cpufeatures::orbita::register_sha256_cpu()
+    };
     if avx {
         // SAFETY: configuration succeeded and the AP hook is installed.
         unsafe { cpu::publish_avx_enabled() };

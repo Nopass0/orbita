@@ -5,9 +5,10 @@
 
 // Orbita's SSE2 firmware saves XMM for interrupts and for all user
 // transitions. Only the exact RustCrypto SHA-256 probe can use CPUID.
-// Check the current core on each call (a worker can differ from the
-// bootstrap processor). No AVX, XGETBV or global feature override.
+// Without worker admission, check the current core on each call. A worker
+// can differ from the bootstrap processor. No AVX, XGETBV or override.
 #[cfg(all(target_os = "uefi", target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(not(feature = "orbita-admission"))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __unless_target_features {
@@ -17,6 +18,21 @@ macro_rules! __unless_target_features {
         let max_leaf = unsafe { core::arch::x86_64::__cpuid(0) }.eax;
         max_leaf >= 7 && $crate::__detect_target_features!("sha", "sse2", "ssse3", "sse4.1")
     }};
+    ($($tf:tt),+ => $body:expr) => {
+        cfg!(all($(target_feature = $tf,)*))
+    };
+}
+
+// Orbita saves XMM across interrupts and privilege transitions.
+// Never enable AVX, XGETBV or any other probe here.
+#[cfg(all(target_os = "uefi", target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(feature = "orbita-admission")]
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __unless_target_features {
+    ("sha", "sse2", "ssse3", "sse4.1" => $body:expr) => {
+        $crate::orbita::sha256_available()
+    };
     ($($tf:tt),+ => $body:expr) => {
         cfg!(all($(target_feature = $tf,)*))
     };

@@ -13,7 +13,7 @@ on:
       release_pair:
         description: Protected USB runs from Files (requires disk and usb, fast-short-video adds a separate recording)
         type: choice
-        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
+        options: [disabled, gdtr, cow, gdtr-cow, usb-pair, media-gdtr, gdtr-cow-media, compact-names, compact-profile, usb-profile, usb-work, compact-fat, compact-reader, usb-reader, usb-touch, usb-local, usb-rx32, usb-csw, base-gdtr-cow-media, base-gdtr-cow-media-smp, usb-r128, fast-index, fast-index-reads, fast-port, fast-worker, fast-worker-series, fast-archive-pair, fast-archive-quad, fast-fork-scalar, fast-archive-links, fast-r128-seq, fast-seq-worker, fast-seq-worker-smp, release-pair-port, release-pair-port-smp, release-thread-stacks, release-thread-stacks-smp, release-rx128-near, release-initial-paint, release-archive-both, release-archive-both-smp, files-tcp, files-tcp-pair, files-tcp-work, files-tcp-hold, files-tcp-reuse, files-tcp-pages, files-tcp-retain, files-tcp-dispatch, files-public, fast-short-combined, fast-short-frame-turn, fast-short-input-turn, fast-short-response, fast-short-work, fast-short, fast-short-video]
         default: disabled
       scheduler_pair:
         description: Compare worker handoffs on AHCI with verified transfer, compact owner and response
@@ -82,7 +82,7 @@ jobs:
             test_source_desktop_volume test_source_desktop_index test_desktop_source test_make_desktop_usb
           case "$RELEASE_PAIR" in
             disabled) ;;
-            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|release-pair-port|release-pair-port-smp|release-thread-stacks|release-thread-stacks-smp|release-rx128-near|release-initial-paint|release-archive-both|release-archive-both-smp|files-tcp|files-tcp-pair|files-tcp-work|files-tcp-hold|files-tcp-reuse|files-tcp-pages|files-tcp-retain|files-public|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
+            gdtr|cow|gdtr-cow|usb-pair|media-gdtr|gdtr-cow-media|compact-names|compact-profile|usb-profile|usb-work|compact-fat|compact-reader|usb-reader|usb-touch|usb-local|usb-rx32|usb-csw|base-gdtr-cow-media|base-gdtr-cow-media-smp|usb-r128|fast-index|fast-index-reads|fast-port|fast-worker|fast-worker-series|fast-archive-pair|fast-archive-quad|fast-fork-scalar|fast-archive-links|fast-r128-seq|fast-seq-worker|fast-seq-worker-smp|release-pair-port|release-pair-port-smp|release-thread-stacks|release-thread-stacks-smp|release-rx128-near|release-initial-paint|release-archive-both|release-archive-both-smp|files-tcp|files-tcp-pair|files-tcp-work|files-tcp-hold|files-tcp-reuse|files-tcp-pages|files-tcp-retain|files-tcp-dispatch|files-public|fast-short-combined|fast-short-frame-turn|fast-short-input-turn|fast-short-response|fast-short-work|fast-short|fast-short-video)
               if [[ "$DISK" != true || "$USB" != true || "$OWNER" != plain || "$VERIFIED" == true || "$RESPONSE" == true || "$SCHEDULER_PAIR" == true || "$INDEX_PAIR" == true || "$ARCHIVE_PAIR" == true || "$FORK_PAIR" == true ]]; then
                 echo "The release comparison requires protected USB, disk and no test options" >&2
                 exit 2
@@ -266,7 +266,7 @@ jobs:
                   raise ValueError("missing Telegram executable")
           PY
       - name: Build the production USB kernel for isolated TCP checks
-        if: inputs.release_pair == 'files-tcp' || (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain')
+        if: inputs.release_pair == 'files-tcp' || (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch')
         run: |
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_files_tcp test_elf_ready.DesktopLink test_desktop_tcp_pairs test_desktop_client_pages
           cargo test --locked -p orbita-ui --lib --no-default-features --features source-desktop-disk -- \
@@ -274,7 +274,7 @@ jobs:
           cargo test --locked -p orbita-linux-abi --lib --features desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series -- \
             wayland::native::online:: sockets::client:: profile::tests::public_tcp
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
-          if [[ "$RELEASE_PAIR" != files-tcp-work && "$RELEASE_PAIR" != files-tcp-hold && "$RELEASE_PAIR" != files-tcp-reuse && "$RELEASE_PAIR" != files-tcp-pages && "$RELEASE_PAIR" != files-tcp-retain ]]; then
+          if [[ "$RELEASE_PAIR" != files-tcp-work && "$RELEASE_PAIR" != files-tcp-hold && "$RELEASE_PAIR" != files-tcp-reuse && "$RELEASE_PAIR" != files-tcp-pages && "$RELEASE_PAIR" != files-tcp-retain && "$RELEASE_PAIR" != files-tcp-dispatch ]]; then
             if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then
               # Keep the original 64 KiB reader as the control on this same revision.
               control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series,desktop-usb-pair-port
@@ -284,21 +284,21 @@ jobs:
             fi
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp.efi
           fi
-          if [[ "$RELEASE_PAIR" == files-tcp-pair || "$RELEASE_PAIR" == files-tcp-work || "$RELEASE_PAIR" == files-tcp-hold || "$RELEASE_PAIR" == files-tcp-reuse || "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain ]]; then
+          if [[ "$RELEASE_PAIR" == files-tcp-pair || "$RELEASE_PAIR" == files-tcp-work || "$RELEASE_PAIR" == files-tcp-hold || "$RELEASE_PAIR" == files-tcp-reuse || "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain || "$RELEASE_PAIR" == files-tcp-dispatch ]]; then
             command -v mshowfat
             feature=pair
             if [[ "$RELEASE_PAIR" == files-tcp-work ]]; then feature=work; fi
             cargo test --locked -p orbita-fs --lib --features "protected-file-$feature" -- fat::frozen memory::source
             cargo test --locked -p orbita-hw --lib --features protected-read-pair -- usb_storage::
             if [[ "$RELEASE_PAIR" == files-tcp-reuse ]]; then feature=reuse; fi
-            if [[ "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain ]]; then
+            if [[ "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain || "$RELEASE_PAIR" == files-tcp-dispatch ]]; then
               feature=pages
               cargo test --locked -p orbita-compat --lib --features source-verified-meter -- source::pages::
             fi
             cargo test --locked -p orbita-linux-abi --lib --features "desktop-profile,source-desktop-volume,source-system,private-fork,source-r128-seq,worker-series,source-tcp-$feature" -- \
               wayland::native::online:: sockets::client:: profile::tests::public_tcp \
               store::desktop::file::reuse:: memory::desktop::tests::file::
-            if [[ "$RELEASE_PAIR" != files-tcp-retain ]]; then
+            if [[ "$RELEASE_PAIR" != files-tcp-retain && "$RELEASE_PAIR" != files-tcp-dispatch ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-pair.efi
             fi
@@ -311,10 +311,14 @@ jobs:
             elif [[ "$RELEASE_PAIR" == files-tcp-reuse ]]; then
               RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-reuse
               cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-reuse.efi
-            elif [[ "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain ]]; then
+            elif [[ "$RELEASE_PAIR" == files-tcp-pages || "$RELEASE_PAIR" == files-tcp-retain || "$RELEASE_PAIR" == files-tcp-dispatch ]]; then
               export ORBITA_DESKTOP_CLIENT_PAGES="$RUNNER_TEMP/client.pages"
               python3 -B scripts/desktop_client_pages.py target/Telegram "$ORBITA_DESKTOP_CLIENT_PAGES"
-              if [[ "$RELEASE_PAIR" == files-tcp-retain ]]; then
+              if [[ "$RELEASE_PAIR" == files-tcp-dispatch ]]; then
+                RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-dispatch
+                cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-dispatch.efi
+                RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-meter
+              elif [[ "$RELEASE_PAIR" == files-tcp-retain ]]; then
                 RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-meter,desktop-tcp-retain
                 cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/desktop-files-tcp-retain.efi
                 RUSTFLAGS="-D warnings" cargo desktop-usb --features desktop-tcp-meter
@@ -389,7 +393,7 @@ jobs:
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "target/desktop-$variant.efi"
           done
       - name: Build ordinary desktop USB kernels with identical pinned system files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-tcp-dispatch' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn'
         run: |
           export ORBITA_SOURCE_SYSTEM="$PWD/target/desktop.tar"
           features=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-files
@@ -662,7 +666,7 @@ jobs:
             target/files-tcp/*/results.json
             target/files-tcp/*/desktop-*.png
       - name: Compare six verified cold Telegram launches and two cancellations on isolated Ethernet
-        if: (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain')
+        if: (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch')
         env:
           QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh
         run: |
@@ -679,6 +683,9 @@ jobs:
           elif [[ "$RELEASE_PAIR" == files-tcp-pages ]]; then
             policies=(pair pages)
             kernels=(--efi target/desktop-files-tcp-pair.efi --pages-efi target/desktop-files-tcp-pages.efi)
+          elif [[ "$RELEASE_PAIR" == files-tcp-dispatch ]]; then
+            policies=(pages dispatch)
+            kernels=(--efi target/desktop-files-tcp-pages.efi --dispatch-efi target/desktop-files-tcp-dispatch.efi)
           elif [[ "$RELEASE_PAIR" == files-tcp-retain ]]; then
             policies=(pages retain)
             kernels=(--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi)
@@ -696,14 +703,14 @@ jobs:
             done
           done
       - name: Convert the isolated paired failure screen
-        if: failure() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain') && hashFiles('target/files-tcp-pair/*/failure.ppm') != ''
+        if: failure() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch') && hashFiles('target/files-tcp-pair/*/failure.ppm') != ''
         run: |
           for frame in target/files-tcp-pair/*/failure.ppm; do
             test -s "$frame" || continue
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Keep only the isolated paired failure screen
-        if: failure() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain') && hashFiles('target/files-tcp-pair/*/failure.png') != ''
+        if: failure() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch') && hashFiles('target/files-tcp-pair/*/failure.png') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: telegram-${{ inputs.release_pair }}-failure
@@ -711,7 +718,7 @@ jobs:
           if-no-files-found: error
           path: target/files-tcp-pair/*/failure.png
       - name: Save numeric results and the first matched public screens
-        if: success() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain')
+        if: success() && (inputs.release_pair == 'files-tcp-pair' || inputs.release_pair == 'files-tcp-work' || inputs.release_pair == 'files-tcp-hold' || inputs.release_pair == 'files-tcp-reuse' || inputs.release_pair == 'files-tcp-pages' || inputs.release_pair == 'files-tcp-retain' || inputs.release_pair == 'files-tcp-dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: telegram-${{ inputs.release_pair }}
@@ -756,7 +763,7 @@ jobs:
             --system target/desktop.tar --usb-profile "${mode[@]}" --efi target/desktop-fast-short-response.efi \
             --turn-efi "target/desktop-$RELEASE_PAIR.efi" --out target/turn-proof --public target/turn-public
       - name: Compare six fresh production USB boots from Files
-        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
+        if: inputs.release_pair != 'disabled' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-tcp-dispatch' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile' && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'compact-reader'
         run: |
           mkdir target/source-proof
           spec=$(python3 -B scripts/desktop_usb_pairs.py "$RELEASE_PAIR")
@@ -980,7 +987,7 @@ jobs:
             ffmpeg -nostdin -xerror -v error -threads 1 -i "$frame" -frames:v 1 -threads 1 -n "${frame%.ppm}.png"
           done
       - name: Save only public window captures and numeric measurements
-        if: always() && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn'
+        if: always() && inputs.release_pair != 'compact-fat' && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-tcp-dispatch' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: first-desktop-window
@@ -992,7 +999,7 @@ jobs:
             target/source-proof/*/results.json
             target/source-proof/*/checkpoints.json
       - name: Collect paired measurements and representative frames
-        if: success() && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn' && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
+        if: success() && inputs.release_pair != 'files-tcp' && inputs.release_pair != 'files-tcp-pair' && inputs.release_pair != 'files-tcp-work' && inputs.release_pair != 'files-tcp-hold' && inputs.release_pair != 'files-tcp-reuse' && inputs.release_pair != 'files-tcp-pages' && inputs.release_pair != 'files-tcp-retain' && inputs.release_pair != 'files-tcp-dispatch' && inputs.release_pair != 'files-public' && inputs.release_pair != 'fast-short' && inputs.release_pair != 'fast-short-video' && inputs.release_pair != 'fast-short-response' && inputs.release_pair != 'fast-short-work' && inputs.release_pair != 'fast-short-input-turn' && inputs.release_pair != 'fast-short-combined' && inputs.release_pair != 'fast-short-frame-turn' && ((inputs.release_pair != 'disabled' && inputs.release_pair != 'compact-names' && inputs.release_pair != 'compact-profile') || inputs.scheduler_pair)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-pair-summary

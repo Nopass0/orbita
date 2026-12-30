@@ -33,10 +33,25 @@ fn panic(_: &PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 pub extern "efiapi" fn efi_main(_: usize, _: usize) -> usize {
     let (token, detected) = shani::init_get();
+    #[allow(unused_unsafe)]
+    let maximum = unsafe { core::arch::x86_64::__cpuid(0) }.eax;
+    let expected =
+        maximum >= 7 && cpufeatures::__detect_target_features!("sha", "sse2", "ssse3", "sse4.1");
+    assert_eq!(expected, detected);
     assert_eq!(token.get(), detected);
     assert_eq!(shani::get(), detected);
     assert!(!avx2::get());
     assert!(!sha_only::get());
+    // SAFETY: this image runs only on the BSP and returns via debug-exit.
+    // No AP or other thread calls the library during this test.
+    #[cfg(feature = "admission")]
+    for _ in 0..2 {
+        unsafe { cpufeatures::orbita::register_sha256_cpu() };
+        assert_eq!(token.get(), detected);
+        assert_eq!(shani::get(), detected);
+        assert!(!avx2::get());
+        assert!(!sha_only::get());
+    }
     write(if detected {
         b"hardware\n"
     } else {

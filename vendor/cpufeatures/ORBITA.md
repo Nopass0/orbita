@@ -11,11 +11,29 @@ SSE2. Its interrupt and privilege transitions preserve XMM state.
 `src/x86.rs` permits just the four-feature probe that RustCrypto
 `sha2` 0.10.9 uses for its SHA-256 implementation. It checks CPUID
 availability of leaf 7 and all four features on the calling processor
-each time. This avoids reusing the boot processor's answer on an AP.
+by default. This avoids reusing the boot processor's answer on an AP.
+
+An optional `orbita-admission` feature allows the kernel to register the
+boot CPU after ExitBootServices and each additional CPU in the vector
+state callback before publishing its worker. Every participant probes
+its own CPUID leaf 0, leaf 1 and, if available, leaf 7. A two-bit atomic
+mask records whether the hardware and portable selections have been
+observed. A uniform set of processors can reuse the answer. An empty
+or mixed set always probes the local CPU. Registration is monotonic.
+No CPU can start work until it has recorded its own result. This is
+a safety requirement for the feature. A guest application cannot supply
+a processor ID or a feature bit to this interface.
+
 Other probes retain the original compile-time policy. In particular
 this change does not enable AVX or YMM state. Stock soft-float UEFI,
 non-UEFI and non-x86-64 targets keep the upstream policy.
 `src/lib.rs` uses `u8::MAX` to avoid a deprecated call at macro sites.
+
+The standalone UEFI check below exercises local selection. Repeat it
+with `--features admission` on the build command to test registration.
+Each image compares the detector against the original four-feature
+request. The second checks the initial and registered answers and
+queries the original token again before producing any digests.
 
 Both implementations, padding and digest comparisons come from the same
 RustCrypto dependency as before. The profile's pinned size, table digest,

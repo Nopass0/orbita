@@ -22,13 +22,17 @@ RETENTION = ("pair", "hold")
 REUSE = ("pair", "reuse")
 PAGES = ("pair", "pages")
 RETAIN = ("pages", "retain")
+DISPATCH = ("pages", "dispatch")
+METERED = (RETAIN, DISPATCH)
+PAGED = frozenset(p for comparison in METERED for p in comparison)
+COMPARISONS = (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, *METERED)
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 
 def schedule(policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, RETAIN):
+    if policies not in COMPARISONS:
         raise ValueError("unknown comparison")
     # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
     # Every consent is followed by a distinct ordinary reopen in that boot.
@@ -38,7 +42,7 @@ def schedule(policies=POLICIES):
 
 
 def images(paths, policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, RETAIN) or set(paths) != set(policies):
+    if policies not in COMPARISONS or set(paths) != set(policies):
         raise ValueError("mismatched comparison images")
     result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in policies}
     if len(set(result.values())) != 2:
@@ -135,7 +139,7 @@ def retained_counters(row, policy, previous):
     held = row.get("retention")
     if (type(held) is not dict or set(held) != set(tcp.HELD_FIELDS)
             or any(type(n) is not int or not 0 <= n < 1 << 63 for n in held.values())
-            or policy == "pages" and any(held.values())):
+            or policy != "retain" and any(held.values())):
         raise ValueError("invalid retention measurement")
     remaining = previous + held["stored"] - held["pressure"] - held["expired"]
     if not 0 <= remaining <= 128 << 20:
@@ -150,20 +154,21 @@ def summary(root, hashes, policies=POLICIES):
     has_retention = None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
-        actual, values = checked(report, hashes[policy], sample, online, paged=policy in RETAIN)
+        actual, values = checked(report, hashes[policy], sample, online, paged=policy in PAGED)
         first = report["runs"][0]
-        if policies == RETAIN:
+        if policies in METERED:
             cold = page_counters(first, cold=True)
             # Old runs predate these counters. Do not combine measurements
             # of different versions in the same series.
             if has_retention is None:
                 has_retention = "retention" in first
-            if any(("retention" in r) != has_retention for r in report["runs"]):
+            if ((policies == DISPATCH and not has_retention)
+                    or any(("retention" in r) != has_retention for r in report["runs"])):
                 raise ValueError("missing retention measurement")
             if has_retention:
                 cold.update(retained_counters(first, policy, 0))
             if online:
-                warm = page_counters(report["runs"][1], cold=policy == "pages")
+                warm = page_counters(report["runs"][1], cold=policy != "retain")
                 if has_retention:
                     warm.update(retained_counters(report["runs"][1], policy, cold["held_resident"]))
                 values.update(cold)
@@ -174,7 +179,7 @@ def summary(root, hashes, policies=POLICIES):
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES, RETAIN):
+            if policies in (RETENTION, REUSE, PAGES, *METERED):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -198,6 +203,7 @@ def main():
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
     variant.add_argument("--reuse-efi", type=Path, help="Compare bounded same-launch reads with --efi")
+    variant.add_argument("--dispatch-efi", type=Path, help="Compare SHA-256 CPU selection on identical page checks")
     variant.add_argument("--retain-efi", type=Path, help="Measure on-read checks with bounded retention")
     variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
@@ -206,7 +212,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.retain_efi is not None:
+    if args.dispatch_efi is not None:
+        policies, paths = DISPATCH, dict(pages=args.efi, dispatch=args.dispatch_efi)
+    elif args.retain_efi is not None:
         policies, paths = RETAIN, dict(pages=args.efi, retain=args.retain_efi)
     elif args.pages_efi is not None:
         policies, paths = PAGES, dict(pair=args.efi, pages=args.pages_efi)
@@ -223,7 +231,7 @@ def main():
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
     for sample, policy, online in schedule(policies):
-        boot(args, paths[policy], digests[policy], sample, online, paged=policy in RETAIN)
+        boot(args, paths[policy], digests[policy], sample, online, paged=policy in PAGED)
     stats = summary(args.out, digests, policies)
     dest = args.out / "summary"
     dest.mkdir()

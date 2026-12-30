@@ -38,6 +38,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/RustCrypto/utils"
 resolver = "2"
 
+[features]
+orbita-admission = []
+
 [lib]
 name = "cpufeatures"
 path = "src/lib.rs"

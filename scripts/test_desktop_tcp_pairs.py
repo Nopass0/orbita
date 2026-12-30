@@ -182,6 +182,35 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retention measurement"):
             series.retained_counters({"retention": cold}, "pages", 0)
 
+    def test_dispatch_compares_fresh_page_checks_without_retention(self):
+        policies = series.DISPATCH
+        paths = {p: self.root / p for p in policies}
+        for policy, path in paths.items():
+            path.write_text(policy)
+        self.hashes = series.images(paths, policies)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            record = self.record(sample, policy, online)
+            record["verification"] = "on_read"
+            for run in record["runs"]:
+                run["page_meter"] = dict(batches=1, bytes=8192, read_us=8,
+                                         digest_us=15 if policy == "pages" else 9)
+                run["retention"] = dict.fromkeys(series.tcp.HELD_FIELDS, 0)
+            (directory / "results.json").write_text(json.dumps(record))
+        result = series.summary(self.root, self.hashes, policies)
+        self.assertEqual(result["paired_median"]["page_digest_us"], -6)
+        self.assertEqual(result["paired_median"]["reopen_page_digest_us"], -6)
+        path = self.root / "third-dispatch/results.json"
+        report = json.loads(path.read_text())
+        for key, value in (("page_meter", dict.fromkeys(series.tcp.PAGE_FIELDS, 0)),
+                           ("retention", dict(report["runs"][1]["retention"], hit=4096))):
+            altered = deepcopy(report)
+            altered["runs"][1][key] = value
+            path.write_text(json.dumps(altered))
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                series.summary(self.root, self.hashes, policies)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -375,7 +404,14 @@ class Pairs(unittest.TestCase):
         self.assertIn("cargo desktop-usb --features desktop-tcp-meter,desktop-tcp-retain", build)
         self.assertIn("cargo desktop-usb --features desktop-tcp-meter\n", build)
         self.assertEqual(kernel["desktop-tcp-retain"], ["desktop-tcp-pages"])
-        for feature in ("desktop-tcp-meter", "desktop-tcp-retain"):
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-dispatch'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-dispatch", build)
+        self.assertEqual(kernel["desktop-tcp-dispatch"],
+                         ["desktop-tcp-meter", "orbita-arch-x86_64/sha256-admission"])
+        self.assertIn("--efi target/desktop-files-tcp-pages.efi --dispatch-efi target/desktop-files-tcp-dispatch.efi", trial)
+        self.assertIn("policies=(pages dispatch)", trial)
+        for feature in ("desktop-tcp-meter", "desktop-tcp-retain", "desktop-tcp-dispatch"):
             self.assertNotIn(feature, kernel["desktop-usb-release"])
         self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
         self.assertIn("policies=(pages retain)", trial)
@@ -398,6 +434,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-reuse'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-pages'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-retain'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-dispatch'", group)
 
 
 if __name__ == "__main__":

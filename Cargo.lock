@@ -2244,6 +2244,7 @@ dependencies = [
 name = "orbita-arch-x86_64"
 version = "0.1.0"
 dependencies = [
+ "cpufeatures 0.2.17",
  "spin",
 ]
 
