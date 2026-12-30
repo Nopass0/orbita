@@ -88,6 +88,10 @@ class Prologue(unittest.TestCase):
                 validate(log, arm)
             for before, after in [("completed=8", "completed=9"), ("entered=10", "entered=9"),
                                   ("completed=8 ", ""), ("uid=1000", "uid=0"),
+                                  ("primary-code-only", "primary-dex-only"),
+                                  ("files=6", "files=5"), ("classes=32710", "classes=32709"),
+                                  ("application=1/2179", "application=2/2179"),
+                                  ("application=1/2179", "application=1/2178"),
                                   ("present=false", "present=true"), ("version null", "version 2.1"),
                                   ("Set(size=0)", "Set(size=1)"), ("method=782", "method=779"),
                                   ("CAPABLE=Boolean(false)", "CAPABLE=Boolean(true)"),

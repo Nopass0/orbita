@@ -160,6 +160,17 @@ impl Directory {
     }
 
     fn index(&mut self, file: usize, bytes: &[u8]) -> Result<Counts> {
+        self.index_member(file, bytes, None)
+    }
+
+    // For an Application attachment retain offsets into the same primary
+    // bytes. Never hash, parse or decompress this member a second time.
+    fn index_member(
+        &mut self,
+        file: usize,
+        bytes: &[u8],
+        mut primary: Option<&mut Vec<Row>>,
+    ) -> Result<Counts> {
         let d = File(bytes);
         let mut work = POOL - self.text.len();
         let mut symbols = Symbols::read(&d, &mut work)?;
@@ -167,9 +178,24 @@ impl Directory {
         self.rows
             .try_reserve_exact(defs.len())
             .map_err(|_| Error::Limit)?;
-        for def in defs {
+        if let Some(rows) = &mut primary {
+            if file != 1 || !rows.is_empty() {
+                return Err(Bad);
+            }
+            rows.try_reserve_exact(defs.len())
+                .map_err(|_| Error::Limit)?;
+        }
+        for (ordinal, def) in defs.enumerate() {
             let ty = d.word(def)?;
             let (at, n) = symbols.class_name(ty)?;
+            if let Some(rows) = &mut primary {
+                rows.push(Row {
+                    start: at as u32,
+                    len: n as u16,
+                    file: 0,
+                    ordinal: ordinal as u16,
+                });
+            }
             self.declarations += n + 1;
             if self.declarations > NAME_BYTES {
                 return Err(Error::Limit);

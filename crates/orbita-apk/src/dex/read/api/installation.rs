@@ -11,6 +11,7 @@ const LOAD: &str = "(Landroid/content/Context;Ljava/lang/String;Z)Ljava/util/Lis
 const CLOSEABLE: &str = "Ljava/io/Closeable;";
 pub(super) const IO: &str = "Ljava/io/IOException;";
 pub(super) const MAX_TRIES: usize = 16;
+pub(super) const PLATFORM: &[&str] = &[IO, CLOSEABLE, "Ljava/util/List;"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Boundary {
@@ -119,9 +120,7 @@ pub(super) fn select(
         || !method.direct
         || method.access != 0xa
         || !(1..=MAX_TRIES).contains(&tries)
-        || [IO, CLOSEABLE, "Ljava/util/List;"]
-            .iter()
-            .any(|s| index.find(s).is_some())
+        || PLATFORM.iter().any(|s| index.find(s).is_some())
     {
         return Err(Error::Framework);
     }

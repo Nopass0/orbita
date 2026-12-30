@@ -207,3 +207,13 @@ fn signed_class_path_checks_parent_identity_and_cycles() {
     rows[helper].parent = rows[r].owner;
     assert_eq!(index.lookup("dev.orbita.classpath.R"), Err(Bad));
 }
+
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+#[path = "application_loader.rs"]
+mod application_loader;

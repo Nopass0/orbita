@@ -28,6 +28,28 @@ const EXTEND: &str =
     "(Landroid/content/Context;Ljava/io/File;Ljava/io/File;Ljava/lang/String;Ljava/lang/String;Z)V";
 const PREDICATE: &str = "(Ljava/lang/String;)Z";
 
+const PLATFORM: &[&str] = &[
+    HASH,
+    SET,
+    TOKENS,
+    BUILDER,
+    SYSTEM,
+    INT,
+    LOG,
+    NUMBER,
+    STRING,
+    FAILURE,
+    EXCEPTION,
+    FILE,
+    VERSION,
+    INFO,
+    "Ljava/lang/Throwable;",
+];
+
+pub(super) fn platform_classes() -> impl Iterator<Item = &'static str> {
+    PLATFORM.iter().chain(installation::PLATFORM).copied()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectKind {
     Set,
@@ -274,25 +296,7 @@ pub(super) fn select(
             .methods
             .iter()
             .any(|m| m.name == "<clinit>" && m.signature != "()V")
-        || [
-            HASH,
-            SET,
-            TOKENS,
-            BUILDER,
-            SYSTEM,
-            INT,
-            LOG,
-            NUMBER,
-            STRING,
-            FAILURE,
-            EXCEPTION,
-            FILE,
-            VERSION,
-            INFO,
-            "Ljava/lang/Throwable;",
-        ]
-        .iter()
-        .any(|ty| index.find(ty).is_some())
+        || PLATFORM.iter().any(|ty| index.find(ty).is_some())
     {
         return Err(Error::Framework);
     }

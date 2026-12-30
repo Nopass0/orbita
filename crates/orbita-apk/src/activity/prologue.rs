@@ -52,6 +52,7 @@ struct Context<'a> {
     package: &'a str,
     source: &'a Origin,
     signer: &'a crate::VerifiedSignature,
+    loader: &'a crate::SignedClassPath,
 }
 
 // A native service may observe only register changes that were possible
@@ -124,6 +125,11 @@ impl<'a> Event<'a> {
     }
 
     fn run(mut self) -> Result<(u32, String)> {
+        // Resolve the actual Application through the event's package
+        // loader before exposing the opaque factory arguments to native code.
+        if self.plan.attach.is_some() {
+            self.plan.application_class()?;
+        }
         let factory = &self.plan.factory;
         self.void(factory.init, &[Value::Factory], 0)?;
         if self.phase != Phase::FactoryReady {
@@ -173,6 +179,7 @@ impl<'a> Event<'a> {
             source,
             package: &self.plan.package,
             signer: &self.plan.verified,
+            loader: self.plan.loader()?,
         });
         self.phase = Phase::Bound;
         Ok(())
@@ -182,6 +189,7 @@ impl<'a> Event<'a> {
         let context = self.context.as_ref().ok_or(Bad)?;
         if context.package != self.plan.package
             || !core::ptr::eq(context.signer, &self.plan.verified)
+            || !core::ptr::eq(context.loader, self.plan.loader()?)
             || !core::ptr::eq(
                 context.source,
                 &self.plan.attach.as_ref().ok_or(Bad)?.source,
@@ -541,12 +549,30 @@ impl<'a> Event<'a> {
         let completed = self.completed()?;
         let mut out = String::new();
         let plan = self.plan;
+        let scope = if plan.attach.is_some() {
+            "primary-code-only"
+        } else {
+            "primary-dex-only"
+        };
         writeln!(
             out,
-            "APK prologue verified v2 package={} primary-dex-only",
+            "APK prologue verified v2 package={} {scope}",
             plan.package.escape_default()
         )
         .map_err(|_| Bad)?;
+        if plan.attach.is_some() {
+            let path = self.checked_context()?.loader;
+            let app = plan.application_class()?;
+            writeln!(
+                out,
+                "APK prologue loader files={} classes={} application={}/{}",
+                path.files,
+                path.classes(),
+                app.file,
+                app.type_id
+            )
+            .map_err(|_| Bad)?;
+        }
         for (kind, bytes) in [
             ("file", plan.verified.file_sha256),
             ("certificate", plan.verified.certificate_sha256),
@@ -824,11 +850,26 @@ mod tests {
         let context = event.checked_context().unwrap();
         assert_eq!(context.package, plan.package);
         assert_eq!(context.signer.file_sha256, plan.verified.file_sha256);
+        assert!(core::ptr::eq(context.loader, plan.loader().unwrap()));
+        let application = plan.application_class().unwrap();
+        assert_eq!(application.descriptor, plan.classes[0].owner);
+        assert_eq!(application.file, 1);
+        let another = crate::SignedClassPath::read_at(APP.len(), |at, out| {
+            out.copy_from_slice(&APP[at..at + out.len()]);
+            Some(out.len())
+        })
+        .unwrap();
+        // Equal bytes are insufficient to substitute a different loader
+        // for the one bound to this factory and event.
+        event.context.as_mut().unwrap().loader = &another;
+        assert!(event.checked_context().is_err());
         let (status, out) = Event::new(&plan, &image, &mut executor).run().unwrap();
         assert_eq!(status, 0);
         assert_eq!(executor.calls, 11);
         assert!(out.contains("entered=4 completed=4 calls=11 steps=11"));
         assert!(out.contains("BaseContext bound uid=1000"));
+        assert!(out.contains("primary-code-only"));
+        assert!(out.contains("APK prologue loader files="));
         assert!(out.contains("attachBaseContext returned"));
         assert!(!out.contains("stopped"));
     }

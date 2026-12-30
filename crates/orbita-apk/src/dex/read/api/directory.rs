@@ -177,6 +177,12 @@ impl<'a> DexIndex<'a> {
             }
             parts.push(bytes);
         }
+        Self::from_checked_rows(parts, rows)
+    }
+
+    // Rows come only from checked DEX tables and refer to this exact
+    // immutable member. Keep the final ordering and alias check shared.
+    fn from_checked_rows(parts: Vec<Cow<'a, [u8]>>, mut rows: Vec<Row>) -> Result<Self> {
         // DEX definitions are ordered by dependency, not by descriptor.
         // Reject aliases by name even across independent type-id spaces.
         rows.sort_unstable_by(|a, b| a.name(&parts).cmp(b.name(&parts)));

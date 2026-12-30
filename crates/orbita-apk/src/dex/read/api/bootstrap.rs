@@ -17,6 +17,24 @@ mod checks;
 #[path = "bootstrap_tests.rs"]
 mod tests;
 
+// Framework owners used by this prologue must stay external in every
+// module. Do not reject unrelated support packages or annotation types.
+pub(super) fn platform_classes() -> impl Iterator<Item = &'static str> {
+    [
+        FACTORY,
+        APPLICATION,
+        CONTEXT,
+        "Landroid/content/ContextWrapper;",
+        "Ljava/lang/Object;",
+        "Ljava/lang/ClassLoader;",
+        "Ldalvik/system/BaseDexClassLoader;",
+        "Ldalvik/system/DexClassLoader;",
+        "Ldalvik/system/PathClassLoader;",
+    ]
+    .into_iter()
+    .chain(early::platform_classes())
+}
+
 const MAX_SLOTS: usize = 64;
 const MAX_UNITS: usize = 256;
 // A synchronized private helper and its direct loader query have a
@@ -68,6 +86,7 @@ pub(crate) struct Interface {
 pub(crate) struct Bootstrap {
     pub package: String,
     pub attach: Option<Attachment>,
+    loader: Option<SignedClassPath>,
     pub early: Option<Early>,
     pub verified: crate::VerifiedSignature,
     pub factory: Factory,
@@ -91,8 +110,42 @@ impl Bootstrap {
         origin: Origin,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<Self, SignatureError> {
-        let (report, index) = SignedStartup::inspect(origin.size, read)?;
-        Ok(Self::link_profile(&report, &index, Some(origin))?)
+        let (mut plan, loader) =
+            SignedClassPath::prepare_application(origin.size, read, |report, index| {
+                Self::link_profile(report, index, Some(origin))
+            })?;
+        // The catalog never expands the set of executable methods.
+        // Every bound owner must resolve to that exact primary class.
+        for binding in &plan.bindings {
+            loader.primary_class(&binding.owner, binding.owner_type)?;
+        }
+        if let Some(interface) = &plan.interface {
+            loader.primary_class(&interface.descriptor, usize::from(interface.id))?;
+        }
+        plan.loader = Some(loader);
+        plan.application_class()?;
+        Ok(plan)
+    }
+
+    pub(crate) fn loader(&self) -> Result<&SignedClassPath> {
+        let path = self.loader.as_ref().ok_or(Bad)?;
+        if self.attach.is_none() || path.verified != self.verified || path.package != self.package {
+            return Err(Bad);
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn application_class(&self) -> Result<ClassLocation<'_>> {
+        let app = self.classes.first().ok_or(Bad)?;
+        let ctor = self
+            .bindings
+            .iter()
+            .find(|b| b.id == app.constructor)
+            .ok_or(Bad)?;
+        if ctor.owner != app.owner || ctor.name != "<init>" {
+            return Err(Bad);
+        }
+        self.loader()?.primary_class(&app.owner, ctor.owner_type)
     }
 
     fn link(report: &SignedStartup, index: &DexIndex<'_>) -> Result<Self> {
@@ -237,6 +290,7 @@ impl Bootstrap {
         let mut plan = Self {
             early,
             attach,
+            loader: None,
             package: report.package.clone(),
             verified: crate::VerifiedSignature {
                 certificate_sha256: report.verified.certificate_sha256,

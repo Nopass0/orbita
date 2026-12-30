@@ -98,7 +98,8 @@ def expected(arm, attach=False):
         END,
     ]
     return [
-        f"verified v2 package={PACKAGE} primary-dex-only",
+        f"verified v2 package={PACKAGE} " + ("primary-code-only" if attach else "primary-dex-only"),
+        *(["loader files=6 classes=32710 application=1/2179"] if attach else []),
         f"file sha256={APK[2]}",
         f"certificate sha256={CERT}",
         *(f"method={i} offset={at:#x} units={units} calls={services} steps={cost} {owner}->{method}"

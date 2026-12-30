@@ -71,15 +71,29 @@ impl SignedStartup {
         let (verified, reads, primary) = crate::signature::primary(size, read)?;
         let info = Info::manifest(&primary.manifest)?;
         drop(primary.manifest);
-        let dex_capacity = primary.dex.capacity();
         let mut dex = Some(primary.dex);
         let index = DexIndex::build(1, DEX_BYTES, |_, _| Ok(Cow::Owned(dex.take().ok_or(Bad)?)))?;
+        Self::from_primary(size, verified, reads, info, primary.files, index)
+    }
+
+    pub(super) fn from_primary(
+        size: usize,
+        verified: VerifiedSignature,
+        reads: SignedReads,
+        info: Info,
+        files: usize,
+        index: DexIndex<'static>,
+    ) -> Report<(Self, DexIndex<'static>)> {
+        let [Cow::Owned(dex)] = index.parts.as_slice() else {
+            return Err(Bad.into());
+        };
+        let dex_capacity = dex.capacity();
         let mut report = Self {
             size,
             verified,
             reads,
             package: info.id.clone(),
-            files: primary.files,
+            files,
             dex_bytes: index.dex_bytes(),
             dex_capacity,
             directory_bytes: index.directory_bytes(),

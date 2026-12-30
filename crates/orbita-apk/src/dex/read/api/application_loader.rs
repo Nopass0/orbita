@@ -1,0 +1,225 @@
+//! Keep a single APK class path while linking the closed Application
+//! prologue. No secondary code is admitted by this catalog.
+use super::*;
+use alloc::vec;
+
+struct Application {
+    info: Info,
+    files: usize,
+    directory: Directory,
+    primary: Vec<u8>,
+    rows: Vec<Row>,
+}
+
+impl ModuleReview for Application {
+    fn manifest(info: Info) -> Result<Self> {
+        Ok(Self {
+            info,
+            files: 0,
+            directory: Directory::default(),
+            primary: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    fn index(&mut self, file: usize, bytes: &[u8], _: usize) -> Result<()> {
+        if file != self.files + 1 || file > 32 {
+            return Err(Error::Multidex);
+        }
+        self.directory
+            .index_member(file, bytes, (file == 1).then_some(&mut self.rows))?;
+        if file == 1 {
+            // The ZIP scanner owns and recycles its buffer. Retaining
+            // exactly the checked primary saves a second read and inflate.
+            self.primary
+                .try_reserve_exact(bytes.len())
+                .map_err(|_| Error::Limit)?;
+            self.primary.extend_from_slice(bytes);
+        }
+        self.files += 1;
+        Ok(())
+    }
+
+    fn select(&mut self) -> Result<u32> {
+        self.directory.finish()?;
+        // A secondary definition cannot impersonate the framework classes
+        // used to construct and attach the Application or its class loader.
+        for owner in bootstrap::platform_classes() {
+            if self.directory.get(owner).is_some() {
+                return Err(Error::Framework);
+            }
+        }
+        Ok(0)
+    }
+
+    fn inspect(&mut self, _: usize, _: &[u8], _: usize) -> Result<()> {
+        Err(Bad)
+    }
+}
+
+impl SignedClassPath {
+    pub(in crate::dex::read::api::directory) fn prepare_application<T>(
+        size: usize,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+    ) -> core::result::Result<(T, Self), SignatureError> {
+        let (verified, reads, app) = crate::signature::modules::<Application>(size, read)?;
+        // The full v2 check, all DEX CRCs, uniqueness and the final
+        // source revalidation precede *any* linking or native lowering.
+        let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;
+        let (report, index) =
+            SignedStartup::from_primary(size, verified, reads, app.info, app.files, primary)?;
+        let plan = link(&report, &index)?;
+        Ok((
+            plan,
+            Self {
+                verified: report.verified,
+                reads: report.reads,
+                package: report.package,
+                files: report.files,
+                directory: app.directory,
+            },
+        ))
+    }
+
+    pub(crate) fn primary_class(&self, descriptor: &str, ty: usize) -> Result<ClassLocation<'_>> {
+        let binary = descriptor
+            .strip_prefix('L')
+            .and_then(|d| d.strip_suffix(';'))
+            .ok_or(Bad)?;
+        let class = self.lookup(&binary.replace('/', "."))?.ok_or(Bad)?;
+        if class.file != 1 || class.type_id != ty || class.descriptor != descriptor {
+            return Err(Bad);
+        }
+        Ok(class)
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+    const APK: &[u8] = include_bytes!("../../../../tests/classlinks/ClassLinks.apk");
+
+    fn read(at: usize, out: &mut [u8]) -> Option<usize> {
+        out.copy_from_slice(APK.get(at..at + out.len())?);
+        Some(out.len())
+    }
+
+    #[test]
+    fn application_catalog_visits_each_dex_once_and_does_not_expand_code_authority() {
+        let standalone = SignedClassPath::read_at(APK.len(), read).unwrap();
+        let (primary, path) =
+            SignedClassPath::prepare_application(APK.len(), read, |report, index| {
+                assert_eq!(report.files, 2);
+                assert_eq!(index.parts.len(), 1);
+                // The primary rows captured during the same scan must
+                // give exactly the same offsets as a standalone index.
+                let separate =
+                    DexIndex::build(1, DEX_BYTES, |_, _| Ok(Cow::Borrowed(&index.parts[0])))?;
+                assert_eq!(index.classes(), separate.classes());
+                for (a, b) in index.rows.iter().zip(&separate.rows) {
+                    assert_eq!(
+                        (a.start, a.len, a.file, a.ordinal),
+                        (b.start, b.len, b.file, b.ordinal)
+                    );
+                }
+                assert!(index.find("Ldev/orbita/classlinks/Helper;").is_none());
+                Ok(report.classes)
+            })
+            .unwrap();
+        assert_eq!(path.files, 2);
+        assert!(primary < path.classes());
+        assert_eq!(path.verified, standalone.verified);
+        assert_eq!(path.reads, standalone.reads);
+        let helper = path
+            .lookup("dev.orbita.classlinks.Helper")
+            .unwrap()
+            .unwrap();
+        assert_eq!(helper.file, 2);
+        assert!(
+            path.primary_class(helper.descriptor, helper.type_id)
+                .is_err()
+        );
+        let activity = path
+            .lookup("dev.orbita.classlinks.LinkActivity")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            path.primary_class(activity.descriptor, activity.type_id),
+            Ok(activity)
+        );
+        assert!(
+            path.primary_class(activity.descriptor, activity.type_id + 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn application_catalog_rejects_a_secondary_alias_or_platform_owner() {
+        let (_, _, mut app) = crate::signature::modules::<Application>(APK.len(), read).unwrap();
+        let owner = app
+            .directory
+            .rows
+            .iter()
+            .find(|row| row.file == 1)
+            .unwrap()
+            .owner;
+        app.directory
+            .rows
+            .iter_mut()
+            .find(|row| row.file == 2)
+            .unwrap()
+            .owner = owner;
+        assert_eq!(app.select(), Err(Error::Multidex));
+
+        // Only the private, in-memory catalog is altered. No forged APK
+        // or test exception to the normal v2 checks is involved.
+        for name in [
+            "Landroid/content/ContextWrapper;",
+            "Landroid/os/Build$VERSION;",
+            "Ljava/lang/ClassLoader;",
+            "Ljava/util/HashSet;",
+            "Ljava/io/IOException;",
+        ] {
+            let shadow = app.directory.add(name.as_bytes()).unwrap();
+            app.directory
+                .rows
+                .iter_mut()
+                .find(|row| row.file == 2)
+                .unwrap()
+                .owner = shadow;
+            assert_eq!(app.select(), Err(Error::Framework));
+        }
+    }
+
+    #[test]
+    fn application_catalog_cannot_reach_linker_after_a_revocation_or_changed_source() {
+        let signed = SignedClassPath::read_at(APK.len(), read).unwrap();
+        let last = signed.reads.verification_calls + signed.reads.page_calls;
+        for changed in [true, false] {
+            let mut count = 0;
+            let result = SignedClassPath::prepare_application(
+                APK.len(),
+                |at, out| {
+                    count += 1;
+                    let n = read(at, out)?;
+                    if count == last {
+                        if !changed {
+                            return None;
+                        }
+                        out[0] ^= 1;
+                    }
+                    Some(n)
+                },
+                |_, _| -> Result<()> { panic!("source revoked before linking") },
+            );
+            let expected = if changed {
+                Error::Changed
+            } else {
+                Error::Storage
+            };
+            assert_eq!(result.err(), Some(SignatureError::Input(expected)));
+            assert_eq!(count, last);
+        }
+    }
+}

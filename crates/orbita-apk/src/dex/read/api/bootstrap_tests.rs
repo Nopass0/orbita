@@ -650,3 +650,67 @@ fn foss_owner_prefix(index: &DexIndex<'_>, unit: &Tables<'_>) {
         "verified Application.onCreate owner/context prefix through super, words 0..13 of 273, 4 try items, no partial entry"
     );
 }
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn verified_foss_application_loader_uses_one_signed_scan_without_execution() {
+    let mut file =
+        std::fs::File::open(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
+    let size = file.metadata().unwrap().len() as usize;
+    let mut calls = 0;
+    let mut plan = Bootstrap::read_attach_at(origin(size), |at, out| {
+        calls += 1;
+        file.seek(SeekFrom::Start(at as u64)).ok()?;
+        file.read_exact(out).ok()?;
+        Some(out.len())
+    })
+    .unwrap();
+    let path = plan.loader().unwrap();
+    let hex = |bytes: [u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    assert_eq!(
+        hex(path.verified.file_sha256),
+        "897c16a8dcadfbd20b2bc72a92096ecb61db1b26cadaa3c209315072bcbecbbd"
+    );
+    assert_eq!(
+        hex(path.verified.certificate_sha256),
+        "fb5b1608985fc70c1fc8ab24cf632701f770460c720bc18e3502ddff3065bd44"
+    );
+    assert_eq!((path.files, path.classes()), (6, 32710));
+    assert_eq!(path.verified, plan.verified);
+    let app = plan.application_class().unwrap();
+    assert_eq!((app.file, app.type_id), (1, 2179));
+    assert_eq!(
+        path.lookup("org.telegram.messenger.ApplicationLoaderImpl")
+            .unwrap(),
+        Some(app)
+    );
+    for (name, file, ty) in [
+        ("androidx.multidex.MultiDex", 1, 430),
+        ("j$.lang.Iterable", 2, 13),
+        ("androidx.fragment.app.FragmentActivity", 3, 2830),
+        ("kotlin.jvm.internal.Intrinsics", 4, 1852),
+        ("org.telegram.ui.LaunchActivity", 5, 6998),
+        ("org.telegram.ui.Components.AlertsCreator", 6, 2153),
+    ] {
+        let class = path.lookup(name).unwrap().unwrap();
+        assert_eq!((class.file, class.type_id), (file, ty));
+        assert_eq!(path.lookup(name).unwrap(), Some(class));
+    }
+    for binding in &plan.bindings {
+        path.primary_class(&binding.owner, binding.owner_type)
+            .unwrap();
+    }
+    assert_eq!(calls, path.reads.verification_calls + path.reads.page_calls);
+    std::println!("Application loader {:?} {app:?}, no entry", path.reads);
+    let image = crate::native::Image::compile(&plan.methods).unwrap();
+    assert_eq!(image.starts.load(core::sync::atomic::Ordering::Relaxed), 0);
+    let class = plan.classes[0].constructor;
+    plan.bindings
+        .iter_mut()
+        .find(|b| b.id == class)
+        .unwrap()
+        .owner_type += 1;
+    assert!(plan.application_class().is_err());
+    plan.verified.file_sha256[0] ^= 1;
+    assert!(plan.loader().is_err());
+}
