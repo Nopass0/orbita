@@ -431,6 +431,17 @@ pub mod cpu {
             write_hex(&mut serial, frame.cs & 0xFFFF);
             let _ = serial.write_str(" rsp=0x");
             write_hex(&mut serial, frame.rsp);
+            // The COFF linker supplies this image-local anchor. Only the
+            // fatal kernel path can report an offset in the private log.
+            #[cfg(all(feature = "private-fault-summary", target_os = "uefi"))]
+            if frame.cs == crate::gdt::KERNEL_CODE_SELECTOR as u64 {
+                unsafe extern "C" { static __ImageBase: u8; }
+                let base = core::ptr::addr_of!(__ImageBase) as u64;
+                if let Some(rva) = frame.rip.checked_sub(base) {
+                    let _ = serial.write_str(" rva=0x");
+                    write_hex(&mut serial, rva);
+                }
+            }
             if kernel_dump_allowed(frame.cs, frame.rip, 16) {
                 let _ = serial.write_str(" code=");
                 // SAFETY: best-effort diagnostic in a fatal kernel handler.

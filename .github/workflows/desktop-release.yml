@@ -90,7 +90,8 @@ jobs:
           bash scripts/qemu-ci-cpu.sh kvm
           PYTHONPATH=scripts python3 -B -m unittest test_desktop_release test_desktop_release_data test_make_desktop_usb \
             test_desktop_tool test_source_desktop_tool test_desktop_setup test_desktop_failure test_desktop_crashpad test_desktop_browser \
-            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_child_report test_desktop_resource_counts
+            test_desktop_usb_index test_desktop_usb_profile test_desktop_reuse test_desktop_browser_page test_desktop_child_report test_desktop_resource_counts \
+            test_desktop_vcpu test_desktop_kernel_site
       - name: Check private browser helper layout and parent binding
         if: inputs.crashpad
         run: |
@@ -224,7 +225,15 @@ jobs:
               features+=,desktop-usb-reuse
             fi
           fi
+          if [[ "${{ inputs.offline_page }}" != false ]]; then
+            export RUSTFLAGS="$RUSTFLAGS -C link-arg=/lldmap:$RUNNER_TEMP/desktop.lldmap"
+          fi
           cargo kernel --locked --no-default-features --features "$features"
+          if [[ "${{ inputs.offline_page }}" != false ]]; then
+            test -s "$RUNNER_TEMP/desktop.lldmap"
+            sha256sum target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/desktop.lldmap" \
+              > "$RUNNER_TEMP/desktop-link.sha256"
+          fi
       - name: Open the pinned original launcher in Files
         env:
           APP: ${{ inputs.app }}
@@ -251,7 +260,15 @@ jobs:
           fi
           python3 -B scripts/qemu-desktop-release.py --cpu-accelerator kvm --app "$APP" \
             --out target/proof "${options[@]}"
-      - name: Keep only public desktop frames and bounded numeric results
+      - name: Identify a privileged fault in the same private EFI link
+        if: failure() && inputs.offline_page != 'false'
+        run: |
+          if [[ -s target/proof/results.json ]]; then
+            sha256sum -c --status "$RUNNER_TEMP/desktop-link.sha256"
+            python3 -B scripts/desktop_kernel_site.py target/proof \
+              target/x86_64-orbita-uefi/release/orbita-kernel.efi "$RUNNER_TEMP/desktop.lldmap"
+          fi
+      - name: Keep only public desktop frames and bounded results
         if: always()
         run: |
           shopt -s nullglob
