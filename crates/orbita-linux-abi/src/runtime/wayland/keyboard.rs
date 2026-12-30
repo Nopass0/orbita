@@ -180,7 +180,8 @@ impl Display {
     pub(super) fn focus_keys(&mut self, owner: &Rc<(u32, u32)>) -> Result<()> {
         if self.interactive && self.keymap.is_some() {
             for client in &mut self.clients {
-                let target = client.surface_id(owner).map(|id| (id, owner));
+                let token = client.key_owner(owner);
+                let target = client.surface_id(&token).map(|id| (id, &token));
                 client.focus_keys(target)?;
             }
         }
@@ -200,17 +201,18 @@ impl Display {
         let Some(index) = self.clients.iter().position(|c| c.surface_id(owner).is_some()) else {
             return Ok(false);
         };
+        let token = self.clients[index].key_owner(owner);
         #[cfg(feature = "source-key-proof")]
         let focused = self.clients[index].objects.values().any(|obj| {
-            matches!(obj, Object::Keyboard(k) if k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, owner)))
+            matches!(obj, Object::Keyboard(k) if k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, &token)))
         });
         if !self.clients[index].keymap.as_ref()
-            .is_some_and(|m| m.presented.as_ptr() == Rc::as_ptr(owner))
+            .is_some_and(|m| m.presented.as_ptr() == Rc::as_ptr(&token))
         {
             self.focus_keys(owner)?;
         }
         let client = &mut self.clients[index];
-        let sent = client.key(owner, ms, code, mask)?;
+        let sent = client.key(&token, ms, code, mask)?;
         #[cfg(feature = "source-key-proof")]
         if sent {
             self.frame.keys.sent(owner, focused, &client.socket, client.output.len());

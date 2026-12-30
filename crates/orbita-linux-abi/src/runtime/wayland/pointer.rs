@@ -89,6 +89,11 @@ impl Display {
         let ms = self.start.elapsed().as_millis() as u32;
         for client in &mut self.clients {
             if let Some(id) = client.surface_id(owner) {
+                let Some((id, target, x, y)) =
+                    client.popup_pointer(id, owner, x, y, input, &mut self.frame)?
+                else {
+                    return Ok(true);
+                };
                 let Some(Object::Surface(surface)) = client.objects.get(&id) else {
                     return Ok(false);
                 };
@@ -97,7 +102,7 @@ impl Display {
                 let [left, top] = surface.placement.origin;
                 let sx = (u32::from(x) + left) << 8;
                 let sy = (u32::from(y) + top) << 8;
-                let accepted = client.pointer(id, owner, sx, sy, ms, input)?;
+                let accepted = client.pointer(id, &target, sx, sy, ms, input)?;
                 #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
                 if accepted && eligible {
                     self.frame.turn.sent(input, owner, &client.socket, client.output.len());

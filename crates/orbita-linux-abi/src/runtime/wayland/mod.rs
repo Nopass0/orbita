@@ -36,6 +36,8 @@ mod outputs;
 #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
 mod paint;
 mod pointer;
+mod popup;
+mod positioner;
 mod preview;
 #[cfg(feature = "tools")]
 mod session;
@@ -330,6 +332,8 @@ enum Object {
     Shell,
     ShellSurface(u32),
     Toplevel(u32),
+    Positioner(positioner::Positioner),
+    Popup(u32),
     DecorationManager,
     Decoration(u32),
 }
@@ -353,6 +357,8 @@ struct Client {
     #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
     paint: Option<paint::Paint>,
     grab: Option<pointer::Grab>,
+    popups: Vec<popup::Layer>,
+    swallow_release: bool,
 }
 
 impl Client {
@@ -376,6 +382,8 @@ impl Client {
             #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
             paint: None,
             grab: None,
+            popups: Vec::new(),
+            swallow_release: false,
         }
     }
 

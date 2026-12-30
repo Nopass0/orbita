@@ -72,7 +72,7 @@ fn run(
             start.connected_us = Some(vm.start.elapsed().as_micros());
         }
         let before = startup.as_ref().map(|_| vm.start.elapsed().as_micros());
-        let frame = display.frame.take();
+        let frame = display.take_preview()?;
         let size = frame.as_ref().map(|f| (f.width, f.height));
         let converted = size.and_then(|_| before.map(|_| vm.start.elapsed().as_micros()));
         if let Some(status) = exit

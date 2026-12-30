@@ -10,6 +10,7 @@ use alloc::rc::Rc;
 
 #[cfg(not(feature = "tools"))]
 mod damage;
+mod layers;
 #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
 mod turn;
 #[cfg(not(feature = "tools"))]
@@ -124,6 +125,11 @@ pub(super) struct Queue {
     #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
     pub(super) turn: turn::Turn,
     pending: Option<Snapshot>,
+    repaint: Option<Rc<(u32, u32)>>,
+    #[cfg(feature = "tools")]
+    backdrop: Option<Snapshot>,
+    #[cfg(not(feature = "tools"))]
+    undo: layers::Undo,
     spare: Vec<u8>,
     #[cfg(not(feature = "tools"))]
     history: damage::History,
@@ -161,13 +167,14 @@ impl Queue {
     }
     #[cfg(not(feature = "tools"))]
     pub(super) fn take_window(&mut self, shown: &mut Option<Rc<(u32, u32)>>) -> Option<WindowFrame> {
+        self.replay();
         let frame = self.pending.take()?;
         #[cfg(feature = "frame-turn")]
         self.turn.taken();
         *shown = frame.owner.clone();
-        Some(WindowFrame(frame, self.history.issued.clone()))
+        Some(WindowFrame(frame, self.history.issued.clone(), core::mem::take(&mut self.undo)))
     }
-    #[cfg(any(test, feature = "tools"))]
+    #[cfg(test)]
     pub(super) fn take(&mut self) -> Option<Frame> {
         self.pending.take().map(Snapshot::finish)
     }
@@ -199,7 +206,7 @@ pub(super) struct Snapshot {
 /// A frozen wl_shm commit in the application's original four-byte layout.
 /// No references to the guest mapping survive a buffer release.
 #[cfg(not(feature = "tools"))]
-pub struct WindowFrame(Snapshot, Option<Rc<damage::Layout>>);
+pub struct WindowFrame(Snapshot, Option<Rc<damage::Layout>>, layers::Undo);
 
 #[cfg(not(feature = "tools"))]
 impl WindowFrame {

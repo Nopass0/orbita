@@ -403,7 +403,7 @@ impl<'a> Desktop<'a> {
         self.done = self.machine.resume(&mut self.regs)?;
         result.parked = self.machine.waiting_for_events;
         let display = self.machine.display.as_mut().ok_or("display closed")?;
-        result.frame = display.frame.take_window(&mut self.shown);
+        result.frame = display.take_window(&mut self.shown)?;
         #[cfg(all(feature = "source-tcp-reuse", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some((_, until)) = &self.startup
             && (result.frame.is_some() || self.done.is_some() || Instant::now() >= *until)

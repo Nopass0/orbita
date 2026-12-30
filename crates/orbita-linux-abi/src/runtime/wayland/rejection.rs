@@ -26,6 +26,8 @@ fn interface(object: &Object) -> u8 {
         Toplevel(_) => 18,
         DecorationManager => 19,
         Decoration(_) => 20,
+        Positioner(_) => 21,
+        Popup(_) => 22,
     }
 }
 
@@ -50,7 +52,9 @@ fn reason(error: &str) -> u8 {
         "buffer has no complete readable shared mapping" | "buffer has no readable shared mapping" => 13,
         "shell role still alive" | "top-level decoration still alive" | "duplicate shell surface" => 14,
         "invalid xdg window bounds" | "invalid window geometry" | "inconsistent toplevel limits"
-        | "invalid toplevel size" => 15,
+        | "invalid toplevel size" | "invalid positioner edge" | "invalid positioner size"
+        | "invalid anchor rectangle" | "invalid positioner constraints"
+        | "missing anchor rectangle" | "missing positioner size" | "popup origin overflow" => 15,
         _ => 0,
     }
 }

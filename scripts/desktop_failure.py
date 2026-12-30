@@ -279,7 +279,7 @@ WAYLAND_INTERFACES = (
     "zxdg_output_manager_v1", "zxdg_output_v1", "wl_seat", "wl_pointer", "wl_keyboard",
     "wl_shm", "wl_shm_pool", "wl_buffer", "wl_region", "wl_callback", "wl_surface",
     "xdg_wm_base", "xdg_surface", "xdg_toplevel", "zxdg_decoration_manager_v1",
-    "zxdg_toplevel_decoration_v1",
+    "zxdg_toplevel_decoration_v1", "xdg_positioner", "xdg_popup",
 )
 WAYLAND_REASONS = (
     "other", "unknown_object", "object_id", "unsupported", "shell_or_stale_serial",

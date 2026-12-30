@@ -121,8 +121,40 @@ impl Queue {
         self.pending.as_mut().ok_or("missing Wayland snapshot")
     }
 
+    pub(super) fn replay(&mut self) {
+        let Some(owner) = self.repaint.as_ref() else { return };
+        if self.pending.is_some() {
+            self.repaint = None;
+            return;
+        }
+        // A checked-out window still holds its backing storage. Keep the
+        // redraw request until that exact frame is returned.
+        let Some(accepted) = self.history.accepted.as_ref() else { return };
+        let same = Rc::ptr_eq(accepted, owner);
+        self.repaint = None;
+        let Some(layout) = self.history.issued.as_ref().filter(|_| same) else { return };
+        let [_, width, height, stride, format] = layout.raw;
+        let mut snapshot = Snapshot {
+            raw: core::mem::take(&mut self.spare),
+            start: 0,
+            peer: false,
+            width,
+            height,
+            stride,
+            format,
+            owner: self.history.accepted.take(),
+        };
+        if let Some(crop) = layout.crop {
+            // Validated when this exact layout and buffer were issued.
+            if snapshot.viewport(crop).is_err() {
+                return;
+            }
+        }
+        self.pending = Some(snapshot);
+    }
+
     pub(in super::super) fn recycle_window(&mut self, frame: WindowFrame) {
-        let WindowFrame(snapshot, ticket) = frame;
+        let WindowFrame(mut snapshot, ticket, mut undo) = frame;
         if self.pending.is_none()
             && let Some((latest, returned)) = self.history.issued.as_ref().zip(ticket.as_ref())
             && Rc::ptr_eq(latest, returned)
@@ -131,6 +163,8 @@ impl Queue {
             if let Some(stats) = &self.metrics {
                 self.input.accepted(snapshot.owner.as_ref(), stats.commits);
             }
+            undo.restore(&mut snapshot);
+            self.undo = undo;
             self.spare = snapshot.raw;
             self.history.accepted = snapshot.owner;
         }

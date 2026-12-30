@@ -8,6 +8,8 @@ mod startup;
 #[cfg(not(feature = "tools"))]
 mod damage;
 #[cfg(not(feature = "tools"))]
+mod popup;
+#[cfg(not(feature = "tools"))]
 mod keyboard;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 mod launch;

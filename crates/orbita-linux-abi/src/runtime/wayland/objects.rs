@@ -36,6 +36,8 @@ impl Object {
             Shell => "xdg_wm_base",
             ShellSurface(_) => "xdg_surface",
             Toplevel(_) => "xdg_toplevel",
+            Positioner(_) => "xdg_positioner",
+            Popup(_) => "xdg_popup",
             DecorationManager => "zxdg_decoration_manager_v1",
             Decoration(_) => "zxdg_toplevel_decoration_v1",
         }
@@ -152,6 +154,9 @@ impl Client {
             }
             (Pool(pool), 2) => pool.grow(r.word()?, cx)?,
             (Surface(surface), _) => retain = self.surface(&mut r, surface, cx, frame, ms)?,
+            (Shell, 1) => self.create(r.word()?, Positioner(Default::default()))?,
+            (Positioner(p), _) => retain = p.request(&mut r)?,
+            (Popup(base), _) => retain = self.popup(&mut r, *base, frame)?,
             (Shell, 2) => {
                 let id = r.word()?;
                 let base = r.word()?;
@@ -167,7 +172,7 @@ impl Client {
                 r.word()?;
             }
             (ShellSurface(base), _) => retain = self.shell_surface(&mut r, *base)?,
-            (Toplevel(base), _) => retain = self.toplevel(&mut r, *base)?,
+            (Toplevel(base), _) => retain = self.toplevel(&mut r, *base, frame)?,
             (DecorationManager, 0) => retain = false,
             (DecorationManager, 1) => self.add_decoration(r.word()?, r.word()?)?,
             (Decoration(base), _) => retain = self.decoration(&mut r, *base)?,

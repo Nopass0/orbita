@@ -10,6 +10,7 @@ use alloc::rc::Rc;
 pub(super) struct Surface {
     pub shell: Option<u32>,
     pub(super) top: Option<u32>,
+    pub(super) popup: Option<u32>,
     pub(super) placement: super::geometry::Placement,
     decoration: Option<u32>,
     pending: Option<(u32, Rc<Buffer>)>,
@@ -88,12 +89,16 @@ impl Client {
                 #[cfg(not(feature = "tools"))]
                 let damage = core::mem::take(&mut s.damage);
                 #[cfg(not(feature = "tools"))]
-                if s.pending.is_none() && damage.requested() {
+                if s.top.is_some() && s.pending.is_none() && damage.requested() {
                     // This damage belongs to the current commit alone.
                     // A later attach cannot reconstruct it from its own hint.
                     frame.invalidate_damage();
                 }
                 if core::mem::take(&mut s.detach) {
+                    self.dismiss_children(r.id, frame)?;
+                    if s.popup.is_some() {
+                        self.hide_popup(r.id, frame);
+                    }
                     #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
                     self.end_paint(r.id);
                     if let Some(old) = s.owner.take() {
@@ -109,6 +114,9 @@ impl Client {
                         self.callback(id, ms)?;
                     }
                     return Ok(true);
+                }
+                if s.popup.is_some() && !s.ready && s.configure.is_none() {
+                    self.configure_popup(r.id, s)?;
                 }
                 if let (Some(shell), Some(top)) = (s.shell, s.top)
                     && !s.ready
@@ -144,7 +152,9 @@ impl Client {
                     }
                 }
                 if let Some((id, handle)) = s.pending.take() {
-                    if s.top.is_some() {
+                    if s.popup.is_some() {
+                        self.commit_popup(r.id, s, &handle, cx, frame)?;
+                    } else if s.top.is_some() {
                         if !s.ready {
                             return Err("buffer attached before initial configure");
                         }
@@ -169,7 +179,8 @@ impl Client {
                         }
                         let entering = s.owner.is_none();
                         let extent = (image.width, image.height);
-                        if s.owner.as_deref() != Some(&extent) {
+                        let resized = s.owner.as_deref() != Some(&extent);
+                        if resized {
                             let owner = Rc::new(extent);
                             if let Some(old) = s.owner.replace(owner.clone()) {
                                 self.resize_focus(&old, &owner);
@@ -188,6 +199,8 @@ impl Client {
                         }
                         if entering {
                             self.surface_outputs(r.id, true)?;
+                        } else if resized {
+                            self.dismiss_children(r.id, frame)?;
                         }
                     }
                     // An ID may already refer to a replacement buffer. Release
@@ -217,7 +230,7 @@ impl Client {
         Ok(true)
     }
 
-    fn base(&mut self, id: u32) -> Result<&mut Surface> {
+    pub(super) fn base(&mut self, id: u32) -> Result<&mut Surface> {
         match self.objects.get_mut(&id) {
             Some(Object::Surface(surface)) => Ok(surface),
             _ => Err("missing base surface"),
@@ -228,14 +241,17 @@ impl Client {
         let s = self.base(base)?;
         let opcode = r.opcode;
         match opcode {
-            0 if s.top.is_none() => {
+            0 if s.top.is_none() && s.popup.is_none() => {
                 s.shell = None;
                 return Ok(false);
             }
-            1 if s.top.is_none() => {
+            1 if s.top.is_none() && s.popup.is_none() => {
                 let id = r.word()?;
                 s.top = Some(id);
                 self.create(id, Object::Toplevel(base))?;
+            }
+            2 if s.top.is_none() && s.popup.is_none() && s.pending.is_none() => {
+                self.make_popup(r, base)?;
             }
             3 => {
                 let origin = [r.word()?, r.word()?];
@@ -291,7 +307,9 @@ impl Client {
         Ok(true)
     }
 
-    pub(super) fn toplevel(&mut self, r: &mut Request<'_>, base: u32) -> Result<bool> {
+    pub(super) fn toplevel(
+        &mut self, r: &mut Request<'_>, base: u32, frame: &mut Queue,
+    ) -> Result<bool> {
         match r.opcode {
             0 => {
                 let s = self.base(base)?;
@@ -305,6 +323,7 @@ impl Client {
                 s.configure = None;
                 #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
                 self.end_paint(base);
+                self.dismiss_children(base, frame)?;
                 if let Some(old) = old {
                     self.unfocus(base, &old)?;
                     self.surface_outputs(base, false)?;
