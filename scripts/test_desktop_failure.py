@@ -82,6 +82,22 @@ class LaunchStop(unittest.TestCase):
                 observe("", ready + wait + stop.replace(key, wrong))
 
 
+    def test_window_wait_reports_closed_protocol_categories_only(self):
+        prefix = LOAD + WINDOW + ("usb-wait: pid=2 error=0 children=0 protocol=1 exit_call=231 "
+                                  "reaped=0 api=0 copied=0 exec=0 status=0 reject=")
+        observe = TRIAL["observe"]
+        result = observe("", prefix + "17/4/4\n" + EXIT)
+        self.assertEqual(result["wait"]["first_rejection"],
+                         dict(interface="xdg_surface", opcode=4, reason="shell_or_stale_serial"))
+        other = observe("", prefix + "0/0/7\n" + EXIT)
+        self.assertEqual(other["wait"]["first_rejection"]["reason"], "send")
+        for wrong in ("", "1/1/1/1", "21/4/4", "17/33/3", "17/0/16", "0/1/1",
+                      "17/2/1 reject=15/1/1", "17/12/path", "-1/2/1", "2/00/1"):
+            with self.assertRaises(ValueError):
+                observe("", prefix + wrong + "\n" + EXIT)
+        with self.assertRaises(ValueError):
+            observe("", prefix.replace("protocol=1", "protocol=0") + "17/4/4\n" + EXIT)
+
     def test_completed_window_separates_child_status_and_parent_exit(self):
         observe = TRIAL["observe"]
         row = ("usb-wait: pid=2 error=0 children=0 protocol=0 exit_call=231 reaped=1 "

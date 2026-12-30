@@ -91,6 +91,9 @@ pub struct Statistics {
     pub reused: u64,
     /// Rejected Wayland messages.
     pub protocol_errors: u64,
+    /// Closed interface, method and reason classes for the first rejected client.
+    #[cfg(feature = "source-child-proof")]
+    pub first_rejection: Option<[u8; 3]>,
     /// Latest protocol diagnostic, drawn from static reason strings.
     pub last_error: Option<&'static str>,
 }
@@ -696,6 +699,10 @@ impl<'a> Desktop<'a> {
             result.reused = m.reused;
             result.protocol_errors = m.errors;
             result.last_error = m.last;
+            #[cfg(feature = "source-child-proof")]
+            {
+                result.first_rejection = m.rejection;
+            }
         }
         result
     }

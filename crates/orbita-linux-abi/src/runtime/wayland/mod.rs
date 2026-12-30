@@ -30,6 +30,8 @@ mod keyboard;
 #[cfg(not(feature = "tools"))]
 mod keymap;
 mod objects;
+#[cfg(feature = "source-child-proof")]
+mod rejection;
 mod outputs;
 #[cfg(all(feature = "initial-paint", not(feature = "tools")))]
 mod paint;
@@ -220,6 +222,8 @@ impl Display {
                 Ok(open) => open,
                 Err(why) => {
                     if let Some(stats) = &mut self.frame.metrics {
+                        #[cfg(feature = "source-child-proof")]
+                        stats.rejection.get_or_insert_with(|| rejection::transport(why));
                         stats.errors += 1;
                         stats.last = Some(why);
                     }
@@ -432,7 +436,16 @@ impl Client {
                 );
                 self.trace_budget -= 1;
             }
-            if self.dispatch(r, &mut object, cx, view, ms)? {
+            #[cfg(feature = "source-child-proof")]
+            let opcode = r.opcode;
+            let dispatched = self.dispatch(r, &mut object, cx, view, ms);
+            #[cfg(feature = "source-child-proof")]
+            if let Err(why) = dispatched
+                && let Some(stats) = &mut view.metrics
+            {
+                stats.rejection.get_or_insert_with(|| rejection::request(&object, opcode, why));
+            }
+            if dispatched? {
                 self.objects.insert(id, object);
             } else {
                 event(&mut self.output, 1, 1, &[Word(id)])?;

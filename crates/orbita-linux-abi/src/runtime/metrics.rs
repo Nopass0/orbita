@@ -217,6 +217,8 @@ pub(super) struct Frames {
     #[cfg(all(feature = "batch-turn", not(feature = "tools")))]
     pub(super) batch_turns: u16,
     pub(super) requests: u64,
+    #[cfg(feature = "source-child-proof")]
+    pub(super) rejection: Option<[u8; 3]>,
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,
     pub(super) commits: u64,

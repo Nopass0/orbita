@@ -83,10 +83,20 @@ impl Session {
             return;
         };
         let s = app.statistics();
-        orbita_platform::log_record_fmt(format_args!(
-            "usb-wait: pid={pid} error={} children={} protocol={} {}",
-            u8::from(error), s.child_faults, s.protocol_errors, app.wait_outcome(),
-        ));
+        let report = |suffix: core::fmt::Arguments<'_>| {
+            orbita_platform::log_record_fmt(format_args!(
+                "usb-wait: pid={pid} error={} children={} protocol={} {}{suffix}",
+                u8::from(error), s.child_faults, s.protocol_errors, app.wait_outcome(),
+            ));
+        };
+        #[cfg(feature = "desktop-usb-child-proof")]
+        if let Some([interface, method, reason]) = s.first_rejection {
+            report(format_args!(" reject={interface}/{method}/{reason}"));
+        } else {
+            report(format_args!(""));
+        }
+        #[cfg(not(feature = "desktop-usb-child-proof"))]
+        report(format_args!(""));
         // Only the diagnostic build observes a failure after presentation.
         // Keep it separate from a rejected launch and from normal user close.
         #[cfg(feature = "desktop-usb-child-proof")]

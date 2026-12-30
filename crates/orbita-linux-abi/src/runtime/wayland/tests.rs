@@ -285,6 +285,37 @@ fn surface_commit_reads_sent_inode_after_fd_reuse_and_pool_destruction() {
     assert!(stats.last.is_some());
 }
 
+#[cfg(feature = "source-child-proof")]
+#[test]
+fn first_display_rejection_is_bounded_and_survives_later_disconnects() {
+    let mut fs = Store::new();
+    let (mut m, stream, p) = connected(&mut fs);
+    m.display.as_mut().unwrap().frame.metrics = Some(Box::default());
+    begin(&mut m, &stream);
+    send(&stream, &[Word(42)], 8, 4);
+    output(&mut m, &stream);
+    let second = connect(&mut m, p).unwrap();
+    send(&second, &[], 0x7fff_fffe, 65535);
+    output(&mut m, &second);
+    let stats = m.display.as_ref().unwrap().frame.metrics.as_ref().unwrap();
+    assert_eq!(stats.errors, 2);
+    assert_eq!(stats.rejection, Some([17, 4, 4]));
+    assert_eq!(stats.last, Some("unknown object ID"));
+    assert_eq!(rejection::request(&Object::Display, 65535, "other"), [1, 32, 0]);
+}
+
+#[cfg(feature = "source-child-proof")]
+#[test]
+fn display_wire_failure_has_no_object_or_opcode() {
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    m.display.as_mut().unwrap().frame.metrics = Some(Box::default());
+    send(&stream, &[Word(77)], 0x1234, 7);
+    output(&mut m, &stream);
+    let stats = m.display.as_ref().unwrap().frame.metrics.as_ref().unwrap();
+    assert_eq!(stats.rejection, Some([0, 0, 1]));
+}
+
 #[test]
 fn bad_serial_drops_only_its_session_and_cannot_export_bytes() {
     let mut fs = Store::new();

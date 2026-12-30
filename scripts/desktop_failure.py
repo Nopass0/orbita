@@ -272,12 +272,29 @@ def child_io(raw):
     return row
 
 
+# Fixed schema from runtime/wayland/rejection.rs. Method 32 includes larger
+# unknown values. The display never publishes request data or object IDs.
+WAYLAND_INTERFACES = (
+    "transport", "wl_display", "wl_registry", "wl_compositor", "wl_output",
+    "zxdg_output_manager_v1", "zxdg_output_v1", "wl_seat", "wl_pointer", "wl_keyboard",
+    "wl_shm", "wl_shm_pool", "wl_buffer", "wl_region", "wl_callback", "wl_surface",
+    "xdg_wm_base", "xdg_surface", "xdg_toplevel", "zxdg_decoration_manager_v1",
+    "zxdg_toplevel_decoration_v1",
+)
+WAYLAND_REASONS = (
+    "other", "unknown_object", "object_id", "unsupported", "shell_or_stale_serial",
+    "global", "receive", "send", "stream_limit", "arguments", "surface", "before_configure",
+    "buffer", "mapping", "role", "geometry",
+)
+
+
 def consume_wait(line, job):
     """Preserve the raw exit status. A return to Files says nothing about installation."""
     if ("mount_ms" not in job or "wait" in job or "exit" in job or "failure" in job
             or not line.startswith("usb-wait: ") or len(line) > 360):
         raise ValueError("unexpected post-window report")
-    base, marker, io = line.partition(" io=")
+    body, rejected, fields = line.partition(" reject=")
+    base, marker, io = body.partition(" io=")
     if len(base) > 220:
         raise ValueError("oversized wait report")
     row = {}
@@ -300,6 +317,14 @@ def consume_wait(line, job):
             row["child_signal"] = raw
         else:
             row["child_exit"] = raw >> 8
+    if rejected:
+        interface, method, reason = fields.split("/")
+        index = number(interface, len(WAYLAND_INTERFACES) - 1)
+        code = number(method, 32)
+        if not row["protocol"] or not index and code:
+            raise ValueError("display rejection without a matching error")
+        row["first_rejection"] = dict(interface=WAYLAND_INTERFACES[index], opcode=code,
+                                      reason=WAYLAND_REASONS[number(reason, len(WAYLAND_REASONS) - 1)])
     if marker:
         if not row["exec"] or "child_io" in job:
             raise ValueError("I/O without a matching child exec")
