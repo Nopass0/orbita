@@ -252,6 +252,24 @@ mod tests {
     }
 
     #[test]
+    fn extended_information_never_projects_a_snapshot_as_a_live_inode() {
+        let (mut c, mut m) = setup();
+        let h = open(&mut c, &mut m, "Отчёт.pc");
+        m.write(DATA, &[0xcc; 40]).unwrap();
+        let api = Api::GetFileInformationByHandleEx;
+        for class in [0, 1] {
+            let result = c.windows(&mut m, api, [h, class, DATA, 40], SP);
+            assert_eq!(result, Ok(Reply::Value(0)));
+            assert_eq!(c.last_error, ACCESS_DENIED);
+        }
+        c.close_document(h).unwrap();
+        let result = c.windows(&mut m, api, [h, 0, DATA, 40], SP);
+        assert_eq!(result, Ok(Reply::Value(0)));
+        assert_eq!(c.last_error, BAD_HANDLE);
+        assert_eq!(m.read(DATA, 40).unwrap(), &[0xcc; 40]);
+    }
+
+    #[test]
     fn narrow_lookups_share_the_exact_name_and_never_open_an_alias() {
         let (mut c, mut m) = setup();
         let mut empty = Console::default();

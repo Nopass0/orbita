@@ -125,6 +125,7 @@ table! {
     GetFileTime => GetFileTime,
     SetFileTime => SetFileTime,
     SetEndOfFile => SetEndOfFile,
+    InformationEx => GetFileInformationByHandleEx,
 }
 
 impl WinCall {

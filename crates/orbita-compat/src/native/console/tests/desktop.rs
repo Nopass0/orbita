@@ -3,6 +3,7 @@ use super::*;
 use crate::native::{Stack, gate_return};
 use orbita_fs::{BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
 
+mod information;
 mod moves;
 mod resize;
 mod search;
@@ -44,6 +45,7 @@ fn parameters() -> (Console, Stack) {
         WinCall::GetFileTime,
         WinCall::SetFileTime,
         WinCall::SetEndOfFile,
+        WinCall::InformationEx,
     ];
     let stack = Stack::windows(b"hello.exe\0", &c.imports).unwrap();
     (c, stack)

@@ -4,6 +4,7 @@ use super::{Api, Console, Memory, ProcessCall, Reply};
 use alloc::{string::String, vec::Vec};
 use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
+mod information;
 mod moves;
 #[cfg(test)]
 mod path_tests;
@@ -216,6 +217,7 @@ impl Files {
             | Api::SetFilePointerEx
             | Api::GetFileSizeEx
             | Api::GetFileInformationByHandle
+            | Api::GetFileInformationByHandleEx
             | Api::GetFileTime
             | Api::SetFileTime
             | Api::SetEndOfFile
@@ -524,6 +526,9 @@ impl Files {
             }
             Api::GetFileTime => file.get_times(mem, home, [b, c, d])?,
             Api::SetFileTime => file.set_times(mem, home, [b, c, d])?,
+            Api::GetFileInformationByHandleEx => {
+                file.information_ex(mem, home, b as u32, c, d as u32)?;
+            }
             Api::GetFileInformationByHandle => {
                 let meta = handle.stat(home).map_err(winerror)?;
                 return information(mem, b, meta, Some(u32::from(!handle.is_deleted())));

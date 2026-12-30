@@ -35,6 +35,7 @@ pub(super) enum Api {
     GetFileAttributesA,
     GetFileAttributesExA,
     GetFileInformationByHandle,
+    GetFileInformationByHandleEx,
     GetFileTime,
     SetFileTime,
     SetEndOfFile,
@@ -109,6 +110,7 @@ impl Api {
             | Self::GetFileAttributesExW
             | Self::GetFileAttributesExA => 3,
             Self::MessageBoxW
+            | Self::GetFileInformationByHandleEx
             | Self::GetFileTime
             | Self::SetFileTime
             | Self::VirtualAlloc
@@ -228,6 +230,7 @@ impl Api {
             b"GetFileAttributesA" => Self::GetFileAttributesA,
             b"GetFileAttributesExA" => Self::GetFileAttributesExA,
             b"GetFileInformationByHandle" => Self::GetFileInformationByHandle,
+            b"GetFileInformationByHandleEx" => Self::GetFileInformationByHandleEx,
             b"GetFileTime" => Self::GetFileTime,
             b"SetFileTime" => Self::SetFileTime,
             b"SetEndOfFile" => Self::SetEndOfFile,
@@ -279,6 +282,7 @@ impl Api {
             Self::GetFileAttributesA => "GetFileAttributesA",
             Self::GetFileAttributesExA => "GetFileAttributesExA",
             Self::GetFileInformationByHandle => "GetFileInformationByHandle",
+            Self::GetFileInformationByHandleEx => "GetFileInformationByHandleEx",
             Self::GetFileTime => "GetFileTime",
             Self::SetFileTime => "SetFileTime",
             Self::SetEndOfFile => "SetEndOfFile",
@@ -531,7 +535,10 @@ impl Console {
             Api::GetFileInformationByHandle => self.document_info(mem, a, b),
             // Only the active desktop supplies a live inode with its own
             // timestamps. A selected document is a read-only snapshot.
-            Api::GetFileTime | Api::SetFileTime | Api::SetEndOfFile => {
+            Api::GetFileInformationByHandleEx
+            | Api::GetFileTime
+            | Api::SetFileTime
+            | Api::SetEndOfFile => {
                 self.failure(if self.document.live(a) { 5 } else { 6 })
             }
             Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {
