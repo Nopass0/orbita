@@ -1,22 +1,22 @@
 //! Pin one range-readable OrbitaFS version. The initial ZIP lookup needs
-//! random access. Retain only the identities of pages it touched, and
-//! compare each of them during the subsequent sequential verification.
+//! random access. Check every range it returned against the subsequent
+//! sequential verification, even when the same range was read twice.
+mod journal;
 use super::{Check, Input, Preview, Work};
 use crate::{
     Error, Info, Result, SignatureError,
     signature::ranges::{TRANSFER, sections},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use journal::Journal;
 use orbita_fs::FileSource;
 use sha2::{Digest, Sha256};
 
 pub(super) struct Pages {
     source: Arc<dyn FileSource>,
     size: usize,
-    page: Option<usize>,
     cache: Vec<u8>,
-    seen: Vec<Option<[u8; 32]>>,
-    remaining: usize,
+    seen: Journal,
 }
 
 impl Pages {
@@ -24,10 +24,7 @@ impl Pages {
         if size == 0 || size > orbita_zip::MAX_MANIFEST_REPORT {
             return Err(Error::Limit);
         }
-        let count = size.div_ceil(TRANSFER);
-        let mut seen = Vec::new();
-        seen.try_reserve_exact(count).map_err(|_| Error::Limit)?;
-        seen.resize(count, None);
+        let seen = Journal::new(size)?;
         let mut cache = Vec::new();
         cache
             .try_reserve_exact(size.min(TRANSFER))
@@ -36,12 +33,8 @@ impl Pages {
         Ok(Self {
             source,
             size,
-            page: None,
             cache,
             seen,
-            // Bound read amplification by adversarial local header order.
-            // Allow extra lookups for the manifest and the signing envelope.
-            remaining: 2 * count + 32,
         })
     }
 
@@ -55,50 +48,24 @@ impl Pages {
         Ok(())
     }
 
-    fn load(&mut self, index: usize, record: bool) -> Result<usize> {
+    fn exact(&self, at: usize, bytes: &mut [u8]) -> Result<()> {
         self.live()?;
-        if record {
-            self.remaining = self.remaining.checked_sub(1).ok_or(Error::Limit)?;
-        }
-        let seen = self.seen.get_mut(index).ok_or(Error::Storage)?;
-        let at = index * TRANSFER;
-        let n = TRANSFER.min(self.size - at);
-        self.page = None;
-        let bytes = &mut self.cache[..n];
-        if self.source.read_at(at, bytes) != Ok(n) {
+        if self.source.read_at(at, bytes) != Ok(bytes.len()) {
             return Err(Error::Storage);
         }
-        if record || seen.is_some() {
-            let current: [u8; 32] = Sha256::digest(bytes).into();
-            if seen.is_some_and(|old| old != current) {
-                return Err(Error::Changed);
-            }
-            if record {
-                *seen = Some(current);
-            }
-        }
-        self.live()?;
-        self.page = Some(index);
-        Ok(n)
+        self.live()
     }
 
-    fn read(&mut self, mut at: usize, mut out: &mut [u8]) -> Result<()> {
-        self.live()?;
+    fn read(&mut self, mut at: usize, out: &mut [u8]) -> Result<()> {
         if at.checked_add(out.len()).is_none_or(|end| end > self.size) {
             return Err(Error::Storage);
         }
-        while !out.is_empty() {
-            let index = at / TRANSFER;
-            if self.page != Some(index) {
-                self.load(index, true)?;
-            }
-            let begin = at % TRANSFER;
-            let n = out.len().min(TRANSFER - begin);
-            out[..n].copy_from_slice(&self.cache[begin..begin + n]);
-            out = &mut out[n..];
-            at += n;
+        for bytes in out.chunks_mut(TRANSFER) {
+            self.exact(at, bytes)?;
+            self.seen.record(at, bytes)?;
+            at += bytes.len();
         }
-        self.live()
+        Ok(())
     }
 
     pub(super) fn advance(
@@ -109,8 +76,14 @@ impl Pages {
     ) -> Result<bool> {
         for _ in 0..4 {
             // Always reread, even when the initial lookup ended on this page.
-            let n = self.load(*offset / TRANSFER, false)?;
+            self.live()?;
+            let n = TRANSFER.min(self.size - *offset);
+            if self.source.read_at(*offset, &mut self.cache[..n]) != Ok(n) {
+                return Err(Error::Storage);
+            }
+            self.live()?;
             let bytes = &self.cache[..n];
+            self.seen.check(*offset / TRANSFER, bytes)?;
             file.update(bytes);
             if let Some(check) = content {
                 check.page(*offset, bytes).map_err(|_| Error::Integrity)?;

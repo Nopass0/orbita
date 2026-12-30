@@ -340,7 +340,8 @@ mod cold {
         let mut card = storage::preview(&fs, PATH).unwrap();
         let header_bytes = cold.bytes.load(Ordering::Relaxed);
         let header_calls = cold.calls.load(Ordering::Relaxed);
-        assert!(header_bytes < size);
+        assert_eq!(header_bytes, 1_335_129);
+        assert_eq!(header_calls, 9_284);
         assert_eq!(card.size(), size);
         assert_eq!(card.info.id, "org.telegram.messenger.beta");
         assert_eq!(card.info.version_code, 49279);

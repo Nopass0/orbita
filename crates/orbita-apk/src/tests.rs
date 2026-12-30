@@ -12,6 +12,8 @@ mod chooser;
 mod content;
 #[cfg(any(unix, windows))]
 mod dex_index;
+#[cfg(all(feature = "storage", any(unix, windows)))]
+mod foss_disk;
 mod headers;
 mod keys;
 mod locale;

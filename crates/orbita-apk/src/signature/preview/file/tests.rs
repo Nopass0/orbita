@@ -25,14 +25,14 @@ impl FileSource for Version {
     }
 
     fn read_at(&self, at: usize, out: &mut [u8]) -> core::result::Result<usize, FsError> {
-        assert_eq!(at, 0);
+        assert!(at + out.len() <= LINKS.len());
         self.calls.fetch_add(1, Relaxed);
-        out.copy_from_slice(LINKS);
+        out.copy_from_slice(&LINKS[at..at + out.len()]);
         match self.mode.load(Relaxed) {
             1 => return Ok(out.len() - 1),
             2 => return Ok(out.len() + 1),
             3 => return Err(FsError::Corrupted),
-            4 => out[0] ^= 1,
+            4 => *out.last_mut().unwrap() ^= 1,
             7 => self.mode.store(6, Relaxed),
             _ => {}
         }
@@ -46,10 +46,12 @@ fn one_page_is_rechecked_and_released_on_completion_or_cancel() {
     let start = || Preview::from_ranges(LINKS.len(), source.clone()).unwrap();
     let card = start();
     assert_eq!(Arc::strong_count(&source), 2);
+    let lookup = source.calls.load(Relaxed);
+    assert!(lookup > 1);
     drop(card);
     assert_eq!(Arc::strong_count(&source), 1);
     let mut card = start();
-    assert_eq!(source.calls.load(Relaxed), 2);
+    assert_eq!(source.calls.load(Relaxed), 2 * lookup);
     assert_eq!(card.percent(), 0);
     assert_eq!(card.signature(), None);
     assert_eq!(card.file_sha256(), None);
@@ -59,7 +61,7 @@ fn one_page_is_rechecked_and_released_on_completion_or_cancel() {
     assert!(matches!(card.signature(), Some(Signature::V2(_))));
     assert_eq!(card.file_sha256(), Some(Sha256::digest(LINKS).into()));
     assert!(card.advance());
-    assert_eq!(source.calls.load(Relaxed), 3);
+    assert_eq!(source.calls.load(Relaxed), 2 * lookup + 1);
     assert_eq!(Arc::strong_count(&source), 1);
 }
 
@@ -68,6 +70,7 @@ fn short_read_change_or_revocation_never_publishes_the_signer_or_file_hash() {
     for mode in 1..=7 {
         let source = Arc::new(Version::default());
         let mut card = Preview::from_ranges(LINKS.len(), source.clone()).unwrap();
+        let lookup = source.calls.load(Relaxed);
         source.mode.store(mode, Relaxed);
         assert!(card.advance());
         let expected = if matches!(mode, 4 | 5) {
@@ -83,7 +86,7 @@ fn short_read_change_or_revocation_never_publishes_the_signer_or_file_hash() {
         assert!(card.advance());
         assert_eq!(
             source.calls.load(Relaxed),
-            if matches!(mode, 5 | 6) { 1 } else { 2 }
+            lookup + usize::from(!matches!(mode, 5 | 6))
         );
     }
 }
@@ -115,4 +118,70 @@ fn invalid_source_fails_before_or_during_zip_lookup_without_a_retry() {
             usize::from(!matches!(mode, 5 | 6))
         );
     }
+}
+
+#[test]
+fn fragments_replay_crossings_reverse_order_and_repeated_offsets() {
+    let bytes: Vec<u8> = (0..2 * TRANSFER + 7).map(|i| (i % 251) as u8).collect();
+    for changed in [
+        None,
+        Some(TRANSFER - 1),
+        Some(TRANSFER),
+        Some(2 * TRANSFER + 6),
+    ] {
+        let mut journal = Journal::new(bytes.len()).unwrap();
+        journal
+            .record(TRANSFER, &bytes[TRANSFER..2 * TRANSFER])
+            .unwrap();
+        journal
+            .record(2 * TRANSFER - 2, &bytes[2 * TRANSFER - 2..])
+            .unwrap();
+        journal
+            .record(TRANSFER - 1, &bytes[TRANSFER - 1..TRANSFER + 3])
+            .unwrap();
+        journal
+            .record(TRANSFER, &bytes[TRANSFER..TRANSFER + 1])
+            .unwrap();
+        let mut copy = bytes.clone();
+        if let Some(pos) = changed {
+            copy[pos] ^= 1;
+        }
+        for (i, page) in copy.chunks(TRANSFER).enumerate() {
+            let expected = if changed.is_some_and(|pos| pos / TRANSFER == i) {
+                Err(Error::Changed)
+            } else {
+                Ok(())
+            };
+            assert_eq!(journal.check(i, page), expected);
+        }
+    }
+}
+
+#[test]
+fn differing_reads_of_one_field_cannot_both_match_final_bytes() {
+    for bytes in [b"abc", b"abd"] {
+        let mut journal = Journal::new(3).unwrap();
+        journal.record(0, b"abc").unwrap();
+        journal.record(2, b"d").unwrap();
+        assert_eq!(journal.check(0, bytes), Err(Error::Changed));
+    }
+    let mut journal = Journal::new(4).unwrap();
+    journal.record(1, b"abc").unwrap();
+    assert_eq!(journal.check(0, b"_ab"), Err(Error::Changed));
+}
+
+#[test]
+fn invalid_requests_leave_the_journal_budget_untouched_and_replays_are_bounded() {
+    let mut journal = Journal::new(orbita_zip::MAX_MANIFEST_REPORT).unwrap();
+    assert_eq!(journal.record(0, b""), Err(Error::Storage));
+    assert_eq!(journal.record(usize::MAX, b"x"), Err(Error::Storage));
+    assert_eq!(
+        journal.record(0, &alloc::vec![0;TRANSFER+1]),
+        Err(Error::Storage)
+    );
+    for _ in 0..2 * 32768 + 128 {
+        journal.record(0, b"x").unwrap();
+    }
+    assert_eq!(journal.record(0, b"x"), Err(Error::Limit));
+    journal.check(0, b"x").unwrap();
 }
