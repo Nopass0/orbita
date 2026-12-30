@@ -50,7 +50,7 @@ class SmallRelease(unittest.TestCase):
                             run_target=Mock(return_value=(1214, 701))):
                 self.assertEqual(select(Mock(), serial, key, capture, name=name, run_button=True),
                                  (BOOT, (1214, 701)))
-            self.assertEqual(wait.call_args_list, [call(capture, "home"), call(capture, "programs")])
+            self.assertEqual(wait.call_args_list, [call(capture, "home"), call(capture, "programs", programs=1)])
             self.assertEqual(key.call_args_list, [
                 call("ctrl", "shift", "n"), call("ctrl", "l"), call("ctrl", "a"), call("slash"),
                 *(call(c) for c in "programs"), call("ret"), call("ctrl", "f"), call("ctrl", "a"),

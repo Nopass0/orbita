@@ -37,10 +37,21 @@ class ReleaseLaunchTests(unittest.TestCase):
         fill(760, (49, 58, 77))
         self.assertTrue(ready(shot, "programs"))
         self.assertFalse(ready(shot, "home"))
+        self.assertFalse(ready(shot, "programs", programs=2))
+        fill(889, (49, 58, 77))
+        self.assertTrue(ready(shot, "programs", programs=2))
+        self.assertFalse(ready(shot, "programs"))
+        fill(1018, (49, 58, 77))
+        self.assertFalse(ready(shot, "programs", programs=2))
+        fill(1018, (31, 31, 31))
+        for invalid in (0, 3, True, 2.0):
+            with self.assertRaises(ValueError):
+                ready(shot, "programs", programs=invalid)
         for x in (760, 889):
             fill(x, (32, 144, 242))
         self.assertFalse(ready(shot, "programs"))
         self.assertTrue(ready(shot, "home"))
+        self.assertFalse(ready(shot, "programs", programs=2))
         with self.assertRaises(ValueError):
             ready(shot, "other")
         with self.assertRaises(ValueError):

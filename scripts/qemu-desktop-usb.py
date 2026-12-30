@@ -151,16 +151,18 @@ def run_target(frame):
     return 1214, 701
 
 
-def folder_ready(frame, name):
+def folder_ready(frame, name, *, programs=1):
     """Recognize populated tiles of the fixed dark desktop fixture, before filtering."""
     width, height, rgb = frame
     if (width, height) != (1920, 1080) or len(rgb) != width * height * 3:
         raise ValueError("unexpected release desktop dimensions")
     if name not in ("home", "programs"):
         raise ValueError("unknown release folder")
-    # The stock home view has two adjacent blue folder icons. Only the first
-    # tile is occupied in /programs. Check the background as well to reject
-    # both the empty desktop and an opening animation.
+    if type(programs) is not int or programs not in (1, 2):
+        raise ValueError("unsupported release folder inventory")
+    # The home view has two blue folders. Before the exact-name filter is
+    # applied, every file on the verified medium must have a dark document
+    # icon. Check the first empty slot too, even on the two-program USB.
     def icon(x):
         filled = blue = 0
         for y in range(316, 340, 3):
@@ -179,14 +181,18 @@ def folder_ready(frame, name):
     one, two = icon(760), icon(889)
     if name == "home":
         return one[1] >= 32 and two[1] >= 32
-    return one[0] >= 26 and one[1] < 16 and two[0] == 0
+    if one[0] < 26 or one[1] >= 16:
+        return False
+    if programs == 2:
+        return two[0] >= 26 and two[1] < 16 and icon(1018)[0] == 0
+    return two[0] == 0
 
 
-def wait_folder(capture, name):
+def wait_folder(capture, name, *, programs=1):
     """Do not send the next shortcut to a window with queued input."""
     deadline = time.monotonic() + 45
     while True:
-        if folder_ready(capture(name), name):
+        if folder_ready(capture(name), name, programs=programs):
             return
         if time.monotonic() >= deadline:
             raise TimeoutError(f"Files did not display {name} before activation")
@@ -204,7 +210,7 @@ def select(qmp, serial, key, capture, *, run_button=False, name="Telegram", sect
         if index % 3 == 0:
             gui["wait_for_gui_cycles"](serial, 1)
     key("ret")
-    wait_folder(capture, "programs")
+    wait_folder(capture, "programs", programs=programs)
     key("ctrl", "f")
     key("ctrl", "a")
     for index, c in enumerate(name.lower(), start=1):
