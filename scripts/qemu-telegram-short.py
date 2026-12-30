@@ -12,6 +12,7 @@ import desktop_usb_pairs as pairs
 import desktop_usb_profile as profile
 import telegram_short_input as short
 import telegram_short_record as video
+import telegram_short_response as response
 from gui_fixture import actions, arguments, run
 
 
@@ -23,7 +24,7 @@ def write(out, name, row):
     (out / name).write_text(json.dumps(row, indent=2) + "\n")
 
 
-def exercise(qmp, out, root, verifier, settings, digest, measured, record=False):
+def exercise(qmp, out, root, verifier, settings, digest, measured, record=False, *, input_profile=False):
     serial = root / "serial.log"
     key, _, capture, _ = actions(qmp, out, root, verifier, "short")
     before, target = USB["select"](qmp, serial, key, capture, run_button=True)
@@ -36,7 +37,7 @@ def exercise(qmp, out, root, verifier, settings, digest, measured, record=False)
             raise ValueError("USB session changed during click sequence")
         return text
 
-    probe = short.Probe(qmp, out, capture, current, settings)
+    probe = (response.Probe if input_profile else short.Probe)(qmp, out, capture, current, settings)
     try:
         with video.record(root, out) if record else nullcontext():
             changed = probe.run(target, USB["cold"], USB["WINDOW"])
@@ -46,7 +47,7 @@ def exercise(qmp, out, root, verifier, settings, digest, measured, record=False)
         if not 0 < count <= reads // 512 or reads % 512 or reads < CLIENT["SYSTEM"][0]:
             raise ValueError("inconsistent read-only USB activity")
         row = USB["result"](before, after, changed, reads, run_button=True,
-                            full_system=True, usb_profile=measured)
+                            full_system=True, usb_profile=measured, usb_input=input_profile)
         volume = desktop_usb.partition(root / "packages.img")
         CLIENT["check_media"](volume, indexed=False)
         BUILD["require_archive_only"](volume)
@@ -55,6 +56,11 @@ def exercise(qmp, out, root, verifier, settings, digest, measured, record=False)
                    common_fat=index.allocation(root / "packages.img", CLIENT),
                    device_read_operations_after_selection=count)
         short.check(row)
+        if input_profile:
+            row[response.KEY] = probe.response(after, row["pid"])
+            response.check(row)
+            if measured:
+                row["button_turn"] = response.turns(probe.first, probe.second, after, row["pid"])
         write(out, "short.json", row)
     except Exception:
         write(out, "short-failure.json", probe.report())
@@ -74,14 +80,14 @@ def trial(args, settings, *, record=False):
 
     def scenario(qmp, out, root, verifier):
         exercise(qmp, out, root, verifier, settings, files[BUILD["LOADER"]]["sha256"],
-                 args.usb_profile, record=record)
+                 args.usb_profile, record=record, input_profile=args.input_profile)
 
     args.pkg = media
     run(args, scenario, network=False, cpus=1, memory_mib=3072, usb_boot=True, record_usb=record)
     return json.loads((args.out / "short.json").read_text())
 
 
-def summary(rows, settings, measured):
+def summary(rows, settings, measured, *, input_profile=False):
     values, guest = [], []
     for row in rows:
         if (row["settings"] != settings or row["program"] != CLIENT["MAIN"]
@@ -92,7 +98,7 @@ def summary(rows, settings, measured):
                 or row["device_writes"] != 0 or row["network"] is not False
                 or row["system_index"] is not False or row["double_clicks"] != 0
                 or (row["run_clicks"], row["welcome_clicks"], row["settings_clicks"]) != (1, 1, 1)
-                or ("guest_start" in row) != measured):
+                or ("guest_start" in row) != measured or (response.KEY in row) != input_profile):
             raise ValueError("different USB startup or input conditions")
         pairs.check_evidence(row["topology"], 1)
         index.checked(row["common_fat"], CLIENT)
@@ -102,6 +108,7 @@ def summary(rows, settings, measured):
             guest.append({key: launch[key] for key in ("accepted_us", "submitted_us")})
     return dict(runs=len(rows), settings=settings, efi_sha256=rows[0]["efi_sha256"],
                 host_observed_ns=short.spread(values),
+                **({response.KEY: response.aggregate(rows)} if input_profile else {}),
                 **({"guest_start": short.spread(guest)} if guest else {}))
 
 
@@ -114,9 +121,12 @@ def main():
     parser.add_argument("--stable-ms", type=int, default=80, help="60 to 250, default 80")
     parser.add_argument("--runs", type=int, choices=range(1, 8), default=3)
     parser.add_argument("--usb-profile", action="store_true", help="require desktop-usb-profile EFI")
+    parser.add_argument("--input-profile", action="store_true", help="require desktop-usb-input EFI")
     parser.add_argument("--record", action="store_true",
                         help="record a separate fresh boot outside all timing samples")
     args = parser.parse_args()
+    if args.input_profile and (args.usb_profile or args.record):
+        parser.error("--input-profile requires its own three-click trial")
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires --cpu-accelerator kvm and the original Telegram filename")
     try:
@@ -136,7 +146,7 @@ def main():
             write(args.out, "failed.json", dict(completed=n-1, failed_run=n, requested=args.runs,
                                                 settings=settings, error=type(error).__name__))
             raise
-    report = summary(rows, settings, args.usb_profile)
+    report = summary(rows, settings, args.usb_profile, input_profile=args.input_profile)
     write(args.out, "summary.json", report)
     if args.record:
         # A fourth cold boot for video only. A longer confirmation window

@@ -11,6 +11,7 @@ import elf_telegram as tg
 import frame_timing as timing
 import telegram_short_input as short
 import telegram_short_record as video
+import telegram_short_response as response
 import telegram_short_view as view
 from gui_fixture import gui
 
@@ -32,7 +33,7 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def public(row, *, done):
+def public(row, *, done, measured=False):
     """Never forward journal text, unexpected keys or a guest error message."""
     stage = row["stage"]
     values = row["host_observed_ns"]
@@ -48,7 +49,11 @@ def public(row, *, done):
     timing.add(result, events)
     if done:
         short.check(row)
-        API["summary"]([row], SETTINGS, False)
+        API["summary"]([row], SETTINGS, measured, input_profile=response.KEY in row)
+        if measured:
+            result["guest_start"] = row["guest_start"]
+        if response.KEY in row:
+            result[response.KEY] = row[response.KEY]
         if (not re.fullmatch(r"[0-9a-f]{64}", row["efi_sha256"])
                 or type(row["pid"]) is not int or not 0 < row["pid"] < 2**32):
             raise ValueError("invalid session")
@@ -58,18 +63,27 @@ def public(row, *, done):
     return result
 
 
-def images(source, dest, events):
+def images(source, dest, events, sample=None, *, keep=None):
     """Require the actual controls again before publishing a screenshot."""
+    def read_frame(name):
+        path = source / f"short-{name}.ppm"
+        if not exists(path) or not path.is_file() or path.stat().st_size > 7 << 20:
+            raise ValueError("missing source screenshot")
+        return gui["read_ppm"](path)
+
+    if sample is not None:
+        response.verify_images(sample, read_frame)
+
     def frame(name, accept):
         if name not in events:
             return None, None
         path = source / f"short-{name}.ppm"
-        if not exists(path) or path.stat().st_size > 7 << 20:
-            raise ValueError("missing source screenshot")
-        shot = gui["read_ppm"](path)
+        shot = read_frame(name)
         match = accept(shot)
         if not match:
             raise ValueError("unverified screenshot")
+        if keep is not None and not keep(name, shot):
+            return shot, match
         subprocess.run(["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-threads", "1",
                         "-i", str(path), "-map_metadata", "-1", "-frames:v", "1", "-threads", "1",
                         "-n", str(dest / f"{name}.png")], check=True, timeout=30)
@@ -104,8 +118,8 @@ def publish(root, target):
         row = read(source / name)
         safe = public(row, done=done)
         dest.mkdir()
+        images(source, dest, safe[timing.KEY]["events"], safe.get(response.KEY))
         API["write"](dest, name, safe)
-        images(source, dest, safe[timing.KEY]["events"])
         if not done:
             break
         rows.append(row)
@@ -114,12 +128,14 @@ def publish(root, target):
         if exists(root / "summary.json"):
             raise ValueError("summary for incomplete short series")
         return
-    summary = API["summary"](rows, SETTINGS, False)
+    summary = API["summary"](rows, SETTINGS, False, input_profile=response.KEY in rows[0])
     if read(root / "summary.json") != summary:
         raise ValueError("unmatched timing aggregate")
     API["write"](target, "summary.json", summary)
     source, dest = root / "video", target / "video"
     if exists(source) and exists(source / "telegram.mp4"):
+        if response.KEY in summary:
+            raise ValueError("input profile excludes a video boot")
         replay = read(source / "short.json")
         API["summary"]([replay], dict(SETTINGS, stable_ms=250), False)
         if any(replay[k] != rows[0][k] for k in ("efi_sha256", "sha256", "system_files", "common_fat")):

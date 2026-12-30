@@ -197,6 +197,15 @@ impl ParkedDesktop {
         self.state().recycle(frame)
     }
 
+    /// Consume a completed gesture once and arm the next one. The
+    /// accepted commit may include animation and does not prove display.
+    #[cfg(feature = "input-profile")]
+    pub fn consume_input_response(&mut self, report: impl FnOnce(&dyn core::fmt::Display)) {
+        if let Some(display) = self.state().machine.display.as_mut() {
+            display.frame.input.consume(report);
+        }
+    }
+
     /// Begin timing without exposing mutable execution state.
     #[cfg(feature = "launch-profile")]
     pub fn profile_launch(&mut self, now_us: fn() -> u64) {

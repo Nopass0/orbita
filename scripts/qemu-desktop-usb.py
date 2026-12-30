@@ -53,16 +53,20 @@ def boot_state(text, *, sectors=desktop_usb.SECTORS):
 
 def cold(text, *, sectors=desktop_usb.SECTORS):
     boot_state(text, sectors=sectors)
+    if "usb-input:" in text:
+        raise ValueError("input receipt before launch")
     if LOAD in text or WINDOW in text or profile.TAG in text or work.TAG in text or reader.TAG in text or survey.TAG in text or replies.TAG in text or sizes.TAG in text or stages.TAG in text or data_groups.TAG in text or index_reads.TAG in text:
         raise ValueError("program ran before activation in Files")
 
 
 def result(before, after, changed, reads, *, run_button=False, full_system=False, usb_profile=False, usb_work=False, usb_reader=False,
            usb_touch=False, usb_local=False, direct=False, usb_groups=False, narrow=False,
-           usb_csw=False, staged=False, usb_r128=False, wide=False, archive_probe=False):
+           usb_csw=False, staged=False, usb_r128=False, wide=False, archive_probe=False, usb_input=False):
     """Correlate the release admission and window, independent of test logging."""
     cold(before)
     boot_state(after)
+    if ("usb-input:" in after) != usb_input:
+        raise ValueError("wrong USB input profile")
     if (not after.startswith(before) or not .04 < changed <= 1
             or not isinstance(reads, int) or reads <= 0):
         raise ValueError("missing display transition or read-only disk activity")

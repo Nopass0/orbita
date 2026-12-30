@@ -21,6 +21,8 @@
 extern crate alloc;
 
 mod native;
+#[cfg(feature = "desktop-input-turn")]
+mod button_turn;
 pub(crate) mod telegram_log;
 #[cfg(feature = "test-kit")]
 pub(crate) mod between;
@@ -2118,6 +2120,8 @@ pub(crate) fn run(
     let mut drag_batch = orbita_ui::gfx::timing::DragBatch::default();
     let mut timings = FrameTimings::default();
     let mut pointer = None;
+    #[cfg(feature = "desktop-input-turn")]
+    let mut button_turn = button_turn::Turn::default();
     let mut frame_input = None;
     let mut animating = true;
     let mut rendered = false;
@@ -2600,7 +2604,28 @@ pub(crate) fn run(
         // fast native view before that would position it for 1280x800.
         #[cfg(feature = "test-kit")]
         charge(Part::Poll);
-        let completed = if pointer.is_some() {
+        #[cfg(feature = "desktop-input-turn")]
+        let button = pointer.and_then(|(mouse, buttons, w, h, pressure)| {
+            let down = input.buttons.0 == MouseButtons::LEFT;
+            if input.mouse.is_none() || mouse != input.mouse || (w, h) != (width, height)
+                || pressure != input.pen_pressure || input.pen_pressure.is_some()
+                || !((buttons == 0 && down) || (buttons == MouseButtons::LEFT && input.buttons.0 == 0))
+                || !input.touches.is_empty() || input.mods != Default::default()
+                || keyboard_input || !input.keys.is_empty() || !input.text.is_empty()
+                || input.wheel.x != 0. || input.wheel.y != 0. || desktop.sign_in_active()
+            {
+                return None;
+            }
+            let (owner, window) = crate::abi::button_owner(&desktop, down, None)?;
+            Some(button_turn::Button { owner, window, down })
+        });
+        #[cfg(feature = "desktop-input-turn")]
+        let posted = button_turn.before(button);
+        #[cfg(not(feature = "desktop-input-turn"))]
+        let posted = None;
+        let completed = if let Some(result) = posted {
+            result
+        } else if pointer.is_some() {
             let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
             unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) }
         } else { None };
@@ -2897,6 +2922,40 @@ pub(crate) fn run(
             if let Some(record) = input_probe.presented(stamp.started(), t2) {
                 orbita_platform::terminal_record_fmt(format_args!("{record}"));
             }
+        }
+        #[cfg(feature = "desktop-input-turn")]
+        if button_turn.reserved() {
+            // Submit the desktop frame first. A local slice can overlap
+            // raster work without blocking the cursor or retiming the frame.
+            // Layout owns hit testing, focus, capture and event ordering.
+            // Never infer activation from raw input, even for the same PID.
+            let routed = button.and_then(|edge| {
+                if !canvas_active || protected || desktop.sign_in_active() || deferred.is_some() {
+                    return None;
+                }
+                let down = edge.down;
+                let (owner, window) = crate::abi::button_owner(&desktop, down, Some(frame_input?))?;
+                Some(button_turn::Button { owner, window, down })
+            });
+            button_turn.after(routed, |_edge| {
+                let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
+                #[cfg(feature = "desktop-usb-profile")]
+                let entered = now();
+                // SAFETY: layout and mailbox routing released their borrows.
+                // The reserved poll is the only native admission this pass.
+                let result = unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) };
+                // Optional route proof only. This is not a client receipt.
+                #[cfg(feature = "desktop-usb-profile")]
+                if let Some(stamp) = frame_input {
+                    orbita_platform::log_line_fmt(format_args!(
+                        "button-turn: pid={} down={} to_poll_us={} poll_us={}",
+                        _edge.owner, u8::from(_edge.down),
+                        ((entered - stamp) * 1_000_000.) as u64,
+                        ((now() - entered) * 1_000_000.) as u64,
+                    ));
+                }
+                result
+            });
         }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to

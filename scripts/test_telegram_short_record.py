@@ -156,12 +156,15 @@ class Recording(unittest.TestCase):
         self.assertIn("desktop-usb-fast", build)
         self.assertNotIn("test-kit", build)
         for name in ("Build ordinary desktop", "Compare six fresh", "Collect paired", "Save only public"):
-            for variant in ("fast-short", "fast-short-video"):
+            for variant in ("fast-short", "fast-short-video", "fast-short-response"):
                 self.assertIn(f"inputs.release_pair != '{variant}'", step(name).splitlines()[1])
         launch = step("Measure three short")
         self.assertIn("--runs 3", launch)
         self.assertIn("target/Telegram", launch)
         self.assertIn("QEMU_BIN: ${{ github.workspace }}/scripts/qemu-ci-kvm.sh", launch)
+        self.assertIn("== fast-short-response ]]", build)
+        self.assertIn("features+=,desktop-usb-input", build)
+        self.assertIn("== fast-short-response ]]; then options+=(--input-profile)", launch)
         self.assertIn("== fast-short-video ]]; then options+=(--record)", launch)
         uploaded = step("Save offline short-click")
         self.assertIn("always()", uploaded)

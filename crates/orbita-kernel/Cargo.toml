@@ -61,11 +61,15 @@ desktop-usb-reuse-stats = [
 ]
 # Share only the verified FAT mirror snapshot on first requests for private data.
 desktop-usb-resource-table = ["desktop-usb-resources", "orbita-fs/resource-table"]
+# Move one eligible local button turn across layout. Off in the control.
+desktop-input-turn = ["desktop-source-window"]
 # Only the two authenticated, embedded one-page readers use this extra private root.
 # No kernel test kit, relocation of the selected program or change to its mappings.
 desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-page"]
 # Numeric guest stages for one actual USB activation, emitted after NativeView accepts pixels.
 desktop-usb-profile = ["desktop-usb-files"]
+# Capture only two completed pointer receipts in a separate short-click run.
+desktop-usb-input = ["desktop-usb-files", "orbita-linux-abi/input-profile"]
 # Opt-in failure receipts for manually selected programs that did not present a window.
 desktop-usb-outcome = [
     "desktop-usb-profile", "orbita-linux-abi/source-outcome",

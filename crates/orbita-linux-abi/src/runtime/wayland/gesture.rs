@@ -1,4 +1,4 @@
-//! Track only the first accepted button gesture. All positions are total
+//! Track one button gesture until explicitly consumed. All positions are total
 //! wl_shm capture ordinals. No coordinates, event payloads or identifiers.
 use super::{Local, pointer::Input};
 use crate::runtime::unix::receipt::{Receipt, State};
@@ -83,6 +83,19 @@ impl Trace {
             commit_ns: elapsed(commit)?,
             accepted_ns: elapsed(accepted)?,
         })
+    }
+
+    // Re-arm only after a complete, same-surface result. The ordinary
+    // first-response diagnostic never calls this and keeps its old sample.
+    #[cfg(feature = "input-profile")]
+    pub(super) fn consume(&mut self, report: impl FnOnce(&dyn fmt::Display)) {
+        {
+            let Some(sample) = self.response() else { return };
+            report(&sample);
+        }
+        if let Some(event) = self.0.take().and_then(|gesture| gesture.release) {
+            event.delivery.finish_read();
+        }
     }
 
     #[cfg(any(test, feature = "syscall-tail"))]

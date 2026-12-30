@@ -1,0 +1,169 @@
+"""Compare three fresh pairs without blending host, guest or scheduler clocks."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+
+import desktop_usb_profile as launch
+import frame_timing as timing
+import telegram_short_input as short
+import telegram_short_public as public
+import telegram_short_response as response
+
+
+API = public.API
+verify_loader = API["USB"]["sibling"]("make-live-usb.py")["verify_loader"]
+CONTROL = "fast-short-response"
+TURN = "fast-short-input-turn"
+ORDER = ((CONTROL, TURN), (TURN, CONTROL), (CONTROL, TURN))
+
+
+def boots():
+    for i, pair in enumerate(ORDER, 1):
+        for name in pair:
+            yield i, name, f"pair-{i}-{name}"
+
+
+def check_turns(value, name):
+    """Fallback is legal. Never count a missing admission as zero latency."""
+    if type(value) is not dict or set(value) != set(response.ACTIONS):
+        raise ValueError("missing scheduler proof")
+    for edges in value.values():
+        if (type(edges) is not dict or list(edges) not in ([], ["press"], ["release"], ["press", "release"])
+                or (name == CONTROL and edges)):
+            raise ValueError("unexpected button admission")
+        for sample in edges.values():
+            if (type(sample) is not dict or set(sample) != {"to_poll_us", "poll_us"}
+                    or any(type(n) is not int or not 0 <= n < 2**64 for n in sample.values())):
+                raise ValueError("unexpected scheduler measurement")
+    return value
+
+
+def measurements(row):
+    guest = row[response.KEY]["guest"]
+    times = dict(guest_start_us={k: row["guest_start"][k] for k in launch.DURATIONS},
+                 host_observed_ns={**row["host_observed_ns"], **row[response.KEY]["host_observed_ns"]})
+    for action in response.ACTIONS:
+        data = guest[action]
+        durations = {k: data[k] for k in response.FIELDS if k.endswith("_ns")}
+        durations.update(read_commit_ns=data["release_commit_ns"] - data["release_read_ns"],
+                         commit_accepted_ns=data["release_accepted_ns"] - data["release_commit_ns"])
+        times[action + "_guest_ns"] = durations
+    return times
+
+
+def compare(rows):
+    if set(rows) != {CONTROL, TURN} or any(len(series) != len(ORDER) for series in rows.values()):
+        raise ValueError("need three complete pairs")
+    reports = {name: API["summary"](series, public.SETTINGS, True, input_profile=True)
+               for name, series in rows.items()}
+    if reports[CONTROL]["efi_sha256"] == reports[TURN]["efi_sha256"]:
+        raise ValueError("identical kernels")
+    first = rows[CONTROL][0]
+    deltas = {}
+    for a, b in zip(rows[CONTROL], rows[TURN], strict=True):
+        for name, row in ((CONTROL, a), (TURN, b)):
+            check_turns(row["button_turn"], name)
+            if any(first[key] != row[key] for key in ("common_fat", "sha256", "system_files", "topology")):
+                raise ValueError("different file layouts or CPU settings")
+        base, test = measurements(a), measurements(b)
+        for group, values in base.items():
+            deltas.setdefault(group, []).append({k: test[group][k] - n for k, n in values.items()})
+    receipts = [row["button_turn"] for row in rows[TURN]]
+    routed = {action: sum("release" in r[action] for r in receipts) for action in response.ACTIONS}
+    return dict(pairs=len(ORDER), order=ORDER, variants=reports, release_polls=routed,
+                all_releases_routed=all(n == len(ORDER) for n in routed.values()),
+                turn_minus_control={group: short.spread(values) for group, values in deltas.items()})
+
+
+def publish(root, target, digests):
+    """Check all frames after timing. Export only the first pair, once per RGB digest."""
+    target.mkdir()
+    rows = {CONTROL: [], TURN: []}
+    files = {}
+    for number, name, directory in boots():
+        source = root / directory
+        if not public.exists(source):
+            break
+        done = public.exists(source / "short.json")
+        filename = "short.json" if done else "short-failure.json"
+        if not public.exists(source / filename):
+            break
+        row = public.read(source / filename)
+        safe = public.public(row, done=done, measured=True)
+        if done:
+            if row["efi_sha256"] != digests[name] or response.KEY not in row:
+                raise ValueError("wrong kernel or missing input profile")
+            safe["button_turn"] = check_turns(row["button_turn"], name)
+        dest = target / ("first-" + name)
+        if number == 1:
+            dest.mkdir()
+        hashes = safe["rgb_sha256"] = {}
+
+        def keep(key, shot):
+            digest = hashes[key] = sha256(shot[2]).hexdigest()
+            if number != 1 or digest in files:
+                return False
+            files[digest] = f"{dest.name}/{key}.png"
+            return True
+
+        public.images(source, dest, safe[timing.KEY]["events"], safe.get(response.KEY), keep=keep)
+        API["write"](target, directory + ".json", safe)
+        if not done:
+            break
+        rows[name].append(row)
+    API["write"](target, "frames.json", files)
+    total = sum(map(len, rows.values()))
+    if total != 2 * len(ORDER):
+        API["write"](target, "failed.json", dict(completed=total, requested=2*len(ORDER)))
+        return None
+    report = compare(rows)
+    API["write"](target, "summary.json", report)
+    return report
+
+
+def run(args):
+    paths = {CONTROL: args.efi, TURN: args.turn_efi}
+    digests = {}
+    for name, path in paths.items():
+        data = path.read_bytes()
+        verify_loader(data)
+        digests[name] = sha256(data).hexdigest()
+    if digests[CONTROL] == digests[TURN]:
+        raise ValueError("need two different USB kernels")
+    args.out.mkdir(parents=True)
+    try:
+        for _, name, directory in boots():
+            sample = argparse.Namespace(**vars(args))
+            sample.efi = paths[name]
+            sample.out = args.out / directory
+            sample.input_profile = True
+            row = API["trial"](sample, public.SETTINGS)
+            if row["efi_sha256"] != digests[name]:
+                raise ValueError("changed EFI during the comparison")
+    finally:
+        report = publish(args.out, args.public, digests)
+    if report is None:
+        raise ValueError("missing completed boot")
+    return report
+
+
+def main():
+    parser = API["arguments"](__doc__)
+    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--system", type=Path, required=True)
+    parser.add_argument("--turn-efi", type=Path, required=True)
+    parser.add_argument("--public", type=Path, required=True)
+    parser.add_argument("--usb-profile", action="store_true", required=True)
+    args = parser.parse_args()
+    if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
+        parser.error("requires KVM and the original Telegram filename")
+    client = API["CLIENT"]
+    client["validate"](args.program, client["PROGRAM"])
+    client["validate"](args.system, client["SYSTEM"])
+    report = run(args)
+    print("TELEGRAM_SHORT_TURN_PASS", json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    main()

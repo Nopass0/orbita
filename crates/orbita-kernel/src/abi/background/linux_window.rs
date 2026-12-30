@@ -1144,6 +1144,22 @@ impl Session {
                         log_line("linux: Wayland view updated after pointer input");
                     }
                 }
+                // Report only a drained gesture and an accepted snapshot of
+                // its original surface. This is not a visual transition.
+                #[cfg(feature = "desktop-usb-input")]
+                if (1..=2).contains(&self.presses)
+                    && matches!(&self.source, Source::Window(file::Window::Source { .. }, ..))
+                    && let Some(app) = self.app.as_mut()
+                {
+                    let release = self.presses;
+                    app.consume_input_response(|sample| {
+                        if let Some(pid) = port(|bridge| bridge.owner) {
+                            orbita_platform::log_record_fmt(format_args!(
+                                "usb-input: pid={pid} release={release} {sample}"
+                            ));
+                        }
+                    });
+                }
                 // The next submitted frame can precede socket consumption.
                 // Wait independently for a live ticket on that exact surface.
                 #[cfg(feature = "test-source-response")]

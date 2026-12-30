@@ -63,6 +63,16 @@ impl Receipt {
         at.filter(|_| end == self.through)
     }
 
+    // Let a later gesture on the same stream install a watch. A stale
+    // receipt can never cancel a different or still unread boundary.
+    #[cfg(feature = "input-profile")]
+    pub(in crate::runtime) fn finish_read(&self) {
+        let cursor = self.cursor.get();
+        if let Some((end, Some(_))) = cursor.watch && end == self.through {
+            self.cursor.set(Cursor { watch: None, ..cursor });
+        }
+    }
+
     // Removal from the queue is not proof of successful guest processing.
     pub(in crate::runtime) fn state(&self) -> State {
         let p = self.cursor.get();
@@ -130,6 +140,26 @@ mod tests {
         assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
         assert_eq!(release.read_at(), Some(mark));
         assert!(!release.watch_read());
+    }
+
+    #[cfg(feature = "input-profile")]
+    #[test]
+    fn a_stale_or_unread_receipt_cannot_release_the_stream_watch() {
+        let (writer, reader) = Local::pair(STREAM).unwrap();
+        let first = writer.receipt(1).unwrap();
+        let next = writer.receipt(2).unwrap();
+        assert!(first.watch_read());
+        first.finish_read();
+        assert!(!next.watch_read());
+        writer.send(b"xy").unwrap();
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
+        next.finish_read();
+        assert!(first.read_at().is_some());
+        first.finish_read();
+        assert!(next.watch_read());
+        assert_eq!(reader.recv(&mut [0; 1], false), Ok(1));
+        first.finish_read();
+        assert!(next.read_at().is_some());
     }
 
     #[test]

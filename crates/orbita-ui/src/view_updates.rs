@@ -193,6 +193,21 @@ impl Mailbox {
         self.delivered_input.take()
     }
 
+    /// Inspect an ordinary mouse-button edge without consuming the event,
+    /// coordinates, pressure, clipboard access, or the input timestamp.
+    #[cfg(any(test, feature = "source-window"))]
+    pub fn queued_mouse_button(&self, input: f64) -> Option<bool> {
+        use orbita_abi::window::FrameInput;
+        if self.queued_input != Some(input) {
+            return None;
+        }
+        match FrameInput::decode(self.event?)? {
+            FrameInput::Press { .. } => Some(true),
+            FrameInput::Release { .. } => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether a parked request has a result.
     pub fn ready(&self, now: u64) -> bool {
         self.event.is_some() || !self.typed.is_empty()
@@ -229,6 +244,30 @@ mod tests {
             buf.extend_from_slice(field.as_bytes());
         }
         buf
+    }
+
+    #[test]
+    fn inspecting_a_button_keeps_queue_order_and_timing() {
+        use orbita_abi::window::FrameInput::*;
+        let mut inbox = Mailbox::default();
+        for (input, expected) in [
+            (Press { x: 6, y: 8 }, Some(true)),
+            (Move { x: 7, y: 9 }, None),
+            (Release { x: 7, y: 9 }, Some(false)),
+            (Resize { width: 64, height: 48, maximized: false }, None),
+        ] {
+            let word = input.encode().unwrap();
+            inbox.poll_timed(true, Some(1.2), || Some(word));
+            assert_eq!(inbox.queued_mouse_button(1.1), None);
+            assert_eq!(inbox.queued_mouse_button(1.2), expected);
+            assert_eq!(inbox.queued_mouse_button(1.2), expected);
+            assert_eq!(inbox.take(100), Some(word));
+            assert_eq!(inbox.response_time(), Some(1.2));
+            assert_eq!(inbox.queued_mouse_button(1.2), None);
+        }
+        inbox.poll(false, || None);
+        assert_eq!(inbox.queued_mouse_button(1.2), None);
+        assert!(inbox.closed());
     }
 
     #[test]

@@ -4288,6 +4288,8 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 mod background;
 pub(crate) use background::linux_window;
+#[cfg(feature = "desktop-input-turn")]
+pub(crate) use background::button_owner;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use background::script;
 pub(crate) mod context;

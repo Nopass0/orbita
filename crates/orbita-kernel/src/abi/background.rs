@@ -1052,6 +1052,46 @@ pub(crate) fn mount_workspace(desktop: &mut Desktop) -> bool {
     true
 }
 
+/// Only an already displayed local window can lend its ordinary poll to
+/// the end of layout. Do not delay AP completions, runnable peers or an
+/// earlier queued action. Re-evaluate the same conditions after routing.
+#[cfg(feature = "desktop-input-turn")]
+pub(crate) fn button_owner(desktop: &Desktop, down: bool, routed: Option<f64>) -> Option<(u32, u64)> {
+    let focused = desktop.focused?;
+    let window = desktop.windows.iter().find(|w| w.id == focused && !w.closing && !w.minimized)?;
+    let pid = window.owner?;
+    let jobs = JOBS.lock();
+    let now = monotonic_ms();
+    let mut found = false;
+    for job in jobs.iter() {
+        let bridge = job.bridge.as_ref()?;
+        if job.worker.is_some() {
+            return None;
+        }
+        if bridge.owner != pid {
+            if job.ready(now) {
+                return None;
+            }
+            continue;
+        }
+        if found || !job.local || job.linux.is_none() || bridge.workspace
+            || bridge.window != Some(focused) || !bridge.extended_input || !bridge.interactive_frame
+            || bridge.frame.is_some() || bridge.view.is_some() || bridge.inbox.closed()
+        {
+            return None;
+        }
+        if let Some(stamp) = routed {
+            if bridge.inbox.queued_mouse_button(stamp) != Some(down) {
+                return None;
+            }
+        } else if bridge.inbox.ready(now) {
+            return None;
+        }
+        found = true;
+    }
+    found.then_some((pid, focused))
+}
+
 /// Make newly routed canvas events visible to the next scheduler admission.
 /// The desktop has finished routing input and no process code runs here.
 pub(crate) fn poll_canvas_input(desktop: &mut Desktop, input: Option<f64>) {

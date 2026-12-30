@@ -137,6 +137,45 @@ fn gesture_distinguishes_stream_drain_and_actual_frame_acceptance() {
 
 #[cfg(feature = "input-profile")]
 #[test]
+fn two_same_stream_gestures_need_independent_reads_and_accepted_snapshots() {
+    use pointer::Input;
+    let mut fs = Store::new();
+    let (mut m, stream, _) = setup(&mut fs);
+    send(&stream, &[Word(4), Text("wl_seat"), Word(4), Word(30)], 2, 0);
+    send(&stream, &[Word(31)], 30, 0);
+    output(&mut m, &stream);
+    submit(&mut m, &stream, 7, 11, 0, &[]);
+    let d = m.display.as_mut().unwrap();
+    let mut shown = None;
+    let first = d.frame.take_window(&mut shown).unwrap();
+    d.frame.recycle_window(first);
+    let owner = shown.unwrap();
+    for i in [1, 2] {
+        let d = m.display.as_mut().unwrap();
+        assert!(d.pointer(&owner, 1, 1, Input::Press).unwrap());
+        assert!(d.pointer(&owner, 1, 1, Input::Release).unwrap());
+        d.frame.input.consume(|_| panic!("unread release"));
+        assert!(!output(&mut m, &stream).is_empty());
+        submit(&mut m, &stream, 7, if i == 1 { 13 } else { 11 }, 0, &[]);
+        let pending = take(&mut m);
+        m.display.as_mut().unwrap().frame.input.consume(|_| panic!("unaccepted snapshot"));
+        accept(&mut m, pending);
+        let input = &mut m.display.as_mut().unwrap().frame.input;
+        let mut captured = None;
+        input.consume(|reply| captured = Some(reply.to_string()));
+        let text = captured.unwrap();
+        let next = i + 1;
+        assert!(text.starts_with(&format!(
+            "at_press={i} at_release={i} first_commit={next} accepted_commit={next} "
+        )));
+        assert!(text.ends_with(" possible_animation=1"));
+        input.consume(|_| panic!("duplicate response"));
+        assert!(input.report().is_none());
+    }
+}
+
+#[cfg(feature = "input-profile")]
+#[test]
 fn a_combined_click_or_a_different_surface_cannot_supply_a_response() {
     use pointer::Input;
     for combined in [true, false] {
