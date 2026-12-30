@@ -52,18 +52,20 @@ def checked(value, client, *, shared_index=False):
     return checked_files(value, payloads(client, shared_index))
 
 
-def checked_files(value, files):
+def checked_files(value, files, *, sectors=disk.SECTORS):
     """Check one contiguous ordered set of shared files and its FAT geometry."""
+    if type(sectors) is not int or sectors not in (disk.SECTORS, disk.LARGE_SECTORS):
+        raise ValueError("unsupported comparison geometry")
     fields = {"sectors_per_cluster", "first_data_lba", *files}
     if (type(value) is not dict or set(value) != fields
             or type(value["sectors_per_cluster"]) is not int
-            or value["sectors_per_cluster"] != disk.cluster_sectors(disk.SECTORS)
+            or value["sectors_per_cluster"] != disk.cluster_sectors(sectors)
             or type(value["first_data_lba"]) is not int):
         raise ValueError("missing USB geometry")
     spc = value["sectors_per_cluster"]
     first_data = value["first_data_lba"]
     fats = first_data - disk.START - 32
-    clusters = (disk.START + disk.SECTORS - first_data) // spc
+    clusters = (disk.START + sectors - first_data) // spc
     if fats <= 0 or fats % 2 or clusters < 65525 or (clusters + 2) * 4 > min(fats * 256, 16 << 20):
         raise ValueError("invalid USB data region")
     prior = None
@@ -82,19 +84,19 @@ def allocation(image, client, *, shared_index=False):
     return allocation_for(image, payloads(client, shared_index))
 
 
-def allocation_for(image, files):
+def allocation_for(image, files, *, sectors=disk.SECTORS):
     """Read the locations of every named comparison file, including data and helpers."""
-    if image.stat().st_size != disk.CAPACITY * 512:
+    if image.stat().st_size != (disk.START + sectors + 2048) * 512:
         raise ValueError("different USB capacity")
     with image.open("rb") as stream:
         stream.seek(disk.START * 512)
         boot = stream.read(512)
-        physical = disk.verify_fat32(stream, boot, disk.SECTORS)
+        physical = disk.verify_fat32(stream, boot, sectors)
         first_data = disk.START + 32 + 2 * struct.unpack_from("<I", boot, 36)[0]
     volume = disk.partition(image)
     runs = {key: chain(volume, path) for key, (path, _) in files.items()}
     return checked_files(dict(sectors_per_cluster=physical["sectors_per_cluster"],
-                              first_data_lba=first_data, **runs), files)
+                              first_data_lba=first_data, **runs), files, sectors=sectors)
 
 
 def read_floor(client, indexed):

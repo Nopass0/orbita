@@ -140,7 +140,9 @@ def graphics_qemu_args(graphics, *, windows=None):
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
         desktop_mode=None, pass_fds=(), memory_mib=768, private_medium=False, usb_boot=False,
-        record_usb=False, usb_tcp=False, telegram_internet=False):
+        record_usb=False, usb_tcp=False, telegram_internet=False, usb_read_proof=False):
+    if usb_read_proof and (usb_read_proof is not True or not usb_boot or usb_tcp or telegram_internet or record_usb):
+        raise ValueError("read proof requires one isolated offline USB boot")
     if telegram_internet and (telegram_internet is not True or not usb_boot or record_usb or usb_tcp
                               or os.name != "posix" or args.cpu_accelerator != "kvm"):
         raise ValueError("public Telegram requires a dedicated unrecorded KVM USB guest")
@@ -254,6 +256,10 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             *devices, "-no-reboot",
             "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
+        if usb_read_proof:
+            # Numeric SCSI read commands on the single private test device.
+            # This file stays in root and is never copied to the public output.
+            tail += ["-trace", "enable=scsi_disk_dma_command_READ,file=usb-reads.trace"]
         if record_usb:
             # In root (the private temporary working directory). The guest
             # never sees this monitor and no TCP port or host display opens.

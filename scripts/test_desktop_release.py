@@ -181,12 +181,17 @@ class Lifecycle(unittest.TestCase):
                 (root / "serial.log").write_text("boot\n"+rows+activity+"private details\n"
                                                 + "gui stats updates_per_s=1")
                 program = Path("yandex_browser")
+                trace = root / "usb-reads.trace"
+                trace.write_bytes(b"before selection\n")
                 pin = (1, "a"*64)
                 pins = {release.private.WIDGET_PATH: pin}
                 qmp = Mock()
 
                 def capture(label, **kw):
                     (root / f"release-{label}.ppm").touch()
+                    if label != "selected":
+                        with trace.open("ab") as f:
+                            f.write(b"scsi_disk_dma_command_READ Read (sector 4064, count 1)\n")
                     return None, Mock(start=198, finish=200)
 
                 def select(*args, **kwargs):
@@ -198,6 +203,9 @@ class Lifecycle(unittest.TestCase):
                       patch.dict(ns["DISK"], media_stats=Mock(side_effect=[(0, 0), (512, 1)])),
                       patch.dict(ns["BUILD"], readback=Mock(return_value=pin)),
                       patch.object(ns["desktop_usb"], "require_protected"),
+                      patch.object(ns["desktop_usb_reads"].placement, "allocation_for",
+                                   return_value={"first_data_lba": 4000, "sectors_per_cluster": 8,
+                                                 release.private.WIDGET_PATH: [10, 10]}),
                       patch.object(ns["time"], "monotonic_ns", return_value=66_000_000_000),
                       patch("builtins.print"),
                       self.assertRaisesRegex(ValueError, "upstream browser launch unconfirmed")):
@@ -209,6 +217,9 @@ class Lifecycle(unittest.TestCase):
                 self.assertIsNone(report["private_widget"]["payload_verified"])
                 self.assertIsNone(report["window_log_ns"])
                 self.assertEqual(report["gui_reports"], 1)
+                self.assertEqual(report["usb_reads"]["tail"], [[1, 0, 1]])
+                self.assertFalse(report["usb_reads"]["window_observed"])
+                self.assertTrue(report["usb_reads"]["matches_device_bytes"])
                 self.assertFalse(report["navigation_confirmed"])
                 self.assertFalse(report["interaction_confirmed"])
                 self.assertEqual(report["first_run"]["presses"], [])

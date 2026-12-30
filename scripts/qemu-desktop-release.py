@@ -22,6 +22,7 @@ import desktop_reuse_pair as paired
 import desktop_failure
 import desktop_setup
 import desktop_usb
+import desktop_usb_reads
 from gui_fixture import actions, arguments, changed, run
 
 
@@ -141,6 +142,7 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     widget = release.private.WIDGET_PATH in pins
     sectors = desktop_usb.LARGE_SECTORS if widget else desktop_usb.SECTORS
     before, target = USB["select"](qmp, serial, key, remember, name=query, run_button=True, sectors=sectors)
+    trace = desktop_usb_reads.Trace(root) if offline_page else None
     baseline = DISK["media_stats"](qmp, operations=True)
     start, released = USB["press_run"](qmp, target, serial, before, sectors=sectors)
     dialog = reuse.Dialog(arm, start, released) if arm else None
@@ -168,6 +170,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         job = observe(before, running)
         if "mount_ms" in job and saw_window is None:
             saw_window = time.monotonic_ns() - start
+            if trace is not None:
+                trace.first_window()
             if setup is None and browser is None:
                 deadline = min(deadline, start + saw_window + 4_000_000_000)
         frame, sample = record()
@@ -237,6 +241,8 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     if "startup" in job and page is None:
         raise ValueError("unexpected offline startup samples")
     reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
+    if trace is not None:
+        trace.finish()
     if min(reads, requests) < 0 or reads % 512:
         raise ValueError("invalid device accounting")
     for name, pin in pins.items():
@@ -293,7 +299,12 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         # Report the earlier failure, not an address-field error. No mouse
         # gesture or page evidence is admissible without a mounted owner.
         result = report["result"] = status(job, samples)
-    (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
+    try:
+        if trace is not None:
+            report["usb_reads"] = trace.result(pins, sectors, reads)
+    finally:
+        # A malformed private trace must not destroy the launch evidence.
+        (out / "results.json").write_text(json.dumps(report, indent=2)+"\n")
     print("upstream desktop result", app, result, job, flush=True)
     # The Discord probe tests two visible gestures on a disconnected installer.
     # A nonzero vendor exit is separately reported. No result implies a completed install.
@@ -362,7 +373,7 @@ def boot(args, program, *, arm=None):
                                arm=arm, offline_page=args.offline_page, resource_pair=args.resource_pair,
                                jitless=args.jitless, retain_resources=args.retain_resources,
                                widget_file=args.widget_file, widget_map=args.widget_map),
-        network=False, cpus=1, memory_mib=3072, usb_boot=True)
+        network=False, cpus=1, memory_mib=3072, usb_boot=True, usb_read_proof=args.offline_page)
 
 
 if __name__ == "__main__":
