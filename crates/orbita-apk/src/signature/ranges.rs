@@ -114,17 +114,20 @@ impl Signature {
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> Result<VerifiedSignature> {
-        Self::verify_recording(size, read, |_| Ok(())).map(|(proof, _)| proof)
+        Self::verify_recording(size, false, read, |_| Ok(())).map(|(proof, _)| proof)
     }
 
     // The observer sees the exact bytes of the whole-file hash, in order.
     // Nothing recorded is usable until the Android v2 verdict succeeds.
     fn verify_recording(
         size: usize,
+        sectors: bool,
         mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
         mut record: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<(VerifiedSignature, orbita_zip::Layout)> {
-        let (_, zip) = Info::report_layout_at(size, &mut read)?;
+        // Release the metadata window before reading the signing block.
+        // The v2 verifier and page checks fetch original bytes directly.
+        let (_, zip) = Info::read_layout(size, &mut read, sectors)?;
         let mut exact = |mut at: usize, out: &mut [u8]| -> Result<()> {
             if at.checked_add(out.len()).is_none_or(|end| end > size) {
                 return Err(Error::Storage.into());
@@ -305,6 +308,7 @@ impl<F: FnMut(usize, &mut [u8]) -> Option<usize>> Pages<F> {
         let mut consumed = 0usize;
         let (verified, layout) = Signature::verify_recording(
             size,
+            cfg!(feature = "startup-probe-usb") && size > orbita_zip::MAX_INDEX,
             |at, out| {
                 stats.verification_bytes += out.len();
                 stats.verification_calls += 1;

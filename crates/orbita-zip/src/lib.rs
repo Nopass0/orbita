@@ -6,6 +6,8 @@
 extern crate alloc;
 mod ranges;
 pub use ranges::android_manifest_at;
+#[cfg(any(test, feature = "sector-headers"))]
+pub use ranges::android_manifest_sector_layout_at;
 pub use ranges::dex::{AndroidDex, AndroidModules, AndroidPrimary};
 pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_layout_at, android_manifest_report_at};
 pub mod volume;
@@ -319,7 +321,11 @@ impl Directory {
             pos += 46 + n + short(entry, 30)? + short(entry, 32)?;
             let origin = long(entry, 42)?;
             let mut header = [0; 30 + NAME_BYTES];
-            let local = prefix.read(origin, &mut header[..30 + n])?;
+            let local = prefix.local_header(
+                origin,
+                &mut header[..30 + n],
+                bytes.get(pos..).unwrap_or_default(),
+            )?;
             if !local.starts_with(b"PK\x03\x04")
                 || short(local, 6)? != flags
                 || short(local, 8)? != method
@@ -509,6 +515,7 @@ impl<'a> Entry<'a> {
 mod tests {
     mod dex_ranges;
     mod manifest_ranges;
+    mod manifest_sectors;
     use super::*;
 
     #[test]

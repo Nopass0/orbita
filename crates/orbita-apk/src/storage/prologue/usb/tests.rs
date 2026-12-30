@@ -237,12 +237,16 @@ fn usb_foss_register_open_revoke_and_remove_over_mirrored_fat32() {
     let count = bytes.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let reads = calls.clone();
+    let sectors = Arc::new(AtomicUsize::new(0));
+    let transferred = sectors.clone();
     let mount = FatReadMount::new(Partition {
         epoch: MediaEpoch::new(SECTORS),
         broken_mirror: false,
         body: move |at: usize, out: &mut [u8]| {
             count.fetch_add(out.len(), Ordering::Relaxed);
             reads.fetch_add(1, Ordering::Relaxed);
+            // The final partial sector still reaches the USB disk in full.
+            transferred.fetch_add(out.len().div_ceil(512), Ordering::Relaxed);
             apk.read_exact_at(out, at as u64).is_ok()
         },
     })
@@ -272,6 +276,12 @@ fn usb_foss_register_open_revoke_and_remove_over_mirrored_fat32() {
         .unwrap();
     let cold = bytes.load(Ordering::Relaxed);
     let cold_calls = calls.load(Ordering::Relaxed);
+    let cold_sectors = sectors.load(Ordering::Relaxed);
+    #[cfg(feature = "startup-probe-usb")]
+    {
+        assert!(cold_calls < 10_000);
+        assert!(cold < 180_029_078);
+    }
     assert!(cold >= LENGTH);
     let inspect = |plan: &Bootstrap| -> Result<(u32, String)> {
         require_pinned(plan).unwrap();
@@ -291,6 +301,7 @@ fn usb_foss_register_open_revoke_and_remove_over_mirrored_fat32() {
     let after = bytes.load(Ordering::Relaxed);
     let warm = after - cold;
     let warm_calls = calls.load(Ordering::Relaxed) - cold_calls;
+    let warm_sectors = sectors.load(Ordering::Relaxed) - cold_sectors;
     assert!((1..=3 * 65536).contains(&warm));
     mount.retire();
     assert!(
@@ -309,6 +320,6 @@ fn usb_foss_register_open_revoke_and_remove_over_mirrored_fat32() {
     );
     assert_eq!(bytes.load(Ordering::Relaxed), after);
     std::println!(
-        "{added}\n{opened}\nFAT32 bytes discovery=0 cold={cold} warm={warm} revoked=0 cold_reads={cold_calls} warm_reads={warm_calls}"
+        "{added}\n{opened}\nFAT32 bytes discovery=0 cold={cold} warm={warm} revoked=0 cold_reads={cold_calls} warm_reads={warm_calls} cold_sectors={cold_sectors} warm_sectors={warm_sectors}"
     );
 }

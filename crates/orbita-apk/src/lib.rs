@@ -384,18 +384,30 @@ impl Info {
 
     fn report_layout_at(
         size: usize,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<(Self, orbita_zip::Layout)> {
+        Self::read_layout(size, read, false)
+    }
+
+    fn read_layout(
+        size: usize,
         mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        sectors: bool,
     ) -> Result<(Self, orbita_zip::Layout)> {
         let mut failed = false;
-        let result = orbita_zip::android_manifest_layout_at(
-            size,
-            |offset, out| {
-                let count = read(offset, out);
-                failed |= count != Some(out.len());
-                count
-            },
-            |raw, names| Self::entries(raw, names).map(|(info, _)| info),
-        );
+        let range = |offset: usize, out: &mut [u8]| {
+            let count = read(offset, out);
+            failed |= count != Some(out.len());
+            count
+        };
+        let report = |raw: &[u8], names: &mut dyn Iterator<Item = &str>| {
+            Self::entries(raw, names).map(|(info, _)| info)
+        };
+        let result = match sectors {
+            #[cfg(feature = "startup-probe-usb")]
+            true => orbita_zip::android_manifest_sector_layout_at(size, range, report),
+            _ => orbita_zip::android_manifest_layout_at(size, range, report),
+        };
         if failed {
             return Err(Error::Storage);
         }

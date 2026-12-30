@@ -2,6 +2,8 @@
 //! same directory walk with direct slices. A range source never becomes
 //! an Archive or exposes an installation or execution handle.
 pub(super) mod dex;
+#[cfg(any(test, feature = "sector-headers"))]
+mod sectors;
 use super::{
     Bad, Directory, Entry, Error, INDEX_EXPANDED, MAX_INDEX, MAX_INDEX_ENTRIES, METADATA, Result,
     long, short,
@@ -14,6 +16,17 @@ const TRANSFER: usize = 64 * 1024;
 // Every prefix read is restricted to the bytes before the directory.
 pub(super) trait Prefix {
     fn read<'a>(&'a mut self, offset: usize, scratch: &'a mut [u8]) -> Result<&'a [u8]>;
+    // The remaining directory supplies optional location hints only. The
+    // caller still validates every entry and its original local header.
+    fn local_header<'a>(
+        &'a mut self,
+        offset: usize,
+        scratch: &'a mut [u8],
+        _following: &[u8],
+    ) -> Result<&'a [u8]> {
+        self.read(offset, scratch)
+    }
+
     fn member(&mut self, _name: &str, _offset: usize, _entry: &[u8]) -> Result<()> {
         Ok(())
     }
@@ -192,6 +205,30 @@ pub fn android_manifest_layout_at<T>(
     read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
 ) -> Result<Option<(T, super::Layout)>> {
+    layout(size, read_at, report, false)
+}
+
+/// Validate the same report as [android_manifest_layout_at] on an immutable
+/// 512-byte sector device. A temporary 16 KiB window combines overlapping
+/// or adjacent local-header sectors. A request may include padding within
+/// a required sector. No header, descriptor or manifest check is skipped.
+/// The window is released before this function returns. As with the byte
+/// reader, only a separate signature check can authenticate the data.
+#[cfg(any(test, feature = "sector-headers"))]
+pub fn android_manifest_sector_layout_at<T>(
+    size: usize,
+    read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
+) -> Result<Option<(T, super::Layout)>> {
+    layout(size, read_at, report, true)
+}
+
+fn layout<T>(
+    size: usize,
+    read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
+    sectors: bool,
+) -> Result<Option<(T, super::Layout)>> {
     if size > MAX_MANIFEST_REPORT {
         return Err(Error::Limit);
     }
@@ -201,7 +238,15 @@ pub fn android_manifest_layout_at<T>(
         manifest: None,
     };
     let (dir, data) = parts.directory(REPORT_ENTRIES, REPORT_DIRECTORY)?;
-    let (records, layout) = dir.validate(&data, REPORT_EXPANDED, &mut parts)?;
+    let (records, layout) = match sectors {
+        #[cfg(any(test, feature = "sector-headers"))]
+        true => dir.validate(
+            &data,
+            REPORT_EXPANDED,
+            &mut sectors::Headers::new(&mut parts)?,
+        )?,
+        _ => dir.validate(&data, REPORT_EXPANDED, &mut parts)?,
+    };
     let Some(raw) = parts.payload()? else {
         return Ok(None);
     };

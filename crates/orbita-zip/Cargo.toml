@@ -8,6 +8,8 @@ authors.workspace = true
 
 [features]
 write = []
+# Group only sectors covered by local ZIP headers on a read-only device.
+sector-headers = []
 
 [dependencies]
 crc32fast = { version = "1.5", default-features = false }
