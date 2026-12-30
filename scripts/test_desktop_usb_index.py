@@ -311,7 +311,7 @@ class Summary(unittest.TestCase):
 
     def test_pair_port_changes_only_the_endpoint_policy_of_the_release_kernel(self):
         trial, flag, feature = cases.PAIR_PORT, "--release-pair-port", "desktop-usb-pair-port"
-        self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)
+        self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.BEFORE_PORT)
         self.assertEqual(cases.fields(cases.PAIR_PORT_AP), (*cases.fields(trial)[:-1], "2"))
         self.assertTrue(cases.ap_supported({flag}))
         self.assertFalse(cases.ap_supported({flag, "--fast-port-pair"}))
@@ -321,7 +321,8 @@ class Summary(unittest.TestCase):
         manifest = Path(__file__).resolve().parents[1] / "crates/orbita-kernel/Cargo.toml"
         kernel = tomllib.loads(manifest.read_text())["features"]
         self.assertEqual(kernel[feature], ["desktop-r128", "desktop-usb-port"])
-        self.assertNotIn(feature, kernel[cases.RELEASE])
+        self.assertIn(feature, kernel[cases.RELEASE])
+        self.assertEqual(cases.BEFORE_PORT.split(",") + [feature], kernel[cases.RELEASE])
         self.assertNotIn(feature, kernel[cases.FAST])
 
     def test_worker_stack_trial_keeps_the_initial_stack_and_the_same_release(self):
@@ -373,7 +374,8 @@ class Summary(unittest.TestCase):
         crates = Path(__file__).resolve().parents[1] / "crates"
         kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
         self.assertEqual(kernel[cases.RELEASE], [
-            cases.FAST, "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair"])
+            cases.FAST, "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair",
+            "desktop-usb-pair-port"])
         self.assertEqual(kernel["desktop-initial-paint"],
                          ["desktop-source-window", "orbita-linux-abi/initial-paint"])
         self.assertNotIn("desktop-initial-paint", kernel[cases.FAST])

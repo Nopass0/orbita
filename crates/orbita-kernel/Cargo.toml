@@ -30,7 +30,10 @@ desktop-usb-fast = [
     "desktop-usb-files", "desktop-owner-gdtr", "desktop-private-fork", "desktop-media-gdtr",
 ]
 # Ordinary USB. Same verified files, no traces, preparation or speculative launch.
-desktop-usb-release = ["desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair"]
+desktop-usb-release = [
+    "desktop-usb-fast", "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair",
+    "desktop-usb-pair-port",
+]
 # Optional counts at close for a single verified Files network launch.
 desktop-usb-tcp-proof = ["desktop-usb-release"]
 # Short idle retention of the authenticated system archive only.
@@ -143,7 +146,7 @@ desktop-r128-profile = [
 # Consolidate adjacent PORTSC checks inside a protected BOT stage only.
 # No change to staged, paired or control transfers.
 desktop-usb-port = ["desktop-usb-files"]
-# Separate trial for protected READ(10) stages on the paired program profile.
+# Use endpoint checks for protected READ(10) on the paired program profile.
 desktop-usb-pair-port = ["desktop-r128", "desktop-usb-port"]
 # Separate the copy policy from the common instrumentation in both runs.
 desktop-usb-csw = ["desktop-usb-files", "orbita-hw/protected-csw"]

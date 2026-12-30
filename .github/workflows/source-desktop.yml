@@ -256,7 +256,7 @@ jobs:
           if [[ "$RELEASE_PAIR" != files-tcp-work && "$RELEASE_PAIR" != files-tcp-hold && "$RELEASE_PAIR" != files-tcp-reuse ]]; then
             if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then
               # Keep the original 64 KiB reader as the control on this same revision.
-              control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series
+              control=v8-browser,v8-inline-url,desktop-screenshots,package-pipeline,desktop-usb-fast,desktop-r128-seq,desktop-worker-series,desktop-usb-pair-port
               RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features --features "$control"
             else
               RUSTFLAGS="-D warnings" cargo desktop-usb

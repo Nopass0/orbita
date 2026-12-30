@@ -21,6 +21,9 @@ MEDIA = "desktop-media-gdtr"
 BOTH = f"{OWNER},{COW}"
 FAST = "desktop-usb-fast"
 RELEASE = "desktop-usb-release"
+# Freeze the control once the measured option ships. Using RELEASE on both
+# sides would silently compare the new endpoint policy to itself.
+BEFORE_PORT = f"{FAST},desktop-r128-seq,desktop-worker-series,desktop-tcp-pair"
 RELEASE_FULL = "release-full"
 PAIR_PORT = "release-pair-port"
 THREAD_STACKS = "release-thread-stacks"
@@ -85,7 +88,7 @@ PAIRS = {
     FAST_SEQ_WORKER: Pair("desktop-r128-seq,desktop-worker-series", FAST_FULL, FAST, "--fast-seq-worker"),
     ARCHIVE_BOTH: Pair("desktop-usb-archive-both", RELEASE_FULL, RELEASE, "--release-archive-both"),
     THREAD_STACKS: Pair("desktop-thread-stacks", RELEASE_FULL, RELEASE, "--release-thread-stacks"),
-    PAIR_PORT: Pair("desktop-usb-pair-port", RELEASE_FULL, RELEASE, "--release-pair-port"),
+    PAIR_PORT: Pair("desktop-usb-pair-port", RELEASE_FULL, BEFORE_PORT, "--release-pair-port"),
     RX128_NEAR: Pair("desktop-rx128-near", RELEASE_FULL, RELEASE, "--release-rx128-near"),
     INITIAL_PAINT: Pair("desktop-initial-paint", RELEASE_FULL, RELEASE, "--release-initial-paint"),
     FAST_R128_SEQ: Pair("desktop-r128-seq", FAST_FULL, FAST, "--fast-r128-seq"),

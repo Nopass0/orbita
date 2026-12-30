@@ -26,7 +26,25 @@ class Pairs(unittest.TestCase):
         self.assertEqual(kernel[cases.FAST], ["desktop-usb-files", cases.OWNER, cases.COW, cases.MEDIA])
         self.assertFalse(set(kernel["desktop-usb-files"]) & set(kernel[cases.FAST]))
         profile = "desktop-usb-release"
-        self.assertEqual(kernel[profile], [cases.FAST, "desktop-r128-seq", "desktop-worker-series", "desktop-tcp-pair"])
+        self.assertEqual(kernel[profile], [cases.FAST, "desktop-r128-seq", "desktop-worker-series",
+                                           "desktop-tcp-pair", "desktop-usb-pair-port"])
+        # The former baseline must not pull in its new default transitively.
+        def closure(features):
+            seen = set()
+            todo = list(features)
+            while todo:
+                item = todo.pop()
+                if item in seen:
+                    continue
+                seen.add(item)
+                todo.extend(kernel.get(item, ()))
+            return seen
+
+        _, _, before, extra, *_ = cases.fields(cases.PAIR_PORT)
+        control = closure(before.split(","))
+        self.assertNotIn(extra, control)
+        self.assertNotIn("desktop-usb-port", control)
+        self.assertEqual(closure(kernel[profile]) - control, {extra, "desktop-usb-port"})
         self.assertEqual(cases.fields(cases.FAST_SEQ_WORKER)[2:4], (cases.FAST, ",".join(kernel[profile][1:3])))
         self.assertIn(profile, kernel["desktop-usb-apps"])
         self.assertEqual(aliases["desktop-usb"].split()[:4],
