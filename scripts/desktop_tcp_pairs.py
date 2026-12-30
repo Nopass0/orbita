@@ -21,13 +21,14 @@ OVERLAP = ("pair", "work")
 RETENTION = ("pair", "hold")
 REUSE = ("pair", "reuse")
 PAGES = ("pair", "pages")
+RETAIN = ("pages", "retain")
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 
 def schedule(policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES):
+    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, RETAIN):
         raise ValueError("unknown comparison")
     # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
     # Every consent is followed by a distinct ordinary reopen in that boot.
@@ -37,7 +38,7 @@ def schedule(policies=POLICIES):
 
 
 def images(paths, policies=POLICIES):
-    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES) or set(paths) != set(policies):
+    if policies not in (POLICIES, OVERLAP, RETENTION, REUSE, PAGES, RETAIN) or set(paths) != set(policies):
         raise ValueError("mismatched comparison images")
     result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in policies}
     if len(set(result.values())) != 2:
@@ -118,18 +119,37 @@ def checked(report, expected, sample, online, *, paged=False):
     return fat, values
 
 
+def page_counters(row, *, cold):
+    counts = row.get("page_meter")
+    if (type(counts) is not dict or set(counts) != set(tcp.PAGE_FIELDS)
+            or any(type(n) is not int or not 0 <= n < 1 << 63 for n in counts.values())
+            or not counts["batches"] <= counts["bytes"] <= counts["batches"] * (128 << 10)
+            or not counts["bytes"] and (cold or any(counts.values()))):
+        raise ValueError("invalid page measurement")
+    return {"page_" + key: counts[key] for key in tcp.PAGE_FIELDS}
+
+
 def summary(root, hashes, policies=POLICIES):
     if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
     samples, fat = {}, None
     for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
-        actual, values = checked(report, hashes[policy], sample, online, paged=policy == "pages")
+        actual, values = checked(report, hashes[policy], sample, online, paged=policy in RETAIN)
+        first = report["runs"][0]
+        if policies == RETAIN:
+            cold = page_counters(first, cold=True)
+            if online:
+                warm = page_counters(report["runs"][1], cold=policy == "pages")
+                values.update(cold)
+                values.update({"reopen_" + k: v for k, v in warm.items()})
+        elif any("page_meter" in run for run in report["runs"]):
+            raise ValueError("unexpected page measurement")
         if fat is not None and fat != actual:
             raise ValueError("different USB allocation")
         fat = actual
         if online:
-            if policies in (RETENTION, REUSE, PAGES):
+            if policies in (RETENTION, REUSE, PAGES, RETAIN):
                 # checked() has verified the next owner, fresh timing and absent network grant.
                 second = report["runs"][1]
                 values.update({"reopen_" + key: second["host_observed_ns"][key] for key in FRAMES})
@@ -153,6 +173,7 @@ def main():
     variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
     variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
     variant.add_argument("--reuse-efi", type=Path, help="Compare bounded same-launch reads with --efi")
+    variant.add_argument("--retain-efi", type=Path, help="Measure on-read checks with bounded retention")
     variant.add_argument("--pages-efi", type=Path, help="Compare a sealed release with full-file verification")
     variant.add_argument("--hold-efi", type=Path, help="Compare short system archive retention with --efi")
     parser.add_argument("--program", required=True, type=Path)
@@ -160,7 +181,9 @@ def main():
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    if args.pages_efi is not None:
+    if args.retain_efi is not None:
+        policies, paths = RETAIN, dict(pages=args.efi, retain=args.retain_efi)
+    elif args.pages_efi is not None:
         policies, paths = PAGES, dict(pair=args.efi, pages=args.pages_efi)
     elif args.reuse_efi is not None:
         policies, paths = REUSE, dict(pair=args.efi, reuse=args.reuse_efi)
@@ -175,7 +198,7 @@ def main():
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
     for sample, policy, online in schedule(policies):
-        boot(args, paths[policy], digests[policy], sample, online, paged=policy == "pages")
+        boot(args, paths[policy], digests[policy], sample, online, paged=policy in RETAIN)
     stats = summary(args.out, digests, policies)
     dest = args.out / "summary"
     dest.mkdir()

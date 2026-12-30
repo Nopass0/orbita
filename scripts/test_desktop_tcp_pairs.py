@@ -98,6 +98,43 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new owner"):
             series.summary(self.root, self.hashes, policies)
 
+    def test_closed_owner_page_counts_and_version_scoped_reopen(self):
+        policies = series.RETAIN
+        paths = {p: self.root / p for p in policies}
+        for policy, path in paths.items():
+            path.write_text(policy)
+        self.hashes = series.images(paths, policies)
+        raw = "usb-pages: pid=2 batches=3 bytes=8192 read_us=8 digest_us=15"
+        self.assertIsNone(series.tcp.page_row("unrelated", 2))
+        for invalid in (raw + "\n" + raw, raw + " /tmp", raw.replace("8192", "-1"),
+                        raw.replace("pid=2", "pid=27"), raw.replace("read_us=8", "read_us=08")):
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                series.tcp.page_row(invalid, 2)
+        for sample, policy, online in series.schedule(policies):
+            directory = self.root / sample
+            directory.mkdir()
+            record = self.record(sample, policy, online)
+            record["verification"] = "on_read"
+            for i, run in enumerate(record["runs"]):
+                run["page_meter"] = series.tcp.page_row(raw.replace("pid=2", f"pid={run['pid']}"), run["pid"])
+                if i and policy == "retain":
+                    run["page_meter"] = dict.fromkeys(series.tcp.PAGE_FIELDS, 0)
+            (directory / "results.json").write_text(json.dumps(record))
+        result = series.summary(self.root, self.hashes, policies)
+        self.assertEqual(result["paired_median"]["page_bytes"], 0)
+        self.assertEqual(result["paired_median"]["reopen_page_digest_us"], -15)
+        self.assertEqual(result["paired_median"]["reopen_page_bytes"], -8192)
+        missing = self.root / "first-retain/results.json"
+        record = json.loads(missing.read_text())
+        for bad in (None, dict.fromkeys(series.tcp.PAGE_FIELDS, 0),
+                    dict(batches=True, bytes=10, read_us=1, digest_us=1),
+                    dict(batches=1, bytes=131073, read_us=1, digest_us=1),
+                    dict(batches=1, bytes=2048, read_us=2, digest_us=1, path=5)):
+            record["runs"][0]["page_meter"] = bad
+            missing.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                series.summary(self.root, self.hashes, policies)
+
     def test_page_identity_compares_both_the_cold_owner_and_the_reopen(self):
         policies = series.PAGES
         paths = {p: self.root / p for p in policies}
@@ -284,8 +321,17 @@ class Pairs(unittest.TestCase):
         self.assertIn('if [[ "$RELEASE_PAIR" == files-tcp-pair ]]; then', build)
         self.assertIn("control=" + ",".join(expected) + "\n", build)
         self.assertIn('cargo kernel --locked --no-default-features --features "$control"', build)
-        self.assertIn("cargo desktop-usb\n            cp target/x86_64-orbita-uefi/release/"
-                      "orbita-kernel.efi target/desktop-files-tcp-pair.efi", build)
+        self.assertRegex(build, r"cargo desktop-usb\n +cp target/x86_64-orbita-uefi/release/"
+                         r"orbita-kernel\.efi target/desktop-files-tcp-pair\.efi\n")
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-retain'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-meter,desktop-tcp-retain", build)
+        self.assertIn("cargo desktop-usb --features desktop-tcp-meter\n", build)
+        self.assertEqual(kernel["desktop-tcp-retain"], ["desktop-tcp-pages"])
+        for feature in ("desktop-tcp-meter", "desktop-tcp-retain"):
+            self.assertNotIn(feature, kernel["desktop-usb-release"])
+        self.assertIn("--efi target/desktop-files-tcp-pages.efi --retain-efi target/desktop-files-tcp-retain.efi", trial)
+        self.assertIn("policies=(pages retain)", trial)
         self.assertIn("--efi target/desktop-files-tcp-pair.efi --work-efi target/desktop-files-tcp-work.efi", trial)
         self.assertIn("policies=(pair work)", trial)
         self.assertIn("name: telegram-${{ inputs.release_pair }}", save)
@@ -304,6 +350,7 @@ class Pairs(unittest.TestCase):
                 self.assertIn("inputs.release_pair != 'files-tcp-hold'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-reuse'", group)
                 self.assertIn("inputs.release_pair != 'files-tcp-pages'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-retain'", group)
 
 
 if __name__ == "__main__":

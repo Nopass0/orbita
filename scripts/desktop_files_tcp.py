@@ -54,6 +54,22 @@ def check_boot(log, previous):
     USB["boot_state"](log)
 
 
+PAGE_FIELDS = ("batches", "bytes", "read_us", "digest_us")
+
+
+def page_row(serial, owner):
+    """Only closed numerical counters from this accepted window."""
+    rows = [s for s in serial.splitlines() if s.startswith("usb-pages:")]
+    if not rows:
+        return None
+    pattern = rf"usb-pages: pid={owner}" + "".join(
+        rf" {name}=(0|[1-9][0-9]{{0,18}})" for name in PAGE_FIELDS)
+    match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+    if not match:
+        raise ValueError("malformed page measurement")
+    return dict(zip(PAGE_FIELDS, map(int, match.groups()), strict=True))
+
+
 def owner(before, after, previous):
     check_boot(after, previous)
     if not after.startswith(before):
@@ -150,7 +166,8 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
         if online and counters["data"] > 0:
             break
         time.sleep(.1)
-    pid = owner(before, current(), previous)
+    finished = current()
+    pid = owner(before, finished, previous)
     after, count = CLIENT["media_stats"](qmp, operations=True)
     reads, operations = after - media, count - commands
     if (not 0 < operations <= reads // 512 or reads % 512
@@ -161,6 +178,9 @@ def launch(qmp, serial, out, key, capture, target, counters, *, online, previous
     row = dict(pid=pid, network=online, tcp=peer, read_bytes=reads, read_operations=operations,
                action="allow_once" if online else "double_click",
                host_observed_ns={key: event["upper_ns"] for key, event in events.items()})
+    meter = page_row(finished[len(before):], pid)
+    if meter is not None:
+        row["page_meter"] = meter
     frame_timing.add(row, events)
     frame_timing.checked(row, events)
     return row

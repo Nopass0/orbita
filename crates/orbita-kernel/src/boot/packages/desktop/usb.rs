@@ -165,6 +165,9 @@ use orbita_compat::native::image::source::pages::{Installed, Verified};
 
 #[cfg(feature = "desktop-tcp-pages")]
 const CLIENT_PATH: &str = "/programs/Telegram";
+#[cfg(feature = "desktop-tcp-meter")]
+pub(crate) static PAGE_METER: orbita_compat::native::image::source::pages::Meter =
+    orbita_compat::native::image::source::pages::Meter::new(crate::abi::foreign::source::micros);
 #[cfg(feature = "desktop-tcp-pages")]
 const CLIENT_BYTES: usize = 279_234_536;
 #[cfg(feature = "desktop-tcp-pages")]
@@ -538,6 +541,8 @@ fn register(fs: &mut MemoryVolume, mount: &Mount) -> Result<usize, FsError> {
             #[cfg(feature = "desktop-tcp-pages")]
             let checked = if path == CLIENT_PATH && item.size as usize == CLIENT_BYTES {
                 let pages = Verified::new(source, CLIENT_PAGES, CLIENT_BYTES)?;
+                #[cfg(feature = "desktop-tcp-meter")]
+                let pages = pages.metered(&PAGE_METER);
                 #[cfg(feature = "desktop-tcp-retain")]
                 let version = pages.install_retained(fs, &path, || crate::ALLOCATOR.stats().free_bytes)?;
                 #[cfg(not(feature = "desktop-tcp-retain"))]

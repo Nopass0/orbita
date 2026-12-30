@@ -143,6 +143,8 @@ desktop-tcp-pair = ["desktop-r128", "orbita-linux-abi/source-tcp-pair"]
 desktop-tcp-pages = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-pages"]
 # Keep only verified ranges of this still-live version across repeated opens.
 desktop-tcp-retain = ["desktop-tcp-pages"]
+# Aggregate timings only in paired measurement builds.
+desktop-tcp-meter = ["desktop-tcp-pages", "orbita-compat/source-verified-meter"]
 # Explicit network launch only. Overlap consecutive pairs within one turn.
 desktop-tcp-work = ["desktop-tcp-pair", "orbita-linux-abi/source-tcp-work"]
 # One admission only. No permission or process is cached.

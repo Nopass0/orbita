@@ -1241,6 +1241,14 @@ impl Session {
                 app.recycle(frame);
                 self.frames += 1;
                 if self.frames == 1 {
+                    #[cfg(feature = "desktop-tcp-meter")]
+                    if let Some(pid) = port(|bridge| bridge.owner) {
+                        let [batches, bytes, read, digest] =
+                            crate::boot::packages::desktop::PAGE_METER.drain();
+                        orbita_platform::log_record_fmt(format_args!(
+                            "usb-pages: pid={pid} batches={batches} bytes={bytes} read_us={read} digest_us={digest}"
+                        ));
+                    }
                     #[cfg(feature = "test-source-window")]
                     if let Source::Window(file::Window::Source { name: _name, .. }, ..) = &self.source {
                         // Accepted client pixels. Never a placeholder or the

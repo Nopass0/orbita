@@ -85,6 +85,8 @@ impl Pending {
 pub(crate) fn start_mounted_tcp(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, uid: u32, fs: &mut MemoryVolume,
 ) -> Result<u32, String> {
+    #[cfg(feature = "desktop-tcp-meter")]
+    crate::boot::packages::desktop::PAGE_METER.drain();
     let boot = crate::boot::packages::desktop::disk_source(fs, path)
         .map_err(|_| "mounted program unavailable")?;
     if !Arc::ptr_eq(&source, &boot) { return Err("mounted program changed".into()); }
@@ -138,6 +140,8 @@ pub(crate) fn start_mounted(
     path: &str, source: Arc<dyn orbita_fs::FileSource>, args: &[String], uid: u32,
     fs: &mut MemoryVolume, grant: Option<DesktopGrant>,
 ) -> Result<u32, String> {
+    #[cfg(feature = "desktop-tcp-meter")]
+    crate::boot::packages::desktop::PAGE_METER.drain();
     #[cfg(feature = "desktop-usb-profile")]
     let began = micros();
     #[cfg(feature = "desktop-usb-files")]

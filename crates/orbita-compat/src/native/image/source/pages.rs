@@ -11,6 +11,10 @@ use sha2::{Digest, Sha256};
 const PAGE: usize = 4096;
 const GROUP: usize = 64 << 10;
 
+#[cfg(feature = "source-verified-meter")]
+mod meter;
+#[cfg(feature = "source-verified-meter")]
+pub use meter::Meter;
 mod retained;
 
 /// Immutable ranges checked against the original page digests on every read.
@@ -21,6 +25,8 @@ pub struct Verified {
     pages: &'static [u8],
     size: usize,
     failed: AtomicBool,
+    #[cfg(feature = "source-verified-meter")]
+    meter: Option<&'static Meter>,
 }
 
 impl Verified {
@@ -43,19 +49,37 @@ impl Verified {
             pages,
             size,
             failed: AtomicBool::new(false),
+            #[cfg(feature = "source-verified-meter")]
+            meter: None,
         })
+    }
+
+    /// Supply a clock only for the isolated, measured release comparison.
+    #[cfg(feature = "source-verified-meter")]
+    pub fn metered(mut self, meter: &'static Meter) -> Self {
+        self.meter = Some(meter);
+        self
     }
 
     // Both the reader's four-byte probes and the process's full pages use
     // exactly this source. No bytes are published after a failed command.
     fn read(&self, base: usize, bytes: &mut [u8]) -> Result<(), FsError> {
+        #[cfg(feature = "source-verified-meter")]
+        let before = self.meter.map_or(0, Meter::now);
         if self.range_failed()
             || self.source.read_at(base, bytes) != Ok(bytes.len())
             || self.range_failed()
         {
             return Err(FsError::InvalidHandle);
         }
-        self.verify(base, bytes)
+        #[cfg(feature = "source-verified-meter")]
+        let loaded = self.meter.map_or(0, Meter::now);
+        self.verify(base, bytes)?;
+        #[cfg(feature = "source-verified-meter")]
+        if let Some(meter) = self.meter {
+            meter.record(bytes.len(), before, loaded);
+        }
+        Ok(())
     }
 
     fn verify(&self, base: usize, bytes: &[u8]) -> Result<(), FsError> {
@@ -141,12 +165,20 @@ impl FileSource for Verified {
             if !offset.is_multiple_of(PAGE) || out.len() != 2 * GROUP {
                 return Ok(None);
             }
+            #[cfg(feature = "source-verified-meter")]
+            let before = self.meter.map_or(0, Meter::now);
             let count = self.source.try_read_pair_at(offset, out)?;
             if let Some(n) = count {
                 if n != out.len() {
                     return Err(FsError::Corrupted);
                 }
+                #[cfg(feature = "source-verified-meter")]
+                let loaded = self.meter.map_or(0, Meter::now);
                 self.verify(offset, out)?;
+                #[cfg(feature = "source-verified-meter")]
+                if let Some(meter) = self.meter {
+                    meter.record(n, before, loaded);
+                }
             }
             if self.range_failed() {
                 return Err(FsError::InvalidHandle);
