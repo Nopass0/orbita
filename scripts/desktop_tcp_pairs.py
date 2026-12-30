@@ -17,21 +17,26 @@ import frame_timing
 
 CLIENT, BUILD = tcp.CLIENT, tcp.BUILD
 POLICIES = ("release", "pair")
+OVERLAP = ("pair", "work")
 RANKS = ("first", "second", "third")
 FRAMES = ("action_to_welcome", "start_release_to_form")
 SOCKET = ("action_to_first_syn_ns", "action_to_first_payload_ns")
 
 
-def schedule():
+def schedule(policies=POLICIES):
+    if policies not in (POLICIES, OVERLAP):
+        raise ValueError("unknown comparison")
     # One cancellation and ordinary cold launch per EFI. Then AB, BA, AB.
     # Every consent is followed by a distinct ordinary reopen in that boot.
     for rank in ("cancel", *RANKS):
-        for policy in reversed(POLICIES) if rank == "second" else POLICIES:
+        for policy in reversed(policies) if rank == "second" else policies:
             yield rank + "-" + policy, policy, rank != "cancel"
 
 
-def images(paths):
-    result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in POLICIES}
+def images(paths, policies=POLICIES):
+    if policies not in (POLICIES, OVERLAP) or set(paths) != set(policies):
+        raise ValueError("mismatched comparison images")
+    result = {p: sha256(paths[p].read_bytes()).hexdigest() for p in policies}
     if len(set(result.values())) != 2:
         raise ValueError("identical kernel comparison")
     return result
@@ -107,11 +112,11 @@ def checked(report, expected, sample, online):
     return fat, values
 
 
-def summary(root, hashes):
-    if len(set(hashes.values())) != 2 or set(hashes) != set(POLICIES):
+def summary(root, hashes, policies=POLICIES):
+    if len(set(hashes.values())) != 2 or set(hashes) != set(policies):
         raise ValueError("missing distinct kernel pair")
     samples, fat = {}, None
-    for sample, policy, online in schedule():
+    for sample, policy, online in schedule(policies):
         report = json.loads((root / sample / "results.json").read_text())
         actual, values = checked(report, hashes[policy], sample, online)
         if fat is not None and fat != actual:
@@ -120,29 +125,37 @@ def summary(root, hashes):
         if online:
             samples[sample] = values
     keys = next(iter(samples.values())).keys()
-    by_policy = {p: {k: median(samples[r+"-"+p][k] for r in RANKS) for k in keys} for p in POLICIES}
-    changes = [{k: samples[r+"-pair"][k] - samples[r+"-release"][k] for k in keys} for r in RANKS]
-    return dict(efi_sha256=hashes, common_fat=fat, order=[s for s, _, _ in schedule()],
+    by_policy = {p: {k: median(samples[r+"-"+p][k] for r in RANKS) for k in keys} for p in policies}
+    control, variant = policies
+    changes = [{k: samples[r+"-"+variant][k] - samples[r+"-"+control][k] for k in keys}
+               for r in RANKS]
+    return dict(efi_sha256=hashes, control=control, variant=variant, common_fat=fat,
+                order=[s for s, _, _ in schedule(policies)],
                 samples=samples, policy_median=by_policy, paired_change=changes,
                 paired_median={k: median(c[k] for c in changes) for k in keys})
 
 
 def main():
     parser = tcp.arguments(__doc__)
-    parser.add_argument("--pair-efi", required=True, type=Path)
+    variant = parser.add_mutually_exclusive_group(required=True)
+    variant.add_argument("--pair-efi", type=Path, help="Compare paired reads with the ordinary --efi")
+    variant.add_argument("--work-efi", type=Path, help="Compare USB work with paired reads in --efi")
     parser.add_argument("--program", required=True, type=Path)
     parser.add_argument("--system", required=True, type=Path)
     args = parser.parse_args()
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram")
-    paths = dict(release=args.efi, pair=args.pair_efi)
-    digests = images(paths)
+    if args.work_efi is not None:
+        policies, paths = OVERLAP, dict(pair=args.efi, work=args.work_efi)
+    else:
+        policies, paths = POLICIES, dict(release=args.efi, pair=args.pair_efi)
+    digests = images(paths, policies)
     CLIENT["validate"](args.program, CLIENT["PROGRAM"])
     CLIENT["validate"](args.system, CLIENT["SYSTEM"])
     args.out.mkdir(parents=True)
-    for sample, policy, online in schedule():
+    for sample, policy, online in schedule(policies):
         boot(args, paths[policy], digests[policy], sample, online)
-    stats = summary(args.out, digests)
+    stats = summary(args.out, digests, policies)
     dest = args.out / "summary"
     dest.mkdir()
     (dest / "results.json").write_text(json.dumps(stats, indent=2) + "\n")

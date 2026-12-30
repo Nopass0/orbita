@@ -72,6 +72,36 @@ class Pairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             series.summary(self.root, self.hashes)
 
+    def test_work_uses_the_pair_as_control_and_rejects_a_release_in_either_role(self):
+        policies = series.OVERLAP
+        paths = {p: self.root / p for p in policies}
+        paths["work"].write_text("work")
+        with self.assertRaises(ValueError):
+            series.images(paths)
+        with self.assertRaises(ValueError):
+            list(series.schedule(("release", "work")))
+        self.hashes = series.images(paths, policies)
+        samples = list(series.schedule(policies))
+        self.assertEqual([s for s, _, _ in samples], [
+            "cancel-pair", "cancel-work", "first-pair", "first-work", "second-work",
+            "second-pair", "third-pair", "third-work"])
+        for sample, policy, online in samples:
+            directory = self.root / sample
+            directory.mkdir()
+            diff = -7 if policy == "work" else 2
+            (directory / "results.json").write_text(json.dumps(self.record(sample, policy, online, diff)))
+        stats = series.summary(self.root, self.hashes, policies)
+        self.assertEqual((stats["control"], stats["variant"]), ("pair", "work"))
+        self.assertEqual(stats["paired_median"]["action_to_welcome"], -9)
+        with self.assertRaises(ValueError):
+            series.summary(self.root, self.hashes)
+        with self.assertRaises(ValueError):
+            series.summary(self.root, dict(pair=self.hashes["work"], work=self.hashes["pair"]), policies)
+        bad = self.record("first-release", "pair", True)
+        (self.root / "first-pair/results.json").write_text(json.dumps(bad))
+        with self.assertRaises(ValueError):
+            series.summary(self.root, self.hashes, policies)
+
     def test_cannot_compare_stale_identity_missing_frames_or_any_reused_permission(self):
         expected = self.hashes["pair"], "first-pair", True
         series.checked(self.report, *expected)
@@ -135,7 +165,16 @@ class Pairs(unittest.TestCase):
         self.assertEqual(abi["source-tcp-pair"], ["source-desktop-disk", "orbita-fs/protected-file-pair"])
         flow = (root / ".github/workflows/source-desktop.yml").read_text().split("      - name: ")
         build, trial, convert, failed, save = [s for s in flow if "inputs.release_pair == 'files-tcp-pair'" in s]
+        self.assertEqual([s for s in flow if "inputs.release_pair == 'files-tcp-work'" in s],
+                         [build, trial, convert, failed, save])
+        self.assertNotIn("desktop-tcp-work", kernel["desktop-usb-release"])
+        self.assertEqual(kernel["desktop-tcp-work"], [flag, "orbita-linux-abi/source-tcp-work"])
+        self.assertEqual(abi["source-tcp-work"], ["source-tcp-pair", "orbita-fs/protected-file-work"])
+        self.assertIn("cargo desktop-usb --features desktop-tcp-work", build)
         self.assertIn("cargo desktop-usb --features desktop-tcp-pair", build)
+        self.assertIn("--efi target/desktop-files-tcp-pair.efi --work-efi target/desktop-files-tcp-work.efi", trial)
+        self.assertIn("policies=(pair work)", trial)
+        self.assertIn("name: telegram-${{ inputs.release_pair }}", save)
         self.assertIn("--pair-efi target/desktop-files-tcp-pair.efi", trial)
         self.assertIn("scripts/qemu-ci-kvm.sh", trial)
         self.assertIn("failure()", convert)
@@ -147,6 +186,7 @@ class Pairs(unittest.TestCase):
         for group in flow:
             if "inputs.release_pair != 'files-tcp'" in group:
                 self.assertIn("inputs.release_pair != 'files-tcp-pair'", group)
+                self.assertIn("inputs.release_pair != 'files-tcp-work'", group)
 
 
 if __name__ == "__main__":
