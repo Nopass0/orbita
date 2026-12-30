@@ -39,6 +39,7 @@ pub(crate) struct ProbeFile {
     input: Selection,
     seal: PageSeal,
     installed: bool,
+    registration: Option<FileVersionView>,
     failed: AtomicBool,
 }
 
@@ -48,13 +49,29 @@ impl ProbeFile {
             input,
             seal,
             installed,
+            registration: None,
             failed: AtomicBool::new(false),
         };
         file.check()?;
         Ok(file)
     }
 
+    pub(super) fn register(&mut self, record: FileVersionView) -> Result<()> {
+        if self.installed || self.registered() {
+            return Err(Error::Storage);
+        }
+        self.registration = Some(record);
+        self.check()
+    }
+
+    pub(crate) fn registered(&self) -> bool {
+        self.registration.is_some()
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
+        if let Some(record) = &self.registration {
+            record.with_bytes(|_| ()).map_err(|_| Error::Changed)?;
+        }
         if self.failed.load(Ordering::Acquire) || self.input.size()? != self.seal.size() {
             return Err(Error::Changed);
         }
@@ -102,7 +119,9 @@ impl ProbeFile {
     // Resolve the actual central directory once before issuing sourceDir.
     // A valid ZIP comment or prefix cannot redirect this offset.
     pub(crate) fn confirm_directory(&self) -> Result<()> {
-        self.installed_size()?;
+        if !self.installed && !self.registered() {
+            return Err(Error::Storage);
+        }
         self.marker(self.seal.layout().central, *b"PK\x01\x02")
     }
 

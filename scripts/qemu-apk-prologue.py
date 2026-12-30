@@ -157,11 +157,11 @@ def validate(log, arm, *, negative=False, attach=False):
             "stop": "application exception in static Context method" if attach else "before attachBaseContext"}
 
 
-def wait(phone, marker, *, seconds=120):
+def wait(phone, marker, *, seconds=120, count=1):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         text = phone.log.read_text(errors="replace")
-        if marker in text:
+        if text.count(marker) >= count:
             return text
         if text.count(MARKER + "refused ") > 1:
             raise RuntimeError("prologue refused, inspect serial.log")
@@ -178,8 +178,8 @@ def check_disk(verifier, disk):
     require(files.returncode in (0, 3) and not files.stdout, "unexpected Android installation or state")
 
 
-def frozen_metrics(text):
-    """Confirm metadata-only restore and all APK I/O inside the positive probe."""
+def frozen_trace(text):
+    """Only the existing fixed read-only test attachment is supported."""
     traces = []
     tree = []
     for i, line in enumerate(text.splitlines()):
@@ -193,9 +193,16 @@ def frozen_metrics(text):
             tree.append(i)
         elif "ARM64 OrbitaFS restored=" in line or "ARM64 OrbitaFS batch=" in line:
             raise RuntimeError("unexpected writable mirror")
+    require(len(traces) >= 2 and len(tree) == 1 and traces[0][0] < tree[0] < traces[1][0],
+            "misplaced home volume")
+    return traces
+
+
+def frozen_metrics(text):
+    """Confirm metadata-only restore and all APK I/O inside the positive probe."""
+    traces = frozen_trace(text)
     require([row[1] for row in traces] == ["mounted", "restored", "before", "after", "before", "after"],
             "expected one immutable volume and two probes")
-    require(len(tree) == 1 and traces[0][0] < tree[0] < traces[1][0], "misplaced home volume")
     mounted, restored, before, missing, selected, done = [row[2] for row in traces]
     require(0 < mounted == restored == before == missing == selected, "early application I/O")
     require(mounted < (APK[1] + 503) // 504 <= done - selected, "missing complete chain check")
@@ -228,6 +235,86 @@ def exercise(phone, command, disk, verifier, arm, attach, *, frozen=False):
     print("APK_PROLOGUE_PASS", report, flush=True)
 
 
+REFUSED = MARKER + "refused File unavailable in this home"
+ADDED = (f"APK registration added {PACKAGE} version=49279 dex=6 bytes={APK[1]} "
+         "uid=1000. Original file retained. No entry.")
+OPENED = f"APK registration open {PACKAGE} version=49279 uid=1000 reused=true"
+REMOVED = f"APK registration removed {PACKAGE} uid=1000. Original file untouched."
+
+
+def registration_metrics(text):
+    """Check every command separately, including its I/O and actual EL0 event."""
+    lines = text.splitlines()
+    traces = frozen_trace(text)
+    require([stage for _, stage, _ in traces] == ["mounted", "restored"] + ["before", "after"] * 6,
+            "expected one read-only boot and six registration commands")
+    require(text.count("Orbita Phone ARM64 EL1") == 1 and lines.count(arm_fixture.READY) == 1
+            and lines.index(arm_fixture.READY) < traces[2][0], "missing EL0 isolation or guest reset")
+    for bad in ("PANIC:", "Exception Type", "panicked at", "ARM64 panic", "ARM64 fault",
+                "disk error", "flushed=false", "android offloaded to AP worker", check_android_native.PREFIX):
+        require(bad not in text, "unexpected fault, review or process")
+    mounted = traces[0][2]
+    chain = (APK[1] + 503) // 504
+    require(0 < mounted < chain and traces[1][2] == mounted, "early package read")
+    code, calls, steps = totals(True, True)
+    native = f"ARM64 APK EL0 code={code} calls={calls} steps={steps}"
+    opened = [OPENED] + [MARKER + row for row in expected(True, True)]
+    reports = [[REFUSED], [ADDED], opened, opened, [REMOVED], [REFUSED]]
+    previous, counts, records = mounted, [], []
+    for i, rows in enumerate(reports):
+        start, _, before = traces[2 + 2*i]
+        finish, _, after = traces[3 + 2*i]
+        require(before == previous and before <= after, "unaccounted disk reads or counter reset")
+        previous = after
+        counts.append(after - before)
+        records.append(lines[start])
+        if i in (2, 3):
+            records.append(native)
+        records.append(lines[finish])
+        records.extend(rows)
+    observed = [row for row in lines if any(key in row for key in
+                (MARKER, "APK registration ", "ARM64 APK ", "ARM64 frozen home stage=before",
+                 "ARM64 frozen home stage=after")) and row != arm_fixture.READY]
+    require(observed == records, "registration, APK identity or native execution trace mismatch")
+    missing, register, first, second, remove, denied = counts
+    require(missing == remove == denied == 0, "rejected or removal request read the APK")
+    require(register >= chain, "no complete initial chain verification")
+    # At most two signed 64 KiB pages per ZIP marker, plus sector overlap.
+    page_bound = 4 * ((65536 + 503) // 504 + 1)
+    require(0 < first <= page_bound and 0 < second <= page_bound, "source lost or rescanned on open")
+    return {"architecture": "aarch64", "package": PACKAGE, "version": 49279,
+            "file_sha256": APK[2], "certificate_sha256": CERT, "dex": 6,
+            "boot_metadata_sectors": mounted, "registration_sectors": register,
+            "open_sectors": [first, second], "remove_sectors": remove,
+            "missing_sectors": [missing, denied], "native_events": 2,
+            "steps_per_event": steps, "calls_per_event": calls, "code_bytes": code,
+            "stop": FAILURE, "activity_started": False}
+
+
+def exercise_registration(phone, command, disk, verifier):
+    check_disk(verifier, disk)
+    mobile = android["mobile"]
+    mobile["developer_page"](phone, enable=True, prefix="registration-")
+    android["tap"](phone, 175, 298, 2)
+    phone.frame("registration-terminal", mobile["terminal_content"])
+    launch = f"--open {PACKAGE}"
+    operations = [(launch, REFUSED, 1, "absent"),
+                  (f"--install {SOURCE}", ADDED, 1, "added"),
+                  (launch, MARKER + ATTACH_END, 1, "first"),
+                  (launch, MARKER + ATTACH_END, 2, "second"),
+                  (f"--remove {PACKAGE}", REMOVED, 1, "removed"),
+                  (launch, REFUSED, 2, "denied")]
+    for action, marker, occurrence, label in operations:
+        command("apk-prologue " + action)
+        wait(phone, marker, count=occurrence, seconds=1200 if marker == ADDED else 120)
+        phone.settle(2)
+        phone.frame("registration-" + label)
+    check_disk(verifier, disk)
+    result = registration_metrics(phone.log.read_text(errors="replace"))
+    (phone.out / "registration.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("APK_REGISTRATION_PASS", result, flush=True)
+
+
 def check(args, apk):
     require(apk.is_file() and not apk.is_symlink() and apk.stat().st_size == APK[1], "unexpected APK")
     with apk.open("rb") as stream:
@@ -255,6 +342,8 @@ def check(args, apk):
             with arm_fixture.arm["boot"](args, root, "prologue", readonly=args.frozen_home) as base:
                 guest = arm_fixture.Guest(args, root, base)
                 guest.phone.settle()
+                if args.register:
+                    return exercise_registration(guest.phone, guest.line, guest.disk, guest.verifier)
                 if args.review:
                     return review(guest.phone, guest.key, guest.line, guest.read, guest.disk)
                 exercise(guest.phone, guest.line, guest.disk, guest.verifier, True, args.attach,
@@ -275,11 +364,15 @@ def main():
     parser = release["arguments"](__doc__)
     parser.add_argument("--apk", type=Path, help="original TF-BETA-THERMATK-v10.14.3.apk")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--register", action="store_true",
+                      help="register, open twice, remove and check revocation on --arm --frozen-home")
     mode.add_argument("--attach", action="store_true", help="verify the original exception during attachBaseContext")
     mode.add_argument("--review", action="store_true", help="review both hashes and inspect the APK without executing it")
     parser.add_argument("--frozen-home", action="store_true",
                         help="use a fixed read-only ARM64 home and check sector counters")
     args = release["parse"](parser)
+    if args.register and not (args.arm and args.frozen_home):
+        parser.error("--register requires --arm --frozen-home")
     if args.review and args.frozen_home:
         parser.error("--review requires a writable home for clipboard and metadata checks")
     if args.frozen_home and not args.arm:

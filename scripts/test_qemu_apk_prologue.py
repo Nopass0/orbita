@@ -125,6 +125,70 @@ class Prologue(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             probe["frozen_metrics"](text + "\n" + text)
 
+    @staticmethod
+    def registered_trace(reads=(0, 572500, 169, 169, 0, 0)):
+        sectors = 1121
+        lines = ["Orbita Phone ARM64 EL1", probe["arm_fixture"].READY,
+                 f"ARM64 frozen home stage=mounted sectors={sectors}",
+                 "ARM64 frozen tree entries=3 failed=0",
+                 f"ARM64 frozen home stage=restored sectors={sectors}"]
+        code, calls, steps = probe["totals"](True, True)
+        opened = [probe["OPENED"]] + ["APK prologue " + row for row in probe["expected"](True, True)]
+        reports = [[probe["REFUSED"]], [probe["ADDED"]], opened, opened,
+                   [probe["REMOVED"]], [probe["REFUSED"]]]
+        for index, (amount, report) in enumerate(zip(reads, reports, strict=True)):
+            lines.append(f"ARM64 frozen home stage=before sectors={sectors}")
+            if index in (2, 3):
+                lines.append(f"ARM64 APK EL0 code={code} calls={calls} steps={steps}")
+            sectors += amount
+            lines.append(f"ARM64 frozen home stage=after sectors={sectors}")
+            lines.extend(report)
+        return lines
+
+    def test_registration_needs_both_real_el0_entries_and_unregistered_controls(self):
+        validate = probe["registration_metrics"]
+        lines = self.registered_trace()
+        result = validate("\n".join(lines))
+        self.assertEqual(result["registration_sectors"], 572500)
+        self.assertEqual(result["open_sectors"], [169, 169])
+        self.assertEqual(result["missing_sectors"], [0, 0])
+        self.assertEqual(result["native_events"], 2)
+        self.assertEqual(result["stop"], probe["FAILURE"])
+        self.assertIs(result["activity_started"], False)
+        for i, line in enumerate(lines):
+            for extra in ([], [line, line]):
+                with self.subTest(line=line), self.assertRaises(RuntimeError):
+                    validate("\n".join(lines[:i] + extra + lines[i+1:]))
+
+    def test_registration_rejects_incompatible_source_reuse_and_stale_telemetry(self):
+        validate = probe["registration_metrics"]
+        text = "\n".join(self.registered_trace())
+        for a, b in ((probe["CERT"], "0"*64), (probe["APK"][2], "0"*64),
+                     ("dex=6", "dex=4"), ("version=49279", "version=1"),
+                     ("reused=true", "reused=false"), ("uid=1000", "uid=1002"),
+                     ("calls=68", "calls=64"), ("SDK_INT=0", "SDK_INT=19"),
+                     ("failed=0", "failed=0\nARM64 OrbitaFS batch=1"),
+                     ("restored sectors=1121", "restored sectors=1122"),
+                     ("before sectors=1121", "before sectors=1122"),
+                     ("after sectors=1121", "after sectors=1120")):
+            self.assertIn(a, text)
+            with self.subTest(change=a), self.assertRaises(RuntimeError):
+                validate(text.replace(a, b, 1))
+        for pos, value in [(0, 1), (1, 1), (2, 0), (2, 572500), (3, 0), (4, 1), (5, 1)]:
+            reads = [0, 572500, 169, 169, 0, 0]
+            reads[pos] = value
+            with self.subTest(pos=pos, value=value), self.assertRaises(RuntimeError):
+                validate("\n".join(self.registered_trace(reads)))
+
+    def test_registration_cannot_fall_back_to_a_writable_or_x86_disk(self):
+        for options in ([], ["--arm"], ["--frozen-home"], ["--arm", "--frozen-home", "--review"]):
+            argv = ["prologue", "--register", "--download", "--out", "unused", *options]
+            with patch.object(sys, "argv", argv), patch("sys.stderr", new=StringIO()), \
+                    patch.object(probe["subprocess"], "run") as run, self.assertRaises(SystemExit) as error:
+                probe["main"]()
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+
     def test_foss_review_rejects_wrong_file_content_and_code_execution(self):
         review = probe["apk_foss_review"]
         sha = probe["APK"][2]

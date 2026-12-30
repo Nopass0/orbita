@@ -85,6 +85,8 @@ pub(crate) struct Interface {
 
 pub(crate) struct Bootstrap {
     pub package: String,
+    #[cfg(feature = "storage")]
+    pub version_code: u64,
     pub attach: Option<Attachment>,
     loader: Option<SignedClassPath>,
     pub early: Option<Early>,
@@ -300,6 +302,8 @@ impl Bootstrap {
             attach,
             loader: None,
             package: report.package.clone(),
+            #[cfg(feature = "storage")]
+            version_code: report.version_code,
             verified: crate::VerifiedSignature {
                 certificate_sha256: report.verified.certificate_sha256,
                 file_sha256: report.verified.file_sha256,

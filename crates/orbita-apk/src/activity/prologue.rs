@@ -698,7 +698,7 @@ impl<'a> Event<'a> {
 }
 
 #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
-pub(crate) fn run(plan: Bootstrap) -> Result<(u32, String)> {
+pub(crate) fn run(plan: &Bootstrap) -> Result<(u32, String)> {
     // A real attached entry always requires its selected OrbitaFS version,
     // before compiling anything or invoking the native factory.
     #[cfg(feature = "storage")]
@@ -707,7 +707,7 @@ pub(crate) fn run(plan: Bootstrap) -> Result<(u32, String)> {
     }
     let image = Image::compile(&plan.methods)?;
     let mut executor = crate::native::begin(&image)?;
-    Event::new(&plan, &image, executor.as_mut()).run()
+    Event::new(plan, &image, executor.as_mut()).run()
 }
 
 #[cfg(test)]

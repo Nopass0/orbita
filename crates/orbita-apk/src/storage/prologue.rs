@@ -3,8 +3,10 @@ use super::*;
 use crate::dex::bootstrap::{Bootstrap, Origin};
 use orbita_fs::{AccessRequest, DesktopFiles};
 mod file;
+mod registration;
 pub(crate) use file::ProbeFile;
 use file::Selection;
+pub use registration::ProbeSession;
 type Check<T> = core::result::Result<T, SignatureError>;
 
 pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> Check<Bootstrap> {
@@ -12,6 +14,16 @@ pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) ->
     let (arg, attach) = arg
         .strip_prefix("--attach ")
         .map_or((arg, false), |p| (p, true));
+    prepare_file(fs, uid, cwd, arg, attach)
+}
+
+fn prepare_file(
+    fs: &mut MemoryVolume,
+    uid: u32,
+    cwd: &str,
+    arg: &str,
+    attach: bool,
+) -> Check<Bootstrap> {
     if arg.is_empty()
         || arg.len() > 1024
         || arg.contains(char::is_whitespace)
@@ -90,13 +102,18 @@ pub(crate) fn prepare(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) ->
     Ok(plan)
 }
 
-/// Run only the signed, closed Application prologue on the active desktop's
-/// literal APK. This command exists solely on opt-in test images. No review,
-/// installer or scripted shell path can call it.
+/// Register, open or forget a checked APK in the active test desktop.
+/// Only an explicit open or direct prologue command may enter native code.
+/// No review, ordinary installer or scripted shell path calls this entry.
 #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
-pub fn probe_command(fs: &mut MemoryVolume, uid: u32, cwd: &str, line: &str) -> (u32, String) {
-    let result = prepare(fs, uid, cwd, line)
-        .and_then(|plan| crate::activity::prologue::run(plan).map_err(SignatureError::from));
+pub fn probe_command(
+    session: &mut ProbeSession,
+    fs: &mut MemoryVolume,
+    uid: u32,
+    cwd: &str,
+    line: &str,
+) -> (u32, String) {
+    let result = session.dispatch(fs, uid, cwd, line, crate::activity::prologue::run);
     match result {
         Ok(result) => result,
         Err(error) => (1, format!("APK prologue refused {error}")),

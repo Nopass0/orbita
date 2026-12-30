@@ -100,6 +100,8 @@ pub fn start(board: Board) -> ! {
     };
     let local = shell(board, workers.count(), &mut storage);
     let mut desktop = Desktop::new(Box::new(Services {
+        #[cfg(feature = "test-android-bootstrap")]
+        apk_probe: Default::default(),
         local,
         credentials: Default::default(),
         storage,

@@ -97,6 +97,8 @@ pub(crate) struct KernelRefs {
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
+    #[cfg(feature = "test-android-bootstrap")]
+    apk_probe: orbita_apk::storage::ProbeSession,
     #[cfg(feature = "test-source-return")]
     terminal: crate::hosts::TerminalTiming,
     #[cfg(feature = "test-source-input")]
@@ -171,7 +173,9 @@ impl KernelPort {
         {
             // Only the graphical terminal supplies settings and its own cwd.
             let uid = env.login_uid().unwrap_or(1000);
-            let (status, report) = orbita_apk::storage::probe_command(fs, uid, env.cwd(), line);
+            let (status, report) = orbita_apk::storage::probe_command(
+                &mut self.apk_probe, fs, uid, env.cwd(), line,
+            );
             env.set_last_status(status);
             let lines: Vec<String> = report.lines().map(String::from).collect();
             for row in &lines { println!("{row}"); }
@@ -2016,6 +2020,8 @@ pub(crate) fn run(
     #[cfg(feature = "test-source-input")]
     let input_probe = Rc::new(crate::hosts::InputProbe::default());
     let port = KernelPort {
+        #[cfg(feature = "test-android-bootstrap")]
+        apk_probe: Default::default(),
         #[cfg(feature = "test-source-input")]
         input_probe: input_probe.clone(),
         #[cfg(feature = "test-source-return")]

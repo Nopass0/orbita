@@ -112,6 +112,18 @@ pub(super) fn migration(
     Ok(Some((name, Arc::new(bytes))))
 }
 
+// A separate registration gets no access to existing private records.
+#[cfg(any(
+    test,
+    all(
+        feature = "startup-probe",
+        any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
+    )
+))]
+pub(super) fn probe_vacant(fs: &MemoryVolume, id: &str) -> Result<bool> {
+    Ok(record(fs, &path(id)?)?.is_none())
+}
+
 // Keep the diagnostic independent of launch state. It receives no record
 // contents or file API. The caller already watches the exact APK version.
 #[cfg(any(

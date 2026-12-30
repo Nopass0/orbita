@@ -36,6 +36,8 @@ pub struct SignedStartup {
     pub reads: SignedReads,
     /// Untrusted package identifier from the authenticated manifest.
     pub package: String,
+    /// Exact major and minor version code from the authenticated manifest.
+    pub version_code: u64,
     /// Root DEX names validated in the ZIP. Only classes.dex was decoded.
     pub files: usize,
     /// Size of the decoded primary DEX, already released.
@@ -93,6 +95,7 @@ impl SignedStartup {
             verified,
             reads,
             package: info.id.clone(),
+            version_code: info.long_version_code(),
             files,
             dex_bytes: index.dex_bytes(),
             dex_capacity,

@@ -14,8 +14,8 @@ pub(crate) struct Origin {
 }
 pub(crate) struct Attachment {
     pub source: Origin,
-    // The selected version is revocable. Only an already installed
-    // version may supply ApplicationInfo paths.
+    // A registration grants the source path only. A private data path
+    // still requires the ordinary installation and its state checks.
     #[cfg(feature = "storage")]
     pub file: Option<crate::storage::prologue::ProbeFile>,
     pub method: Option<usize>,

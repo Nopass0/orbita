@@ -14,6 +14,8 @@ use orbita_ui::system::{
 };
 
 pub struct Services {
+    #[cfg(feature = "test-android-bootstrap")]
+    pub(super) apk_probe: orbita_apk::storage::ProbeSession,
     pub local: ShellPort,
     pub(super) credentials: super::accounts::Queue,
     pub storage: Option<Storage>,
@@ -255,7 +257,9 @@ impl SystemPort for Services {
         if let Some(storage) = &self.storage {
             storage.probe_disk("before");
         }
-        let (status, report) = orbita_apk::storage::probe_command(&mut self.local.fs, uid, cwd, line);
+        let (status, report) = orbita_apk::storage::probe_command(
+            &mut self.apk_probe, &mut self.local.fs, uid, cwd, line,
+        );
         if let Some(storage) = &self.storage {
             storage.probe_disk("after");
         }

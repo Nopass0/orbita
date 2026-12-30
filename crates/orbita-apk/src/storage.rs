@@ -17,7 +17,7 @@ use orbita_fs::{FileSource, FsError, MemoryVolume};
     feature = "startup-probe",
     any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))
 ))]
-pub use prologue::probe_command;
+pub use prologue::{ProbeSession, probe_command};
 pub(crate) use state::Binding;
 pub use state::{preferences, save_preferences};
 

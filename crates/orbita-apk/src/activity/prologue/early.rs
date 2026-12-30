@@ -1,5 +1,5 @@
 //! Event-private data for a checked static initializer. Object references
-//! are opaque native slots. Only a bound installation supplies path names.
+//! are opaque native slots. A registration can supply only its own sourceDir.
 use super::*;
 use crate::dex::{GroupOp, Member, SetOp};
 
@@ -135,7 +135,11 @@ impl Runtime {
         if actor != Value::ApplicationInfo(0) {
             return Err(Bad);
         }
-        installed(plan)?;
+        if matches!(member, Member::SourceDir) {
+            application_info(plan)?;
+        } else {
+            installed(plan)?;
+        }
         let (slot, path): (usize, fn(&str) -> Result<String>) = match member {
             Member::SourceDir => (0, files::source_path),
             Member::DataDir => (1, files::data_dir),
@@ -144,7 +148,7 @@ impl Runtime {
         if let Some(value) = self.paths[slot] {
             return Ok(value);
         }
-        // Resolve sourceDir on the exact installation before issuing its
+        // Resolve sourceDir on the exact version before issuing its
         // opaque name. Reuse checks revocation above without another I/O.
         #[cfg(feature = "storage")]
         if slot == 0 {
@@ -394,6 +398,19 @@ fn installed_file(plan: &Bootstrap) -> Result<&crate::storage::prologue::ProbeFi
         .ok_or(Error::Storage)
 }
 
+// A registration never substitutes for a regular install in the data
+// directory, class loader or MultiDex installation services.
+fn application_info(plan: &Bootstrap) -> Result<()> {
+    #[cfg(feature = "storage")]
+    {
+        let file = installed_file(plan)?;
+        if file.registered() {
+            return file.check();
+        }
+    }
+    installed(plan)
+}
+
 fn installed(plan: &Bootstrap) -> Result<()> {
     let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
     if crate::installed_path(&plan.package).as_deref() != Some(attach.source.path.as_str()) {
@@ -589,7 +606,7 @@ impl Event<'_> {
                     if input != [Value::Application] || frame.ip != 1 {
                         return Err(Bad);
                     }
-                    installed(self.plan)?;
+                    application_info(self.plan)?;
                     frame.result = Some(Value::ApplicationInfo(0));
                 } else if to == early.predicate {
                     if id != early.initializer || input.len() != 1 {
@@ -640,7 +657,7 @@ impl Event<'_> {
                 if owner != Value::ApplicationInfo(0) || frame.ip != 3 {
                     return Err(Bad);
                 }
-                installed(self.plan)?;
+                application_info(self.plan)?;
                 return Ok(Flow::Return(Some(owner)));
             }
             Op::Return(Some(r)) if id == early.predicate && !frame.caught_exception => {

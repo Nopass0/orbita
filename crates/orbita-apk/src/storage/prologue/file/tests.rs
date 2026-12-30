@@ -33,9 +33,9 @@ impl FileSource for Disk {
     }
 }
 
-#[test]
-#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
-fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
+const PATH: &str = "/home/user/Загрузки/Telegram.apk";
+
+fn volume() -> (MemoryVolume, Arc<Disk>) {
     let file = File::open(std::env::var_os("ORBITA_TELEGRAM_FOSS_APK").unwrap()).unwrap();
     let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
     assert_eq!(len, 125_978_938);
@@ -58,8 +58,16 @@ fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
     );
     fs.select_desktop_home(1000, [0; 16], false).unwrap();
     fs.create_dir_all("/home/user/Загрузки").unwrap();
-    let path = "/home/user/Загрузки/Telegram.apk";
-    fs.install_source(path, len, source.clone()).unwrap();
+    fs.install_source(PATH, len, source.clone()).unwrap();
+    (fs, source)
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
+    let (mut fs, source) = volume();
+    let len = source.len;
+    let path = PATH;
     let rev = fs.revision();
     let command = "apk-prologue --attach Загрузки/Telegram.apk";
     assert!(prepare(&mut fs, 1001, "/home/user", command).is_err());
@@ -121,5 +129,124 @@ fn verified_foss_range_reopens_the_authenticated_pages_without_installation() {
     std::println!(
         "{} {len} bytes, 6 DEX, 32710 classes, {reads:?}; ZIP end reread {trailer} B, 31 B across two pages in 131072 B, tamper rejected, no installation or entry",
         plan.package
+    );
+}
+
+#[test]
+#[ignore = "requires original ORBITA_TELEGRAM_FOSS_APK"]
+fn registered_foss_install_open_reopen_and_remove_keep_one_six_dex_source() {
+    const HOME: &str = "/home/user";
+    const ADD: &str = "apk-prologue --install Загрузки/Telegram.apk";
+    const OPEN: &str = "apk-prologue --open org.telegram.messenger.beta";
+    const REMOVE: &str = "apk-prologue --remove org.telegram.messenger.beta";
+    const REF: &str = "/home/user/Android/org.telegram.messenger.beta.ref";
+    let (mut fs, source) = volume();
+    let original = fs.stat_path(PATH).unwrap();
+    let mut session = ProbeSession::default();
+    let no_entry = |_: &Bootstrap| -> Result<(u32, String)> { panic!("not an open") };
+    assert!(
+        session
+            .dispatch(&mut fs, 1001, HOME, ADD, no_entry)
+            .is_err()
+    );
+    assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+    let (_, added) = session
+        .dispatch(&mut fs, 1000, HOME, ADD, no_entry)
+        .unwrap();
+    let receipt = fs.stat_path(REF).unwrap();
+    assert!(receipt.size_bytes < 256);
+    assert_eq!(fs.stat_path(PATH).unwrap(), original);
+    let initial = source.bytes.load(Ordering::Relaxed);
+    let inspect = |plan: &Bootstrap| -> Result<(u32, String)> {
+        let loader = plan.loader()?;
+        assert_eq!(
+            (plan.version_code, loader.files, loader.classes()),
+            (49279, 6, 32710)
+        );
+        assert_eq!(
+            loader.reads.verification_bytes + loader.reads.page_bytes,
+            initial
+        );
+        let attachment = plan.attach.as_ref().unwrap();
+        assert_eq!(attachment.source.path, PATH);
+        let file = attachment.file.as_ref().unwrap();
+        assert!(file.registered());
+        assert_eq!(file.installed_size(), Err(Error::Storage));
+        file.confirm()?;
+        Ok((0, "no native entry on host".into()))
+    };
+    let revision = fs.revision();
+    let mut bounded = 0;
+    for repeat in 1..=2 {
+        let before = source.bytes.load(Ordering::Relaxed);
+        let (_, report) = session
+            .dispatch(&mut fs, 1000, HOME, OPEN, inspect)
+            .unwrap();
+        assert!(report.contains("reused=true"));
+        bounded = source.bytes.load(Ordering::Relaxed) - before;
+        assert!((1..=3 * 65536).contains(&bounded));
+        assert_eq!(
+            source.bytes.load(Ordering::Relaxed),
+            initial + repeat * bounded
+        );
+    }
+    assert_eq!(fs.revision(), revision);
+    fs.select_desktop_home(1002, [1; 16], false).unwrap();
+    for uid in [1000, 1002] {
+        assert!(
+            session
+                .dispatch(&mut fs, uid, HOME, OPEN, no_entry)
+                .is_err()
+        );
+        assert!(
+            session
+                .dispatch(&mut fs, uid, HOME, REMOVE, no_entry)
+                .is_err()
+        );
+    }
+    let before = source.bytes.load(Ordering::Relaxed);
+    assert_eq!(before, initial + 2 * bounded);
+    fs.select_desktop_home(1000, [0; 16], true).unwrap();
+    fs.set_owner_path(PATH, 1002, 1002).unwrap();
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, OPEN, no_entry)
+            .is_err()
+    );
+    assert_eq!(source.bytes.load(Ordering::Relaxed), before);
+    fs.set_owner_path(PATH, 1000, 1000).unwrap();
+    let (_, report) = session
+        .dispatch(&mut fs, 1000, HOME, OPEN, inspect)
+        .unwrap();
+    assert!(report.contains("reused=false"));
+    assert_eq!(
+        source.bytes.load(Ordering::Relaxed) - before,
+        initial + bounded
+    );
+
+    // Replacing even the same backing file revokes the live views. Removal
+    // must not read, rewrite or unlink the replacement.
+    fs.install_source(PATH, source.len, source.clone()).unwrap();
+    let replaced = fs.stat_path(PATH).unwrap();
+    let reads = source.calls.load(Ordering::Relaxed);
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, OPEN, no_entry)
+            .is_err()
+    );
+    let (_, removed) = session
+        .dispatch(&mut fs, 1000, HOME, REMOVE, no_entry)
+        .unwrap();
+    assert!(
+        session
+            .dispatch(&mut fs, 1000, HOME, OPEN, no_entry)
+            .is_err()
+    );
+    assert_eq!(reads, source.calls.load(Ordering::Relaxed));
+    assert_eq!(fs.stat_path(PATH).unwrap(), replaced);
+    assert_eq!(fs.stat_path(REF), Err(FsError::NotFound));
+    std::println!(
+        "{added}\nrecord={} B, verification/index={initial} B, two opens={bounded} B each, fresh login requires full verification, switched owner and replaced file rejected\n{removed}",
+        receipt.size_bytes
     );
 }
