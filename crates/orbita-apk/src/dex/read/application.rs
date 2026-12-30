@@ -19,6 +19,8 @@ pub(crate) struct Application {
     // (method, continuation after sput-wide) in actual execution order.
     // The superclass completes its writes before a child can proceed.
     pub clock_stores: Vec<(usize, usize)>,
+    // Stores after the checked super calls, in base-to-child execution order.
+    pub handler_stores: Vec<(usize, usize)>,
     pub settings: Option<usize>,
     pub attach: Option<usize>,
     pub create: Option<usize>,
@@ -276,6 +278,7 @@ impl<'a> Chain<'a> {
         let mut terminal = Methods::default();
         let mut slot_prefixes = Vec::new();
         let mut clock_stores = Vec::new();
+        let mut handler_stores = Vec::new();
         let mut initializers = Vec::new();
         let mut entry = Methods::default();
         let mut public_attach = false;
@@ -391,6 +394,8 @@ impl<'a> Chain<'a> {
                         for (i, op) in method.ops.iter().enumerate() {
                             if matches!(op, Op::ApplicationNumber { store: true, .. }) {
                                 clock_stores.push((id, i + 1));
+                            } else if matches!(op, Op::StaticHandler { store: true, .. }) {
+                                handler_stores.push((id, i + 1));
                             }
                         }
                     }
@@ -436,11 +441,12 @@ impl<'a> Chain<'a> {
             init: entry.init.ok_or(Bad)?,
             settings: links.settings,
             number_owner: (!initializers.is_empty()
-                || links.inherited.has_application_numbers()
+                || links.inherited.has_application_values()
                 || links.settings.is_some())
             .then(|| Arc::new(())),
             initializers,
             clock_stores,
+            handler_stores,
             attach: entry.attach,
             create: entry.create,
             steps,
@@ -483,6 +489,7 @@ pub(super) fn context(name: &str, proto: &Proto) -> Result<Target> {
             | Call::AppInit
             | Call::AppAttach
             | Call::AppCreate
+            | Call::Looper(LooperOp::Context)
     ) {
         Ok(target)
     } else {
@@ -771,6 +778,45 @@ fn body_with_contexts(
             } if primary_create && values[usize::from(actor)] == Kind::OwnPackage => {
                 values[usize::from(dst)] = Kind::Other
             }
+            // A Handler can be published only by an onCreate body after its
+            // verified super call. Keep the uninitialized handle local.
+            Op::NewHandler(dst) if primary_create && usize::from(dst) < first => {
+                values[usize::from(dst)] = Kind::NewHandler
+            }
+            Op::Move(_, src) if values[usize::from(src)] == Kind::NewHandler => {
+                return Err(Error::Framework);
+            }
+            Op::Invoke {
+                target: Looper(op),
+                argc,
+                args,
+            } if primary_create => {
+                let actor = usize::from(args[0]);
+                match (op, argc) {
+                    (LooperOp::Main | LooperOp::Current, 0) => result = Kind::MainLooper,
+                    (LooperOp::Context, 1) if values[actor] == Kind::Context => {
+                        result = Kind::MainLooper
+                    }
+                    (LooperOp::Get, 1) if values[actor] == Kind::Handler => {
+                        result = Kind::MainLooper
+                    }
+                    (LooperOp::Construct, 1) if values[actor] == Kind::NewHandler => {
+                        values[actor] = Kind::Handler
+                    }
+                    (LooperOp::OnLooper, 2)
+                        if values[actor] == Kind::NewHandler
+                            && values[usize::from(args[1])] == Kind::MainLooper =>
+                    {
+                        values[actor] = Kind::Handler
+                    }
+                    _ => return Err(Error::Framework),
+                }
+            }
+            Op::StaticHandler {
+                store: true,
+                register,
+                ..
+            } if primary_create && values[usize::from(register)] == Kind::Handler => {}
             // A settings field never supplies the proof of a literal, a live
             // Context or an authorized path required by bootstrap services.
             Op::SettingsField {
@@ -965,6 +1011,102 @@ mod tests {
             let mut wrong = body;
             wrong[i] = bad;
             assert!(check(&wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn static_handler_requires_a_completed_main_constructor_after_super() {
+        let app = Methods {
+            init: Some(1),
+            attach: Some(2),
+            create: Some(3),
+            ..Default::default()
+        };
+        let base = call(Call::AppCreate, 3);
+        let new = Op::NewHandler(0);
+        let get = call(Call::Looper(LooperOp::Context), 3);
+        let main = Op::Result(1);
+        let init = Op::Invoke {
+            target: Call::Looper(LooperOp::OnLooper),
+            argc: 2,
+            args: [0, 1, 0, 0, 0],
+        };
+        let plain = call(Call::Looper(LooperOp::Construct), 0);
+        let store = |register| Op::StaticHandler {
+            field: 5,
+            register,
+            store: true,
+        };
+        let end = Op::Return(None);
+        let verify = |ops: &[Op]| app.validate(3, 4, ops, no_helpers);
+        let body = [base, new, get, main, init, store(0), end];
+        verify(&body).unwrap();
+        verify(&[base, new, plain, Op::Move(2, 0), store(2), end]).unwrap();
+        for op in [LooperOp::Main, LooperOp::Current] {
+            let current = Op::Invoke {
+                target: Call::Looper(op),
+                argc: 0,
+                args: [0; 5],
+            };
+            verify(&[base, new, current, main, init, store(0), end]).unwrap();
+        }
+        for denied in [
+            &[new, plain, store(0), base, end][..],
+            &[base, new, store(0), end],
+            &[base, new, init, store(0), end],
+            &[base, new, plain, plain, store(0), end],
+            &[base, new, Op::Move(2, 0), plain, store(2), end],
+            &[base, new, get, main, init, store(1), end],
+            &[base, new, get, main, Op::Const(1, 0), init, store(0), end],
+            &[base, Op::Const(0, 1), store(0), end],
+            &[
+                base,
+                new,
+                call(Call::Looper(LooperOp::Context), 0),
+                main,
+                init,
+                store(0),
+                end,
+            ],
+            &[base, new, plain, call(Call::GetClassLoader, 0), end],
+        ] {
+            assert!(verify(denied).is_err());
+        }
+        assert!(body_ops(Call::AppCreate, 4, 1, &body[1..6], no_helpers).is_err());
+        assert!(
+            app.validate(
+                1,
+                4,
+                &[call(Call::AppInit, 3), new, plain, store(0), end],
+                no_helpers
+            )
+            .is_err()
+        );
+        let attach = Op::Invoke {
+            target: Call::AppAttach,
+            argc: 2,
+            args: [2, 3, 0, 0, 0],
+        };
+        assert!(
+            app.validate(2, 4, &[attach, new, plain, store(0), end], no_helpers)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn static_handler_exports_require_a_public_class_and_mutable_static_declaration() {
+        for bad in [0, 1, 5, 7, 11, 13, 14, 15, 0x19, 0x109, 0x1009] {
+            assert!(owner::handler(1, bad).is_err());
+        }
+        for class in [0, 1, 0x11] {
+            for visibility in [0, 1, 2, 4] {
+                for extra in [0, 0x40] {
+                    assert_eq!(
+                        owner::handler(class, 8 | visibility | extra),
+                        Ok(Field::ApplicationHandler(class & visibility & 1 != 0))
+                    );
+                }
+            }
         }
     }
 

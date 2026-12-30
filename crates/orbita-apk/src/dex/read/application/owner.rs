@@ -7,6 +7,15 @@ use Error::Framework as Unsupported;
 
 pub(in crate::dex::read) const MAX_SLOTS: usize = 8;
 
+// Only a mutable static field with an optional volatile modifier. Reads
+// from another class also require both declarations to be public.
+pub(in crate::dex::read) fn handler(class: usize, access: usize) -> Result<Field> {
+    if !matches!(access & !0x40, 8 | 9 | 10 | 12) {
+        return Err(Unsupported);
+    }
+    Ok(Field::ApplicationHandler(class & access & 1 != 0))
+}
+
 pub(in crate::dex::read) fn slot(owner: &str, ty: &str, access: usize) -> Result<Field> {
     // Mutable static, with optional visibility and volatile. No encoded
     // values, class initializer or concurrent application code at this point.

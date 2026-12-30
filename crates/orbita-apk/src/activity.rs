@@ -859,6 +859,9 @@ impl State {
             if !app.clock_stores.is_empty() {
                 self.numbers.begin_clocks(p)?;
             }
+            if !app.handler_stores.is_empty() {
+                self.numbers.begin_handlers(p)?;
+            }
             self.application_creating = true;
         }
         Ok(())
@@ -1780,6 +1783,14 @@ impl State {
                     field,
                 } => {
                     self.numbers.access(p, frame, field, register, store)?;
+                }
+                Op::StaticHandler {
+                    field,
+                    register,
+                    store,
+                } => {
+                    self.numbers
+                        .handler(p, frame, field, register, store, &self.main_queue)?;
                 }
                 Op::StaticContext {
                     store,

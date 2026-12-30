@@ -12,22 +12,8 @@ pub(super) enum Phase {
 }
 
 impl Values {
-    fn clock_owner(&mut self, p: &Program) -> Result<&mut Cells> {
-        let app = p.application.as_ref().ok_or(Bad)?;
-        let cells = self.0.as_mut().and_then(Arc::get_mut).ok_or(Bad)?;
-        if cells.published
-            || cells.next != app.initializers.len()
-            || cells.previous != 0
-            || matches!(cells.settings, settings::Settings::Running { .. })
-            || !Arc::ptr_eq(&cells.owner, app.number_owner.as_ref().ok_or(Bad)?)
-        {
-            return Err(Bad);
-        }
-        Ok(cells)
-    }
-
     pub(in crate::activity) fn begin_clocks(&mut self, p: &Program) -> Result<()> {
-        let cells = self.clock_owner(p)?;
+        let cells = self.startup_owner(p)?;
         if cells.clock != Phase::Inactive {
             return Err(Bad);
         }
@@ -45,7 +31,7 @@ impl Values {
             return Ok(());
         }
         let app = p.application.as_ref().ok_or(Bad)?;
-        let cells = self.clock_owner(p)?;
+        let cells = self.startup_owner(p)?;
         let (Phase::Waiting(next), Value::Long(n)) = (cells.clock, sample) else {
             return Err(Bad);
         };
@@ -67,7 +53,7 @@ impl Values {
         reg: u8,
     ) -> Result<()> {
         let app = p.application.as_ref().ok_or(Bad)?;
-        let cells = self.clock_owner(p)?;
+        let cells = self.startup_owner(p)?;
         let Phase::Sampled(next, n) = cells.clock else {
             return Err(Bad);
         };

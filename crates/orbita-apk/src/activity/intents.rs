@@ -374,7 +374,13 @@ impl State {
             }),
             instances: Vec::new(),
             listener_owner: (!p.listeners.is_empty()).then(|| Arc::new(())),
-            main_queue: Default::default(),
+            // A child can use a published Application Handler. Its messages
+            // still belong to this screen and are never copied from a parent.
+            main_queue: looper::Queue::new(
+                running
+                    .as_ref()
+                    .map_or(0, |(_, fields)| fields.last_handler()),
+            ),
             web: Default::default(),
             camera: Default::default(),
             media: None,

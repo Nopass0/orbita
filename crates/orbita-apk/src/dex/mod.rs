@@ -284,6 +284,7 @@ pub(super) enum Field {
     ApplicationSlot(SlotType),
     // Cross-owner reads require both a public class and a public field.
     ApplicationNumber(ApplicationNumber, bool),
+    ApplicationHandler(bool),
     Settings(SettingsField, bool),
     Device(crate::device::Property),
     Label(&'static str),
@@ -616,6 +617,11 @@ pub(super) enum Op {
     Class(u8, ClassId),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
+    StaticHandler {
+        register: u8,
+        field: u16,
+        store: bool,
+    },
     ApplicationNumber {
         store: bool,
         register: u8,

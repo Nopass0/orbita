@@ -649,6 +649,18 @@ impl Compiler<'_> {
                     let index = take()?;
                     let field = self.fields.get(usize::from(index)).ok_or(Bad)?;
                     match (code, field) {
+                        (0x62 | 0x69, Field::ApplicationHandler(public)) => {
+                            let store = code == 0x69;
+                            let owner = *self.field_owners.get(usize::from(index)).ok_or(Bad)?;
+                            if owner != self.owner && (store || !*public) {
+                                return Err(Error::Framework);
+                            }
+                            Op::StaticHandler {
+                                register: a()?,
+                                field: index,
+                                store,
+                            }
+                        }
                         (op, Field::ApplicationNumber(kind, public)) => {
                             let store = op == kind.read() + 7;
                             let own =
@@ -837,6 +849,7 @@ impl Compiler<'_> {
                                     | Field::AppContext
                                     | Field::ApplicationSlot(_)
                                     | Field::ApplicationNumber(..)
+                                    | Field::ApplicationHandler(_)
                                     | Field::Settings(..)
                                     | Field::Utf8
                                     | Field::Device(_)
@@ -1720,6 +1733,31 @@ mod tests {
             (0x0378, 0),
         ] {
             assert!(compile(invoke, packed, 0x0c, width, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn static_handler_prevents_foreign_writes_and_non_object_access() {
+        let decode = |word, public, owner| {
+            typed(
+                &[word, 0, 0x0e],
+                &[Field::ApplicationHandler(public)],
+                &[],
+                &[],
+                &[owner],
+                &[],
+                None,
+            )
+        };
+        for public in [false, true] {
+            for (op, store) in [(0x62, false), (0x69, true)] {
+                assert!(matches!(decode(op,public,0).unwrap()[0],
+                    Op::StaticHandler {register:0,field:0,store:s} if s == store));
+                assert_eq!(decode(op, public, 1).is_ok(), public && !store);
+            }
+            for bad in [0x60, 0x61, 0x63, 0x67, 0x68, 0x6a, 0x54, 0x5b] {
+                assert!(decode(bad, public, 0).is_err());
+            }
         }
     }
 

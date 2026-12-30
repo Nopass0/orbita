@@ -1,5 +1,5 @@
-//! Resolve the clock and long append references in ApplicationLoader, then
-//! lower two complete methods that use this same builder overload. Never
+//! Resolve the clock and Handler references in ApplicationLoader, then
+//! lower complete methods from the same signed module. Never
 //! re-enter onCreate in its middle or issue a launchable program here.
 use super::*;
 use crate::dex::{CatalogOp, Clock, LooperOp, Member, StringOp, catalog, strings::BUILDER};
@@ -10,6 +10,8 @@ const HANDLER: &str = "Landroid/os/Handler;";
 const LOOPER: &str = "Landroid/os/Looper;";
 const CLOCK: &str = "Landroid/os/SystemClock;";
 const PM: &str = "Landroid/content/pm/PackageManager;";
+const TASK: &str = "(Ljava/lang/Runnable;)V";
+const LATER: &str = "(Ljava/lang/Runnable;J)V";
 const FORMAT: &str = "(JI)Ljava/lang/String;";
 const PART: &str = "(Ljava/lang/StringBuilder;J)V";
 
@@ -58,6 +60,9 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
         ),
         (328, HANDLER, "<init>", "(Landroid/os/Looper;)V"),
+        (330, HANDLER, "post", "(Ljava/lang/Runnable;)Z"),
+        (331, HANDLER, "postDelayed", "(Ljava/lang/Runnable;J)Z"),
+        (332, HANDLER, "removeCallbacks", TASK),
         (345, CLOCK, "elapsedRealtime", "()J"),
         (1203, BUILDER, "<init>", "()V"),
         (1210, BUILDER, "append", "(I)Ljava/lang/StringBuilder;"),
@@ -69,6 +74,9 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
         ),
         (1233, BUILDER, "toString", "()Ljava/lang/String;"),
+        (9095, UTIL, "cancelRunOnUIThread", TASK),
+        (9347, UTIL, "runOnUIThread", TASK),
+        (9348, UTIL, "runOnUIThread", LATER),
         (9154, UTIL, "formatTimerDurationFast", FORMAT),
         (9306, UTIL, "normalizeTimePart", PART),
     ] {
@@ -149,6 +157,18 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             owners[field] = d.u16(row).unwrap();
             assert_eq!(owners[field], owner);
             fields[field] = numbers::field(ty, flags, access).unwrap();
+        } else if field == op(154) {
+            let row = table.at(field).unwrap();
+            let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
+            let name = symbols.symbol(d.word(row + 4).unwrap()).unwrap();
+            assert_eq!(
+                (field, ty, access, name.as_str()),
+                (772, HANDLER, 0x49, "applicationHandler")
+            );
+            owners[field] = d.u16(row).unwrap();
+            assert_eq!(owners[field], owner);
+            fields[field] = owner::handler(flags, access).unwrap();
+            assert_eq!(fields[field], Field::ApplicationHandler(true));
         } else if field == op(55) {
             let row = table.at(field).unwrap();
             let ty = unit.class(d.u16(row + 2).unwrap()).unwrap();
@@ -294,21 +314,14 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
     );
 
     // This follows native library setup and logging in the original code.
-    // Inspect the unchanged Handler constructor without entering onCreate or
-    // substituting a value for the subsequent static field.
+    // Inspect the unchanged Handler constructor and static store without
+    // entering onCreate or substituting a value for any field.
     assert_eq!(unit.class(op(143)).unwrap(), HANDLER);
     assert_eq!(
         [142, 144, 145, 147, 151, 153, 154].map(op),
         [0x22, 0x262, 771, 101, 328, 0x69, 772]
     );
-    let row = table.at(op(154)).unwrap();
-    assert_eq!(unit.class(d.u16(row).unwrap()).unwrap(), APP);
-    assert_eq!(unit.class(d.u16(row + 2).unwrap()).unwrap(), HANDLER);
-    assert_eq!(
-        symbols.symbol(d.word(row + 4).unwrap()).unwrap(),
-        "applicationHandler"
-    );
-    let (init, guard) = inspect(d.at(code + 2 * 142, 2 * (153 - 142)).unwrap());
+    let (init, guard) = inspect(d.at(code + 2 * 142, 2 * (155 - 142)).unwrap());
     assert!(guard.is_none());
     assert!(matches!(
         init.as_slice(),
@@ -330,27 +343,46 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
                 argc: 2,
                 args: [0, 2, ..]
             },
+            Op::StaticHandler {
+                store: true,
+                register: 0,
+                field: 772
+            }
         ]
     ));
-    std::println!("verified Handler 9446 pc 142..153, context 771, no partial entry");
+    std::println!("verified Handler 9446 pc 142..155, context 771, field 772, no partial entry");
 
     let part = util.method("normalizeTimePart", PART).unwrap();
     let format = util.method("formatTimerDurationFast", FORMAT).unwrap();
     assert!(part.direct && format.direct && part.access == 9 && format.access == 9);
     assert_eq!((part.id, format.id), (9306, 9154));
-    targets[usize::from(part.id)] = Target {
-        call: Call::Local(usize::from(part.id)),
-        is_static: true,
-        argc: 3,
-        returns: false,
-    };
-    for (method, registers, pairs, count) in [(part, 6, 0b10, 20), (format, 12, 1, 71)] {
+    let cancel = util.method("cancelRunOnUIThread", TASK).unwrap();
+    let post = util.method("runOnUIThread", TASK).unwrap();
+    let later = util.method("runOnUIThread", LATER).unwrap();
+    assert_eq!((cancel.id, post.id, later.id), (9095, 9347, 9348));
+    for target in [&part, &later] {
+        assert!(target.direct && target.access == 9);
+        targets[usize::from(target.id)] = Target {
+            call: Call::Local(usize::from(target.id)),
+            is_static: true,
+            argc: 3,
+            returns: false,
+        };
+    }
+    for (method, registers, params, outs, pairs, count) in [
+        (part, 6, 3, 3, 0b10, 20),
+        (format, 12, 3, 3, 1, 71),
+        (cancel, 2, 1, 2, 0, 11),
+        (post, 3, 1, 3, 0, 6),
+        (later, 6, 3, 4, 0b10, 23),
+    ] {
+        assert!(method.direct && method.access == 9);
         let id = usize::from(method.id);
         let at = method.code_offset.unwrap();
         assert_eq!(method.code_units, count);
         assert_eq!(
             [0, 2, 4, 6].map(|n| d.u16(at + n).unwrap()),
-            [registers, 3, 3, 0]
+            [registers, params, outs, 0]
         );
         let m = &unit.methods[id];
         assert_eq!(widths[m.signature].pairs(true), pairs);
@@ -366,14 +398,14 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             file_callback: false,
             screens: &Default::default(),
             methods: &unit.methods,
-            field_owners: &[],
+            field_owners: &owners,
             inherited: None,
             words: d.at(at + 16, 2 * count).unwrap(),
             registers: registers as u8,
-            outs: 3,
+            outs: outs as u8,
             types: &types,
             targets: &targets,
-            fields: &[],
+            fields: &fields,
             strings: &unit.strings,
             returns: id == 9154,
             wide_return: false,
@@ -382,6 +414,9 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         .compile(None)
         .unwrap();
         assert!(guard.is_none());
+        if matches!(id, 9095 | 9347 | 9348) {
+            check_task(id, &ops);
+        }
         let mut labels = Vec::new();
         let mut calls = Vec::new();
         let mut appends = Vec::new();
@@ -405,7 +440,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
             assert_eq!(labels, [",", ":"]);
             assert_eq!(calls, [[0, 7, 8], [0, 1, 2], [0, 1, 2]]);
             assert_eq!(appends, [[0, 7, 8], [0, 3, 4]]);
-        } else {
+        } else if id == 9306 {
             assert_eq!(labels, ["0"]);
             assert!(calls.is_empty());
             assert_eq!(appends, [[3, 4, 5], [3, 4, 5]]);
@@ -417,6 +452,7 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
                 matches!(
                     op,
                     Op::Label(..)
+                        | Op::StaticHandler { .. }
                         | Op::NewBuilder(_)
                         | Op::Invoke { .. }
                         | Op::Result(_)
@@ -427,17 +463,106 @@ pub(super) fn check(index: &DexIndex<'_>, unit: &Tables<'_>) {
         let body = Method {
             guard,
             registers: registers as u8,
-            params: 3,
+            params: params as u8,
             pairs,
             ops,
         };
         let sizes = crate::native::method_sizes(body, services);
-        let expected = if id == 9154 {
-            (30, (1534, 1616))
-        } else {
-            (10, (341, 392))
+        let (kind, expected) = match id {
+            9154 => ("timer", (30, (1534, 1616))),
+            9306 => ("timer", (10, (341, 392))),
+            9095 => ("task", (6, (138, 188))),
+            9347 => ("task", (3, (99, 116))),
+            9348 => ("task", (12, (409, 480))),
+            _ => unreachable!(),
         };
         assert_eq!((n, sizes), expected);
-        std::println!("verified timer {id} ops={n} x86_64/aarch64={sizes:?}");
+        std::println!("verified {kind} {id} ops={n} x86_64/aarch64={sizes:?}");
     }
+}
+
+fn check_task(id: usize, ops: &[Op]) {
+    use crate::dex::Long;
+    use LooperOp::*;
+    use Op::*;
+    let read = |op| {
+        matches!(
+            op,
+            StaticHandler {
+                register: 0,
+                field: 772,
+                store: false
+            }
+        )
+    };
+    if id == 9347 {
+        assert!(matches!(
+            ops,
+            [
+                Op::Long(Long::Const(0, 0)),
+                Invoke {
+                    target: Call::Local(9348),
+                    argc: 3,
+                    args: [2, 0, 1, ..]
+                },
+                Return(None),
+            ]
+        ));
+        return;
+    }
+    assert!(read(ops[0]));
+    assert!(matches!(
+        ops[1],
+        If {
+            condition: 1,
+            left: 0,
+            right: None,
+            target: 3
+        }
+    ));
+    assert!(matches!(ops[2], Return(None)));
+    if id == 9095 {
+        assert!(read(ops[3]));
+        assert!(matches!(
+            &ops[4..],
+            [
+                Invoke {
+                    target: Call::Looper(Remove),
+                    argc: 2,
+                    args: [0, 1, ..]
+                },
+                Return(None),
+            ]
+        ));
+        return;
+    }
+    assert_eq!(id, 9348);
+    assert!(read(ops[6]) && read(ops[9]));
+    assert!(matches!(
+        &ops[3..],
+        [
+            Op::Long(Long::Const(0, 0)),
+            Op::Long(Long::Compare(2, 4, 0)),
+            If {
+                condition: 1,
+                left: 2,
+                right: None,
+                target: 9
+            },
+            StaticHandler { .. },
+            Invoke {
+                target: Call::Looper(Post),
+                argc: 2,
+                args: [0, 3, ..]
+            },
+            Goto(11),
+            StaticHandler { .. },
+            Invoke {
+                target: Call::Looper(Delayed),
+                argc: 4,
+                args: [0, 3, 4, 5, ..]
+            },
+            Return(None),
+        ]
+    ));
 }

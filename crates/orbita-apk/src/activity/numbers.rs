@@ -1,4 +1,4 @@
-//! Application primitive fields live for one process. Initializers run
+//! Application scalars and checked Handler IDs live for one process. Initializers run
 //! before construction. A checked onCreate may record its clock samples.
 //! Nested Activities share the completed values and cannot mutate them.
 //! Relaunching creates an independent set of cells.
@@ -9,12 +9,15 @@ use crate::dex::{ApplicationNumber as Kind, Component};
 pub(super) struct Values(Option<Arc<Cells>>);
 
 mod clock;
+mod handler;
 mod settings;
 
 #[derive(Clone)]
 struct Cells {
     settings: settings::Settings,
     clock: clock::Phase,
+    next_handler_store: Option<usize>,
+    last_handler: u32,
     owner: Arc<()>,
     next: usize,
     previous: usize,
@@ -48,6 +51,8 @@ impl Values {
             next: 0,
             previous: 0,
             clock: clock::Phase::Inactive,
+            next_handler_store: None,
+            last_handler: 0,
             published: false,
             values: vec![0; p.fields.len()],
         }))))
@@ -74,7 +79,9 @@ impl Values {
         } else {
             clock::Phase::Waiting(app.clock_stores.len())
         };
-        if cells.clock != expected {
+        if cells.clock != expected
+            || cells.next_handler_store.unwrap_or(0) != app.handler_stores.len()
+        {
             return Err(Bad);
         }
         cells.clock = clock::Phase::Inactive;
@@ -97,6 +104,20 @@ impl Values {
             }
         }
         Ok(app.initializers.first().copied())
+    }
+
+    fn startup_owner(&mut self, p: &Program) -> Result<&mut Cells> {
+        let app = p.application.as_ref().ok_or(Bad)?;
+        let cells = self.0.as_mut().and_then(Arc::get_mut).ok_or(Bad)?;
+        if cells.published
+            || cells.next != app.initializers.len()
+            || cells.previous != 0
+            || matches!(cells.settings, settings::Settings::Running { .. })
+            || !Arc::ptr_eq(&cells.owner, app.number_owner.as_ref().ok_or(Bad)?)
+        {
+            return Err(Bad);
+        }
+        Ok(cells)
     }
 
     // Only the next verified store or return may resume a static frame.

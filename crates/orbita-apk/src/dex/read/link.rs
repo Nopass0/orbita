@@ -291,6 +291,7 @@ impl Bases {
                 Op::Label(_, text) => *text += self.strings,
                 Op::Field { field, .. }
                 | Op::ApplicationNumber { field, .. }
+                | Op::StaticHandler { field, .. }
                 | Op::SettingsField { field, .. }
                 | Op::SettingsContext { field, .. } => *field = inherited.slot(*field, self.fields),
                 Op::ReadListener { field, .. }

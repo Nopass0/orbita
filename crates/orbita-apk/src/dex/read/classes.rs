@@ -584,6 +584,9 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 let kind = match (is_static, member.ty) {
+                    (true, looper::HANDLER) if application => {
+                        application::owner::handler(flags, access)?
+                    }
                     (true, ty @ ("I" | "Z" | "J")) if application => {
                         application::numbers::field(ty, flags, access)?
                     }

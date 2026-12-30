@@ -18,6 +18,17 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn new(handlers: u32) -> Self {
+        Self {
+            handlers,
+            messages: Vec::new(),
+        }
+    }
+
+    pub(super) fn contains(&self, id: u32) -> bool {
+        (1..=self.handlers).contains(&id)
+    }
+
     pub(super) fn allocate(&mut self) -> Result<Value> {
         self.handlers = self.handlers.checked_add(1).ok_or(Error::Budget)?;
         Ok(Value::NewHandler(self.handlers))
@@ -57,7 +68,7 @@ impl State {
             (Context, [Value::Application | Value::BaseContext]) => Value::MainLooper,
             (Construct, [Value::NewHandler(id)])
             | (OnLooper, [Value::NewHandler(id), Value::MainLooper])
-                if (1..=self.main_queue.handlers).contains(id) =>
+                if self.main_queue.contains(*id) =>
             {
                 let mut replaced = false;
                 for slot in &mut frame.regs {
@@ -71,11 +82,9 @@ impl State {
                 }
                 return Ok(None);
             }
-            (Get, [Value::Handler(id)]) if (1..=self.main_queue.handlers).contains(id) => {
-                Value::MainLooper
-            }
+            (Get, [Value::Handler(id)]) if self.main_queue.contains(*id) => Value::MainLooper,
             (Post | Delayed | AtTime | Remove | Has, [Value::Handler(id), callback, tail @ ..])
-                if (1..=self.main_queue.handlers).contains(id) =>
+                if self.main_queue.contains(*id) =>
             {
                 let task = budget.task(p, self, *callback)?;
                 let same = |m: &Message| m.handler == *id && Arc::ptr_eq(&m.task, &task);

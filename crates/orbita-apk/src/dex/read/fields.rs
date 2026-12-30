@@ -67,7 +67,9 @@ impl<'a> Catalog<'a> {
         for (i, &kind) in syms.fields.iter().enumerate() {
             let Some(kind) = kind else { continue };
             let public = match kind {
-                Field::ApplicationNumber(_, public) | Field::Settings(_, public) => public,
+                Field::ApplicationNumber(_, public)
+                | Field::ApplicationHandler(public)
+                | Field::Settings(_, public) => public,
                 Field::ApplicationSlot(SlotType::Context) if syms.public_contexts.contains(&i) => {
                     true
                 }
@@ -116,10 +118,13 @@ impl<'a> Catalog<'a> {
         Ok(())
     }
 
-    pub(super) fn has_application_numbers(&self) -> bool {
-        self.members
-            .values()
-            .any(|m| matches!(m.kind, Field::ApplicationNumber(..)))
+    pub(super) fn has_application_values(&self) -> bool {
+        self.members.values().any(|m| {
+            matches!(
+                m.kind,
+                Field::ApplicationNumber(..) | Field::ApplicationHandler(_)
+            )
+        })
     }
 
     // Both field resolution and lifecycle dispatch use only the APK-local
@@ -168,7 +173,9 @@ impl<'a> Catalog<'a> {
             && let Some(read) = match member.kind {
                 Field::ApplicationNumber(kind, _) => Some(kind.read()),
                 Field::Settings(kind, _) => Some(kind.read()),
-                Field::ApplicationSlot(SlotType::Context) => Some(0x62),
+                Field::ApplicationSlot(SlotType::Context) | Field::ApplicationHandler(_) => {
+                    Some(0x62)
+                }
                 _ => None,
             }
         {
