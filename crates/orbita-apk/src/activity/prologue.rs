@@ -14,6 +14,7 @@ use crate::{
 };
 use core::fmt::Write;
 
+mod create;
 mod early;
 #[cfg(all(test, feature = "stream-launch"))]
 pub(crate) use early::checked_reference_paths;
@@ -29,6 +30,13 @@ pub(crate) fn startup_property(name: &str) -> Result<Option<&'static str>> {
 pub enum StreamStop {
     /// The Application was attached. The next callback is not available.
     Attached,
+    /// Manifest providers still need to start before Application.onCreate.
+    Providers {
+        /// Active declarations. No provider has been published or entered.
+        count: usize,
+    },
+    /// The entire onCreate callback returned. No Activity has been entered.
+    Created,
     /// The verified code reached a method with no executable binding.
     Dependency {
         /// Method number in the primary DEX.
@@ -70,6 +78,11 @@ enum Phase {
     Bound,
     Utility,
     Attached,
+    ProvidersPending,
+    CreationPending,
+    Creating,
+    SuperCreated,
+    Created,
     Blocked,
     Failed,
 }
@@ -191,7 +204,16 @@ impl<'a> Event<'a> {
             }
         }
         let stop = match (&self.phase, self.plan.attach.as_ref()) {
-            (Phase::Attached, Some(_)) => Some(StreamStop::Attached),
+            (Phase::Attached, Some(_)) => {
+                let stop = self.after_attach()?;
+                if matches!(
+                    stop,
+                    StreamStop::Providers { .. } | StreamStop::Dependency { .. }
+                ) {
+                    status = 2;
+                }
+                Some(stop)
+            }
             (Phase::Blocked, Some(a)) => {
                 let p = a.pending.as_ref().ok_or(Bad)?;
                 Some(StreamStop::Dependency {
@@ -345,6 +367,11 @@ impl<'a> Event<'a> {
                     early::Flow::Return(value) => return Ok(value),
                 }
             }
+            if self.phase == Phase::SuperCreated && !matches!(op, Op::Result(_)) {
+                // DEX may discard a non-void call's result. Its value may
+                // only be consumed by the immediately following move-result.
+                frame.result = None;
+            }
             match op {
                 Op::Invoke { target, argc, args } => {
                     let mut values = [Value::Int(0); 5];
@@ -416,6 +443,9 @@ impl<'a> Event<'a> {
     ) -> Result<Option<Value>> {
         let plan = self.plan;
         let factory = &plan.factory;
+        if matches!(self.phase, Phase::Creating | Phase::SuperCreated) {
+            return self.create_service(id, target, args);
+        }
         match target {
             Call::FactoryInit
                 if id == factory.init
@@ -737,6 +767,29 @@ impl<'a> Event<'a> {
                 (Phase::Attached, _) => {
                     out.push_str("APK prologue attachBaseContext returned. No installation, permissions or Activity.");
                 }
+                (Phase::ProvidersPending, _) => {
+                    let names = &attach.lifecycle.as_ref().ok_or(Bad)?.providers;
+                    write!(out,"APK prologue providers={} pending before Application.onCreate. No provider or Activity.",names.len()).map_err(|_| Bad)?;
+                }
+                (Phase::CreationPending, _) => {
+                    let target = attach
+                        .lifecycle
+                        .as_ref()
+                        .and_then(|l| l.callback.as_ref())
+                        .ok_or(Bad)?;
+                    write!(
+                        out,
+                        "APK prologue unresolved method={} {}->onCreate()V. No Activity.",
+                        target.id,
+                        target.owner.escape_default()
+                    )
+                    .map_err(|_| Bad)?;
+                }
+                (Phase::Created, _) => {
+                    out.push_str(
+                        "APK prologue Application.onCreate returned. No permissions or Activity.",
+                    );
+                }
                 _ => return Err(Bad),
             }
         } else {
@@ -785,6 +838,9 @@ mod tests {
     use super::*;
     use crate::dex::bootstrap::Slot;
     use crate::native::{Entry, Slots, Trap};
+    #[cfg(feature = "storage")]
+    mod create;
+
     const APP: &[u8] = include_bytes!("../../tests/application/Application.apk");
     fn fixture() -> Bootstrap {
         Bootstrap::read_at(APP.len(), |at, out| {

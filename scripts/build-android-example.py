@@ -62,6 +62,7 @@ EXAMPLES = {
     "bootslots": ("BootSlots", "HomeActivity"),
     "sessionowner": ("SessionOwner", "HomeActivity"),
     "typenames": ("TypeNames", "NameActivity"),
+    "factorytypes": ("FactoryTypes", "NameActivity"),
     "classpath": ("ClassPath", "LookupActivity"),
     "classlinks": ("ClassLinks", "LinkActivity"),
     "notebook": ("Notebook", "HomeActivity"),
@@ -167,9 +168,14 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         startup = {"apkread": "read", "apklist": "list"}.get(example)
         if startup:
             example = "apkpaths"
+        factory_types = example == "factorytypes"
+        if factory_types:
+            example = "typenames"
         source = SRC.parent / example
         name = EXAMPLES[example][1]
         manifest = source / ("AliasManifest.xml" if alias else "AndroidManifest.xml")
+        if factory_types:
+            manifest = source / "FactoryManifest.xml"
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         if non_final_ids:
@@ -216,6 +222,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "Helper.java")
         if example == "typenames":
             classes.append(source / "NameApplication.java")
+            if factory_types:
+                classes.append(SRC.parent / "application" / "JournalFactory.java")
         if example == "apkpaths":
             classes.append((source / startup if startup else source) / "PathApplication.java")
         if example == "bootslots":
@@ -308,6 +316,13 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         elif example == "launchbase":
             groups = [sorted(classes_dir.glob("*.class")),
                       sorted((classes_dir.parent / "bootstrap").glob("*.class"))]
+        elif factory_types:
+            # Include the actual factory and full Application callback in
+            # the primary DEX. The Activity and its resources stay in DEX 2.
+            app_class = classes_dir / "NameApplication.class"
+            dex_classes.remove(app_class)
+            groups = [[classes_dir.parent / "application/JournalFactory.class", app_class],
+                      dex_classes]
         elif multidex or example in {"stepsapp", "launchcount", "bootslots", "sessionowner", "typenames", "classpath", "classlinks", "intervals", "blocks", "pnginfo"}:
             other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
             if other.parent == classes_dir:
@@ -474,6 +489,8 @@ if __name__ == "__main__":
                          help="compare class literals with cross-DEX loader and method references")
     samples.add_argument("--class-path", action="store_const", dest="example", const="classpath",
                          help="resolve class loader names across DEX files")
+    samples.add_argument("--factory-types", action="store_const", dest="example", const="factorytypes",
+                         help="build TypeNames with JournalFactory and the Application in DEX 1")
     samples.add_argument("--type-names", action="store_const", dest="example", const="typenames",
                          help="check Activity and Application class names across two DEX files")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",

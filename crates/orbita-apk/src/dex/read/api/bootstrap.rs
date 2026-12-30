@@ -7,6 +7,8 @@ use alloc::vec;
 
 #[path = "attach.rs"]
 mod attach;
+#[path = "create.rs"]
+mod create;
 pub(crate) use attach::{Attachment, Origin};
 #[path = "early.rs"]
 mod early;
@@ -136,8 +138,8 @@ impl Bootstrap {
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
         let (plan, loader, pages) =
-            SignedClassPath::prepare_application(origin.size, read, |report, index| {
-                Self::link_profile(report, index, Some(origin))
+            SignedClassPath::prepare_application(origin.size, read, |report, index, providers| {
+                Self::link_profile(report, index, Some(origin), Some(providers))
             })?;
         plan.bind_loader(loader, pages)
     }
@@ -149,8 +151,8 @@ impl Bootstrap {
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> core::result::Result<(Self, crate::signature::PageSeal), SignatureError> {
         let (plan, loader, pages) =
-            SignedClassPath::reviewed_application(proof, read, |report, index| {
-                Self::link_profile(report, index, Some(origin))
+            SignedClassPath::reviewed_application(proof, read, |report, index, providers| {
+                Self::link_profile(report, index, Some(origin), Some(providers))
             })?;
         plan.bind_loader(loader, pages)
     }
@@ -203,12 +205,13 @@ impl Bootstrap {
         )
     ))]
     fn link(report: &SignedStartup, index: &DexIndex<'_>) -> Result<Self> {
-        Self::link_profile(report, index, None)
+        Self::link_profile(report, index, None, None)
     }
     fn link_profile(
         report: &SignedStartup,
         index: &DexIndex<'_>,
         source: Option<Origin>,
+        providers: Option<Vec<String>>,
     ) -> Result<Self> {
         let factory = report
             .entries
@@ -474,6 +477,9 @@ impl Bootstrap {
         }
         if let Some(early) = &plan.early {
             early.complete()?;
+        }
+        if let Some(names) = providers {
+            create::link(&mut plan, &chain, names, index, &unit, remaining)?;
         }
         Ok(plan)
     }

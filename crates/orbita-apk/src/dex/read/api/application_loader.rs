@@ -68,7 +68,7 @@ impl SignedClassPath {
     pub(in crate::dex::read::api::directory) fn prepare_application<T>(
         size: usize,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
-        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>, Vec<String>) -> Result<T>,
     ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
         let (verified, reads, app, pages) =
             crate::signature::sealed_modules(size, read, Application::manifest)?;
@@ -79,7 +79,7 @@ impl SignedClassPath {
     pub(in crate::dex::read::api::directory) fn reviewed_application<T>(
         pages: crate::signature::CheckedPages,
         read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
-        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>, Vec<String>) -> Result<T>,
     ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
         let (verified, reads, app, seal) =
             crate::signature::checked_modules(pages, read, Application::manifest)?;
@@ -92,14 +92,23 @@ impl SignedClassPath {
         reads: crate::SignedReads,
         app: Application,
         pages: crate::signature::PageSeal,
-        link: impl FnOnce(&SignedStartup, &DexIndex<'_>) -> Result<T>,
+        link: impl FnOnce(&SignedStartup, &DexIndex<'_>, Vec<String>) -> Result<T>,
     ) -> core::result::Result<(T, Self, crate::signature::PageSeal), SignatureError> {
         // The full v2 check, all DEX CRCs, uniqueness and the final
         // source revalidation precede *any* linking or native lowering.
         let primary = DexIndex::from_checked_rows(vec![Cow::Owned(app.primary)], app.rows)?;
+        // Keep every active provider declaration for the lifecycle. A
+        // missing private_provider is not evidence of an empty provider set.
+        let providers = app
+            .info
+            .components
+            .iter()
+            .filter(|entry| entry.0 == "Provider")
+            .map(|entry| entry.1.clone())
+            .collect();
         let (report, index) =
             SignedStartup::from_primary(size, verified, reads, app.info, app.files, primary)?;
-        let plan = link(&report, &index)?;
+        let plan = link(&report, &index, providers)?;
         Ok((
             plan,
             Self {
@@ -140,7 +149,8 @@ mod tests {
     fn application_catalog_visits_each_dex_once_and_does_not_expand_code_authority() {
         let standalone = SignedClassPath::read_at(APK.len(), read).unwrap();
         let (primary, path, _) =
-            SignedClassPath::prepare_application(APK.len(), read, |report, index| {
+            SignedClassPath::prepare_application(APK.len(), read, |report, index, providers| {
+                assert!(providers.is_empty());
                 assert_eq!(report.files, 2);
                 assert_eq!(index.parts.len(), 1);
                 // The primary rows captured during the same scan must
@@ -242,7 +252,7 @@ mod tests {
                     }
                     Some(n)
                 },
-                |_, _| -> Result<()> { panic!("source revoked before linking") },
+                |_, _, _| -> Result<()> { panic!("source revoked before linking") },
             );
             let expected = if changed {
                 Error::Changed

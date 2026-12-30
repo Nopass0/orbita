@@ -676,6 +676,21 @@ fn is_settings_read(op: &Op) -> bool {
     matches!(op, Op::SettingsField { store: false, .. })
 }
 
+// Reuse the ordinary Application verifier in a source-bound event.
+// No static prefix, helper, receiver substitution or skipped super call.
+#[cfg(any(test, feature = "stream-launch"))]
+pub(in crate::dex::read) fn checked_creation(
+    id: usize,
+    registers: usize,
+    ops: &[Op],
+) -> Result<()> {
+    Methods {
+        create: Some(id),
+        ..Methods::default()
+    }
+    .validate(id, registers, ops, no_helpers)
+}
+
 fn no_helpers(_: usize) -> Result<()> {
     Err(Error::Framework)
 }

@@ -14,12 +14,13 @@ pub(crate) struct Origin {
 }
 pub(crate) struct Attachment {
     pub source: Origin,
-    // A registration grants the source path only. A private data path
-    // still requires the ordinary installation and its state checks.
+    // A registration grants the source path only. Both installation
+    // formats must watch the current private state before issuing dataDir.
     #[cfg(feature = "storage")]
     pub file: Option<crate::storage::prologue::ProbeFile>,
     pub method: Option<usize>,
     pub pending: Option<Pending>,
+    pub lifecycle: Option<create::Lifecycle>,
 }
 pub(crate) struct Pending {
     pub id: usize,
@@ -52,6 +53,7 @@ pub(super) fn select(
         file: None,
         method: None,
         pending: None,
+        lifecycle: None,
     };
     for entry in chain {
         let Some(method) = entry

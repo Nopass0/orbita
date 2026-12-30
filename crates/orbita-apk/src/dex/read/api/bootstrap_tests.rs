@@ -106,7 +106,7 @@ fn verified_foss_closed_prologue_compiles_without_execution() {
         &chain,
     )
     .unwrap();
-    let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size))).unwrap();
+    let mut bound = Bootstrap::link_profile(&report, &index, Some(origin(size)), None).unwrap();
     reachability::check(&bound, &unit);
     foss_owner_prefix(&index, &unit);
     settings_body::check(&index, &unit);
@@ -675,6 +675,35 @@ fn verified_foss_application_loader_uses_one_signed_scan_without_execution() {
     );
     assert_eq!((path.files, path.classes()), (6, 32710));
     assert_eq!(path.verified, plan.verified);
+    let lifecycle = plan.attach.as_ref().unwrap().lifecycle.as_ref().unwrap();
+    assert_eq!(
+        lifecycle.providers,
+        [
+            "androidx.core.content.FileProvider",
+            "org.telegram.messenger.NotificationImageProvider",
+            "org.telegram.messenger.voip.CallNotificationSoundProvider",
+            "androidx.startup.InitializationProvider",
+        ]
+    );
+    for name in &lifecycle.providers {
+        let provider = path.lookup(name).unwrap().unwrap();
+        assert!(matches!(provider.file, 3 | 4));
+        std::println!(
+            "verified active provider {name} DEX {} type {}",
+            provider.file,
+            provider.type_id
+        );
+    }
+    let callback = lifecycle.callback.as_ref().unwrap();
+    assert_eq!(callback.id, 9446);
+    assert_eq!(callback.owner, "Lorg/telegram/messenger/ApplicationLoader;");
+    path.primary_class(&callback.owner, callback.owner_type)
+        .unwrap();
+    assert!(!callback.linked);
+    assert!(!plan.bindings.iter().any(|b| b.id == callback.id));
+    std::println!(
+        "verified inherited Application.onCreate 9446, 4 pending providers, no callback entry"
+    );
     let app = plan.application_class().unwrap();
     assert_eq!((app.file, app.type_id), (1, 2179));
     assert_eq!(

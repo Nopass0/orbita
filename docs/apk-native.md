@@ -1434,6 +1434,74 @@ ORBITA_TELEGRAM_FOSS_APK="$APK" cargo test --locked -p orbita-apk --lib \
   --features stream-launch phone_stream_ -- --ignored --nocapture --test-threads=1
 ```
 
+### От привязанного контекста к Application.onCreate
+
+[Обработчик запуска](../crates/orbita-apk/src/activity/prologue/create.rs)
+может продолжить то же событие после успешного возврата из
+`attachBaseContext`. Он снова проверяет владельца, исходный APK,
+состояние установки и загрузчик классов. Установка с копией и
+подтверждённая установка по ссылке поддерживают этот переход.
+Просмотр файла и прежняя регистрация источника права на него не дают.
+
+```mermaid
+flowchart TD
+    A[attachBaseContext] -->|Ошибка| B[Прервать событие]
+    A -->|Возврат| C{Установка действует?}
+    C -->|Нет| D[Остановиться до onCreate]
+    C -->|Да| E{Ждут провайдеры?}
+    E -->|Да| F[Показать число провайдеров]
+    E -->|Нет| G{Связано всё тело onCreate?}
+    G -->|Нет| D
+    G -->|Да| H[Вызвать onCreate с тем же объектом Application]
+    H --> I[Проверить возврат и текущий контекст]
+```
+
+[Компоновщик](../crates/orbita-apk/src/dex/read/api/create.rs) находит
+ближайшее объявление виртуального метода `onCreate()V` в проверенной
+цепочке приложения. Для входа пока подходит прямой наследник Application
+с полным линейным телом до 32 слов DEX. Должны быть проверены вызов
+`super.onCreate()` с исходным получателем, все промежуточные вызовы
+и `return-void`. Поддержаны `getApplicationContext()`, `getClassLoader()`
+и проверка класса получателя через `getClass()`. Обращение к другой
+службе, необработанная зависимость или активный провайдер блокируют
+исполнение этого тела. После возврата из него запуск Activity остаётся
+отдельным этапом.
+
+[FactoryTypes](../crates/orbita-apk/tests/typenames/FactoryTypes.apk)
+объединяет исходные NameApplication и JournalFactory в первом DEX.
+NameActivity и классы ресурсов находятся во втором. Тест проверяет
+повторное открытие, отказ при искажении каждого ответа исполнителя
+и отзыв после замены APK. В подписанном Journal ожидается остановка
+перед JournalProvider. Обычный запуск малых APK идёт своим прежним
+путём и по-прежнему может запустить этот приватный провайдер.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$ANDROID_TOOLS" --factory-types
+cargo test --locked -p orbita-apk --lib --features stream-launch installed_callback -- --nocapture
+cargo test --locked -p orbita-apk --lib --features stream-launch verified_foss_application_loader -- --ignored --nocapture
+```
+
+[Сценарий двух открытий](../scripts/qemu-apk-create.py) рассчитан на образы
+с `test-android-bootstrap` и доступным для записи временным томом.
+Он подтверждает обычную установку в карточке, проверяет отказ для
+отсутствующего пути и дважды вызывает `apk-prologue --attach` на
+установленной копии. Сохраняются кадры `created`, `reopened` и
+итоговый `create.json`. Тест сверяет обе копии APK, последовательность
+методов и отдельные события защищённого режима.
+
+```sh
+python3 -B -m unittest discover -s scripts -p test_qemu_apk_create.py
+python3 -B scripts/qemu-apk-create.py --verifier "$VERIFIER" --efi "$EFI" --pkg "$PKG" --out "$OUT/create-x86"
+python3 -B scripts/qemu-apk-create.py --verifier "$VERIFIER" --arm --ram 768 --image "$IMAGE" --out "$OUT/create-arm"
+```
+
+Для пересборки нужен официальный `android.jar` уровня 28 или выше.
+Тесты хоста проверяют связывание, оба генератора кода и протокол
+обработчика на собственном примере. В оригинале Telegram FOSS 10.14.3
+сохранены четыре активных объявления провайдеров из DEX 3 и 4 и
+унаследованная цель `onCreate` № 9446. Клиент до них не доходит.
+В `MultiDex.install` остаётся исходное исключение 779/139.
+
 ### Telegram FOSS на защищённой USB-флешке x86-64
 
 Отдельный профиль `test-android-source-usb` открывает тот же защищённый

@@ -304,6 +304,10 @@ impl Status<'_> {
     pub(super) fn heading(self, l: Language) -> &'static str {
         match self.stopped {
             Some(StreamStop::Attached) => l.text("Application подключена", "Application attached"),
+            Some(StreamStop::Providers { .. }) => {
+                l.text("Нужен запуск провайдеров", "Providers required")
+            }
+            Some(StreamStop::Created) => l.text("onCreate завершён", "onCreate returned"),
             Some(StreamStop::Dependency { .. }) => {
                 l.text("Нет реализации метода", "Method unavailable")
             }
@@ -354,7 +358,8 @@ impl Status<'_> {
         };
         let mut rows = Vec::new();
         let detail = match stop {
-            StreamStop::Attached => return rows,
+            StreamStop::Attached | StreamStop::Created => return rows,
+            StreamStop::Providers { count } => format!("ContentProvider × {count}"),
             StreamStop::Dependency {
                 method,
                 owner,

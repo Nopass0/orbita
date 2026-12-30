@@ -422,7 +422,7 @@ pub(crate) fn checked_reference_paths(plan: &Bootstrap) -> Result<(String, Strin
     Ok((r.string(e, source)?.into(), r.string(e, data)?.into()))
 }
 
-fn installed(plan: &Bootstrap) -> Result<()> {
+pub(super) fn installed(plan: &Bootstrap) -> Result<()> {
     #[cfg(feature = "storage")]
     {
         let attach = plan.attach.as_ref().ok_or(Error::Storage)?;
