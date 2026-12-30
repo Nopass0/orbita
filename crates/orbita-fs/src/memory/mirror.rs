@@ -49,11 +49,7 @@ impl MemoryVolume {
         {
             return HomeAttributes::default();
         }
-        if bits == 0o644 {
-            HomeAttributes { mode: None, times: m.times }
-        } else {
-            HomeAttributes { mode: Some(bits), times: FileTimes::default() }
-        }
+        HomeAttributes { mode: (bits != 0o644).then_some(bits), times: m.times }
     }
 
     pub(crate) fn mirror_file(
@@ -105,9 +101,8 @@ impl MemoryVolume {
             if let Some(mode) = home.mode {
                 n.metadata.permissions = InodePermissions(mode);
                 n.metadata.mode = FileMode(0o100000 | u32::from(mode));
-            } else {
-                n.metadata.times = home.times;
             }
+            n.metadata.times = home.times;
         }
         Ok(self.node(inode)?.metadata)
     }

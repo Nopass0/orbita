@@ -419,7 +419,11 @@ impl Mirror {
         }
         let home = match job.target {
             Some(Node::File(id, ..)) if path.starts_with("/home/") && name.len() <= 56 => {
-                ram.mirror_home_attributes(id)
+                let mut attrs = ram.mirror_home_attributes(id);
+                if attrs.mode.is_some() && name.len() > times::MODE_LIMIT {
+                    attrs.times = Default::default();
+                }
+                attrs
             }
             _ => HomeAttributes::default(),
         };
@@ -436,7 +440,7 @@ impl Mirror {
                 if fs.pending_install.as_ref().is_some_and(|p| p.protects(index, &old)) {
                     return Err(());
                 }
-                let times = if old.home_mode.is_none() { home.times } else { Default::default() };
+                let times = if old.home_mode == home.mode { home.times } else { old.home_times };
                 if old.home_times != times {
                     fs.inodes[index].home_times = times;
                     if !fs.flush_inode(dev, index) {

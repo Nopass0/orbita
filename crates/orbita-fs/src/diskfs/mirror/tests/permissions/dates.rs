@@ -77,28 +77,91 @@ fn explicit_time_after_equal_size_data_change_must_publish_both() {
 }
 
 #[test]
-fn permission_and_long_name_records_are_never_repurposed_as_dates() {
+fn dates_with_an_explicit_mode_remain_readable_by_legacy_name_and_mode_checks() {
     let (mut dev, mut disk, mut mem) = seeded();
-    set_mode(&mut mem, FILE, 0o600);
-    let long = alloc::format!("/home/user/{}ORBTIME1", "z".repeat(114));
-    DesktopFiles::bind(&mut mem, 1000)
-        .unwrap()
-        .open(&long, AccessRequest::WRITE, Some(0o644), true, false, false)
-        .unwrap();
-    let dates = touch(&mut mem, FILE, 25, [Some(9), None]);
-    touch(&mut mem, &long, 25, [Some(9), None]);
-    sync(&mut disk, &mut dev, &mut mem);
-    for path in [FILE, &long] {
-        let mut entry = *disk.find_inode(path).unwrap();
-        assert_eq!(entry.home_times, FileTimes::default());
-        entry.home_times = dates;
-        let decoded = decode_inode(&encode_inode(&entry));
-        assert_eq!(decoded.home_times, FileTimes::default());
-        assert_eq!(decoded.home_mode, entry.home_mode);
+    for permissions in [0o600, 0o700, 0o400, 0o644, 0o755] {
+        set_mode(&mut mem, FILE, permissions);
+        let dates = touch(&mut mem, FILE, 25, [Some(-1), Some(i64::MAX)]);
+        sync(&mut disk, &mut dev, &mut mem);
+        let entry = *disk.find_inode(FILE).unwrap();
+        assert_eq!(entry.home_times, dates);
+        let raw = encode_inode(&entry);
+        if permissions != 0o644 {
+            assert_eq!(&raw[76..84], b"ORBMODE1");
+            assert_eq!(raw[84..86], permissions.to_le_bytes());
+            assert_eq!(raw[86..88], (!permissions).to_le_bytes());
+            assert_eq!(
+                raw[88..92],
+                crate::portable::crc32(&raw[..88]).to_le_bytes()
+            );
+            assert!(raw[92..].iter().all(|&b| b == 0));
+            let mut legacy = entry;
+            legacy.name.copy_from_slice(&raw[12..68]);
+            assert!(legacy.matches_name("example"));
+            assert_eq!(legacy.name_text(), "example");
+            for at in 40..68 {
+                let mut broken = raw;
+                broken[at] ^= 1;
+                let rejected = decode_inode(&broken);
+                assert_eq!(rejected.home_times, FileTimes::default());
+                assert_eq!(rejected.home_mode, Some(0));
+            }
+        }
+        assert_eq!(decode_inode(&raw), entry);
+        (disk, mem) = restore(&mut dev);
+        let meta = mem.stat_path(FILE).unwrap();
+        assert_eq!(meta.permissions.0, permissions);
+        assert_eq!(meta.times, dates);
+        assert_eq!(mem.read_file_path(FILE).unwrap(), b"example source");
     }
+    let counters = (dev.reads, dev.writes);
+    let dates = touch(&mut mem, FILE, 900, [None, Some(-8)]);
+    sync(&mut disk, &mut dev, &mut mem);
+    assert_eq!((dev.reads, dev.writes), (counters.0 + 1, counters.1 + 1));
     let (_, cold) = restore(&mut dev);
-    assert_eq!(cold.stat_path(FILE).unwrap().permissions.0, 0o600);
-    assert!(cold.stat_path(&long).unwrap().is_file());
+    assert_eq!(cold.stat_path(FILE).unwrap().times, dates);
+    assert_eq!(cold.stat_path(FILE).unwrap().permissions.0, 0o755);
+}
+
+#[test]
+fn private_dates_never_overlap_a_filename_or_an_extended_record() {
+    let (mut dev, mut disk, mut mem) = seeded();
+    for len in [27, 28, 55, 56, 57, 122] {
+        let name = alloc::format!("{}OT1", "z".repeat(len - 3));
+        let path = alloc::format!("/home/user/{name}");
+        DesktopFiles::bind(&mut mem, 1000)
+            .unwrap()
+            .open(&path, AccessRequest::WRITE, Some(0o600), true, false, false)
+            .unwrap();
+        let dates = touch(&mut mem, &path, 25, [Some(9), None]);
+        sync(&mut disk, &mut dev, &mut mem);
+        let expected = if len <= 27 {
+            dates
+        } else {
+            FileTimes::default()
+        };
+        let mut entry = *disk.find_inode(&path).unwrap();
+        assert_eq!(entry.home_times, expected);
+        entry.home_times = dates;
+        let raw = encode_inode(&entry);
+        if len == 27 {
+            for at in (12..68).chain(72..INODE_SIZE) {
+                let mut broken = raw;
+                broken[at] ^= 1;
+                assert_eq!(decode_inode(&broken).home_mode, Some(0), "byte {at}");
+            }
+        }
+        let decoded = decode_inode(&raw);
+        assert_eq!(decoded.home_times, expected);
+        assert_eq!(decoded.home_mode, entry.home_mode);
+        assert_eq!(decoded.name, entry.name);
+        (disk, mem) = restore(&mut dev);
+        let meta = mem.stat_path(&path).unwrap();
+        assert_eq!(meta.times, expected);
+        if len <= 56 {
+            assert_eq!(meta.permissions.0, 0o600);
+        }
+    }
 }
 
 #[test]

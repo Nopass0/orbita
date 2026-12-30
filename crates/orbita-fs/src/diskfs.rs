@@ -984,6 +984,7 @@ fn encode_inode(inode: &Inode) -> [u8; INODE_SIZE] {
     {
         // Short names leave these bytes free. Older kernels ignore them.
         // Extended names own the entire tail, including arbitrary UTF-8.
+        times::encode_with_mode(inode, &mut out);
         out[76..84].copy_from_slice(b"ORBMODE1");
         out[84..86].copy_from_slice(&mode.to_le_bytes());
         out[86..88].copy_from_slice(&(!mode).to_le_bytes());
@@ -1006,13 +1007,20 @@ fn decode_inode(bytes: &[u8]) -> Inode {
     } else {
         None
     };
+    let mut name = bytes[12..68].try_into().unwrap_or([0; 56]);
+    let home_times = if home_mode.is_some() {
+        times::decode_with_mode(bytes, &mut name)
+    } else {
+        times::decode(bytes)
+    }.unwrap_or_default();
+    let home_mode = home_mode.or_else(|| times::suspect_mode(bytes).then_some(0));
     Inode {
         home_mode,
-        home_times: times::decode(bytes).unwrap_or_default(),
+        home_times,
         valid: u32::from_le_bytes(bytes[..4].try_into().unwrap_or([0; 4])),
         size: u32::from_le_bytes(bytes[4..8].try_into().unwrap_or([0; 4])),
         first_block: u32::from_le_bytes(bytes[8..12].try_into().unwrap_or([0; 4])),
-        name: bytes[12..68].try_into().unwrap_or([0; 56]),
+        name,
         kind: u32::from_le_bytes(bytes[68..72].try_into().unwrap_or([0; 4])),
         parent: u32::from_le_bytes(bytes[72..76].try_into().unwrap_or([0; 4])),
     }
