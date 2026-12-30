@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 
 import source_layout
+import steam_bootstrap
 
 
 # Prefer the real executable over a desktop launcher or a symlink.
@@ -350,6 +351,11 @@ def run(args, report):
     report["requested_resources"] = args.resource
     report["requested_dlopen"] = list(getattr(args, "dlopen", ()))
     report["requested_private_libraries"] = list(getattr(args, "private_library", ()))
+    if info["Package"] in steam_bootstrap.PINS and not args.program and not args.output:
+        steam = steam_bootstrap.inspect(package, info, archive_members, digest)
+        if steam is not None:
+            report["steam"] = steam
+            raise ValueError("shell/script launcher, no direct native client at this entry")
     work = args.output.parent if args.output else None
     with tempfile.TemporaryDirectory(dir=work) as folder:
         selection = Selection(Path(folder), relative(entry[1:]), args.helper, args.resource,

@@ -2,6 +2,8 @@
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 import json
+import lzma
+import struct
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -11,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import deb_command as dc
+import steam_bootstrap as steam
 
 
 ENTRY = PurePosixPath("usr/share/discord/Discord")
@@ -310,6 +313,94 @@ class TestSelection(unittest.TestCase):
         self.assertFalse(result["launched"])
         self.assertEqual(result["status"], "blocked")
         return result
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
+    def test_launcher_links_never_grant_entry_or_expose_unrelated_members(self):
+        boot = tar(record("./steam.sh", b"#!/bin/bash\n", 0o755),
+                   record("ubuntu12_32/steam", self.steam_header(32), 0o755),
+                   record("ubuntu12_64/steam", link="/host/private"),
+                   record("private-name", b"private-value", 0o755))
+        deb(self.deb, record("usr/bin/steam", link="../lib/steam/bin_steam.sh"),
+            record("usr/lib/steam/bin_steam.sh", b"#!/usr/bin/env bash\n", 0o755),
+            record("usr/lib/steam/bootstraplinux_ubuntu12_32.tar.xz", lzma.compress(boot, preset=0)),
+            name="steam-launcher")
+        self.assertNotIn("steam", self.invoke())  # this file is not pinned
+        pin = ("1.2.3", self.deb.stat().st_size, dc.digest(self.deb))
+        with patch.dict(steam.PINS, {"steam-launcher": pin}):
+            report = self.invoke()
+            self.assertNotIn("private", json.dumps(report["steam"]))
+            self.assertEqual(report["steam"]["link"], "/usr/bin/steam")
+            self.assertEqual(report["steam"]["script"]["shell"], "/usr/bin/env bash")
+            files = report["steam"]["archive"]["files"]
+            self.assertEqual(files["ubuntu12_64/steam"], {"format": "link"})
+            self.assertEqual(files["ubuntu12_32/steam"]["format"], "i386")
+            self.assertEqual(files["steam.sh"]["format"], "script")
+            self.assertNotIn("steam", self.invoke("--program", "/usr/bin/steam"))
+            self.assertNotIn("steam", self.invoke("--output", str(self.root / "steam.orbimg")))
+        self.assertEqual(list(self.root.iterdir()), [self.deb])
+
+    @staticmethod
+    def steam_header(bits):
+        data = bytearray(512)
+        machine, interp = ((3, b"/lib/ld-linux.so.2\0") if bits == 32 else
+                           (62, b"/lib64/ld-linux-x86-64.so.2\0"))
+        struct.pack_into("<4sBBB9xHHI", data, 0, b"\x7fELF", bits // 32, 1, 1, 3, machine, 1)
+        if bits == 32:
+            struct.pack_into("<I10xHH", data, 28, 52, 32, 2)
+            struct.pack_into("<II8xII", data, 52, 1, 0, 512, 512)
+            struct.pack_into("<II8xI", data, 84, 3, 256, len(interp))
+        else:
+            struct.pack_into("<Q14xHH", data, 32, 64, 56, 2)
+            struct.pack_into("<I4xQ16xQQ", data, 64, 1, 0, 512, 512)
+            struct.pack_into("<I4xQ16xQ", data, 120, 3, 256, len(interp))
+        data[256:256 + len(interp)] = interp
+        return bytes(data)
+
+    def test_steam_reports_the_inner_client_abi_and_checks_table_bounds(self):
+        for bits, path in ((32, "/lib/ld-linux.so.2"), (64, "/lib64/ld-linux-x86-64.so.2")):
+            data = self.steam_header(bits)
+            result = steam.executable(data, len(data))
+            self.assertEqual((result["bits"], result["interpreter"], result["load_segments"]),
+                             (bits, path, 1))
+            for damaged, size in ((data, 511), (data[:128], 512), (data[:65], 512)):
+                with self.assertRaises(ValueError):
+                    steam.executable(damaged, size)
+            data = data[:18] + bytes([183]) + data[19:]
+            self.assertEqual(steam.executable(data, 512), {"format": "other"})
+
+    def test_steam_rejects_corrupt_ambiguous_privileged_and_oversized_bootstraps(self):
+        row = lambda mode=0o755: record("steam.sh", b"#!/bin/sh\n", mode)
+        data = lzma.compress(tar(row()), preset=0)
+        for bad in (data[:-1], data + data, data[:-1] + b"!", b"invalid", lzma.compress(
+                tar(row(), row()), preset=0), lzma.compress(tar(row(0o4755)), preset=0)):
+            with self.assertRaises(ValueError):
+                steam.bootstrap(BytesIO(bad))
+        with patch.object(steam, "MAX_UNPACKED", 1024), self.assertRaises(ValueError):
+            steam.bootstrap(BytesIO(data))
+
+    def test_steam_matching_entry_only_and_immutable_digest(self):
+        pin = steam.PINS["steam-launcher"]
+        self.deb.touch()
+        with self.deb.open("wb") as out:
+            out.truncate(pin[1])
+        info = dict(Package="steam-launcher", Version=pin[0], sha256=pin[2])
+        script = lambda: record("usr/lib/steam/bin_steam.sh", b"#!/bin/bash\n", 0o755)
+        link = lambda target="/usr/lib/steam/bin_steam.sh": record("usr/bin/steam", link=target)
+
+        def inspect(*items, digest=pin[2]):
+            def walk(_, accept):
+                with tarfile.open(fileobj=BytesIO(tar(*items))) as source:
+                    for item in source:
+                        accept(PurePosixPath(item.name), item, source)
+            return steam.inspect(self.deb, info, walk, lambda _: digest)
+
+        for items in ((script(), link("/host")), (script(), link(), link()),
+                      (link(), script(), script()), (link(),), (script(),)):
+            with self.assertRaises(ValueError):
+                inspect(*items)
+        with self.assertRaises(ValueError):
+            inspect(link(), script(), digest="0" * 64)
+        self.assertEqual(inspect(link(), script())["script"]["shell"], "/bin/bash")
 
     @unittest.skipUnless(shutil.which("dpkg-deb"), "Debian host tool")
     def test_steam_deb_launcher_is_never_a_native_client(self):
