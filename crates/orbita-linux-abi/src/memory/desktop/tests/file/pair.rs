@@ -3,6 +3,8 @@ use super::*;
 use core::sync::atomic::AtomicUsize;
 use orbita_fs::{FileSource, FsError};
 
+mod text;
+
 #[derive(Default)]
 struct Raw {
     wide: AtomicUsize,
@@ -50,17 +52,22 @@ impl Raw {
     }
 }
 
-fn image(four: bool) -> (u64, Vec<Span>) {
+fn expanded(four: bool, rights: u32, extra: usize) -> (u64, Vec<Span>) {
     let (size, mut v) = if four { (SPLIT_SIZE, split().to_vec()) } else { (SIZE, spans().to_vec()) };
-    let ro = usize::from(!four);
-    v[ro].1 += 64 * PAGE;
-    v[ro].4.end += 64 * P;
-    for s in &mut v[ro + 1..] {
-        s.0 += 64 * PAGE;
-        s.4.start += 64 * P;
-        s.4.end += 64 * P;
+    let index = v.iter().position(|s| s.2 == rights).unwrap();
+    let bytes = extra * P;
+    v[index].1 += bytes as u64;
+    v[index].4.end += bytes;
+    for s in &mut v[index + 1..] {
+        s.0 += bytes as u64;
+        s.4.start += bytes;
+        s.4.end += bytes;
     }
-    (size + 64 * PAGE, v)
+    (size + bytes as u64, v)
+}
+
+fn image(four: bool) -> (u64, Vec<Span>) {
+    expanded(four, 1, 64)
 }
 
 fn setup(four: bool, fault: usize) -> (Memory, Arc<Raw>, u64) {

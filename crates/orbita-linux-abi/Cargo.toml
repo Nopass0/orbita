@@ -64,6 +64,8 @@ source-rx32 = ["source-desktop-disk"]
 source-r128 = ["source-desktop-disk", "orbita-fs/protected-file-pair"]
 # Widen only when the preceding read-only group is already present.
 source-r128-seq = ["source-r128"]
+# One aligned RX pair on a fetch beside already resident text.
+source-rx128-near = ["source-r128-seq"]
 source-r128-profile = ["launch-groups"]
 # Count issued groups independently of activation, without a PTE pass.
 launch-groups = ["launch-profile", "source-desktop-disk"]

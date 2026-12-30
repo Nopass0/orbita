@@ -118,6 +118,8 @@ desktop-r128 = [
 ]
 # Follow a resident read-only group only at the start of the next pair.
 desktop-r128-seq = ["desktop-r128", "orbita-linux-abi/source-r128-seq"]
+# Wider hardware fetches only beside live immutable code of the same disk image.
+desktop-rx128-near = ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"]
 desktop-r128-profile = [
     "desktop-group-profile", "orbita-fs/protected-file-pair",
     "orbita-linux-abi/source-r128-profile",

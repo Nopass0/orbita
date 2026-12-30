@@ -9,6 +9,14 @@ mod reuse;
 #[cfg(feature = "command-pages")]
 mod command;
 
+// RX width and touch probes have a fixed contract of at most 16 leaves.
+// Keep the diagnostic builds and the independent 32 KiB policy unchanged.
+#[cfg(feature = "source-r128")]
+pub(super) const RX_NEAR: bool = cfg!(all(
+    feature = "source-rx128-near",
+    not(any(feature = "source-rx32", feature = "launch-touch", feature = "launch-groups"))
+));
+
 #[derive(Clone)]
 pub(super) struct Mapping {
     file: Rc<Member>,
@@ -351,22 +359,49 @@ impl Memory {
                 .is_some_and(|block| block.start as u64 <= previous - m.base)
     }
 
+    // Code can be entered from either direction. Inspect only the two
+    // immediately adjacent 64 KiB groups in this root. A hint never reads
+    // the medium, resolves a missing leaf or authorizes a new mapping.
+    #[cfg(feature = "source-r128")]
+    fn near_text(&self, m: &Mapping, group: &core::ops::Range<u64>) -> bool {
+        const NEIGHBOR: u64 = 16 * PAGE;
+        let Some(block) = m.file.primary_block((group.start - m.base) as usize) else {
+            return false;
+        };
+        let resident = |start: u64| {
+            let Some(end) = start.checked_add(NEIGHBOR) else { return false };
+            start >= m.base && end <= m.end
+                && start - m.base >= block.start as u64
+                && end - m.base <= block.end as u64
+                && self.areas.get(self.first(start)).is_some_and(|a| {
+                    a.lo <= start && end <= a.hi && a.prot == 5 && a.immutable
+                        && a.file == FileSnapshot::None && a.program_pages()
+                        && !a.dont_fork && !a.wipe_on_fork
+                })
+        };
+        group.start.checked_sub(NEIGHBOR).is_some_and(resident) || resident(group.end)
+    }
+
     #[cfg(feature = "demand-borrow")]
-    fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64, u64)>> {
+    fn borrow_primary(
+        &mut self, page: u64, prot: u32, _error: u64,
+    ) -> Result<Option<(u64, u64, u64)>> {
         // The same approved VMA, PT and block limits apply to borrowed
         // bytes as to a staged read. No disk failure permits a retry.
         // A wide attempt requires a complete aligned interval inside a
-        // single still-deferred R VMA, source extent and page table. Only
-        // the immutable desktop provider can accept this request.
+        // single still-deferred VMA, source extent and page table. Only
+        // the immutable desktop provider can accept this request. Data
+        // accesses to text never qualify for a wider instruction fetch.
         #[cfg(feature = "source-r128")]
-        if prot == 1 {
+        if prot == 1 || (RX_NEAR && prot == 5 && _error == 20) {
             const WIDE: u64 = 32 * PAGE;
             let m = self.primary.as_ref().ok_or(EFAULT)?;
             if let Some(group) = self.cluster_at(m, page, WIDE)
                 && group.end - group.start == WIDE
                 && group.start.is_multiple_of(WIDE)
                 && group.start / super::MAP_CHUNK == (group.end - 1) / super::MAP_CHUNK
-                && self.follows_data(m, page, group.start)
+                && (if prot == 1 { self.follows_data(m, page, group.start) }
+                    else { self.near_text(m, &group) })
                 && let Some(done) = self.borrow_group(page, prot, group, true)?
             {
                 return Ok(Some(done));
@@ -409,10 +444,14 @@ impl Memory {
             published = Some(result);
             Ok(result.0)
         };
-        let visit = Member::visit_primary;
         #[cfg(feature = "source-r128")]
-        let visit = if _pair { Member::visit_ro_pair } else { visit };
-        let pages = visit(&file, start..end, &mut install)?;
+        let pages = if _pair {
+            file.visit_primary_pair(start..end, prot, &mut install)?
+        } else {
+            file.visit_primary(start..end, &mut install)?
+        };
+        #[cfg(not(feature = "source-r128"))]
+        let pages = file.visit_primary(start..end, &mut install)?;
         // A provider may decline before invoking the callback. Never
         // retry after publishing, or acknowledge a page not installed.
         match (pages, published) {
@@ -428,7 +467,7 @@ impl Memory {
         let page = down(address);
         #[cfg(feature = "demand-borrow")]
         let direct = if hardware {
-            self.borrow_primary(page, prot)?
+            self.borrow_primary(page, prot, error)?
         } else {
             None
         };

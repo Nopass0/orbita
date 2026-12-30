@@ -109,20 +109,22 @@ impl Reader for Snapshot {
     }
 
     #[cfg(feature = "source-r128")]
-    fn visit_ro_pair(
-        &self, range: Range<usize>, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+    fn visit_primary_pair(
+        &self, range: Range<usize>, rights: u32, install: &mut dyn FnMut(&[u8]) -> Result<u64>,
     ) -> Result<Option<u64>> {
         let Version::File(file) = &self.source else { return Ok(None) };
-        // The current VMA and the immutable source must both be R, even
-        // after mprotect. Do not widen text temporarily made non-executable.
-        if self.extent(range.start).is_none_or(|e| e.rights != 1) {
+        // Match the current VMA to the original extent. A later mprotect
+        // cannot qualify code as data or let a data extent supply code.
+        if !(rights == 1 || (super::primary::RX_NEAR && rights == 5))
+            || self.extent(range.start).is_none_or(|e| e.rights != rights)
+        {
             return Ok(None);
         }
         let span = self.interval(range)?;
-        let pages = file.visit_ro_pair(span, install)?;
+        let pages = file.visit_primary_pair(span, install)?;
         #[cfg(feature = "launch-groups")]
         if let Some(count) = pages {
-            self.groups.read(Some(1), 128 << 10, count);
+            self.groups.read(Some(rights), 128 << 10, count);
         }
         Ok(pages)
     }

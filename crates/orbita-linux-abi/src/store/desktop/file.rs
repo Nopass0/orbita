@@ -122,7 +122,7 @@ impl DesktopFile {
     // stopped owner have all been checked. The scratch allocation can fail
     // before transport, but no issued command permits a second attempt.
     #[cfg(feature = "source-r128")]
-    pub(crate) fn visit_ro_pair<T>(
+    pub(crate) fn visit_primary_pair<T>(
         &self, span: Range<usize>, install: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Option<T>> {
         const WIDE: usize = 2 * CHUNK;

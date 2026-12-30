@@ -309,6 +309,22 @@ class Summary(unittest.TestCase):
         self.assertNotIn(feature, kernel[cases.RELEASE])
         self.assertNotIn(feature, kernel[cases.FAST])
 
+    def test_neighbors_only_extend_rx_on_the_trial_release_kernel(self):
+        trial, flag, feature = cases.RX128_NEAR, "--release-rx128-near", "desktop-rx128-near"
+        self.check_full_pair(trial, flag, feature, control=cases.RELEASE_FULL, common=cases.RELEASE)
+        self.assertFalse(cases.ap_supported({flag}))
+        args = SimpleNamespace(release_rx128_near=True)
+        self.assertEqual(API["switches"](args), {flag})
+        for other in (cases.FAST_R128_SEQ, "usb-r128", "usb-rx32", cases.ARCHIVE_BOTH):
+            self.assertFalse(cases.valid_sample(other, {flag}, run=True, full=True, profile=False))
+        crates = Path(__file__).resolve().parents[1] / "crates"
+        kernel = tomllib.loads((crates / "orbita-kernel/Cargo.toml").read_text())["features"]
+        abi = tomllib.loads((crates / "orbita-linux-abi/Cargo.toml").read_text())["features"]
+        self.assertNotIn(feature, kernel[cases.RELEASE])
+        self.assertNotIn(feature, kernel[cases.FAST])
+        self.assertEqual(kernel[feature], ["desktop-r128-seq", "orbita-linux-abi/source-rx128-near"])
+        self.assertEqual(abi["source-rx128-near"], ["source-r128-seq"])
+
     def test_initial_paint_uses_the_current_release_on_both_sides(self):
         trial, flag, control = cases.INITIAL_PAINT, "--release-initial-paint", cases.RELEASE_FULL
         self.check_full_pair(trial, flag, "desktop-initial-paint", control=control, common=cases.RELEASE)
