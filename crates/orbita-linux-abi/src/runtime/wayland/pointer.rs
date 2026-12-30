@@ -76,6 +76,8 @@ impl Display {
         y: u16,
         input: Input,
     ) -> Result<bool> {
+        #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+        let eligible = self.frame.turn.begin(input, owner);
         if matches!(input, Input::Release | Input::Press | Input::Click) {
             for client in &mut self.clients {
                 client.grab = None;
@@ -96,6 +98,10 @@ impl Display {
                 let sx = (u32::from(x) + left) << 8;
                 let sy = (u32::from(y) + top) << 8;
                 let accepted = client.pointer(id, owner, sx, sy, ms, input)?;
+                #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+                if accepted && eligible {
+                    self.frame.turn.sent(input, owner, &client.socket, client.output.len());
+                }
                 #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
                 if accepted && input != Input::Move && let Some(stats) = &self.frame.metrics {
                     self.frame.input.button(input, owner, &client.socket, client.output.len(), stats.commits);

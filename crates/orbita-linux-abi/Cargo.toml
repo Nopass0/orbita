@@ -104,6 +104,8 @@ source-key-proof = ["source-outcome"]
 source-child-proof = ["source-outcome"]
 # Time one pointer release and same-surface capture without collecting a syscall tail.
 input-profile = []
+# Return an interactive frame to its owner before entering userspace again.
+frame-turn = []
 # Two isolated native user frames per turn, only for the kernel test kit.
 parallel-quantum = ["launch-profile"]
 # Stopped, one-CPU private fork experiment for direct UEFI roots.

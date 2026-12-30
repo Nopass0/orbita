@@ -10,6 +10,8 @@ use alloc::rc::Rc;
 
 #[cfg(not(feature = "tools"))]
 mod damage;
+#[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+mod turn;
 #[cfg(not(feature = "tools"))]
 pub(super) use damage::Damage;
 
@@ -117,6 +119,8 @@ pub(super) struct Buffer {
 pub(super) struct Queue {
     #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
     pub(super) input: super::gesture::Trace,
+    #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+    pub(super) turn: turn::Turn,
     pending: Option<Snapshot>,
     spare: Vec<u8>,
     #[cfg(not(feature = "tools"))]
@@ -156,6 +160,8 @@ impl Queue {
     #[cfg(not(feature = "tools"))]
     pub(super) fn take_window(&mut self, shown: &mut Option<Rc<(u32, u32)>>) -> Option<WindowFrame> {
         let frame = self.pending.take()?;
+        #[cfg(feature = "frame-turn")]
+        self.turn.taken();
         *shown = frame.owner.clone();
         Some(WindowFrame(frame, self.history.issued.clone()))
     }

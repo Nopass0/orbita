@@ -126,6 +126,19 @@ class Turn(unittest.TestCase):
         with self.assertRaises(ValueError):
             turn.compare(rows)
 
+    def test_frame_handoff_keeps_input_polling_out_of_the_comparison(self):
+        control, trial = turn.FRAME
+        rows = {name: [row(self.template, name) for _ in range(3)] for name in turn.FRAME}
+        report = turn.compare(rows, turn.FRAME)
+        self.assertEqual(report["order"][1], (trial, control))
+        self.assertEqual(report["frame_minus_control"]["settings_guest_ns"]["commit_accepted_ns"]["median"], 0)
+        self.assertNotIn("release_polls", report)
+        rows[trial][1]["button_turn"] = row(self.template, B)["button_turn"]
+        with self.assertRaises(ValueError):
+            turn.compare(rows, turn.FRAME)
+        with self.assertRaises(ValueError):
+            turn.run(argparse.Namespace(usb_profile=False, frame_turn=True))
+
     def test_production_pair_has_no_guest_measurements_or_injected_early_launch(self):
         control, candidate = turn.PRODUCTION
         self.assertEqual([n for _, n, _ in turn.boots(turn.PRODUCTION)],
@@ -187,11 +200,14 @@ class Turn(unittest.TestCase):
                 frame[2][0] ^= 1
             return frame
 
-        for limit, measured in ((6, True), (3, True), (6, False), (3, False)):
-            control, candidate = turn.PROFILED if measured else turn.PRODUCTION
-            with self.subTest(limit=limit, measured=measured), TemporaryDirectory() as tmp:
+        for limit, pair in ((6, turn.PROFILED), (3, turn.PROFILED), (6, turn.PRODUCTION),
+                            (3, turn.PRODUCTION), (6, turn.FRAME), (3, turn.FRAME)):
+            control, candidate = pair
+            measured = pair != turn.PRODUCTION
+            with self.subTest(limit=limit, pair=pair), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 args = argparse.Namespace(efi=root/control, turn_efi=root/candidate, usb_profile=measured,
+                                          frame_turn=pair == turn.FRAME,
                                           out=root/"raw", public=root/"public")
                 for path in (args.efi, args.turn_efi):
                     path.write_text(path.name)
@@ -260,7 +276,8 @@ class Turn(unittest.TestCase):
         self.assertIn("fast-short-input-turn, fast-short-response,", text)
         self.assertIn("|fast-short-input-turn|fast-short-response|", step("Install test tools"))
         build = step("Build matched short-click")
-        self.assertIn("for variant in fast-short-response fast-short-input-turn", build)
+        self.assertIn('for variant in fast-short-response "$RELEASE_PAIR"', build)
+        self.assertIn("== fast-short-frame-turn ]]; then features+=,desktop-frame-turn", build)
         self.assertIn("desktop-usb-fast,desktop-usb-input,desktop-usb-profile", build)
         self.assertIn("== fast-short-input-turn ]]; then features+=,desktop-input-turn", build)
         self.assertNotIn("test-kit", build)
@@ -270,12 +287,14 @@ class Turn(unittest.TestCase):
         self.assertNotIn("--record", launch)
         for name in ("Build ordinary desktop", "Compare six fresh", "Collect paired", "Save only public"):
             self.assertIn("inputs.release_pair != 'fast-short-input-turn'", step(name).splitlines()[1])
+            self.assertIn("inputs.release_pair != 'fast-short-frame-turn'", step(name).splitlines()[1])
         for name in ("Build one production", "Measure three short", "Save offline short-click"):
             self.assertNotIn("fast-short-input-turn", step(name))
+            self.assertNotIn("fast-short-frame-turn", step(name))
         upload = step("Save verified short-click")
         paths = upload.split("path: |", 1)[1].split()
         self.assertEqual(paths, ["target/turn-public/*.json",
-                                 *(f"target/turn-public/first-{name}/*.png" for name in (A, B))])
+                                 *(f"target/turn-public/first-{name}/*.png" for name in (A, B, turn.FRAME[1]))])
 
 
 if __name__ == "__main__":

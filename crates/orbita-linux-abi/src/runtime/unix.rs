@@ -12,7 +12,7 @@ use core::cell::RefCell;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::rc::{Rc, Weak};
 
-#[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
+#[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn"), not(feature = "tools")))]
 pub(super) mod receipt;
 
 /// Capacity in bytes of each independent direction of a local socket pair.
@@ -60,7 +60,7 @@ impl Received {
 
 #[derive(Default)]
 struct Inbox {
-    #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
+    #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn"), not(feature = "tools")))]
     delivery: Option<Rc<core::cell::Cell<receipt::Cursor>>>,
     packets: VecDeque<Packet>,
     offset: usize,
@@ -226,7 +226,7 @@ impl Local {
             sender,
         });
         q.bytes += n;
-        #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
+        #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn"), not(feature = "tools")))]
         if let Some(c) = &q.delivery {
             receipt::Cursor::sent(c, n);
         }
@@ -296,7 +296,7 @@ impl Local {
             q.packets.drain(..cleared);
             q.offset = off;
             q.bytes -= result.size + result.truncated;
-            #[cfg(all(any(feature = "syscall-tail", feature = "input-profile"), not(feature = "tools")))]
+            #[cfg(all(any(feature = "syscall-tail", feature = "input-profile", feature = "frame-turn"), not(feature = "tools")))]
             if let Some(c) = &q.delivery {
                 receipt::Cursor::drained(c, result.size);
             }

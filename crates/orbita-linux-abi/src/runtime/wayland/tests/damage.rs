@@ -1,6 +1,9 @@
 //! Real wire requests, two independent wl_shm pools, padded 6x4 buffers.
 use super::*;
 
+#[cfg(feature = "frame-turn")]
+mod turn;
+
 const LEN: usize = 3 * 32 + 6 * 4;
 
 pub(super) fn setup(fs: &mut Store) -> (Machine<'_>, Local, [u64; 2]) {

@@ -1,4 +1,4 @@
-//! Diagnostic positions in one private stream. A receipt retains only
+//! Read positions in one private stream. A receipt retains only
 //! counters, never the inbox, its endpoint, queued bytes or passed rights.
 use super::{Local, Rc, STREAM};
 use core::cell::Cell;

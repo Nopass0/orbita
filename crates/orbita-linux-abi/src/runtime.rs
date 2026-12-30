@@ -1006,6 +1006,12 @@ impl<'a> Machine<'a> {
             if self.expires.is_some_and(|limit| Instant::now() >= limit) {
                 return Err(EXECUTION_TIMEOUT.into());
             }
+            // Dispatch, socket service and thread rotation have completed.
+            // Never interrupt a syscall or split a single display pump.
+            #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+            if self.frame_ready() {
+                return Ok(None);
+            }
             if self.scheduler_parked {
                 // rotate() already scanned the entire family before
                 // parking. Do not repeat that scan in the same turn.

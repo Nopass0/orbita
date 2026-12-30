@@ -265,6 +265,17 @@ impl Machine<'_> {
         }
     }
 
+    // Only the interactive desktop can consume a snapshot. Do not cut
+    // a turn short for a detached surface or a recycled object number.
+    #[cfg(all(feature = "frame-turn", not(feature = "tools")))]
+    pub(super) fn frame_ready(&self) -> bool {
+        self.slice_deadline.is_some() && self.display.as_ref().is_some_and(|display| {
+            display.interactive && display.frame.ready_owner().is_some_and(|owner| {
+                display.clients.iter().any(|client| client.surface_id(owner).is_some())
+            })
+        })
+    }
+
     pub(super) fn service_display(&mut self) {
         if let Some(display) = &mut self.display {
             let mut cx = Pixels {

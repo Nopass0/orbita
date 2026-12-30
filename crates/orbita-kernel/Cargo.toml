@@ -71,6 +71,8 @@ desktop-usb-reuse-stats = [
 desktop-usb-resource-table = ["desktop-usb-resources", "orbita-fs/resource-table"]
 # Move one eligible local button turn across layout. Off in the control.
 desktop-input-turn = ["desktop-source-window"]
+# Bound the residual wait after a first or post-click Wayland commit.
+desktop-frame-turn = ["desktop-source-window", "orbita-linux-abi/frame-turn"]
 # Only the two authenticated, embedded one-page readers use this extra private root.
 # No kernel test kit, relocation of the selected program or change to its mappings.
 desktop-source-reader-root = ["desktop-usb-files", "orbita-compat/source-high-page"]

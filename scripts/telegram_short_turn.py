@@ -16,11 +16,12 @@ verify_loader = API["USB"]["sibling"]("make-live-usb.py")["verify_loader"]
 CONTROL = "fast-short-response"
 TURN = "fast-short-input-turn"
 PROFILED = (CONTROL, TURN)
+FRAME = (CONTROL, "fast-short-frame-turn")
 PRODUCTION = ("fast-short", "fast-short-combined")
 
 
 def order(pair):
-    if pair not in (PROFILED, PRODUCTION):
+    if pair not in (PROFILED, FRAME, PRODUCTION):
         raise ValueError("unknown pair of USB profiles")
     return pair, pair[::-1], pair
 
@@ -40,7 +41,7 @@ def check_turns(value, name):
         raise ValueError("missing scheduler proof")
     for edges in value.values():
         if (type(edges) is not dict or list(edges) not in ([], ["press"], ["release"], ["press", "release"])
-                or (name == CONTROL and edges)):
+                or (name != TURN and edges)):
             raise ValueError("unexpected button admission")
         for sample in edges.values():
             if (type(sample) is not dict or set(sample) != {"to_poll_us", "poll_us"}
@@ -75,7 +76,7 @@ def media(row):
 def compare(rows, pair=PROFILED):
     sequence = order(pair)
     control, trial = pair
-    measured = pair == PROFILED
+    measured = pair != PRODUCTION
     if set(rows) != set(pair) or any(len(series) != len(ORDER) for series in rows.values()):
         raise ValueError("need three complete pairs")
     reports = {name: API["summary"](series, public.SETTINGS, measured, input_profile=measured)
@@ -98,6 +99,9 @@ def compare(rows, pair=PROFILED):
             base, test = (dict(host_observed_ns=r["host_observed_ns"], device=media(r)) for r in (a, b))
         for group, values in base.items():
             deltas.setdefault(group, []).append({k: test[group][k] - n for k, n in values.items()})
+    if pair == FRAME:
+        return dict(pairs=len(sequence), order=sequence, variants=reports,
+                    frame_minus_control={group: short.spread(values) for group, values in deltas.items()})
     if not measured:
         return dict(pairs=len(sequence), order=sequence, variants=reports,
                     combined_minus_control={group: short.spread(values) for group, values in deltas.items()})
@@ -112,7 +116,7 @@ def publish(root, target, digests, pair=PROFILED):
     """Check all frames after timing. Export only the first pair, once per RGB digest."""
     target.mkdir()
     rows = {name: [] for name in pair}
-    measured = pair == PROFILED
+    measured = pair != PRODUCTION
     files = {}
     for number, name, directory in boots(pair):
         source = root / directory
@@ -159,7 +163,12 @@ def publish(root, target, digests, pair=PROFILED):
 
 
 def run(args):
-    pair = PROFILED if args.usb_profile else PRODUCTION
+    if getattr(args, "frame_turn", False):
+        if not args.usb_profile:
+            raise ValueError("frame-turn comparison needs the matched guest profiles")
+        pair = FRAME
+    else:
+        pair = PROFILED if args.usb_profile else PRODUCTION
     paths = {pair[0]: args.efi, pair[1]: args.turn_efi}
     digests = {}
     for name, path in paths.items():
@@ -195,7 +204,11 @@ def main():
     kind.add_argument("--usb-profile", action="store_true")
     kind.add_argument("--production", action="store_true",
                       help="compare uninstrumented full USB kernels with the combined candidate")
+    parser.add_argument("--frame-turn", action="store_true",
+                        help="measure the handoff after a committed frame instead of prioritizing input")
     args = parser.parse_args()
+    if args.frame_turn and not args.usb_profile:
+        parser.error("--frame-turn requires --usb-profile")
     if args.cpu_accelerator != "kvm" or args.program.name != "Telegram":
         parser.error("requires KVM and the original Telegram filename")
     client = API["CLIENT"]
@@ -203,6 +216,8 @@ def main():
     client["validate"](args.system, client["SYSTEM"])
     report = run(args)
     marker = "TELEGRAM_SHORT_TURN_PASS" if args.usb_profile else "TELEGRAM_SHORT_COMBINED_PASS"
+    if args.frame_turn:
+        marker = "TELEGRAM_SHORT_FRAME_PASS"
     print(marker, json.dumps(report), flush=True)
 
 
