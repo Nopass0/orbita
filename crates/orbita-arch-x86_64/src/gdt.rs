@@ -175,6 +175,34 @@ static mut IST2_STACK: IstStack = IstStack([0; 4 * 1024]);
 #[allow(dead_code)]
 static mut IST3_STACK: IstStack = IstStack([0; 4 * 1024]);
 
+/// Classify a saved stack pointer without reading from the interrupted stack.
+#[cfg(all(feature = "bsp-stack", any(test, all(feature = "private-fault-summary", target_os = "uefi"))))]
+pub(crate) fn gate_stack(rsp: u64) -> &'static str {
+    for (base, bytes, label) in [
+        (core::ptr::addr_of!(RING0_STACK) as u64, core::mem::size_of::<KernelStack>(), "ring0"),
+        (core::ptr::addr_of!(IST1_STACK) as u64, core::mem::size_of::<IstStack>(), "ist1"),
+        (core::ptr::addr_of!(IST2_STACK) as u64, core::mem::size_of::<IstStack>(), "ist2"),
+        (core::ptr::addr_of!(IST3_STACK) as u64, core::mem::size_of::<IstStack>(), "ist3"),
+    ] {
+        if rsp.checked_sub(base).is_some_and(|n| n < bytes as u64) {
+            return label;
+        }
+    }
+    "other"
+}
+
+#[cfg(all(test, feature = "bsp-stack"))]
+#[test]
+fn gate_stack_classifies_live_storage_without_dereferencing_rsp() {
+    assert_eq!(gate_stack(core::ptr::addr_of!(RING0_STACK) as u64 + 1), "ring0");
+    assert_eq!(gate_stack(core::ptr::addr_of!(IST1_STACK) as u64 + 36), "ist1");
+    assert_eq!(gate_stack(core::ptr::addr_of!(IST2_STACK) as u64 + 36), "ist2");
+    assert_eq!(gate_stack(core::ptr::addr_of!(IST3_STACK) as u64 + 36), "ist3");
+    assert_eq!(gate_stack(crate::bsp_stack::top() - 64), "other");
+    assert_eq!(gate_stack(0), "other");
+    assert_eq!(gate_stack(u64::MAX), "other");
+}
+
 #[derive(Debug, Copy, Clone)]
 #[repr(C, packed)]
 struct GdtPointer {

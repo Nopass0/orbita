@@ -24,6 +24,8 @@ macro_rules! vector_asm {
 pub mod private_fault;
 #[cfg(feature = "desktop-breakpoint")]
 pub mod breakpoint;
+#[cfg(feature = "bsp-stack")]
+pub mod bsp_stack;
 pub mod smp_ap;
 pub mod ap_user;
 pub mod gdt;
@@ -386,7 +388,11 @@ pub mod cpu {
     /// may be invalid, so this classification never reads through it.
     #[cfg(any(test, all(feature = "private-fault-summary", target_os = "uefi")))]
     fn syscall_stack_area(top: u64, rsp: u64) -> &'static str {
-        let bytes = crate::syscall::KERNEL_STACK_BYTES as u64;
+        stack_area(top, crate::syscall::KERNEL_STACK_BYTES as u64, rsp)
+    }
+
+    #[cfg(any(test, all(feature = "private-fault-summary", target_os = "uefi")))]
+    fn stack_area(top: u64, bytes: u64, rsp: u64) -> &'static str {
         match top.checked_sub(rsp) {
             Some(used) if used.saturating_add(4096) <= bytes => "inside",
             Some(used) if used <= bytes => "edge",
@@ -466,6 +472,15 @@ pub mod cpu {
                 let _ = serial.write_str(syscall_stack_area(
                     crate::syscall::kernel_stack_top(), frame.rsp,
                 ));
+                #[cfg(feature = "bsp-stack")]
+                {
+                    let _ = serial.write_str(" boot_stack=");
+                    let _ = serial.write_str(stack_area(
+                        crate::bsp_stack::top(), crate::bsp_stack::BYTES as u64, frame.rsp,
+                    ));
+                    let _ = serial.write_str(" gate_stack=");
+                    let _ = serial.write_str(crate::gdt::gate_stack(frame.rsp));
+                }
             }
             if diagnostic_reads_allowed(vector, frame.cs, frame.rip, 16) {
                 let _ = serial.write_str(" code=");
@@ -508,6 +523,15 @@ pub mod cpu {
             (0, "other"), (u64::MAX, "other"),
         ] {
             assert_eq!(syscall_stack_area(top, rsp), area);
+        }
+        #[cfg(feature = "bsp-stack")]
+        {
+            let top = crate::bsp_stack::top();
+            let bytes = crate::bsp_stack::BYTES as u64;
+            assert_eq!(stack_area(top, bytes, top - 128 * 1024), "inside");
+            assert_eq!(stack_area(top, bytes, top - bytes), "edge");
+            assert_eq!(stack_area(top, bytes, top - bytes - 1), "below");
+            assert_eq!(stack_area(top, bytes, top + 1), "other");
         }
     }
 

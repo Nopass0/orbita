@@ -108,6 +108,7 @@ def locate(log, stop, image, lines):
     row = log[fault.end():].partition("\n")[0].rstrip("\r")
     match = re.fullmatch(
         r"(?: rva=(0x[0-9a-f]{1,16}|below))?(?: syscall_stack=(inside|edge|below|other))?"
+        r"(?: boot_stack=(inside|edge|below|other) gate_stack=(ring0|ist1|ist2|ist3|other))?"
         r"(?: code=((?:[0-9a-f]{2} ){16}))?", row)
     extra = {}
     if stop["vector"] == 14:
@@ -123,15 +124,24 @@ def locate(log, stop, image, lines):
         return dict(region="unavailable", **extra)
     if match[2]:
         extra["syscall_stack"] = match[2]
+        if match[3]:
+            extra.update(boot_stack=match[3], gate_stack=match[4])
     if match[1] == "below":
         return dict(region="below_image", **extra)
     target = int(match[1], 16)
     code = text_section(image)
     start, size, offset = code
     if not start <= target < start+size:
+        # Report a coarse PE relation only for the private stack experiment.
+        # Do not publish an RVA, a stack pointer, or the contents of a frame.
+        if "boot_stack" in extra:
+            pe = int.from_bytes(image[60:64], "little")
+            loaded = int.from_bytes(image[pe+80:pe+84], "little")
+            if loaded >= start + size and loaded % 4096 == 0:
+                extra["image_area"] = "above" if target >= loaded else "noncode"
         return dict(region="outside_text", **extra)
     pos = target-start+offset
-    live = bytes.fromhex(match[3]) if match[3] else None
+    live = bytes.fromhex(match[5]) if match[5] else None
     return dict(region="text", function=linked_function(lines, code, target),
                 image_match=live == image[pos:pos+16] if live and target+16 <= start+size else None,
                 ud2=live.startswith(b"\x0f\x0b") if live else None, **extra)

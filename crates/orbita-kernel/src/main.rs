@@ -236,6 +236,21 @@ fn main() -> Status {
     // Native applications execute from loader-data pages — drop NX.
     abi::disable_nx();
 
+    #[cfg(feature = "desktop-bsp-stack")]
+    {
+        let boot = || {
+            platform::log_line_fmt(format_args!("Orbita OS: dedicated BSP stack active"));
+            kernel_main(
+                boot_info, &firmware_outputs, battery, heap_pages, installed_memory, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count], network_dma32,
+                #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+                xhci_observation,
+            )
+        };
+        // SAFETY: this is the sole BSP handoff after ExitBootServices. Both
+        // the loader frame reserved above and the image remain mapped.
+        unsafe { orbita_arch_x86_64::bsp_stack::enter(|| boot()) }
+    }
+    #[cfg(not(feature = "desktop-bsp-stack"))]
     kernel_main(
         boot_info, &firmware_outputs, battery, heap_pages, installed_memory, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count], network_dma32,
         #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]

@@ -68,6 +68,8 @@ desktop-usb-crashpad = [
 desktop-usb-widget = ["desktop-usb-crashpad", "orbita-linux-abi/source-widget"]
 desktop-usb-widget-file = ["desktop-usb-widget", "orbita-linux-abi/source-widget-file"]
 desktop-usb-widget-map = ["desktop-usb-widget-file", "orbita-linux-abi/source-widget-map"]
+# Compare the long-running boot stack with the inherited UEFI stack.
+desktop-bsp-stack = ["orbita-arch-x86_64/bsp-stack"]
 # Optional direct re-exec of the already admitted, read-only application.
 desktop-usb-reexec = ["desktop-usb-files", "orbita-linux-abi/source-reexec"]
 # Allow the same admitted image to reuse unchanged RX/RO pages in a stopped peer.

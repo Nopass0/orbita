@@ -114,6 +114,31 @@ class FaultSite(unittest.TestCase):
         self.assertNotIn("syscall_stack", locate(" syscall_stack=below"))
         self.assertEqual(locate(" rva=0x1060 syscall_stack=other")["region"], "outside_text")
 
+    def test_dedicated_stack_exports_only_closed_categories(self):
+        binary = image()
+        binary[546:560] = bytes([0x40]) * 14
+        struct.pack_into("<I", binary, 128 + 80, 0x5000)
+        suffix = " syscall_stack=other boot_stack=inside gate_stack=other"
+
+        def inspect(value, tags=suffix):
+            return site.locate(log(value).replace(" code=", tags+" code="),
+                               STOP, binary, MAP.splitlines())
+
+        site_data = inspect("1020")
+        self.assertTrue(site_data["image_match"])
+        self.assertEqual(site_data["boot_stack"], "inside")
+        self.assertEqual(site_data["gate_stack"], "other")
+        self.assertNotIn("0x", json.dumps(site_data))
+        self.assertEqual(inspect("4fff")["image_area"], "noncode")
+        self.assertEqual(inspect("5000")["image_area"], "above")
+        self.assertNotIn("image_area", inspect("5000", " syscall_stack=other"))
+        for area in ("edge", "below", "other"):
+            for gate in ("ist1", "ist2", "ist3", "ring0"):
+                out = inspect("5010", f" syscall_stack=inside boot_stack={area} gate_stack={gate}")
+                self.assertEqual((out["boot_stack"], out["gate_stack"]), (area, gate))
+        for bad in (suffix+"0", suffix.replace("inside", "0xfeed"), suffix.rsplit(" ", 1)[0]):
+            self.assertEqual(inspect("5001", bad), dict(region="unavailable"))
+
     def test_rechecks_boot_image_and_keeps_failed_status_without_exporting_private_log(self):
         with tempfile.TemporaryDirectory() as temp:
             proof = Path(temp)

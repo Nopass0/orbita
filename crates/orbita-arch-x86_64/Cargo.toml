@@ -10,6 +10,8 @@ authors.workspace = true
 desktop-breakpoint = []
 # A private BSP entry may replace raw user-fault registers with fixed categories.
 private-fault-summary = []
+# One distinct BSP stack for the private desktop boot comparison.
+bsp-stack = []
 # Optional paired boot variant. Normal boots use REP OUTSB with a proven FIFO.
 test-serial-out = []
 parallel-quantum = []
