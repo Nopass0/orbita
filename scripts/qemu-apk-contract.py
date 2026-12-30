@@ -76,6 +76,8 @@ def expected(arm, level):
         f"provider info=4/6279 authority={PACKAGE}.call_sound_provider exported=true grantUriPermissions=false metadata=0",
         f"provider info=3/3384 authority={PACKAGE}.androidx-startup exported=false grantUriPermissions=false metadata=2",
         "provider xml=0x7f120007 res/xml/provider_paths.xml roots=4 no URI grants",
+        "provider bodies=3/1721 clinit=12742 init=12743 onCreate=12757 fields=16 "
+        f"text_defaults=11 ops=19 code={568 if arm else 400} pending attachInfo=12745 no entry",
         END,
     ]
 
@@ -117,6 +119,7 @@ def validate(text, arm, level):
             "diagnostic_attach_api": level, "code_bytes": event[0], "calls": event[1], "steps": event[2],
             "completed_methods": len(ROUTE), "pending_providers": len(PROVIDERS),
             "provider_xml": "res/xml/provider_paths.xml", "declared_roots": 4,
+            "provider_methods_compiled": 3, "provider_code_bytes": 568 if arm else 400,
             "provider_invoked": False, "uri_grants": 0,
             "application_on_create": False, "activity": False}
 

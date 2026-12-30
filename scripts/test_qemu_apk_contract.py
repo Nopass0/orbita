@@ -78,6 +78,8 @@ class Contract(unittest.TestCase):
                 self.assertEqual(result["pending_providers"], 4)
                 self.assertEqual(result["provider_xml"], "res/xml/provider_paths.xml")
                 self.assertEqual(result["declared_roots"], 4)
+                self.assertEqual(result["provider_methods_compiled"], 3)
+                self.assertEqual(result["provider_code_bytes"], 568 if arm else 400)
                 self.assertFalse(result["provider_invoked"])
                 self.assertEqual(result["uri_grants"], 0)
                 self.assertFalse(result["application_on_create"])
@@ -115,6 +117,10 @@ class Contract(unittest.TestCase):
                 ("grantUriPermissions=true", "grantUriPermissions=false"), ("metadata=1", "metadata=0"),
                 ("0x7f120007", "0x7f120008"), ("res/xml/provider_paths.xml", "res/xml/wrong.xml"),
                 ("roots=4", "roots=0"), ("no URI grants", "URI granted"),
+                ("clinit=12742", "clinit=12743"), ("init=12743", "init=12744"),
+                ("onCreate=12757", "onCreate=12758"), ("fields=16", "fields=0"),
+                ("text_defaults=11", "text_defaults=10"), ("ops=19", "ops=18"),
+                ("pending attachInfo=12745", "attached"), ("no entry", "started"),
                 ("calls=88", "calls=87"), ("steps=113", "steps=112"),
                 (probe["CERT"], "0"*64), (probe["APK"][2], "1"*64),
                 ("method: 779", "method: 778"), ("unit: 139", "unit: 140"),

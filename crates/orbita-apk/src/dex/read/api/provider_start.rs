@@ -1,0 +1,374 @@
+//! A bounded projection of the first paths provider in the same signed
+//! class path. It has a separate DEX namespace. Nothing here adds entries
+//! to the Application image or skips an unresolved attachInfo override.
+use super::*;
+use core::fmt::Write;
+#[path = "provider_start/lower.rs"]
+mod lower;
+#[cfg(test)]
+#[path = "provider_start/tests.rs"]
+mod tests;
+
+const STRING: &str = "Ljava/lang/String;";
+const STRINGS: &str = "[Ljava/lang/String;";
+const PATH: &str = "Ljava/io/File;";
+const MAP: &str = "Ljava/util/HashMap;";
+const INFO: &str = "Landroid/content/pm/ProviderInfo;";
+const ATTACH: &str = "(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V";
+const MAX_STRINGS: usize = 64;
+const MAX_FIELDS: usize = 32;
+const MAX_IMPORTS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Initial {
+    Null,
+    Int(i32),
+    Text(u16),
+}
+
+struct Field {
+    name: String,
+    kind: String,
+    shared: bool,
+    value: Initial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Service {
+    Base,
+    File,
+    Map,
+}
+
+impl Service {
+    fn owner(self) -> &'static str {
+        match self {
+            Self::Base => PROVIDER,
+            Self::File => PATH,
+            Self::Map => MAP,
+        }
+    }
+    fn signature(self) -> &'static str {
+        match self {
+            Self::Base | Self::Map => "()V",
+            Self::File => "(Ljava/lang/String;)V",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scope {
+    fields: BTreeMap<u16, Field>,
+    strings: Vec<(u32, String)>,
+    external: BTreeMap<u16, Service>,
+    constructors: BTreeMap<u16, Service>,
+}
+
+impl Scope {
+    // Static values and const-string/jumbo use full 32-bit string IDs.
+    // Only the local service handle is narrow. Never truncate a DEX ID.
+    fn literal(&mut self, symbols: &mut Symbols<'_, '_>, id: u32) -> Result<u16> {
+        if let Some(index) = self.strings.iter().position(|&(at, _)| at == id) {
+            return u16::try_from(index).map_err(|_| Bad);
+        }
+        if self.strings.len() >= MAX_STRINGS {
+            return Err(Error::Limit);
+        }
+        let value = symbols.symbol(id as usize)?;
+        if !crate::xml::visible(&value, 256) {
+            return Err(Bad);
+        }
+        let handle = self.strings.len() as u16;
+        self.strings.push((id, value));
+        Ok(handle)
+    }
+
+    fn encoded_string(d: &File<'_>, at: &mut usize) -> Result<u32> {
+        let tag = d.at(*at, 1)?[0];
+        let width = 1 + usize::from(tag >> 5);
+        if tag & 31 != 0x17 || width > 4 {
+            return Err(Bad);
+        }
+        let mut raw = [0u8; 4];
+        raw[..width].copy_from_slice(d.at(*at + 1, width)?);
+        *at += 1 + width;
+        Ok(u32::from_le_bytes(raw))
+    }
+
+    fn fields(symbols: &mut Symbols<'_, '_>, def: usize, class: &DexClass) -> Result<Self> {
+        let d = symbols.d;
+        let mut out = Self::default();
+        let mut at = d.word(def + 24)?;
+        let mut values = d.word(def + 28)?;
+        if class.static_fields + class.instance_fields > MAX_FIELDS || at == 0 {
+            return Err(Error::Limit);
+        }
+        let encoded = if values == 0 {
+            0
+        } else {
+            d.data(values, 1)?;
+            d.leb(&mut values)?
+        };
+        if encoded > class.static_fields
+            || d.leb(&mut at)? != class.static_fields
+            || d.leb(&mut at)? != class.instance_fields
+        {
+            return Err(Bad);
+        }
+        d.leb(&mut at)?;
+        d.leb(&mut at)?;
+        let table = Table::read(d, 80, 8)?;
+        for (shared, count) in [(true, class.static_fields), (false, class.instance_fields)] {
+            let mut id = 0;
+            for ordinal in 0..count {
+                id = next_id(d, &mut at, id, ordinal)?;
+                let row = table.at(id)?;
+                let access = d.leb(&mut at)?;
+                if d.u16(row)? != d.word(def)?
+                    || (access & 8 != 0) != shared
+                    || access & !0x1f != 0
+                    || !matches!(access & 7, 0 | 1 | 2 | 4)
+                {
+                    return Err(Bad);
+                }
+                let kind = symbols.ty(d.u16(row + 2)?)?;
+                let name = symbols.symbol(d.word(row + 4)?)?;
+                if name.len() > 128
+                    || kind.len() > 256
+                    || out.fields.values().any(|f| f.name == name)
+                {
+                    return Err(Bad);
+                }
+                let default = match type_letter(&kind, false)? {
+                    b'I' => Initial::Int(0),
+                    b'L' => Initial::Null,
+                    _ => return Err(Error::Framework),
+                };
+                let value = if shared && ordinal < encoded {
+                    if default == Initial::Null && d.at(values, 1)?[0] == 0x1e {
+                        values += 1;
+                        Initial::Null
+                    } else if kind == STRING {
+                        let id = Self::encoded_string(d, &mut values)?;
+                        Initial::Text(out.literal(symbols, id)?)
+                    } else {
+                        match early::encoded_value(d, &mut values, &kind)? {
+                            Cell::Int(v) => Initial::Int(v),
+                            _ => return Err(Bad),
+                        }
+                    }
+                } else {
+                    default
+                };
+                let id = u16::try_from(id).map_err(|_| Bad)?;
+                if out
+                    .fields
+                    .insert(
+                        id,
+                        Field {
+                            name,
+                            kind,
+                            shared,
+                            value,
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(Bad);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn external_type(&mut self, symbols: &mut Symbols<'_, '_>, id: u16) -> Result<Service> {
+        let name = symbols.ty(id as usize)?;
+        let service = match name.as_str() {
+            PROVIDER => Service::Base,
+            PATH => Service::File,
+            MAP => Service::Map,
+            _ => return Err(Error::Framework),
+        };
+        if self
+            .external
+            .iter()
+            .any(|(&ty, &kind)| (ty == id) != (kind == service))
+        {
+            return Err(Bad);
+        }
+        self.external.insert(id, service);
+        Ok(service)
+    }
+
+    fn constructor(&mut self, symbols: &mut Symbols<'_, '_>, id: u16) -> Result<Service> {
+        let row = symbols.methods.at(id as usize)?;
+        let ty = symbols.d.u16(row)?;
+        let service = self.external_type(symbols, u16::try_from(ty).map_err(|_| Bad)?)?;
+        let (name, proto) = symbols.signature(row)?;
+        if name != "<init>"
+            || proto.descriptor != service.signature()
+            || self
+                .constructors
+                .iter()
+                .any(|(&method, &kind)| (method == id) != (kind == service))
+        {
+            return Err(Error::Framework);
+        }
+        self.constructors.insert(id, service);
+        Ok(service)
+    }
+}
+
+pub(crate) struct ProviderStart {
+    file: usize,
+    ty: usize,
+    owner: String,
+    // DEX identities are never used as primary method slots.
+    ids: [u16; 3],
+    methods: [Option<Method>; 3],
+    scope: Scope,
+    attach: u16,
+}
+
+impl ProviderStart {
+    pub(crate) fn external_types() -> impl Iterator<Item = &'static str> {
+        [PROVIDER, CONTEXT, INFO, STRING, PATH, MAP].into_iter()
+    }
+
+    // Called after index_member validated the file header, checksum, all
+    // relevant section extents and this class_def in this exact member.
+    pub(crate) fn capture(bytes: &[u8], file: usize, ordinal: usize, owner: &str) -> Result<Self> {
+        let d = File(bytes);
+        if !(1..=32).contains(&file) || ordinal >= d.word(96)? {
+            return Err(Bad);
+        }
+        let def = d.word(100)? + 32 * ordinal;
+        let mut work = 128 * 1024;
+        let mut symbols = Symbols::checked(&d, &mut work)?;
+        let ty = d.word(def)?;
+        let access = d.word(def + 4)?;
+        if !matches!(access, 1 | 0x11)
+            || d.word(def + 12)? != 0
+            || symbols.ty(ty)? != owner
+            || symbols.parent(def, owner)?.as_deref() != Some(PROVIDER)
+        {
+            return Err(Error::Framework);
+        }
+        let mut class = DexClass {
+            file,
+            descriptor: owner.into(),
+            parent: Some(PROVIDER.into()),
+            access,
+            interfaces: Vec::new(),
+            static_fields: 0,
+            instance_fields: 0,
+            methods: Vec::new(),
+        };
+        symbols.members(def, &mut class)?;
+        let mut scope = Scope::fields(&mut symbols, def, &class)?;
+        let initializer = class.method("<clinit>", "()V").ok_or(Bad)?;
+        let constructor = class.method("<init>", "()V").ok_or(Bad)?;
+        let create = class.method("onCreate", "()Z").ok_or(Bad)?;
+        let attach = class.method("attachInfo", ATTACH).ok_or(Bad)?;
+        if initializer.access != 0x10008
+            || constructor.access != 0x10001
+            || !matches!(create.access, 1 | 0x11)
+            || !matches!(attach.access, 1 | 0x11)
+            || attach.code_offset.is_none()
+        {
+            return Err(Bad);
+        }
+        let entries = [initializer, constructor, create];
+        let mut total = 0;
+        let mut methods = [None, None, None];
+        for (index, body) in entries.into_iter().enumerate() {
+            let at = body.code_offset.ok_or(Bad)?;
+            total += body.code_units;
+            if total > 128
+                || body.code_units == 0
+                || class.methods.iter().any(|other| {
+                    other.id != body.id
+                        && other.code_offset.is_some_and(|start| {
+                            at < start + 16 + other.code_units * 2
+                                && start < at + 16 + body.code_units * 2
+                        })
+                })
+            {
+                return Err(Bad);
+            }
+            methods[index] = Some(lower::compile(&mut symbols, &mut scope, body)?);
+        }
+        if scope.constructors.len() > MAX_IMPORTS
+            || scope
+                .external
+                .get(&u16::try_from(d.word(def + 8)?).map_err(|_| Bad)?)
+                != Some(&Service::Base)
+        {
+            return Err(Bad);
+        }
+        Ok(Self {
+            file,
+            ty,
+            owner: owner.into(),
+            ids: entries.map(|e| e.id),
+            methods,
+            scope,
+            attach: attach.id,
+        })
+    }
+
+    pub(crate) fn describe(&self, class: ClassLocation<'_>, out: &mut String) -> Result<()> {
+        if class.file != self.file
+            || class.type_id != self.ty
+            || class.descriptor != self.owner
+            || class.parent != PROVIDER
+            || class.parent_definition.is_some()
+        {
+            return Err(Bad);
+        }
+        let image = crate::native::Image::compile(&self.methods)?;
+        let ops = self
+            .methods
+            .iter()
+            .flatten()
+            .map(|m| m.ops.len())
+            .sum::<usize>();
+        let strings = self
+            .scope
+            .fields
+            .values()
+            .filter(|f| matches!(f.value, Initial::Text(_)))
+            .count();
+        writeln!(out,"APK prologue provider bodies={}/{} clinit={} init={} onCreate={} fields={} text_defaults={} ops={} code={} pending attachInfo={} no entry",
+            self.file,self.ty,self.ids[0],self.ids[1],self.ids[2],self.scope.fields.len(),strings,ops,image.code().len(),self.attach).map_err(|_|Bad)?;
+        #[cfg(all(test, any(unix, windows)))]
+        {
+            extern crate std;
+            assert_eq!(image.starts.load(core::sync::atomic::Ordering::Relaxed), 0);
+            let sizes = self
+                .methods
+                .iter()
+                .flatten()
+                .map(|m| {
+                    let flags = m
+                        .ops
+                        .iter()
+                        .map(|op| !matches!(op, Op::Const(..)))
+                        .collect();
+                    crate::native::method_sizes(
+                        Method {
+                            guard: None,
+                            registers: m.registers,
+                            params: m.params,
+                            pairs: 0,
+                            ops: m.ops.clone(),
+                        },
+                        flags,
+                    )
+                })
+                .collect::<Vec<_>>();
+            std::println!("provider body sizes without entry x86_64/aarch64 {sizes:?}");
+        }
+        Ok(())
+    }
+}

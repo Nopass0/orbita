@@ -86,6 +86,7 @@ fn verified_foss_attach_contract_scoped_to_one_installed_source() {
                 "APK prologue provider info=4/6279 authority=org.telegram.messenger.beta.call_sound_provider exported=true grantUriPermissions=false metadata=0\n",
                 "APK prologue provider info=3/3384 authority=org.telegram.messenger.beta.androidx-startup exported=false grantUriPermissions=false metadata=2\n",
                 "APK prologue provider xml=0x7f120007 res/xml/provider_paths.xml roots=4 no URI grants\n",
+                "APK prologue provider bodies=3/1721 clinit=12742 init=12743 onCreate=12757 fields=16 text_defaults=11 ops=19 code=400 pending attachInfo=12745 no entry\n",
             ));
             let reads = source.calls.load(Ordering::Relaxed) - before;
             let total = source.bytes.load(Ordering::Relaxed) - bytes;

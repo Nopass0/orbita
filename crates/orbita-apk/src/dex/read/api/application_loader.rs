@@ -46,8 +46,26 @@ impl ModuleReview for Application {
         if file != self.files + 1 || file > 32 {
             return Err(Error::Multidex);
         }
+        #[cfg(feature = "stream-launch")]
+        let first = self.directory.rows.len();
         self.directory
             .index_member(file, bytes, (file == 1).then_some(&mut self.rows))?;
+        // Consume only the checked rows just added for this DEX. The ZIP
+        // scanner owns the original bytes, so no secondary image is kept.
+        #[cfg(feature = "stream-launch")]
+        if let Some(catalog) = &mut self.providers
+            && catalog.initial.is_none()
+            && let Some(binary) = catalog.first_paths_class()
+        {
+            let owner = alloc::format!("L{};", binary.replace('.', "/"));
+            if let Some(ordinal) = self.directory.rows[first..]
+                .iter()
+                .position(|entry| entry.owner.get(&self.directory.text) == owner)
+            {
+                catalog.initial =
+                    bootstrap::ProviderStart::capture(bytes, file, ordinal, &owner).ok();
+            }
+        }
         if file == 1 {
             // The ZIP scanner owns and recycles its buffer. Retaining
             // exactly the checked primary saves a second read and inflate.
@@ -68,6 +86,15 @@ impl ModuleReview for Application {
             if self.directory.get(owner).is_some() {
                 return Err(Error::Framework);
             }
+        }
+        #[cfg(feature = "stream-launch")]
+        if let Some(catalog) = &mut self.providers
+            && catalog.initial.is_some()
+            && bootstrap::ProviderStart::external_types().any(|s| self.directory.get(s).is_some())
+        {
+            // An untrusted class cannot service an imported constructor.
+            // Retain the original pending provider on this path.
+            catalog.initial = None;
         }
         Ok(0)
     }

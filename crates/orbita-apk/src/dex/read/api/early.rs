@@ -612,7 +612,7 @@ fn fields(
     Ok(result)
 }
 
-fn encoded_value(d: &File<'_>, at: &mut usize, kind: &str) -> Result<Cell> {
+pub(super) fn encoded_value(d: &File<'_>, at: &mut usize, kind: &str) -> Result<Cell> {
     let header = d.at(*at, 1)?[0];
     *at += 1;
     let arg = header >> 5;

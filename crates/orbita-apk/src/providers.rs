@@ -4,7 +4,7 @@ use crate::{
     Error,
     Error::Manifest as Bad,
     Info, Result,
-    dex::bootstrap::Bootstrap,
+    dex::bootstrap::{Bootstrap, ProviderStart},
     manifest::qualified,
     resources::provider_path,
     xml::{self, Attrs, Value, Visitor},
@@ -37,6 +37,7 @@ impl ProviderInfo {
 pub(crate) struct Catalog {
     rows: Vec<ProviderInfo>,
     files: Option<AndroidProviderFiles>,
+    pub(crate) initial: Option<ProviderStart>,
 }
 
 impl Catalog {
@@ -63,7 +64,15 @@ impl Catalog {
         Ok(Self {
             rows: reader.rows,
             files,
+            initial: None,
         })
+    }
+
+    // The first active provider is a lifecycle boundary. A later, simpler
+    // class cannot replace the declaration at the head of the list.
+    pub(crate) fn first_paths_class(&self) -> Option<&str> {
+        let row = self.rows.first()?;
+        (!row.exported && row.grants && row.paths.is_some()).then_some(row.name.as_str())
     }
 
     // Resolve at most one paths document. Metadata is diagnostic only.
@@ -111,6 +120,12 @@ impl Catalog {
                 paths.len()
             )
             .map_err(|_| Bad)?;
+        }
+        if let Some(initial) = &self.initial {
+            let class = loader
+                .lookup(self.first_paths_class().ok_or(Bad)?)?
+                .ok_or(Bad)?;
+            initial.describe(class, &mut output)?;
         }
         file.check()?;
         out.push_str(&output);

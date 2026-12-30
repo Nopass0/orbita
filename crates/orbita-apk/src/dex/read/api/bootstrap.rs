@@ -12,7 +12,12 @@ mod create;
 pub(crate) use attach::{Attachment, Origin};
 #[path = "early.rs"]
 mod early;
+#[cfg(feature = "stream-launch")]
+#[path = "provider_start.rs"]
+mod provider_start;
 pub(crate) use early::{Cell, Early, ObjectKind, Service};
+#[cfg(feature = "stream-launch")]
+pub(crate) use provider_start::ProviderStart;
 #[path = "bootstrap_checks.rs"]
 mod checks;
 #[cfg(test)]
