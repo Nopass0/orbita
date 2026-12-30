@@ -1060,6 +1060,10 @@ impl Session {
         }
         let app = self.app.as_mut().ok_or("missing application state")?;
         #[cfg(feature = "desktop-usb-key-proof")]
+        if self.frames == 0 && let Some((pid, _)) = queued {
+            self.source.profile_loading(pid, app);
+        }
+        #[cfg(feature = "desktop-usb-key-proof")]
         let first_key = self.key_proof.prepare(
             self.presented_owner, queued, self.frames,
             !matches!(event, CanvasInput::Frame(_)), || app.keyboard_target(),

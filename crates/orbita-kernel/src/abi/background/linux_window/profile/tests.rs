@@ -9,6 +9,41 @@ fn admitted() -> Timing {
     t
 }
 
+#[cfg(feature = "desktop-usb-key-proof")]
+#[test]
+fn pre_window_samples_are_bounded_and_tied_to_the_mapped_owner() {
+    let mut t = admitted();
+    let mut samples = Vec::new();
+    for turn in 0..=8192 {
+        assert_eq!(t.startup_sample(3), None);
+        if let Some(n) = t.startup_sample(2) {
+            assert_eq!(turn, n);
+            samples.push(n);
+        }
+        t.turn(64 + turn, 65 + turn);
+    }
+    assert_eq!(samples, [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]);
+}
+
+#[cfg(feature = "desktop-usb-key-proof")]
+#[test]
+fn pre_window_samples_stop_before_admission_on_failed_timing_and_at_acceptance() {
+    let mut t = Timing::disk(0, [1, 2], 3, 1);
+    t.queued(2, 4);
+    assert_eq!(t.startup_sample(2), None);
+    t.checking(5);
+    t.opening(6);
+    assert_eq!(t.startup_sample(2), None);
+    t.mapped(7);
+    assert_eq!(t.startup_sample(2), Some(0));
+    t.turn(7, 8);
+    t.accepted(8);
+    assert_eq!(t.startup_sample(2), None);
+    let mut invalid = admitted();
+    invalid.turn(64, 63);
+    assert_eq!(invalid.startup_sample(2), None);
+}
+
 #[cfg(feature = "desktop-usb-outcome")]
 #[test]
 fn failure_receipt_requires_a_running_job_before_frame_acceptance() {

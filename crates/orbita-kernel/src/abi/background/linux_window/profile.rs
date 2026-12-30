@@ -38,6 +38,21 @@ impl Source {
         }
     }
 
+    // Sample only the current private owner between ordinary turns.
+    // Keep the diagnostics off the main scheduler stack and outside
+    // the timed interval in advance_canvas. No keys or user strings.
+    #[cfg(feature = "desktop-usb-key-proof")]
+    #[inline(never)]
+    pub(super) fn profile_loading(&mut self, pid: u32, app: &super::ParkedDesktop) {
+        let Some(turns) = self.timeline().and_then(|t| t.startup_sample(pid)) else { return };
+        let s = app.statistics();
+        let [_, _, _, read, mapped] = app.resource_counts();
+        orbita_platform::log_record_fmt(format_args!(
+            "usb-loading: pid={pid} turns={turns} calls={} timers={} unsupported={} children={} clients={} protocol={} commits={} read={read} mapped={mapped}",
+            s.syscalls, s.timers, s.unsupported, s.child_faults, s.clients, s.protocol_errors, s.commits,
+        ));
+    }
+
     pub(super) fn profile_turn(&mut self, start: Option<u64>) {
         if let Some(start) = start
             && let Some(t) = self.timeline()

@@ -141,6 +141,17 @@ impl Timing {
         self.last = now;
     }
 
+    // Read only at the beginning of a normal scheduler turn. A finite
+    // prefix is still useful if this turn never returns a buffer.
+    #[cfg(feature = "desktop-usb-key-proof")]
+    pub(crate) fn startup_sample(&self, owner: u32) -> Option<u64> {
+        (self.state == State::Running
+            && self.pid == owner
+            && self.turns <= 4096
+            && (self.turns == 0 || self.turns.is_power_of_two()))
+        .then_some(self.turns)
+    }
+
     /// A turn includes the live client and its kernel services. This is
     /// elapsed guest time inside advance_canvas, not a CPU cycle counter.
     pub(crate) fn turn(&mut self, start: u64, end: u64) {

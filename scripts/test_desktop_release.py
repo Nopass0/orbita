@@ -138,6 +138,33 @@ class Lifecycle(unittest.TestCase):
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 observe("", bad)
 
+    def test_pre_window_progress_belongs_only_to_the_mapped_job(self):
+        observe = TRIAL["observe"]
+        mode = "usb-jitless: pid=2\n"
+        first = ("usb-loading: pid=2 turns=0 calls=0 timers=0 unsupported=0 children=0 "
+                 "clients=0 protocol=0 commits=0 read=0 mapped=0\r\n")
+        def mark(n):
+            return first.replace("turns=0", f"turns={n}").replace("calls=0", f"calls={n * 13}")
+        batch = first + "".join(mark(1 << i) for i in range(13))
+        start = LOAD+mode
+        job = observe("", start+batch+WINDOW, final=True)
+        self.assertEqual(len(job["startup"]), 14)
+        self.assertEqual(job["startup"][-1]["calls"], 4096*13)
+        self.assertEqual(observe("", start+first[:-2]), observe("", start))
+        self.assertEqual(observe("", start+first+mark(1)+EXIT)["exit"], 1)
+        for bad in (first+start, start+first[:-2], start+WINDOW+first, start+EXIT+first,
+                    LOAD+first+mode, start+first+first, start+mark(1), start+batch+mark(8192),
+                    start+first+mark(1)+mark(2).replace("calls=26", "calls=8"),
+                    start+first+mark(2), start+first.replace("pid=2", "pid=3"),
+                    start+first.replace("timers=0", "timers=00"),
+                    start+first.replace("mapped=0", f"mapped={1 << 64}"),
+                    start+first.replace("unsupported=0", "unsupported=1"),
+                    start+first.replace("clients=0", "clients=0 payload=text")):
+            with self.subTest(data=bad), self.assertRaises(ValueError):
+                observe("", bad, final=True)
+        with self.assertRaises(ValueError):
+            observe(first, first+start, final=True)
+
     def test_missing_browser_window_saves_public_evidence_and_fails(self):
         trial = TRIAL["trial"]
         ns = trial.__globals__
@@ -150,7 +177,9 @@ class Lifecycle(unittest.TestCase):
                              (LOAD+mode+failure+EXIT.replace("exit=1 ", "exit=139 "), "exited")):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                (root / "serial.log").write_text("boot\n"+rows+"private details\n")
+                activity = "Orbita OS: gui stats updates_per_s=3\n"
+                (root / "serial.log").write_text("boot\n"+rows+activity+"private details\n"
+                                                + "gui stats updates_per_s=1")
                 program = Path("yandex_browser")
                 pin = (1, "a"*64)
                 pins = {release.private.WIDGET_PATH: pin}
@@ -179,6 +208,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertIs(report["jitless_requested"], True if rows else None)
                 self.assertIsNone(report["private_widget"]["payload_verified"])
                 self.assertIsNone(report["window_log_ns"])
+                self.assertEqual(report["gui_reports"], 1)
                 self.assertFalse(report["navigation_confirmed"])
                 self.assertFalse(report["interaction_confirmed"])
                 self.assertEqual(report["first_run"]["presses"], [])

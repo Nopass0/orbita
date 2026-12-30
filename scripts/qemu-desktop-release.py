@@ -35,10 +35,10 @@ ROWS = (
 )
 
 
-def observe(before, after):
+def observe(before, after, *, final=False):
     """Accept only complete lifecycle rows for one GUI job. Never export log text."""
-    if not after.startswith(before):
-        raise ValueError("session changed")
+    if not after.startswith(before) or desktop_child_report.LOADING in before:
+        raise ValueError("session changed or earlier startup receipt")
     data = after[len(before):]
     if "PANIC:" in data or "Exception Type" in data:
         raise ValueError("kernel fault")
@@ -49,6 +49,11 @@ def observe(before, after):
     mode = False
     for line in data.splitlines(keepends=True):
         if not line.endswith("\n"):
+            if final and desktop_child_report.LOADING in line:
+                raise ValueError("incomplete startup sample")
+            continue
+        if desktop_child_report.LOADING in line:
+            desktop_child_report.startup(line.removesuffix("\n").removesuffix("\r"), result)
             continue
         if desktop_child_report.MODE_TAG in line:
             # Check ordering against the same parsed lifecycle. The final
@@ -228,7 +233,9 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
     (out / "capture.ffconcat").write_text(timeline(frames, navigation=offline_page), encoding="ascii")
     after = serial.read_text(errors="replace")
     desktop_usb.require_protected(after, sectors=sectors)
-    job = observe(before, after)
+    job = observe(before, after, final=True)
+    if "startup" in job and page is None:
+        raise ValueError("unexpected offline startup samples")
     reads, requests = (b-a for a, b in zip(baseline, DISK["media_stats"](qmp, operations=True), strict=True))
     if min(reads, requests) < 0 or reads % 512:
         raise ValueError("invalid device accounting")
@@ -263,6 +270,10 @@ def trial(qmp, out, root, verifier, *, app, program, pins, first_run=False, arm=
         report["navigation_confirmed"] = False
     if page is not None:
         result = page.result(job)
+        # Same periodic marker as wait_for_gui_cycles. Only count
+        # complete rows. This is a liveness hint, not a frame count.
+        report["gui_reports"] = sum("gui stats updates_per_s=" in row and row.endswith("\n")
+                                    for row in after[len(before):].splitlines(keepends=True))
         report.update(desktop_browser_page.delivery(before, after, job))
         report["child_history"] = desktop_child_report.read(before, after, job)
         report["jitless_requested"] = desktop_child_report.jitless(before, after, job, jitless)

@@ -19,6 +19,29 @@ SUMMARY = _pattern("summary", "pid children threads overflow")
 PROTECTION = (None, "writable_code", "no_exec", "shared_ceiling", "read_only", "filter")
 
 
+LOADING = "usb-loading:"
+START_FIELDS = ("pid", "turns", "calls", "timers", "unsupported", "children",
+                "clients", "protocol", "commits", "read", "mapped")
+START_ROW = re.compile(re.escape(LOADING) + "".join(
+    rf" {key}=(0|[1-9][0-9]{{0,19}})" for key in START_FIELDS))
+TURN_COUNTS = (0, *(1 << i for i in range(13)))
+
+
+def startup(line, job):
+    """Accept a bounded prefix of pre-window samples for one mapped owner."""
+    match = START_ROW.fullmatch(line)
+    if (not match or type(job.get("pid")) is not int or not 0 < job["pid"] < 1 << 32
+            or "mapping_ms" not in job or any(k in job for k in ("exit", "mount_ms", "failure"))):
+        raise ValueError("invalid startup sample or owner")
+    fields = dict(zip(START_FIELDS, map(detail.number, match.groups()), strict=True))
+    prior = job.get("startup", [])
+    if (fields.pop("pid") != job["pid"] or len(prior) >= len(TURN_COUNTS)
+            or fields["turns"] != TURN_COUNTS[len(prior)] or fields["unsupported"] > fields["calls"]
+            or prior and any(value < prior[-1][key] for key, value in fields.items())):
+        raise ValueError("inconsistent startup samples")
+    job.setdefault("startup", []).append(fields)
+
+
 def jitless(before, after, job, requested):
     """Confirm what the launcher passed, without assuming which flags the browser honored."""
     tag = MODE_TAG
